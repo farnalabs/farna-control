@@ -25,6 +25,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from fastapi import HTTPException
 
 from farna.api.mcp_server import mcp
 from farna.api.mcp_tools import library as library_mod
@@ -48,6 +49,8 @@ from farna.db.models.library_primitive import LibraryPrimitive
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
+_TEAM_A = uuid.UUID("00000000-0000-0000-0000-00000000000a")
+_TEAM_B = uuid.UUID("00000000-0000-0000-0000-00000000000b")
 
 
 def _primitive(*, status: str = "published") -> LibraryPrimitive:
@@ -165,7 +168,13 @@ def tool_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     return SimpleNamespace(session=session, audit=audit)
 
 
-def _patch_install(monkeypatch: pytest.MonkeyPatch, install: CollectionInstall, *, already_installed: bool) -> None:
+def _patch_install(
+    monkeypatch: pytest.MonkeyPatch,
+    install: CollectionInstall,
+    *,
+    already_installed: bool,
+    pipeline: Any = None,
+) -> None:
     monkeypatch.setattr(library_mod, "resolve_bundle_primitive", AsyncMock(return_value=_primitive()))
     monkeypatch.setattr(
         library_mod,
@@ -178,6 +187,8 @@ def _patch_install(monkeypatch: pytest.MonkeyPatch, install: CollectionInstall, 
         AsyncMock(return_value=[{"entity_type": "pipeline", "entity_id": str(uuid.uuid4())}]),
     )
     monkeypatch.setattr(library_mod, "compute_readiness", AsyncMock(return_value=Readiness(runnable=True, unmet=[])))
+    monkeypatch.setattr(library_mod, "get_pipeline", AsyncMock(return_value=pipeline))
+    monkeypatch.setattr(library_mod, "enforce_connector_team_gate", AsyncMock())
 
 
 class TestInstallBundle:
@@ -262,6 +273,106 @@ class TestInstallBundle:
         result = await library_mod.install_bundle(bundle="my-bundle")
 
         assert result["error"] == expected
+
+
+class TestInstallTeamEligibility:
+    """Finding: an explicit team_id must pass the REST owner-eligibility gate."""
+
+    async def test_team_scoped_credential_cannot_target_another_team(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        from farna.api.mcp_server import _ctx_team_id
+
+        _patch_install(monkeypatch, _install_row(), already_installed=False)
+        _ctx_team_id.set(_TEAM_A)
+
+        result = await library_mod.install_bundle(bundle="my-bundle", team_id=str(_TEAM_B))
+
+        assert result["error"] == "insufficient_scope"
+        assert not tool_env.audit.await_count
+
+    async def test_non_member_cannot_install_into_a_foreign_team(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        _patch_install(monkeypatch, _install_row(), already_installed=False)
+        tool_env.session.get = AsyncMock(return_value=SimpleNamespace(organisation_id=_ORG_ID, deleted_at=None))
+        monkeypatch.setattr(library_mod, "team_membership_exists", AsyncMock(return_value=False))
+
+        result = await library_mod.install_bundle(bundle="my-bundle", team_id=str(_TEAM_A))
+
+        assert result["error"] == "forbidden"
+        assert not tool_env.audit.await_count
+
+    async def test_member_can_install_into_their_team(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        install = _install_row()
+        _patch_install(monkeypatch, install, already_installed=False)
+        tool_env.session.get = AsyncMock(return_value=SimpleNamespace(organisation_id=_ORG_ID, deleted_at=None))
+        monkeypatch.setattr(library_mod, "team_membership_exists", AsyncMock(return_value=True))
+
+        result = await library_mod.install_bundle(bundle="my-bundle", team_id=str(_TEAM_A))
+
+        assert result["status"] == "installed"
+
+    async def test_admin_can_assign_any_live_team_without_membership(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        from farna.api.mcp_server import _ctx_role
+
+        _patch_install(monkeypatch, _install_row(), already_installed=False)
+        tool_env.session.get = AsyncMock(return_value=SimpleNamespace(organisation_id=_ORG_ID, deleted_at=None))
+        membership = AsyncMock(return_value=False)
+        monkeypatch.setattr(library_mod, "team_membership_exists", membership)
+        _ctx_role.set("admin")
+
+        result = await library_mod.install_bundle(bundle="my-bundle", team_id=str(_TEAM_A))
+
+        assert result["status"] == "installed"
+        membership.assert_not_awaited()
+
+    async def test_team_from_another_org_is_invalid(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        _patch_install(monkeypatch, _install_row(), already_installed=False)
+        tool_env.session.get = AsyncMock(return_value=SimpleNamespace(organisation_id=uuid.uuid4(), deleted_at=None))
+
+        result = await library_mod.install_bundle(bundle="my-bundle", team_id=str(_TEAM_A))
+
+        assert result["error"] == "invalid_id"
+
+
+class TestInstallConnectorTeamGate:
+    """Finding: an MCP install must apply the same connector-team gate as REST."""
+
+    async def test_connector_team_mismatch_after_install_is_returned(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        install = _install_row()
+        pipeline = SimpleNamespace(graph_nodes_json=[{"id": "n1", "connector_binding": {"instance_id": "i1"}}])
+        _patch_install(monkeypatch, install, already_installed=False, pipeline=pipeline)
+        gate = AsyncMock(side_effect=HTTPException(status_code=409, detail="connector team mismatch"))
+        monkeypatch.setattr(library_mod, "enforce_connector_team_gate", gate)
+
+        result = await library_mod.install_bundle(bundle="my-bundle")
+
+        assert result["error"] == "connector_team_mismatch"
+        assert not tool_env.audit.await_count
+        assert gate.await_count == 1
+        assert gate.await_args.kwargs["owner_team_id"] == install.owner_team_id
+        assert gate.await_args.kwargs["bindings"] == [{"node_id": "n1", "connector_instance_id": "i1"}]
+
+    async def test_clean_install_runs_the_gate_and_succeeds(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        install = _install_row()
+        pipeline = SimpleNamespace(graph_nodes_json=[{"id": "n1", "connector_binding": {"instance_id": "i1"}}])
+        _patch_install(monkeypatch, install, already_installed=False, pipeline=pipeline)
+        gate = AsyncMock()
+        monkeypatch.setattr(library_mod, "enforce_connector_team_gate", gate)
+
+        result = await library_mod.install_bundle(bundle="my-bundle")
+
+        assert result["status"] == "installed"
+        assert gate.await_count == 1
+
+    async def test_install_without_a_pipeline_id_skips_the_gate(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        install = _install_row()
+        install.resolved_manifest = {"trigger_ids": [], "warnings": []}
+        _patch_install(monkeypatch, install, already_installed=False)
+        gate = AsyncMock()
+        monkeypatch.setattr(library_mod, "enforce_connector_team_gate", gate)
+
+        result = await library_mod.install_bundle(bundle="my-bundle")
+
+        assert result["status"] == "installed"
+        gate.assert_not_awaited()
 
 
 class TestPreflightBundle:

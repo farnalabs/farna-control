@@ -24,6 +24,7 @@ import json
 import uuid
 from typing import Any, cast
 
+from fastapi import HTTPException
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -52,6 +53,7 @@ from farna.api.mcp_tools._patch_surface import (
     _log,
     _parse_uuid_param,
     _session,
+    get_pipeline,
     get_primitive,
     get_primitive_by_slug,
     library_copy_to_adapt,
@@ -59,7 +61,9 @@ from farna.api.mcp_tools._patch_surface import (
     validate_current_auth,
 )
 from farna.api.middleware.sensitive_mask import mask_pipeline_graph_node
+from farna.api.routes._connector_team_gate import enforce_connector_team_gate
 from farna.api.run_scope import team_boundary_blocked
+from farna.api.team_scope import team_membership_exists
 from farna.core.library_service import AirGapIntegrationImportError
 from farna.core.library_service.grant import (
     GrantError,
@@ -74,6 +78,7 @@ from farna.core.library_service.install import (
     CollectionNotPublishedError,
     ConnectorBindingUnresolvedError,
     PinResolutionError,
+    _pending_prerequisites,
     install_library_item,
 )
 from farna.core.library_service.preflight import (
@@ -87,8 +92,7 @@ from farna.core.library_service.preflight import (
 from farna.core.library_service.primitive_types import PRIMITIVE_TYPES
 from farna.core.library_service.runnability import Readiness, compute_readiness
 from farna.core.mcp.scope_validator import MCPAuthorizationError
-from farna.core.team_visibility import install_visible_to_viewer
-from farna.db.models.collection_install import CollectionInstall
+from farna.core.team_visibility import extract_connector_bindings, install_visible_to_viewer
 from farna.db.models.team import Team
 
 
@@ -473,11 +477,6 @@ def _readiness_payload(readiness: Readiness) -> dict[str, Any]:
     }
 
 
-def _pending_prerequisites(install: CollectionInstall) -> list[dict[str, Any]]:
-    """Return an install's pending connector work (post-install actions)."""
-    return [dict(entry) for entry in (install.connector_checklist or []) if isinstance(entry, dict) and entry.get("status") == "pending"]
-
-
 async def _append_bundle_audit(
     event_type: str,
     *,
@@ -529,23 +528,35 @@ async def _resolve_explicit_team(
     org_id: uuid.UUID,
     team_id: str | None,
     viewer_team_id: uuid.UUID | None,
+    user_id: uuid.UUID,
+    role: str | None,
 ) -> tuple[uuid.UUID | None, dict[str, Any] | None]:
     """Validate an explicit team assignment, or return ``(None, error)``.
 
     A team-scoped credential may only install into its own team; the team must
-    exist in the caller's organisation and be live.
+    exist in the caller's organisation and be live; and a non-admin caller that
+    is not team-scoped may only assign a team they belong to. That last rule is
+    the same owner-eligibility gate ``validate_owner_team_for_create`` applies on
+    the REST install paths, so MCP cannot assign a resource to a foreign team.
     """
     if team_id is None:
         return None, None
     parsed, parse_error = _parse_uuid_param(team_id, "team_id")
     if parse_error is not None:
         return None, parse_error
-    assert parsed is not None  # nosec B101 -- _parse_uuid_param returns (None, error) only on failure
+    parsed = cast(uuid.UUID, parsed)
     if viewer_team_id is not None and parsed != viewer_team_id:
         return None, {"error": "insufficient_scope", "detail": "A team-scoped credential cannot install a bundle into another team"}
     team = await session.get(Team, parsed)
     if team is None or team.organisation_id != org_id or getattr(team, "deleted_at", None) is not None:
         return None, {"error": "invalid_id", "field": "team_id", "detail": f"Team {parsed} was not found in this organisation"}
+    # A team-scoped credential is already confined to its own team above; an org
+    # admin may assign any live team; every other caller must hold a membership
+    # row in the target team (the non-admin arm of the REST create gate).
+    if viewer_team_id is None and (role or "").strip().lower() != "admin":
+        is_member = await team_membership_exists(session, account_id=user_id, team_id=parsed)
+        if not is_member:
+            return None, {"error": "forbidden", "detail": "The caller is not a member of the target team"}
     return parsed, None
 
 
@@ -608,6 +619,7 @@ async def _run_bundle_install_core(
     *,
     org_id: uuid.UUID,
     user_id: uuid.UUID,
+    role: str | None,
     viewer_team_id: uuid.UUID | None,
     bundle: str,
     version: str | None,
@@ -633,7 +645,7 @@ async def _run_bundle_install_core(
         if bundle_error is not None:
             return bundle_error
 
-        explicit_team_id, team_error = await _resolve_explicit_team(s, org_id, team_id, viewer_team_id)
+        explicit_team_id, team_error = await _resolve_explicit_team(s, org_id, team_id, viewer_team_id, user_id, role)
         if team_error is not None:
             return team_error
 
@@ -647,10 +659,25 @@ async def _run_bundle_install_core(
         install_id = install.install_id
         status = "already_installed" if result.already_installed else "installed"
         event_type = "bundle_already_installed" if result.already_installed else "bundle_installed"
+        # FAR-1515 parity with the REST install paths: the just-materialised
+        # graph runs the same connector-team gate. A team-owned install must not
+        # persist a graph pinning another team's team-private connector. The gate
+        # raises the named 409 INSIDE this transaction, so the whole install rolls
+        # back rather than leaving a half-written pipeline behind.
+        manifest = dict(install.resolved_manifest or {})
+        pipeline_id_value = manifest.get("pipeline_id")
+        if pipeline_id_value:
+            installed_pipeline = await get_pipeline(s, uuid.UUID(str(pipeline_id_value)), organisation_id=org_id)
+            if installed_pipeline is not None:
+                await enforce_connector_team_gate(
+                    s,
+                    org_id=org_id,
+                    owner_team_id=install.owner_team_id,
+                    bindings=extract_connector_bindings(list(installed_pipeline.graph_nodes_json or [])),
+                )
         entities = await load_install_entities(s, install.install_id)
         readiness = await compute_readiness(s, install.install_id)
         pending = _pending_prerequisites(install)
-        manifest = dict(install.resolved_manifest or {})
         response = {
             "status": status,
             "bundle_id": str(bundle_id),
@@ -717,6 +744,7 @@ async def install_bundle(
         return await _run_bundle_install_core(
             org_id=_ctx_org_id_val(),
             user_id=_ctx_user_id_val(),
+            role=_ctx_role_val(),
             viewer_team_id=_ctx_team_id_val(),
             bundle=bundle,
             version=version,
@@ -727,6 +755,10 @@ async def install_bundle(
         )
     except MCPAuthorizationError as exc:
         return {"error": "insufficient_scope", "detail": str(exc)}
+    except HTTPException as exc:
+        # The connector-team gate raises the named 409 from inside the install
+        # transaction (already rolled back by the time it reaches here).
+        return {"error": "connector_team_mismatch", "detail": str(exc.detail)}
     except ProgrammingError:
         _log.exception("install_bundle failed")
         return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}

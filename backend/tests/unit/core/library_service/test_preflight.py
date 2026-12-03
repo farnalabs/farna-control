@@ -39,14 +39,15 @@ _TEAM_B = uuid.UUID("00000000-0000-0000-0000-00000000000b")
 
 def _primitive(
     *,
-    status: str = "published",
+    status: str | None = "published",
     owner_team_id: uuid.UUID | None = None,
+    primitive_type: str = "library_collection",
 ) -> LibraryPrimitive:
     return LibraryPrimitive(
         id=uuid.uuid4(),
         organisation_id=_ORG_ID,
         source="local",
-        primitive_type="library_collection",
+        primitive_type=primitive_type,
         name="My Bundle",
         slug="my-bundle",
         author="a",
@@ -158,6 +159,42 @@ class TestPreflightBlockingFindings:
         assert not report.installable
         assert report.unresolvable_connector_types == ["github"]
         assert "connector_unresolved" in {issue.code for issue in report.issues}
+
+    async def test_pipeline_template_with_no_status_is_not_publish_blocked(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Built-in pipeline_template/workflow rows carry status=None; the
+        # installer only requires ``published`` for a library_collection, so
+        # preflight must not report them as un-installable.
+        _patch_preflight(monkeypatch, bundle=_bundle(uses_model=False))
+        report = await preflight_bundle(
+            MagicMock(),
+            _ORG_ID,
+            _primitive(status=None, primitive_type="pipeline_template"),
+            viewer_team_id=None,
+            role="operator",
+            grants=None,
+        )
+
+        assert report.published is False
+        assert "bundle_not_published" not in {issue.code for issue in report.issues}
+        assert report.installable
+
+    async def test_unenforced_permission_shortfall_does_not_block(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Only pipeline.create is enforced by the install surfaces; a union key
+        # the caller lacks (library.copy) is informational, not blocking.
+        _patch_preflight(monkeypatch, bundle=_bundle(uses_model=False))
+        monkeypatch.setattr(preflight_mod, "_permission_shortfall", MagicMock(return_value=["library.copy"]))
+        report = await preflight_bundle(
+            MagicMock(),
+            _ORG_ID,
+            _primitive(),
+            viewer_team_id=None,
+            role="operator",
+            grants=None,
+        )
+
+        assert report.permission_shortfall == ["library.copy"]
+        assert "permission_shortfall" not in {issue.code for issue in report.issues}
+        assert report.installable
 
 
 class TestPreflightInformationalFindings:

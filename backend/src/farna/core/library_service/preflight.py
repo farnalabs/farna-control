@@ -38,6 +38,7 @@ from farna.auth.team_rbac import ORG_ROLE_HIERARCHY
 from farna.core.feature_flags import get_registry
 from farna.core.library_service import get_primitive_by_slug
 from farna.core.library_service.install import (
+    _INSTALLABLE_PRIMITIVE_TYPES,
     CollectionInstallError,
     _build_connector_checklist,
     _build_install_bundle,
@@ -83,14 +84,18 @@ _INSTALL_PERMISSION_KEYS: tuple[str, ...] = (
     "pipeline.create",
 )
 
+# The ONE install permission the install surfaces actually enforce: the REST
+# onboarding/batch routes and the ``install_bundle`` MCP tool all gate on
+# ``pipeline.create``. Only its shortfall may mark a bundle un-installable; the
+# rest of the union is informational (reported, but not blocking) so preflight
+# never disagrees with what the installer would accept.
+_ENFORCED_INSTALL_PERMISSION_KEY = "pipeline.create"
+
 # Primitive types ``install_library_item`` can materialise, tried in a stable
 # order when a bundle is referenced by SLUG (a slug is unique only within a
-# type). ``library_collection`` first: the "bundle" a caller installs.
-_INSTALLABLE_BUNDLE_TYPES: tuple[str, ...] = (
-    "library_collection",
-    "pipeline_template",
-    "workflow",
-)
+# type). ``library_collection`` first: the "bundle" a caller installs. Reuse the
+# installer's own constant so the accepted-type set cannot drift from
+# ``install_library_item``.
 
 
 @dataclass(frozen=True)
@@ -191,7 +196,7 @@ async def resolve_bundle_primitive(
         if primitive is None or primitive.deleted_at is not None:
             return None
         return primitive
-    for primitive_type in _INSTALLABLE_BUNDLE_TYPES:
+    for primitive_type in _INSTALLABLE_PRIMITIVE_TYPES:
         primitive = await get_primitive_by_slug(
             session,
             org_id,
@@ -274,8 +279,8 @@ async def _build_preflight_bundle(
     primitive: LibraryPrimitive,
 ) -> tuple[dict[str, Any] | None, list[PreflightIssue]]:
     """Assemble the bundle the installer would build, or report why it cannot."""
-    if primitive.primitive_type not in _INSTALLABLE_BUNDLE_TYPES:
-        accepted = ", ".join(_INSTALLABLE_BUNDLE_TYPES)
+    if primitive.primitive_type not in _INSTALLABLE_PRIMITIVE_TYPES:
+        accepted = ", ".join(_INSTALLABLE_PRIMITIVE_TYPES)
         return None, [
             PreflightIssue(
                 code="bundle_not_installable",
@@ -310,8 +315,14 @@ async def preflight_bundle(
     """
     issues: list[PreflightIssue] = []
 
+    # Only a ``library_collection`` has a publish gate in the installer
+    # (``_resolve_install_primitive``); a ``pipeline_template`` / legacy
+    # ``workflow`` has no publish requirement and its built-in rows carry
+    # ``status=None``). Mirror that type-conditional rule exactly so preflight
+    # never reports an install the installer would perform.
     published = primitive.status == "published"
-    if not published:
+    publish_blocked = primitive.primitive_type == "library_collection" and not published
+    if publish_blocked:
         issues.append(
             PreflightIssue(
                 code="bundle_not_published",
@@ -329,18 +340,24 @@ async def preflight_bundle(
         )
 
     permission_shortfall = _permission_shortfall(role, grants)
+    # Only the permission the install surfaces ENFORCE blocks: the REST
+    # onboarding/batch routes and the ``install_bundle`` tool all gate on
+    # ``pipeline.create``. The rest of the union stays informational (surfaced
+    # in ``permission_shortfall``) so a caller who holds ``pipeline.create`` is
+    # never told to be un-installable and then succeed at install.
     issues.extend(
         PreflightIssue(
             code="permission_shortfall",
             detail=f"The caller lacks the install permission '{permission_key}'",
         )
         for permission_key in permission_shortfall
+        if permission_key == _ENFORCED_INSTALL_PERMISSION_KEY
     )
 
     flag_state = {_INSTALL_FLAG: await get_registry().resolve_flag(_INSTALL_FLAG, org_id=org_id)}
 
     bundle: dict[str, Any] | None = None
-    if published:
+    if not publish_blocked:
         bundle, build_issues = await _build_preflight_bundle(session, org_id, primitive)
         issues.extend(build_issues)
 
