@@ -22,6 +22,7 @@ from farna.core.reports.activity_report import (
     generate_activity_report,
 )
 from farna.core.reports.scheduler import compute_next_send
+from farna.db.crud.digest_report import create_weekly_digest_scheduled_report
 from farna.db.crud.scheduled_report import create_activity_scheduled_report
 from farna.db.rls import set_rls_org
 
@@ -79,6 +80,38 @@ def _normalise_dt(value: datetime | None) -> datetime | None:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
+def _split_digest_recipients(recipients: list[str]) -> tuple[list[str], list[str]]:
+    """Split the shared ``recipients`` list into email addresses and Slack URLs.
+
+    The schedule request model is shared with the full activity export, so the
+    digest does not add a second request shape (which would change the published
+    OpenAPI contract). A Slack incoming-webhook URL is an ``http(s)`` recipient;
+    an email is anything else containing ``@``. A recipient that is neither (or
+    is blank) is rejected rather than silently dropped.
+    """
+    emails: list[str] = []
+    webhook_urls: list[str] = []
+    for raw in recipients:
+        candidate = raw.strip()
+        if not candidate:
+            raise HTTPException(status_code=422, detail="recipients must be non-empty strings")
+        if candidate.startswith(("https://", "http://")):
+            webhook_urls.append(candidate)
+        elif "@" in candidate and not any(ch.isspace() for ch in candidate):
+            emails.append(candidate)
+        else:
+            raise HTTPException(
+                status_code=422,
+                detail="digest recipients must be email addresses or Slack webhook URLs",
+            )
+    if not emails and not webhook_urls:
+        raise HTTPException(
+            status_code=422,
+            detail="a digest schedule needs at least one email recipient or Slack webhook URL",
+        )
+    return emails, webhook_urls
+
+
 @router.get(
     "",
     response_model=ActivityReportResponse,
@@ -120,11 +153,8 @@ async def create_activity_report_schedule(
     session: AsyncSession = Depends(get_db_session),
 ) -> ActivityReportScheduleResponse:
     """Schedule the same report generator used by the on-demand view."""
-    if request.format not in {"json", "csv"}:
-        raise HTTPException(status_code=422, detail="format must be json or csv")
-    recipients = [email for email in request.recipients if email]
-    if len(recipients) != len(request.recipients):
-        raise HTTPException(status_code=422, detail="recipients must be non-empty strings")
+    if request.format not in {"json", "csv", "digest"}:
+        raise HTTPException(status_code=422, detail="format must be json, csv or digest")
     try:
         first_send = compute_next_send(request.cron_expression)
     except (TypeError, ValueError) as exc:
@@ -133,24 +163,51 @@ async def create_activity_report_schedule(
     end = _normalise_dt(request.end)
     if start is not None and end is not None and start >= end:
         raise HTTPException(status_code=422, detail="start must be before end")
-    config: dict[str, Any] = {
-        "format": request.format,
-        "start": start.isoformat() if start else None,
-        "end": end.isoformat() if end else None,
-        "schedule_type": "recurring",
-    }
-    async with session.begin():
-        await set_rls_org(session, principal.organisation_id)
-        report = await create_activity_scheduled_report(
-            session,
-            organisation_id=principal.organisation_id,
-            name=request.name,
-            cron_expression=request.cron_expression,
-            config=config,
-            recipients=recipients,
-            account_id=principal.account_id,
-            next_run_at=first_send,
-        )
+
+    if request.format == "digest":
+        # The weekly digest reuses this route's request shape so the published
+        # OpenAPI contract does not change. A digest schedule is always
+        # trailing-window: no fixed start/end is stored, so each weekly fire
+        # reports that week rather than re-sending a stale one.
+        emails, webhook_urls = _split_digest_recipients(request.recipients)
+        recipient_config: dict[str, Any] = {"type": "digest"}
+        if emails:
+            recipient_config["emails"] = emails
+        if webhook_urls:
+            recipient_config["webhook_urls"] = webhook_urls
+        async with session.begin():
+            await set_rls_org(session, principal.organisation_id)
+            report = await create_weekly_digest_scheduled_report(
+                session,
+                organisation_id=principal.organisation_id,
+                name=request.name,
+                cron_expression=request.cron_expression,
+                recipient_config=recipient_config,
+                account_id=principal.account_id,
+                next_run_at=first_send,
+            )
+    else:
+        recipients = [email for email in request.recipients if email]
+        if len(recipients) != len(request.recipients):
+            raise HTTPException(status_code=422, detail="recipients must be non-empty strings")
+        config: dict[str, Any] = {
+            "format": request.format,
+            "start": start.isoformat() if start else None,
+            "end": end.isoformat() if end else None,
+            "schedule_type": "recurring",
+        }
+        async with session.begin():
+            await set_rls_org(session, principal.organisation_id)
+            report = await create_activity_scheduled_report(
+                session,
+                organisation_id=principal.organisation_id,
+                name=request.name,
+                cron_expression=request.cron_expression,
+                config=config,
+                recipients=recipients,
+                account_id=principal.account_id,
+                next_run_at=first_send,
+            )
     return ActivityReportScheduleResponse(
         id=str(report.id),
         name=report.name,
