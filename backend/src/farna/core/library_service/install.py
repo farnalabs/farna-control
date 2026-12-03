@@ -50,6 +50,11 @@ from farna.core.library.risk_tiered_review import (
 )
 from farna.core.library_service import get_primitive, get_primitive_by_slug
 from farna.core.library_service._seed_data import BUILTIN_ORG_ID
+from farna.core.licence_gate.baseline import BaselineError, capture_baseline
+from farna.core.licence_gate.content import entry_declares_licence_gate_baseline
+from farna.core.licence_gate.policy import LicencePolicy, default_policy
+from farna.core.licence_gate.scanner import collect_dependencies
+from farna.core.licence_gate.verdict import Finding, evaluate
 from farna.core.team_visibility import install_visible_to_viewer
 from farna.core.workflow_import_export import BUNDLE_FORMAT_VERSION, materialize_import, resolve_connector_type
 from farna.db.models.agent import Agent
@@ -165,6 +170,9 @@ TEMPLATE_GRAPH_NODE_FIELDS: frozenset[str] = frozenset(
         "watch_globs",
         "router_config",
         "hitl_config",
+        # FAR-2935: licence_gate run-input key config (a live node field).
+        "manifest_input_key",
+        "licence_inventory_input_key",
         # Kept in the bundle so materialize_import strips it with its existing
         # FAR-1666 warning/audit semantics; template install must not drop the
         # declaration silently before the shared importer sees it.
@@ -1937,6 +1945,109 @@ def _build_connector_checklist(
     return list(seen.values())
 
 
+@dataclass(frozen=True)
+class _FrozenLicenceGateBaseline:
+    """A validated, pre-write baseline acceptance for the licence gate entry."""
+
+    findings: tuple[Finding, ...]
+    policy: LicencePolicy
+    reason: str
+    accepted_at: datetime
+    expires_at: datetime | None
+
+
+def _licence_gate_manifests(supplied: Mapping[str, Any]) -> dict[str, str]:
+    """Validate the manifest snapshot being accepted."""
+    manifests = supplied.get("manifests")
+    if not isinstance(manifests, Mapping) or not manifests:
+        raise CollectionInstallError("licence gate baseline requires a non-empty 'manifests' mapping")
+    for path, text in manifests.items():
+        if not isinstance(path, str) or not isinstance(text, str):
+            raise CollectionInstallError("licence gate baseline 'manifests' must map path strings to file text strings")
+    return dict(manifests.items())
+
+
+def _licence_gate_inventory(supplied: Mapping[str, Any]) -> dict[str, str] | None:
+    """Validate the optional explicit package -> licence metadata."""
+    inventory = supplied.get("licence_inventory")
+    if inventory is None:
+        return None
+    if not isinstance(inventory, Mapping):
+        raise CollectionInstallError("licence gate baseline 'licence_inventory' must map package names to licence strings")
+    for inventory_key, inventory_value in inventory.items():
+        if not isinstance(inventory_key, str) or not isinstance(inventory_value, str):
+            raise CollectionInstallError("licence gate baseline 'licence_inventory' must map package names to licence strings")
+    return dict(inventory.items())
+
+
+def _licence_gate_reason(supplied: Mapping[str, Any]) -> str:
+    """Validate the operator's reason for accepting the baseline."""
+    reason = supplied.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        raise CollectionInstallError("licence gate baseline requires a non-empty 'reason'")
+    return reason.strip()
+
+
+def _licence_gate_expires_at(supplied: Mapping[str, Any]) -> datetime | None:
+    """Validate the optional baseline expiry."""
+    expires_at = supplied.get("expires_at")
+    if expires_at is not None and not isinstance(expires_at, datetime):
+        raise CollectionInstallError("licence gate baseline 'expires_at' must be a datetime")
+    return expires_at
+
+
+def _scan_licence_gate_baseline(
+    manifests: Mapping[str, str],
+    inventory: Mapping[str, str] | None,
+    policy: LicencePolicy,
+    accepted_at: datetime,
+) -> tuple[Finding, ...]:
+    """Run the deterministic scan the operator is accepting."""
+    try:
+        dependencies = collect_dependencies(manifests, licence_inventory=inventory)
+        provisional = evaluate(dependencies, policy, (), now=accepted_at)
+    except ValueError as exc:
+        raise CollectionInstallError(f"licence gate baseline could not scan the supplied manifests: {exc}") from exc
+    return provisional.findings
+
+
+def _freeze_licence_gate_baseline(
+    primitive: LibraryPrimitive,
+    supplied: Mapping[str, Any] | None,
+) -> _FrozenLicenceGateBaseline | None:
+    """Validate and freeze an install-time licence-gate baseline, or ``None``.
+
+    The operator's decision is only ever a recorded one: a config without
+    ``accepted: true`` writes no baseline, so the gate fails closed on the
+    pre-existing violations. A malformed manifest set is refused BEFORE any
+    write — the scan must run for the baseline to mean anything. The owner is
+    NOT read here: it is the install's ``created_by``, resolved (and required to
+    be a real human account) by :func:`capture_baseline`.
+    """
+    if supplied is None:
+        return None
+    if not entry_declares_licence_gate_baseline(primitive.content_json):
+        raise CollectionInstallError("licence gate baseline supplied for an entry that does not declare it")
+    if not isinstance(supplied, Mapping):
+        raise CollectionInstallError("licence gate baseline config must be an object")
+    if supplied.get("accepted") is not True:
+        # No explicit acceptance: no baseline. This is the fail-closed path, not
+        # an error - the operator declined to accept the existing violations.
+        return None
+    manifests = _licence_gate_manifests(supplied)
+    inventory = _licence_gate_inventory(supplied)
+    policy = default_policy()
+    accepted_at = datetime.now(UTC)
+    findings = _scan_licence_gate_baseline(manifests, inventory, policy, accepted_at)
+    return _FrozenLicenceGateBaseline(
+        findings=findings,
+        policy=policy,
+        reason=_licence_gate_reason(supplied),
+        accepted_at=accepted_at,
+        expires_at=_licence_gate_expires_at(supplied),
+    )
+
+
 def _freeze_install_tier_backend_mapping(
     primitive: LibraryPrimitive,
     supplied: Mapping[str, str] | None,
@@ -2031,6 +2142,7 @@ async def _materialise_install(
     pipeline_name_override: str,
     tier_backend_mapping: TierBackendMapping | None = None,
     owner_team_id: uuid.UUID | None = None,
+    licence_gate_baseline: _FrozenLicenceGateBaseline | None = None,
 ) -> CollectionInstall:
     """Create the install provenance row and materialise the bundle.
 
@@ -2155,6 +2267,28 @@ async def _materialise_install(
 
     await session.flush()
 
+    # FAR-2935: capture the accepted baseline BEFORE returning the install. The
+    # owner is the operator who installed the entry (``created_by``), resolved
+    # to a real human account by ``capture_baseline``; a baseline that cannot
+    # name one raises and rolls the whole install back. When the operator did
+    # not explicitly accept, ``licence_gate_baseline`` is None and nothing is
+    # written - the gate then fails closed on the pre-existing violations.
+    if licence_gate_baseline is not None:
+        try:
+            await capture_baseline(
+                session,
+                org_id=org_id,
+                install_id=install_id,
+                findings=licence_gate_baseline.findings,
+                policy=licence_gate_baseline.policy,
+                accepted=True,
+                reason=licence_gate_baseline.reason,
+                now=licence_gate_baseline.accepted_at,
+                expires_at=licence_gate_baseline.expires_at,
+            )
+        except BaselineError as exc:
+            raise CollectionInstallError(f"licence gate baseline was not recorded: {exc}") from exc
+
     # ``install`` is the ORM instance already added to the session identity map;
     # the field mutations above were applied in place, so return it directly.
     return install
@@ -2169,6 +2303,7 @@ async def install_collection(
     tier_backend_mapping: Mapping[str, str] | None = None,
     owner_team_id: uuid.UUID | None = None,
     viewer_team_id: uuid.UUID | None = None,
+    licence_gate_baseline: Mapping[str, Any] | None = None,
 ) -> CollectionInstallResult:
     """Install a published collection into the organisation.
 
@@ -2193,6 +2328,13 @@ async def install_collection(
     record, so it survives later edits to the entry. A partial mapping is
     accepted and surfaced by the readiness check naming each unbound tier; an
     unknown tier or a blank backend id raises ``TierBackendMappingError``.
+
+    ``licence_gate_baseline`` is the licence gate entry's install-time baseline
+    acceptance (FAR-2935): the operator's explicit decision plus the manifest
+    set it accepts. It is scanned and frozen BEFORE any write; a declined or
+    absent acceptance writes no baseline, so the gate fails closed on the
+    pre-existing violations. The owner is the install's ``created_by``, resolved
+    to a real human account when the baseline is written.
 
     Raises ``CollectionNotPublishedError`` if the collection is not published,
     ``CollectionInstallError`` for a different installed version,
@@ -2229,6 +2371,11 @@ async def install_collection(
     # unknown tier or blank backend id must refuse the install, not leave a
     # persisted collection row behind (FAR-2958).
     tier_mapping = _freeze_install_tier_backend_mapping(collection, tier_backend_mapping)
+
+    # 3c. Freeze the operator's licence-gate baseline BEFORE any write (FAR-2935).
+    # An explicit acceptance is scanned and validated here; a declined or absent
+    # acceptance yields None and writes no baseline, so the gate fails closed.
+    frozen_baseline = _freeze_licence_gate_baseline(collection, licence_gate_baseline)
 
     # 4. Validate every declared trigger BEFORE any write. Building the bundle
     # first lets the SAME declaration list the materialiser will use be checked;
@@ -2293,6 +2440,7 @@ async def install_collection(
         pipeline_name_override=f"Collection: {collection.name}",
         tier_backend_mapping=tier_mapping,
         owner_team_id=owner_team_id if owner_team_id is not None else collection.owner_team_id,
+        licence_gate_baseline=frozen_baseline,
     )
     return CollectionInstallResult(install=install, already_installed=False)
 
@@ -2367,6 +2515,7 @@ async def install_library_item(
     tier_backend_mapping: Mapping[str, str] | None = None,
     owner_team_id: uuid.UUID | None = None,
     viewer_team_id: uuid.UUID | None = None,
+    licence_gate_baseline: Mapping[str, Any] | None = None,
 ) -> LibraryItemInstallResult:
     """Install one library primitive as a real, materialised pipeline (FAR-2838).
 
@@ -2400,6 +2549,9 @@ async def install_library_item(
     any write, then stored on the install record so entry edits never rewrite
     it. An entry that declares the mapping step and is installed without one is
     kept, and its readiness report names each unbound tier.
+
+    ``licence_gate_baseline`` is the same install-time acceptance
+    :func:`install_collection` records (FAR-2935).
 
     ``viewer_team_id`` is the caller's team boundary (FAR-2883): a primitive
     owned by another team is answered as not-found on both the fresh and the
@@ -2449,6 +2601,10 @@ async def install_library_item(
     # the install, not leave a persisted row or pipeline behind (FAR-2958).
     tier_mapping = _freeze_install_tier_backend_mapping(primitive, tier_backend_mapping)
 
+    # FAR-2935: freeze the licence-gate baseline before any write (see
+    # install_collection). Only an explicit acceptance produces a baseline.
+    frozen_baseline = _freeze_licence_gate_baseline(primitive, licence_gate_baseline)
+
     # Persist the backing row (idempotent on the unique tuple) so the install
     # FK always targets a row that exists on disk.
     collection_row_id = await _persist_collection_row(session, org_id, primitive)
@@ -2480,6 +2636,7 @@ async def install_library_item(
         pipeline_name_override=pipeline_name or primitive.name,
         tier_backend_mapping=tier_mapping,
         owner_team_id=owner_team_id if owner_team_id is not None else primitive.owner_team_id,
+        licence_gate_baseline=frozen_baseline,
     )
     return LibraryItemInstallResult(install=install, already_installed=False, primitive_type=primitive.primitive_type)
 
