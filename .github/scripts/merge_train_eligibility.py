@@ -18,14 +18,22 @@ merges, labels, comments, or mutates anything.
 Eligibility (all must hold for at least one PR):
   * the PR is open and not a draft;
   * ``reviewDecision`` is ``APPROVED``;
-  * the fast-tier workflow ("CI: Fast Validation") is green at the PR head - the
-    SAME criterion admission uses. Requiring every rollup entry would strand an
-    otherwise-admittable PR forever whenever a pending/failing NON-required check
-    exists, so we deliberately narrow to the fast tier. The merge queue's own
-    ``merge-gate/verified`` / ``merge-train/validated`` statuses are ignored (the
-    former is posted only at merge time; the latter on ``main``);
-  * it is not held with a ``HELD_LABELS`` entry (a human is driving it, or the
-    Branch Fixer escalated it).
+  * the fast-tier workflow ("CI: Fast Validation") looks green in the PR's
+    ``statusCheckRollup``. This is a CHEAP PROXY, not admission's authoritative
+    criterion: admission re-reads the fast tier with ``gh run list --commit
+    <head>`` + ``fast_tier_state`` (pinned to the head SHA). The two read the
+    same underlying checks, but the rollup can lag a run, so a disagreement here
+    can at worst launch a train that admission then finds nothing to admit -
+    WASTED, never incorrect (admission is always the gate that admits). We
+    deliberately narrow to the fast tier rather than requiring every rollup
+    entry: a pending/failing NON-required check would otherwise strand an
+    admittable PR forever. The merge queue's own ``merge-gate/verified`` /
+    ``merge-train/validated`` statuses are ignored (the former is posted only at
+    merge time; the latter on ``main``);
+  * it carries none of ``SKIP_LABELS`` - the ``HELD_LABELS`` (a human is driving
+    it, or the Branch Fixer escalated it) or the ``hotfix`` label (a hotfix is
+    not a train candidate, per admission). Skipping hotfix here too stops a
+    hotfix-only PR launching a train that admits nothing.
 
 Fails LOUD (non-zero exit + ``::error::``) when the PR list cannot be read: a
 transient API error must never be read as "nothing to do" and silently strand
@@ -60,6 +68,14 @@ PASSING = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
 #: Labels that hold a PR out of the train (a human is driving it, or the Branch
 #: Fixer could not resolve it).
 HELD_LABELS = frozenset({"manual-delivery", "modulo-cannot-fix"})
+
+#: A hotfix is not a merge-train candidate (admission skips it); excluding it
+#: here too stops a hotfix-only PR from launching a train that admits nothing.
+HOTFIX_LABEL = "hotfix"
+
+#: Every label that makes a PR ineligible for the train, shared with admission so
+#: the gate and admission cannot drift on which labels are skipped.
+SKIP_LABELS = HELD_LABELS | frozenset({HOTFIX_LABEL})
 
 
 def _gh_json(*args: str) -> object:
@@ -116,9 +132,22 @@ def checks_all_passing(rollup: object) -> bool:
     return all(_entry_passing(entry) for entry in fast_tier)
 
 
+def _label_names(labels: object) -> set[str]:
+    return {str(lbl.get("name")) for lbl in (labels or []) if isinstance(lbl, dict) and lbl.get("name")}
+
+
 def is_held(labels: object) -> bool:
-    names = {str(lbl.get("name")) for lbl in (labels or []) if isinstance(lbl, dict) and lbl.get("name")}
-    return bool(names & HELD_LABELS)
+    """True when a PR carries a hold label (manual-delivery / escalation)."""
+    return bool(_label_names(labels) & HELD_LABELS)
+
+
+def is_skipped(labels: object) -> bool:
+    """True when a label makes the PR ineligible for the train.
+
+    Covers the hold labels AND the hotfix label admission also skips, from the
+    shared ``SKIP_LABELS`` set so the gate and admission cannot drift.
+    """
+    return bool(_label_names(labels) & SKIP_LABELS)
 
 
 def eligible_pr_numbers(prs: object) -> list[int]:
@@ -133,7 +162,7 @@ def eligible_pr_numbers(prs: object) -> list[int]:
             continue
         if pr.get("reviewDecision") != "APPROVED":
             continue
-        if is_held(pr.get("labels")):
+        if is_skipped(pr.get("labels")):
             continue
         if not checks_all_passing(pr.get("statusCheckRollup")):
             continue

@@ -210,11 +210,14 @@ jobs:
           # identity for cross-identity PR comments).
           GH_TOKEN: ${{ github.token }}
           # The SHA gate is the PRIMARY "is there work?" decision; this interval
-          # is a secondary rate-limit only. Keep it BELOW the six-hourly schedule
-          # period: the throttle floors whole hours, so a delayed tick that lands
-          # near the period boundary could otherwise compute DIFF_H < INTERVAL_H
-          # and slip a deploy to the next tick (up to about 12h). 5h stays under
-          # the period and still bounds dispatch spam. A manual dispatch can force.
+          # is a secondary rate-limit only. It must stay BELOW the six-hourly
+          # schedule period: the throttle floors whole hours, so a delayed tick
+          # that lands near the period boundary could otherwise compute
+          # DIFF_H < INTERVAL_H and slip a deploy to the next tick (up to about
+          # 12h). 5h is the default, but the value is CLAMPED in the run script
+          # below - the repo variable DEPLOY_INTERVAL_HOURS may be set higher
+          # (it was 8h when the schedule landed), which would otherwise silently
+          # defeat the default and let the throttle skip every other tick.
           INTERVAL_HOURS: ${{ vars.DEPLOY_INTERVAL_HOURS || 5 }}
           FORCE_DEPLOY: ${{ github.event.inputs.force_deploy }}
           REPOSITORY: ${{ github.repository }}
@@ -235,6 +238,26 @@ jobs:
           PROD_DEPLOYMENT_URL: 'https://control.farna.dev/api/v1/deployment'
           PROD_HEALTH_URL: 'https://control.farna.dev/healthz/ready'
         run: |
+          # Clamp the configured interval below the six-hourly schedule period.
+          # The repo variable DEPLOY_INTERVAL_HOURS can be set ABOVE the period
+          # (it was 8h when the schedule landed); an interval >= the period makes
+          # the throttle skip every other tick and pushes the real deploy cadence
+          # to ~12h, which exceeds the staleness grace and reintroduces exactly
+          # the prod-staleness escalations this schedule exists to prevent. The
+          # schedule period is therefore the hard upper bound, and one hour of
+          # headroom absorbs the whole-hour floor plus a delayed tick so a
+          # throttled run can never slip a deploy a full period. The SHA gate
+          # below is the primary "is there work?" decision; this interval is only
+          # a secondary rate-limit.
+          SCHEDULE_PERIOD_HOURS=6
+          if ! [[ "$INTERVAL_HOURS" =~ ^[0-9]+$ ]] || [ "$INTERVAL_HOURS" -lt 1 ]; then
+            INTERVAL_HOURS=5
+          fi
+          if [ "$INTERVAL_HOURS" -gt $((SCHEDULE_PERIOD_HOURS - 1)) ]; then
+            echo "::warning::DEPLOY_INTERVAL_HOURS=${INTERVAL_HOURS}h is at or above the ${SCHEDULE_PERIOD_HOURS}h schedule period; clamping to $((SCHEDULE_PERIOD_HOURS - 1))h so the throttle cannot skip a scheduled tick."
+            INTERVAL_HOURS=$((SCHEDULE_PERIOD_HOURS - 1))
+          fi
+
           # Decision policy below: force_deploy bypass (first) -> the production
           # vs target-commit SHA gate (primary "is there work?") -> the in-progress
           # batching check -> the deploy/CI-fix commit bypass -> the interval
@@ -4386,7 +4409,7 @@ jobs:
     # contexts. A distinct run CONCLUSION is not available either - GitHub
     # offers no "neutral" run state we could set without failing the run,
     # and a throttled run must stay green (throttling is intentional).
-    name: "${{ needs.deploy-throttle.outputs.should_deploy == 'true' && 'Deploy throttle status: DEPLOYING (FAR-954)' || needs.deploy-throttle.outputs.should_deploy == 'false' && 'Deploy throttle status: THROTTLED - NO DEPLOY (FAR-954)' || 'Deploy throttle status: THROTTLE CHECK FAILED (FAR-954)' }}"
+    name: "${{ needs.deploy-throttle.outputs.should_deploy == 'true' && 'Deploy throttle status: DEPLOYING (FAR-954)' || needs.deploy-throttle.outputs.should_deploy == 'false' && needs.deploy-throttle.outputs.skip_reason == 'up_to_date' && 'Deploy throttle status: UP TO DATE - NO DEPLOY (SHA gate)' || needs.deploy-throttle.outputs.should_deploy == 'false' && 'Deploy throttle status: THROTTLED - NO DEPLOY (FAR-954)' || 'Deploy throttle status: THROTTLE CHECK FAILED (FAR-954)' }}"
     needs: [deploy-throttle]
     if: always()
     runs-on: ubicloud-standard-2
@@ -4553,17 +4576,30 @@ jobs:
                 ;;
             esac
             NEXT_LINE="${NEXT_DEPLOY:-unknown - see the Deploy throttle job log}"
+            # A SHA-gate up_to_date skip is NOT a throttle: production is
+            # already current, so the label "THROTTLED" is misleading. Give it
+            # its own heading/annotation; every other no-deploy reason keeps the
+            # throttle wording. The literal below is the default so the
+            # machine-readable NO DEPLOY throttle marker is always present.
+            NO_DEPLOY_HEADING="## NO DEPLOY — throttled (FAR-954)"
+            NO_DEPLOY_ANNOTATION="THROTTLED — NO DEPLOYMENT PERFORMED."
+            NO_DEPLOY_STATUS="This run was **THROTTLED** and **NO DEPLOYMENT was performed**."
+            if [ "$SKIP_REASON" = "up_to_date" ]; then
+              NO_DEPLOY_HEADING="## NO DEPLOY — production is up to date (SHA gate)"
+              NO_DEPLOY_ANNOTATION="UP TO DATE — NO DEPLOYMENT PERFORMED."
+              NO_DEPLOY_STATUS="This run was **SKIPPED (up to date)** and **NO DEPLOYMENT was performed**."
+            fi
             # ::warning:: not ::notice:: - the run is green but deployed
             # nothing, which is exactly the state that reads as success at a
             # glance. A warning-level annotation carries a yellow marker in
             # the run's annotation list; it does NOT change the run's
             # conclusion (annotations never do).
             echo "DEPLOY VERDICT: NO DEPLOY — throttled (FAR-954)."
-            echo "::warning::THROTTLED — NO DEPLOYMENT PERFORMED. ${GAP_TEXT}. Last real deploy: ${LAST_TEXT}. Reason: ${REASON} Next deploy expected: ${NEXT_LINE}. This run will conclude SUCCESS but NO deployment happened. Use workflow_dispatch force_deploy=true to deploy now."
+            echo "::warning::${NO_DEPLOY_ANNOTATION} ${GAP_TEXT}. Last real deploy: ${LAST_TEXT}. Reason: ${REASON} Next deploy expected: ${NEXT_LINE}. This run will conclude SUCCESS but NO deployment happened. Use workflow_dispatch force_deploy=true to deploy now."
             cat >> "$GITHUB_STEP_SUMMARY" <<EOF
-          ## NO DEPLOY — throttled (FAR-954)
+          ${NO_DEPLOY_HEADING}
 
-          **Status:** This run was **THROTTLED** and **NO DEPLOYMENT was performed**.
+          **Status:** ${NO_DEPLOY_STATUS}
           **Reason:** ${REASON}
           ${LAST_LINE}
           **Next deploy expected:** ${NEXT_LINE}
@@ -4629,8 +4665,8 @@ jobs:
           - **Infrastructure failures** (deploy-staging, deploy-production): routed to Branch Fixer as triage + deploy-watchdog re-dispatches + deploy-staleness-check escalates
           - **ALL deploy-stage failures** (FAR-912): `notify-deploy-failure` now fires on ANY downstream failure (pre-deploy-gate, deploy-staging, staging-e2e, deploy-production, prod-smoke) — the broad catch-all dispatch for the Branch Fixer; the per-stage notify-* jobs add stage-specific feedback
           - **Notification-only jobs** (notify-*): always succeed; their purpose IS the signal
-          - **Throttled runs** (FAR-954 / FAR-2152): when `deploy-throttle` outputs `deployed=false`, every downstream job is gated off and skipped (including `deploy-production` - its `always()` condition now requires `deployed == 'true'`). The `deploy-throttle-status` job leads the summary with `NO DEPLOY — throttled (FAR-954)`. No notification dispatches fire (nothing to fix). A throttled run still concludes SUCCESS, so never read the run conclusion as "deployed" - read `deploy-throttle.outputs.deployed` or production's build SHA.
-          - **SHA gate** (six-hourly schedule): the primary "is there work?" check. `deploy-throttle` compares production's running build SHA with origin/main HEAD; when they match it skips with `skip_reason=up_to_date` (a no-op tick costs seconds). An unreadable production/main SHA FAILS the gate loudly (never a silent skip); `force_deploy=true` bypasses it.
+          - **Throttled runs** (FAR-954 / FAR-2152): when `deploy-throttle` outputs `deployed=false`, every downstream job is gated off and skipped (including `deploy-production` - its `always()` condition now requires `deployed == 'true'`). The `deploy-throttle-status` job leads the summary with `NO DEPLOY — throttled (FAR-954)` (or `NO DEPLOY — production is up to date (SHA gate)` when the skip reason is `up_to_date`, so an already-current production is not mislabelled as throttled). No notification dispatches fire (nothing to fix). A throttled run still concludes SUCCESS, so never read the run conclusion as "deployed" - read `deploy-throttle.outputs.deployed` or production's build SHA.
+          - **SHA gate** (six-hourly schedule): the primary "is there work?" check. `deploy-throttle` compares production's running build SHA with origin/main HEAD; when they match it skips with `skip_reason=up_to_date` (a no-op tick costs seconds). An unreadable production/main SHA FAILS the gate loudly (never a silent skip); `force_deploy=true` bypasses it. The secondary interval rate-limit is CLAMPED below the six-hourly schedule period in the throttle script, so a `DEPLOY_INTERVAL_HOURS` repo variable set higher than the period cannot make the throttle skip every other tick.
 
           ### Adding a new job?
           1. If it can fail and block a deploy, ensure `notify-deploy-failure` covers it (FAR-912: this job now fires on ANY downstream failure)

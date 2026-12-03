@@ -62,7 +62,6 @@ from typing import Any, cast
 
 FAST_TIER_WORKFLOW = "CI: Fast Validation"
 APPROVER_LOGINS = {"farnalabs", "farna-reviewbot"}
-HOTFIX_LABEL = "hotfix"
 FAILED_LABEL = "merge-queue-failed"
 
 #: How many eligible PRs one run admits. The single sizing knob: the repository
@@ -388,12 +387,12 @@ def fast_tier_state(branch: str, head_sha: str) -> tuple[str, str]:
 def _label_skip_reason(labels: set) -> str | None:
     """Return why a PR carrying these labels is not a train candidate, or None.
 
-    Hold labels are enforced HERE as well as in the eligibility gate: the gate
-    only decides whether ANY PR is worth a train, so without this a held PR
-    could still be admitted on a tick another PR makes eligible. Share the
-    label set from the eligibility gate so the two can never drift.
+    Hold and hotfix labels are enforced HERE as well as in the eligibility gate:
+    the gate only decides whether ANY PR is worth a train, so without this a
+    held PR could still be admitted on a tick another PR makes eligible. Share
+    the label constants from the eligibility gate so the two can never drift.
     """
-    if HOTFIX_LABEL in labels:
+    if eligibility.HOTFIX_LABEL in labels:
         return "carries the hotfix label (a hotfix is not a train candidate)"
     if labels & eligibility.HELD_LABELS:
         return "carries a hold label (manual-delivery / Branch Fixer escalation)"

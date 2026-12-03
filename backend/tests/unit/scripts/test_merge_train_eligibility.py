@@ -118,6 +118,12 @@ def test_eligible_pr_numbers_excludes_a_held_pr() -> None:
     assert not eligibility.eligible_pr_numbers([_pr(1, labels=["manual-delivery"])])
 
 
+def test_eligible_pr_numbers_excludes_a_hotfix_pr() -> None:
+    """A hotfix is not a train candidate (admission skips it); the gate must too,
+    or a hotfix-only PR launches a train that admits nothing."""
+    assert not eligibility.eligible_pr_numbers([_pr(1, labels=[eligibility.HOTFIX_LABEL])])
+
+
 def test_eligible_pr_numbers_excludes_a_draft() -> None:
     assert not eligibility.eligible_pr_numbers([_pr(1, draft=True)])
 
