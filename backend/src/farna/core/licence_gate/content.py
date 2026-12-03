@@ -141,7 +141,7 @@ AGENT: dict[str, Any] = {
         },
     },
     "output_schema_json": VERDICT_SCHEMA,
-    "tags": ["licence", "license", "compliance", "dependencies", "gate", "security", "library"],
+    "tags": ["licence", "license", "compliance", "dependencies", "security", "library"],
     "version": "1.0.0",
     "author": AUTHOR,
 }
@@ -157,7 +157,7 @@ PIPELINE: dict[str, Any] = {
     ),
     "version": "1.0.0",
     "author": AUTHOR,
-    "tags": ["licence", "license", "compliance", "dependencies", "gate", "security", "pipeline_template"],
+    "tags": ["licence", "license", "compliance", "dependencies", "security", "pipeline_template"],
     "agents": [
         {
             "name": AGENT["name"],
@@ -206,7 +206,7 @@ COLLECTION: dict[str, Any] = {
     ),
     "version": "1.0.0",
     "author": AUTHOR,
-    "tags": ["library_collection", "licence", "license", "compliance", "dependencies", "gate", "security", "quick-start"],
+    "tags": ["library_collection", "licence", "license", "compliance", "dependencies", "security", "quick-start"],
     "trust_header": {"source": "modulo", "verified": True},
     "manifest_pins": [
         {"slug": AGENT_SLUG, "version": "1.0"},
