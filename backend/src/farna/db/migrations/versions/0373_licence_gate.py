@@ -64,6 +64,11 @@ END $$;
 
 _APP_ROLES: tuple[str, ...] = ("farna_control_app", "farna_control_system")
 
+# Repeated DDL literals: one definition each (Sonar S1192). Values are
+# unchanged, so the emitted DDL is byte-for-byte equivalent.
+_UUID_DEFAULT_SQL = "gen_random_uuid()"
+_COLLECTION_INSTALL_INSTALL_ID = "collection_install.install_id"
+
 
 def _grant(table: str) -> None:
     for role in _APP_ROLES:
@@ -73,7 +78,7 @@ def _grant(table: str) -> None:
 def upgrade() -> None:
     op.create_table(
         "licence_gate_baselines",
-        sa.Column("id", sa.Uuid(), server_default=sa.text("gen_random_uuid()"), nullable=False),
+        sa.Column("id", sa.Uuid(), server_default=sa.text(_UUID_DEFAULT_SQL), nullable=False),
         sa.Column("collection_install_id", sa.Uuid(), nullable=False),
         sa.Column("accepted_by_account_id", sa.Uuid(), nullable=False),
         sa.Column("accepted_by_identity", sa.String(length=320), nullable=False),
@@ -86,7 +91,7 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id", name="pk_licence_gate_baselines"),
         sa.ForeignKeyConstraint(
             ["collection_install_id"],
-            ["collection_install.install_id"],
+            [_COLLECTION_INSTALL_INSTALL_ID],
             ondelete="CASCADE",
             name="fk_licence_gate_baselines_collection_install_id",
         ),
@@ -102,7 +107,7 @@ def upgrade() -> None:
 
     op.create_table(
         "licence_gate_waivers",
-        sa.Column("id", sa.Uuid(), server_default=sa.text("gen_random_uuid()"), nullable=False),
+        sa.Column("id", sa.Uuid(), server_default=sa.text(_UUID_DEFAULT_SQL), nullable=False),
         sa.Column("baseline_id", sa.Uuid(), nullable=True),
         sa.Column("collection_install_id", sa.Uuid(), nullable=False),
         sa.Column("kind", sa.String(length=20), nullable=False),
@@ -127,7 +132,7 @@ def upgrade() -> None:
         ),
         sa.ForeignKeyConstraint(
             ["collection_install_id"],
-            ["collection_install.install_id"],
+            [_COLLECTION_INSTALL_INSTALL_ID],
             ondelete="CASCADE",
             name="fk_licence_gate_waivers_collection_install_id",
         ),
@@ -150,7 +155,7 @@ def upgrade() -> None:
 
     op.create_table(
         "licence_gate_verdicts",
-        sa.Column("id", sa.Uuid(), server_default=sa.text("gen_random_uuid()"), nullable=False),
+        sa.Column("id", sa.Uuid(), server_default=sa.text(_UUID_DEFAULT_SQL), nullable=False),
         sa.Column("collection_install_id", sa.Uuid(), nullable=False),
         sa.Column("policy_version", sa.String(length=64), nullable=False),
         sa.Column("verdict", sa.String(length=10), nullable=False),
@@ -165,7 +170,7 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id", name="pk_licence_gate_verdicts"),
         sa.ForeignKeyConstraint(
             ["collection_install_id"],
-            ["collection_install.install_id"],
+            [_COLLECTION_INSTALL_INSTALL_ID],
             ondelete="CASCADE",
             name="fk_licence_gate_verdicts_collection_install_id",
         ),
