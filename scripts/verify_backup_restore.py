@@ -17,14 +17,13 @@ Postgres and proves the whole self-hosted disaster-recovery loop:
      restore path vacuous)
   6. ``farna-control backup`` -> pg_dump + checkpoint JSON exports + manifest, then
      assert ALL six artefacts exist and ``database.sql`` is non-empty
-  7. ``farna-control restore`` that backup into the second, empty database
+  7. ``farna-control restore`` that backup into the second, empty database,
+     pointed at the least-privilege application role via ``--app-db-url``
   8. assert the seeded rows AND the three seeded checkpoint rows survived the
      restore, then assert ``farna_control_app``'s runtime role posture directly
      (NOBYPASSRLS + the expected grants) as the restore's own posture step left
-     it — that step resolves the application role from ``$DATABASE_URL``, so
-     the gate runs with ``$DATABASE_URL`` naming the app role; the posture is
-     deliberately broken before the restore, so the assertion can only pass if
-     the restore actually re-applied it
+     it; the posture is deliberately broken before the restore, so the
+     assertion can only pass if the restore actually re-applied it
   9. ``alembic downgrade -1`` on the restored DB, assert it moved OFF head and
      the seeded rows are still there
  10. ``alembic upgrade heads`` again, assert it is back at head with the seeded
@@ -44,7 +43,12 @@ Postgres and proves the whole self-hosted disaster-recovery loop:
 
 Every step failure exits non-zero: no step is reported as having run unless
 it ran, and the downgrade/upgrade steps assert the recorded revision actually
-moved rather than trusting that the command was not skipped.
+moved rather than trusting that the command was not skipped. The gate also
+keeps a step LEDGER: each leg is recorded only after it COMPLETES, and the
+final success line is printed only when every leg in ``_LEGS`` ran. A leg that
+is skipped (a conditional branch, an early return, a future edit) fails the
+gate naming what never ran - a gate that reports success while skipping its
+verification is worse than a failure.
 
 Usage
 -----
@@ -60,11 +64,11 @@ worktree-unique-port principle the local e2e harness applies::
     PORT=$(docker port "$NAME" 5432/tcp | tail -1 | sed 's/.*://')
 
     # Production-shaped split (see docs/operations/backup.md for the full,
-    # runnable command): set DATABASE_URL to the least-privilege application
-    # role the restore's posture step configures - its fixed scratch password
-    # is `_APP_ROLE_PASSWORD` in this file - and pass the privileged
-    # cluster/database administration connection explicitly with
-    # --database-url.
+    # runnable command): pass the privileged cluster/database administration
+    # connection with --database-url, and point DATABASE_URL at the
+    # least-privilege application role (Settings still requires the variable).
+    # The script also derives that application role itself and passes it with
+    # --app-db-url, so the posture leg does not depend on the ambient value.
     uv run --project backend python scripts/verify_backup_restore.py \\
         --database-url postgresql://farna_control_test:farna_control_test@localhost:$PORT/farna_control_test
 
@@ -84,16 +88,21 @@ suffix (``_test``, ``_src``, ``_restored``, ...), or ``--allow-role-reset`` is
 passed. Only ever point it at a dedicated throwaway server.
 
 ``--database-url`` is the privileged administration URL this gate uses for
-cluster and database work (it defaults to ``$DATABASE_URL``); ``$DATABASE_URL``
-is the application-role URL the restore's posture step resolves. Run the split
-above so the two are not the same role. ``pg_dump`` and ``psql``
-(major version >= the server's) must be on ``PATH``: ``farna-control backup`` and
-``farna-control restore`` shell out to them.
+cluster and database work (it defaults to ``$DATABASE_URL``); the APPLICATION
+role the restore's posture step configures is passed explicitly with
+``--app-db-url`` (it is ``_APP_ROLE`` on the same host, never the admin URL),
+so the posture leg always exercises a production-shaped least-privilege role
+even if ``$DATABASE_URL`` is unset or names the wrong role. ``DATABASE_URL``
+itself must still be set (Settings requires it) and should name the application
+role. ``pg_dump`` and ``psql`` (major version >= the server's) must be on
+``PATH``: ``farna-control backup`` and ``farna-control restore`` shell out to
+them.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import ipaddress
 import json
@@ -103,9 +112,10 @@ import shutil
 import sys
 import tempfile
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import unquote, urlparse, urlunparse
 
 import psycopg
 from alembic import command as alembic_command
@@ -197,6 +207,94 @@ def _db_name(url: str) -> str:
 
 def _base_db_name(url: str) -> str:
     return _db_name(url) or "farna_control_test"
+
+
+def _url_role(url: str) -> str:
+    """The role (URL username) of a Postgres URL, or "" when it has none."""
+    return unquote(urlparse(url).username or "")
+
+
+def _app_role_url(admin_url: str) -> str:
+    """The least-privilege application role's URL on the same host as *admin_url*.
+
+    The restore's posture step resolves the APPLICATION role from
+    ``--app-db-url`` (else ``$DATABASE_URL``) - never from the admin connection
+    it writes through, which is legitimately a different, privileged role. The
+    gate passes this URL explicitly so the posture leg always exercises the
+    production-shaped least-privilege role, even if the ambient ``DATABASE_URL``
+    is unset or names the wrong role.
+    """
+    parsed = urlparse(admin_url)
+    netloc = f"{_APP_ROLE}:{_APP_ROLE_PASSWORD}@{parsed.hostname or ''}"
+    if parsed.port is not None:
+        netloc += f":{parsed.port}"
+    return urlunparse(parsed._replace(netloc=netloc))
+
+
+# -- Step ledger ------------------------------------------------------------
+#
+# Every leg the gate claims to verify, in execution order. The gate's final
+# success line is printed only when every one of these recorded COMPLETION: a
+# leg that is skipped (a conditional branch, an early return, a future edit)
+# leaves the ledger short and fails the gate, naming the legs that never ran.
+# A gate that reports success while skipping its verification is worse than a
+# failure, so a skipped leg must be loud.
+_LEGS: tuple[tuple[str, str], ...] = (
+    ("databases", "Resetting the scratch source/restored databases"),
+    ("roles", "Provisioning the runtime roles the migration chain requires"),
+    ("upgrade", "alembic upgrade heads from scratch"),
+    ("seed", "Seeding representative data through the ORM"),
+    ("checkpoints", "Creating the LangGraph checkpoint tables (as app startup does)"),
+    ("backup", "Running 'farna-control backup'"),
+    ("restore", "Running 'farna-control restore' into the empty database"),
+    ("integrity", "Asserting data integrity and the runtime role posture after restore"),
+    ("downgrade", "alembic downgrade -1 on the restored database"),
+    ("re-upgrade", "alembic upgrade heads again"),
+    ("forward-drift", "Restoring a pre-upgrade snapshot over a FORWARD-migrated schema (FAR-2763)"),
+)
+
+
+class _GateLedger:
+    """Records which legs actually COMPLETED, so an unexecuted leg cannot pass.
+
+    Every leg runs inside :meth:`leg`; the key is recorded only after the body
+    returns, so a leg that raises is never counted either. :meth:`assert_all_ran`
+    fails the gate (non-zero) and names every leg that never completed, which is
+    what stops a future conditional skip from reporting success.
+    """
+
+    def __init__(self, legs: tuple[tuple[str, str], ...] = _LEGS) -> None:
+        self._titles = dict(legs)
+        self._order = tuple(key for key, _ in legs)
+        self._completed: list[str] = []
+
+    def __len__(self) -> int:
+        return len(self._order)
+
+    @contextlib.contextmanager
+    def leg(self, key: str) -> Iterator[None]:
+        """Run one leg, marking it complete only if its body returns."""
+        if key not in self._titles:
+            _fail(f"unknown gate leg {key!r} - it is not in the gate's leg ledger")
+        index = self._order.index(key) + 1
+        print(f"[{index}/{len(self)}] {self._titles[key]}")
+        yield
+        if key in self._completed:
+            _fail(f"gate leg {key!r} completed twice - the step ledger is corrupted")
+        self._completed.append(key)
+        print(f"[{index}/{len(self)}] PASSED: {self._titles[key]}")
+
+    def assert_all_ran(self) -> None:
+        """Fail unless every expected leg completed."""
+        missing = [key for key in self._order if key not in self._completed]
+        if not missing:
+            print(f"\nAll {len(self)} gate legs executed and passed.")
+            return
+        names = ", ".join(f"{self._order.index(key) + 1}/{len(self)} {key!r} ({self._titles[key]})" for key in missing)
+        _fail(
+            f"only {len(self._completed)}/{len(self)} gate legs executed - verification was SKIPPED for: {names}. "
+            "A leg that does not run must fail the gate, never be counted as verified."
+        )
 
 
 # -- Role-reset guard -------------------------------------------------------
@@ -713,7 +811,7 @@ def _assert_forward_drift_reverted(database_url: str) -> None:
     print(f"      forward-drift object public.{_DRIFT_PROBE_TABLE} is gone")
 
 
-def _restore_pre_upgrade_snapshot(database_url: str, drift_snapshot: Path) -> None:
+def _restore_pre_upgrade_snapshot(database_url: str, app_url: str, drift_snapshot: Path) -> None:
     """Replay the earlier-revision snapshot over the forward-migrated database."""
     _invoke_cli(
         [
@@ -721,6 +819,9 @@ def _restore_pre_upgrade_snapshot(database_url: str, drift_snapshot: Path) -> No
             str(drift_snapshot),
             "--db-url",
             database_url,
+            # The application role the restore's posture step configures.
+            "--app-db-url",
+            app_url,
             "--yes",
             # The compose recovery's own identity guard: the target is AHEAD of
             # the snapshot, which must take the documented rollback branch
@@ -896,123 +997,147 @@ def main(argv: list[str] | None = None) -> int:
     head = _head_revision()
     parent = _parent_revision(head)
 
+    # FAR-2799: the restore's posture leg must be pointed at the LEAST-PRIVILEGE
+    # application role, never at the privileged admin connection the gate
+    # writes through. Pass it explicitly rather than trusting the ambient
+    # DATABASE_URL alone, and refuse a configuration that collapses the two
+    # roles - that wiring is the defect this gate exists to catch (the posture
+    # path then "configures" the superuser as the app role).
+    app_url = _app_role_url(database_url)
+    if _url_role(database_url) == _APP_ROLE:
+        _fail(
+            f"--database-url resolves to the application role {_APP_ROLE!r}; the gate needs a privileged admin connection "
+            "there and a separate least-privilege application role for the restore's posture step."
+        )
+
     print("=== FAR-19 backup / restore + upgrade gate ===")
     print(f"server: {database_url.split('@')[-1]}")
+    print(f"admin role: {_url_role(database_url)} / application role: {_url_role(app_url)}")
     print(f"head revision: {head}\n")
 
-    print(f"[1/11] Resetting scratch databases '{source_name}' / '{restored_name}'")
-    _drop_database(maintenance, source_name)
-    _drop_database(maintenance, restored_name)
-    _create_database(maintenance, source_name)
-    _create_database(maintenance, restored_name)
+    ledger = _GateLedger()
 
-    print("[2/11] Provisioning the runtime roles the migration chain requires")
-    _provision_roles(maintenance)
+    with ledger.leg("databases"):
+        print(f"      '{source_name}' / '{restored_name}'")
+        _drop_database(maintenance, source_name)
+        _drop_database(maintenance, restored_name)
+        _create_database(maintenance, source_name)
+        _create_database(maintenance, restored_name)
 
-    print(f"[3/11] alembic upgrade heads from scratch on '{source_name}'")
-    _run_alembic(source_url, "upgrade", "heads")
-    current = _current_revision(source_url)
-    if current != head:
-        _fail(f"upgrade heads left the database at {current}, expected {head}")
-    print(f"      at head: {current}")
+    with ledger.leg("roles"):
+        _provision_roles(maintenance)
 
-    print("[4/11] Seeding representative data through the ORM")
-    expected = _seed_data(source_url)
+    with ledger.leg("upgrade"):
+        print(f"      on '{source_name}'")
+        _run_alembic(source_url, "upgrade", "heads")
+        current = _current_revision(source_url)
+        if current != head:
+            _fail(f"upgrade heads left the database at {current}, expected {head}")
+        print(f"      at head: {current}")
+
+    with ledger.leg("seed"):
+        expected = _seed_data(source_url)
     print(f"      pipeline {expected['pipeline']} / run {expected['run']}")
 
-    print("[5/11] Creating the LangGraph checkpoint tables (as app startup does)")
-    _create_checkpoint_tables(source_url)
-    _seed_checkpoint_rows(source_url, expected)
-    _assert_checkpoint_rows(source_url, expected, "after seeding")
+    with ledger.leg("checkpoints"):
+        _create_checkpoint_tables(source_url)
+        _seed_checkpoint_rows(source_url, expected)
+        _assert_checkpoint_rows(source_url, expected, "after seeding")
 
-    print(f"[6/11] Running 'farna-control backup' on '{source_name}'")
-    _ensure_settings_env()
     backup_dir = Path(tempfile.mkdtemp(prefix="modulo-dr-gate-"))
-    _invoke_cli(["backup", "--db-url", source_url, "--output-dir", str(backup_dir)])
-    _assert_backup_artefacts(backup_dir)
+    with ledger.leg("backup"):
+        print(f"      on '{source_name}'")
+        _ensure_settings_env()
+        _invoke_cli(["backup", "--db-url", source_url, "--output-dir", str(backup_dir)])
+        _assert_backup_artefacts(backup_dir)
 
-    print(f"[7/11] Running 'farna-control restore' into empty database '{restored_name}'")
-    # Roles are cluster-scoped and absent from the dump, so break farna_control_app's
-    # posture here: step 8's assertion must prove the posture path repairs it.
-    _break_app_role_posture(database_url)
-    # The target is a scratch database created empty moments ago, so the
-    # pre-restore safety dump protects nothing and would litter the checkout
-    # with `pre-restore-dump-*` directories on every run.
-    _invoke_cli(
-        [
-            "restore",
-            str(backup_dir),
-            "--db-url",
-            restored_url,
-            "--yes",
-            "--no-safety-dump",
-        ]
-    )
+    with ledger.leg("restore"):
+        print(f"      into empty database '{restored_name}'")
+        # Roles are cluster-scoped and absent from the dump, so break
+        # farna_control_app's posture here: the integrity leg's assertion must prove
+        # the restore's own posture path repairs it.
+        _break_app_role_posture(database_url)
+        # The target is a scratch database created empty moments ago, so the
+        # pre-restore safety dump protects nothing and would litter the checkout
+        # with `pre-restore-dump-*` directories on every run.
+        _invoke_cli(
+            [
+                "restore",
+                str(backup_dir),
+                "--db-url",
+                restored_url,
+                # The application role the restore's posture step configures.
+                "--app-db-url",
+                app_url,
+                "--yes",
+                "--no-safety-dump",
+            ]
+        )
 
-    print("[8/11] Asserting data integrity after restore")
-    _assert_integrity(restored_url, expected, "after restore")
-    _assert_checkpoint_rows(restored_url, expected, "after restore")
-    # The restore applies the posture itself: it resolves the application role
-    # from $DATABASE_URL (which this gate runs with set to the app role) and its
-    # posture step fails the restore outright on error. Assert the end state it
-    # left, with no manual re-run in between, so a regression in that step is
-    # caught here rather than masked.
-    _assert_restore_posture(restored_url)
+    with ledger.leg("integrity"):
+        _assert_integrity(restored_url, expected, "after restore")
+        _assert_checkpoint_rows(restored_url, expected, "after restore")
+        # The restore applies the posture itself, and its posture step fails the
+        # restore outright on error. Assert the end state it left, with no
+        # manual re-run in between, so a regression in that step is caught here
+        # rather than masked.
+        _assert_restore_posture(restored_url)
 
-    print(f"[9/11] alembic downgrade -1 on the restored database (expect {parent})")
-    _run_alembic(restored_url, "downgrade", "-1")
-    downgraded = _current_revision(restored_url)
-    if downgraded == head:
-        _fail(f"downgrade -1 left the database at head ({head}) - the downgrade was skipped")
-    if downgraded != parent:
-        _fail(f"downgrade -1 landed on {downgraded}, expected {parent}")
-    print(f"      now at: {downgraded}")
-    _assert_integrity(restored_url, expected, "after downgrade")
-    _assert_checkpoint_rows(restored_url, expected, "after downgrade")
+    with ledger.leg("downgrade"):
+        print(f"      on the restored database (expect {parent})")
+        _run_alembic(restored_url, "downgrade", "-1")
+        downgraded = _current_revision(restored_url)
+        if downgraded == head:
+            _fail(f"downgrade -1 left the database at head ({head}) - the downgrade was skipped")
+        if downgraded != parent:
+            _fail(f"downgrade -1 landed on {downgraded}, expected {parent}")
+        print(f"      now at: {downgraded}")
+        _assert_integrity(restored_url, expected, "after downgrade")
+        _assert_checkpoint_rows(restored_url, expected, "after downgrade")
 
-    print("[10/11] alembic upgrade heads again, back to head")
-    _run_alembic(restored_url, "upgrade", "heads")
-    upgraded = _current_revision(restored_url)
-    if upgraded != head:
-        _fail(f"re-upgrade landed on {upgraded}, expected {head}")
-    print(f"      now at: {upgraded}")
-    _assert_integrity(restored_url, expected, "after downgrade/upgrade")
-    _assert_checkpoint_rows(restored_url, expected, "after downgrade/upgrade")
+    with ledger.leg("re-upgrade"):
+        _run_alembic(restored_url, "upgrade", "heads")
+        upgraded = _current_revision(restored_url)
+        if upgraded != head:
+            _fail(f"re-upgrade landed on {upgraded}, expected {head}")
+        print(f"      now at: {upgraded}")
+        _assert_integrity(restored_url, expected, "after downgrade/upgrade")
+        _assert_checkpoint_rows(restored_url, expected, "after downgrade/upgrade")
 
-    print(
-        "[11/11] Restoring a pre-upgrade snapshot over a FORWARD-migrated schema "
-        "(snapshot's schema state at N, target at N+1 plus an FK onto an existing PK — FAR-2763)"
-    )
     drift_snapshot = Path(tempfile.mkdtemp(prefix="farna-dr-gate-upgrade-"))
     try:
-        # An upgrade snapshots the database BEFORE it migrates, so the snapshot
-        # must genuinely be behind the schema the restore replays over: step
-        # back one revision, snapshot, then migrate forward again.
-        _run_alembic(source_url, "downgrade", "-1")
-        snapshot_revision = _current_revision(source_url)
-        if snapshot_revision != parent:
-            _fail(f"the pre-upgrade snapshot would be taken at {snapshot_revision}, expected {parent}")
-        _invoke_cli(["backup", "--db-url", source_url, "--output-dir", str(drift_snapshot)])
-        _assert_backup_artefacts(drift_snapshot)
-        _run_alembic(source_url, "upgrade", "heads")
-        if _current_revision(source_url) != head:
-            _fail("the source database did not return to head before the forward-drift restore")
-        _add_forward_drift_object(source_url)
-        _mark_post_snapshot_row(source_url)
+        with ledger.leg("forward-drift"):
+            # An upgrade snapshots the database BEFORE it migrates, so the
+            # snapshot must genuinely be behind the schema the restore replays
+            # over: step back one revision, snapshot, then migrate forward again.
+            _run_alembic(source_url, "downgrade", "-1")
+            snapshot_revision = _current_revision(source_url)
+            if snapshot_revision != parent:
+                _fail(f"the pre-upgrade snapshot would be taken at {snapshot_revision}, expected {parent}")
+            _invoke_cli(["backup", "--db-url", source_url, "--output-dir", str(drift_snapshot)])
+            _assert_backup_artefacts(drift_snapshot)
+            _run_alembic(source_url, "upgrade", "heads")
+            if _current_revision(source_url) != head:
+                _fail("the source database did not return to head before the forward-drift restore")
+            _add_forward_drift_object(source_url)
+            _mark_post_snapshot_row(source_url)
 
-        _restore_pre_upgrade_snapshot(source_url, drift_snapshot)
+            _restore_pre_upgrade_snapshot(source_url, app_url, drift_snapshot)
 
-        restored_to = _current_revision(source_url)
-        if restored_to != parent:
-            _fail(f"the forward-drift restore left the database at {restored_to}, expected the snapshot's {parent}")
-        _assert_integrity(source_url, expected, "after forward-drift restore")
-        _assert_checkpoint_rows(source_url, expected, "after forward-drift restore")
-        _assert_forward_drift_reverted(source_url)
-        if not list(drift_snapshot.glob(_SAFETY_DUMP_GLOB)):
-            _fail("the forward-drift restore took no pre-restore safety dump of the database it overwrote")
-        print("      pre-restore safety dump written; the snapshot replayed over the later schema")
+            restored_to = _current_revision(source_url)
+            if restored_to != parent:
+                _fail(f"the forward-drift restore left the database at {restored_to}, expected the snapshot's {parent}")
+            _assert_integrity(source_url, expected, "after forward-drift restore")
+            _assert_checkpoint_rows(source_url, expected, "after forward-drift restore")
+            _assert_forward_drift_reverted(source_url)
+            if not list(drift_snapshot.glob(_SAFETY_DUMP_GLOB)):
+                _fail("the forward-drift restore took no pre-restore safety dump of the database it overwrote")
+            print("      pre-restore safety dump written; the snapshot replayed over the later schema")
     finally:
         shutil.rmtree(drift_snapshot, ignore_errors=True)
+
+    # A leg that never ran must fail the gate, never be counted as verified.
+    ledger.assert_all_ran()
 
     if not args.keep_databases:
         _drop_database(maintenance, source_name)
