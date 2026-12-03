@@ -1047,6 +1047,44 @@ async def test_handle_webhook_preserves_push_mode_under_payload_mapping() -> Non
     assert router({"run_context": {"input": called_payload}}) == b.NODE_PUSH_NEW
 
 
+async def test_handle_webhook_strips_a_mapped_push_mode_without_a_top_level_one() -> None:
+    """A ``payload_mapping`` cannot forge the ``push_mode`` privilege switch.
+
+    ``push_mode`` is only trusted from the validated top-level payload field.
+    When the source has no top-level ``push_mode``, a mapping that targets
+    ``push_mode`` from an untrusted field must not smuggle ``new_branch`` into
+    the run input (no authentication check, no audit line).
+    """
+    mapping = {"action": "action", "pr_num": "number", "push_mode": "mode"}
+    trigger = _make_trigger(payload_mapping=mapping)
+    session = _make_session(trigger=trigger, active_run_count=0)
+    raw_payload = {**_RAW_PAYLOAD, "mode": "new_branch"}
+
+    run_mock = MagicMock()
+    run_mock.id = uuid.uuid4()
+
+    with (
+        patch("farna.core.trigger_engine.create_run", return_value=run_mock) as mock_create,
+        patch("farna.core.trigger_engine.time.time", return_value=_VALID_TS),
+    ):
+        await TriggerEngine().handle_webhook(
+            session,
+            trigger_id=trigger.id,
+            org_id=_ORG,
+            raw_body=_RAW_BODY,
+            raw_payload=raw_payload,
+            hmac_signature=None,
+            modulo_timestamp=str(_VALID_TS),
+            snapshot_id=_SNAP,
+        )
+
+    called_payload = mock_create.call_args.kwargs["input_payload"]
+    assert called_payload == {"action": "opened", "pr_num": 42}
+
+    router = make_router_node_fn({"rules": b.build_push_mode_router_rules()}, node_id="guard")
+    assert router({"run_context": {"input": called_payload}}) == b.NODE_COMMIT_SAME
+
+
 # ---------------------------------------------------------------------------
 # TriggerEngine.handle_webhook — validation failures
 # ---------------------------------------------------------------------------

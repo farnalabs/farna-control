@@ -445,6 +445,18 @@ class TestFootprintRouter:
         assert routed == b.NODE_ESCALATE_FOOTPRINT
         assert not b.evaluate_scoped_changes([path], b.FailureClass.LINT).allowed
 
+    @pytest.mark.parametrize("path", b.FORBIDDEN_PATH_SEGMENTS, ids=list(b.FORBIDDEN_PATH_SEGMENTS))
+    def test_a_bare_forbidden_segment_path_routes_to_escalation(self, path: str) -> None:
+        """A path that is exactly a forbidden segment name drifts no longer.
+
+        ``is_forbidden_path`` matches a bare segment (``node_modules``); the
+        router predicate must reach the same verdict, not only for rooted or
+        nested forms.
+        """
+        assert b.is_forbidden_path(path)
+        routed = _run_router(b.build_footprint_guard_rules(), _change_state(b.FailureClass.LINT, [path]))
+        assert routed == b.NODE_ESCALATE_FOOTPRINT
+
     def test_authored_product_map_build_docs_are_not_generated_output(self) -> None:
         path = "docs/product-map/build/dashboard.md"
         routed = _run_router(b.build_footprint_guard_rules(), _change_state(b.FailureClass.LINT, [path]))

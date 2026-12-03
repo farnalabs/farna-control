@@ -430,10 +430,15 @@ def _carry_push_mode(source: dict[str, Any], mapped: dict[str, Any]) -> dict[str
     router fall back to ``same_branch`` while the audit line records the
     requested ``new_branch``. Stamp the validated value onto the mapped payload
     after mapping, overriding any mapped value so a mapping cannot forge it.
+    When the source carries no validated top-level ``push_mode``, any mapped
+    ``push_mode`` is stripped so a ``payload_mapping`` cannot forge the switch
+    from an untrusted field.
     """
     requested = extract_push_mode(source)
     if requested is not None:
         mapped[PUSH_MODE_KEY] = requested.value
+    else:
+        mapped.pop(PUSH_MODE_KEY, None)
     return mapped
 
 

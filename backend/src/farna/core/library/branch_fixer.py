@@ -537,15 +537,16 @@ def _forbidden_path_guard() -> str:
     """JMESPath guard: the changed paths include a vendored/generated file.
 
     Mirrors :func:`is_forbidden_path` from the same tables: a forbidden
-    directory name matches as a path segment at any depth (root or nested), and
-    the documented authored ``build`` group is exempt, so the Python predicate
-    and the router cannot disagree.
+    directory name matches as a path segment at any depth (root or nested, and
+    as the whole path), and the documented authored ``build`` group is exempt,
+    so the Python predicate and the router cannot disagree.
     """
     clauses: list[str] = []
     for segment in FORBIDDEN_PATH_SEGMENTS:
+        bare_literal = _jm_literal(segment)
         root_literal = _jm_literal(f"{segment}/")
         nested_literal = _jm_literal(f"/{segment}/")
-        clauses.append(f"starts_with(lower(@), {root_literal}) || contains(lower(@), {nested_literal})")
+        clauses.append(f"lower(@) == {bare_literal} || starts_with(lower(@), {root_literal}) || contains(lower(@), {nested_literal})")
     matches = " || ".join(clauses)
     exempt = " || ".join(f"starts_with(lower(@), {_jm_literal(prefix)})" for prefix in FORBIDDEN_PATH_EXEMPT_PREFIXES)
     predicate = f"({matches}) && !(({exempt}))" if exempt else f"({matches})"
