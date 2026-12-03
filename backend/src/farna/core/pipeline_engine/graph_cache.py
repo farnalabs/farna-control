@@ -39,6 +39,7 @@ from farna.core.pipeline_engine.jmespath_eval import compile_jmespath, evaluate_
 from farna.core.pipeline_engine.node_runner import (
     make_connector_fn,
     make_hitl_review_fn,
+    make_licence_gate_fn,
     make_manual_node_fn,
     make_node_fn,
     make_router_node_fn,
@@ -160,6 +161,9 @@ _GRAPH_NODE_FIELDS = frozenset(
         "watch_globs",
         "router_config",
         "hitl_config",
+        # FAR-2935: licence-gate node config (run-input key names).
+        "manifest_input_key",
+        "licence_inventory_input_key",
         "policy_gate",
         "fan_out",
         "collect",
@@ -949,7 +953,7 @@ def _make_node_fn(
     max_input_length: int | None = node_def.get("max_input_length")
     token_budget: int | None = node_def.get("token_budget")
 
-    if node_type not in ("agent", "manual", "connector", "dispatch", "sandbox_agent", "router", "hitl"):
+    if node_type not in ("agent", "manual", "connector", "dispatch", "sandbox_agent", "router", "hitl", "licence_gate"):
         raise ValueError(f"Unknown node_type {node_type!r} for node {node_id!r}")
 
     connector_binding = node_def.get("connector_binding")
@@ -976,6 +980,11 @@ def _make_node_fn(
             single_sandbox_node=single_sandbox_node,
             pipeline_stdout_retention_config=pipeline_stdout_retention_config,
         )
+    if node_type == "licence_gate":
+        # FAR-2935: a deterministic, model-free policy gate. It reads the run's
+        # manifest snapshot, evaluates the versioned policy + baseline waivers
+        # (recording the verdict) and raises when the verdict blocks.
+        return make_licence_gate_fn(node_def, timeout=timeout)
     # The ONE routing predicate, shared with ``connector_binding_operation`` /
     # ``node_fires_dispatch_job`` (connectors.base): a binding is routed to the
     # connector unless this node type builds its own node function first

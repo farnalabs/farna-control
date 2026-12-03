@@ -17,6 +17,8 @@ const NODE_FIELDS = new Set([
   'delivery_sentinel', 'single_pr_per_run', 'env_vars', 'context_files', 'timeout_seconds',
   'output_schema_json', 'schema_profile', 'description', 'stall_timeout_seconds', 'enable_heartbeat',
   'watch_log_path', 'stdout_percentage_delta', 'watch_globs', 'router_config', 'hitl_config', 'policy_gate',
+  // FAR-2935: licence_gate node run-input key overrides (engine defaults them).
+  'manifest_input_key', 'licence_inventory_input_key',
   'fan_out', 'collect', 'aggregate', 'join_partial_policy', 'inputs', 'outputs', 'stdout_retention_mode',
   'stdout_max_bytes', 'workspace_inputs', 'await_completion', 'wait_timeout',
   'routing_mode', 'default_target', 'execution_metadata', 'max_input_length', 'token_budget',
@@ -34,7 +36,7 @@ const EDGE_FIELDS = new Set([
   'source_port', 'target_port', 'default_target', 'max_iterations', 'routing_label',
   'source', 'target', 'type',
 ])
-const NODE_TYPES = new Set(['agent', 'manual', 'composite', 'sandbox_agent', 'router', 'hitl', 'join', 'dispatch', 'connector'])
+const NODE_TYPES = new Set(['agent', 'manual', 'composite', 'sandbox_agent', 'router', 'hitl', 'join', 'dispatch', 'connector', 'licence_gate'])
 // Edge types mirror the backend write model exactly. 'llm' is a node
 // routing_mode, not an edge type: the compiler derives LLM branching from the
 // source node and the API rejects an edge_type of 'llm' with a 422.

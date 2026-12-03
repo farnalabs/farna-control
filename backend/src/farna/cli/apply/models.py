@@ -462,6 +462,11 @@ class ApplyGraphNode(StdoutRetentionValidatorMixin, BaseModel):
         # FAR-2089: a query/write node whose whole job is its connector_binding
         # (the API node model accepts it; the declarative front-end must agree).
         "connector",
+        # FAR-2935: the deterministic licence/dependency gate node (API
+        # PipelineGraphNode twin). The engine has run this type since the gate
+        # landed; the declarative front-end must accept it so an installed
+        # pipeline can be exported and re-applied.
+        "licence_gate",
     ] = "agent"
     agent: str | None = None
     position: ApplyGraphPosition
@@ -520,6 +525,13 @@ class ApplyGraphNode(StdoutRetentionValidatorMixin, BaseModel):
     watch_globs: list[str] = Field(default_factory=list)
     router_config: dict[str, Any] | None = None
     hitl_config: dict[str, Any] | None = None
+    # FAR-2935: licence_gate node input-key config (API PipelineGraphNode twin).
+    # Declared here so the CLI accepts the declarative keys (and so the
+    # mirror-field drift alarm in test_apply_models stays green); the executor
+    # normalises the payload through the REAL API node model, which applies the
+    # length/round-trip rules.
+    manifest_input_key: str | None = Field(default=None, max_length=128)
+    licence_inventory_input_key: str | None = Field(default=None, max_length=128)
     # FAR-1109: node-attached policy gate (API PipelineGraphNode twin).
     # Declared here so the CLI accepts the declarative block (and so the
     # mirror-field drift alarm in test_apply_models stays green); the executor
