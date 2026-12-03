@@ -40,6 +40,7 @@ from farna.api.dependencies import (
     require_entitlement,
     require_system_or_org_admin,
 )
+from farna.api.pagination_params import MAX_PAGE
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
@@ -190,7 +191,7 @@ async def candidates(
     status: Annotated[str | None, Query()] = None,
     organisation_id: Annotated[uuid.UUID | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=5000)] = 500,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=MAX_PAGE)] = 0,
     principal: TenantPrincipal = require_system_or_org_admin(_PERMISSION),
 ) -> CandidatesResponse:
     """List runs matching the filter set, with an estimated per-run byte size.

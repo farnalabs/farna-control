@@ -546,6 +546,55 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "post",
         "operation_id": "reveal_sensitive_value_api_v1_admin_sensitive_reveal_post",
     },
+    # FAR-3009 bounded ``offset`` on these seven list reads (the ``le=MAX_PAGE``
+    # query guard). A live call needs seeded error/analytics rows and a matching
+    # principal, which a fixed-sample harness cannot seed without a per-route
+    # fixture, so each route's success wire shape is pinned deterministically
+    # against its named response model.
+    {
+        "path": "/api/v1/admin/search",
+        "method": "get",
+        "operation_id": "global_search_api_v1_admin_search_get",
+    },
+    {
+        "path": "/api/v1/analytics/export",
+        "method": "get",
+        "operation_id": "analytics_export_api_v1_analytics_export_get",
+    },
+    {
+        "path": "/api/v1/errors",
+        "method": "get",
+        "operation_id": "list_error_groups_api_v1_errors_get",
+    },
+    {
+        "path": "/api/v1/errors/instance",
+        "method": "get",
+        "operation_id": "list_instance_error_groups_api_v1_errors_instance_get",
+    },
+    {
+        "path": "/api/v1/errors/instance/{error_id}/events",
+        "method": "get",
+        "operation_id": "list_instance_error_events_api_v1_errors_instance__error_id__events_get",
+    },
+    {
+        "path": "/api/v1/errors/notification-rules",
+        "method": "get",
+        "operation_id": "list_notification_rules_api_v1_errors_notification_rules_get",
+    },
+    {
+        "path": "/api/v1/errors/{error_id}/events",
+        "method": "get",
+        "operation_id": "list_error_events_api_v1_errors__error_id__events_get",
+    },
+    # FAR-3009 bounded the last caller-controlled ``offset`` on
+    # ``GET /admin/run-retention/candidates``; the handler change demands a case.
+    # A live call needs seeded run rows, so pin the success wire shape against
+    # the named response model deterministically.
+    {
+        "path": "/api/v1/admin/run-retention/candidates",
+        "method": "get",
+        "operation_id": "candidates_api_v1_admin_run_retention_candidates_get",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -1252,6 +1301,131 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "token": "00000000-0000-0000-0000-0000000000d1",
         "value": "revealed-value",
         "expires_in_seconds": 30,
+    },
+    # FAR-3009 changed the ``offset`` bound on these seven list reads; the
+    # success wire shape is unchanged, so a minimal representative body pins it.
+    "/api/v1/admin/search": {
+        "results": [
+            {
+                "type": "pipeline",
+                "id": "00000000-0000-0000-0000-0000000000e1",
+                "title": "Contract Roundtrip Pipeline",
+                "url": "/pipelines/00000000-0000-0000-0000-0000000000e1",
+            }
+        ],
+        "total_by_type": {"pipeline": 1},
+    },
+    "/api/v1/analytics/export": {
+        "items": [
+            {
+                "run_id": "00000000-0000-0000-0000-0000000000e2",
+                "run_date": "2026-01-02",
+                "trigger_type": "manual",
+                "status": "complete",
+                "created_at": "2026-01-02T03:04:05Z",
+            }
+        ],
+        "total": 1,
+        "offset": 0,
+        "limit": 20,
+    },
+    "/api/v1/errors": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000e3",
+                "fingerprint": "contract-roundtrip-fingerprint",
+                "status": "unresolved",
+                "level_peak": "error",
+                "count": 1,
+                "first_seen": "2026-01-02T03:04:05Z",
+                "last_seen": "2026-01-02T03:04:05Z",
+                "sample_message": "Contract round-trip sample error",
+            }
+        ],
+        "total": 1,
+        "limit": 20,
+        "offset": 0,
+    },
+    "/api/v1/errors/instance": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000e4",
+                "fingerprint": "contract-roundtrip-instance-fingerprint",
+                "status": "unresolved",
+                "level_peak": "error",
+                "count": 1,
+                "first_seen": "2026-01-02T03:04:05Z",
+                "last_seen": "2026-01-02T03:04:05Z",
+                "sample_message": "Contract round-trip instance error",
+            }
+        ],
+        "total": 1,
+        "limit": 20,
+        "offset": 0,
+    },
+    "/api/v1/errors/instance/{error_id}/events": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000e5",
+                "level": "error",
+                "message": "Contract round-trip instance event",
+                "source": "backend",
+                "created_at": "2026-01-02T03:04:05Z",
+            }
+        ],
+        "total": 1,
+        "limit": 20,
+        "offset": 0,
+    },
+    "/api/v1/errors/notification-rules": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000e6",
+                "name": "Contract round-trip rule",
+                "enabled": True,
+                "condition_level": "error",
+                "condition_min_count": 1,
+                "condition_window_seconds": 300,
+                "action_type": "in_app",
+                "cooldown_seconds": 300,
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+            }
+        ],
+        "total": 1,
+        "limit": 20,
+        "offset": 0,
+    },
+    "/api/v1/errors/{error_id}/events": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000e7",
+                "level": "error",
+                "message": "Contract round-trip event",
+                "source": "backend",
+                "created_at": "2026-01-02T03:04:05Z",
+            }
+        ],
+        "total": 1,
+        "limit": 20,
+        "offset": 0,
+    },
+    "/api/v1/admin/run-retention/candidates": {
+        "runs": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000e8",
+                "created_at": "2026-01-02T03:04:05Z",
+                "status": "complete",
+                "pipeline_id": "00000000-0000-0000-0000-0000000000e9",
+                "thread_id": "contract-roundtrip-thread",
+                "estimated_bytes": 1024,
+            }
+        ],
+        "total_count": 1,
+        "total_estimated_bytes": 1024,
+        "terminal_total": 1,
+        "terminal_estimated_bytes": 1024,
+        "estimate_degraded": False,
     },
 }
 

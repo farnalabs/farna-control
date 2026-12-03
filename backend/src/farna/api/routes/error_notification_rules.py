@@ -35,6 +35,7 @@ from farna.api.models.error_notification_rule import (
     ErrorNotificationRuleResponse,
     ErrorNotificationRuleUpdate,
 )
+from farna.api.pagination_params import MAX_PAGE
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
@@ -88,7 +89,7 @@ def _serialize_rule(rule: ErrorNotificationRule) -> dict[str, Any]:
 @handle_db_errors(_CODE_ERROR_NOTIFICATION_RULES_LIST_NOTIFICATION_RULES)
 async def list_notification_rules(
     limit: int = Query(20, ge=1, le=100),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=MAX_PAGE),
     session: AsyncSession = Depends(get_db_session),
     # FAR-2683: the list discloses admin-class delivery configuration (the rule
     # set and each rule's webhook_url), and every write to it is already gated
