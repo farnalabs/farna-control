@@ -351,6 +351,7 @@ async def _add_run(
     completed_at: datetime | None,
     classification: dict | None,
     pipeline_id: uuid.UUID = _PIPELINE,
+    owner_team_id: uuid.UUID | None = None,
 ) -> Run:
     run_id = uuid.uuid4()
     run = Run(
@@ -368,6 +369,7 @@ async def _add_run(
         cancellation_requested=False,
         completed_at=completed_at,
         run_classification=classification,
+        owner_team_id=owner_team_id,
     )
     session.add(run)
     await session.flush()
@@ -452,6 +454,104 @@ async def test_query_fallback_rate_signals_truncation_at_the_row_cap(session: As
         uncapped = await query_fallback_rate(session, org_id=_ORG, date_from=window_from, date_to=now, limit=10)
     assert uncapped.truncated is False
     assert uncapped.total == 3
+
+
+async def test_query_fallback_rate_exactly_at_the_cap_is_not_truncated(session: AsyncSession) -> None:
+    """A window holding exactly ``limit`` rows is complete, not truncated."""
+    now = datetime.now(UTC)
+    window_from = now - timedelta(days=7)
+    async with session.begin():
+        for days in (1, 2):
+            await _add_run(
+                session,
+                completed_at=now - timedelta(days=days),
+                classification={"value": "no_delivery", TRIAGE_RECORD_KEY: {"requires_human": True}},
+            )
+
+    async with session.begin():
+        rate = await query_fallback_rate(session, org_id=_ORG, date_from=window_from, date_to=now, limit=2)
+    assert rate.total == 2
+    assert rate.truncated is False
+
+
+async def test_query_fallback_rate_scopes_to_the_callers_teams(session: AsyncSession) -> None:
+    """A scoped caller sees own-team + org-level runs only (#1795)."""
+    now = datetime.now(UTC)
+    window_from = now - timedelta(days=7)
+    team_a = uuid.uuid4()
+    team_b = uuid.uuid4()
+    other_pipeline = uuid.uuid4()
+    async with session.begin():
+        session.add(
+            Pipeline(
+                id=other_pipeline,
+                organisation_id=_ORG,
+                name="other-team-pipeline",
+                account_id=uuid.uuid4(),
+                owner_team_id=team_b,
+            )
+        )
+        await session.flush()
+        await _add_run(
+            session,
+            completed_at=now - timedelta(days=1),
+            classification={TRIAGE_RECORD_KEY: {"requires_human": True}},
+            owner_team_id=team_a,
+        )
+        await _add_run(
+            session,
+            completed_at=now - timedelta(days=2),
+            classification={TRIAGE_RECORD_KEY: {"requires_human": False}},
+            owner_team_id=team_b,
+        )
+        await _add_run(
+            session,
+            completed_at=now - timedelta(days=3),
+            classification={TRIAGE_RECORD_KEY: {"requires_human": False}},
+            owner_team_id=None,
+        )
+        # Legacy run: no owner stamp, but its pipeline belongs to another team.
+        await _add_run(
+            session,
+            completed_at=now - timedelta(days=4),
+            classification={TRIAGE_RECORD_KEY: {"requires_human": True}},
+            owner_team_id=None,
+            pipeline_id=other_pipeline,
+        )
+
+    async with session.begin():
+        scoped = await query_fallback_rate(session, org_id=_ORG, date_from=window_from, date_to=now, team_ids=(team_a,))
+    assert scoped.total == 2
+    assert scoped.fallbacks == 1
+    assert scoped.auto_applied == 1
+
+    async with session.begin():
+        unscoped = await query_fallback_rate(session, org_id=_ORG, date_from=window_from, date_to=now)
+    assert unscoped.total == 4
+
+
+async def test_query_fallback_rate_empty_team_boundary_sees_org_level_only(session: AsyncSession) -> None:
+    """An empty membership tuple fails closed to org-level runs only."""
+    now = datetime.now(UTC)
+    window_from = now - timedelta(days=7)
+    async with session.begin():
+        await _add_run(
+            session,
+            completed_at=now - timedelta(days=1),
+            classification={TRIAGE_RECORD_KEY: {"requires_human": True}},
+            owner_team_id=uuid.uuid4(),
+        )
+        await _add_run(
+            session,
+            completed_at=now - timedelta(days=2),
+            classification={TRIAGE_RECORD_KEY: {"requires_human": False}},
+            owner_team_id=None,
+        )
+
+    async with session.begin():
+        rate = await query_fallback_rate(session, org_id=_ORG, date_from=window_from, date_to=now, team_ids=())
+    assert rate.total == 1
+    assert rate.auto_applied == 1
 
 
 def test_fallback_rate_dict_carries_truncation_signal() -> None:

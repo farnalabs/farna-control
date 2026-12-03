@@ -495,6 +495,7 @@ async def query_fallback_rate(
     date_from: datetime,
     date_to: datetime,
     pipeline_id: uuid.UUID | None = None,
+    team_ids: tuple[uuid.UUID, ...] | None = None,
     limit: int = 10_000,
 ) -> FallbackRate:
     """Query the fallback rate over recorded triage runs in ``[date_from, date_to]``.
@@ -506,14 +507,26 @@ async def query_fallback_rate(
     Postgres runtime and the SQLite test backend alike, and so the pure
     aggregation stays the one authority.
 
+    ``team_ids`` carries the caller's own team boundary (#1795): ``None`` (org
+    admin / unscoped) is unconstrained, while a scoped caller sees only runs
+    whose effective owner - ``coalesce(Run.owner_team_id,
+    Pipeline.owner_team_id)``, the same source the sibling analytics readers
+    use - is one of the caller's teams, plus org-level runs with no owner team.
+    The canonical :func:`team_scope_condition` applies the boundary, so a
+    team-scoped viewer can never read another team's fallback metric. An empty
+    team tuple deliberately degrades to org-level rows only (fail closed).
+
     The caller owns the session, the transaction and the RLS context. ``limit``
-    bounds the scan; it is a safety cap, not a paginator. When the scan reaches
-    the cap the returned :class:`FallbackRate` carries ``truncated=True`` so the
-    caller knows the counts are a lower bound rather than a silently
-    undercounted metric.
+    bounds the scan; it is a safety cap, not a paginator. The scan fetches one
+    row beyond the cap so a window holding exactly ``limit`` rows is NOT
+    reported truncated; only a genuinely larger set carries ``truncated=True``
+    and a lower-bound count.
     """
+    import sqlalchemy as sa
     from sqlalchemy import select
 
+    from farna.core.analytics.builder import team_scope_condition
+    from farna.db.models.pipeline import Pipeline
     from farna.db.models.run import Run
 
     effective_limit = max(1, limit)
@@ -526,10 +539,22 @@ async def query_fallback_rate(
     )
     if pipeline_id is not None:
         stmt = stmt.where(Run.pipeline_id == pipeline_id)
-    stmt = stmt.order_by(Run.completed_at.desc()).limit(effective_limit)
+    bind: dict[str, Any] = {}
+    if team_ids is not None:
+        stmt = stmt.outerjoin(Pipeline, Pipeline.id == Run.pipeline_id)
+        condition = team_scope_condition(
+            sa.func.coalesce(Run.owner_team_id, Pipeline.owner_team_id),
+            team_ids,
+            bind,
+        )
+        assert condition is not None  # team_ids is not None => a clause is always built
+        stmt = stmt.where(condition)
+    stmt = stmt.order_by(Run.completed_at.desc()).limit(effective_limit + 1)
 
-    result = await session.execute(stmt)
-    rows = result.scalars().all()
+    result = await session.execute(stmt, bind)
+    scanned = list(result.scalars().all())
+    truncated = len(scanned) > effective_limit
+    rows = scanned[:effective_limit]
     records: list[Mapping[str, Any] | None] = []
     for classification in rows:
         if isinstance(classification, Mapping):
@@ -542,5 +567,5 @@ async def query_fallback_rate(
         fallbacks=rate.fallbacks,
         auto_applied=rate.auto_applied,
         rate=rate.rate,
-        truncated=len(rows) >= effective_limit,
+        truncated=truncated,
     )
