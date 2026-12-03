@@ -46,6 +46,9 @@ from farna.core.pipeline_engine.node_runner import (
     SandboxNodeFailedError as _RealSandboxNodeFailedError,
 )
 from farna.core.pipeline_engine.node_runner import (
+    _build_sandbox_envs as _real_build_sandbox_envs,
+)
+from farna.core.pipeline_engine.node_runner import (
     _redact_raw_output as _real_redact_raw_output,
 )
 from farna.core.pipeline_engine.node_runner import (
@@ -192,6 +195,7 @@ class _FakeProvider:
         self.destroyed = []
         self.closed = False
         self.exec_calls: list[list[str]] = []
+        self.stream_environments: list[dict[str, str]] = []
         self._workspaces = {"ws-1": "container-1"}
 
     async def create_workspace(self, spec):
@@ -203,6 +207,7 @@ class _FakeProvider:
         return self._exec_result
 
     async def exec_command_stream(self, ref, cmd, *, environment=None):
+        self.stream_environments.append(dict(environment or {}))
         return _FakeExecProcess(self._stream_chunks, exit_code=self._stream_exit, error=self._stream_error)
 
     async def destroy_workspace(self, ref):
@@ -299,6 +304,63 @@ async def test_resolve_sandbox_envs_fail_open_when_credential_issuance_returns_n
     )
     assert "FARNA_CONTROL_API_KEY" not in envs
     assert "FARNA_CONTROL_CREDENTIAL_PROVENANCE" not in envs
+
+
+async def test_resolve_sandbox_envs_injects_runner_binding(patch_node_runner, monkeypatch) -> None:
+    """FAR-3003: a per-agent model-backend binding reaches the runner env.
+
+    The bundled runner must resolve bindings through the SAME
+    ``_sandbox_resolve_runner_bindings`` seam the E2B path uses; before the
+    fix it dropped them, so OpenCode saw no ``OPENCODE_API_KEY`` and exited 1.
+    The node ``env_vars_extra`` still wins on a collision.
+    """
+    import farna.core.pipeline_engine.node_runner as nrm
+
+    agent_id = uuid.uuid4()
+    resolve_bindings = AsyncMock(return_value={"OPENCODE_API_KEY": "stanza-secret", "GH_TOKEN": "binding-token"})
+    monkeypatch.setattr(nrm, "_sandbox_resolve_runner_bindings", resolve_bindings)
+    monkeypatch.setattr(nrm, "_build_sandbox_envs", _real_build_sandbox_envs)
+    monkeypatch.setattr(nrm, "resolve_env_var_refs", AsyncMock(return_value={"GH_TOKEN": "node-token"}))
+
+    envs, _claimed = await runner_dispatch._resolve_sandbox_envs_with_script_setup(
+        node_def={"node_id": "node-1", "agent_id": str(agent_id), "capability_scope": {}},
+        run_id="run-1",
+        pipeline_id="pipe-1",
+        org_id=str(uuid.uuid4()),
+        sandbox_mode="llm",
+        state={},
+        session_factory=lambda: _session_cm(),
+        wallclock_budget_seconds=None,
+        start_time=0.0,
+        attempt_key="attempt-key",
+        sandbox_timeout=60,
+        input_json="{}",
+        provider="runner_docker",
+    )
+    assert envs["OPENCODE_API_KEY"] == "stanza-secret"
+    # THE NODE WINS (the sanctioned override still works on this tier).
+    assert envs["GH_TOKEN"] == "node-token"
+    assert str(resolve_bindings.await_args.kwargs["agent_id"]) == str(agent_id)
+
+
+async def test_run_bundled_runner_node_passes_runner_binding_to_exec(patch_node_runner, monkeypatch) -> None:
+    """FAR-3003 end-to-end: the binding is in the environment the runner executes with."""
+    import farna.core.pipeline_engine.node_runner as nrm
+
+    agent_id = uuid.uuid4()
+    monkeypatch.setattr(
+        nrm,
+        "_sandbox_resolve_runner_bindings",
+        AsyncMock(return_value={"OPENCODE_API_KEY": "stanza-secret"}),
+    )
+    monkeypatch.setattr(nrm, "_build_sandbox_envs", _real_build_sandbox_envs)
+
+    provider = _FakeProvider()
+    cfg = _config(node_def={"node_id": "node-1", "agent_id": str(agent_id), "capability_scope": {}})
+    await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route(provider))
+
+    assert provider.stream_environments
+    assert provider.stream_environments[0]["OPENCODE_API_KEY"] == "stanza-secret"
 
 
 async def test_run_llm_mode_happy_path(patch_node_runner) -> None:
