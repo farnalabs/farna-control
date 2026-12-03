@@ -28,7 +28,7 @@ The application refuses to start if any required variable is absent or invalid.
 
 PostgreSQL is the only supported database engine (ADR 068). The supported
 server versions are 16, 17 and 18; ADR 071
-(`adr/071-supported-postgresql-range.md`) amends ADR 068 with that tested range,
+(`Repos/devtools/adr/071-supported-postgresql-range.md`) amends ADR 068 with that tested range,
 and the authoritative statement lives in
 [`docs/system-requirements.md`](./system-requirements.md). The tenant boundary
 is PostgreSQL row-level security, and the Alembic migration chain is

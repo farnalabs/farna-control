@@ -1033,7 +1033,7 @@ Both modes run the same bundled stack on PostgreSQL 16, the lowest tested major.
 PostgreSQL (tested server versions 16, 17 and 18) is the only supported runtime
 database engine. SQLite is used only by the automated test suite and is not a
 deployment backend (ADR 068; ADR 071,
-`adr/071-supported-postgresql-range.md`, defines the tested range).
+`Repos/devtools/adr/071-supported-postgresql-range.md`, defines the tested range).
 
 ### Docker Compose
 
@@ -1132,7 +1132,7 @@ ADRs document key trade-offs and are maintained alongside this project's private
 | 029 | Agent Execution Tiers + the Bundled Runner | Accepted |
 | 038 | RBAC as a Security Boundary: One Rule, One Principal | Accepted |
 
-Note: duplicate ADR numbers were resolved by FAR-1157 (devtools commit `b65b5de`): where two files shared a number, the later arrival was renumbered (003 Agent Dispatch Model → 044, 004 Agent as a Self-Contained Bundle → 045, 005 Agent Architecture: Two-Tier → 046, 017 Centralized Authorization → 047, 021 E2B Session Liveness → 048, 025 Live-Edit History + Release Channels → 049 and Execution-Graph Router/HITL Nodes → 050, 042 Managed Sandbox Adapter Pattern → 051), so each number now names exactly one ADR file (the keeper files: 003 Packaging & Distribution, 004 User Offboarding, 005 Single-Org Self-Hosted, 017 Celery to SAQ, 021 Worker Resilience, 025 Generic REST Integration Connector, 042 Governed Run Contract, which kept their numbers). Centralized Authorization still exists as two copies, `047-centralized-authorization.md` (superseded by the canonical `018-centralized-authorization.md`), so it is listed once above under the combined number 047/018.
+Note: duplicate ADR numbers were resolved by FAR-1157 (devtools commit `b65b5de`): where two files shared a number, the later arrival was renumbered (003 Agent Dispatch Model → 044, 004 Agent as a Self-Contained Bundle → 045, 005 Agent Architecture: Two-Tier → 046, 017 Centralized Authorization → 047, 021 E2B Session Liveness → 048, 025 Live-Edit History + Release Channels → 049 and Execution-Graph Router/HITL Nodes → 050, 042 Managed Sandbox Adapter Pattern → 051), so each number now names exactly one ADR file (the keeper files: 003 Packaging & Distribution, 004 User Offboarding, 005 Single-Org Self-Hosted, 017 Celery to SAQ, 021 Worker Resilience, 025 Generic REST Integration Connector, 042 Governed Run Contract, which kept their numbers). Centralized Authorization still exists as two copies, `Repos/devtools/adr/047-centralized-authorization.md` (superseded by the canonical `Repos/devtools/adr/018-centralized-authorization.md`), so it is listed once above under the combined number 047/018.
 
 ## Import Contracts (enforced by import-linter)
 
