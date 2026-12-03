@@ -652,7 +652,7 @@ backend/tests/unit/test_saq_worker.py	5
 backend/tests/unit/test_saq_worker_startup.py	2
 backend/tests/unit/test_security_headers.py	16
 backend/tests/unit/test_trigger_engine_pre_guardrail.py	16
-backend/tests/unit/trigger_engine/test_trigger_engine.py	29
+backend/tests/unit/trigger_engine/test_trigger_engine.py	30
 backend/tests/unit/workflow_import_export/test_import_export.py	19
 configs/grafana/dashboards/cost-tracking.json	13
 configs/grafana/dashboards/hitl-review.json	15
@@ -945,10 +945,17 @@ configs/otel-collector.yml	6
 # pins that exact literal.
 backend/src/farna/core/library/risk_tiered_review.py	1
 
+# Added by the FAR-2934 branch-fixer entry: the same frozen trust-header
+# provenance literal {"source": "modulo", ...} as the FAR-2933 sibling. It is an
+# internal identifier (persisted-value migration plan keeps the builtin trust
+# source as "modulo"), not brand copy.
+backend/src/farna/core/library/branch_fixer.py	1
+
 # Retained internal identifiers that are not brand copy: ``.modulo.zip`` is the
-# accepted upload suffix (FAR-2702), ``modulo_hitl_reviews_total`` is the
-# Prometheus metric named by the FAR-2704 HITL metric test, and the RFC 9457
-# ``urn:problem:modulo:...`` namespace (FAR-2992) is a wire identifier.
+# accepted upload suffix (FAR-2702), ``urn:problem:modulo:not_found`` is the RFC
+# 9457 problem-type namespace pinned on the wire (FAR-2992), and
+# ``modulo_hitl_reviews_total`` is the Prometheus metric named by the FAR-2704
+# HITL metric test.
 backend/tests/integration/test_contract_roundtrip.py	2
 backend/tests/unit/hitl_manager/test_hitl_manager.py	1
 # The auth-web-locks spec sets the real shared ``modulo_refresh`` cookie; that

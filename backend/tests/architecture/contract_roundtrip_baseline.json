@@ -570,7 +570,6 @@
     "post /api/v1/triggers/{trigger_id}/restore",
     "post /api/v1/triggers/{trigger_id}/slack",
     "post /api/v1/triggers/{trigger_id}/toggle",
-    "post /api/v1/triggers/{trigger_id}/webhook",
     "post /api/v1/triggers/{trigger_id}/webhook/replay/{event_id}",
     "post /api/v1/variant-groups",
     "post /api/v1/variant-groups/{group_id}/restore",
