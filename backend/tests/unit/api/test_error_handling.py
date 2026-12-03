@@ -963,18 +963,25 @@ class TestReassignTeamResources:
         ``owner_team_id`` without flipping ``visibility`` would violate it and
         the reassignment would fail with a misleading 409.
 
+        The owner-only resources (the ``collection_install`` provenance rows,
+        FAR-2883) follow: they carry ``owner_team_id`` but no ``visibility``
+        column, so their UPDATE clears only ``owner_team_id``, and their rows
+        ARE counted because an owned install blocks team deletion.
+
         The pipeline children (ADR 070 Phase 1A) follow in the same request:
         they have no ``visibility`` column, so their UPDATE clears only
         ``owner_team_id``, scoped to this organisation and team, and their rows
         are not counted as reassigned resources.
         """
         resource_tables = {"pipelines", "connector_instances", "model_backends", "library_primitives"}
+        owner_only_tables = {"collection_install"}
         child_tables = {"pipeline_edges", "triggers"}
         updates: dict[str, Update] = {}
         update_count = 0
-        # Four resource tables first, then the children, whose larger counts
-        # would show up in ``reassigned`` if they were ever added to it.
-        counts = iter([1, 1, 1, 1, 5, 7])
+        # Four resource tables, then the counted owner-only install sweep, then
+        # the children, whose larger counts would show up in ``reassigned`` if
+        # they were ever added to it.
+        counts = iter([1, 1, 1, 1, 2, 5, 7])
 
         async def _execute(stmt, *args: object, **kwargs: object):
             nonlocal update_count
@@ -1002,9 +1009,9 @@ class TestReassignTeamResources:
         _override_session(client, session)
         resp = client.post(self.URL)
         assert resp.status_code == 200
-        assert resp.json()["reassigned"] == 4
-        assert set(updates) == resource_tables | child_tables
-        assert update_count == len(resource_tables | child_tables)
+        assert resp.json()["reassigned"] == 6
+        assert set(updates) == resource_tables | owner_only_tables | child_tables
+        assert update_count == len(resource_tables | owner_only_tables | child_tables)
         for table, stmt in updates.items():
             values = {column.key: bind.value for column, bind in stmt._values.items()}
             expected: dict[str, str | None] = {"owner_team_id": None}
