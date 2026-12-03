@@ -18,6 +18,7 @@ from typing import Any
 from farna.core.library import branch_fixer
 from farna.core.library import risk_tiered_review as risk_review
 from farna.core.library_service.primitive_types import ENTRY_PRIMITIVE_TYPES
+from farna.core.licence_gate import content as licence_gate
 from farna.core.triage import DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD
 from farna.db.models.library_primitive import LibraryPrimitive
 
@@ -2066,6 +2067,49 @@ _BUILTIN_PRIMITIVES.extend(
             description=branch_fixer.BRANCH_FIXER_COLLECTION["description"],
             content_json=branch_fixer.BRANCH_FIXER_COLLECTION,
             tags=list(branch_fixer.BRANCH_FIXER_COLLECTION["tags"]),
+        ),
+    ]
+)
+
+# ---------------------------------------------------------------------------
+# FAR-2935: Entry 6 — licence and dependency gate
+#
+# Entry 6 already exists as a report with a human gate, but a report cannot
+# block: the scan is not deterministic and there is no policy or waiver record.
+# This entry ships the deterministic scanner half (farna.core.licence_gate):
+# the summary agent only reports the scanner's verdict, the policy is versioned
+# and recorded with every verdict, and the baseline captured at install accepts
+# only the violations that already existed. Installing without explicit
+# operator acceptance writes no baseline and the gate fails closed.
+# ---------------------------------------------------------------------------
+_BUILTIN_PRIMITIVES.extend(
+    [
+        _make_native(
+            pid="00000000-0000-0000-0000-0000000000E0",
+            primitive_type="agent",
+            name=licence_gate.AGENT["name"],
+            slug=licence_gate.AGENT_SLUG,
+            description=licence_gate.AGENT["description"],
+            content_json=licence_gate.AGENT,
+            tags=list(licence_gate.AGENT["tags"]),
+        ),
+        _make_native(
+            pid="00000000-0000-0000-0000-0000000000E1",
+            primitive_type="pipeline_template",
+            name=licence_gate.PIPELINE["name"],
+            slug=licence_gate.PIPELINE_SLUG,
+            description=licence_gate.PIPELINE["description"],
+            content_json=licence_gate.PIPELINE,
+            tags=list(licence_gate.PIPELINE["tags"]),
+        ),
+        _make_native(
+            pid="00000000-0000-0000-0000-0000000000E2",
+            primitive_type="library_collection",
+            name=licence_gate.COLLECTION["name"],
+            slug=licence_gate.COLLECTION_SLUG,
+            description=licence_gate.COLLECTION["description"],
+            content_json=licence_gate.COLLECTION,
+            tags=list(licence_gate.COLLECTION["tags"]),
         ),
     ]
 )

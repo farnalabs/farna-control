@@ -1488,6 +1488,11 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
         # model did not accept it, so a connector query node could not be
         # authored through the API at all.
         "connector",
+        # FAR-2935: the deterministic, model-free licence/dependency gate node.
+        # The engine has built ``make_licence_gate_fn`` for this type since the
+        # gate landed; the public write model must accept it so an installed
+        # pipeline can be edited/exported through the API.
+        "licence_gate",
     ] = "agent"
     agent_id: uuid.UUID | None = None
     position: GraphPosition
@@ -1666,6 +1671,18 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
         "human_only, eval_before_interrupt, required_team_id, overdue_threshold_minutes, eval_condition, "
         "condition). Compiles to the existing synthetic-gate path. Required for node_type='hitl'.",
     )
+    # FAR-2935: licence_gate node config — the run-input keys the deterministic
+    # gate reads. Both are optional; the engine defaults them when absent.
+    manifest_input_key: str | None = Field(
+        default=None,
+        max_length=128,
+        description="licence_gate node: run-input key carrying the manifest map (repo-relative path -> file text). Defaults to 'dependency_manifests' when absent.",
+    )
+    licence_inventory_input_key: str | None = Field(
+        default=None,
+        max_length=128,
+        description="licence_gate node: optional run-input key carrying package -> licence metadata. Defaults to 'licence_inventory' when absent.",
+    )
     # FAR-1109: node-attached policy-gate configuration (declarative
     # config-as-code surface). Declared here so the REST + MCP graph contracts
     # do NOT silently drop the block on save — a dropped declarative field
@@ -1817,6 +1834,7 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
             "join": self._validate_join_node,
             "dispatch": self._validate_dispatch_node,
             "connector": self._validate_connector_node,
+            "licence_gate": self._validate_licence_gate_node,
         }
         node_validators[self.node_type]()
         # FAR-1141 FIX 2: a ``dispatch`` verb on a node the engine does NOT
@@ -1979,6 +1997,14 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
         # their outgoing edges. Require a hitl_config describing the gate.
         if self.hitl_config is None:
             raise ValueError("HITL nodes require a hitl_config")
+
+    def _validate_licence_gate_node(self) -> None:
+        # FAR-2935: the licence gate is a deterministic, model-free node; it
+        # never references an agent and never carries a connector binding.
+        if self.agent_id is not None:
+            raise ValueError("Licence gate nodes cannot reference an agent")
+        if self.connector_binding is not None:
+            raise ValueError("Licence gate nodes cannot have connector bindings")
 
     def _validate_composite_node(self) -> None:
         if self.composite_ref is None:

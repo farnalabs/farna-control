@@ -23,6 +23,14 @@ _ORG_SCOPED_EXEMPT_TABLES: frozenset[str] = frozenset(
         # collection_install table; access is always via the parent's
         # install_id, so it deliberately carries no organisation_id of its own.
         "collection_install_entity",
+        # licence_gate_baselines / _waivers / _verdicts (FAR-2935) are
+        # aggregate children of the org-scoped collection_install table, the
+        # same shape as collection_install_entity: every read resolves the
+        # install under the caller's organisation context first, so they carry
+        # no organisation_id of their own.
+        "licence_gate_baselines",
+        "licence_gate_verdicts",
+        "licence_gate_waivers",
         # organisation_cost_state (FAR-1833) is a one-row-per-org child keyed by
         # ``org_id`` (its primary key), not ``organisation_id``, so it is outside
         # the generic organisation_id sweep. It STILL enables its own ``org_id``
@@ -44,6 +52,9 @@ def test_org_scoped_exempt_tables_is_pinned() -> None:
         "accounts",
         "collection_install_entity",
         "feature_flag_catalog",
+        "licence_gate_baselines",
+        "licence_gate_verdicts",
+        "licence_gate_waivers",
         "organisation_cost_state",
         "organisations",
         "system_audit_events",
@@ -88,6 +99,9 @@ def test_initial_schema_contains_required_tables() -> None:
         "invitations",
         "journeys",
         "library_primitives",
+        "licence_gate_baselines",
+        "licence_gate_verdicts",
+        "licence_gate_waivers",
         "lifecycle_maps",
         "lifecycle_map_stages",
         "mcp_servers",
