@@ -44,7 +44,7 @@ PERM_SYSTEM_CONFIG_MANAGE = "system.config.manage"
 SYSTEM_MAPS_FLAG = "system_maps"
 
 # Every REST API route lives under this prefix (verified against the generated
-# OpenAPI document: 518 of 520 documented paths; the other two are /healthz
+# OpenAPI document; the only documented paths outside it are the /healthz
 # probes). The MCP sub-app (/mcp), SCIM (/scim), the OAuth discovery metadata
 # (/.well-known) and the docs surface are outside it and keep their own auth.
 API_PATH_PREFIX = "/api/v1"
