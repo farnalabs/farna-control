@@ -12,6 +12,10 @@ from typing import Any, cast
 
 import pytest
 
+from farna.core.library.branch_fixer import (
+    ESCALATION_RECORD_SCHEMA,
+    FAILURE_CLASSIFICATION_SCHEMA,
+)
 from farna.core.library.risk_tiered_review import RISK_VERDICT_SCHEMA
 from farna.core.library_service._seed_data import _BUILTIN_PRIMITIVES
 from farna.core.library_service.install import (
@@ -72,6 +76,9 @@ EXPECTED_DEFINITIONS: dict[str, dict[str, Any]] = {
     # FAR-2933: ships ``definition_json`` verbatim (no ``fields`` conversion), so
     # the installed definition is the seed schema unchanged.
     "review-risk-verdict": RISK_VERDICT_SCHEMA,
+    # FAR-2934: the branch-fixer schemas ship ``definition_json`` verbatim too.
+    "branch-fixer-failure-classification": FAILURE_CLASSIFICATION_SCHEMA,
+    "branch-fixer-escalation-record": ESCALATION_RECORD_SCHEMA,
 }
 
 

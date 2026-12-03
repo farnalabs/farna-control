@@ -80,6 +80,27 @@ def test_changed_module_scan_excludes_tier1b_container_suites() -> None:
     assert not mod._is_excluded_changed_module("backend/tests/integration/test_contract_roundtrip.py")
 
 
+def test_selected_modules_run_integration_last() -> None:
+    """Integration modules are ordered last so their session env cannot leak.
+
+    The integration package sets a session-scoped ``DATABASE_URL`` at its
+    testcontainer; if a unit module runs after it in the same process, a unit
+    ``TestClient`` lazily builds a real asyncpg engine on its private portal
+    loop and leaves an unclosed ``Connection._cancel`` that the warning gate
+    fails. Ordering integration last keeps that env away from every other
+    module (the integration conftest already assumes the neighbours ran first).
+    """
+    integration = _REPO / "backend" / "tests" / "integration" / "test_contract_roundtrip.py"
+    unit = _REPO / "backend" / "tests" / "unit" / "trigger_engine" / "test_trigger_engine.py"
+    architecture = _REPO / "backend" / "tests" / "architecture" / "test_transport_policy.py"
+
+    ordered = mod._order_integration_last([integration, unit, architecture])
+
+    assert ordered[-1] == integration
+    assert set(ordered) == {integration, unit, architecture}
+    assert ordered[:2] == sorted([unit, architecture], key=mod._relative)
+
+
 def test_baselined_only_report_exits_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     node = "tests/architecture/test_transport_policy.py::test_sample"
     detail = "GET https://example.test/api/v1/known"

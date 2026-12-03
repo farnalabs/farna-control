@@ -71,6 +71,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.connectors.base import ConnectorQuery
 from farna.core.connector_hub.locking import _uuid_to_lock_keys
 from farna.core.exceptions import RateLimitConflictError
+from farna.core.library.branch_fixer import PUSH_MODE_KEY, extract_push_mode
 from farna.core.release_channels import (
     is_routable_channel,
     resolve_channel_binding,
@@ -417,6 +418,28 @@ def _apply_payload_mapping(raw_payload: dict[str, Any], mapping: dict[str, str])
     if reserved:
         raise ValueError(f"payload_mapping target key(s) {reserved} are reserved and cannot be mapped")
     return {target_key: _extract_field(raw_payload, src_path) for target_key, src_path in mapping.items()}
+
+
+def _carry_push_mode(source: dict[str, Any], mapped: dict[str, Any]) -> dict[str, Any]:
+    """Carry the validated ``push_mode`` privilege switch across payload mapping.
+
+    ``push_mode`` is an engine-managed request to the Branch Fixer router, not a
+    user payload field: the router reads it from ``run_context.input`` (seeded
+    from the run's input payload). A non-empty ``payload_mapping`` replaces the
+    payload wholesale, which would silently drop the validated switch and let the
+    router fall back to ``same_branch`` while the audit line records the
+    requested ``new_branch``. Stamp the validated value onto the mapped payload
+    after mapping, overriding any mapped value so a mapping cannot forge it.
+    When the source carries no validated top-level ``push_mode``, any mapped
+    ``push_mode`` is stripped so a ``payload_mapping`` cannot forge the switch
+    from an untrusted field.
+    """
+    requested = extract_push_mode(source)
+    if requested is not None:
+        mapped[PUSH_MODE_KEY] = requested.value
+    else:
+        mapped.pop(PUSH_MODE_KEY, None)
+    return mapped
 
 
 def _extract_work_item_refs(payload: dict[str, Any], ref_paths: Any) -> list[dict[str, Any]] | None:
@@ -1018,7 +1041,10 @@ class TriggerEngine:
         # Payload mapping — derived from the POST-guardrail payload so a
         # redact-action guardrail's masks are reflected in the mapped input.
         mapping: dict[str, str] = cfg.get("payload_mapping", {})
-        input_payload = _apply_payload_mapping(post_guardrail_payload, mapping)
+        input_payload = _carry_push_mode(
+            post_guardrail_payload,
+            _apply_payload_mapping(post_guardrail_payload, mapping),
+        )
         # FAR-1034: derive the CI-failure key from the PRE-mapping payload and
         # stamp it on the run, so the in-flight suppression leg can still match
         # after a non-empty ``payload_mapping`` has replaced the stored payload
@@ -1582,7 +1608,10 @@ class TriggerEngine:
             # detection-only replay leaves the payload unchanged, but the
             # mapping source is kept consistent with handle_webhook).
             mapping: dict[str, str] = cfg.get("payload_mapping", {})
-            input_payload = _apply_payload_mapping(post_guardrail_payload, mapping)
+            input_payload = _carry_push_mode(
+                post_guardrail_payload,
+                _apply_payload_mapping(post_guardrail_payload, mapping),
+            )
             # FAR-1034: stamp the CI-failure identity PRE-mapping (same reason as
             # handle_webhook); a replayed run is the same work unit and must count
             # as in flight for a later delivery.
