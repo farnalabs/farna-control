@@ -60,6 +60,31 @@ def _gh_json(*args: str) -> object:
     return json.loads(proc.stdout) if proc.stdout.strip() else []
 
 
+def _status_context_passing(entry: dict) -> bool:
+    """True when a StatusContext entry's state is one of the passing states."""
+    return str(entry.get("state") or "").upper() in PASSING
+
+
+def _check_run_passing(entry: dict) -> bool:
+    """True when a CheckRun entry is completed with a passing conclusion."""
+    status = str(entry.get("status") or "").upper()
+    conclusion = str(entry.get("conclusion") or "").upper()
+    return status == "COMPLETED" and conclusion in PASSING
+
+
+def _entry_passing(entry: object) -> bool:
+    """True when a single rollup entry is passing, or is one to ignore."""
+    if not isinstance(entry, dict):
+        return True
+    name = str(entry.get("context") or entry.get("name") or "")
+    if name in EXCLUDED_CHECKS:
+        return True
+    # A StatusContext carries a ``state``; a CheckRun carries status+conclusion.
+    if "state" in entry or entry.get("__typename") == "StatusContext":
+        return _status_context_passing(entry)
+    return _check_run_passing(entry)
+
+
 def checks_all_passing(rollup: object) -> bool:
     """True only when every (non-excluded) check is completed and passing.
 
@@ -69,22 +94,7 @@ def checks_all_passing(rollup: object) -> bool:
     """
     if not isinstance(rollup, list) or not rollup:
         return False
-    for entry in rollup:
-        if not isinstance(entry, dict):
-            continue
-        name = str(entry.get("context") or entry.get("name") or "")
-        if name in EXCLUDED_CHECKS:
-            continue
-        # A StatusContext carries a ``state``; a CheckRun carries status+conclusion.
-        if "state" in entry or entry.get("__typename") == "StatusContext":
-            if str(entry.get("state") or "").upper() not in PASSING:
-                return False
-        else:
-            if str(entry.get("status") or "").upper() != "COMPLETED":
-                return False
-            if str(entry.get("conclusion") or "").upper() not in PASSING:
-                return False
-    return True
+    return all(_entry_passing(entry) for entry in rollup)
 
 
 def is_held(labels: object) -> bool:
