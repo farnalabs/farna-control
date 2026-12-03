@@ -109,6 +109,9 @@ jobs:
           # probe resolves the credential per target and only falls back to the
           # unsuffixed pair when no target-specific one is configured.
           TARGET_ENV: ${{ matrix.environment }}
+          # CRED is the credential-variable suffix for this target (STAGING/PROD), used
+          # in the diagnostic messages so they name the variables the workflow reads.
+          CRED: ${{ matrix.cred }}
           EMAIL_STAGING: ${{ vars.SMOKE_ADMIN_EMAIL_STAGING }}
           PW_STAGING: ${{ secrets.SMOKE_ADMIN_PASSWORD_STAGING }}
           EMAIL_PROD: ${{ vars.SMOKE_ADMIN_EMAIL_PROD }}
@@ -130,11 +133,11 @@ jobs:
               ;;
           esac
           if [ -z "${admin_email}" ]; then
-            echo "::error::no smoke admin email is configured for '${TARGET_ENV}' (set vars.SMOKE_ADMIN_EMAIL_${TARGET_ENV^^} or vars.SMOKE_ADMIN_EMAIL)."
+            echo "::error::no smoke admin email is configured for '${TARGET_ENV}' (set vars.SMOKE_ADMIN_EMAIL_${CRED} or vars.SMOKE_ADMIN_EMAIL)."
             exit 1
           fi
           if [ -z "${admin_password}" ]; then
-            echo "::error::no smoke admin password is configured for '${TARGET_ENV}' (set secrets.SMOKE_ADMIN_PASSWORD_${TARGET_ENV^^} or secrets.SMOKE_ADMIN_PASSWORD)."
+            echo "::error::no smoke admin password is configured for '${TARGET_ENV}' (set secrets.SMOKE_ADMIN_PASSWORD_${CRED} or secrets.SMOKE_ADMIN_PASSWORD)."
             exit 1
           fi
           echo "::add-mask::${admin_password}"
