@@ -13,19 +13,22 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 
 import pytest
 import pytest_asyncio
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
+from farna.core.continuous_improvement import runtime, store
 from farna.core.continuous_improvement.runtime import (
     ROLE_BUG_HUNTER_OUTPUT,
     ROLE_COVERAGE,
     ROLE_IMPROVE_CODEBASE_OUTPUT,
 )
-from farna.core.pipeline_engine.continuous_improvement_nodes import wrap_continuous_improvement_node
-from farna.core.pipeline_engine.graph_cache import _maybe_wrap_continuous_improvement
+from farna.core.pipeline_engine import node_runner
+from farna.core.pipeline_engine.continuous_improvement_nodes import _parse_uuid, _persist, wrap_continuous_improvement_node
+from farna.core.pipeline_engine.graph_cache import _make_node_fn, _maybe_wrap_continuous_improvement
 from farna.core.pipeline_engine.node_runner import set_conformance_ctx
 from farna.db.models.base import Base
 from farna.db.models.continuous_improvement import (
@@ -176,3 +179,70 @@ async def test_a_wrapped_node_without_a_session_still_returns_its_output() -> No
 
     wrapped = _maybe_wrap_continuous_improvement(_base, {"id": "n"}, role=ROLE_COVERAGE, session_factory=None)
     assert await wrapped({}) == {"output": {"summary": "done"}}
+
+
+def test_runtime_helpers_cover_their_guards() -> None:
+    with pytest.raises(ValueError, match="not a continuous-improvement output role"):
+        runtime.entry_for_role("nope")
+    assert runtime._entry_from_output({"output_kind": "issue"}) == "bug-hunter"
+    assert runtime.candidate_from_dict({"path": "", "title": ""}) is None
+    assert runtime._string_list("not-a-list") == ()
+
+
+@pytest.mark.asyncio
+async def test_store_returns_nothing_for_an_empty_fingerprint_set(engine: AsyncEngine) -> None:
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with maker() as session:
+        recorded = await store.load_recorded(session, pipeline_id=_PIPELINE_ID, fingerprints=set(), since=datetime(2026, 1, 1, tzinfo=UTC))
+    assert recorded == []
+
+
+def test_parse_uuid_returns_none_for_an_invalid_value() -> None:
+    assert _parse_uuid(object()) is None
+
+
+@pytest.mark.asyncio
+async def test_persist_guards_skip_when_the_context_is_incomplete() -> None:
+    state: dict = {}
+    result: dict = {"output": "not-a-dict"}
+    await _persist(ROLE_COVERAGE, state, result, object())
+
+    node_runner._conformance_ctx_cv.set((None,))
+    await _persist(ROLE_COVERAGE, state, result, object())
+
+    node_runner.set_conformance_ctx(object(), "not-a-uuid", None, "also-bad", [], False, run_id=_RUN_ID)
+    await _persist(ROLE_COVERAGE, state, result, object())
+
+    node_runner.set_conformance_ctx(object(), _ORG_ID, None, _PIPELINE_ID, [], False)
+    await _persist(ROLE_COVERAGE, state, result, object())
+
+
+def test_get_run_id_is_none_when_the_context_has_no_run_id() -> None:
+    node_runner._conformance_ctx_cv.set(None)
+    assert node_runner.get_run_id_from_conformance_ctx() is None
+
+
+def test_a_hitl_agent_node_with_a_continuous_improvement_role_is_built() -> None:
+    node = {
+        "id": str(uuid.uuid4()),
+        "node_type": "hitl",
+        "agent_id": str(uuid.uuid4()),
+        "role": ROLE_COVERAGE,
+        "hitl_config": {},
+    }
+    fn = _make_node_fn(node, timeout=5, session_factory=None, single_sandbox_node=False)
+    assert callable(fn)
+
+
+@pytest.mark.asyncio
+async def test_a_non_dict_output_is_replaced_by_the_deterministic_envelope(engine: AsyncEngine) -> None:
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    set_conformance_ctx(maker, _ORG_ID, None, _PIPELINE_ID, [], False, run_id=_RUN_ID)
+
+    async def _base(_state: dict) -> dict:
+        return {"output": "a plain string the model returned"}
+
+    wrapped = wrap_continuous_improvement_node(_base, {"id": "n"}, role=ROLE_COVERAGE, session_factory=maker)
+    result = await wrapped({})
+    assert isinstance(result["output"], dict)
+    assert result["output"]["coverage"]["outcome"] == "nothing_found"

@@ -85,3 +85,15 @@ def test_improve_codebase_emits_a_pull_request() -> None:
     )
     assert output.artefact_kind == ARTEFACT_PULL_REQUEST
     assert output.to_dict()["output_kind"] == ARTEFACT_PULL_REQUEST
+
+
+def test_unknown_entry_is_refused() -> None:
+    with pytest.raises(ValueError, match="unknown continuous-improvement entry"):
+        entry_artefact_kind("not-an-entry")
+
+
+def test_title_and_body_are_required() -> None:
+    with pytest.raises(ValueError, match="non-empty title"):
+        build_entry_output(ENTRY_IMPROVE_CODEBASE, finding=_finding(), title="  ", body="body")
+    with pytest.raises(ValueError, match="non-empty body"):
+        build_entry_output(ENTRY_IMPROVE_CODEBASE, finding=_finding(), title="title", body="  ")

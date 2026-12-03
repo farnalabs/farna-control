@@ -50,6 +50,11 @@ def test_checked_must_not_be_empty() -> None:
         build_coverage_report(checked=(), findings_found=0, emitted=0, suppressed=0)
 
 
+def test_counts_must_not_be_negative() -> None:
+    with pytest.raises(ValueError, match="must not be negative"):
+        build_coverage_report(checked=("dead code",), findings_found=-1, emitted=0, suppressed=0)
+
+
 def test_counts_must_add_up() -> None:
     with pytest.raises(ValueError, match="emitted \\+ suppressed"):
         build_coverage_report(checked=("dead code",), findings_found=2, emitted=1, suppressed=0)

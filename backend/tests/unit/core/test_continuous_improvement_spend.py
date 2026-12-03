@@ -60,3 +60,9 @@ def test_monthly_cap_refuses_when_the_next_run_crosses_it() -> None:
 def test_absent_cap_means_unlimited() -> None:
     decision = evaluate_spend_caps(SpendCaps(), run_cost_usd=Decimal(1000000), daily_spend_usd=Decimal(1000000))
     assert decision.allowed
+
+
+def test_invalid_amounts_are_treated_as_zero_or_unlimited() -> None:
+    assert evaluate_spend_caps(SpendCaps(per_run_usd=Decimal(5)), run_cost_usd=None).allowed  # type: ignore[arg-type]
+    assert evaluate_spend_caps(SpendCaps(), run_cost_usd="not-a-number").allowed  # type: ignore[arg-type]
+    assert evaluate_spend_caps(SpendCaps(), run_cost_usd=float("inf")).allowed  # type: ignore[arg-type]
