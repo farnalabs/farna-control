@@ -15,10 +15,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
+from farna.api.main import app
 from farna.api.routes import analytics as route
 from farna.auth.jwt import TenantPrincipal
 from farna.core.analytics.service import AnalyticsDatabaseError
 from farna.core.triage import FallbackRate
+from tests.unit.api.route_introspection import CREDENTIAL_ANY, get_credential_kind, get_read_routes
 
 _ORG = uuid.UUID("00000000-0000-0000-0000-0000000000c1")
 _ACCOUNT = uuid.UUID("00000000-0000-0000-0000-0000000000c2")
@@ -319,3 +321,19 @@ class TestTriageFallbackRoute:
                 _=None,
             )
         assert excinfo.value.status_code == 404
+
+
+def test_triage_fallback_rate_read_accepts_mk_api_key() -> None:
+    """The triage fallback rate read accepts an `mk_` org API key (FAR-3004).
+
+    FAR-2938 shipped this GET gated by the JWT-only ``require_permission`` /
+    ``require_feature`` pair, so a CI/CD or agent call carrying an ``mk_`` org
+    API key was rejected with a 401. The route now composes the any-credential
+    gates, so FastAPI resolves the api-key-capable principal dependency and the
+    route derives ``any_credential``. Reverting the source change makes this
+    assertion fail (the route classifies as ``jwt_only``), which is the proof
+    this test exists to carry.
+    """
+    reads = [r for r in get_read_routes(app) if r.path == "/api/v1/analytics/triage-fallback-rate"]
+    assert len(reads) == 1, f"expected exactly one triage-fallback-rate read route, got {[r.path for r in reads]}"
+    assert get_credential_kind(reads[0]) == CREDENTIAL_ANY, "the triage fallback rate read must accept an `mk_` org API key, not only a user JWT"
