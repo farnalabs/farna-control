@@ -18,6 +18,7 @@ from typing import Any
 from farna.core.library import branch_fixer
 from farna.core.library import risk_tiered_review as risk_review
 from farna.core.library_service.primitive_types import ENTRY_PRIMITIVE_TYPES
+from farna.core.triage import DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD
 from farna.db.models.library_primitive import LibraryPrimitive
 
 # Fixed sentinel used as organisation_id for built-in primitives.
@@ -1649,8 +1650,13 @@ _BUILTIN_PRIMITIVES.extend(
                     "- priority: P0 (critical/blocker), P1 (high), P2 (medium), P3 (low)\n"
                     "- acceptance_criteria: list of conditions that must be met to close this issue\n"
                     "- suggested_labels: list of labels to apply (e.g. bug, enhancement, help-wanted)\n"
+                    "- confidence: a number between 0 and 1 expressing how confident you are\n"
+                    "  in the category and suggested labels\n"
                     "- summary: 1-2 sentence summary of the issue\n"
-                    "- reasoning: brief explanation of your categorization and priority\n\n"
+                    "- reasoning: brief explanation of your categorization\n\n"
+                    "Assignment and priority always wait for a human to confirm; never state\n"
+                    "them as final. A confidence below the configured triage threshold sends\n"
+                    "the whole classification, labels included, to a human.\n\n"
                     "Issue:\n{{ input }}"
                 ),
                 "connector_type_refs": [
@@ -1668,14 +1674,33 @@ _BUILTIN_PRIMITIVES.extend(
             primitive_type="pipeline_template",
             name="Issue Triage Pipeline",
             slug="issue-triage-pipeline",
-            description=("Triages new issues with categorization, priority, and label suggestions, with a HITL gate before applying labels."),
+            description=(
+                "Triages new issues with categorization, priority, and label suggestions. Labels and a triage comment"
+                " apply automatically above a configurable confidence threshold; assignment and priority always wait"
+                " for a human, and a classification below the threshold sends everything, labels included, to a human."
+            ),
             content_json={
+                "default_config": {
+                    "confidence_threshold": DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD,
+                },
+                "triage_contract": {
+                    "confidence_threshold": DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD,
+                    "auto_apply_above_threshold": ["labels", "comment"],
+                    "always_human": ["assignment", "priority"],
+                    "fallback_below_threshold": "everything, including labels",
+                },
                 "agents": [
                     {
                         "name": _ISSUE_TRIAGE_AGENT_NAME,
                         "description": "Categorizes issues and suggests priority, labels, and acceptance criteria.",
                         "prompt_template": (
-                            "You are an issue triage specialist. Read the following new issue and produce a structured triage report.\n\nDetermine: category (bug/feature/question/docs), priority (P0-P3), acceptance criteria, suggested labels, summary, and reasoning.\n\nIssue:\n{{ input }}"
+                            "You are an issue triage specialist. Read the following new issue and produce a structured triage report.\n\n"
+                            "Determine: category (bug/feature/question/docs), priority (P0-P3), acceptance criteria, "
+                            "suggested labels, confidence (a number between 0 and 1 for the category and labels), "
+                            "summary, and reasoning.\n\n"
+                            "Assignment and priority always wait for a human to confirm; never state them as final. "
+                            "A confidence below the configured triage threshold sends the whole classification, labels included, to a human.\n\n"
+                            "Issue:\n{{ input }}"
                         ),
                         "connector_type_refs": [
                             {"connector_type": "github", "capabilities": ["read", "write"]},
@@ -1692,10 +1717,31 @@ _BUILTIN_PRIMITIVES.extend(
                         "position": {"x": 50, "y": 100},
                     },
                     {
+                        # FAR-2938: the deterministic apply step. At/above the
+                        # threshold it posts the suggested labels and a triage
+                        # comment through the GitHub connector; below it writes
+                        # nothing. The `triage` marker selects the dedicated
+                        # apply node (never a raw connector write).
+                        "id": "triage-apply",
+                        "node_type": "connector",
+                        "label": "Apply Triage",
+                        "position": {"x": 350, "y": 100},
+                        "connector_binding": {
+                            "type": "github",
+                            "operation": "write",
+                            "resource": "issue_label",
+                            "data": {
+                                "triage": {
+                                    "confidence_threshold": DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD,
+                                }
+                            },
+                        },
+                    },
+                    {
                         "id": "hitl-gate",
                         "node_type": "manual",
                         "label": "Triage Review Gate",
-                        "position": {"x": 350, "y": 100},
+                        "position": {"x": 650, "y": 100},
                         "output_schema_json": {
                             "type": "object",
                             "description": _REVIEW_DECISION_DESCRIPTION,
@@ -1705,11 +1751,19 @@ _BUILTIN_PRIMITIVES.extend(
                 "edges": [
                     {
                         "source_node_id": "issue-triage-agent",
+                        "target_node_id": "triage-apply",
+                        "edge_type": "normal",
+                    },
+                    {
+                        # The human gate runs after the apply step: above the
+                        # threshold it confirms assignment and priority; below
+                        # it reviews the whole classification (nothing applied).
+                        "source_node_id": "triage-apply",
                         "target_node_id": "hitl-gate",
                         "edge_type": "normal",
                         "hitl_review_config": {
-                            "label": "Approve Triage",
-                            "description": "Review the triage report before applying labels to the issue.",
+                            "label": "Confirm Triage",
+                            "description": "Confirm assignment and priority. If this run fell below the confidence threshold, no labels or comment were applied and the whole classification needs human review.",
                             "claim_expiry_minutes": 60,
                             "human_only": True,
                         },

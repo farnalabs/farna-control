@@ -26,7 +26,7 @@ import logging
 from typing import Any
 
 from farna.connectors.base import ConnectorPayload, connector_binding_operation
-from farna.core.pipeline_engine.decorator import cancellable_node
+from farna.core.pipeline_engine.connector_write_factory import make_connector_write_node_fn
 from farna.core.review_publish import (
     PublishRefusedError,
     ReviewPublishInput,
@@ -282,23 +282,10 @@ def make_publish_review_fn(
     session_factory: Any | None = None,
 ) -> Any:
     """Return the node function that posts a formal forge review decision."""
-    node_id: str = str(node_def["id"])
-    binding = node_def.get("connector_binding") or {}
-    connector_type: str = str(binding.get("type", ""))
-    scope = node_def.get("capability_scope") or {}
-    allowed_connectors: list[str] | None = scope.get("allowed_connectors")
-
-    @cancellable_node(timeout=timeout)
-    async def _publish_node(state: dict[str, Any]) -> dict[str, Any]:
-        return await _run_publish_review_node(
-            state,
-            node_id=node_id,
-            binding=binding,
-            connector_type=connector_type,
-            allowed_connectors=allowed_connectors,
-            session_factory=session_factory,
-            node_def=node_def,
-        )
-
-    _publish_node.__name__ = f"publish_review_{node_id}"
-    return _publish_node
+    return make_connector_write_node_fn(
+        node_def,
+        runner=_run_publish_review_node,
+        name_prefix="publish_review",
+        timeout=timeout,
+        session_factory=session_factory,
+    )

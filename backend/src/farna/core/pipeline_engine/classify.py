@@ -1143,6 +1143,7 @@ async def persist_classification(
     result: ClassificationResult,
     *,
     expected_status: str | None = None,
+    extra: dict[str, Any] | None = None,
 ) -> bool:
     """Upsert the classification record for a run — UNIQUE(run_id) + refresh.
 
@@ -1169,6 +1170,12 @@ async def persist_classification(
     Note the write deliberately bypasses the ORM identity map, so callers that
     need the fresh value must re-read the column explicitly
     (``await session.refresh(run, ["run_classification"])``).
+
+    *extra* merges ADDITIVE, namespaced metadata into the persisted record
+    without changing :meth:`ClassificationResult.to_dict` (whose shape every
+    existing reader and shape-pinning test depends on). FAR-2938 uses it to
+    attach the ``triage`` record to a triage run's classification; the run-outcome
+    keys (``value``/``reason``/...) are never touched.
     """
     from sqlalchemy import update
 
@@ -1177,10 +1184,13 @@ async def persist_classification(
     stmt = update(Run).where(Run.id == run.id)
     if expected_status is not None:
         stmt = stmt.where(Run.status == expected_status)
+    payload = result.to_dict()
+    if extra:
+        payload.update(extra)
 
     async def _persist() -> Any:
         async with session.begin_nested():
-            return await session.execute(stmt.values(run_classification=result.to_dict()))
+            return await session.execute(stmt.values(run_classification=payload))
 
     try:
         res = await asyncio.wait_for(_persist(), timeout=_CLASSIFICATION_WRITE_TIMEOUT_SECONDS)
@@ -1274,6 +1284,25 @@ async def _load_benign_signatures(session: Any, run: Any) -> list[BenignSignatur
     return signatures
 
 
+def _triage_extra(outputs: Any, input_payload: Any) -> dict[str, Any] | None:
+    """The additive ``{"triage": {...}}`` metadata for a triage run, or ``None``.
+
+    A non-triage run has no triage report in its outputs, so this is a no-op for
+    every other pipeline. Never raises: triage recording is best-effort evidence
+    and must not affect the run-outcome classification write.
+    """
+    try:
+        from farna.core.triage import TRIAGE_RECORD_KEY, build_run_triage_record
+
+        record = build_run_triage_record(outputs, input_payload if isinstance(input_payload, dict) else None)
+        if record is None:
+            return None
+        return {TRIAGE_RECORD_KEY: record.to_dict()}
+    except Exception:
+        _log.warning("classification.triage_record_failed", exc_info=True)
+        return None
+
+
 async def classify_and_persist_run(
     session: Any,
     run: Any,
@@ -1290,11 +1319,17 @@ async def classify_and_persist_run(
     so the FAR-190 walk stays fail-closed (a missing record breaks the walk;
     the marker is what keeps it alive). Returns True when a record is present
     afterwards.
+
+    FAR-2938: when the run's outputs carry a triage report, the observed
+    confidence and the threshold in force are attached as an additive
+    ``triage`` key in the SAME record write (see :func:`_triage_extra`). This is
+    a no-op for every non-triage run.
     """
     from farna.db.models.run import TERMINAL_STATUSES
 
     if run.status not in TERMINAL_STATUSES:
         return False
+    triage_extra: dict[str, Any] | None = None
     try:
         # FAR-583 read-switch: the blobs reassemble from run_node_outputs via
         # the repo reader (new-table-only since B2c) inside the
@@ -1307,6 +1342,11 @@ async def classify_and_persist_run(
         from farna.db.crud.run_node_outputs import read_run_blobs
 
         blobs = await read_run_blobs(session, run_id=run.id, organisation_id=run.organisation_id)
+        # FAR-2938: record the observed triage confidence and the threshold in
+        # force on a triage run, inside the SAME classification record write.
+        # Best-effort and independent of the run-outcome classifier: a triage
+        # record failure must never change or block the outcome verdict.
+        triage_extra = _triage_extra(blobs.outputs, getattr(run, "input_payload", None))
         # FAR-707: explicit per-pipeline business-expected outcomes. Read
         # OUTSIDE ``asyncio.to_thread`` (it awaits) and passed in as data so
         # the pure classifier stays DB-free.
@@ -1339,7 +1379,7 @@ async def classify_and_persist_run(
             REASON_UNCLASSIFIED,
             computed_at=datetime.now(UTC),
         )
-    ok = await persist_classification(session, run, result, expected_status=run.status)
+    ok = await persist_classification(session, run, result, expected_status=run.status, extra=triage_extra)
     if not ok:
         # Fail-closed: a terminal run must never commit with NO record. The
         # marker is a second, simpler write outside the failing path — if the

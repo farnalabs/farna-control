@@ -8314,9 +8314,15 @@ def make_connector_fn(
     # with its inputs, so it is a dedicated node rather than a raw connector
     # write. Lazy import keeps this module free of a build-time cycle.
     from farna.core.pipeline_engine.publish_review_node import is_publish_review_binding, make_publish_review_fn
+    from farna.core.pipeline_engine.triage_apply_node import is_triage_apply_binding, make_triage_apply_fn
 
     if is_publish_review_binding(node_def):
         return make_publish_review_fn(node_def, timeout=timeout, session_factory=session_factory)
+    # FAR-2938: a triage apply node reads the upstream triage report from state
+    # and performs the gated label/comment writes, so it is a dedicated node
+    # rather than a raw connector write (whose data comes only from run input).
+    if is_triage_apply_binding(node_def):
+        return make_triage_apply_fn(node_def, timeout=timeout, session_factory=session_factory)
     # FAR-1141: the verb comes from the ONE shared resolver
     # (``graph_validator.connector_binding_operation``) — the engine's route,
     # the run's ``execution_origin`` classification and the executor's

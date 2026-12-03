@@ -1824,6 +1824,11 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
         # Runs for EVERY node type right after the type validator so a dispatch
         # node's verb defaulting has already happened.
         self._validate_dispatch_binding_routing()
+        # FAR-2938: the triage apply marker is GitHub-only. Reject a non-GitHub
+        # binding carrying it at save time so the author gets an error instead
+        # of a run-time ``issue_label`` write against a connector that has no
+        # such resource.
+        self._validate_triage_binding_connector_type()
         # FAR-1141 (CRITICAL 1): runs for EVERY node type, immediately after the
         # type validator so a dispatch node's verb defaulting has already
         # happened. Keyed on the BINDING's operation, not on ``node_type`` —
@@ -2247,6 +2252,34 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
             return
         raise ValueError(
             f"{self.node_type} nodes do not route their connector_binding to a connector, so operation='dispatch' would never fire while the run read as dispatched — use a dispatch or connector node for the dispatch binding",
+        )
+
+    def _validate_triage_binding_connector_type(self) -> None:
+        """FAR-2938: a ``triage`` apply marker is GitHub-only.
+
+        The triage apply node hardcodes GitHub issue resources (``issue_label``
+        and ``issue_comment``) and only routes a ``github`` binding
+        (``triage_apply_node.is_triage_apply_binding``). A non-GitHub binding
+        carrying the same marker would therefore be rejected by the engine's
+        dedicated node and fall through to the generic connector write, calling
+        ``issue_label`` on a connector that has no such resource - a run-time
+        failure the author cannot see at save. Reject the shape at the save
+        boundary so the error is the author's, not a run's.
+
+        Mirrors the engine's marker predicate exactly: a ``write`` operation
+        with a ``triage`` mapping in the binding data. A ``query`` binding or a
+        non-mapping ``data.triage`` is not a triage apply marker and is left to
+        the ordinary connector rules.
+        """
+        binding = self.connector_binding
+        if binding is None or binding.operation != "write":
+            return
+        if not isinstance(binding.data.get("triage"), dict):
+            return
+        if binding.type == "github":
+            return
+        raise ValueError(
+            f"A connector node with a 'triage' binding marker must bind a 'github' connector - the triage apply step writes GitHub issue_label/issue_comment resources, so a {binding.type!r} binding would fail at run time; remove the triage marker or bind a github connector",
         )
 
     def _validate_dispatch_binding_non_idempotent(self) -> None:

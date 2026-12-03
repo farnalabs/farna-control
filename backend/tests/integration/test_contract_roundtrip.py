@@ -494,6 +494,15 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "upload_zip_and_analyse_endpoint_api_v1_libraries_import_upload_zip_post",
     },
     {
+        # FAR-2938 added the triage fallback-rate read. A live call needs a
+        # seeded run carrying a terminal ``triage`` record, which a fixed-sample
+        # harness cannot seed without a per-route fixture, so the response wire
+        # shape is pinned deterministically against ``TriageFallbackRateResponse``.
+        "path": "/api/v1/analytics/triage-fallback-rate",
+        "method": "get",
+        "operation_id": "analytics_triage_fallback_rate_api_v1_analytics_triage_fallback_rate_get",
+    },
+    {
         # FAR-366 changed ``update_policy_gate`` (the PUT extracted into small
         # helpers). A live call needs a seeded eval plus its live gate and an
         # advisory-lock-capable session, which a fixed-sample harness cannot
@@ -650,6 +659,16 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "must_change_password": False,
     },
     "/api/v1/me/settings": {},
+    # FAR-2938: an empty window records a well-formed zero-row metric, so
+    # ``rate`` is omitted (``None``) rather than a misleading ``0.0``.
+    "/api/v1/analytics/triage-fallback-rate": {
+        "date_from": "2026-01-02T00:00:00Z",
+        "date_to": "2026-02-01T00:00:00Z",
+        "total": 0,
+        "fallbacks": 0,
+        "auto_applied": 0,
+        "truncated": False,
+    },
     "/api/v1/admin/audit/evidence-pack": {
         "pack_version": "1",
         "manifest": {},
