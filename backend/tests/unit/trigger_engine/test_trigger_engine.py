@@ -1033,7 +1033,7 @@ async def test_handle_webhook_preserves_push_mode_under_payload_mapping() -> Non
             raw_body=_RAW_BODY,
             raw_payload=raw_payload,
             hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
+            github_signature_verified=True,
             snapshot_id=_SNAP,
         )
 
