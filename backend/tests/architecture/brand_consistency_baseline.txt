@@ -946,9 +946,11 @@ configs/otel-collector.yml	6
 backend/src/farna/core/library/risk_tiered_review.py	1
 
 # Retained internal identifiers that are not brand copy: ``.modulo.zip`` is the
-# accepted upload suffix (FAR-2702), ``urn:problem:modulo:not_found`` is the RFC
-# 9457 problem-type namespace pinned on the wire (FAR-2992), and
-# ``modulo_hitl_reviews_total`` is the Prometheus metric named by the FAR-2704
-# HITL metric test.
+# accepted upload suffix (FAR-2702), ``modulo_hitl_reviews_total`` is the
+# Prometheus metric named by the FAR-2704 HITL metric test, and the RFC 9457
+# ``urn:problem:modulo:...`` namespace (FAR-2992) is a wire identifier.
 backend/tests/integration/test_contract_roundtrip.py	2
 backend/tests/unit/hitl_manager/test_hitl_manager.py	1
+# The auth-web-locks spec sets the real shared ``modulo_refresh`` cookie; that
+# cookie name is an internal identifier, not brand copy.
+frontend/src/__tests__/auth-web-locks.spec.ts	1

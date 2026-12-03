@@ -717,11 +717,11 @@ async def test_deliver_activity_report_validates_recipients() -> None:
     def _delivered(*_args: Any) -> bool:
         return True
 
-    import farna.core.reports.activity_report as activity_report_module
+    import farna.core.reports.email_delivery as email_delivery_module
 
     monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setattr(activity_report_module, "get_settings", lambda: _Settings())
-    monkeypatch.setattr(activity_report_module, "send_email", _delivered)
+    monkeypatch.setattr(email_delivery_module, "get_settings", lambda: _Settings())
+    monkeypatch.setattr(email_delivery_module, "send_email", _delivered)
     try:
         result = await deliver_activity_report(payload, {"type": "email", "emails": ["ops@example.com"]})
     finally:
@@ -731,7 +731,7 @@ async def test_deliver_activity_report_validates_recipients() -> None:
     def _not_delivered(*_args: Any) -> bool:
         return False
 
-    monkeypatch.setattr(activity_report_module, "send_email", _not_delivered)
+    monkeypatch.setattr(email_delivery_module, "send_email", _not_delivered)
     try:
         with pytest.raises(EmailSendingError):
             await deliver_activity_report(payload, {"type": "email", "emails": ["ops@example.com"]})
