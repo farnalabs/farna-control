@@ -290,7 +290,7 @@ async function doRefresh(): Promise<RefreshOutcome> {
 //
 // The lock name is exported so the cross-tab tests assert against the single
 // source of truth instead of repeating the literal.
-export const REFRESH_LOCK_NAME = 'modulo-auth-refresh'
+export const REFRESH_LOCK_NAME = 'farna-auth-refresh'
 
 async function refreshUnderLock(): Promise<RefreshOutcome> {
   const lockWait = new AbortController()

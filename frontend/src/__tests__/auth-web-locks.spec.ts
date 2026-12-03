@@ -104,7 +104,7 @@ afterEach(() => {
 })
 
 describe('refreshSession under Web Locks', () => {
-  it('acquires the exclusive refresh lock and releases it when the refresh settles', async () => {
+  it('acquires the exclusive farna-auth-refresh lock and releases it when the refresh settles', async () => {
     const locks = installLocks()
     const fetchMock = stubSuccessfulFetch()
 
