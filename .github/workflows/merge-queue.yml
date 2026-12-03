@@ -30,7 +30,7 @@ on:
     # spend bounded while event-driven dispatch still recovers promptly; an idle
     # tick is further cheapened by the eligibility gate below, which skips the
     # whole train in seconds when no PR is eligible.
-    - cron: '0 */2 * * *'
+    - cron: '7 */2 * * *'
   workflow_dispatch:
   # Trigger design (FAR-1428; supersedes the FAR-492 event-driven design):
   # the merge train runs ONLY on schedule, workflow_dispatch and the
@@ -143,6 +143,10 @@ jobs:
       contents: read
       pull-requests: read
       checks: read
+      # ``statusCheckRollup`` also carries legacy commit StatusContext entries;
+      # reading them under the restricted GITHUB_TOKEN needs statuses: read, else
+      # the field can be empty and every PR looks ineligible forever.
+      statuses: read
     outputs:
       eligible: ${{ steps.check.outputs.eligible }}
       eligible_count: ${{ steps.check.outputs.eligible_count }}
@@ -161,6 +165,11 @@ jobs:
 
   freeze-gate:
     name: Release freeze gate
+    # Only worth running when the eligibility gate found a candidate. Gating the
+    # sibling gates on it makes a genuinely idle tick cost one tiny job, not
+    # three.
+    needs: [eligibility-gate]
+    if: needs.eligibility-gate.outputs.eligible == 'true'
     runs-on: ubicloud-standard-2
     timeout-minutes: 5
     permissions:
@@ -267,6 +276,9 @@ jobs:
 
   event-gate:
     name: Event relevance gate (FAR-492)
+    # Gated on eligibility like freeze-gate: an idle tick skips this job too.
+    needs: [eligibility-gate]
+    if: needs.eligibility-gate.outputs.eligible == 'true'
     # Cheap context-only filter. schedule/workflow_dispatch always pass;
     # repository_dispatch (self-chain) honors the payload's not-before time so
     # chained passes pace themselves - the wait happens HERE on a tiny idle

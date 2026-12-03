@@ -7,7 +7,7 @@
 .claude-plugin/marketplace.json	6
 .env.prod.example	2
 .github/scripts/merge_train_build.py	2
-.github/scripts/merge_train_eligibility.py	2
+.github/scripts/merge_train_eligibility.py	1
 .github/scripts/test-restart-wedged-app-machines.sh	3
 .github/workflows/bdd.yml	13
 .github/workflows/branch-fixer.yml	1

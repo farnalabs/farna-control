@@ -3,7 +3,7 @@ name: "Deploy: Staging + Prod"
 on:
   # Run every six hours instead of on every push to main. A tick with no new
   # commits behind production must cost seconds, not a full pipeline: the first
-  # job (deploy-throttle) gates on a production-vs-origin/main SHA comparison and
+  # job (deploy-throttle) gates on a production-vs-target-commit SHA comparison and
   # skips cleanly when they match. The old per-push trigger fired on every merge
   # and skipped ~7 of 8 runs on the interval throttle, burning ~33 runner-minutes
   # each to deploy nothing.
@@ -210,15 +210,22 @@ jobs:
           # identity for cross-identity PR comments).
           GH_TOKEN: ${{ github.token }}
           # The SHA gate is the PRIMARY "is there work?" decision; this interval
-          # is a secondary rate-limit only. It is raised to 6h to match the
-          # six-hourly schedule so a scheduled tick never trips it - a 3h
-          # interval under a 6h schedule is dead weight. A mid-cycle manual
-          # dispatch can still force.
-          INTERVAL_HOURS: ${{ vars.DEPLOY_INTERVAL_HOURS || 6 }}
+          # is a secondary rate-limit only. Keep it BELOW the six-hourly schedule
+          # period: the throttle floors whole hours, so a delayed tick that lands
+          # near the period boundary could otherwise compute DIFF_H < INTERVAL_H
+          # and slip a deploy to the next tick (up to about 12h). 5h stays under
+          # the period and still bounds dispatch spam. A manual dispatch can force.
+          INTERVAL_HOURS: ${{ vars.DEPLOY_INTERVAL_HOURS || 5 }}
           FORCE_DEPLOY: ${{ github.event.inputs.force_deploy }}
           REPOSITORY: ${{ github.repository }}
           REF_NAME: ${{ github.ref_name }}
           RUN_ID: ${{ github.run_id }}
+          # The commit THIS run would deploy. A schedule fires on main HEAD; a
+          # workflow_dispatch fires on the requested ref (which may differ from
+          # main - e.g. a release ref). The SHA gate must compare production
+          # against this, never unconditionally against main, or a deliberate
+          # dispatch of another ref is wrongly reported as "nothing to deploy".
+          TARGET_SHA: ${{ github.sha }}
           # Production build identity (the authoritative "which commit is live"
           # signal). deployment -> git_sha with healthz/ready -> version as a
           # fallback. Read-only, unauthenticated, short timeout.
@@ -226,7 +233,7 @@ jobs:
           PROD_HEALTH_URL: 'https://control.farna.dev/healthz/ready'
         run: |
           # Decision policy below: force_deploy bypass (first) -> the production
-          # vs origin/main SHA gate (primary "is there work?") -> the in-progress
+          # vs target-commit SHA gate (primary "is there work?") -> the in-progress
           # batching check -> the deploy/CI-fix commit bypass -> the interval
           # rate-limit (secondary). A run that deploys nothing still exits 0 with
           # every downstream job skipped, so this verdict summary is where a
@@ -245,7 +252,7 @@ jobs:
                 echo "**Next deploy expected:** $next_deploy"
               fi
               echo ""
-              echo "_Decision policy: production-vs-origin/main SHA gate (primary), plus a ${INTERVAL_HOURS}h interval rate-limit, in-progress batching, and the force_deploy / deploy-CI-fix bypasses._"
+              echo "_Decision policy: production-vs-target-commit SHA gate (primary), plus a ${INTERVAL_HOURS}h interval rate-limit, in-progress batching, and the force_deploy / deploy-CI-fix bypasses._"
             } >> "$GITHUB_STEP_SUMMARY"
           }
 
@@ -286,7 +293,9 @@ jobs:
           # A six-hourly schedule fires this workflow whether or not main has
           # moved, so the cheapest decision runs FIRST, before the anchor scan's
           # 1 + up to 50 Actions reads below: read production's running build SHA
-          # and compare it with origin/main HEAD. Equal -> nothing to deploy; skip
+          # and compare it with the target commit this run would deploy
+          # (github.sha: main HEAD for a schedule, the requested ref for a
+          # dispatch). Equal -> nothing to deploy; skip
           # in seconds. This is what makes a no-op tick cost one short job instead
           # of a full pipeline. (force_deploy already exited above, so the
           # emergency bypass still deploys even when this read fails.)
@@ -309,29 +318,35 @@ jobs:
             if [ -n "$PROD_SHA" ]; then break; fi
             if [ "$attempt" -lt 3 ]; then sleep $((attempt * 2)); fi
           done
-          MAIN_SHA="$(gh api "repos/$REPOSITORY/commits/main" --jq '.sha // empty' 2>/dev/null || true)"
+          # Compare against the commit THIS run would deploy (github.sha), not
+          # unconditionally origin/main: a schedule passes main HEAD, but a
+          # workflow_dispatch may target a different ref (e.g. a release branch).
+          # Fall back to the main API only if the context SHA is somehow empty.
+          if [ -z "${TARGET_SHA:-}" ]; then
+            TARGET_SHA="$(gh api "repos/$REPOSITORY/commits/main" --jq '.sha // empty' 2>/dev/null || true)"
+          fi
 
-          if [ -z "$PROD_SHA" ] || [ -z "$MAIN_SHA" ]; then
-            echo "::error::Deploy gate could not read production SHA ('${PROD_SHA:-<empty>}') or origin/main SHA ('${MAIN_SHA:-<empty>}'). Failing LOUD rather than silently skipping - a deploy workflow that concludes success without deploying is the worst failure mode. Re-run the schedule, or dispatch with force_deploy=true to deploy regardless."
+          if [ -z "$PROD_SHA" ] || [ -z "$TARGET_SHA" ]; then
+            echo "::error::Deploy gate could not read production SHA ('${PROD_SHA:-<empty>}') or target SHA ('${TARGET_SHA:-<empty>}'). Failing LOUD rather than silently skipping - a deploy workflow that concludes success without deploying is the worst failure mode. Re-run the schedule, or dispatch with force_deploy=true to deploy regardless."
             exit 1
           fi
 
-          echo "Deploy gate: production=${PROD_SHA:0:12} origin/main=${MAIN_SHA:0:12}"
-          if [ "$PROD_SHA" = "$MAIN_SHA" ]; then
+          echo "Deploy gate: production=${PROD_SHA:0:12} target=${TARGET_SHA:0:12}"
+          if [ "$PROD_SHA" = "$TARGET_SHA" ]; then
             {
               echo "should_deploy=false"
               echo "deployed=false"
               echo "skip_reason=up_to_date"
-              echo "next_deploy=next scheduled run (production already matches origin/main)"
+              echo "next_deploy=next scheduled run (production already matches the target commit)"
               echo "last_deploy=${LAST}"
             } >> "$GITHUB_OUTPUT"
-            echo "DEPLOY VERDICT: NO DEPLOY — production already matches origin/main (SHA gate)"
+            echo "DEPLOY VERDICT: NO DEPLOY — production already matches the target commit (SHA gate)"
             log_detail
-            echo "::notice::Production already runs ${PROD_SHA:0:12}, which is origin/main HEAD - nothing to deploy. This run will NOT deploy; the next scheduled run re-checks."
-            write_verdict "NO DEPLOY — production already matches origin/main (SHA gate)" "production build SHA equals origin/main HEAD; nothing new to deploy" "next scheduled run (production already matches origin/main)"
+            echo "::notice::Production already runs ${PROD_SHA:0:12}, which is the target commit ${TARGET_SHA:0:12} - nothing to deploy. This run will NOT deploy; the next scheduled run re-checks."
+            write_verdict "NO DEPLOY — production already matches the target commit (SHA gate)" "production build SHA equals the target commit; nothing new to deploy" "next scheduled run (production already matches the target commit)"
             exit 0
           fi
-          echo "Deploy gate: production is behind origin/main - a deploy is needed."
+          echo "Deploy gate: production is behind the target commit - a deploy is needed."
 
           # Anchor the throttle on the most recent run that ACTUALLY deployed to
           # production — the "Deploy to control.farna.dev" job concluded with success.

@@ -96,6 +96,20 @@ def _load_approve_guard() -> Any:
 approve_guard = _load_approve_guard()
 
 
+def _load_eligibility() -> Any:
+    """Import the sibling eligibility gate to share its hold-label rule."""
+    path = Path(__file__).with_name("merge_train_eligibility.py")
+    spec = spec_from_file_location("merge_train_eligibility", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load the eligibility gate from {path}")
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+eligibility = _load_eligibility()
+
+
 def validate_repo(repo: str) -> str:
     """Return ``repo`` only if it is a safe ``owner/name`` slug.
 
@@ -381,6 +395,13 @@ def evaluate(repo: str, pr: dict, now: dt.datetime) -> tuple[str, str]:
 
     if HOTFIX_LABEL in labels:
         return "skip", "carries the hotfix label (a hotfix is not a train candidate)"
+
+    # Hold labels are enforced HERE as well as in the eligibility gate: the gate
+    # only decides whether ANY PR is worth a train, so without this a held PR
+    # could still be admitted on a tick another PR makes eligible. Share the
+    # label set from the eligibility gate so the two can never drift.
+    if labels & eligibility.HELD_LABELS:
+        return "skip", "carries a hold label (manual-delivery / Branch Fixer escalation)"
 
     ok, reason = same_repo_ok(repo, number)
     if not ok:

@@ -18,10 +18,14 @@ merges, labels, comments, or mutates anything.
 Eligibility (all must hold for at least one PR):
   * the PR is open and not a draft;
   * ``reviewDecision`` is ``APPROVED``;
-  * every required check is passing - none pending, none failing - EXCEPT the
-    merge queue's own ``merge-gate/verified`` status, which is posted only at
-    merge time (treating it as a precondition would deadlock the queue);
-  * it is not held with ``manual-delivery`` or ``modulo-cannot-fix``.
+  * the fast-tier workflow ("CI: Fast Validation") is green at the PR head - the
+    SAME criterion admission uses. Requiring every rollup entry would strand an
+    otherwise-admittable PR forever whenever a pending/failing NON-required check
+    exists, so we deliberately narrow to the fast tier. The merge queue's own
+    ``merge-gate/verified`` / ``merge-train/validated`` statuses are ignored (the
+    former is posted only at merge time; the latter on ``main``);
+  * it is not held with a ``HELD_LABELS`` entry (a human is driving it, or the
+    Branch Fixer escalated it).
 
 Fails LOUD (non-zero exit + ``::error::``) when the PR list cannot be read: a
 transient API error must never be read as "nothing to do" and silently strand
@@ -38,6 +42,12 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+
+#: The workflow whose green-at-head state admission actually requires. Keeping
+#: the eligibility gate on the same signal (rather than the whole rollup) means a
+#: non-required check that is pending or failing can never make an otherwise
+#: admittable PR look ineligible forever.
+FAST_TIER_WORKFLOW = "CI: Fast Validation"
 
 #: The merge queue's own commit statuses. ``merge-gate/verified`` is a required
 #: check posted only immediately before ``gh pr merge``; ``merge-train/validated``
@@ -86,15 +96,24 @@ def _entry_passing(entry: object) -> bool:
 
 
 def checks_all_passing(rollup: object) -> bool:
-    """True only when every (non-excluded) check is completed and passing.
+    """True when the fast-tier workflow's checks are completed and passing.
 
-    An empty/absent rollup is NOT passing: checks have not reported yet, so the
-    PR is not ready. This mirrors the merge train's fast-tier gate (a PR is only
-    admitted once its checks are green at the head SHA).
+    Aligned with the merge train's admission criterion (``fast_tier_state``): a
+    PR is admitted once its fast-tier workflow is green at the head SHA, NOT on
+    every check/status in ``statusCheckRollup``. Narrowing to the fast tier stops
+    an unrelated non-required check that is pending or failing from making an
+    otherwise-admittable PR look ineligible forever.
+
+    An absent rollup, or one with no fast-tier entries, is NOT passing: the fast
+    tier has not reported yet (or is not a check-run workflow here), so the PR is
+    not ready. ``EXCLUDED_CHECKS`` are ignored even if they appear.
     """
     if not isinstance(rollup, list) or not rollup:
         return False
-    return all(_entry_passing(entry) for entry in rollup)
+    fast_tier = [entry for entry in rollup if isinstance(entry, dict) and str(entry.get("workflowName") or "") == FAST_TIER_WORKFLOW]
+    if not fast_tier:
+        return False
+    return all(_entry_passing(entry) for entry in fast_tier)
 
 
 def is_held(labels: object) -> bool:
@@ -125,17 +144,24 @@ def eligible_pr_numbers(prs: object) -> list[int]:
 
 
 def main() -> int:
+    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    list_args = [
+        "pr",
+        "list",
+        "--state",
+        "open",
+        "--limit",
+        "100",
+        "--json",
+        "number,isDraft,reviewDecision,labels,statusCheckRollup",
+    ]
+    # Use the same explicit ``--repo`` admission passes rather than relying on
+    # gh's cwd inference (this script runs from a checkout, but being explicit
+    # keeps the read pinned to the workflow's repository).
+    if repo:
+        list_args[2:2] = ["--repo", repo]
     try:
-        prs = _gh_json(
-            "pr",
-            "list",
-            "--state",
-            "open",
-            "--limit",
-            "100",
-            "--json",
-            "number,isDraft,reviewDecision,labels,statusCheckRollup",
-        )
+        prs = _gh_json(*list_args)
     except Exception as exc:  # fail loud: never read an API error as "nothing to do"
         print(f"::error::merge-train eligibility gate could not list open PRs: {exc}", file=sys.stderr)
         return 1
@@ -157,7 +183,7 @@ def main() -> int:
         if summary_path:
             with Path(summary_path).open("a", encoding="utf-8") as fh:
                 fh.write("## Merge train: NO ELIGIBLE PR (eligibility gate)\n\n")
-                fh.write("No open PR is eligible right now (none approved with all required checks passing and not held), so the merge train was skipped. This tick cost seconds, not a train.\n")
+                fh.write("No open PR is eligible right now (none approved with the fast tier green and not held), so the merge train was skipped. This tick cost seconds, not a train.\n")
     return 0
 
 
