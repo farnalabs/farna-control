@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { refreshSession } from '../lib/api/auth'
 
 // auth-04: the refresh path serialises attempts across tabs with the Web Locks
-// API (`navigator.locks.request('modulo-auth-refresh', { mode: 'exclusive' })`)
+// API (`navigator.locks.request('farna-control-auth-refresh', { mode: 'exclusive' })`)
 // and gives up on the lock wait after a bounded timeout. jsdom does not
 // implement Web Locks, so this suite installs a fake lock manager that models
 // the two contract points the production code relies on:
@@ -10,7 +10,7 @@ import { refreshSession } from '../lib/api/auth'
 //     callback settles (so the next queued tab can acquire it), and
 //   - an aborted wait rejects without ever invoking the callback.
 
-const REFRESH_LOCK_NAME = 'modulo-auth-refresh'
+const REFRESH_LOCK_NAME = 'farna-control-auth-refresh'
 // Mirrors REFRESH_TIMEOUT_MS in frontend/src/lib/api/auth.ts.
 const REFRESH_TIMEOUT_MS = 20_000
 
@@ -93,7 +93,7 @@ beforeEach(() => {
   localStorage.clear()
   Object.defineProperty(document, 'cookie', {
     configurable: true,
-    get: () => 'XSRF-TOKEN=csrf-value; modulo_refresh=ref-cookie',
+    get: () => 'XSRF-TOKEN=csrf-value',
   })
 })
 
@@ -105,7 +105,7 @@ afterEach(() => {
 })
 
 describe('refreshSession under Web Locks', () => {
-  it('acquires the exclusive modulo-auth-refresh lock and releases it when the refresh settles', async () => {
+  it('acquires the exclusive farna-control-auth-refresh lock and releases it when the refresh settles', async () => {
     const locks = installLocks()
     const fetchMock = stubSuccessfulFetch()
 

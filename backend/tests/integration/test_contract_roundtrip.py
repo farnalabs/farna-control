@@ -463,7 +463,7 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {
         # The hostile-node-id fix changed ``upload_zip_and_analyse_endpoint``
         # (the decompressed-size cap now maps a bad archive to 400). A live call
-        # needs a real multipart .modulo.zip upload plus seeded org state, so the
+        # needs a real multipart collection-archive upload plus seeded org state, so the
         # response wire shape is pinned deterministically against
         # ``ImportBundleResponse``.
         "path": "/api/v1/libraries/import/upload-zip",
