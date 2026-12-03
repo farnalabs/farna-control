@@ -2096,6 +2096,81 @@ def test_release_schema_freshness_proof_fails_closed_on_a_red_job(tmp_path: Path
     assert not _tag_calls(calls), "a red gate must never create a verification tag"
 
 
+def test_release_schema_freshness_proof_recovers_from_a_reclaimed_verification_ref(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # FAR-2998: the observed failure. A previous cut dispatched ci.yml on
+    # ci-verify-<sha12>-<run-id>; its cleanup reclaimed that tag, so every job on
+    # the run now fails at checkout with "couldn't find remote ref" and the run
+    # is permanently red. A later cut reused it by target SHA and failed closed
+    # with "Schema freshness was 'failure' ... refusing to tag" forever. The run
+    # must instead be recognised as DEAD (its headBranch tag no longer exists on
+    # origin) and replaced by a fresh dispatch on this release run's own tag.
+    dead_tag = "ci-verify-" + _SCHEMA_PROOF_TARGET[:12] + "-46959572008"
+    dead_run = {
+        "databaseId": 46959738256,
+        "status": "completed",
+        "conclusion": "failure",
+        "headBranch": dead_tag,
+    }
+    calls: list[list[str]] = []
+    gh = _fake_gh(
+        calls,
+        runs=[dead_run],
+        # The dead run's Schema freshness job failed at checkout. That verdict
+        # must be irrelevant: the run's exact ref no longer exists, so it is not
+        # evidence either way.
+        jobs={"46959738256": [{"name": "Schema freshness", "status": "completed", "conclusion": "failure"}]},
+        # The remote tag list does NOT contain the dead run's verification tag.
+        existing_tags=[],
+        runs_after_dispatch=[_SCHEMA_GREEN_RUN],
+        jobs_after_dispatch=_SCHEMA_GREEN_JOBS,
+    )
+
+    code, stdout = _run_schema_proof(tmp_path, monkeypatch, gh)
+
+    assert code == 0, stdout
+    # The old permanent failure must be gone.
+    assert "refusing to tag" not in stdout
+    assert "Schema freshness was 'failure'" not in stdout
+    # The dead run is named and explained, never silently ignored.
+    assert "::notice::CI run 46959738256" in stdout
+    assert dead_tag in stdout
+    assert "reclaimed" in stdout
+    # Its failed job was never consulted: the run was discarded on its ref.
+    assert not any("/actions/runs/46959738256/jobs" in arg for call in calls for arg in call)
+    # Recovery: a fresh run is dispatched on THIS release run's own tag.
+    [dispatch] = _dispatches(calls)
+    assert dispatch[2] == "ci.yml"
+    assert dispatch[4] == "ci-verify-" + _SCHEMA_PROOF_TARGET[:12] + "-4242"
+    assert "Schema freshness passed on exact target " + _SCHEMA_PROOF_TARGET in stdout
+
+
+def test_release_schema_freshness_proof_still_fails_closed_on_a_live_verification_ref(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # FAR-2998 must not weaken the gate. A completed run whose Schema freshness
+    # job genuinely failed, and whose exact ci-verify ref STILL exists, is real
+    # evidence and must still fail closed. Only a DEAD ref is discarded.
+    live_tag = "ci-verify-" + _SCHEMA_PROOF_TARGET[:12] + "-7777"
+    genuine_failure = {
+        "databaseId": 7777,
+        "status": "completed",
+        "conclusion": "failure",
+        "headBranch": live_tag,
+    }
+    calls: list[list[str]] = []
+    gh = _fake_gh(
+        calls,
+        runs=[genuine_failure],
+        jobs={"7777": [{"name": "Schema freshness", "status": "completed", "conclusion": "failure"}]},
+        existing_tags=[live_tag],
+    )
+
+    code, stdout = _run_schema_proof(tmp_path, monkeypatch, gh)
+
+    assert code == 1, stdout
+    assert "::error::Schema freshness was 'failure' on exact target " + _SCHEMA_PROOF_TARGET in stdout
+    assert "refusing to tag" in stdout
+    assert not _dispatches(calls), "a genuine failure on a live ref must never dispatch a replacement"
+
+
 def test_release_schema_freshness_proof_times_out_and_cleans_up_the_tag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[list[str]] = []
     gh = _fake_gh(calls, runs=[], jobs={}, runs_after_dispatch=[], jobs_after_dispatch={})

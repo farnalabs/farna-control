@@ -36,7 +36,13 @@ from starlette.responses import StreamingResponse
 
 from farna.api.constants import MSG_DATABASE_TEMPORARILY_UNAVAILABLE, MSG_UNEXPECTED_ERROR
 from farna.api.db_error_handling import prime_stream, raise_session_contract_error, reemit_primed_stream
-from farna.api.dependencies import get_or_create_engine, require_feature, require_feature_any_credential, require_permission, require_permission_any_credential
+from farna.api.dependencies import (
+    get_or_create_engine,
+    require_feature,
+    require_feature_any_credential,
+    require_permission,
+    require_permission_any_credential,
+)
 from farna.auth.jwt import TenantPrincipal
 from farna.core.analytics.builder import (
     AnalyticsDimension,
