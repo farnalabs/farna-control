@@ -734,6 +734,29 @@ describe('PipelineListView', () => {
     }
   })
 
+  it('sends only declared query parameters on the last-run fetch (FAR-2957)', async () => {
+    // `sort_by`/`sort_order` are not declared on GET /api/v1/runs and the list
+    // is always newest-first, so the API now rejects them as undeclared (422).
+    mockResponses['/api/v1/pipelines?page_size=100'] = { items: [], total: 0, page: 1, page_size: 100 }
+    await router.push('/pipelines')
+    await router.isReady()
+    mount(PipelineListView, {
+      global: {
+        plugins: [router],
+        stubs: { ErrorAlert: true, FolderTree: true },
+      },
+    })
+    await flushPromises()
+    await nextTick()
+
+    const calls = (api.GET as unknown as ReturnType<typeof vi.fn>).mock.calls as Array<[string, { params?: { query?: Record<string, unknown> } }]>
+    const runsCalls = calls.filter(([url]) => url === '/api/v1/runs')
+    expect(runsCalls.length).toBeGreaterThan(0)
+    for (const [, options] of runsCalls) {
+      expect(Object.keys(options?.params?.query ?? {}).sort()).toEqual(['page_size'])
+    }
+  })
+
   it('opens the delete confirmation dialog and renders its i18n copy', async () => {
     const pipeline = { id: 'p1', organisation_id: 'org1', name: 'Delete Me', description: null, visibility: 'org', created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z' }
     mockResponses['/api/v1/pipelines?page_size=100'] = { items: [pipeline], total: 1, page: 1, page_size: 100 }
