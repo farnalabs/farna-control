@@ -113,7 +113,7 @@ class TestInstallCollectionIdempotency:
         existing: list[CollectionInstall | None] = [None]
         materialise = AsyncMock(return_value=install_row)
 
-        async def _find_live(_session: Any, _org: Any, _row_id: Any) -> CollectionInstall | None:
+        async def _find_live(_session: Any, _org: Any, _primitive: Any) -> CollectionInstall | None:
             return existing[0]
 
         session = MagicMock(name="session")
@@ -128,7 +128,7 @@ class TestInstallCollectionIdempotency:
             patch.object(install_mod, "_validate_trigger_declarations_pre_write", new=AsyncMock()),
             patch.object(install_mod, "_persist_collection_row", new=AsyncMock(return_value=collection.id)),
             patch.object(install_mod, "materialise_connector_bindings", new=AsyncMock()),
-            patch.object(install_mod, "_find_live_install", new=_find_live),
+            patch.object(install_mod, "_find_live_install_for_slug", new=_find_live),
             patch.object(install_mod, "_materialise_install", new=materialise),
         ):
             first = await install_collection(session, _ORG_ID, _USER_ID, collection.id)
@@ -145,7 +145,13 @@ class TestInstallCollectionIdempotency:
 
     async def test_a_different_live_version_directs_to_the_upgrade_flow(self) -> None:
         collection = _primitive(version="2.0")
-        existing = _install_row(collection_id=collection.id)
+        # A live install of the SAME slug's EARLIER version references that
+        # version's library_primitives row — a DIFFERENT id from this v2.0
+        # collection. Only the slug-lineage lookup can see it; an id-keyed
+        # lookup on this version's row would miss it and install a second
+        # pipeline. (The old test mocked the impossible state where an install
+        # keyed to THIS row carried the other version.)
+        existing = _install_row(collection_id=uuid.uuid4())
         existing.collection_version = "1.0"
         session = MagicMock(name="session")
 
@@ -159,10 +165,49 @@ class TestInstallCollectionIdempotency:
             ),
             patch.object(install_mod, "_validate_trigger_declarations_pre_write", new=AsyncMock()),
             patch.object(install_mod, "_persist_collection_row", new=AsyncMock(return_value=collection.id)),
-            patch.object(install_mod, "_find_live_install", new=AsyncMock(return_value=existing)),
+            patch.object(install_mod, "_find_live_install_for_slug", new=AsyncMock(return_value=existing)),
             pytest.raises(CollectionInstallError, match="upgrade flow"),
         ):
             await install_collection(session, _ORG_ID, _USER_ID, collection.id)
+
+    async def test_a_fresh_install_of_another_teams_collection_is_not_found(self) -> None:
+        """FAR-2883 finding 3: the team boundary is applied to the collection
+        itself, so a fresh install cannot materialise another team's content."""
+        collection = _primitive(owner_team_id=_TEAM_A)
+        materialise = AsyncMock()
+        session = MagicMock(name="session")
+
+        with (
+            patch.object(install_mod, "_resolve_visible_primitive", new=AsyncMock(return_value=collection)),
+            patch.object(install_mod, "_materialise_install", new=materialise),
+            pytest.raises(CollectionInstallError, match="not found"),
+        ):
+            await install_collection(session, _ORG_ID, _USER_ID, collection.id, viewer_team_id=_TEAM_B)
+
+        # A refused install writes nothing.
+        assert materialise.await_count == 0
+
+    async def test_a_repeat_of_another_teams_install_is_not_found(self) -> None:
+        """FAR-2883 finding 3: the singular idempotent path applies the same
+        boundary as the batch path instead of handing back the install id."""
+        collection = _primitive(owner_team_id=None, version="1.0")
+        existing = _install_row(owner_team_id=_TEAM_A, collection_id=uuid.uuid4())
+        session = MagicMock(name="session")
+
+        with (
+            patch.object(install_mod, "_resolve_visible_primitive", new=AsyncMock(return_value=collection)),
+            patch.object(install_mod, "_resolve_manifest_pins", new=AsyncMock(return_value=[])),
+            patch.object(
+                install_mod,
+                "_build_bundle_from_pins",
+                return_value={"pipeline": {"graph_nodes_json": []}, "triggers": [], "agents": []},
+            ),
+            patch.object(install_mod, "_validate_trigger_declarations_pre_write", new=AsyncMock()),
+            patch.object(install_mod, "_persist_collection_row", new=AsyncMock(return_value=collection.id)),
+            patch.object(install_mod, "_find_live_install_for_slug", new=AsyncMock(return_value=existing)),
+            pytest.raises(CollectionInstallError, match="not found"),
+        ):
+            await install_collection(session, _ORG_ID, _USER_ID, collection.id, viewer_team_id=_TEAM_B)
 
     async def test_materialise_stamps_the_owner_team_on_the_provenance_row(self) -> None:
         primitive = _primitive(primitive_type="pipeline_template")
@@ -170,13 +215,10 @@ class TestInstallCollectionIdempotency:
         session.add = MagicMock()
         session.flush = AsyncMock()
         bundle: dict[str, Any] = {"pipeline": {"graph_nodes_json": []}, "agents": []}
+        materialise_import = AsyncMock(return_value={"schemas": {}, "agents": {}, "pipeline_id": None})
 
         with (
-            patch.object(
-                install_mod,
-                "materialize_import",
-                new=AsyncMock(return_value={"schemas": {}, "agents": {}, "pipeline_id": None}),
-            ),
+            patch.object(install_mod, "materialize_import", new=materialise_import),
             patch.object(install_mod, "_stamp_install_id", new=AsyncMock(return_value=[])),
             patch.object(install_mod, "_record_entities", new=MagicMock()),
             patch.object(install_mod, "snapshot_entity_fingerprints", new=AsyncMock(return_value={})),
@@ -196,6 +238,10 @@ class TestInstallCollectionIdempotency:
         added = session.add.call_args.args[0]
         assert added.owner_team_id == _TEAM_A
         assert install.owner_team_id == _TEAM_A
+        # FAR-2883 finding 1: the owner team must reach the materialiser too, or
+        # the pipeline/agents/schemas it creates stay org-scoped while the
+        # provenance row claims a team (a content leak past the boundary).
+        assert materialise_import.await_args.kwargs["owner_team_id"] == _TEAM_A
 
 
 # ---------------------------------------------------------------------------
@@ -269,6 +315,28 @@ class TestInstallCollectionBatch:
         assert outcomes[0].outcome == "failed"
         assert "cannot see" in (outcomes[0].reason or "")
         assert outcomes[1].outcome == "installed"
+
+    async def test_a_fresh_out_of_team_install_is_refused_not_returned(self) -> None:
+        """FAR-2883 finding 6: the boundary covers a FRESH install too, not only
+        an already-installed one — a fresh install stamped with another team's
+        owner team must not be returned to an outside caller."""
+        hidden = _result(already_installed=False, owner_team_id=_TEAM_A)
+        visible = _result(already_installed=False, owner_team_id=_TEAM_B)
+        ids = [hidden.install.collection_id, visible.install.collection_id]
+        session = _BatchSession()
+
+        with patch.object(
+            install_mod,
+            "install_library_item",
+            new=AsyncMock(side_effect=[hidden, visible]),
+        ):
+            outcomes = await install_collection_batch(session, _ORG_ID, _USER_ID, ids, viewer_team_id=_TEAM_B)
+
+        assert outcomes[0].outcome == "failed"
+        assert outcomes[0].install is None
+        assert "cannot see" in (outcomes[0].reason or "")
+        assert outcomes[1].outcome == "installed"
+        assert outcomes[1].install is visible.install
 
     async def test_batch_item_carries_request_order_and_ids(self) -> None:
         ids = [uuid.uuid4(), uuid.uuid4()]

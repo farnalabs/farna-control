@@ -1100,9 +1100,14 @@ class TestInstallCollectionEndpoint:
 
     def test_install_runs_the_connector_team_gate(self, client: TestClient) -> None:
         """FAR-1515 MAJOR 4: an installed collection's pipeline is read back and
-        its rewired bindings run through the connector-team gate."""
+        its rewired bindings run through the connector-team gate.
+
+        FAR-2883: the gate is judged against the INSTALL's resolved owner team
+        (previously always passed as None), not a hard-coded org scope.
+        """
         pipeline_id = uuid.uuid4()
         mock_install = _make_install_record()
+        mock_install.owner_team_id = _TEAM_A
         mock_install.resolved_manifest = {"schemas": {}, "agents": {}, "pipeline_id": str(pipeline_id)}
         installed = MagicMock()
         installed.graph_nodes_json = [
@@ -1136,6 +1141,7 @@ class TestInstallCollectionEndpoint:
             )
         assert resp.status_code == 201, resp.text
         gate.assert_awaited_once()
+        assert gate.await_args.kwargs["owner_team_id"] == _TEAM_A
 
     def test_install_not_published(self, client: TestClient) -> None:
         from farna.core.library_service.install import CollectionNotPublishedError
@@ -1340,6 +1346,25 @@ class TestInstallTeamVisibilityOnRoutes:
 
         assert resp.status_code == 200, resp.text
         assert resp.json()["install_id"] == str(in_team.install_id)
+
+    def test_install_passes_the_callers_team_boundary_to_the_service(self) -> None:
+        """FAR-2883 finding 3: the singular install route hands the caller's team
+        to the service, which refuses a collection owned by another team."""
+        client, _mock_session = self._team_client(_TEAM_B)
+        install = self._visible_install(_TEAM_B)
+        service = AsyncMock(return_value=_install_result(install))
+        try:
+            with (
+                patch("farna.api.routes.library.install_collection", new=service),
+                _patch_readiness(),
+                _patch_no_newer_version(),
+            ):
+                resp = client.post(f"/api/v1/libraries/collections/{install.collection_id}/install")
+        finally:
+            app.dependency_overrides.clear()
+
+        assert resp.status_code == 201, resp.text
+        assert service.await_args.kwargs["viewer_team_id"] == _TEAM_B
 
 
 # ---------------------------------------------------------------------------
@@ -1640,10 +1665,19 @@ class TestInstallCollectionService:
             pin_stub = MagicMock()
             pin_stub.primitive_type = "schema"
             pin_stub.content_json = {}
-            with patch(
-                "farna.core.library_service.install._resolve_pin",
-                new_callable=AsyncMock,
-                return_value=pin_stub,
+            with (
+                patch(
+                    "farna.core.library_service.install._resolve_pin",
+                    new_callable=AsyncMock,
+                    return_value=pin_stub,
+                ),
+                # FAR-2883: idempotency is keyed on the slug lineage, so the
+                # lookup returns the live install of the same slug/version.
+                patch(
+                    "farna.core.library_service.install._find_live_install_for_slug",
+                    new_callable=AsyncMock,
+                    return_value=existing,
+                ),
             ):
                 return await install_collection(mock_session, _ORG_ID, _USER_ID, uuid.uuid4())
 

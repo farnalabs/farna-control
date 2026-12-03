@@ -3606,15 +3606,17 @@ async def _install_collection_in_transaction(
             created_by=principal.account_id,
             collection_id=primitive_id,
             tier_backend_mapping=tier_backend_mapping,
+            viewer_team_id=getattr(principal, "team_id", None),
         )
         install = result.install
         # FAR-1515 MAJOR 4: a collection install materialises the same
         # rewired graph as a workflow import — run the same connector-team
-        # gate (collection installs carry no owner team, so only the
-        # team-private-connector direction can fire). Rolls the whole
-        # install back with the import it guards. The freshly-created
-        # pipeline is read back inside the same transaction; a manifest
-        # without a pipeline id (test doubles, partial provenance) has
+        # gate. FAR-2883: the install now carries its resolved owner team
+        # (stamped from the source collection or an explicit assignment), so
+        # the gate is judged against it rather than the old always-None.
+        # Rolls the whole install back with the import it guards. The
+        # freshly-created pipeline is read back inside the same transaction; a
+        # manifest without a pipeline id (test doubles, partial provenance) has
         # nothing to gate.
         installed_pipeline_id = (install.resolved_manifest or {}).get("pipeline_id")
         if installed_pipeline_id:
@@ -3640,7 +3642,7 @@ async def _install_collection_in_transaction(
             await _enforce_imported_connector_team_gate(
                 session,
                 org_id=org_id,
-                owner_team_id=None,
+                owner_team_id=install.owner_team_id,
                 bindings=(extract_connector_bindings(list(installed_pipeline.graph_nodes_json or [])) if installed_pipeline is not None else []),
             )
         # FAR-1754: load the entity list while the org RLS context is
@@ -3913,6 +3915,7 @@ async def _install_onboarding_pipeline_in_transaction(
             pipeline_name=req.name,
             pipeline_description=req.description,
             tier_backend_mapping=req.tier_backend_mapping,
+            viewer_team_id=getattr(principal, "team_id", None),
         )
         install = result.install
         installed_entities = await _load_installed_entities(session, install.install_id)
@@ -3926,12 +3929,14 @@ async def _install_onboarding_pipeline_in_transaction(
             # name fallback, so refuse it clearly instead.
             raise CollectionInstallError("The installed pipeline for this bundle has been deleted; uninstall the collection and reinstall it")
         # FAR-1515 MAJOR 4 parity with the collection install: the just
-        # materialised graph runs the same connector-team gate. A rolled-back
-        # install is the correct outcome for a team-private connector binding.
+        # materialised graph runs the same connector-team gate. FAR-2883: the
+        # gate judges the install's resolved owner team, not the old always-None.
+        # A rolled-back install is the correct outcome for a team-private
+        # connector binding.
         await _enforce_imported_connector_team_gate(
             session,
             org_id=org_id,
-            owner_team_id=None,
+            owner_team_id=install.owner_team_id,
             bindings=extract_connector_bindings(list(pipeline.graph_nodes_json or [])),
         )
     return _OnboardingInstall(
@@ -4325,6 +4330,19 @@ async def set_install_tier_backend_mapping_endpoint(
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
+            # FAR-2883: completing an install's configuration is install-scoped,
+            # so the SAME team boundary the read/install/uninstall routes apply
+            # runs before the mapping is rewritten. The service below still
+            # validates org + collection; this resolves the owner-team boundary
+            # (and absent/soft-deleted) as one 404 so a team-bound credential
+            # outside the owner team cannot read or rewrite another team's
+            # mapping.
+            await _resolve_visible_install(
+                session,
+                principal,
+                install_id,
+                org_id=org_id,
+            )
             install = await set_install_tier_backend_mapping(
                 session,
                 org_id=org_id,

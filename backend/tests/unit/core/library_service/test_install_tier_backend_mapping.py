@@ -82,7 +82,7 @@ async def _run_entry_two_install(collection: Any, mapping: dict[str, str] | None
         patch.object(install_mod, "_resolve_visible_primitive", new=AsyncMock(return_value=collection)),
         patch.object(install_mod, "_resolve_pin", new=AsyncMock(side_effect=_resolve_pin)),
         patch.object(install_mod, "_persist_collection_row", new=AsyncMock(return_value=collection.id)),
-        patch.object(install_mod, "_find_live_install", new=AsyncMock(return_value=None)),
+        patch.object(install_mod, "_find_live_install_for_slug", new=AsyncMock(return_value=None)),
         patch.object(install_mod, "materialise_connector_bindings", new=AsyncMock()),
         patch.object(
             install_mod,

@@ -20,8 +20,8 @@ from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
-from farna.auth.dependencies import get_current_user
-from farna.auth.jwt import AuthenticatedPrincipal
+from farna.auth.dependencies import get_current_tenant_user, get_current_user
+from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.core.library.risk_tiered_review import TierBackendMappingError
 from farna.core.library_service.install import (
     InstallTierBackendMappingNotFoundError,
@@ -34,6 +34,8 @@ from tests.unit.api.mock_session import configure_mock_session
 _VALID_32 = "a" * 32
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
+_TEAM_A = uuid.UUID("00000000-0000-0000-0000-00000000000a")
+_TEAM_B = uuid.UUID("00000000-0000-0000-0000-00000000000b")
 _NOW = datetime(2025, 1, 1, tzinfo=UTC)
 
 _MAPPING = {"light": "b-light", "standard": "b-standard", "deep": "b-deep"}
@@ -48,17 +50,26 @@ def _make_settings() -> Settings:
     )
 
 
-def _principal(*, org_role: str = "admin") -> AuthenticatedPrincipal:
+def _principal(*, org_role: str = "admin", team_id: uuid.UUID | None = None) -> AuthenticatedPrincipal:
     return AuthenticatedPrincipal(
         username="testuser",
         organisation_id=_ORG_ID,
         account_id=_USER_ID,
         org_role=org_role,
+        team_id=team_id,
     )
 
 
 def _build_client(principal: AuthenticatedPrincipal) -> TestClient:
     session = configure_mock_session(AsyncMock())
+    # FAR-2883: the install-scoped routes load the install through the shared
+    # resolver before touching it. Serve a live, org-visible row by default;
+    # boundary tests stub ``session.get`` explicitly.
+    live_install = MagicMock(name="live-install")
+    live_install.deleted_at = None
+    live_install.organisation_id = _ORG_ID
+    live_install.owner_team_id = None
+    session.get = AsyncMock(return_value=live_install)
 
     async def override_session() -> AsyncGenerator[AsyncMock, None]:
         yield session
@@ -70,7 +81,9 @@ def _build_client(principal: AuthenticatedPrincipal) -> TestClient:
     plan = MagicMock()
     plan.feature_enabled.return_value = True
     app.dependency_overrides[get_plan_context] = lambda: plan
-    return TestClient(app)
+    test_client = TestClient(app)
+    test_client.mock_session = session  # type: ignore[attr-defined]
+    return test_client
 
 
 @pytest.fixture
@@ -261,3 +274,36 @@ class TestSetTierBackendMappingEndpoint:
         resp = runner_client.patch(_url(install), json={"tier_backend_mapping": _MAPPING})
 
         assert resp.status_code == 403, resp.text
+
+    def test_an_out_of_team_install_is_404_and_never_rewritten(self) -> None:
+        """FAR-2883 finding 5: the tier-mapping route is install-scoped, so a
+        team-bound credential outside the owner team gets the same 404 as an
+        absent install and the writer never runs."""
+        client = _build_client(_principal(team_id=_TEAM_B))
+        # Browser JWTs are team-less; the team boundary is a team-scoped
+        # credential attribute, modelled by overriding the tenant dependency
+        # ``require_permission`` actually reads.
+        tenant = TenantPrincipal(
+            username="testuser",
+            organisation_id=_ORG_ID,
+            account_id=_USER_ID,
+            org_role="admin",
+            team_id=_TEAM_B,
+        )
+        app.dependency_overrides[get_current_tenant_user] = lambda: tenant
+        try:
+            install = _install_record()
+            install.owner_team_id = _TEAM_A
+            client.mock_session.get = AsyncMock(return_value=install)  # type: ignore[attr-defined]
+            write = AsyncMock(return_value=install)
+            with patch(
+                "farna.api.routes.library.set_install_tier_backend_mapping",
+                new=write,
+            ):
+                resp = client.patch(_url(install), json={"tier_backend_mapping": _MAPPING})
+        finally:
+            app.dependency_overrides.clear()
+
+        assert resp.status_code == 404, resp.text
+        assert "not found" in resp.json()["detail"].lower()
+        assert write.await_count == 0
