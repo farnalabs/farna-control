@@ -436,8 +436,33 @@ def _handle_empty_selection(args: argparse.Namespace, *, explicitly_requested: b
     return None
 
 
+def _order_integration_last(modules: list[Path]) -> list[Path]:
+    """Order the selected modules so ``tests/integration/`` runs LAST.
+
+    The integration package installs SESSION-scoped env (``DATABASE_URL`` and
+    ``FARNA_CONTROL_SYSTEM_DATABASE_URL`` pointing at its testcontainer) that
+    survives the rest of the pytest process. A later unit module that builds a
+    ``TestClient`` then lazily creates a real asyncpg engine on that test's
+    private portal loop, and when the loop is torn down the pending
+    ``Connection._cancel`` coroutine surfaces as an unraisable
+    ``PytestUnraisableExceptionWarning``/``ResourceWarning`` under this job's
+    warning gate. Running every other suite first means the integration env can
+    never reach a module that runs after it; the integration conftest already
+    disposes leftover process-global engine caches at its boundary, which
+    assumes the neighbouring suites have already run. Ties keep their sorted
+    (deterministic) order so the report is unchanged.
+    """
+
+    def _key(module: Path) -> tuple[bool, str]:
+        relative = _relative(module)
+        return (relative.startswith("tests/integration/"), relative)
+
+    return sorted(modules, key=_key)
+
+
 def _run_and_read(args: argparse.Namespace, modules: list[Path]) -> tuple[int, set[tuple[str, str, str]], bool]:
     """Run pytest over ``modules`` and read its report; return ``(rc, report, produced)``."""
+    modules = _order_integration_last(modules)
     if args.report is not None:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         for stale_shard in args.report.parent.glob(f"{args.report.name}.*.jsonl"):
