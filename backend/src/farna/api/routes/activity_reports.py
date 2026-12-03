@@ -79,7 +79,11 @@ def _normalise_dt(value: datetime | None) -> datetime | None:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
-@router.get("", response_model=ActivityReportResponse)
+@router.get(
+    "",
+    response_model=ActivityReportResponse,
+    responses={422: {"description": "Invalid report parameters"}},
+)
 async def get_activity_report(
     date_from: datetime | None = Query(None),
     date_to: datetime | None = Query(None),
@@ -107,8 +111,8 @@ async def get_activity_report(
 @router.post(
     "/schedules",
     status_code=status.HTTP_201_CREATED,
-    response_model=ActivityReportScheduleResponse,
     dependencies=[Depends(audited("activity_report_scheduled", "activity_report", principal_dep=get_current_tenant_user))],
+    responses={422: {"description": "Invalid schedule parameters"}},
 )
 async def create_activity_report_schedule(
     request: ActivityReportScheduleRequest,
