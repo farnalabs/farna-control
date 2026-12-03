@@ -151,7 +151,9 @@ PIPELINE: dict[str, Any] = {
     "description": (
         "Blocks a change that introduces a forbidden licence or a blocking severity. A deterministic scanner "
         "parses manifests and lockfiles locally, a versioned policy decides, and baseline waivers accept only the "
-        "violations that existed at install. The model only summarises; the baseline appears first in the report."
+        "violations that existed at install. The model only summarises; the baseline appears first in the report. "
+        "Every run must supply the manifest snapshot as run input under 'dependency_manifests' (with optional "
+        "'licence_inventory'); a run without it fails closed."
     ),
     "version": "1.0.0",
     "author": AUTHOR,
@@ -173,6 +175,7 @@ PIPELINE: dict[str, Any] = {
             "position": {"x": 50, "y": 100},
             "manifest_input_key": MANIFEST_INPUT_KEY,
             "licence_inventory_input_key": INVENTORY_INPUT_KEY,
+            "description": ("Reads run input 'dependency_manifests' (repo-relative path -> file text) and evaluates the versioned policy. A run that does not supply it fails closed."),
         },
         {
             "id": REPORTER_NODE_ID,
@@ -187,7 +190,7 @@ PIPELINE: dict[str, Any] = {
     "edges": [
         {"source_node_id": SCANNER_NODE_ID, "target_node_id": REPORTER_NODE_ID, "edge_type": "normal"},
     ],
-    "connector_type_refs": ["github"],
+    "connector_type_refs": [],
     "schema_refs": [],
     "category": "security",
 }
@@ -197,8 +200,9 @@ COLLECTION: dict[str, Any] = {
     "description": (
         "Block a change that introduces a forbidden licence or a blocking severity. The scanner is deterministic "
         "and offline (manifests, lockfiles and licence metadata), the policy is versioned and recorded with every "
-        "verdict, and a baseline captured at install accepts only the violations that already existed. Requires: "
-        "GitHub token with read access to the repository's manifests."
+        "verdict, and a baseline captured at install accepts only the violations that already existed. Run-input "
+        "contract: every run must supply the manifest snapshot under 'dependency_manifests' (and may supply "
+        "'licence_inventory'); a run without it fails closed rather than assuming an empty manifest set."
     ),
     "version": "1.0.0",
     "author": AUTHOR,
@@ -208,13 +212,7 @@ COLLECTION: dict[str, Any] = {
         {"slug": AGENT_SLUG, "version": "1.0"},
         {"slug": PIPELINE_SLUG, "version": "1.0"},
     ],
-    "connector_requirements": [
-        {
-            "connector_type_id": "github",
-            "description": "GitHub token for reading the repository's dependency manifests and lockfiles",
-            "capabilities": ["read"],
-        }
-    ],
+    "connector_requirements": [],
     "policy": policy_summary(),
     "install_config": _INSTALL_CONFIG,
     INSTALL_CONFIG_KEY: _INSTALL_CONFIG,
@@ -232,6 +230,10 @@ COLLECTION: dict[str, Any] = {
             "licence-inventory.json",
         ],
         "run_input_keys": {"manifests": MANIFEST_INPUT_KEY, "licence_inventory": INVENTORY_INPUT_KEY},
+        "run_input_contract": {
+            "required": {MANIFEST_INPUT_KEY: "Repo-relative manifest/lockfile path -> file text. A run without it fails closed."},
+            "optional": {INVENTORY_INPUT_KEY: "Package -> licence metadata; a reviewed override for missing lockfile metadata."},
+        },
         "severities": [SEVERITY_CRITICAL, SEVERITY_HIGH],
         "model_role": "summarise the verdict only; never re-classify a licence",
     },

@@ -43,6 +43,9 @@ _REQUIREMENT_NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?
 _LICENCE_INVENTORY_FILENAME = "licence-inventory.json"
 _LICENCE_INVENTORY_FILENAMES = frozenset({_LICENCE_INVENTORY_FILENAME, "license-inventory.json"})
 
+#: Lockfiles whose resolved (name, version, licence) rows are authoritative.
+_LOCKFILE_BASENAMES = frozenset({"package-lock.json", "npm-shrinkwrap.json"})
+
 
 class ManifestParseError(ValueError):
     """A manifest could not be parsed; the gate refuses rather than guessing."""
@@ -366,6 +369,13 @@ def collect_dependencies(
     Explicit inventory values win over lockfile metadata, so an operator can
     correct a missing or wrong lockfile licence with a reviewed mapping.
 
+    Lockfile rows are authoritative for the packages they resolve: a manifest's
+    declared dependency for a locked name is replaced by the lock's resolved
+    row(s), so a package and its lockfile do not double-count. Distinct resolved
+    versions of one package are RETAINED — two ``foo`` copies under different
+    licences are two obligations, and dropping either could hide a forbidden
+    licence (fail-open).
+
     Returns a sorted tuple with no duplicate ``(name, version, licence)`` rows.
     """
     explicit: dict[str, str] = {}
@@ -379,13 +389,15 @@ def collect_dependencies(
     if licence_inventory:
         explicit.update({_normalise_name(key): value.strip() for key, value in licence_inventory.items()})
 
-    # Collapse to one row per package NAME. A manifest and its lockfile describe
-    # the same package, and a licence gate judges the package's obligation, not
-    # how many files mention it. Manifest text is scanned in sorted filename
-    # order and ``package-lock.json`` sorts before ``package.json``, so the
-    # lockfile's resolved version/licence wins when both rows carry metadata.
-    merged: dict[str, Dependency] = {}
+    # Lockfile rows are the resolved truth. A manifest's declared row for a
+    # locked package is dropped (the lock states the actual version/licence), so
+    # `package.json` + `package-lock.json` yield one row per resolved copy rather
+    # than a duplicate unknown-licence declaration.
+    locked_names = {dependency.name for dependency in parsed if dependency.licence and _basename(dependency.manifest).lower() in _LOCKFILE_BASENAMES}
+    merged: dict[tuple[str, str, str], Dependency] = {}
     for dependency in parsed:
+        if dependency.name in locked_names and _basename(dependency.manifest).lower() not in _LOCKFILE_BASENAMES:
+            continue
         licence = explicit.get(dependency.name, dependency.licence)
         resolved = Dependency(
             name=dependency.name,
@@ -393,9 +405,10 @@ def collect_dependencies(
             licence=licence,
             manifest=dependency.manifest,
         )
-        existing = merged.get(resolved.name)
-        if existing is None or (not existing.licence and resolved.licence):
-            merged[resolved.name] = resolved
+        # Key by (name, VERSION, licence): a second resolved version of the same
+        # package must never overwrite the first (that is the fail-open this
+        # guard exists to prevent).
+        merged[(resolved.name, resolved.version, resolved.licence)] = resolved
 
     return tuple(sorted(merged.values(), key=lambda dep: (dep.name, dep.version, dep.licence, dep.manifest)))
 

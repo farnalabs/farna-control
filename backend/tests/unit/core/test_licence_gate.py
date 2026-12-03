@@ -289,6 +289,22 @@ class TestScanner:
 
         assert dependencies[0].licence == "AGPL-3.0"
 
+    def test_two_resolved_versions_of_one_package_retain_the_forbidden_copy(self) -> None:
+        # FAR-2935 regression: keying the merge by name only let the MIT 1.0.0
+        # copy overwrite the AGPL-3.0 2.0.0 copy (fail-open). Both resolved
+        # copies must survive, and the forbidden one must block.
+        manifests = {"package-lock.json": ('{"lockfileVersion": 3, "packages": {"node_modules/foo": {"version": "1.0.0", "license": "MIT"},"node_modules/z/node_modules/foo": {"version": "2.0.0", "license": "AGPL-3.0"}}}')}
+
+        dependencies = collect_dependencies(manifests)
+        verdict = evaluate(dependencies, default_policy(), (), now=_NOW)
+
+        assert [(dependency.version, dependency.licence) for dependency in dependencies] == [
+            ("1.0.0", "MIT"),
+            ("2.0.0", "AGPL-3.0"),
+        ]
+        assert verdict.verdict == "fail"
+        assert [(finding.package_name, finding.version, finding.licence) for finding in verdict.blocking] == [("foo", "2.0.0", "AGPL-3.0")]
+
     def test_an_unsupported_manifest_is_refused_not_skipped(self) -> None:
         with pytest.raises(ManifestParseError, match="unsupported manifest"):
             parse_manifest("dependencies.unknown", "whatever")
