@@ -6698,6 +6698,13 @@ export interface paths {
          *     ships the risk-tiered review content (entry 2); the mapping is stored on
          *     the install record and a partial one makes the install report NOT READY
          *     naming the unbound tier.
+         *
+         *     The body may also carry the licence gate entry's EXPLICIT baseline
+         *     acceptance (FAR-2935). The baseline is captured only when the authenticated
+         *     operator sets ``accept_licence_gate_baseline`` true (with the manifest
+         *     snapshot being accepted); false or omitted writes no baseline and the gate
+         *     fails closed on existing violations. The baseline owner is the
+         *     authenticated operator, never a value from the body.
          */
         post: operations["install_collection_endpoint_api_v1_libraries_collections__primitive_id__install_post"];
         delete?: never;
@@ -13685,6 +13692,15 @@ export interface components {
          *     then reported NOT READY naming each unbound tier rather than a tier
          *     silently falling back to whatever backend its node carries. An unknown tier
          *     or a blank backend id is refused with 422.
+         *
+         *     ``accept_licence_gate_baseline`` is the licence gate entry's EXPLICIT
+         *     install-time acceptance (FAR-2935). It defaults to false, and the baseline is
+         *     only captured when the authenticated operator sets it true. When true,
+         *     ``licence_gate_manifests`` must carry the manifest snapshot being accepted;
+         *     the installing operator's own account is the baseline owner (identity and
+         *     timestamp are captured server-side — the body cannot supply an owner). When
+         *     false or omitted, no baseline is written and the gate fails closed on the
+         *     existing violations.
          */
         CollectionInstallRequest: {
             /**
@@ -13694,6 +13710,36 @@ export interface components {
             tier_backend_mapping?: {
                 [key: string]: string;
             } | null;
+            /**
+             * Accept Licence Gate Baseline
+             * @description Explicitly accept the licence gate's current violations as the install baseline. The baseline owner is the authenticated operator; false/omitted writes no baseline and the gate fails closed on existing violations.
+             * @default false
+             */
+            accept_licence_gate_baseline: boolean;
+            /**
+             * Licence Gate Manifests
+             * @description The manifest snapshot the baseline accepts: repo-relative manifest path -> file text. Required when accept_licence_gate_baseline is true; the deterministic scanner reads this, never the model.
+             */
+            licence_gate_manifests?: {
+                [key: string]: string;
+            } | null;
+            /**
+             * Licence Gate Licence Inventory
+             * @description Optional explicit package -> licence metadata used to resolve the accepted baseline scan.
+             */
+            licence_gate_licence_inventory?: {
+                [key: string]: string;
+            } | null;
+            /**
+             * Licence Gate Baseline Reason
+             * @description Why the operator accepts the baseline. Defaults to a standardised acceptance reason.
+             */
+            licence_gate_baseline_reason?: string | null;
+            /**
+             * Licence Gate Baseline Expires At
+             * @description When the accepted baseline stops suppressing. Defaults to the policy's baseline window.
+             */
+            licence_gate_baseline_expires_at?: string | null;
         };
         /** CollectionInstallResponse */
         CollectionInstallResponse: {
