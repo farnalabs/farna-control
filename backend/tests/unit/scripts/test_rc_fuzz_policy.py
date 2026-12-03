@@ -733,6 +733,147 @@ print("recorded", file=sys.stderr)
 
 
 # ---------------------------------------------------------------------------
+# The verdict at the recorded-share boundary (FAR-3006)
+# ---------------------------------------------------------------------------
+
+
+def _rc335_authenticated_responses() -> dict[tuple[str, int, bool], int]:
+    """The exact v0.3.335-rc1 authenticated pass from RC Validation run 47082179109.
+
+    Five analytics operations answered 429 (36/75/17/82/70 = 280 of 10458 recorded
+    responses overall = 2.68%), all members of the ONE shared analytics budget. The
+    pass-wide share is inside the 5% cap, so the 429 group is INFORMATIONAL.
+    """
+    analytics = {
+        "GET /api/v1/analytics/concurrency": {200: 153, 429: 36},
+        "GET /api/v1/analytics/export": {200: 147, 429: 75},
+        "GET /api/v1/analytics/guardrails": {200: 36, 429: 17},
+        "GET /api/v1/analytics/query": {200: 139, 429: 82},
+        "GET /api/v1/analytics/scan": {200: 115, 429: 70},
+    }
+    return _responses({**analytics, "GET /api/v1/pipelines": {200: 9588}})
+
+
+def test_the_rc335_distribution_is_clean_and_reports_the_429_group_within_cap(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # The pass-wide share is within the cap and every 429 is on a shared-budget
+    # member, so the verdict is CLEAN even though the run is full of 429s. The
+    # informational line is NOT removed: the report still states the share and cap.
+    responses = _rc335_authenticated_responses()
+    shares = share_allowance_summary(AUTHENTICATED, responses)
+    assert shares[0].matched == 280
+    assert shares[0].total == 10458
+    assert shares[0].share_percent() == pytest.approx(2.68, abs=0.01)
+    assert shares[0].exceeds_cap() is False
+    findings = share_cap_findings(shares)
+    assert not findings
+
+    findings_file = tmp_path / "findings.json"
+    findings_file.write_text(json.dumps(findings_payload(AUTHENTICATED, findings, {200: 10178, 429: 280}, (), shares)), encoding="utf-8")
+
+    exit_code = main(["report", "--pass-name", AUTHENTICATED, "--findings", str(findings_file)])
+
+    output = capsys.readouterr().out
+    assert exit_code == 0
+    assert "Result: CLEAN" in output
+    assert "429  (all operations)  (credential presented): 280 of 10458 recorded responses (2.68%) - within the 5% cap" in output
+    assert "shared 'analytics' budget: judged by the pass-wide share, not per operation" in output
+
+
+def test_the_rc335_recorded_finding_was_the_503_not_the_informational_429_group(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # RC Validation run 47082179109's ONE distinct finding was a genuine 5xx
+    # (503 GET /api/v1/errors/{error_id}/events), not the 429 group: the 429 group
+    # is printed in the informational share section and contributes no finding.
+    # A real 5xx still fails the pass alongside a within-cap, shared-budget 429
+    # group (pinned so the informational 429 can never mask a 5xx, or vice versa).
+    responses = _rc335_authenticated_responses()
+    shares = share_allowance_summary(AUTHENTICATED, responses)
+    findings = [
+        *share_cap_findings(shares),
+        Finding(operation="GET /api/v1/errors/{error_id}/events", status_code=503, credential_sent=True),
+    ]
+    findings_file = tmp_path / "findings.json"
+    findings_file.write_text(json.dumps(findings_payload(AUTHENTICATED, findings, {200: 10178, 429: 280, 503: 1}, (), shares)), encoding="utf-8")
+
+    exit_code = main(["report", "--pass-name", AUTHENTICATED, "--findings", str(findings_file)])
+
+    output = capsys.readouterr().out
+    assert exit_code == 1
+    assert "503  GET /api/v1/errors/{error_id}/events" in output
+    assert "429  (all operations)  (credential presented): 280 of 10458 recorded responses (2.68%) - within the 5% cap" in output
+
+
+def test_the_verdict_fails_when_the_pass_wide_share_is_above_the_cap(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # A limiter that refuses a large slice of the WHOLE pass - even when every
+    # throttled operation shares one budget - still fails the pass-wide guard.
+    responses = _responses({"GET /api/v1/analytics/query": {200: 10, 429: 90}, **{f"GET /api/v1/other/{index}": {200: 10} for index in range(10)}})
+    shares = share_allowance_summary(AUTHENTICATED, responses)
+    findings = share_cap_findings(shares)
+    assert [finding.operation for finding in findings] == [PASS_WIDE_OPERATION]
+    findings_file = tmp_path / "findings.json"
+    findings_file.write_text(json.dumps(findings_payload(AUTHENTICATED, findings, {200: 110, 429: 90}, (), shares)), encoding="utf-8")
+
+    exit_code = main(["report", "--pass-name", AUTHENTICATED, "--findings", str(findings_file)])
+
+    output = capsys.readouterr().out
+    assert exit_code == 1
+    assert "Result: FINDINGS" in output
+    assert "above the 5% share cap" in output
+
+
+def test_the_verdict_fails_when_a_dedicated_budget_operation_is_above_its_own_cap(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # An operation OUTSIDE a shared budget is judged by its own cap: 25 of its 100
+    # responses are 429 while the pass-wide share is only 2%. The operation fails.
+    responses = _responses(
+        {
+            "GET /api/v1/auth/login-context": {200: 75, 429: 25},
+            **{f"GET /api/v1/other/{index}": {200: 50} for index in range(50)},
+        }
+    )
+    shares = share_allowance_summary(AUTHENTICATED, responses)
+    assert shares[0].exceeds_cap() is False
+    findings = share_cap_findings(shares)
+    assert [finding.operation for finding in findings] == ["GET /api/v1/auth/login-context"]
+    findings_file = tmp_path / "findings.json"
+    findings_file.write_text(json.dumps(findings_payload(AUTHENTICATED, findings, {200: 2575, 429: 25}, (), shares)), encoding="utf-8")
+
+    exit_code = main(["report", "--pass-name", AUTHENTICATED, "--findings", str(findings_file)])
+
+    output = capsys.readouterr().out
+    assert exit_code == 1
+    assert "Result: FINDINGS" in output
+    assert "throttled disproportionately" in output
+
+
+def test_the_verdict_fails_closed_on_a_missing_findings_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    exit_code = main(["report", "--pass-name", AUTHENTICATED, "--findings", str(tmp_path / "does-not-exist.json")])
+
+    assert exit_code == 2
+    assert "unverifiable" in capsys.readouterr().err
+
+
+def test_the_verdict_fails_closed_on_unparseable_findings(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    findings_file = tmp_path / "findings.json"
+    findings_file.write_text("{not json", encoding="utf-8")
+
+    exit_code = main(["report", "--pass-name", AUTHENTICATED, "--findings", str(findings_file)])
+
+    assert exit_code == 2
+    assert "not valid JSON" in capsys.readouterr().err
+
+
+def test_the_verdict_fails_closed_when_the_payload_has_no_findings_list(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # A parseable but INCOMPLETE payload is an unverifiable verdict, not a clean
+    # pass: a truncated or older artefact must never read as "no findings".
+    findings_file = tmp_path / "findings.json"
+    findings_file.write_text(json.dumps({"pass": AUTHENTICATED, "status_tally": {"200": 5}}), encoding="utf-8")
+
+    exit_code = main(["report", "--pass-name", AUTHENTICATED, "--findings", str(findings_file)])
+
+    assert exit_code == 2
+    assert "no 'findings' list" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
 # The table itself
 # ---------------------------------------------------------------------------
 
