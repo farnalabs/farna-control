@@ -19390,7 +19390,7 @@ export interface components {
              * @default agent
              * @enum {string}
              */
-            node_type: "agent" | "manual" | "composite" | "sandbox_agent" | "router" | "hitl" | "join" | "dispatch" | "connector";
+            node_type: "agent" | "manual" | "composite" | "sandbox_agent" | "router" | "hitl" | "join" | "dispatch" | "connector" | "licence_gate";
             /** Agent Id */
             agent_id?: string | null;
             position: components["schemas"]["GraphPosition"];
@@ -19548,6 +19548,16 @@ export interface components {
             hitl_config?: {
                 [key: string]: unknown;
             } | null;
+            /**
+             * Manifest Input Key
+             * @description licence_gate node: run-input key carrying the manifest map (repo-relative path -> file text). Defaults to 'dependency_manifests' when absent.
+             */
+            manifest_input_key?: string | null;
+            /**
+             * Licence Inventory Input Key
+             * @description licence_gate node: optional run-input key carrying package -> licence metadata. Defaults to 'licence_inventory' when absent.
+             */
+            licence_inventory_input_key?: string | null;
             /** @description Node-attached policy gate: {action: 'warn'|'block', eval_id: <uuid>}. Absent means no gate is declared on this node. */
             policy_gate?: components["schemas"]["PipelineGraphPolicyGate"] | null;
             fan_out?: components["schemas"]["FanOutConfig"] | null;
