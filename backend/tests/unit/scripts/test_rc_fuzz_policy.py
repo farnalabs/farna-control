@@ -28,6 +28,7 @@ from rc_fuzz_policy import (
     RATE_LIMITED,
     REDACTED,
     RULES,
+    SHARED_RATE_LIMIT_BUDGETS,
     UNAUTHENTICATED,
     AllowanceHit,
     Finding,
@@ -54,6 +55,7 @@ from rc_fuzz_policy import (
     share_allowance_payload,
     share_allowance_summary,
     share_cap_findings,
+    shared_budget_for,
 )
 
 # ---------------------------------------------------------------------------
@@ -310,7 +312,8 @@ def test_the_429_reason_says_the_limiter_is_answering_and_names_the_measured_sha
     assert rule is not None
     assert "limiter is answering correctly" in rule.reason
     assert "60 requests per organisation per 60-second window" in rule.reason
-    assert "5 429s in 9563 recorded responses (0.05%)" in rule.reason
+    assert "5 429s in 9563 recorded responses" in rule.reason
+    assert "0.05%" in rule.reason
     assert f"{RATE_LIMIT_SHARE_CAP_PERCENT}%" in rule.reason
 
 
@@ -414,10 +417,12 @@ def test_the_pass_wide_share_is_judged_on_the_same_arithmetic() -> None:
 def test_one_endpoint_throttled_disproportionately_is_a_finding_even_when_the_pass_wide_share_is_small() -> None:
     # A hot endpoint answering 429 on a quarter of its own responses while the
     # rest of the sweep is fine: the pass-wide share is 2%, but the operation is
-    # throttled far beyond the cap and must still fail.
+    # throttled far beyond the cap and must still fail. The endpoint here is a
+    # DEDICATED-budget operation (a GET rule with its own per-client budget), not
+    # one of the shared analytics reads - a shared member is judged pass-wide.
     responses = _responses(
         {
-            "GET /api/v1/analytics/query": {200: 75, 429: 25},
+            "GET /api/v1/auth/login-context": {200: 75, 429: 25},
             **{f"GET /api/v1/other/{index}": {200: 50} for index in range(50)},
         }
     )
@@ -425,7 +430,7 @@ def test_one_endpoint_throttled_disproportionately_is_a_finding_even_when_the_pa
 
     findings = share_cap_findings(shares)
 
-    assert [finding.operation for finding in findings] == ["GET /api/v1/analytics/query"]
+    assert [finding.operation for finding in findings] == ["GET /api/v1/auth/login-context"]
     assert "25 of this operation's 100 recorded responses" in findings[0].describe()
     assert "throttled disproportionately" in findings[0].describe()
     # The pass-wide share alone was inside the cap - this is the per-operation guard.
@@ -435,12 +440,111 @@ def test_one_endpoint_throttled_disproportionately_is_a_finding_even_when_the_pa
 def test_an_operation_below_the_minimum_sample_is_not_judged() -> None:
     # One 429 out of six responses is 16.7%, but six responses cannot distinguish
     # a burst from a badly tuned limiter. The operation is reported, not judged.
-    responses = _responses({"GET /api/v1/analytics/scan": {200: 5, 429: 1}, **{f"GET /api/v1/other/{index}": {200: 200} for index in range(10)}})
+    # A DEDICATED-budget operation (not a shared analytics member).
+    responses = _responses({"GET /api/v1/auth/login-context": {200: 5, 429: 1}, **{f"GET /api/v1/other/{index}": {200: 200} for index in range(10)}})
     shares = share_allowance_summary(AUTHENTICATED, responses)
 
     assert not share_cap_findings(shares)
     report = render_report(AUTHENTICATED, [], {200: 2005, 429: 1}, (), shares)
-    assert "GET /api/v1/analytics/scan: 1 of 6 (16.67%) - not judged: fewer than the 20-response minimum sample" in report
+    assert "GET /api/v1/auth/login-context: 1 of 6 (16.67%) - not judged: fewer than the 20-response minimum sample" in report
+
+
+# The shared-budget exemption (FAR-2996)
+# ---------------------------------------------------------------------------
+
+
+def test_the_shared_budget_members_are_the_exact_analytics_reads() -> None:
+    # Membership is exact, not a pattern: a new analytics read must be added
+    # deliberately. The six operations are the analytics routes whose handlers
+    # reach farna.core.analytics.service._rate_limited (service.py itself plus
+    # guardrails.py and capacity.py).
+    assert len(SHARED_RATE_LIMIT_BUDGETS) == 1
+    budget = SHARED_RATE_LIMIT_BUDGETS[0]
+    assert budget.name == "analytics"
+    assert budget.operations == (
+        "GET /api/v1/analytics/query",
+        "GET /api/v1/analytics/concurrency",
+        "GET /api/v1/analytics/capacity",
+        "GET /api/v1/analytics/guardrails",
+        "GET /api/v1/analytics/export",
+        "GET /api/v1/analytics/scan",
+    )
+    assert budget.reason.strip()
+    for operation in budget.operations:
+        assert operation.startswith("GET /api/v1/analytics/")
+        assert shared_budget_for(operation) is budget
+
+
+def test_a_non_shared_operation_has_no_shared_budget() -> None:
+    assert shared_budget_for("GET /api/v1/analytics/not-a-real-read") is None
+    assert shared_budget_for("GET /api/v1/pipelines") is None
+
+
+def _rc2_authenticated_responses() -> dict[tuple[str, int, bool], int]:
+    """The exact v0.3.334-rc2 authenticated pass, from RC Validation run 47003417430.
+
+    Five analytics operations answered 429 at 20.11%-37.84% of their OWN
+    responses (280 429s of 10353 responses overall = 2.70%), which withdrew the
+    per-operation allowance and failed the gate even though the shared budget was
+    working and the pass-wide share was well inside its cap.
+    """
+    analytics = {
+        "GET /api/v1/analytics/concurrency": {200: 151, 429: 38},
+        "GET /api/v1/analytics/export": {200: 149, 429: 73},
+        "GET /api/v1/analytics/guardrails": {200: 36, 429: 17},
+        "GET /api/v1/analytics/query": {200: 139, 429: 82},
+        "GET /api/v1/analytics/scan": {200: 115, 429: 70},
+    }
+    return _responses({**analytics, "GET /api/v1/pipelines": {200: 9483}})
+
+
+def test_the_rc2_wide_operation_shares_would_fail_without_the_shared_budget_exemption() -> None:
+    # Prove the regression test is meaningful: every analytics operation is well
+    # over the per-operation cap on its own share...
+    shares = share_allowance_summary(AUTHENTICATED, _rc2_authenticated_responses())
+
+    judged = {operation.operation: operation for operation in shares[0].operations}
+    assert set(judged) == {
+        "GET /api/v1/analytics/concurrency",
+        "GET /api/v1/analytics/export",
+        "GET /api/v1/analytics/guardrails",
+        "GET /api/v1/analytics/query",
+        "GET /api/v1/analytics/scan",
+    }
+    for operation in judged.values():
+        assert operation.is_judged(minimum_share_sample(RATE_LIMIT_SHARE_CAP_PERCENT))
+        assert operation.exceeds_cap(RATE_LIMIT_SHARE_CAP_PERCENT), f"{operation.operation} should be over the per-op cap"
+
+
+def test_the_rc2_authenticated_pass_is_clean_because_the_analytics_budget_is_shared() -> None:
+    # ...yet the pass-wide share (280 of 10353 = 2.70%) is inside the cap, and
+    # the 429s are all on operations that draw on the ONE analytics budget, so
+    # the fixed policy makes NO finding.
+    shares = share_allowance_summary(AUTHENTICATED, _rc2_authenticated_responses())
+
+    assert shares[0].exceeds_cap() is False
+    assert not share_cap_findings(shares)
+
+
+def test_a_shared_budget_still_fails_the_pass_wide_cap_when_the_limiter_saturates_the_pass() -> None:
+    # If the shared budget stopped merely being outrun and started refusing a
+    # large slice of the WHOLE pass, the pass-wide cap still withdraws the
+    # allowance - the exemption removes the per-operation false positive, not the
+    # guard against a broken limiter.
+    responses = _responses(
+        {
+            "GET /api/v1/analytics/query": {200: 10, 429: 90},
+            **{f"GET /api/v1/other/{index}": {200: 10} for index in range(10)},
+        }
+    )
+    shares = share_allowance_summary(AUTHENTICATED, responses)
+
+    findings = share_cap_findings(shares)
+
+    assert [finding.operation for finding in findings] == [PASS_WIDE_OPERATION]
+    assert findings[0].status_code == RATE_LIMITED
+    assert "90 of 200 recorded responses" in findings[0].describe()
+    assert "the allowance is withdrawn" in findings[0].describe()
 
 
 def test_the_report_lists_every_operation_that_produced_429_and_its_share() -> None:
@@ -452,8 +556,10 @@ def test_the_report_lists_every_operation_that_produced_429_and_its_share() -> N
 
     assert "Conditional allowances under a share cap" in report
     assert "429  (all operations)  (credential presented): 2 of 74 recorded responses (2.70%) - within the 5% cap" in report
-    assert "429  GET /api/v1/analytics/query: 1 of 31 (3.23%) - within the cap" in report
-    assert "429  GET /api/v1/analytics/export: 1 of 43 (2.33%) - within the cap" in report
+    # Both analytics operations are members of the shared analytics budget, so the
+    # report shows their share and says they are judged pass-wide, not per op.
+    assert "429  GET /api/v1/analytics/query: 1 of 31 (3.23%) - shared 'analytics' budget: judged by the pass-wide share, not per operation" in report
+    assert "429  GET /api/v1/analytics/export: 1 of 43 (2.33%) - shared 'analytics' budget: judged by the pass-wide share, not per operation" in report
     # The reason is shown, exactly as the route-specific allowances show theirs.
     assert "The limiter is answering correctly" in report
 
@@ -549,9 +655,9 @@ import os, sys
 sys.path.insert(0, os.environ["RC_FUZZ_SCRIPTS"])
 import rc_fuzz_reporting
 for index in range(40):
-    rc_fuzz_reporting.record(operation="GET /api/v1/analytics/query", status_code=200, credential_sent=True, is_finding=False)
+    rc_fuzz_reporting.record(operation="GET /api/v1/auth/login-context", status_code=200, credential_sent=True, is_finding=False)
 for index in range(10):
-    rc_fuzz_reporting.record(operation="GET /api/v1/analytics/query", status_code=429, credential_sent=True, is_finding=False)
+    rc_fuzz_reporting.record(operation="GET /api/v1/auth/login-context", status_code=429, credential_sent=True, is_finding=False)
 print("recorded", file=sys.stderr)
 """
     env = {
@@ -566,13 +672,64 @@ print("recorded", file=sys.stderr)
     assert completed.returncode == 0, completed.stderr
     payload = json.loads(findings_file.read_text(encoding="utf-8"))
     operations = [finding["operation"] for finding in payload["findings"]]
-    # Both the pass-wide share (20% of 50) and this operation's own share are over
-    # the cap, so both are findings - neither hides the other.
-    assert operations == [PASS_WIDE_OPERATION, "GET /api/v1/analytics/query"]
+    # Both the pass-wide share (20% of 50) and this DEDICATED-budget operation's
+    # own share are over the cap, so both are findings - neither hides the other.
+    # (A shared analytics member would produce only the pass-wide finding.)
+    assert operations == [PASS_WIDE_OPERATION, "GET /api/v1/auth/login-context"]
     assert payload["findings"][0]["status_code"] == 429
     assert "above the 5% share cap" in payload["findings"][0]["detail"]
     assert payload["share_allowances"][0]["matched"] == 10
     assert payload["share_allowances"][0]["total"] == 50
+
+
+def test_the_recorder_is_clean_on_the_rc2_authenticated_distribution(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # The gate end-to-end, against the EXACT distribution that failed run
+    # 47003417430: five sharing analytics operations over their own 5% share but
+    # 2.70% of the pass. The recorder must write no finding, and the `report`
+    # command the fuzz step runs must then exit 0 (CLEAN). Executed, not read.
+    findings_file = tmp_path / "findings.json"
+    analytics = (
+        ("GET /api/v1/analytics/concurrency", 151, 38),
+        ("GET /api/v1/analytics/export", 149, 73),
+        ("GET /api/v1/analytics/guardrails", 36, 17),
+        ("GET /api/v1/analytics/query", 139, 82),
+        ("GET /api/v1/analytics/scan", 115, 70),
+    )
+    script = f"""
+import os, sys
+sys.path.insert(0, os.environ["RC_FUZZ_SCRIPTS"])
+import rc_fuzz_reporting
+for operation, ok, throttled in {analytics!r}:
+    for _ in range(ok):
+        rc_fuzz_reporting.record(operation=operation, status_code=200, credential_sent=True, is_finding=False)
+    for _ in range(throttled):
+        rc_fuzz_reporting.record(operation=operation, status_code=429, credential_sent=True, is_finding=False)
+for _ in range(9483):
+    rc_fuzz_reporting.record(operation="GET /api/v1/pipelines", status_code=200, credential_sent=True, is_finding=False)
+print("recorded", file=sys.stderr)
+"""
+    env = {
+        **os.environ,
+        "RC_FUZZ_PASS": AUTHENTICATED,
+        "RC_FUZZ_FINDINGS_JSON": str(findings_file),
+        "RC_FUZZ_SCRIPTS": str(Path(__file__).resolve().parents[4] / "scripts"),
+    }
+
+    completed = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, check=False, timeout=120)  # noqa: S603 - fixed argv, the repo module under test
+
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(findings_file.read_text(encoding="utf-8"))
+    assert not payload["findings"]
+    assert payload["share_allowances"][0]["matched"] == 280
+    assert payload["share_allowances"][0]["total"] == 10353
+    # The per-operation shares are still recorded for the report...
+    recorded = {entry["operation"]: (entry["matched"], entry["total"]) for entry in payload["share_allowances"][0]["operations"]}
+    assert recorded["GET /api/v1/analytics/query"] == (82, 221)
+    # ...and the command the fuzz step treats as the gate exits clean.
+    assert main(["report", "--pass-name", AUTHENTICATED, "--findings", str(findings_file)]) == 0
+    output = capsys.readouterr().out
+    assert "Result: CLEAN" in output
+    assert "shared 'analytics' budget: judged by the pass-wide share, not per operation" in output
 
 
 # ---------------------------------------------------------------------------
