@@ -961,3 +961,10 @@ backend/tests/unit/hitl_manager/test_hitl_manager.py	1
 # The auth-web-locks spec sets the real shared ``modulo_refresh`` cookie; that
 # cookie name is an internal identifier, not brand copy.
 frontend/src/__tests__/auth-web-locks.spec.ts	1
+
+# Added by the FAR-2935 licence-and-dependency-gate entry: the same frozen
+# trust-header provenance literal {"source": "modulo", ...} as the FAR-2933 and
+# FAR-2934 siblings. It is an internal identifier (the persisted-value
+# migration plan keeps the builtin trust source as "modulo", and
+# test_persisted_identifier_contract.py pins that exact literal), not brand copy.
+backend/src/farna/core/licence_gate/content.py	1

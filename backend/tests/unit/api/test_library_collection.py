@@ -37,6 +37,9 @@ _NOW = datetime(2025, 1, 1, tzinfo=UTC)
 _TEAM_A = uuid.UUID("00000000-0000-0000-0000-00000000000a")
 _TEAM_B = uuid.UUID("00000000-0000-0000-0000-00000000000b")
 
+# FAR-2935: the manifest snapshot the licence-gate baseline tests accept.
+_LICENCE_GATE_MANIFESTS = {"requirements.txt": "package==1.0.0\n"}
+
 
 def _make_settings() -> Settings:
     return Settings(
@@ -701,6 +704,96 @@ class TestCollectionInstallTierBackendMapping:
 
         assert resp.status_code == 422, resp.text
         assert "unknown review tier" in resp.json()["detail"]
+
+
+class TestCollectionInstallLicenceGateBaseline:
+    """FAR-2935: the install route carries the operator's EXPLICIT acceptance.
+
+    The service is intercepted here so the route contract is asserted directly:
+    no field (or false) must pass ``None`` — the fail-closed path — and true
+    must pass an accepted config plus the authenticated operator as install
+    owner. The DB write itself is proved by the gate persistence suite.
+    """
+
+    def test_accept_true_forwards_the_explicit_acceptance_and_operator(self) -> None:
+        client, _ = _build_client_flag(_principal(), enabled=True)
+        mock_install = _make_install_record()
+        service = AsyncMock(return_value=_install_result(mock_install))
+        inventory = {"package": "AGPL-3.0"}
+        with (
+            patch("farna.api.routes.library.install_collection", new=service),
+            _patch_readiness(),
+            _patch_no_newer_version(),
+        ):
+            resp = client.post(
+                f"/api/v1/libraries/collections/{mock_install.collection_id}/install",
+                json={
+                    "accept_licence_gate_baseline": True,
+                    "licence_gate_manifests": _LICENCE_GATE_MANIFESTS,
+                    "licence_gate_licence_inventory": inventory,
+                    "licence_gate_baseline_reason": "reviewed at install",
+                },
+            )
+
+        assert resp.status_code == 201, resp.text
+        assert service.await_args is not None
+        kwargs = service.await_args.kwargs
+        assert kwargs["created_by"] == _USER_ID
+        baseline = kwargs["licence_gate_baseline"]
+        assert baseline["accepted"] is True
+        assert baseline["manifests"] == _LICENCE_GATE_MANIFESTS
+        assert baseline["licence_inventory"] == inventory
+        assert baseline["reason"] == "reviewed at install"
+
+    def test_accept_false_passes_no_baseline(self) -> None:
+        client, _ = _build_client_flag(_principal(), enabled=True)
+        mock_install = _make_install_record()
+        service = AsyncMock(return_value=_install_result(mock_install))
+        with (
+            patch("farna.api.routes.library.install_collection", new=service),
+            _patch_readiness(),
+            _patch_no_newer_version(),
+        ):
+            resp = client.post(
+                f"/api/v1/libraries/collections/{mock_install.collection_id}/install",
+                json={"accept_licence_gate_baseline": False, "licence_gate_manifests": _LICENCE_GATE_MANIFESTS},
+            )
+
+        assert resp.status_code == 201, resp.text
+        assert service.await_args is not None
+        assert service.await_args.kwargs["licence_gate_baseline"] is None
+
+    def test_omitted_acceptance_passes_no_baseline(self) -> None:
+        client, _ = _build_client_flag(_principal(), enabled=True)
+        mock_install = _make_install_record()
+        service = AsyncMock(return_value=_install_result(mock_install))
+        with (
+            patch("farna.api.routes.library.install_collection", new=service),
+            _patch_readiness(),
+            _patch_no_newer_version(),
+        ):
+            resp = client.post(f"/api/v1/libraries/collections/{mock_install.collection_id}/install")
+
+        assert resp.status_code == 201, resp.text
+        assert service.await_args is not None
+        assert service.await_args.kwargs["licence_gate_baseline"] is None
+
+    def test_accept_true_without_a_manifest_snapshot_is_422(self) -> None:
+        client, _ = _build_client_flag(_principal(), enabled=True)
+        mock_install = _make_install_record()
+        service = AsyncMock(return_value=_install_result(mock_install))
+        with (
+            patch("farna.api.routes.library.install_collection", new=service),
+            _patch_readiness(),
+            _patch_no_newer_version(),
+        ):
+            resp = client.post(
+                f"/api/v1/libraries/collections/{mock_install.collection_id}/install",
+                json={"accept_licence_gate_baseline": True},
+            )
+
+        assert resp.status_code == 422, resp.text
+        service.assert_not_awaited()
 
 
 class TestCollectionUpdateAndUpgradeAreNotGated:
