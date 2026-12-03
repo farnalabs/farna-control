@@ -1171,6 +1171,22 @@ def _scrub_command(evidence_dir: Path) -> int:
     return 0
 
 
+def _unverifiable_verdict(findings_path: Path, reason: str) -> int:
+    """Fail the gate closed when the findings artefact cannot be trusted.
+
+    The verdict is only meaningful if the artefact is the one the extension wrote.
+    An unreadable file, invalid JSON, or a payload that does not carry the
+    ``findings`` list is an UNVERIFIABLE state, not a clean pass: a missing or
+    truncated artefact must never read as "no findings" and let the RC through
+    (FAR-3006). Returns the process exit code so ``report`` fails the step.
+    """
+    print(
+        f"::error::the fuzz findings at {findings_path} are unverifiable ({reason}); the pass has no trustworthy verdict, so it fails closed.",
+        file=sys.stderr,
+    )
+    return 2
+
+
 def _render_command(pass_name: str, findings_path: Path) -> int:
     """Print the report from a findings JSON (used to re-render without the run).
 
@@ -1179,9 +1195,23 @@ def _render_command(pass_name: str, findings_path: Path) -> int:
     A caller who can pass this argument can already read that path directly, so
     Sonar's S8707 path-traversal taint flow is a false positive here. Same
     convention as ``scripts/provider_contract_probe_report.py``.
+
+    The artefact is the extension's own output, so a shape that does not match it
+    is a broken/absent verdict rather than an empty one. Only a payload carrying a
+    ``findings`` LIST may be rendered as CLEAN; every other unverifiable state
+    fails closed (FAR-3006) instead of silently passing the gate.
     """
-    payload = json.loads(findings_path.read_text(encoding="utf-8"))  # NOSONAR pythonsecurity:S8707
-    findings = [Finding(**item) for item in payload.get("findings", [])]
+    try:
+        raw = findings_path.read_text(encoding="utf-8")  # NOSONAR pythonsecurity:S8707
+    except OSError as exc:
+        return _unverifiable_verdict(findings_path, f"cannot read the file: {exc}")
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        return _unverifiable_verdict(findings_path, f"not valid JSON: {exc}")
+    if not isinstance(payload, Mapping) or not isinstance(payload.get("findings"), list):
+        return _unverifiable_verdict(findings_path, "no 'findings' list in the payload")
+    findings = [Finding(**item) for item in payload["findings"]]
     allowances = [AllowanceHit(**item) for item in payload.get("route_allowances", [])]
     shares = [share_allowance_from_payload(item) for item in payload.get("share_allowances", []) if isinstance(item, Mapping)]
     tally = {int(code): count for code, count in (payload.get("status_tally") or {}).items()}
