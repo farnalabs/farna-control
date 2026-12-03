@@ -9,7 +9,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.api.dependencies import get_db_session, require_permission
+from farna.api.dependencies import (
+    get_db_session,
+    require_permission,
+    require_permission_any_credential,
+)
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
@@ -80,7 +84,7 @@ async def get_activity_report(
     date_from: datetime | None = Query(None),
     date_to: datetime | None = Query(None),
     format: str = Query("json", pattern="^(json|csv)$"),
-    principal: TenantPrincipal = require_permission("analytics.query"),
+    principal: TenantPrincipal = require_permission_any_credential("analytics.query"),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any] | Response:
     """Return a provenance-graded activity report for the requested period."""
