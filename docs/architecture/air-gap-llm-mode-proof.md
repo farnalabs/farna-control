@@ -2,13 +2,14 @@
 
 Owner: Backend (Barry). Status: implemented as an opt-in acceptance rig (`backend/tests/docker/test_air_gap_llm_mode.py`); see section 10. Tracking: FAR-2846 (follow-on to the FAR-1770 deny-all-egress acceptance rig).
 
-This document designs how to prove that a real large-language-model turn on the
+This document records how to prove that a real large-language-model turn on the
 Bundled Runner `sandbox_agent` path (`opencode run` against a model endpoint) can
-be executed with zero external egress. It is a design only: no code or test is
-added by this document. Where it describes current behaviour it cites the file
-and line in this repository; where it depends on the external `opencode` CLI it
-says so explicitly and requires the acceptance run to prove the dependency
-rather than assume it.
+be executed with zero external egress. The design was implemented in FAR-2846 as
+the opt-in acceptance rig `backend/tests/docker/test_air_gap_llm_mode.py`;
+section 10 records what shipped and the deviations from the original plan. Where
+it describes current behaviour it cites the file and line in this repository;
+where it depends on the external `opencode` CLI it says so explicitly and
+requires the acceptance run to prove the dependency rather than assume it.
 
 ## 1. Goal, and why script mode is not enough
 
@@ -464,11 +465,11 @@ Follow-ups (separate tickets):
    should follow the same pattern until a digest with the split entrypoint
    (`deploy/docker/runner-opencode.Dockerfile:110-111`) is published, then drop
    the neutralisation. This is an image-release dependency, not a design choice.
-6. **Index entry.** This document is the design of record for the LLM-mode proof;
-   it should be linked from the air-gap verification checklist
-   (`docs/security/bundled-runner-operator-guide.md:296-327`) when the proof
-   lands. That edit is out of scope for this change and is listed here so it is
-   not forgotten.
+6. **Index entry.** This document is the design of record for the LLM-mode proof,
+   which has landed (section 10). Linking it from the air-gap verification
+   checklist (`docs/security/bundled-runner-operator-guide.md:296-327`) remains a
+   follow-up. That edit is out of scope for this change and is listed here so it
+   is not forgotten.
 
 ## 10. Implementation status (FAR-2846)
 

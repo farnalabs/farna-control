@@ -174,6 +174,11 @@ operator-facing contract lives in `docs/operations/backup.md`.
       would add (an FK onto the existing `organisations` primary key), and the
       restore must replay, return the snapshot's revision and data, and drop the
       drift (FAR-2763).
+      The restore's posture step is pointed at the least-privilege
+      `farna_control_app` role through `--app-db-url`, never at the privileged
+      admin connection the gate writes through, and the script fails when any of
+      its legs did not complete rather than reporting success while skipping a
+      verification.
       The script refuses a cluster-wide role reset unless its target is provably
       scratch or `--allow-role-reset` is passed
       (`scripts/verify_backup_restore.py`, `.github/workflows/backup-restore-nightly.yml`).

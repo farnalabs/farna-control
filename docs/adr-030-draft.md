@@ -3,7 +3,7 @@
 > **Historical draft, superseded.** ADRs are maintained alongside this
 > project's private development tooling, numbered by sequence. This ADR was
 > transplanted out of this repository (FAR-434) and now lives as
-> `adr/030-user-scoped-mcp-keys.md` in that private tooling, alongside the
+> `Repos/devtools/adr/030-user-scoped-mcp-keys.md` in that private tooling, alongside the
 > reciprocal amendment it names to the centralized-authorization ADR (ADR 047,
 > later folded into ADR 018). The transplanted copy is authoritative and is the
 > one to update; this file is retained only as the pre-transplant draft and is

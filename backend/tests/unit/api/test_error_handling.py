@@ -956,25 +956,43 @@ class TestReassignTeamResources:
         assert resp.json()["reassigned"] == 0
 
     def test_reassign_flips_visibility_to_org(self, client: TestClient) -> None:
-        """Every resource-table UPDATE must also set visibility='org'.
+        """Model the three UPDATE groups the reassign endpoint issues.
 
-        The four resource tables carry a check constraint
-        ``'visibility = org OR owner_team_id IS NOT NULL'``; clearing
-        ``owner_team_id`` without flipping ``visibility`` would violate it and
-        the reassignment would fail with a misleading 409.
+        The endpoint rewrites three disjoint groups of tables:
 
-        The pipeline children (ADR 070 Phase 1A) follow in the same request:
-        they have no ``visibility`` column, so their UPDATE clears only
-        ``owner_team_id``, scoped to this organisation and team, and their rows
-        are not counted as reassigned resources.
+        1. ``visibility_tables`` - pipelines, connectors, model backends and
+           library primitives. These carry a
+           ``'visibility = org OR owner_team_id IS NOT NULL'`` check constraint,
+           so clearing ``owner_team_id`` without flipping ``visibility`` would
+           violate it. Their UPDATE sets ``owner_team_id=None`` AND
+           ``visibility='org'``, and their rowcounts ARE counted in
+           ``reassigned``.
+        2. ``owner_only_tables`` - ``collection_install`` (FAR-2883). It carries
+           ``owner_team_id`` but no ``visibility`` column, so its UPDATE clears
+           the owner only. An owned install blocks team deletion, so its
+           rowcount is ALSO counted in ``reassigned``.
+        3. ``child_tables`` - ``pipeline_edges`` and ``triggers`` (ADR 070
+           Phase 1A). They follow the moved pipelines but carry no
+           ``visibility`` column and are not part of the delete-blocking set, so
+           their UPDATE clears only ``owner_team_id`` and their rowcounts are
+           NOT counted in ``reassigned``.
+
+        The counts are distinct and non-zero per group, so counting a group that
+        should be excluded would change ``reassigned`` visibly.
         """
-        resource_tables = {"pipelines", "connector_instances", "model_backends", "library_primitives"}
+        visibility_tables = {"pipelines", "connector_instances", "model_backends", "library_primitives"}
+        owner_only_tables = {"collection_install"}
         child_tables = {"pipeline_edges", "triggers"}
+        all_tables = visibility_tables | owner_only_tables | child_tables
+        # The endpoint issues one UPDATE per visibility table, then the
+        # owner-only install, then the children - in that order.
+        visibility_counts = [1, 1, 1, 1]
+        owner_only_counts = [3]
+        child_counts = [5, 7]
+        expected_reassigned = sum(visibility_counts) + sum(owner_only_counts)
         updates: dict[str, Update] = {}
         update_count = 0
-        # Four resource tables first, then the children, whose larger counts
-        # would show up in ``reassigned`` if they were ever added to it.
-        counts = iter([1, 1, 1, 1, 5, 7])
+        counts = iter([*visibility_counts, *owner_only_counts, *child_counts])
 
         async def _execute(stmt, *args: object, **kwargs: object):
             nonlocal update_count
@@ -1002,18 +1020,22 @@ class TestReassignTeamResources:
         _override_session(client, session)
         resp = client.post(self.URL)
         assert resp.status_code == 200
-        assert resp.json()["reassigned"] == 4
-        assert set(updates) == resource_tables | child_tables
-        assert update_count == len(resource_tables | child_tables)
+        # Counted: visibility tables + owner-only installs. Excluded: children.
+        assert resp.json()["reassigned"] == expected_reassigned
+        assert resp.json()["reassigned"] != expected_reassigned + sum(child_counts)
+        assert set(updates) == all_tables
+        assert update_count == len(all_tables)
         for table, stmt in updates.items():
             values = {column.key: bind.value for column, bind in stmt._values.items()}
             expected: dict[str, str | None] = {"owner_team_id": None}
-            if table in resource_tables:
+            if table in visibility_tables:
                 expected["visibility"] = "org"
             assert values == expected, table
             params = stmt.compile().params
             assert params["organisation_id_1"] == _ORG_ID, table
             assert params["owner_team_id_1"] == _TEAM_ID, table
+        # The children's clear-only UPDATEs were issued but not counted.
+        assert set(updates) & child_tables == child_tables
 
     def test_reassign_unknown_team_returns_404(self, client: TestClient) -> None:
         session = self._reassign_session(team_exists=False, rowcounts=[])

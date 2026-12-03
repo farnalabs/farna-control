@@ -259,7 +259,7 @@ grows with run history.
 
 Farna Control supports PostgreSQL 16, 17 and 18. **This is the authoritative
 statement of the supported version range**; ADR 071
-(`adr/071-supported-postgresql-range.md`) defines it and amends ADR 068, which
+(`Repos/devtools/adr/071-supported-postgresql-range.md`) defines it and amends ADR 068, which
 establishes PostgreSQL as the only supported engine. The nightly PostgreSQL
 supported-version matrix (`.github/workflows/postgres-version-matrix.yml`)
 runs the schema, Alembic-migration and integration suites against each of 16,
@@ -294,7 +294,7 @@ partial dump.
 
 PostgreSQL is the only supported runtime database engine (ADR 068). The
 supported server versions are 16, 17 and 18 (ADR 071,
-`adr/071-supported-postgresql-range.md`).
+`Repos/devtools/adr/071-supported-postgresql-range.md`).
 
 - **The tenant boundary is PostgreSQL row-level security.** RLS is what isolates
   one organisation's rows from another's. SQLite (test-only) has no equivalent, so
