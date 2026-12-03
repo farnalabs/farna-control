@@ -356,6 +356,15 @@ class TestSupportedManifests:
         assert [dependency.name for dependency in dependencies] == ["pkg"]
         assert not dependencies[0].licence
 
+    def test_package_lock_reads_a_named_licence_object_and_falls_back_when_it_cannot(self) -> None:
+        text = '{"packages": {"node_modules/named": {"version": "1", "license": {"name": "MIT"}}, "node_modules/bad": {"version": "1", "license": {"type": 7}}}}'
+
+        dependencies = parse_manifest("package-lock.json", text)
+
+        by_name = {dependency.name: dependency for dependency in dependencies}
+        assert by_name["named"].licence == "MIT"
+        assert not by_name["bad"].licence
+
     def test_legacy_lock_ignores_a_non_object_entry(self) -> None:
         dependencies = parse_manifest("package-lock.json", '{"dependencies": {"bad": "nope", "good": {"version": "1"}}}')
 
@@ -367,6 +376,32 @@ class TestSupportedManifests:
         dependencies = parse_manifest("pyproject.toml", text)
 
         assert [dependency.name for dependency in dependencies] == ["pytest"]
+
+    def test_pyproject_without_project_or_tool_sections_yields_nothing(self) -> None:
+        assert not parse_manifest("pyproject.toml", "[build-system]\nrequires = []\n")
+
+    def test_pyproject_ignores_a_non_object_optional_dependency_block(self) -> None:
+        assert not parse_manifest("pyproject.toml", '[project]\noptional-dependencies = "nope"\n')
+
+    def test_pyproject_ignores_non_object_poetry_groups(self) -> None:
+        text = '[tool.poetry]\ngroup = "nope"\n'
+
+        assert not parse_manifest("pyproject.toml", text)
+
+    def test_pyproject_ignores_a_non_object_poetry_group_entry(self) -> None:
+        text = "[tool.poetry.group.docs]\n"
+
+        assert not parse_manifest("pyproject.toml", text)
+
+    def test_pyproject_skips_a_requirement_that_cannot_be_parsed(self) -> None:
+        dependencies = parse_manifest("pyproject.toml", '[project]\ndependencies = ["==1.0", "pytest"]\n')
+
+        assert [dependency.name for dependency in dependencies] == ["pytest"]
+
+    def test_go_mod_skips_a_short_require_line(self) -> None:
+        dependencies = parse_manifest("go.mod", "require single\n")
+
+        assert not dependencies
 
     def test_cargo_toml_handles_a_non_string_non_table_value(self) -> None:
         dependencies = parse_manifest("Cargo.toml", "[dependencies]\nweird = 1\n")

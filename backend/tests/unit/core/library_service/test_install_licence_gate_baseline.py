@@ -142,11 +142,25 @@ class TestFreezeAndWiring:
                 {"accepted": True, "manifests": {"package.json": 1}, "reason": "reviewed"},
             )
 
+    def test_baseline_manifest_paths_must_be_text(self) -> None:
+        with pytest.raises(CollectionInstallError, match="path strings to file text strings"):
+            install_mod._freeze_licence_gate_baseline(
+                _collection(),
+                {"accepted": True, "manifests": {1: "text"}, "reason": "reviewed"},
+            )
+
     def test_baseline_licence_inventory_must_be_a_string_mapping(self) -> None:
         with pytest.raises(CollectionInstallError, match="licence_inventory"):
             install_mod._freeze_licence_gate_baseline(
                 _collection(),
                 {"accepted": True, "manifests": _MANIFESTS, "licence_inventory": {"pkg": 1}, "reason": "reviewed"},
+            )
+
+    def test_baseline_licence_inventory_must_be_a_mapping(self) -> None:
+        with pytest.raises(CollectionInstallError, match="licence_inventory"):
+            install_mod._freeze_licence_gate_baseline(
+                _collection(),
+                {"accepted": True, "manifests": _MANIFESTS, "licence_inventory": ["pkg"], "reason": "reviewed"},
             )
 
     def test_baseline_expiry_must_be_a_datetime(self) -> None:
