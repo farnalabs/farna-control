@@ -65,7 +65,9 @@ from farna.core.library_service.install import (
     CollectionInstallError,
     CollectionNotPublishedError,
     ConnectorBindingUnresolvedError,
+    InstallTierBackendMappingNotFoundError,
     PinResolutionError,
+    TierBackendMappingNotApplicableError,
     _agent_bundle_entry,
     copy_template_edge_fields,
     copy_template_node_fields,
@@ -73,6 +75,7 @@ from farna.core.library_service.install import (
     install_library_item,
     materialise_connector_bindings,
     remap_template_node_references,
+    set_install_tier_backend_mapping,
     template_declares_triggers,
 )
 from farna.core.library_service.primitive_types import (
@@ -167,6 +170,7 @@ _CODE_LIBRARY_REVIEW_ABUSE_REPORT = "library.review_abuse_report_endpoint"
 _CODE_LIBRARY_ONBOARDING_PIPELINE = "library.onboarding_pipeline_endpoint"
 _PERMISSION_PIPELINE_CREATE = "pipeline.create"
 _MSG_ORGANISATION_ID_REQUIRED = "Organisation ID required"
+_TIER_BACKEND_MAPPING_DESCRIPTION = "One of the organisation's model backend ids per review tier (light, standard, deep)."
 
 
 _MAX_UPLOAD_SIZE: int = 50 * 1024 * 1024  # 50 MB
@@ -3236,7 +3240,21 @@ class CollectionInstallRequest(BaseModel):
 
     tier_backend_mapping: dict[str, str] | None = Field(
         default=None,
-        description="One of the organisation's model backend ids per review tier (light, standard, deep).",
+        description=_TIER_BACKEND_MAPPING_DESCRIPTION,
+    )
+
+
+class CollectionTierBackendMappingRequest(BaseModel):
+    """Replace an existing install's tier → backend mapping (FAR-2973).
+
+    The body is the operator's COMPLETE desired binding, so a tier omitted here
+    becomes unbound and the readiness report names it. An unknown tier or a blank
+    backend id is refused with 422 naming the fault.
+    """
+
+    tier_backend_mapping: dict[str, str] = Field(
+        ...,
+        description=_TIER_BACKEND_MAPPING_DESCRIPTION,
     )
 
 
@@ -3665,6 +3683,15 @@ class OnboardingPipelineRequest(BaseModel):
 
     name: str = Field(..., min_length=1, max_length=255)
     description: str | None = Field(default=None, max_length=2000)
+    # FAR-2973: the first-run install of an entry that ships the risk-tiered
+    # review content (entry 2) carries the operator's tier → backend binding, so
+    # the pipeline the wizard materialises is ready rather than landing with
+    # every review tier unbound. Optional for every other entry; a partial
+    # mapping is accepted and reported by readiness naming each unbound tier.
+    tier_backend_mapping: dict[str, str] | None = Field(
+        default=None,
+        description=_TIER_BACKEND_MAPPING_DESCRIPTION,
+    )
 
 
 class OnboardingPipelineResponse(BaseModel):
@@ -3747,6 +3774,7 @@ async def _install_onboarding_pipeline_in_transaction(
             primitive_id=primitive_id,
             pipeline_name=req.name,
             pipeline_description=req.description,
+            tier_backend_mapping=req.tier_backend_mapping,
         )
         install = result.install
         installed_entities = await _load_installed_entities(session, install.install_id)
@@ -3839,6 +3867,15 @@ async def onboarding_pipeline_endpoint(
     except CollectionInstallError as exc:
         # Includes the already-installed-version mismatch: the fix is the
         # collection upgrade flow, not a silent second install.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from None
+    except TierBackendMappingError as exc:
+        # FAR-2973: the supplied tier → backend mapping is caller input (an
+        # unknown tier, or a blank backend id). Refuse it naming the fault
+        # instead of letting the ValueError arm below describe it as an invalid
+        # BUNDLE, which it is not.
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(exc),
@@ -4096,6 +4133,78 @@ async def get_collection_install_endpoint(
         raise _not_implemented_error() from None
     except SQLAlchemyError:
         _log.exception("library.get_collection_install_endpoint: SQLAlchemyError")
+        raise _unavailable_error() from None
+
+    return _install_response(install, installed_entities, facts)
+
+
+@router.patch(
+    "/collections/{primitive_id}/installs/{install_id}/tier-backend-mapping",
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(audited("library_collection_tier_mapping_set", "library_collection", principal_dep=get_current_tenant_user))],
+)
+@handle_db_errors("library.set_install_tier_backend_mapping_endpoint")
+async def set_install_tier_backend_mapping_endpoint(
+    primitive_id: uuid.UUID,
+    install_id: uuid.UUID,
+    req: CollectionTierBackendMappingRequest,
+    session: AsyncSession = Depends(get_db_session),
+    principal: TenantPrincipal = require_permission(_CODE_LIBRARY_MANAGE),
+) -> CollectionInstallResponse:
+    """Complete an existing install's tier → backend mapping without uninstalling.
+
+    The remedy for an install whose review tiers are not all bound: the operator
+    supplies one of the organisation's model backends per review tier and the
+    install record is updated in place, so the readiness verdict flips from NOT
+    READY (``tier_backend.unmapped``) to runnable without uninstalling the
+    materialised pipeline and its entities.
+
+    The body REPLACES the stored mapping, so a tier omitted here becomes unbound
+    and the readiness report names it. An install whose entry does not declare a
+    mapping step is refused (400) rather than acquiring a requirement the entry
+    never shipped; an unknown tier or blank backend id is refused with 422.
+    """
+    org_id = _require_organisation_id(principal)
+    # FAR-2839: completing an install's configuration is CONSUMPTION, like
+    # install / grant / upgrade, so it is never gated by the authoring flag.
+    try:
+        async with session.begin():
+            await _set_rls_context(session, principal)
+            install = await set_install_tier_backend_mapping(
+                session,
+                org_id=org_id,
+                install_id=install_id,
+                collection_id=primitive_id,
+                tier_backend_mapping=req.tier_backend_mapping,
+            )
+            # Load the entity list and the freshness facts while the org RLS
+            # context is live (FAR-1754 / FAR-1782), so the response reflects
+            # the readiness the patch just produced.
+            installed_entities = await _load_installed_entities(session, install.install_id)
+            facts = await _load_install_facts(session, install)
+    except InstallTierBackendMappingNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from None
+    except TierBackendMappingNotApplicableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from None
+    except TierBackendMappingError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from None
+    except IntegrityError:
+        _log.exception("library.set_install_tier_backend_mapping_endpoint")
+        raise _conflict_error() from None
+    except ProgrammingError:
+        _log.exception("library.set_install_tier_backend_mapping_endpoint")
+        raise _not_implemented_error() from None
+    except SQLAlchemyError:
+        _log.exception("library.set_install_tier_backend_mapping_endpoint: SQLAlchemyError")
         raise _unavailable_error() from None
 
     return _install_response(install, installed_entities, facts)

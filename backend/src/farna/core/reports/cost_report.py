@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import csv
 import html
 import io
@@ -13,8 +12,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.cost_controller import get_cost_report
-from farna.core.email_service import EmailSendingError, send_email
-from farna.settings import get_settings
+from farna.core.reports.email_delivery import deliver_email_report
 
 _PERIOD_TO_COST_WINDOW = {
     "daily": "day",
@@ -90,23 +88,4 @@ async def deliver_cost_report(
     recipient_config: dict[str, Any],
 ) -> list[dict[str, Any]]:
     """Deliver a formatted cost report to its configured email recipients."""
-    if recipient_config.get("type") != "email":
-        raise ValueError("Scheduled cost reports require an email recipient configuration")
-    raw_emails = recipient_config.get("emails")
-    if not isinstance(raw_emails, list):
-        raise ValueError("Scheduled cost report recipients must be a list")
-    emails = [email for email in raw_emails if isinstance(email, str) and email]
-    if len(emails) != len(raw_emails) or not emails:
-        raise ValueError("Scheduled cost report recipients must be non-empty email strings")
-
-    delivered = await asyncio.to_thread(
-        send_email,
-        get_settings(),
-        emails,
-        payload["subject"],
-        payload["body_html"],
-        payload["body_text"],
-    )
-    if not delivered:
-        raise EmailSendingError("SMTP is not configured for scheduled cost reports")
-    return [{"type": "email", "status": "delivered", "recipient_count": len(emails)}]
+    return await deliver_email_report(payload, recipient_config, report_kind="cost")

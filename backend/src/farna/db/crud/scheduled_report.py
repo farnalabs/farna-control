@@ -81,6 +81,42 @@ async def create_scheduled_report(
     return report
 
 
+async def create_activity_scheduled_report(
+    session: AsyncSession,
+    *,
+    organisation_id: uuid.UUID,
+    name: str,
+    cron_expression: str,
+    config: dict[str, object],
+    recipients: list[str],
+    account_id: uuid.UUID,
+    next_run_at: datetime,
+) -> ScheduledReport:
+    """Persist a scheduled activity report using the shared creation path.
+
+    The caller validates the cron expression and computes ``next_run_at``; this
+    function owns only the row construction so the activity route and the cost
+    route create a ``ScheduledReport`` the same way instead of duplicating the
+    model fields inline.
+    """
+    if next_run_at.tzinfo is None:
+        raise ValueError("Scheduled activity report next_run_at must be timezone-aware")
+    report = ScheduledReport(
+        organisation_id=organisation_id,
+        name=name,
+        report_type="activity",
+        cron_expression=cron_expression,
+        config_json=dict(config),
+        recipient_config={"type": "email", "emails": recipients},
+        created_by=account_id,
+        next_send_at=next_run_at.astimezone(UTC),
+        active=True,
+    )
+    session.add(report)
+    await session.flush()
+    return report
+
+
 async def list_scheduled_reports(
     session: AsyncSession,
     *,

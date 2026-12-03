@@ -10,7 +10,7 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 605 of 932 ticked behaviours (218 node, 145 feature, 242 module strength).
+Bound today: 615 of 932 ticked behaviours (227 node, 146 feature, 242 module strength).
 Weak bindings (module-only): 242. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/org.md
@@ -29,31 +29,6 @@ Derived status: `partial`
 - `product-analytics-09` - Identity and transparency endpoints disclose collection state and allow opt-out
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `product-analytics-14` - The frontend event-capture composable is initialized in the app root
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
-## docs/product-map/auth/auth.md
-
-Derived status: `partial`
-
-- `auth-02` - Demo auto-login mints short-lived tokens (2h TTL, 4h hard cap) with no
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `auth-03` - Token rotation validates refresh claims, detects token theft (reused sequence
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `auth-04` - Cross-tab refresh serialization: the refresh token rides the httpOnly
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `auth-05` - Reuse-interval refresh (client view): a within-window stale refresh token
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `auth-06` - Logout blacklists the token family so all tokens from that session are
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `auth-07` - `/me` returns the authenticated user's profile with `must_change_password`
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `auth-08` - Invitation enrollment handles four account-resolution branches: new account,
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `auth-09` - Password change clears `must_change_password`, invalidates refresh-token
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `auth-11` - OAuth consent screen authorizes third-party MCP applications via PKCE flow
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `auth-14` - Access revocation is immediate (ADR 047): every tenant-scoped request
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/auth/oidc-integration.md
@@ -900,7 +875,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 218  Feature: 145  Module (weak): 242
+Node: 227  Feature: 146  Module (weak): 242
 
 ### Weak (module-only) bindings
 

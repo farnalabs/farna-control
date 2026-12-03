@@ -69,6 +69,7 @@ from httpx import AsyncClient
 from sqlalchemy import text
 
 from farna.auth.jwt import create_access_token
+from farna.core.evidence_pack import EvidenceSigningError
 
 # The live case calls the REAL app through ``integration_client`` (an httpx
 # ``AsyncClient`` on ``ASGITransport``) rather than respx, so the strict
@@ -188,6 +189,14 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "seed_template": True,
     },
     {
+        "path": "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}/tier-backend-mapping",
+        "method": "patch",
+        "operation_id": "set_install_tier_backend_mapping_endpoint_api_v1_libraries_collections__primitive_id__installs__install_id__tier_backend_mapping_patch",
+        "request_json": {"tier_backend_mapping": {"light": "backend-light", "standard": "backend-standard", "deep": "backend-deep"}},
+        "expected_status": 200,
+        "seed": "tier_backend_mapping",
+    },
+    {
         # FAR-2919 changed ``create_profile`` (the owner-team gate).
         "path": "/api/v1/environment-profiles",
         "method": "post",
@@ -277,6 +286,20 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "re_fire_batch_api_v1_variant_batches__batch_id__re_fire_post",
         "seed": "variant_batch",
         "no_request_body": True,
+    },
+    {
+        # FAR-2924 added the scheduled activity-report export. It is a live
+        # write against the fresh ``write_org`` (like the environment-profile
+        # create sample) and returns ``ActivityReportScheduleResponse``.
+        "path": "/api/v1/activity-reports/schedules",
+        "method": "post",
+        "operation_id": "create_activity_report_schedule_api_v1_activity_reports_schedules_post",
+        "request_json": {
+            "name": "Contract Roundtrip Activity Report",
+            "cron_expression": "0 9 * * 1",
+            "recipients": ["ops@example.com"],
+        },
+        "expected_status": 201,
     },
 )
 
@@ -438,6 +461,40 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "put",
         "operation_id": "update_policy_gate_api_v1_evals__eval_id__policy_gate_put",
     },
+    {
+        # FAR-2924 added the provenance-graded activity report read. Its handler
+        # returns ``ActivityReportResponse`` (a named response model), so the
+        # generated type is validated deterministically here. Its live
+        # counterpart is the schedule POST below.
+        "path": "/api/v1/activity-reports",
+        "method": "get",
+        "operation_id": "get_activity_report_api_v1_activity_reports_get",
+    },
+    {
+        # The decrypt-failure fail-closed change (no unsigned webhook on a bad
+        # secret) altered ``test_webhook``. A live call needs a seeded
+        # notification endpoint, which a fixed-sample harness cannot seed
+        # without a per-route fixture, so the response wire shape is pinned
+        # deterministically against ``TestResult``.
+        "path": "/api/v1/admin/notifications/{webhook_id}/test",
+        "method": "post",
+        "operation_id": "test_webhook_api_v1_admin_notifications__webhook_id__test_post",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/snapshots/by-version/{snapshot_version}",
+        "method": "get",
+        "operation_id": "get_snapshot_by_version_endpoint_api_v1_pipelines__pipeline_id__snapshots_by_version__snapshot_version__get",
+    },
+    {
+        # The reveal handler changed (the audit trail plus the ADR 070 §5 team
+        # boundary). A live call needs a seeded connector with an encrypted
+        # field and a working Redis, which a fixed-sample harness cannot seed
+        # without a per-route fixture, so the response wire shape is pinned
+        # deterministically against ``RevealResponse``.
+        "path": "/api/v1/admin/sensitive/reveal",
+        "method": "post",
+        "operation_id": "reveal_sensitive_value_api_v1_admin_sensitive_reveal_post",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -508,6 +565,28 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     },
     "/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/convert-to-agent": {"nodes": [], "edges": []},
     "/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/revert-to-manual": {"nodes": [], "edges": []},
+    "/api/v1/pipelines/{pipeline_id}/snapshots/by-version/{snapshot_version}": {
+        "id": "00000000-0000-0000-0000-000000000022",
+        "pipeline_id": "00000000-0000-0000-0000-000000000021",
+        "snapshot_version": 1,
+        "tag": None,
+        "notes": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "created_by": None,
+        "version_kind": "run",
+        "created_kind": "run",
+        "draft": False,
+        "channel": "none",
+        "environment_profile_id": None,
+        "graph_json": None,
+        "connector_bindings_json": None,
+        "schema_pins_json": None,
+        "prompt_pins_json": None,
+        "model_backend_pins_json": None,
+        "default_autonomy_level": None,
+        "max_autonomy_level": None,
+        "run_context_defaults": None,
+    },
     "/api/v1/me": {
         "user": {"username": "someone"},
         "org": {"org_id": "00000000-0000-0000-0000-000000000001", "org_name": "Org", "settings": {}},
@@ -590,6 +669,23 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "current_version": "1.0",
         "available_version": None,
         "available_version_id": None,
+    },
+    # The PATCH returns the install as it now reads (``CollectionInstallResponse``),
+    # so its representative payload carries the response's required wire keys.
+    "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}/tier-backend-mapping": {
+        "install_id": "00000000-0000-0000-0000-000000000010",
+        "collection_id": "00000000-0000-0000-0000-000000000011",
+        "collection_version": "1.0",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "status": "installed",
+        "registry_sourced": False,
+        "agents_granted": False,
+        "resolved_manifest": {"tier_backend_mapping": {"light": "backend-light", "standard": "backend-standard", "deep": "backend-deep"}},
+        "installed_entities": [],
+        "runnable": True,
+        "readiness": {"runnable": True, "unmet": []},
+        "update_available": False,
+        "created_at": "2026-01-02T03:04:05Z",
     },
     "/api/v1/runs": {
         "run_id": "00000000-0000-0000-0000-000000000010",
@@ -998,6 +1094,46 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "enabled_at": "2026-01-02T03:04:05Z",
         "disabled_at": None,
     },
+    # FAR-2924: the activity-report read returns ``ActivityReportResponse``.
+    # Every fact is a ``{value, provenance, source}`` object; the arrays carry
+    # free-form per-run projections.
+    "/api/v1/activity-reports": {
+        "report": "activity",
+        "organisation_id": "00000000-0000-0000-0000-0000000000a1",
+        "generated_at": "2026-01-08T00:00:00Z",
+        "period": {"start": "2026-01-01T00:00:00Z", "end": "2026-01-08T00:00:00Z"},
+        "summary": {
+            "total_runs": {"value": 0, "provenance": "derived", "source": "count of retained runs in the period"},
+        },
+        "runs": [],
+        "changes": [],
+        "failures": [],
+        "refusals": [],
+        "policy_stops": [],
+        "escalations": [],
+        "approvals": [],
+        "gaps": [],
+    },
+    # FAR-2924: the scheduled export returns the created row's projection.
+    "/api/v1/activity-reports/schedules": {
+        "id": "00000000-0000-0000-0000-0000000000d1",
+        "name": "Weekly activity report",
+        "report_type": "activity",
+        "cron_expression": "0 9 * * 1",
+        "next_send_at": "2026-01-05T09:00:00Z",
+        "active": True,
+    },
+    "/api/v1/admin/notifications/{webhook_id}/test": {
+        "success": True,
+        "status_code": 200,
+        "response_body": "OK",
+        "error": None,
+    },
+    "/api/v1/admin/sensitive/reveal": {
+        "token": "00000000-0000-0000-0000-0000000000d1",
+        "value": "revealed-value",
+        "expires_in_seconds": 30,
+    },
 }
 
 
@@ -1230,6 +1366,12 @@ def _ts_operation_response_type(text: str, operation_id: str) -> str | None:
     if match:
         return match.group(1)
     if '"application/json": {' in response_window:
+        return INLINE_RESPONSE_TYPE
+    # A handler returning ``Any`` (rather than ``dict[str, Any]``) publishes a
+    # bare ``unknown`` response. Like the inline object above it is a free-form
+    # JSON body with no named schema, so it is validated the same way: as an
+    # inline response whose shape the deterministic check can pin.
+    if re.search(r'"application/json":\s*unknown\b', response_window):
         return INLINE_RESPONSE_TYPE
     return None
 
@@ -2359,6 +2501,53 @@ def accepting_run_dispatch() -> Generator[None, None, None]:
         yield
 
 
+async def _seed_tier_backend_mapping_install(
+    url: str,
+    db_engine: Any,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+) -> str:
+    """Seed a published risk-tiered collection install for the live PATCH."""
+    from farna.core.library import risk_tiered_review
+    from farna.core.library_service._seed_data import _BUILTIN_BY_SLUG
+
+    collection = _BUILTIN_BY_SLUG[("library_collection", risk_tiered_review.COLLECTION_SLUG)]
+    collection_id = uuid.uuid4()
+    install_id = uuid.uuid4()
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text(
+                "INSERT INTO library_primitives "
+                "(id, organisation_id, source, primitive_type, name, slug, author, version, tags, content_json, visibility, tier, status, manifest_pins) "
+                "VALUES (:id, :oid, 'local', 'library_collection', :name, :slug, :author, :version, '[]'::json, :content, 'org', 'native', 'published', :pins)"
+            ),
+            {
+                "id": str(collection_id),
+                "oid": str(org_id),
+                "name": collection.name,
+                "slug": f"{collection.slug}-{uuid.uuid4().hex[:8]}",
+                "author": collection.author,
+                "version": collection.version,
+                "content": json.dumps(collection.content_json),
+                "pins": json.dumps(collection.content_json.get("manifest_pins") or []),
+            },
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO collection_install (install_id, collection_id, collection_version, organisation_id, status, registry_sourced, agents_granted, resolved_manifest, connector_checklist, created_by) VALUES (:iid, :cid, :version, :oid, 'installed', false, false, :manifest, '[]'::json, :uid)"
+            ),
+            {
+                "iid": str(install_id),
+                "cid": str(collection_id),
+                "version": collection.version,
+                "oid": str(org_id),
+                "manifest": json.dumps({risk_tiered_review.INSTALL_CONFIG_KEY: {risk_tiered_review.TIER_LIGHT: "old-light"}}),
+                "uid": str(account_id),
+            },
+        )
+    return url.replace("{primitive_id}", str(collection_id)).replace("{install_id}", str(install_id))
+
+
 async def _seed_run_start(
     seed: str,
     url: str,
@@ -2469,7 +2658,12 @@ async def test_live_response_matches_openapi_and_generated_type(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{profile_id}", seeded.json()["id"])
-    if "seed" in sample:
+    if sample.get("seed") == "tier_backend_mapping":
+        # Seed a published risk-tiered collection install whose stored mapping is
+        # PARTIAL (light bound only), so the response's readiness verdict must
+        # flip to runnable only because this PATCH completed it.
+        url = await _seed_tier_backend_mapping_install(url, db_engine, org_id, account_id)
+    elif "seed" in sample:
         url = await _seed_run_start(sample["seed"], url, integration_client, db_engine, org_id, account_id, headers)
     if sample["method"] == "get":
         response = await integration_client.get(url, headers=headers, params=sample.get("params"))
@@ -2494,6 +2688,44 @@ async def test_live_response_matches_openapi_and_generated_type(
     assert props, f"{type_name} has no top-level properties in the generated frontend type"
     frontend_problems = frontend_wire_mismatches(text, f'components["schemas"]["{type_name}"]', body)
     assert not frontend_problems, f"live body disagrees with generated frontend type {type_name}:\n  " + "\n  ".join(frontend_problems)
+
+    if sample.get("seed") == "tier_backend_mapping":
+        # The one thing the wire-shape checks cannot assert is SEMANTICS: the
+        # route must persist the supplied mapping and reflect it in readiness.
+        expected_mapping = sample["request_json"]["tier_backend_mapping"]
+        assert body["resolved_manifest"]["tier_backend_mapping"] == expected_mapping
+        assert body["runnable"] is True
+        assert body["readiness"] == {"runnable": True, "unmet": []}
+
+
+async def test_verification_key_not_configured_is_a_rendered_problem_detail(
+    integration_client: AsyncClient,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+) -> None:
+    """The unconfigured-key 404 is checked as the wire body the app actually sends.
+
+    Regression for FAR-2992: the route raises ``HTTPException(404, detail={...})``
+    but the unit test calls the handler directly, so it never proves the body the
+    ASGI app emits. This case goes through the real app and the registered
+    exception handler and pins the RFC 9457 shape (and the machine-readable
+    ``code``) a client parses for a stable "no signing key configured" state -
+    not an outage, and not a caller error.
+    """
+    headers = {"Authorization": f"Bearer {_token(test_org, test_user)}"}
+    failing = patch(
+        "farna.api.routes.audit.configured_public_key_pem",
+        side_effect=EvidenceSigningError("No evidence signing key configured — set FARNA_CONTROL_EVIDENCE_SIGNING_KEY."),
+    )
+    with failing:
+        response = await integration_client.get("/api/v1/admin/audit/verification-key", headers=headers)
+
+    assert response.status_code == 404, response.text
+    body = response.json()
+    assert body["status"] == 404
+    assert body["type"] == "urn:problem:modulo:not_found"
+    assert body["code"] == "evidence_signing_not_configured"
+    assert "signing key is configured" in body["detail"]
 
 
 # ---------------------------------------------------------------------------

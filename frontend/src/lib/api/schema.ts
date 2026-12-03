@@ -2298,6 +2298,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/activity-reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Activity Report
+         * @description Return a provenance-graded activity report for the requested period.
+         */
+        get: operations["get_activity_report_api_v1_activity_reports_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/activity-reports/schedules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Activity Report Schedule
+         * @description Schedule the same report generator used by the on-demand view.
+         */
+        post: operations["create_activity_report_schedule_api_v1_activity_reports_schedules_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/dashboard/summary": {
         parameters: {
             query?: never;
@@ -6787,6 +6827,37 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}/tier-backend-mapping": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Set Install Tier Backend Mapping Endpoint
+         * @description Complete an existing install's tier → backend mapping without uninstalling.
+         *
+         *     The remedy for an install whose review tiers are not all bound: the operator
+         *     supplies one of the organisation's model backends per review tier and the
+         *     install record is updated in place, so the readiness verdict flips from NOT
+         *     READY (``tier_backend.unmapped``) to runnable without uninstalling the
+         *     materialised pipeline and its entities.
+         *
+         *     The body REPLACES the stored mapping, so a tier omitted here becomes unbound
+         *     and the readiness report names it. An install whose entry does not declare a
+         *     mapping step is refused (400) rather than acquiring a requirement the entry
+         *     never shipped; an unknown tier or blank backend id is refused with 422.
+         */
+        patch: operations["set_install_tier_backend_mapping_endpoint_api_v1_libraries_collections__primitive_id__installs__install_id__tier_backend_mapping_patch"];
         trace?: never;
     };
     "/api/v1/libraries/collections/{primitive_id}/versions": {
@@ -11654,6 +11725,101 @@ export interface components {
             /** Progress Pct */
             progress_pct: number;
         };
+        /** ActivityReportFactResponse */
+        ActivityReportFactResponse: {
+            /** Value */
+            value: unknown;
+            /** Provenance */
+            provenance: string;
+            /** Source */
+            source: string;
+        };
+        /** ActivityReportPeriodResponse */
+        ActivityReportPeriodResponse: {
+            /** Start */
+            start: string;
+            /** End */
+            end: string;
+        };
+        /** ActivityReportResponse */
+        ActivityReportResponse: {
+            /** Report */
+            report: string;
+            /** Organisation Id */
+            organisation_id: string;
+            /** Generated At */
+            generated_at: string;
+            period: components["schemas"]["ActivityReportPeriodResponse"];
+            /** Summary */
+            summary: {
+                [key: string]: components["schemas"]["ActivityReportFactResponse"];
+            };
+            /** Runs */
+            runs: {
+                [key: string]: unknown;
+            }[];
+            /** Changes */
+            changes: {
+                [key: string]: unknown;
+            }[];
+            /** Failures */
+            failures: {
+                [key: string]: unknown;
+            }[];
+            /** Refusals */
+            refusals: {
+                [key: string]: unknown;
+            }[];
+            /** Policy Stops */
+            policy_stops: {
+                [key: string]: unknown;
+            }[];
+            /** Escalations */
+            escalations: {
+                [key: string]: unknown;
+            }[];
+            /** Approvals */
+            approvals: {
+                [key: string]: unknown;
+            }[];
+            /** Gaps */
+            gaps: {
+                [key: string]: unknown;
+            }[];
+        };
+        /** ActivityReportScheduleRequest */
+        ActivityReportScheduleRequest: {
+            /** Name */
+            name: string;
+            /** Cron Expression */
+            cron_expression: string;
+            /** Start */
+            start?: string | null;
+            /** End */
+            end?: string | null;
+            /**
+             * Format
+             * @default json
+             */
+            format: string;
+            /** Recipients */
+            recipients: string[];
+        };
+        /** ActivityReportScheduleResponse */
+        ActivityReportScheduleResponse: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Report Type */
+            report_type: string;
+            /** Cron Expression */
+            cron_expression: string;
+            /** Next Send At */
+            next_send_at: string | null;
+            /** Active */
+            active: boolean;
+        };
         /** AddMemberRequest */
         AddMemberRequest: {
             /** User Id */
@@ -13565,6 +13731,23 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+        };
+        /**
+         * CollectionTierBackendMappingRequest
+         * @description Replace an existing install's tier → backend mapping (FAR-2973).
+         *
+         *     The body is the operator's COMPLETE desired binding, so a tier omitted here
+         *     becomes unbound and the readiness report names it. An unknown tier or a blank
+         *     backend id is refused with 422 naming the fault.
+         */
+        CollectionTierBackendMappingRequest: {
+            /**
+             * Tier Backend Mapping
+             * @description One of the organisation's model backend ids per review tier (light, standard, deep).
+             */
+            tier_backend_mapping: {
+                [key: string]: string;
+            };
         };
         /** CollectionUninstallRequest */
         CollectionUninstallRequest: {
@@ -18436,6 +18619,13 @@ export interface components {
             name: string;
             /** Description */
             description?: string | null;
+            /**
+             * Tier Backend Mapping
+             * @description One of the organisation's model backend ids per review tier (light, standard, deep).
+             */
+            tier_backend_mapping?: {
+                [key: string]: string;
+            } | null;
         };
         /**
          * OnboardingPipelineResponse
@@ -29705,6 +29895,75 @@ export interface operations {
             };
         };
     };
+    get_activity_report_api_v1_activity_reports_get: {
+        parameters: {
+            query?: {
+                date_from?: string | null;
+                date_to?: string | null;
+                format?: string;
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityReportResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    create_activity_report_schedule_api_v1_activity_reports_schedules_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActivityReportScheduleRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityReportScheduleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
     dashboard_summary_api_v1_dashboard_summary_get: {
         parameters: {
             query?: {
@@ -38257,6 +38516,15 @@ export interface operations {
                     "application/json": components["schemas"]["EvidenceVerificationKeyResponse"];
                 };
             };
+            /** @description This instance has no evidence signing key configured, so it publishes no verification key. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -39267,6 +39535,44 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CollectionInstallResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    set_install_tier_backend_mapping_endpoint_api_v1_libraries_collections__primitive_id__installs__install_id__tier_backend_mapping_patch: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                primitive_id: string;
+                install_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CollectionTierBackendMappingRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
