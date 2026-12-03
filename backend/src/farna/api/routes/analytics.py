@@ -43,6 +43,7 @@ from farna.api.dependencies import (
     require_permission,
     require_permission_any_credential,
 )
+from farna.api.pagination_params import MAX_PAGE
 from farna.auth.jwt import TenantPrincipal
 from farna.core.analytics.builder import (
     AnalyticsDimension,
@@ -949,7 +950,7 @@ async def analytics_triage_fallback_rate(
 @router.get("/export", response_model=AnalyticsExportResponse)
 async def analytics_export(
     format: str = Query("json", pattern="^(json|csv)$"),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=MAX_PAGE),
     params: AnalyticsParams = Depends(_analytics_export_filters),
     settings: Settings = Depends(get_settings),
     principal: TenantPrincipal = require_permission(_CODE_ANALYTICS_QUERY),

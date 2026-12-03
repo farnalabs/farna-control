@@ -14,10 +14,12 @@ int64 range"), which SQLAlchemy raises as ``DBAPIError``. ``DBAPIError`` is a
 unavailable" - an outage-shaped reply to a request that can never succeed.
 
 The fix bounds ``offset`` at the request boundary (``le=MAX_PAGE``, the ceiling
-the FAR-2860 pagination guard already uses) on every error-list route. An
-out-of-range value is now a typed 422 produced before the endpoint runs, so the
-database is never reached. These tests pin the fuzz's exact value on all four
-routes and assert the DB layer is not called.
+the FAR-2860 pagination guard already uses) on every error-list route, and the
+same boundary is extended to the other list surfaces the next fuzz leg reached:
+the error-notification-rule list, admin global search and the analytics export.
+An out-of-range value is now a typed 422 produced before the endpoint runs, so
+the database is never reached. These tests pin the fuzz's exact value on every
+route and assert the DB layer is not called.
 """
 
 from __future__ import annotations
@@ -32,9 +34,16 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import DBAPIError
 
+from farna.api.dependencies import get_db_session, get_plan_context
 from farna.api.pagination_params import MAX_PAGE
+from farna.api.routes.admin import router as admin_router
+from farna.api.routes.analytics import router as analytics_router
+from farna.api.routes.error_notification_rules import router as rules_router
 from farna.api.routes.errors import router as errors_router
-from farna.auth.jwt import AuthenticatedPrincipal
+from farna.auth.dependencies import get_current_tenant_user, get_current_user
+from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
+from farna.settings import get_settings
+from tests.unit.api.mock_session import configure_mock_session
 from tests.unit.api.plan_stubs import all_features
 from tests.unit.error_tracking._factories import make_group
 
@@ -205,3 +214,156 @@ def test_instance_error_events_huge_offset_is_422(system_client: TestClient) -> 
     assert resp.status_code == 422, resp.text
     assert "offset" in resp.text
     assert events.await_count == 0, "an out-of-range offset must be refused before any query runs"
+
+
+# ── the sweep: every remaining caller-controlled ``offset`` in a list route ──
+#
+# The same unbounded-offset shape reached three more list surfaces. These tests
+# pin the boundary on each: an offset above int64 is refused as a typed 422
+# before the route body (and therefore before any SQL OFFSET bind), and the
+# inclusive MAX_PAGE value is still accepted.
+
+_TENANT_PRINCIPAL = TenantPrincipal(
+    username="far-3009",
+    organisation_id=_ORG_ID,
+    account_id=uuid.uuid4(),
+    org_role="admin",
+)
+
+
+def _permissive_session() -> Any:
+    """A contract-correct session double where every read returns an empty row."""
+    return configure_mock_session(AsyncMock(), allow_empty_execute=True)
+
+
+def _make_sweep_app(session: Any) -> FastAPI:
+    """One app carrying the error, notification-rule, admin and analytics routers."""
+    app = FastAPI()
+    # Mirror ``farna.api.main``: the static notification-rule prefix is
+    # registered before the errors router's ``/{error_id}`` routes.
+    app.include_router(rules_router)
+    app.include_router(errors_router)
+    app.include_router(admin_router)
+    app.include_router(analytics_router)
+
+    async def _override_user() -> AuthenticatedPrincipal:
+        return AuthenticatedPrincipal(
+            username="far-3009",
+            organisation_id=_ORG_ID,
+            account_id=_TENANT_PRINCIPAL.account_id,
+            org_role="admin",
+        )
+
+    async def _override_tenant() -> TenantPrincipal:
+        return _TENANT_PRINCIPAL
+
+    async def _override_db() -> Any:
+        return session
+
+    app.dependency_overrides[get_current_user] = _override_user
+    app.dependency_overrides[get_current_tenant_user] = _override_tenant
+    app.dependency_overrides[get_db_session] = _override_db
+    app.dependency_overrides[get_plan_context] = lambda: all_features()
+    app.dependency_overrides[get_settings] = lambda: MagicMock()
+    return app
+
+
+def test_notification_rules_huge_offset_is_422() -> None:
+    """``GET /errors/notification-rules`` refuses an int64-overflowing offset.
+
+    The session's query raises the real Postgres int64-overflow shape, so
+    without the boundary the route-local ``SQLAlchemyError`` arm would answer
+    503 (exactly the sweep finding); with it, FastAPI answers 422 before the
+    route body runs.
+    """
+    session = _permissive_session()
+    session.execute = AsyncMock(side_effect=_int64_overflow_error())
+    set_rls = AsyncMock()
+    with (
+        TestClient(_make_sweep_app(session)) as client,
+        patch("farna.api.routes.error_notification_rules.set_rls_org", set_rls),
+    ):
+        resp = client.get(f"/api/v1/errors/notification-rules?offset={_FUZZ_HUGE_OFFSET}")
+
+    assert resp.status_code == 422, resp.text
+    assert "offset" in resp.text
+    assert set_rls.await_count == 0, "an out-of-range offset must be refused before the route body runs"
+
+
+def test_notification_rules_offset_at_the_bound_is_accepted() -> None:
+    """The notification-rule list still accepts the inclusive MAX_PAGE bound."""
+    session = _permissive_session()
+    with TestClient(_make_sweep_app(session)) as client:
+        resp = client.get(f"/api/v1/errors/notification-rules?offset={MAX_PAGE}")
+
+    assert resp.status_code == 200, resp.text
+
+
+def test_global_search_huge_offset_is_422() -> None:
+    """``GET /admin/search`` refuses an int64-overflowing offset.
+
+    The search helper raises the real driver overflow shape, so without the
+    boundary the handler's SQL ``OFFSET`` bind fails (the 500 in the sweep
+    finding); with it, FastAPI answers 422 before the helper is awaited.
+    """
+    session = _permissive_session()
+    search = AsyncMock(side_effect=_int64_overflow_error())
+    with (
+        TestClient(_make_sweep_app(session), raise_server_exceptions=False) as client,
+        patch("farna.api.routes.admin._search_pipelines", search),
+    ):
+        resp = client.get(f"/api/v1/admin/search?q=far3009&type=pipeline&offset={_FUZZ_HUGE_OFFSET}")
+
+    assert resp.status_code == 422, resp.text
+    assert "offset" in resp.text
+    assert search.await_count == 0, "an out-of-range offset must be refused before the route body runs"
+
+
+def test_global_search_offset_at_the_bound_is_accepted() -> None:
+    """Global search still accepts the inclusive MAX_PAGE bound."""
+    session = _permissive_session()
+    search = AsyncMock(return_value=([], 0))
+    with (
+        TestClient(_make_sweep_app(session)) as client,
+        patch("farna.api.routes.admin._search_pipelines", search),
+    ):
+        resp = client.get(f"/api/v1/admin/search?q=far3009&type=pipeline&offset={MAX_PAGE}")
+
+    assert resp.status_code == 200, resp.text
+    assert search.await_count == 1
+
+
+def test_analytics_export_huge_offset_is_422() -> None:
+    """``GET /analytics/export`` refuses an int64-overflowing offset.
+
+    The export seam raises the real driver overflow shape, so without the
+    boundary the SQL ``OFFSET`` bind fails and the route's error mapping turns
+    it into a 5xx; with it, FastAPI answers 422 before the export runs.
+    """
+    session = _permissive_session()
+    export_facts = AsyncMock(side_effect=_int64_overflow_error())
+    with (
+        TestClient(_make_sweep_app(session), raise_server_exceptions=False) as client,
+        patch("farna.api.routes.analytics.export_facts", export_facts),
+        patch("farna.api.routes.analytics._analytics_session_factory", MagicMock()),
+    ):
+        resp = client.get(f"/api/v1/analytics/export?offset={_FUZZ_HUGE_OFFSET}")
+
+    assert resp.status_code == 422, resp.text
+    assert "offset" in resp.text
+    assert export_facts.await_count == 0, "an out-of-range offset must be refused before the route body runs"
+
+
+def test_analytics_export_offset_at_the_bound_is_accepted() -> None:
+    """Analytics export still accepts the inclusive MAX_PAGE bound."""
+    session = _permissive_session()
+    export_facts = AsyncMock(return_value={"items": [], "total": 0, "offset": MAX_PAGE, "limit": 500})
+    with (
+        TestClient(_make_sweep_app(session)) as client,
+        patch("farna.api.routes.analytics.export_facts", export_facts),
+        patch("farna.api.routes.analytics._analytics_session_factory", MagicMock()),
+    ):
+        resp = client.get(f"/api/v1/analytics/export?offset={MAX_PAGE}")
+
+    assert resp.status_code == 200, resp.text
+    assert export_facts.await_count == 1
