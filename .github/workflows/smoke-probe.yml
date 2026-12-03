@@ -20,8 +20,13 @@ name: Smoke probe (Farnalabs-operated)
 # CONFIGURATION (repository variables / secrets, never committed)
 #   vars.SMOKE_BASE_URL_STAGING    optional override (default below)
 #   vars.SMOKE_BASE_URL_PROD       optional override (default below)
-#   vars.SMOKE_ADMIN_EMAIL         the E2E admin's email (not a secret)
-#   secrets.SMOKE_ADMIN_PASSWORD   the E2E admin's password (never printed)
+#   vars.SMOKE_ADMIN_EMAIL         fallback E2E admin email (not a secret)
+#   secrets.SMOKE_ADMIN_PASSWORD   fallback E2E admin password (never printed)
+#   vars.SMOKE_ADMIN_EMAIL_STAGING / vars.SMOKE_ADMIN_EMAIL_PROD
+#   secrets.SMOKE_ADMIN_PASSWORD_STAGING / secrets.SMOKE_ADMIN_PASSWORD_PROD
+#       per-environment overrides. The two environments do NOT share an admin
+#       account (staging admin@farna.dev, production admin@modulo.run), so a single
+#       credential cannot log in to both; each leg prefers its own override.
 # A missing credential fails the job loudly instead of silently skipping.
 
 on:
@@ -64,8 +69,8 @@ jobs:
           # with a ``matrix`` context: that context is NOT available in
           # ``jobs.<job_id>.if`` (only github/needs/vars/inputs are), so a manual
           # single-environment dispatch narrows the matrix before it fans out.
-          STAGING='{"environment":"staging","e2e_target":"staging","default_base_url":"https://staging-control.farna.dev","base_url_var":"SMOKE_BASE_URL_STAGING"}'
-          PRODUCTION='{"environment":"production","e2e_target":"app","default_base_url":"https://control.farna.dev","base_url_var":"SMOKE_BASE_URL_PROD"}'
+          STAGING='{"environment":"staging","e2e_target":"staging","default_base_url":"https://staging-control.farna.dev","base_url_var":"SMOKE_BASE_URL_STAGING","cred":"STAGING"}'
+          PRODUCTION='{"environment":"production","e2e_target":"app","default_base_url":"https://control.farna.dev","base_url_var":"SMOKE_BASE_URL_PROD","cred":"PROD"}'
           # The schedule always probes both (an empty dispatch input means both).
           case "${DISPATCH_ENV:-both}" in
             both) MEMBERS="${STAGING},${PRODUCTION}" ;;
@@ -99,21 +104,43 @@ jobs:
         env:
           BASE_URL_OVERRIDE: ${{ vars[matrix.base_url_var] }}
           BASE_URL_DEFAULT: ${{ matrix.default_base_url }}
+          # FAR-2704: the two Farnalabs-operated environments do NOT share an admin
+          # account (staging uses admin@farna.dev, production admin@modulo.run), so the
+          # probe resolves the credential per target and only falls back to the
+          # unsuffixed pair when no target-specific one is configured.
+          TARGET_ENV: ${{ matrix.environment }}
+          EMAIL_STAGING: ${{ vars.SMOKE_ADMIN_EMAIL_STAGING }}
+          PW_STAGING: ${{ secrets.SMOKE_ADMIN_PASSWORD_STAGING }}
+          EMAIL_PROD: ${{ vars.SMOKE_ADMIN_EMAIL_PROD }}
+          PW_PROD: ${{ secrets.SMOKE_ADMIN_PASSWORD_PROD }}
           SMOKE_ADMIN_EMAIL: ${{ vars.SMOKE_ADMIN_EMAIL }}
           SMOKE_ADMIN_PASSWORD: ${{ secrets.SMOKE_ADMIN_PASSWORD }}
         run: |
           set -euo pipefail
           channel="${BASE_URL_OVERRIDE:-${BASE_URL_DEFAULT}}"
           echo "smoke-probe environment=${{ matrix.environment }} base_url=${channel}"
-          if [ -z "${SMOKE_ADMIN_EMAIL}" ]; then
-            echo "::error::vars.SMOKE_ADMIN_EMAIL is not set - refusing to run a smoke that cannot log in."
+          case "${TARGET_ENV}" in
+            staging)
+              admin_email="${EMAIL_STAGING:-${SMOKE_ADMIN_EMAIL}}"
+              admin_password="${PW_STAGING:-${SMOKE_ADMIN_PASSWORD}}"
+              ;;
+            *)
+              admin_email="${EMAIL_PROD:-${SMOKE_ADMIN_EMAIL}}"
+              admin_password="${PW_PROD:-${SMOKE_ADMIN_PASSWORD}}"
+              ;;
+          esac
+          if [ -z "${admin_email}" ]; then
+            echo "::error::no smoke admin email is configured for '${TARGET_ENV}' (set vars.SMOKE_ADMIN_EMAIL_${TARGET_ENV^^} or vars.SMOKE_ADMIN_EMAIL)."
             exit 1
           fi
-          if [ -z "${SMOKE_ADMIN_PASSWORD}" ]; then
-            echo "::error::secrets.SMOKE_ADMIN_PASSWORD is not set - refusing to run a smoke that cannot log in."
+          if [ -z "${admin_password}" ]; then
+            echo "::error::no smoke admin password is configured for '${TARGET_ENV}' (set secrets.SMOKE_ADMIN_PASSWORD_${TARGET_ENV^^} or secrets.SMOKE_ADMIN_PASSWORD)."
             exit 1
           fi
+          echo "::add-mask::${admin_password}"
           echo "base_url=${channel}" >> "$GITHUB_OUTPUT"
+          echo "admin_email=${admin_email}" >> "$GITHUB_OUTPUT"
+          echo "admin_password=${admin_password}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -150,8 +177,8 @@ jobs:
           E2E_NO_WEBSERVER: "true"
           # Read-only: skip the global-setup seeding (test pipeline, settings).
           E2E_SKIP_SEED: "true"
-          E2E_ADMIN_EMAIL: ${{ vars.SMOKE_ADMIN_EMAIL }}
-          E2E_ADMIN_PASSWORD: ${{ secrets.SMOKE_ADMIN_PASSWORD }}
+          E2E_ADMIN_EMAIL: ${{ steps.preflight.outputs.admin_email }}
+          E2E_ADMIN_PASSWORD: ${{ steps.preflight.outputs.admin_password }}
           E2E_ORG_SLUG: default
         run: pnpm exec playwright test --project=smoke --reporter=line
 
