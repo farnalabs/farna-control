@@ -3168,6 +3168,12 @@ class TestProjectWideFloor:
 # ---------------------------------------------------------------------------
 class TestBranchCoverageSummary:
     def test_summary_includes_branch_info(self):
+        """Branch info is surfaced AND the combined verdict is FAIL.
+
+        The leading word reflects the language's combined outcome: line passing
+        while branch fails is still a FAIL (FAR-2989).  The old assertion pinned
+        ``[Python] PASS`` here, which rendered the opposite of the truth.
+        """
         result = mod.GateResult(
             language="Python",
             skipped=False,
@@ -3180,8 +3186,86 @@ class TestBranchCoverageSummary:
             branch_threshold=98,
         )
         summary = result.summary()
-        assert "[Python] PASS" in summary
+        assert "[Python] FAIL" in summary
         assert "branch 95.0%" in summary
+
+    def test_line_passes_branch_fails_renders_fail_with_both_metrics(self):
+        """FAR-2989: a line-pass / branch-fail run must not read as a bare PASS.
+
+        Before the fix the summary was
+        ``[Python] PASS — 100.0% >= 98% | branch 96.7% < 98%`` and the gate
+        exited 1 with ``[Python] Branch coverage gate failed``.  The leading
+        verdict now reflects both metrics, and each clause is labelled.
+        """
+        result = mod.GateResult(
+            language="Python",
+            skipped=False,
+            skip_reason="",
+            passed=True,
+            actual_pct=100.0,
+            threshold=98,
+            branch_actual_pct=96.7,
+            branch_passed=False,
+            branch_threshold=98,
+        )
+        assert result.summary() == "[Python] FAIL — line 100.0% >= 98% | branch 96.7% < 98%"
+
+    def test_both_metrics_pass_renders_pass(self):
+        """Both metrics at or above threshold renders a PASS verdict (FAR-2989)."""
+        result = mod.GateResult(
+            language="Python",
+            skipped=False,
+            skip_reason="",
+            passed=True,
+            actual_pct=100.0,
+            threshold=98,
+            branch_actual_pct=99.0,
+            branch_passed=True,
+            branch_threshold=98,
+        )
+        assert result.summary() == "[Python] PASS — line 100.0% >= 98% | branch 99.0% >= 98%"
+
+    def test_exemption_paths_still_render_pass_with_reason(self):
+        """Deletion-only-approved, exempt and tiny-diff paths keep rendering PASS.
+
+        These are legitimate passes with an explicit reason, not a metric
+        verdict, and the FAR-2989 change must not disturb them.
+        """
+        deletion_only = mod.GateResult(
+            language="Python",
+            skipped=True,
+            skip_reason="deletion-only production change authorised by reviewer",
+            passed=True,
+            actual_pct=None,
+            threshold=98,
+            changed_lines=0,
+            deleted_lines=3,
+            deletion_only_approved=True,
+        )
+        assert deletion_only.summary().startswith("[Python] PASS — deletion-only change authorised by reviewer")
+
+        exempt = mod.GateResult(
+            language="Python",
+            skipped=True,
+            skip_reason="no executable production lines added",
+            passed=True,
+            actual_pct=None,
+            threshold=98,
+            no_added_lines_exempt=True,
+        )
+        assert exempt.summary() == "[Python] PASS — coverage gate exempt: no executable production lines added"
+
+        tiny = mod.GateResult(
+            language="Python",
+            skipped=False,
+            skip_reason="",
+            passed=True,
+            actual_pct=None,
+            threshold=98,
+            changed_lines=2,
+            tiny_diff=True,
+        )
+        assert tiny.summary().startswith("[Python] PASS — tiny diff (")
 
     def test_summary_vacuous_branch(self):
         result = mod.GateResult(

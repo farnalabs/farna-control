@@ -1685,18 +1685,32 @@ class GateResult:
             return f"[{self.language}] PASS — tiny diff ({self.changed_lines} lines, ≤{TINY_DIFF_THRESHOLD} threshold)"
         return self._line_part() + self._branch_part() + self._credit_note()
 
+    def _verdict(self) -> str:
+        """Combined PASS/FAIL for this language, from BOTH metrics.
+
+        The word immediately after the language tag must never read PASS when
+        the language's gate failed for any metric: a run whose line coverage
+        passes but branch coverage fails is a FAIL for that language (FAR-2989).
+        The per-metric clauses are labelled ("line ..." / "branch ...") so no
+        single clause can be mistaken for the overall verdict.
+        """
+        if self.passed and self.branch_passed is not False:
+            return "PASS"
+        return "FAIL"
+
     def _line_part(self) -> str:
+        verdict = self._verdict()
         if self.unmeasured_lines > 0 and not self.passed:
             return (
-                f"[{self.language}] FAIL — {self.actual_pct:.1f}% effective coverage, "
+                f"[{self.language}] {verdict} — line {self.actual_pct:.1f}% effective coverage, "
                 f"{self.unmeasured_lines} unmeasured line(s) at 0% < {self.threshold}%"
             )
         if self.passed:
             pct = f"{self.actual_pct:.1f}%" if self.actual_pct is not None else "?"
-            return f"[{self.language}] PASS — {pct} >= {self.threshold}%"
+            return f"[{self.language}] {verdict} — line {pct} >= {self.threshold}%"
         if self.actual_pct is not None:
-            return f"[{self.language}] FAIL — {self.actual_pct:.1f}% < {self.threshold}%"
-        return f"[{self.language}] FAIL — {self.skip_reason}"
+            return f"[{self.language}] {verdict} — line {self.actual_pct:.1f}% < {self.threshold}%"
+        return f"[{self.language}] {verdict} — line {self.skip_reason}"
 
     def _branch_part(self) -> str:
         if self.branch_passed is None:
