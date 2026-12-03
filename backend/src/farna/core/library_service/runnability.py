@@ -78,8 +78,9 @@ CODE_TIER_BACKEND_UNMAPPED = "tier_backend.unmapped"
 
 #: The node types that NEVER use a model, whatever else the node carries:
 #: ``manual`` (an operator step), ``router`` (a pure pass-through decision),
-#: ``join`` (a fan-in aggregation) and ``dispatch`` (a connector-dispatch step,
-#: whose binding the engine routes to a connector). ``hitl`` is deliberately NOT
+#: ``join`` (a fan-in aggregation), ``dispatch`` (a connector-dispatch step,
+#: whose binding the engine routes to a connector) and ``licence_gate`` (the
+#: deterministic licence/dependency policy gate). ``hitl`` is deliberately NOT
 #: in here — it is conditionally model-using (a hitl node with an ``agent_id``
 #: builds the LLM node function), so it has its own branch. The rule itself —
 #: and why every other shape (including an absent/unknown one) DOES require a
@@ -90,6 +91,8 @@ NO_MODEL_NODE_TYPES: frozenset[str] = frozenset(
         "router",
         "join",
         "dispatch",
+        # FAR-2935: the deterministic licence/dependency gate makes no model call.
+        "licence_gate",
     }
 )
 
@@ -136,9 +139,9 @@ def _node_uses_model(node: object) -> bool:
        import is lazy (inside this helper, never at module import) so this
        module takes on no import-time dependency on the connectors layer and a
        module-import cycle stays impossible.
-    4. ``manual``, ``router``, ``join`` and ``dispatch``
+    4. ``manual``, ``router``, ``join``, ``dispatch`` and ``licence_gate``
        (:data:`NO_MODEL_NODE_TYPES`) build the manual / pass-through / join /
-       dispatch functions: no model. A ``dispatch`` node with no binding cannot
+       dispatch / deterministic-gate functions: no model. A ``dispatch`` node with no binding cannot
        even build (``_make_node_fn`` raises for it), so this rule is
        deterministic on a shape the install guard or the graph validator
        rejects rather than a shape-dependent guess.

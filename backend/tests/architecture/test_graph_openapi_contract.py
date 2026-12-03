@@ -52,6 +52,8 @@ _EXPECTED_NODE_TYPES = {
     "join",
     "dispatch",
     "connector",
+    # FAR-2935: deterministic licence/dependency gate node.
+    "licence_gate",
 }
 _EXPECTED_EDGE_TYPES = {"normal", "reject", "conditional", "loop"}
 _EXPECTED_MODE_VALUES = {"llm", "script"}
