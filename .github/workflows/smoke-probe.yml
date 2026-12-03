@@ -25,8 +25,8 @@ name: Smoke probe (Farnalabs-operated)
 #   vars.SMOKE_ADMIN_EMAIL_STAGING / vars.SMOKE_ADMIN_EMAIL_PROD
 #   secrets.SMOKE_ADMIN_PASSWORD_STAGING / secrets.SMOKE_ADMIN_PASSWORD_PROD
 #       per-environment overrides. The two environments do NOT share an admin
-#       account (staging admin@farna.dev, production admin@modulo.run), so a single
-#       credential cannot log in to both; each leg prefers its own override.
+#       account (staging and production use different admin email domains), so a
+#       single credential cannot log in to both; each leg prefers its own override.
 # A missing credential fails the job loudly instead of silently skipping.
 
 on:
@@ -105,7 +105,7 @@ jobs:
           BASE_URL_OVERRIDE: ${{ vars[matrix.base_url_var] }}
           BASE_URL_DEFAULT: ${{ matrix.default_base_url }}
           # FAR-2704: the two Farnalabs-operated environments do NOT share an admin
-          # account (staging uses admin@farna.dev, production admin@modulo.run), so the
+          # account (staging and production use different admin email domains), so the
           # probe resolves the credential per target and only falls back to the
           # unsuffixed pair when no target-specific one is configured.
           TARGET_ENV: ${{ matrix.environment }}
@@ -138,9 +138,11 @@ jobs:
             exit 1
           fi
           echo "::add-mask::${admin_password}"
-          echo "base_url=${channel}" >> "$GITHUB_OUTPUT"
-          echo "admin_email=${admin_email}" >> "$GITHUB_OUTPUT"
-          echo "admin_password=${admin_password}" >> "$GITHUB_OUTPUT"
+          {
+            echo "base_url=${channel}"
+            echo "admin_email=${admin_email}"
+            echo "admin_password=${admin_password}"
+          } >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
