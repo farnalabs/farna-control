@@ -1211,7 +1211,7 @@ wheels = [
 
 [[package]]
 name = "farna-control"
-version = "0.3.334"
+version = "0.3.335"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
