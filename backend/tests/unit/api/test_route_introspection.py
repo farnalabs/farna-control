@@ -396,6 +396,19 @@ def test_read_route_credential_kinds_are_declared() -> None:
     assert not violations, "Read routes whose credential kind is not declared correctly:\n\n" + "\n".join(violations) + "\n\n" + read_credential_guidance()
 
 
+def test_activity_report_read_accepts_mk_api_keys() -> None:
+    """The activity-report read accepts an `mk_` org API key, not just a user JWT.
+
+    FAR-2924 added this GET with the JWT-only ``require_permission`` gate even
+    though the handler only scopes on the principal's organisation, so an org
+    API key was rejected. Proven against the real app: with the old gate the
+    route derives ``jwt_only`` and this assertion fails.
+    """
+    reads = [route for route in get_read_routes(app) if route.path == "/api/v1/activity-reports"]
+    assert len(reads) == 1, f"expected exactly one activity-report read route, got {[r.path for r in reads]}"
+    assert get_credential_kind(reads[0]) == CREDENTIAL_ANY, "the activity-report read must accept an `mk_` org API key"
+
+
 def test_read_credential_allowlist_entries_are_live_and_jwt_only() -> None:
     """No stale read-credential entry, and no entry that now accepts an `mk_` key.
 
