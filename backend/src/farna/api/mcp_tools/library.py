@@ -604,6 +604,92 @@ async def _run_bundle_install(
     return result, None
 
 
+async def _run_bundle_install_core(
+    *,
+    org_id: uuid.UUID,
+    user_id: uuid.UUID,
+    viewer_team_id: uuid.UUID | None,
+    bundle: str,
+    version: str | None,
+    idempotency_key: str | None,
+    create_triggers: bool,
+    trigger_presets: dict[str, dict[str, Any]] | None,
+    team_id: str | None,
+) -> dict[str, Any]:
+    """Run the install inside its org-scoped transaction, then emit the audit event.
+
+    Kept out of the tool wrapper so the wrapper stays a thin auth/error boundary.
+    """
+    install_id: uuid.UUID | None = None
+    bundle_id: uuid.UUID | None = None
+    bundle_slug = ""
+    bundle_version = ""
+    event_type = "bundle_installed"
+    status = "installed"
+    response: dict[str, Any] = {}
+
+    async with _session(org_id) as s:
+        primitive, bundle_error = await _resolve_installable_bundle(s, org_id, bundle, version, viewer_team_id)
+        if bundle_error is not None:
+            return bundle_error
+
+        explicit_team_id, team_error = await _resolve_explicit_team(s, org_id, team_id, viewer_team_id)
+        if team_error is not None:
+            return team_error
+
+        bundle_id, bundle_slug, _bundle_name, bundle_version = _capture_bundle_identity(primitive)
+
+        result, install_error = await _run_bundle_install(s, org_id, user_id, primitive, explicit_team_id, viewer_team_id, create_triggers, trigger_presets)
+        if install_error is not None:
+            return install_error
+
+        install = result.install
+        install_id = install.install_id
+        status = "already_installed" if result.already_installed else "installed"
+        event_type = "bundle_already_installed" if result.already_installed else "bundle_installed"
+        entities = await load_install_entities(s, install.install_id)
+        readiness = await compute_readiness(s, install.install_id)
+        pending = _pending_prerequisites(install)
+        manifest = dict(install.resolved_manifest or {})
+        response = {
+            "status": status,
+            "bundle_id": str(bundle_id),
+            "bundle_slug": bundle_slug,
+            "bundle_version": bundle_version,
+            "install_id": str(install.install_id),
+            "collection_id": str(install.collection_id),
+            "collection_version": install.collection_version,
+            "owner_team_id": str(install.owner_team_id) if install.owner_team_id is not None else None,
+            "registry_sourced": install.registry_sourced,
+            "agents_granted": install.agents_granted,
+            "pipeline_id": manifest.get("pipeline_id"),
+            "trigger_ids": list(manifest.get("trigger_ids") or []),
+            "installed_entities": entities,
+            "readiness": _readiness_payload(readiness),
+            "pending_prerequisites": pending,
+            "warnings": list(manifest.get("warnings") or []),
+            "idempotency_key": idempotency_key,
+        }
+
+    if install_id is not None:
+        await _append_bundle_audit(
+            event_type,
+            org_id=org_id,
+            resource_type="library_bundle",
+            resource_id=install_id,
+            payload={
+                "tool": "install_bundle",
+                "bundle_id": str(bundle_id) if bundle_id is not None else None,
+                "bundle_slug": bundle_slug,
+                "bundle_version": bundle_version,
+                "status": status,
+                "idempotency_key": idempotency_key,
+                "pending_connector_count": len(response.get("pending_prerequisites", [])),
+            },
+        )
+    return response
+
+
 @mcp.tool(
     description=(
         "Install a library bundle (collection, pipeline template or legacy workflow) into "
@@ -628,79 +714,17 @@ async def install_bundle(
         if not await validate_current_auth():
             return _tool_auth_error(_MSG_TOKEN_REVOKED)
         _check_agent_tool_scope("install_bundle")
-
-        org_id = _ctx_org_id_val()
-        user_id = _ctx_user_id_val()
-        viewer_team_id = _ctx_team_id_val()
-
-        install_id: uuid.UUID | None = None
-        bundle_id: uuid.UUID | None = None
-        bundle_slug = ""
-        bundle_version = ""
-        event_type = "bundle_installed"
-        status = "installed"
-        response: dict[str, Any] = {}
-
-        async with _session(org_id) as s:
-            primitive, bundle_error = await _resolve_installable_bundle(s, org_id, bundle, version, viewer_team_id)
-            if bundle_error is not None:
-                return bundle_error
-
-            explicit_team_id, team_error = await _resolve_explicit_team(s, org_id, team_id, viewer_team_id)
-            if team_error is not None:
-                return team_error
-
-            bundle_id, bundle_slug, _bundle_name, bundle_version = _capture_bundle_identity(primitive)
-
-            result, install_error = await _run_bundle_install(s, org_id, user_id, primitive, explicit_team_id, viewer_team_id, create_triggers, trigger_presets)
-            if install_error is not None:
-                return install_error
-
-            install = result.install
-            install_id = install.install_id
-            status = "already_installed" if result.already_installed else "installed"
-            event_type = "bundle_already_installed" if result.already_installed else "bundle_installed"
-            entities = await load_install_entities(s, install.install_id)
-            readiness = await compute_readiness(s, install.install_id)
-            pending = _pending_prerequisites(install)
-            manifest = dict(install.resolved_manifest or {})
-            response = {
-                "status": status,
-                "bundle_id": str(bundle_id),
-                "bundle_slug": bundle_slug,
-                "bundle_version": bundle_version,
-                "install_id": str(install.install_id),
-                "collection_id": str(install.collection_id),
-                "collection_version": install.collection_version,
-                "owner_team_id": str(install.owner_team_id) if install.owner_team_id is not None else None,
-                "registry_sourced": install.registry_sourced,
-                "agents_granted": install.agents_granted,
-                "pipeline_id": manifest.get("pipeline_id"),
-                "trigger_ids": list(manifest.get("trigger_ids") or []),
-                "installed_entities": entities,
-                "readiness": _readiness_payload(readiness),
-                "pending_prerequisites": pending,
-                "warnings": list(manifest.get("warnings") or []),
-                "idempotency_key": idempotency_key,
-            }
-
-        if install_id is not None:
-            await _append_bundle_audit(
-                event_type,
-                org_id=org_id,
-                resource_type="library_bundle",
-                resource_id=install_id,
-                payload={
-                    "tool": "install_bundle",
-                    "bundle_id": str(bundle_id) if bundle_id is not None else None,
-                    "bundle_slug": bundle_slug,
-                    "bundle_version": bundle_version,
-                    "status": status,
-                    "idempotency_key": idempotency_key,
-                    "pending_connector_count": len(response.get("pending_prerequisites", [])),
-                },
-            )
-        return response
+        return await _run_bundle_install_core(
+            org_id=_ctx_org_id_val(),
+            user_id=_ctx_user_id_val(),
+            viewer_team_id=_ctx_team_id_val(),
+            bundle=bundle,
+            version=version,
+            idempotency_key=idempotency_key,
+            create_triggers=create_triggers,
+            trigger_presets=trigger_presets,
+            team_id=team_id,
+        )
     except MCPAuthorizationError as exc:
         return {"error": "insufficient_scope", "detail": str(exc)}
     except ProgrammingError:
