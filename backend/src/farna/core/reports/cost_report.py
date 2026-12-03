@@ -12,9 +12,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.cost_controller import get_cost_report
-from farna.core.email_service import send_email
 from farna.core.reports.email_delivery import deliver_email_report
-from farna.settings import get_settings
 
 _PERIOD_TO_COST_WINDOW = {
     "daily": "day",
@@ -90,10 +88,4 @@ async def deliver_cost_report(
     recipient_config: dict[str, Any],
 ) -> list[dict[str, Any]]:
     """Deliver a formatted cost report to its configured email recipients."""
-    return await deliver_email_report(
-        "cost",
-        payload,
-        recipient_config,
-        send_email=send_email,
-        get_settings=get_settings,
-    )
+    return await deliver_email_report(payload, recipient_config, report_kind="cost")

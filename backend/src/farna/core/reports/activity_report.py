@@ -3,14 +3,15 @@
 The report answers "what did the agents change this period, under which model
 and policy, and who approved it" from Farna Control's own run records. It is a
 product surface, not a pipeline: every fact is read from a row Farna Control
-already observed, and the report never reaches into an agent runtime or invents a field.
+already observed, and the report never reaches into an agent runtime or invents a
+field.
 
 Provenance is a first-class field of the report (FAR-2924). Every fact carries
 one of three grades:
 
-* :data:`PROVENANCE_OBSERVED` — Farna Control itself recorded the value (a run status,
-  the model and policy pinned into the run's immutable snapshot, an autonomy
-  decision on the audit chain, a human decision on a HITL claim).
+* :data:`PROVENANCE_OBSERVED` — Farna Control itself recorded the value (a run
+  status, the model and policy pinned into the run's immutable snapshot, an
+  autonomy decision on the audit chain, a human decision on a HITL claim).
 * :data:`PROVENANCE_DERIVED` — the value is computed from observed rows (the
   terminal classification verdict, the summary counts, the section buckets).
 * :data:`PROVENANCE_SELF_REPORTED` — the value is the agent's own account of
@@ -42,9 +43,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.core.email_service import send_email
 from farna.core.reports.email_delivery import deliver_email_report
-from farna.settings import get_settings
 
 PROVENANCE_OBSERVED = "observed"
 PROVENANCE_DERIVED = "derived"
@@ -541,10 +540,4 @@ async def deliver_activity_report(
     recipient_config: dict[str, Any],
 ) -> list[dict[str, Any]]:
     """Deliver a formatted activity report to its configured email recipients."""
-    return await deliver_email_report(
-        "activity",
-        payload,
-        recipient_config,
-        send_email=send_email,
-        get_settings=get_settings,
-    )
+    return await deliver_email_report(payload, recipient_config, report_kind="activity")

@@ -61,11 +61,11 @@ clients.
       which the browser shares across tabs, so a rotation by one tab is
       immediately visible to the others and no cross-tab adopt/retry loop is
       needed. Refresh attempts are still serialized with the Web Locks API
-      (`navigator.locks.request('farna-control-auth-refresh', ...)`) and an in-tab
+      (`navigator.locks.request('farna-auth-refresh', ...)`) and an in-tab
       single-flight promise, falling back to a direct refresh when Web Locks are
       unavailable (older browsers, test environments)
       (`frontend/src/lib/api/auth.ts`)
-      <!-- behaviour: auth-04 | tests: frontend/src/__tests__/auth-web-locks.spec.ts::acquires the exclusive farna-control-auth-refresh lock and releases it when the refresh settles, frontend/src/__tests__/auth-web-locks.spec.ts::re-acquires the lock on a later refresh after releasing it, frontend/src/__tests__/auth-web-locks.spec.ts::sends no request and returns unavailable when the bounded lock wait times out, frontend/src/__tests__/auth-cross-tab.spec.ts::opens a BroadcastChannel and posts a refresh hint after a successful refresh, frontend/src/__tests__/auth-cross-tab.spec.ts::sends no JSON body — the token rides the httpOnly cookie automatically, frontend/src/__tests__/api-auth.spec.ts::deduplicates concurrent refresh attempts into a single request -->
+      <!-- behaviour: auth-04 | tests: frontend/src/__tests__/auth-web-locks.spec.ts::acquires the exclusive farna-auth-refresh lock and releases it when the refresh settles, frontend/src/__tests__/auth-web-locks.spec.ts::re-acquires the lock on a later refresh after releasing it, frontend/src/__tests__/auth-web-locks.spec.ts::sends no request and returns unavailable when the bounded lock wait times out, frontend/src/__tests__/auth-cross-tab.spec.ts::opens a BroadcastChannel and posts a refresh hint after a successful refresh, frontend/src/__tests__/auth-cross-tab.spec.ts::sends no JSON body — the token rides the httpOnly cookie automatically, frontend/src/__tests__/api-auth.spec.ts::deduplicates concurrent refresh attempts into a single request -->
 - [x] Reuse-interval refresh (client view): a within-window stale refresh token
       is accepted by the server, so the frontend does not retry or re-mint –
       `attemptTokenRefresh` POSTs once and consumes the returned pair; outside
