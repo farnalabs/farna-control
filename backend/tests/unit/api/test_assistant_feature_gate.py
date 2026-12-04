@@ -35,6 +35,7 @@ from farna.auth.jwt import CLIENT_KIND_BROWSER, create_access_token
 from farna.core.demo import DEMO_ORG_ROLE
 from farna.core.feature_flags import CommunityTier
 from farna.settings import Settings, get_settings
+from tests.helpers.plan_context import AllFeaturesPlanContext
 from tests.unit.api.mock_session import configure_mock_session
 
 _SECRET = "a" * 32
@@ -46,22 +47,6 @@ _SESSIONS = "/api/v1/assistant/sessions"
 _ADMIN_CONFIG = "/api/v1/admin/assistant/config"
 _CREATE_SESSION_BODY = {"context_window_tokens": 200000, "provider": "openai", "model": "gpt-4o"}
 _DENIED_DETAIL = "Permission 'assistant.use' requires 'runner' role"
-
-
-class _EnabledPlan:
-    """Plan context that reports every feature enabled (a licensed team plan)."""
-
-    def feature_enabled(self, name: str) -> bool:
-        return True
-
-    def list_enabled_features(self) -> list[Any]:
-        return []
-
-    def tier(self) -> str:
-        return "team"
-
-    def has_license_key(self) -> bool:
-        return True
 
 
 def _make_settings() -> Settings:
@@ -181,7 +166,7 @@ def test_default_org_gets_402_on_the_admin_assistant_config_route(db: AsyncMock)
 
 def test_enabled_plan_lifts_the_gate_on_the_assistant_session_route(db: AsyncMock) -> None:
     db.flush = AsyncMock(side_effect=lambda: [_stamp_new_row(call.args[0]) for call in db.add.call_args_list])
-    _use_plan(_EnabledPlan())
+    _use_plan(AllFeaturesPlanContext())
 
     response = _request("runner", "POST", _SESSIONS, _CREATE_SESSION_BODY)
 
@@ -189,7 +174,7 @@ def test_enabled_plan_lifts_the_gate_on_the_assistant_session_route(db: AsyncMoc
 
 
 def test_enabled_plan_lifts_the_gate_on_the_admin_assistant_config_route(db: AsyncMock) -> None:
-    _use_plan(_EnabledPlan())
+    _use_plan(AllFeaturesPlanContext())
 
     response = _request("admin", "GET", _ADMIN_CONFIG)
 
@@ -228,7 +213,7 @@ def test_viewer_is_denied_by_the_feature_gate_when_the_assistant_is_off(db: Asyn
 def test_viewer_is_denied_by_the_permission_gate_when_the_assistant_is_enabled(db: AsyncMock) -> None:
     # With the feature enabled the router gate passes, so the ROLE gate decides:
     # a viewer (including the read-only demo user) is refused with 403.
-    _use_plan(_EnabledPlan())
+    _use_plan(AllFeaturesPlanContext())
 
     response = _request(DEMO_ORG_ROLE, "POST", _SESSIONS, _CREATE_SESSION_BODY)
 

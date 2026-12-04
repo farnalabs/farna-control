@@ -441,6 +441,7 @@ routes:
         product_map: [feat-assistant]
         sidebar_group: configuration
         sidebar_order: 60
+        feature_flag: assistant
         type: form_page
         <<: *admin
         visibility: private_preview
@@ -453,6 +454,7 @@ routes:
         product_map: [feat-assistant]
         sidebar_group: configuration
         sidebar_order: 70
+        feature_flag: assistant
         type: form_page
         <<: *community
         visibility: private_preview
@@ -1183,6 +1185,7 @@ routes:
         product_map: [feat-assistant]
         sidebar_group:
         sidebar_order:
+        feature_flag: assistant
         type: page
         <<: *community
         visibility: private_preview

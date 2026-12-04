@@ -405,6 +405,40 @@ describe('AppLayout', () => {
     })
   })
 
+  describe('Assistant panel feature gate (FAR-2993)', () => {
+    function mountShell() {
+      return mount(AppLayout, {
+        global: {
+          plugins: [createPinia(), router],
+          stubs: { LogoMark: true, AssistantPanel: true },
+        },
+      })
+    }
+
+    it('hides the Assistant panel when the assistant feature flag is off', async () => {
+      // The JWT mock carries org_role admin, so canUseAssistant is true; the
+      // only thing keeping the panel off is the flag. Dev mode is on, so this
+      // pins the `featureEnabled('assistant')` condition rather than dev mode.
+      const wrapper = mountShell()
+      const planStore = usePlanStore()
+      planStore.devMode = true
+      planStore.features = { assistant: false }
+      await nextTick()
+      expect(wrapper.find('assistant-panel-stub').exists()).toBe(false)
+    })
+
+    it('renders the Assistant panel when the assistant feature flag is on', async () => {
+      // The counterpart to the assertion above: without it, a test asserting
+      // "hidden when off" would pass even if the panel never rendered at all.
+      const wrapper = mountShell()
+      const planStore = usePlanStore()
+      planStore.devMode = true
+      planStore.features = { assistant: true }
+      await nextTick()
+      expect(wrapper.find('assistant-panel-stub').exists()).toBe(true)
+    })
+  })
+
   describe('DbCapacityBanner admin gating', () => {
     const DB_CAPACITY_PATH = '/api/v1/admin/db-capacity'
 

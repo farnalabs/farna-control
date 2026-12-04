@@ -474,26 +474,9 @@ def _make_mock_pipeline_full(name: str = "Test Pipeline", **kwargs: Any) -> Magi
 # stubbed session instead of the shared ``client`` fixture).
 # ---------------------------------------------------------------------------
 
-
-class AllFeaturesPlanContext:
-    """Plan context standing in for the shared ``client`` fixture's override."""
-
-    def feature_enabled(self, name: str) -> bool:
-        return True
-
-    def list_enabled_features(self) -> list:
-        return []
-
-    def tier(self) -> str:
-        return "team"
-
-    def has_license_key(self) -> bool:
-        return True
-
-
-async def all_features_plan_context() -> AllFeaturesPlanContext:
-    return AllFeaturesPlanContext()
-
+# FAR-2993: the all-features plan double lives in ``tests/helpers/plan_context``
+# so the unit suite reuses the same shape instead of defining its own copy.
+from tests.helpers.plan_context import all_features_plan_context  # noqa: E402
 
 _MISSING = object()
 

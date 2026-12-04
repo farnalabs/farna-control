@@ -340,12 +340,26 @@ DEFAULT_OFF_FLAGS: frozenset[str] = frozenset(
         # ``_refresh`` would otherwise resolve it ACTIVE by default (a
         # community flag with no entitlement is on unless switched off) and the
         # API would stay reachable even with the routes hidden in the UI.
-        # Default-OFF here means only an explicit system-admin override (org
-        # ``feature_overrides`` / ``set_override``) can turn it on; it stays
-        # ``org_admin_settable=False`` so an org admin cannot re-enable it.
+        # ``assistant`` is also in ``NON_ORG_OVERRIDABLE_FLAGS``: a stored org
+        # ``feature_overrides`` entry cannot enable it, so the ``GET /plan``
+        # payload the SPA consumes agrees with the plan-only ``require_feature``
+        # gate. Enabling it is a deliberate plan/build decision (a licence that
+        # names it, a global ``set_override``, or a code change), never a
+        # per-organisation action.
         "assistant",
     }
 )
+
+
+# FAR-2993: default-OFF flags that an organisation-level ``feature_overrides``
+# entry must NOT be able to enable. ``DEFAULT_OFF_FLAGS`` flags otherwise stay
+# org-toggleable (system_maps, library_collection, ...) and that is why
+# ``effective_feature_flags`` overlays ``settings_json.feature_overrides`` on
+# the plan payload. The Assistant is the exception: it has NO per-organisation
+# enable path at all, so an org override must be ignored here as well as by the
+# plan-only ``require_feature("assistant")`` gate — otherwise the payload the
+# SPA reads would report the flag active while every API call answers 402.
+NON_ORG_OVERRIDABLE_FLAGS: frozenset[str] = frozenset({"assistant"})
 
 
 # FAR-2302: the curated set of flags an ORGANISATION ADMIN may set for their
@@ -756,6 +770,11 @@ def effective_feature_flags(
     (``FeatureFlagRegistry.set_override``) is already folded into each flag's
     ``currently_active`` by the registry before this overlay applies.
 
+    ``NON_ORG_OVERRIDABLE_FLAGS`` are the exception: an org override naming one
+    of them is ignored, so the payload keeps the flag's default-OFF state. This
+    is what makes the ``GET /plan`` payload agree with a plan-only gate for a
+    flag that has no per-organisation enable path (the Assistant, FAR-2993).
+
     Internal-only flags (``INTERNAL_FLAGS``) are filtered from customer-facing
     catalogue and plan responses — they are visible only in dev-mode to internal
     operators via the admin feature-flag endpoints and the MCP ``get_available_features``
@@ -768,7 +787,7 @@ def effective_feature_flags(
     flags = [flag for flag in plan_ctx.list_all_features() if flag.name not in internal_and_retired]
     if not org_overrides:
         return flags
-    return [replace(flag, currently_active=org_overrides[flag.name]) if flag.name in org_overrides else flag for flag in flags]
+    return [replace(flag, currently_active=org_overrides[flag.name]) if flag.name in org_overrides and flag.name not in NON_ORG_OVERRIDABLE_FLAGS else flag for flag in flags]
 
 
 class FeatureFlagRegistry:

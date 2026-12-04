@@ -1409,8 +1409,11 @@ app.include_router(admin_notifications_router)
 app.include_router(admin_orgs_router)
 # FAR-2993: the Assistant is out of scope for Alpha. A hidden UI is not a
 # disabled feature — gate the whole surface behind the plan-only (default-OFF)
-# assistant flag. The gate is deliberately plan-only: no org override is read,
-# so there is no per-organisation enable path. ``assistant`` sits in
+# assistant flag. The gate is deliberately plan-only: it never reads
+# ``organisations.settings_json.feature_overrides``, and ``GET /api/v1/plan``
+# likewise refuses to apply an org override to ``assistant`` (it is in
+# ``NON_ORG_OVERRIDABLE_FLAGS``), so there is no per-organisation enable path
+# and the payload the SPA reads agrees with this gate. ``assistant`` sits in
 # ``DEFAULT_OFF_FLAGS``, so the default plan answers 402 for every org;
 # re-enabling it requires a plan/build change and is a deliberate decision.
 app.include_router(admin_assistant_router, dependencies=[require_feature("assistant")])
