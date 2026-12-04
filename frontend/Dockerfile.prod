@@ -3,7 +3,7 @@ FROM node:26-alpine AS build
 WORKDIR /app
 COPY package.json pnpm-lock.yaml .npmrc pnpm-workspace.yaml ./
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
-    npm install -g pnpm@12.25.1 --ignore-scripts && pnpm install --frozen-lockfile --ignore-scripts && \
+    npm install -g pnpm@12.26.0 --ignore-scripts && pnpm install --frozen-lockfile --ignore-scripts && \
     if [ ! -f node_modules/@internationalized/date/dist/index.mjs ] \
         && [ -f node_modules/@internationalized/date/dist/index.js ]; then \
         cp node_modules/@internationalized/date/dist/index.js node_modules/@internationalized/date/dist/index.mjs; \
