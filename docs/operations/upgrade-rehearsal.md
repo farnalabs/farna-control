@@ -95,9 +95,11 @@ schema.
     and `FARNA_CONTROL_BREAK_GLASS_DATABASE_URL` - so the `break_glass`
     readiness check reports `ok` too. The URL **must name the dedicated
     break-glass role** (`farna_control_breakglass`), never the admin/superuser
-    `farna_control`: the role bootstrap would otherwise try to strip
-    `SUPERUSER` from the admin role and fail with
-    `The bootstrap user must have the SUPERUSER attribute`.
+    `farna_control`: bootstrap parses the break-glass URL's role name and
+    reconciles that role as the dedicated operator role, so pointing it at the
+    admin role would re-apply `ALTER ROLE` with `NOSUPERUSER BYPASSRLS` and the
+    URL's password, which strips `SUPERUSER` from the cluster owner and resets
+    its credentials.
 
 ## Repeat command (current pair)
 
@@ -162,7 +164,7 @@ cat >> "$WORK/to/.env" <<EOF
 FARNA_CONTROL_USERS=admin@modulo.run:Rehearsal-$(openssl rand -hex 8)
 FARNA_CONTROL_BREAK_GLASS_SECRET=$(openssl rand -hex 20)
 FARNA_CONTROL_BREAK_GLASS_STANDBY_SECRET=$(openssl rand -hex 20)
-FARNA_CONTROL_BREAK_GLASS_DATABASE_URL=postgresql://farna_control_breakglass:${DBPW}@postgres:5432/farna_control
+FARNA_CONTROL_BREAK_GLASS_DATABASE_URL=postgresql+asyncpg://farna_control_breakglass:${DBPW}@postgres:5432/farna_control
 EOF
 
 # 5. Run the rehearsal. It tears down its project and volumes in a finally block.
@@ -244,7 +246,8 @@ evidence.
   particular status.
 - **Warm-up is real.** `dispatcher_reconcile` can read `unavailable` or
   `degraded` for the first one to two 60s system-cron ticks. The harness waits
-  up to 420s (plus `--timeout`) for the healthy body; do not shorten that floor.
+  up to the larger of 420s and `--timeout` for the healthy body; do not shorten
+  that floor.
 - **Shared hosts.** Always use a unique `--project-name` and a non-default
   `--port`; the harness binds `127.0.0.1:<port>` and owns its compose volumes for
   the duration.
