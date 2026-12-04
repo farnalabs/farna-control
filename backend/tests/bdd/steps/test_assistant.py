@@ -1200,9 +1200,11 @@ def check_assistant_access(request, ctx) -> None:
 
         engine_db_overrides = _auth_overrides("admin")
         engine_db_overrides[get_db_session] = _override_session
-        # The stream route sits behind the default-OFF assistant feature gate;
-        # enable it so this scenario exercises the route's no-API-key outcome
-        # (the 402 gate is covered by the unit feature-gate suite).
+        # FAR-2993: the assistant API is gated behind a plan-only (default-OFF)
+        # feature flag, so enable it on the plan for this scenario; otherwise
+        # the route answers 402 before the stream preamble can exercise the
+        # missing-API-key path the scenario exists to pin. The 402 gate itself
+        # is covered by the unit feature-gate suite.
         engine_db_overrides.update(_enabled_plan_overrides())
         saved = {key: app.dependency_overrides.get(key, _MISSING) for key in engine_db_overrides}
         app.dependency_overrides.update(engine_db_overrides)
