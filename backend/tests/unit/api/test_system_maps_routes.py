@@ -16,8 +16,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 
 from farna.api.main import app
-from farna.auth.jwt import TenantPrincipal
+from farna.auth.jwt import CLIENT_KIND_BROWSER, TenantPrincipal, create_access_token
 from farna.db.repositories.system_map import SystemMapRepository
+from farna.settings import get_settings
 
 # ─── Test constants ───
 
@@ -32,6 +33,19 @@ _BASE = "/api/v1/system-maps"
 
 
 # ─── Test helpers ───
+
+
+def _bearer_headers() -> dict[str, str]:
+    """A real access token for the auth-ordering layer, which ignores dependency overrides."""
+    token = create_access_token(
+        "test@example.test",
+        get_settings().secret_key,
+        organisation_id=str(_ORG_ID),
+        account_id=str(_USER_ID),
+        org_role="operator",
+        client_kind=CLIENT_KIND_BROWSER,
+    )
+    return {"Authorization": f"Bearer {token}"}
 
 
 def _map_row(
@@ -595,17 +609,21 @@ def test_list_system_maps_passes_name_to_repository_before_pagination(
     assert resp.json()["items"][0]["name"] == "Matching map"
 
 
-def test_list_system_maps_ignores_include_deleted_and_keeps_live_scope(
+def test_list_system_maps_refuses_undeclared_include_deleted(
     client: tuple[TestClient, _Harness],
 ) -> None:
     http, harness = client
     list_maps = AsyncMock(return_value=[])
     harness.stub("list_maps_by_org", list_maps)
 
-    resp = http.get(_BASE, params={"include_deleted": "true"})
+    # FAR-2957 makes the OpenAPI document the contract: an undeclared query
+    # parameter is refused before the route runs, so include_deleted can never
+    # widen the live-scope read.
+    resp = http.get(_BASE, params={"include_deleted": "true"}, headers=_bearer_headers())
 
-    assert resp.status_code == 200, resp.text
-    assert "include_deleted" not in list_maps.await_args.kwargs
+    assert resp.status_code == 422, resp.text
+    assert "include_deleted" in resp.text
+    list_maps.assert_not_awaited()
 
 
 def test_list_system_maps_filters_by_name(client: tuple[TestClient, _Harness]) -> None:
@@ -1737,7 +1755,7 @@ def test_create_attribution_binding_rejects_unmatched_node_pipeline(
     assert "different pipeline" in resp.json()["detail"]
 
 
-def test_list_attribution_bindings_ignores_include_deleted_and_keeps_live_scope(
+def test_list_attribution_bindings_refuses_undeclared_include_deleted(
     client: tuple[TestClient, _Harness],
 ) -> None:
     http, harness = client
@@ -1745,10 +1763,15 @@ def test_list_attribution_bindings_ignores_include_deleted_and_keeps_live_scope(
     list_bindings = AsyncMock(return_value=[])
     harness.stub("list_attribution_bindings", list_bindings)
 
-    resp = http.get(f"{_BASE}/{_MAP_ID}/attribution-bindings", params={"include_deleted": "true"})
+    resp = http.get(
+        f"{_BASE}/{_MAP_ID}/attribution-bindings",
+        params={"include_deleted": "true"},
+        headers=_bearer_headers(),
+    )
 
-    assert resp.status_code == 200, resp.text
-    assert "include_deleted" not in list_bindings.await_args.kwargs
+    assert resp.status_code == 422, resp.text
+    assert "include_deleted" in resp.text
+    list_bindings.assert_not_awaited()
 
 
 def test_list_attribution_bindings_returns_list(client: tuple[TestClient, _Harness]) -> None:
