@@ -969,3 +969,230 @@ def test_a_failed_command_redacts_the_cause_it_names(tmp_path: Path) -> None:
     assert "supersecretvalue" not in message
     assert "[REDACTED]" in message
     assert "auth failed" in message
+
+
+# ---------------------------------------------------------------------------
+# FAR-3010: the optional API-seeded upgrade rehearsal
+# ---------------------------------------------------------------------------
+
+#: A stand-in admin principal for the scripted fake. The real one is whatever
+#: the boot seeder special-cases (see ``backend/src/farna/db/seed.py``); the fake
+#: never reaches the seeder, so any address works and this one avoids the
+#: retired product name.
+_ADMIN_EMAIL = "rehearsal-admin@farna.test"
+
+
+class ApiRunner:
+    """A scripted fake for the API-seeded rehearsal's docker/curl calls."""
+
+    def __init__(
+        self,
+        *,
+        readiness: list[dict[str, Any]] | None = None,
+        heads: str = "0373_new (head)\n",
+        revisions: str = "0373_new\n",
+        api: dict[tuple[str, str], Any] | None = None,
+    ) -> None:
+        self.readiness = readiness or []
+        self.heads = heads
+        self.revisions = revisions
+        self.api = api or {}
+        self.calls: list[list[str]] = []
+        self._ready_index = 0
+
+    def __call__(self, argv: list[str], **kwargs: Any) -> SimpleNamespace:
+        call = list(argv)
+        self.calls.append(call)
+        if call[0] == "docker" and "exec" in call:
+            if "alembic" in call and "heads" in call:
+                return SimpleNamespace(returncode=0, stdout=self.heads, stderr="")
+            if "psql" in call:
+                return SimpleNamespace(returncode=0, stdout=self.revisions, stderr="")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if call[0] == "curl":
+            url = call[-1]
+            if url.endswith("/healthz/ready"):
+                body = self.readiness[min(self._ready_index, len(self.readiness) - 1)]
+                self._ready_index += 1
+                return SimpleNamespace(returncode=0, stdout=json.dumps(body) + "\n200", stderr="")
+            method = call[call.index("--request") + 1]
+            path = url.split(str(18080), 1)[-1]
+            payload = self.api.get((method, path), {})
+            return SimpleNamespace(returncode=0, stdout=json.dumps(payload) + "\n200", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+
+def _api_matrix(tmp_path: Path, runner: Any, *, timeout: int = 0) -> Any:
+    (tmp_path / ".env").write_text(
+        f"FARNA_CONTROL_DB_PASSWORD=secret\nFARNA_CONTROL_USERS={_ADMIN_EMAIL}:pw\n",
+        encoding="utf-8",
+    )
+    return Matrix(
+        compose_file=tmp_path / "docker-compose.prod.yml",
+        compose_dir=tmp_path,
+        env_file=tmp_path / ".env",
+        project_name="proof-123",
+        old_tag="v1.0.0",
+        new_tag="v1.1.0",
+        evidence=Evidence(tmp_path / "evidence"),
+        port="18080",
+        timeout=timeout,
+        runner=runner,
+        seed_api_state=True,
+    )
+
+
+def test_api_state_requires_a_users_entry(tmp_path: Path) -> None:
+    """The rehearsal cannot invent a login, so a missing entry is a clear error."""
+    (tmp_path / ".env").write_text("FARNA_CONTROL_DB_PASSWORD=secret\n", encoding="utf-8")
+    matrix = Matrix(
+        compose_file=tmp_path / "docker-compose.prod.yml",
+        compose_dir=tmp_path,
+        env_file=tmp_path / ".env",
+        project_name="proof-123",
+        old_tag="v1.0.0",
+        new_tag="v1.1.0",
+        evidence=Evidence(tmp_path / "evidence"),
+        port="18080",
+        timeout=1,
+        runner=ApiRunner(),
+        seed_api_state=True,
+    )
+    with pytest.raises(ValidationError) as excinfo:
+        matrix._seed_admin_credentials()
+    assert module._SEED_USERS_ENV in str(excinfo.value)
+
+
+def test_api_state_parses_password_with_colons(tmp_path: Path) -> None:
+    """Only the first colon separates email from password."""
+    matrix = _api_matrix(tmp_path, ApiRunner())
+    (tmp_path / ".env").write_text(f"FARNA_CONTROL_USERS={_ADMIN_EMAIL}:pw:with:colons\n", encoding="utf-8")
+    email, password = matrix._seed_admin_credentials()
+    assert email == _ADMIN_EMAIL  # split on the FIRST colon only
+    assert password == "pw:with:colons"
+
+
+def test_new_migration_head_passes_at_head(tmp_path: Path) -> None:
+    matrix = _api_matrix(tmp_path, ApiRunner(heads="0373_new (head)\n", revisions="0373_new\n"))
+    assert matrix._assert_new_migration_head() == "0373_new"
+
+
+def test_new_migration_head_fails_when_database_is_behind(tmp_path: Path) -> None:
+    """A database left on the old head is exactly the silent upgrade failure."""
+    matrix = _api_matrix(tmp_path, ApiRunner(heads="0373_new (head)\n", revisions="0371_old\n"))
+    with pytest.raises(ValidationError) as excinfo:
+        matrix._assert_new_migration_head()
+    assert "0371_old" in str(excinfo.value)
+
+
+def test_new_migration_head_fails_on_multiple_heads(tmp_path: Path) -> None:
+    matrix = _api_matrix(tmp_path, ApiRunner(heads="0372_a (head)\n0373_b (head)\n"))
+    with pytest.raises(ValidationError) as excinfo:
+        matrix._assert_new_migration_head()
+    assert "multi-head" in str(excinfo.value)
+
+
+def _ready_body(**overrides: str) -> dict[str, Any]:
+    checks = {name: {"status": "ok"} for name in module._REQUIRED_READY_CHECKS}
+    checks["redis"] = {"status": "ok"}
+    checks.update({name: {"status": status} for name, status in overrides.items()})
+    aggregate = "ok" if all(check["status"] == "ok" for check in checks.values()) else "degraded"
+    return {"status": aggregate, "version": "1.1.0", "checks": checks}
+
+
+def test_readiness_fully_ok_accepts_a_healthy_body(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(module, "_READY_ALL_OK_MINIMUM_WAIT_SECONDS", 0)
+    matrix = _api_matrix(tmp_path, ApiRunner(readiness=[_ready_body()]))
+    body = matrix._assert_readiness_fully_ok()
+    assert body["status"] == "ok"
+
+
+def test_readiness_fully_ok_fails_on_a_degraded_named_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 200 with dispatcher_reconcile degraded must not count as fully ready."""
+    monkeypatch.setattr(module, "_READY_ALL_OK_MINIMUM_WAIT_SECONDS", 0)
+    matrix = _api_matrix(tmp_path, ApiRunner(readiness=[_ready_body(dispatcher_reconcile="degraded")]))
+    with pytest.raises(ValidationError) as excinfo:
+        matrix._assert_readiness_fully_ok()
+    assert "dispatcher_reconcile" in str(excinfo.value)
+
+
+def test_api_json_redacts_the_runtime_bearer_token(tmp_path: Path) -> None:
+    """The access token is generated at runtime, so it must be redacted explicitly."""
+    runner = ApiRunner(api={("GET", "/api/v1/auth/me"): {"email": _ADMIN_EMAIL}})
+    matrix = _api_matrix(tmp_path, runner)
+    matrix._api_json("api-me", "GET", "/api/v1/auth/me", token="runtime-bearer-token")
+    transcript = matrix.evidence.transcript.read_text(encoding="utf-8")
+    assert "runtime-bearer-token" not in transcript
+    assert "[REDACTED]" in transcript
+
+
+_LOGIN_TOKEN = "leaky-login-access-token-UNIQUE"
+_REHEARSAL_PASSWORD = "RehearsalPassw0rd-UNIQUE"
+
+
+def _full_api_state_map(token: str) -> dict[tuple[str, str], Any]:
+    """Every API call the seed + post-upgrade re-read flow makes, keyed by (method, path)."""
+    org, schema, pipeline, run = "org-1", "schema-1", "pipeline-1", "run-1"
+    return {
+        ("POST", "/api/v1/auth/login"): {"access_token": token},
+        ("GET", "/api/v1/auth/me"): {"email": _ADMIN_EMAIL, "org_role": "admin"},
+        ("POST", "/api/v1/schemas"): {"id": schema, "name": "rehearsal-output"},
+        ("POST", "/api/v1/pipelines"): {"id": pipeline, "organisation_id": org, "name": "rehearsal-pipeline"},
+        ("PUT", f"/api/v1/pipelines/{pipeline}/graph"): {},
+        ("POST", "/api/v1/runs"): {},
+        ("GET", f"/api/v1/runs?pipeline_id={pipeline}"): {"items": [{"run_id": run, "run_number": 1, "status": "awaiting_human"}]},
+        ("GET", f"/api/v1/pipelines/{pipeline}"): {"id": pipeline, "organisation_id": org, "name": "rehearsal-pipeline"},
+        ("GET", f"/api/v1/schemas/{schema}"): {"id": schema, "name": "rehearsal-output"},
+        ("GET", f"/api/v1/runs/{run}"): {"id": run, "status": "awaiting_human"},
+    }
+
+
+def _write_seeded_env(tmp_path: Path, password: str) -> None:
+    (tmp_path / ".env").write_text(
+        f"FARNA_CONTROL_DB_PASSWORD=db-secret\nFARNA_CONTROL_USERS={_ADMIN_EMAIL}:{password}\n",
+        encoding="utf-8",
+    )
+
+
+def _evidence_text(directory: Path) -> str:
+    return "\n".join(path.read_text(encoding="utf-8", errors="replace") for path in sorted(directory.iterdir()) if path.is_file())
+
+
+def test_api_seed_and_read_flow_never_leaks_the_login_credentials(tmp_path: Path) -> None:
+    """The seed -> upgrade -> re-read flow must not write the split password or token to evidence."""
+    runner = ApiRunner(api=_full_api_state_map(_LOGIN_TOKEN))
+    matrix = _api_matrix(tmp_path, runner)
+    _write_seeded_env(tmp_path, _REHEARSAL_PASSWORD)
+
+    seeded = matrix._seed_api_state()
+    matrix._assert_api_state_readable(seeded)
+
+    assert seeded == {
+        "email": _ADMIN_EMAIL,
+        "organisation_id": "org-1",
+        "schema_id": "schema-1",
+        "pipeline_id": "pipeline-1",
+        "run_id": "run-1",
+    }
+
+    evidence_text = _evidence_text(matrix.evidence.directory)
+    assert _REHEARSAL_PASSWORD not in evidence_text, "the split admin password must never reach the evidence directory"
+    assert _LOGIN_TOKEN not in evidence_text, "the access_token from the login response must be redacted before the stdout artefact is written"
+    assert "[REDACTED]" in evidence_text
+
+    rows = [json.loads(line) for line in matrix.evidence.transcript.read_text(encoding="utf-8").splitlines() if line.strip()]
+    names = {row["name"] for row in rows}
+    assert {"api-login", "api-login-after-upgrade", "api-get-schema-after-upgrade"} <= names
+
+
+def test_api_state_readable_fails_when_the_schema_is_not_readable(tmp_path: Path) -> None:
+    """The docstring says every seeded object is re-read, so a missing schema must fail the leg."""
+    api = _full_api_state_map(_LOGIN_TOKEN)
+    api[("GET", "/api/v1/schemas/schema-1")] = {"id": "different-schema"}
+    matrix = _api_matrix(tmp_path, ApiRunner(api=api))
+    _write_seeded_env(tmp_path, _REHEARSAL_PASSWORD)
+
+    seeded = matrix._seed_api_state()
+    with pytest.raises(ValidationError) as excinfo:
+        matrix._assert_api_state_readable(seeded)
+    assert "schema-1" in str(excinfo.value)
