@@ -232,10 +232,13 @@ Which invoices issue a license is decided by the invoice's `billing_reason`:
   `automatic_pending_invoice_item_invoice`, `upcoming`: no key is issued. The
   event is acknowledged and the operator is asked to check it.
 - Any other value, or none: a first purchase with a 12-month term. A chosen
-  `starts_at` must not be earlier than the day of payment (UTC), nor more than
-  90 days after the date of payment in Pacific/Auckland, the calendar the
-  website checkout offers dates from (422 otherwise). A full date-time is
-  compared as an instant. The key renews automatically if the invoice names a
+  `starts_at` is judged on UTC against a window of one day before to 91 days
+  after the payment date — a one-day tolerance at each end so a buyer in any
+  time zone can pick the dates the checkout offered (422 outside the window).
+  A full date-time is judged by its UTC date. A chosen start at or before the
+  payment instant (including an invoice paid days after the chosen start) is
+  never refused: the licence starts at the payment instant and the email says
+  it is active now. The key renews automatically if the invoice names a
   subscription (`parent.subscription_details.subscription`, or the top-level
   `subscription` of Stripe API versions before 2025-03-31); otherwise it is
   marked for manual renewal.

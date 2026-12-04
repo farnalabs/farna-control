@@ -42,12 +42,14 @@ Chosen licence start (FAR-2146)
 -------------------------------
 A first purchase may state when the licence should begin, in the
 checkout/subscription metadata as ``starts_at`` (ISO date, e.g.
-``2027-03-12``). The date is validated at this boundary — a past start and one
-more than ``STARTS_AT_MAX_AHEAD_DAYS`` ahead (counted on the seller's calendar,
-see :func:`resolve_starts_at`) are rejected with distinct reasons, never
-clamped — and the minted key carries the signed claim. A key
-whose start is still in the future is VALID but not yet ACTIVE; the instance
-parks it and activates it when the date arrives (``core.license``).
+``2027-03-12``). UTC is the single calendar (FAR-2876): the accepted window is
+``[UTC_today - 1 day, UTC_today + 91 days]`` — a one-day tolerance at each end
+so a buyer in any time zone is never refused a date the checkout offered. A
+date beyond that window is rejected with a distinct reason, never clamped. A
+late payment is never refused for being in the past: the fulfilment path asks
+for ``on_past="start_now"``, which starts the licence at the payment instant.
+A key whose start is still in the future is VALID but not yet ACTIVE; the
+instance parks it and activates it when the date arrives (``core.license``).
 
 The chosen start moves the same ``term``-month window to a later date; it does
 not extend the window past a previous expiry.
@@ -60,8 +62,8 @@ import html
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from datetime import UTC, date, datetime, timedelta
+from typing import Literal
 
 from farna.core.email_service import EmailSendingError, send_email
 from farna.core.event_dedup import LocalClaimRecord, acquire_lease, claim_event_id, is_event_claimed, release_lease
@@ -100,18 +102,18 @@ _RENEWAL_NOTE = "Your Farna Control Team License renews annually at list price."
 # customer paying for a licence that does not begin when they think it does.
 # ---------------------------------------------------------------------------
 
-#: The furthest ahead a chosen start may be, in days. A start more than this
-#: is rejected — a licence bought today cannot reasonably begin that far out.
+#: The committed forward horizon in days. A start later than this (plus the
+#: one-day tolerance below) is rejected — a licence bought today cannot
+#: reasonably begin that far out.
 STARTS_AT_MAX_AHEAD_DAYS = 90
 
-#: The seller's calendar. The checkout counts the days ahead from "today" here,
-#: so a chosen date's limit must too (FAR-2876); keep the two in step.
-_SELLER_TIME_ZONE = "Pacific/Auckland"
-#: The seller zone's largest UTC offset (daylight time), used only when no time
-#: zone database is available: it can never refuse a date the checkout offered.
-_SELLER_MAX_UTC_OFFSET = timedelta(hours=13)
+#: One day of tolerance at each end of the accepted window. UTC is the single
+#: calendar (FAR-2876), so this is what stops a buyer in the westernmost time
+#: zone (local date still UTC yesterday) or the easternmost one (local date
+#: already UTC tomorrow) being refused a date the other end accepted.
+STARTS_AT_GRACE_DAYS = 1
 
-#: The chosen start is earlier than today.
+#: The chosen start is earlier than one day before today (the grace day).
 REASON_STARTS_AT_IN_PAST = "starts_at_in_past"
 #: The chosen start is more than ``STARTS_AT_MAX_AHEAD_DAYS`` ahead.
 REASON_STARTS_AT_TOO_FAR_AHEAD = "starts_at_too_far_ahead"
@@ -184,69 +186,44 @@ def _parse_starts_at_value(value: str) -> datetime:
         ) from exc
 
 
-def _is_date_only(value: str) -> bool:
-    """Check if the value is a date-only (no time component)."""
-    return "T" not in value and " " not in value
+def _utc_date(instant: datetime) -> date:
+    """The calendar date of *instant* in UTC — the single calendar for starts."""
+    return instant.astimezone(UTC).date()
 
 
-def _check_past_start(
-    start: datetime,
-    reference: datetime,
-    value: str,
-    date_only: bool,
-) -> None:
-    """Raise StartsAtRejectedError if start is in the past."""
-    if date_only:
-        if start.date() < reference.date():
-            raise StartsAtRejectedError(
-                REASON_STARTS_AT_IN_PAST,
-                f"The chosen licence start {value} has already passed (today is {reference.date().isoformat()}); a licence cannot start in the past, so no licence was issued.",
-                value=value,
-            )
-    elif start < reference:
+def _check_past_start(start: datetime, reference: datetime, value: str) -> None:
+    """Reject a start earlier than the one-day grace before the reference date.
+
+    UTC yesterday is accepted: a buyer whose local "today" is still UTC
+    yesterday must not be refused. A start older than that was never a valid
+    checkout date, so it is a mistake rather than a time-zone edge.
+    """
+    earliest = _utc_date(reference) - timedelta(days=STARTS_AT_GRACE_DAYS)
+    if _utc_date(start) < earliest:
         raise StartsAtRejectedError(
             REASON_STARTS_AT_IN_PAST,
-            f"The chosen licence start {value} has already passed (now is {reference.isoformat()}); a licence cannot start in the past, so no licence was issued.",
+            f"The chosen licence start {value} has already passed: it is earlier than {earliest.isoformat()}, one day before the payment date {_utc_date(reference).isoformat()}, so no licence was issued.",
             value=value,
         )
 
 
-def _seller_date(instant: datetime) -> date:
-    """The calendar date of *instant* in the seller's time zone."""
-    zone: tzinfo
-    try:
-        zone = ZoneInfo(_SELLER_TIME_ZONE)
-    except ZoneInfoNotFoundError:
-        _log.exception("stripe.fulfilment.time_zone_data_missing zone=%s — using its largest UTC offset", _SELLER_TIME_ZONE)
-        zone = timezone(_SELLER_MAX_UTC_OFFSET)
-    return instant.astimezone(zone).date()
-
-
-def _check_future_horizon(
-    start: datetime,
-    reference: datetime,
-    value: str,
-    date_only: bool,
-) -> None:
-    """Raise StartsAtRejectedError if start exceeds the allowed horizon."""
-    horizon = reference + timedelta(days=STARTS_AT_MAX_AHEAD_DAYS)
-    if date_only:
-        latest = _seller_date(reference) + timedelta(days=STARTS_AT_MAX_AHEAD_DAYS)
-        if start.date() > latest:
-            raise StartsAtRejectedError(
-                REASON_STARTS_AT_TOO_FAR_AHEAD,
-                f"The chosen licence start {value} is more than {STARTS_AT_MAX_AHEAD_DAYS} days ahead; the latest allowed start is {latest.isoformat()}, so no licence was issued.",
-                value=value,
-            )
-    elif start > horizon:
+def _check_future_horizon(start: datetime, reference: datetime, value: str) -> None:
+    """Reject a start beyond the 90-day horizon plus its one-day tolerance."""
+    latest = _utc_date(reference) + timedelta(days=STARTS_AT_MAX_AHEAD_DAYS + STARTS_AT_GRACE_DAYS)
+    if _utc_date(start) > latest:
         raise StartsAtRejectedError(
             REASON_STARTS_AT_TOO_FAR_AHEAD,
-            f"The chosen licence start {value} is more than {STARTS_AT_MAX_AHEAD_DAYS} days ahead; the latest allowed start is {horizon.isoformat()}, so no licence was issued.",
+            f"The chosen licence start {value} is more than {STARTS_AT_MAX_AHEAD_DAYS} days ahead; the latest allowed start is {latest.isoformat()}, so no licence was issued.",
             value=value,
         )
 
 
-def resolve_starts_at(raw: str | None, *, now: datetime | None = None) -> datetime | None:
+def resolve_starts_at(
+    raw: str | None,
+    *,
+    now: datetime | None = None,
+    on_past: Literal["keep", "start_now"] = "keep",
+) -> datetime | None:
     """Validate a customer-chosen licence start and return it as an aware instant.
 
     ``raw`` is the ``starts_at`` value from the checkout/subscription metadata:
@@ -255,19 +232,31 @@ def resolve_starts_at(raw: str | None, *, now: datetime | None = None) -> dateti
     An absent/blank value means "start now" and returns ``None`` — the
     behaviour of every purchase before FAR-2146.
 
-    Raises :class:`StartsAtRejectedError` with a DISTINGUISHABLE
-    ``reason`` rather than clamping:
+    UTC is the single calendar (FAR-2876). A chosen date is judged by its UTC
+    date against the window
+    ``[UTC_today - ``STARTS_AT_GRACE_DAYS``, UTC_today + ``STARTS_AT_MAX_AHEAD_DAYS`` + ``STARTS_AT_GRACE_DAYS``]``.
+    The one-day tolerance at each end is what lets the westernmost and
+    easternmost time zones pick the same dates the checkout offered.
 
-    - :data:`REASON_STARTS_AT_IN_PAST` — the chosen start has already passed.
-      A *date-only* value is compared by UTC calendar date, so choosing
-      "today" is accepted for the whole day rather than being rejected once
-      UTC midnight has passed.
-    - :data:`REASON_STARTS_AT_TOO_FAR_AHEAD` — more than
-      ``STARTS_AT_MAX_AHEAD_DAYS`` ahead (exactly 90 days is allowed). For a
-      date-only value the days are counted from the date in the seller's time
-      zone (:data:`_SELLER_TIME_ZONE`), as the checkout counts them. That date
-      is never behind the UTC one and only moves forward between checkout and
-      payment.
+    ``on_past`` decides what happens when the chosen start is at or before the
+    reference instant:
+
+    - ``"keep"`` (default) — enforce the full window and return the parsed
+      start unchanged. A start earlier than ``UTC_today - 1 day`` raises
+      :data:`REASON_STARTS_AT_IN_PAST`; UTC yesterday is accepted as-is.
+    - ``"start_now"`` — enforce only the forward horizon. A start at or before
+      the reference resolves to the reference instant (the licence is active
+      now) and is never refused for being in the past. This is the fulfilment
+      path's mode, so an invoice paid days after the chosen start still gets a
+      key (FAR-2876).
+
+    Raises :class:`StartsAtRejectedError` with a DISTINGUISHABLE ``reason``
+    rather than clamping a date the checkout offered:
+
+    - :data:`REASON_STARTS_AT_IN_PAST` — a ``"keep"`` start earlier than
+      ``UTC_today - 1 day``.
+    - :data:`REASON_STARTS_AT_TOO_FAR_AHEAD` — later than
+      ``UTC_today + 91 days`` (the 90-day horizon plus the one-day tolerance).
     - :data:`REASON_STARTS_AT_MALFORMED` — not a parseable ISO 8601 value.
 
     ``now`` is injectable so the boundary can be pinned in tests; it must be
@@ -276,34 +265,60 @@ def resolve_starts_at(raw: str | None, *, now: datetime | None = None) -> dateti
     value = (raw or "").strip()
     if not value:
         return None
+    if on_past not in ("keep", "start_now"):
+        raise ValueError(f"on_past must be 'keep' or 'start_now', not {on_past!r}")
 
     parsed = _parse_starts_at_value(value)
     start = _as_aware(parsed)
     reference = _as_aware(now) if now is not None else datetime.now(UTC)
-    date_only = _is_date_only(value)
 
-    _check_past_start(start, reference, value, date_only)
-    _check_future_horizon(start, reference, value, date_only)
+    _check_future_horizon(start, reference, value)
+    if on_past == "start_now":
+        if start <= reference:
+            _log.info(
+                "stripe.fulfilment.starts_at_starts_now chosen_start=%s adjusted_start=%s reference=%s",
+                start.isoformat(),
+                reference.isoformat(),
+                reference.isoformat(),
+                extra={
+                    "chosen_start": start.isoformat(),
+                    "adjusted_start": reference.isoformat(),
+                    "reference_instant": reference.isoformat(),
+                },
+            )
+            return reference
+        return start
 
+    _check_past_start(start, reference, value)
     return start
 
 
-def _starts_at_sentence(starts_at: str | None) -> str:
+def _starts_at_sentence(starts_at: str | None, *, active_now: bool = False) -> str:
     """The email sentence stating when the licence begins.
 
     A key whose window starts later is VALID but not yet ACTIVE, so the email
     must say so: otherwise the customer installs it and sees Community with no
-    explanation of why.
+    explanation of why. A start the fulfiller moved to the payment instant
+    (a late payment) is stated as active now, never as the past date the buyer
+    originally chose.
     """
+    if active_now:
+        return " It is <strong>active now</strong>."
     if not starts_at:
         return ""
     return f" It becomes active on <strong>{html.escape(starts_at)}</strong>."
 
 
-def _licence_email_html(license_key: str, expires_at: str, starts_at: str | None = None) -> str:
+def _licence_email_html(
+    license_key: str,
+    expires_at: str,
+    starts_at: str | None = None,
+    *,
+    active_now: bool = False,
+) -> str:
     key_html = html.escape(license_key)
     expiry_html = html.escape(expires_at or "N/A")
-    start_sentence = _starts_at_sentence(starts_at)
+    start_sentence = _starts_at_sentence(starts_at, active_now=active_now)
     return f"""\
 <html>
 <body style="font-family: Arial, sans-serif; line-height: 1.5; color: #1f2937;">
@@ -322,8 +337,14 @@ def _licence_email_html(license_key: str, expires_at: str, starts_at: str | None
 """
 
 
-def _licence_email_text(license_key: str, expires_at: str, starts_at: str | None = None) -> str:
-    start_sentence = f" It becomes active on {starts_at}." if starts_at else ""
+def _licence_email_text(
+    license_key: str,
+    expires_at: str,
+    starts_at: str | None = None,
+    *,
+    active_now: bool = False,
+) -> str:
+    start_sentence = " It is active now." if active_now else (f" It becomes active on {starts_at}." if starts_at else "")
     return (
         "Thank you for purchasing Farna Control Team License.\n\n"
         f"Your license key is:\n\n  FARNA_CONTROL_LICENSE_KEY={license_key}\n\n"
@@ -377,13 +398,17 @@ async def email_team_license(
     license_key: str,
     expires_at: str,
     starts_at: str | None = None,
+    *,
+    active_now: bool = False,
 ) -> bool:
     """Send the team license key to *to*.
 
     ``starts_at`` is the signed start of the licence window when it is later
     than now (FAR-2146); the email then states that the key becomes active
     then, so a customer does not install a valid-but-parked key and wonder why
-    the instance still reports Community.
+    the instance still reports Community. ``active_now`` states instead that
+    the licence is active now — used when a late payment moved the start to
+    the payment instant (FAR-2876).
 
     Returns True on success, False on failure — never raises. The caller
     (``fulfil_team_purchase``) relies on the bool to decide whether the
@@ -396,8 +421,8 @@ async def email_team_license(
             settings,
             [to],
             "Your Farna Control Team License",
-            _licence_email_html(license_key, expires_at, starts_at),
-            _licence_email_text(license_key, expires_at, starts_at),
+            _licence_email_html(license_key, expires_at, starts_at, active_now=active_now),
+            _licence_email_text(license_key, expires_at, starts_at, active_now=active_now),
         )
     except EmailSendingError:
         _log.exception("stripe.fulfilment.email_failed to=%s", to)
@@ -464,9 +489,18 @@ async def _send_license_email(
     expires_at: str,
     event_id: str,
     starts_at: str | None = None,
+    *,
+    active_now: bool = False,
 ) -> bool:
     """Send license email. Returns True on success, False on failure."""
-    if not await email_team_license(settings, customer_email, license_key, expires_at, starts_at):
+    if not await email_team_license(
+        settings,
+        customer_email,
+        license_key,
+        expires_at,
+        starts_at,
+        active_now=active_now,
+    ):
         _log.error(
             "stripe.fulfilment.email_failed_event_not_claimed event_id=%s — event left unclaimed so Stripe's retries will re-attempt",
             event_id,
@@ -495,6 +529,7 @@ async def fulfil_team_purchase(
     starts_at: str | None = None,
     purchased_at: datetime | None = None,
     billing_period: BillingPeriod | None = None,
+    on_past: Literal["keep", "start_now"] = "keep",
 ) -> str | None:
     """Idempotently fulfil a Stripe purchase: generate + email a team license.
 
@@ -506,11 +541,17 @@ async def fulfil_team_purchase(
 
     ``starts_at`` is the customer-chosen licence start read from the
     checkout/subscription metadata (FAR-2146): an ISO 8601 date such as
-    ``2027-03-12``. It is validated by :func:`resolve_starts_at` and a past
-    date, one more than ``STARTS_AT_MAX_AHEAD_DAYS`` ahead, or an unparseable
-    value raises :class:`StartsAtRejectedError` with a distinguishable
-    ``reason`` — nothing is minted and the event is left unclaimed. An absent
-    value mints exactly as before (the term starts now).
+    ``2027-03-12``. It is validated by :func:`resolve_starts_at` against the
+    UTC window ``[UTC_today - 1 day, UTC_today + 91 days]``; a value beyond
+    it or an unparseable value raises :class:`StartsAtRejectedError` with a
+    distinguishable ``reason`` — nothing is minted and the event is left
+    unclaimed. An absent value mints exactly as before (the term starts now).
+
+    ``on_past`` is passed through to :func:`resolve_starts_at`. The Stripe
+    webhook uses ``"start_now"`` so a late payment — an invoice paid after the
+    chosen start — is never refused: the licence starts at ``purchased_at`` and
+    the email says it is active now (FAR-2876). The default ``"keep"`` enforces
+    the full window and mints the chosen start unchanged.
 
     ``purchased_at`` is the instant those date rules are judged against: when
     the purchase was paid (default: now). A redelivery days later must reach
@@ -549,6 +590,7 @@ async def fulfil_team_purchase(
         if await _check_duplicate_event(settings, event_id):
             return None
 
+        reference = _as_aware(purchased_at) if purchased_at is not None else datetime.now(UTC)
         if billing_period is not None:
             chosen_start: datetime | None = billing_period.start
             period_end: datetime | None = billing_period.end
@@ -556,7 +598,7 @@ async def fulfil_team_purchase(
         else:
             period_end = None
             try:
-                chosen_start = resolve_starts_at(starts_at, now=purchased_at)
+                chosen_start = resolve_starts_at(starts_at, now=reference, on_past=on_past)
             except StartsAtRejectedError as exc:
                 _log.exception(
                     "stripe.fulfilment.starts_at_rejected event_id=%s reason=%s value=%r detail=%s",
@@ -580,8 +622,16 @@ async def fulfil_team_purchase(
             raise LicenceNotDeliveredError(REASON_LICENCE_GENERATION_FAILED)
         license_key, expires_at = license_data
 
-        # A renewal's period has already begun, so its email states no later start.
-        email_start = chosen_start.isoformat() if chosen_start is not None and billing_period is None else None
+        # A renewal's period has already begun, so its email states no later
+        # start. A start at or before the reference is active now, and the email
+        # must say so rather than repeat a past date the buyer chose.
+        email_start: str | None = None
+        active_now = False
+        if billing_period is None and chosen_start is not None:
+            if chosen_start <= reference:
+                active_now = True
+            else:
+                email_start = chosen_start.isoformat()
         if send_key_email and not await _send_license_email(
             settings,
             customer_email,
@@ -589,6 +639,7 @@ async def fulfil_team_purchase(
             expires_at,
             event_id,
             email_start,
+            active_now=active_now,
         ):
             raise LicenceNotDeliveredError(REASON_LICENCE_EMAIL_FAILED)
 
