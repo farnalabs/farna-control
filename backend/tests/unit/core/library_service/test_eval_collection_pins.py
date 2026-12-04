@@ -20,9 +20,11 @@ from farna.core.library_service import upgrade as upgrade_mod
 from farna.core.library_service.install import (
     CollectionInstallError,
     _build_bundle_from_pins,
+    _map_pin_entity_ids,
     _materialise_eval_pins,
     _materialise_install,
     _resolve_pin,
+    compute_entity_fingerprint,
     create_eval_from_pin,
     eval_entity_fingerprint,
     eval_pin_definition,
@@ -923,3 +925,73 @@ def test_update_preview_delta_keeps_the_evals_bucket() -> None:
 def test_changed_unmodified_eval_action_is_applied_not_reported() -> None:
     assert _action_for_change("changed", [{"entity_type": "eval", "modified": False}]) == "upgrade"
     assert _action_for_change("changed", [{"entity_type": "eval", "modified": True}]) == "report"
+
+
+# ---------------------------------------------------------------------------
+# Branch-complete coverage of the fingerprint / delete edges
+# ---------------------------------------------------------------------------
+
+
+async def test_uninstall_check_unmodified_accepts_a_matching_eval_fingerprint() -> None:
+    row = _eval_row()
+    session = MagicMock()
+    session.scalar = AsyncMock(return_value=row)
+    session.get = AsyncMock(return_value=row)
+
+    assert (
+        await _check_unmodified(
+            session,
+            "eval",
+            row.id,
+            uuid.uuid4(),
+            pipeline_id=str(row.pipeline_id),
+            org_id=_ORG_ID,
+            fingerprints={str(row.id): eval_entity_fingerprint(row)},
+        )
+        is True
+    )
+
+
+async def test_uninstall_check_unmodified_accepts_when_the_entity_vanished_mid_check() -> None:
+    row = _eval_row()
+    session = MagicMock()
+    session.scalar = AsyncMock(return_value=row)
+    session.get = AsyncMock(return_value=None)
+
+    assert (
+        await _check_unmodified(
+            session,
+            "eval",
+            row.id,
+            uuid.uuid4(),
+            pipeline_id=str(row.pipeline_id),
+            org_id=_ORG_ID,
+            fingerprints={str(row.id): "stale"},
+        )
+        is True
+    )
+
+
+async def test_delete_entity_eval_missing_is_a_noop() -> None:
+    session = MagicMock()
+    session.delete = AsyncMock()
+    session.scalar = AsyncMock(return_value=None)
+
+    await _delete_entity(session, "eval", uuid.uuid4())
+
+    session.delete.assert_not_awaited()
+
+
+async def test_compute_entity_fingerprint_eval_missing_or_wrong_org() -> None:
+    session = MagicMock()
+    session.get = AsyncMock(return_value=None)
+    assert await compute_entity_fingerprint(session, _ORG_ID, "eval", uuid.uuid4()) is None
+
+    session.get = AsyncMock(return_value=_eval_row(organisation_id=uuid.uuid4()))
+    assert await compute_entity_fingerprint(session, _ORG_ID, "eval", uuid.uuid4()) is None
+
+
+def test_map_pin_entity_ids_records_eval_only_when_the_pin_was_materialised() -> None:
+    pin = _pin()
+    assert not _map_pin_entity_ids([pin], {"evals": {}})
+    assert _map_pin_entity_ids([pin], {"evals": {pin.slug: "eval-id"}}) == {pin.slug: {"eval": ["eval-id"]}}
