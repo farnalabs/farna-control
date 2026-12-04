@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from farna.core.library_service import install as install_mod
+from farna.core.library_service import uninstall as uninstall_mod
 from farna.core.library_service import upgrade as upgrade_mod
 from farna.core.library_service.install import (
     CollectionInstallError,
@@ -27,6 +28,7 @@ from farna.core.library_service.install import (
     eval_pin_name,
 )
 from farna.core.library_service.primitive_types import COLLECTION_PIN_TYPES, NON_ENTRY_PRIMITIVE_TYPES, PRIMITIVE_TYPES
+from farna.core.library_service.uninstall import _check_unmodified, uninstall_collection
 from farna.core.library_service.upgrade import EvalPinDriftError, _assert_eval_pins_healthy, _classify_entity, _entity_exists
 from farna.db.models.eval import Eval
 from farna.db.models.library_primitive import LibraryPrimitive
@@ -612,3 +614,142 @@ async def test_reconciler_refuses_a_vanished_eval_row() -> None:
 
     with pytest.raises(EvalPinDriftError, match="no longer exists"):
         await reconciler.reconcile_delta(delta)
+
+
+# ---------------------------------------------------------------------------
+# Uninstall symmetry: a pinned eval is retired with its entry (FAR-2971)
+# ---------------------------------------------------------------------------
+
+
+class _FakeSavepoint:
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, *exc_info: object) -> bool:
+        return False
+
+
+class _FakeScalarRows:
+    def __init__(self, rows: list[Any]) -> None:
+        self._rows = rows
+
+    def __iter__(self):
+        return iter(self._rows)
+
+
+async def test_check_unmodified_eval_tracks_the_installed_pipeline() -> None:
+    pipeline_id = uuid.uuid4()
+    session = MagicMock()
+    session.scalar = AsyncMock(return_value=SimpleNamespace(pipeline_id=pipeline_id))
+
+    assert await _check_unmodified(session, "eval", uuid.uuid4(), uuid.uuid4(), pipeline_id=str(pipeline_id)) is True
+    assert await _check_unmodified(session, "eval", uuid.uuid4(), uuid.uuid4(), pipeline_id=str(uuid.uuid4())) is False
+    assert await _check_unmodified(session, "eval", uuid.uuid4(), uuid.uuid4()) is False
+    session.scalar = AsyncMock(return_value=None)
+    assert await _check_unmodified(session, "eval", uuid.uuid4(), uuid.uuid4(), pipeline_id=str(pipeline_id)) is False
+
+
+async def test_uninstall_retires_the_pinned_eval_and_leaves_other_entities_unchanged() -> None:
+    """A pinned eval is soft-deleted; a schema on the same install is still hard-deleted."""
+    pipeline_id = uuid.uuid4()
+    eval_id = uuid.uuid4()
+    schema_id = uuid.uuid4()
+    install = SimpleNamespace(
+        install_id=uuid.uuid4(),
+        organisation_id=_ORG_ID,
+        collection_id=uuid.uuid4(),
+        deleted_at=None,
+        resolved_manifest={"pipeline_id": str(pipeline_id)},
+    )
+    eval_obj = Eval(
+        id=eval_id,
+        organisation_id=_ORG_ID,
+        pipeline_id=pipeline_id,
+        name="Quality Gate",
+        account_id=_ACCOUNT_ID,
+        eval_type="model_judge",
+        config_json={},
+    )
+    assert eval_obj.deleted_at is None
+    schema_obj = SimpleNamespace(id=schema_id, collection_install_id=install.install_id)
+
+    session = MagicMock()
+    session.get = AsyncMock(return_value=install)
+    session.execute = AsyncMock(
+        return_value=SimpleNamespace(
+            scalars=MagicMock(
+                return_value=_FakeScalarRows(
+                    [
+                        SimpleNamespace(entity_type="eval", entity_id=eval_id),
+                        SimpleNamespace(entity_type="schema", entity_id=schema_id),
+                    ]
+                )
+            )
+        )
+    )
+    # Deletion order (eval before schema): one lookup per entity in _delete_entity.
+    session.scalar = AsyncMock(side_effect=[eval_obj, schema_obj])
+    session.delete = AsyncMock()
+    session.flush = AsyncMock()
+    session.begin_nested = MagicMock(return_value=_FakeSavepoint())
+
+    with (
+        patch.object(uninstall_mod, "_entity_exists", new=AsyncMock(return_value=True)),
+        patch.object(uninstall_mod, "_check_unmodified", new=AsyncMock(return_value=True)),
+    ):
+        report = await uninstall_collection(session, _ORG_ID, install.install_id)
+
+    # The eval row is gone per the model's delete semantics (soft-deleted, not skipped).
+    assert eval_obj.deleted_at is not None
+    session.delete.assert_awaited_once_with(schema_obj)
+    assert report["deleted"] == [
+        {"entity_type": "eval", "entity_id": str(eval_id)},
+        {"entity_type": "schema", "entity_id": str(schema_id)},
+    ]
+    # The rest of the uninstall is unchanged: the install provenance row is retired.
+    assert install.deleted_at is not None
+    session.flush.assert_awaited()
+
+
+async def test_uninstall_entity_exists_reads_a_live_eval() -> None:
+    session = MagicMock()
+    session.scalar = AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4()))
+    assert await uninstall_mod._entity_exists(session, "eval", uuid.uuid4()) is True
+    session.scalar = AsyncMock(return_value=None)
+    assert await uninstall_mod._entity_exists(session, "eval", uuid.uuid4()) is False
+
+
+async def test_uninstall_preserves_an_eval_bound_to_another_pipeline() -> None:
+    """A re-bound eval belongs to other work: preserve it and report detachment."""
+    eval_id = uuid.uuid4()
+    install = SimpleNamespace(
+        install_id=uuid.uuid4(),
+        organisation_id=_ORG_ID,
+        collection_id=uuid.uuid4(),
+        deleted_at=None,
+        resolved_manifest={"pipeline_id": str(uuid.uuid4())},
+    )
+    eval_obj = Eval(
+        id=eval_id,
+        organisation_id=_ORG_ID,
+        pipeline_id=uuid.uuid4(),
+        name="Other Pipeline Gate",
+        account_id=_ACCOUNT_ID,
+        eval_type="regex",
+        config_json={},
+    )
+
+    session = MagicMock()
+    session.get = AsyncMock(return_value=install)
+    session.execute = AsyncMock(return_value=SimpleNamespace(scalars=MagicMock(return_value=_FakeScalarRows([SimpleNamespace(entity_type="eval", entity_id=eval_id)]))))
+    session.flush = AsyncMock()
+
+    with (
+        patch.object(uninstall_mod, "_entity_exists", new=AsyncMock(return_value=True)),
+        patch.object(uninstall_mod, "_check_unmodified", new=AsyncMock(return_value=False)),
+    ):
+        report = await uninstall_collection(session, _ORG_ID, install.install_id)
+
+    assert eval_obj.deleted_at is None
+    assert report["detached"] == [{"entity_type": "eval", "entity_id": str(eval_id)}]
+    assert not report["deleted"]

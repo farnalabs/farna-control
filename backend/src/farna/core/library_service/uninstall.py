@@ -5,8 +5,11 @@ modified-entity protection rule: if an entity was modified after install
 (i.e. its ``collection_install_id`` was already cleared by the user), it
 is detached from provenance rather than deleted.
 
-In reverse topological order (pipelines → agents → schemas): unmodified
+In reverse topological order (evals → pipelines → agents → schemas): unmodified
 entities are deleted; modified entities have their provenance detached.
+A pinned ``eval`` (FAR-2971) has no provenance column, so it is unmodified while
+it is still scoped to the installed pipeline and is retired with the entry via
+the model's soft-delete column (preserving its eval results).
 Per-item savepoints: a blocked deletion (e.g. governance decision records
 present) is reported and the batch continues.
 
@@ -26,7 +29,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.db.models import Agent, CollectionInstall, CollectionInstallEntity, Pipeline, Schema
+from farna.db.models import Agent, CollectionInstall, CollectionInstallEntity, Eval, Pipeline, Schema
 from farna.db.models.run import Run
 from farna.db.models.trigger import Trigger
 from farna.db.soft_delete import include_soft_deleted
@@ -86,11 +89,18 @@ async def _check_unmodified(
     entity_type: str,
     entity_id: uuid.UUID,
     install_id: uuid.UUID,
+    *,
+    pipeline_id: str | None = None,
 ) -> bool:
     """Check if an entity still carries the install's provenance stamp.
 
     Returns True if the entity is unmodified (collection_install_id still
     matches); False if the user already detached it.
+
+    An ``eval`` row has no ``collection_install_id`` column (FAR-2971). Its
+    provenance is the installed pipeline the pin bound it to, so the caller
+    passes that pipeline id and the row is unmodified only while it is still
+    scoped there. A row re-bound elsewhere is attached to other work.
     """
     if entity_type == "schema":
         entity = await session.scalar(select(Schema).where(Schema.id == entity_id))
@@ -107,6 +117,11 @@ async def _check_unmodified(
         if entity is None:
             return False
         return bool(entity.collection_install_id == install_id)
+    if entity_type == "eval":
+        entity = await session.scalar(select(Eval).where(Eval.id == entity_id))
+        if entity is None:
+            return False
+        return bool(pipeline_id) and str(entity.pipeline_id) == pipeline_id
     return False
 
 
@@ -128,6 +143,14 @@ async def _delete_entity(
         entity = await session.scalar(include_soft_deleted(select(Pipeline).where(Pipeline.id == entity_id)))
         if entity is not None:
             await session.delete(entity)
+    elif entity_type == "eval":
+        # FAR-2971: a pinned eval is retired with its entry. Eval inherits
+        # SoftDeleteMixin and owns the governance ``eval_results`` rows through
+        # an ON DELETE CASCADE FK, so hard-deleting it would destroy evidence;
+        # stamp the model's own soft-delete column instead.
+        entity = await session.scalar(select(Eval).where(Eval.id == entity_id))
+        if entity is not None:
+            entity.deleted_at = func.now()
 
 
 async def _detach_entity(
@@ -148,6 +171,11 @@ async def _detach_entity(
         entity = await session.scalar(include_soft_deleted(select(Pipeline).where(Pipeline.id == entity_id)))
         if entity is not None:
             entity.collection_install_id = None
+    elif entity_type == "eval":
+        # FAR-2971: an eval has no ``collection_install_id`` stamp to clear. It
+        # is already "detached" from this install when its pipeline_id no longer
+        # matches (that is what made it modified), so preserve it untouched.
+        return
 
 
 async def _entity_exists(
@@ -166,13 +194,19 @@ async def _entity_exists(
         return await session.scalar(select(Agent).where(Agent.id == entity_id)) is not None
     if entity_type == "pipeline":
         return await session.scalar(include_soft_deleted(select(Pipeline).where(Pipeline.id == entity_id))) is not None
+    if entity_type == "eval":
+        # Soft-delete filtered on purpose: an eval already retired is gone, so a
+        # repeat/partial uninstall is idempotent for it.
+        return await session.scalar(select(Eval).where(Eval.id == entity_id)) is not None
     return False
 
 
-# Reverse topological order: triggers → pipelines → agents → schemas.
+# Reverse topological order: triggers → evals → pipelines → agents → schemas.
 # Triggers go FIRST so each can be disabled/deleted deliberately (and its
 # disable-vs-delete decision recorded) before a pipeline cascade could remove it.
-_UNINSTALL_ORDER: list[str] = ["trigger", "pipeline", "agent", "schema"]
+# Evals precede pipelines so a pinned eval is retired deliberately (soft-deleted,
+# preserving its eval results) before a pipeline hard delete would cascade it.
+_UNINSTALL_ORDER: list[str] = ["trigger", "eval", "pipeline", "agent", "schema"]
 
 
 async def uninstall_collection(
@@ -201,6 +235,9 @@ async def uninstall_collection(
         raise InstallNotFoundError(f"Install {install_id} does not belong to collection {collection_id}")
     entity_rows = await _load_entity_rows(session, install_id)
     sorted_entities = sorted(entity_rows, key=_uninstall_sort_key)
+    # FAR-2971: an eval has no collection_install_id stamp; provenance is the
+    # installed pipeline recorded in the install snapshot.
+    pipeline_id = str((install.resolved_manifest or {}).get("pipeline_id") or "") or None
 
     deleted: list[dict[str, str]] = []
     detached: list[dict[str, str]] = []
@@ -214,6 +251,7 @@ async def uninstall_collection(
             deleted=deleted,
             detached=detached,
             blocked=blocked,
+            pipeline_id=pipeline_id,
         )
 
     # Retire the CollectionInstall provenance row via SOFT delete — the row is
@@ -256,6 +294,7 @@ async def _process_uninstall_entity(
     deleted: list[dict[str, str]],
     detached: list[dict[str, str]],
     blocked: list[dict[str, str]],
+    pipeline_id: str | None = None,
 ) -> None:
     """Delete an unmodified entity, or detach a modified one, into the report."""
     # Triggers carry no ``collection_install_id`` provenance column; their
@@ -272,7 +311,7 @@ async def _process_uninstall_entity(
     if not await _entity_exists(session, entity_row.entity_type, entity_row.entity_id):
         return
 
-    if await _check_unmodified(session, entity_row.entity_type, entity_row.entity_id, install_id):
+    if await _check_unmodified(session, entity_row.entity_type, entity_row.entity_id, install_id, pipeline_id=pipeline_id):
         await _delete_unmodified_entity(session, entity_row, deleted=deleted, blocked=blocked)
         return
 
