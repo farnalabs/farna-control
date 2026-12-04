@@ -116,7 +116,14 @@ def test_status_skip_path_uses_warning_annotation_with_reason_and_next_deploy() 
     assert step["env"]["SKIP_REASON"] == "${{ needs.deploy-throttle.outputs.skip_reason }}", "status job must consume the throttle job's skip_reason, not re-derive the cause"
     assert step["env"]["NEXT_DEPLOY"] == "${{ needs.deploy-throttle.outputs.next_deploy }}", "status job must consume the throttle job's next_deploy, not re-derive the time"
     script = step["run"]
-    assert '"::warning::THROTTLED' in script, "the skip must be a warning-level annotation so it is not lost among notices"
+    # The annotation is assembled from NO_DEPLOY_ANNOTATION so a SHA-gate
+    # up_to_date skip is labelled "UP TO DATE" instead of being mislabelled
+    # "THROTTLED". The emission must still be warning-level (not notice-level),
+    # and the default (throttle) marker must still read THROTTLED.
+    assert 'echo "::warning::${NO_DEPLOY_ANNOTATION}' in script, "the skip must be a warning-level annotation so it is not lost among notices"
+    assert 'NO_DEPLOY_ANNOTATION="THROTTLED' in script, "the throttle skip must keep the THROTTLED marker"
+    assert 'NO_DEPLOY_ANNOTATION="UP TO DATE' in script, "an up_to_date SHA-gate skip must not be mislabelled THROTTLED"
+    assert 'if [ "$SKIP_REASON" = "up_to_date" ]' in script, "the up_to_date skip must select the non-throttle marker"
     assert "Next deploy expected:" in script, "the skip summary must say when the next deploy is expected"
     assert "Another deploy run is already in progress" in script, "in-progress batching must be named as the reason"
     assert "under the throttle interval" in script, "interval throttling must be named as the reason"
