@@ -24,6 +24,15 @@ Usage (from an extracted compose release directory):
       --old-tag v0.3.1 --new-tag v0.3.2 \
       --evidence-dir evidence/compose-upgrade
 
+Pass ``--seed-api-state`` to additionally prove an operator's real application
+data crosses the version boundary: it logs in through the REST API with the
+``FARNA_CONTROL_USERS`` admin entry in the env file, creates a schema, pipeline
+and run before the upgrade, then asserts after the upgrade that the database is
+at the new release's Alembic head, the readiness body reports every gating check
+healthy (including ``dispatcher_reconcile`` and ``runner_health_probe``), and the
+seeded object ids are still readable.  This is the repeatable installed-version
+upgrade rehearsal described in ``docs/operations/upgrade-rehearsal.md``.
+
 The compose directory must contain the generated `.env` file.  The harness
 always tears down its project, including volumes, in a finally block.
 """
@@ -40,6 +49,7 @@ import shutil
 import subprocess  # nosec B404 - commands are fixed docker/curl argv lists
 import sys
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -276,6 +286,27 @@ _RESTORE_TIMEOUT_SECONDS = 600
 #: assertion is not floored: it is satisfied by any reachable non-200.
 _READY_MINIMUM_WAIT_SECONDS = 300
 
+#: Env-file entry the optional API rehearsal logs in as. The bundled
+#: ``init-env.sh`` does not write it, so ``--seed-api-state`` requires the
+#: operator to add one ``FARNA_CONTROL_USERS=<admin email>:<password>`` entry.
+#: The email must be ``admin``/``admin@modulo.run``: the boot seeder grants the
+#: ``admin`` org role only to those two (db/seed.py::seed_modulo_user), and the
+#: rehearsal's writes need it.
+_SEED_USERS_ENV = "FARNA_CONTROL_USERS"
+
+#: Readiness checks the upgrade rehearsal requires to report ``ok`` in the
+#: ``/healthz/ready`` body. ``migrations`` proves the schema matches the new
+#: release; the two named sweep checks prove the system worker came up (the task
+#: this flag exists for). Every other check is also recorded in the evidence, and
+#: an ``unavailable`` result anywhere fails the assertion.
+_REQUIRED_READY_CHECKS: tuple[str, ...] = ("migrations", "dispatcher_reconcile", "runner_health_probe")
+
+#: Floor for polling a fully-ready readiness body. Readiness returns HTTP 200
+#: while merely ``degraded``, so the rehearsal waits on the BODY, not the status
+#: code, and the sweep checks need one 60s system-cron tick. Cold-start cost is
+#: why this is generous rather than tight.
+_READY_ALL_OK_MINIMUM_WAIT_SECONDS = 420
+
 
 def _redact(text: str, secrets: set[str]) -> str:
     """Redact configured secret values without emitting them to evidence."""
@@ -402,6 +433,7 @@ class Matrix:
         port: str,
         timeout: int,
         runner: Any = subprocess.run,
+        seed_api_state: bool = False,
     ) -> None:
         self.compose_file = compose_file
         self.compose_dir = compose_dir
@@ -413,6 +445,10 @@ class Matrix:
         self.port = port
         self.timeout = timeout
         self.runner = runner
+        #: When true the matrix seeds real application state through the REST
+        #: API before the upgrade and re-reads it afterwards (FAR-3010). Off by
+        #: default so the existing acceptance matrix is unchanged.
+        self.seed_api_state = seed_api_state
         #: What this run actually proved, written to the RESULT artefact on success.
         self.result_line = ""
 
@@ -931,7 +967,282 @@ class Matrix:
         if recovery_required:
             steps.append("restore pre-upgrade snapshot")
         steps.append("previous release ready with pre-upgrade data")
+        if self.seed_api_state:
+            steps.append("API-seeded state readable across the upgrade")
         return "PASS " + " -> ".join(steps)
+
+    # ------------------------------------------------------------------
+    # Optional API rehearsal (FAR-3010)
+    #
+    # The acceptance matrix above already proves the image/migration machinery
+    # with a raw SQL probe row. This optional leg additionally proves an
+    # OPERATOR's real application state survives the version boundary: it logs
+    # in through the REST API, creates a schema + pipeline + run, and re-reads
+    # every one by id after the upgrade. It also asserts the database reaches the
+    # NEW release's Alembic head and that the readiness BODY (not just the 200
+    # status code) is healthy, including dispatcher_reconcile and
+    # runner_health_probe after their 60s-cron warm-up.
+    # ------------------------------------------------------------------
+
+    def _api_json(
+        self,
+        name: str,
+        method: str,
+        path: str,
+        *,
+        body: dict[str, Any] | None = None,
+        token: str | None = None,
+        expected: tuple[int, ...] = (200, 201, 202),
+    ) -> tuple[int, Any]:
+        """Call the deployment's REST API with curl and parse the JSON response.
+
+        The body and status are captured from one curl invocation: curl appends
+        a newline and the numeric status via ``--write-out``, so the last line is
+        always the status and everything before it is the response body. No shell
+        is involved, so the JSON body cannot be word-split or injected.
+        """
+        if token is not None:
+            # The bearer token is generated at runtime, not read from an env
+            # file, so add it explicitly or it would land verbatim in evidence.
+            self.evidence.add_secrets({token})
+        url = f"http://127.0.0.1:{self.port}{path}"
+        argv = [
+            "curl",
+            "--silent",
+            "--show-error",
+            "--max-time",
+            str(max(5, min(self.timeout, 30))),
+            "--request",
+            method,
+        ]
+        if token is not None:
+            argv.extend(["--header", f"Authorization: Bearer {token}"])
+        if body is not None:
+            argv.extend(["--header", "Content-Type: application/json", "--data-raw", json.dumps(body)])
+        argv.extend(["--write-out", "\n%{http_code}", url])
+        result = self.command(name, argv, expected="captured")
+        payload, _separator, status_text = result.stdout.rpartition("\n")
+        try:
+            status = int(status_text.strip())
+        except ValueError as exc:
+            raise ValidationError(f"{name}: malformed curl status {status_text!r} (expected a numeric HTTP code)") from exc
+        if status not in expected:
+            raise ValidationError(f"{name} returned HTTP {status} (expected one of {expected}); body: {_tail_excerpt(payload, limit=400)}")
+        if not payload.strip():
+            return status, None
+        try:
+            return status, json.loads(payload)
+        except json.JSONDecodeError as exc:
+            raise ValidationError(f"{name} returned a non-JSON body: {_tail_excerpt(payload, limit=400)}") from exc
+
+    def _seed_admin_credentials(self) -> tuple[str, str]:
+        """Read the one admin principal from ``FARNA_CONTROL_USERS``.
+
+        The bundle's ``init-env.sh`` does not create a login, so the rehearsal
+        cannot invent one: it consumes the operator-provided entry and requires
+        an email the boot seeder grants the ``admin`` role to.
+        """
+        values = _parse_env_values(self.env_file)
+        users = values.get(_SEED_USERS_ENV, "")
+        entry = next((part.strip() for part in users.split(",") if part.strip()), "")
+        if ":" not in entry:
+            raise ValidationError(f"--seed-api-state needs a {_SEED_USERS_ENV}=<email>:<password> entry in {self.env_file} so the rehearsal can log in and seed application state (init-env.sh does not create a login)")
+        email, _separator, password = entry.partition(":")
+        return email, password
+
+    def _seed_api_state(self) -> dict[str, str]:
+        """Log in and create a schema, pipeline and run through the API."""
+        email, password = self._seed_admin_credentials()
+        _status, login = self._api_json("api-login", "POST", "/api/v1/auth/login", body={"email": email, "password": password})
+        token = (login or {}).get("access_token")
+        if not token:
+            raise ValidationError("api-login returned no access_token; the rehearsal cannot seed state")
+        _status, me = self._api_json("api-me", "GET", "/api/v1/auth/me", token=token)
+        role = (me or {}).get("org_role")
+        if role != "admin":
+            raise ValidationError(f"--seed-api-state needs an admin principal, but {email!r} resolved to org_role {role!r}; use admin@modulo.run in {_SEED_USERS_ENV} (the boot seeder grants admin only to admin/admin@modulo.run)")
+
+        _status, schema = self._api_json(
+            "api-create-schema",
+            "POST",
+            "/api/v1/schemas",
+            body={
+                "name": f"rehearsal-output-{self.project_name}",
+                "definition_json": {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": []},
+            },
+            token=token,
+        )
+        schema_id = str((schema or {}).get("id") or "")
+        if not schema_id:
+            raise ValidationError("api-create-schema returned no id")
+        _status, pipeline = self._api_json(
+            "api-create-pipeline",
+            "POST",
+            "/api/v1/pipelines",
+            body={"name": f"rehearsal-pipeline-{self.project_name}", "description": "installed-version upgrade rehearsal"},
+            token=token,
+        )
+        pipeline_id = str((pipeline or {}).get("id") or "")
+        if not pipeline_id:
+            raise ValidationError("api-create-pipeline returned no id")
+        organisation_id = str((pipeline or {}).get("organisation_id") or "")
+
+        # A `manual` node is deterministic and needs no model backend: the run
+        # parks in awaiting_human, which is still a real, persisted run row - the
+        # thing this leg proves survives the upgrade.
+        node_id = str(uuid.uuid4())
+        self._api_json(
+            "api-set-graph",
+            "PUT",
+            f"/api/v1/pipelines/{pipeline_id}/graph",
+            body={
+                "nodes": [
+                    {
+                        "id": node_id,
+                        "node_type": "manual",
+                        "position": {"x": 0, "y": 0},
+                        "label": "Rehearsal manual gate",
+                        "output_schema_id": schema_id,
+                    }
+                ],
+                "edges": [],
+            },
+            token=token,
+        )
+        self._api_json(
+            "api-trigger-run",
+            "POST",
+            "/api/v1/runs",
+            body={"pipeline_id": pipeline_id, "input_payload": {"seed": "pre-upgrade"}},
+            token=token,
+        )
+        _status, listing = self._api_json("api-list-runs", "GET", f"/api/v1/runs?pipeline_id={pipeline_id}", token=token)
+        items = (listing or {}).get("items") or []
+        if not items:
+            raise ValidationError("api-list-runs returned no run after api-trigger-run")
+        run = max(items, key=lambda item: item.get("run_number") or 0)
+        run_id = str(run.get("run_id") or "")
+        if not run_id:
+            raise ValidationError("api-list-runs returned a run with no run_id")
+        self._record_assertion(
+            "api-state-seeded-assertion",
+            json.dumps(
+                {
+                    "email": email,
+                    "org_role": role,
+                    "organisation_id": organisation_id,
+                    "schema_id": schema_id,
+                    "pipeline_id": pipeline_id,
+                    "run_id": run_id,
+                    "run_status": run.get("status"),
+                },
+                sort_keys=True,
+            ),
+            outcome="seeded",
+        )
+        return {"email": email, "organisation_id": organisation_id, "schema_id": schema_id, "pipeline_id": pipeline_id, "run_id": run_id}
+
+    def _assert_api_state_readable(self, seeded: dict[str, str]) -> None:
+        """Re-read the seeded state by id after the upgrade."""
+        email, password = self._seed_admin_credentials()
+        _status, login = self._api_json("api-login-after-upgrade", "POST", "/api/v1/auth/login", body={"email": email, "password": password})
+        token = (login or {}).get("access_token")
+        if not token:
+            raise ValidationError("api-login-after-upgrade returned no access_token")
+        _status, me = self._api_json("api-me-after-upgrade", "GET", "/api/v1/auth/me", token=token)
+        if str((me or {}).get("email")) != seeded["email"]:
+            raise ValidationError(f"the seeded admin {seeded['email']!r} is not readable after the upgrade: {me!r}")
+
+        _status, pipeline = self._api_json("api-get-pipeline-after-upgrade", "GET", f"/api/v1/pipelines/{seeded['pipeline_id']}", token=token)
+        if str((pipeline or {}).get("id")) != seeded["pipeline_id"]:
+            raise ValidationError(f"the seeded pipeline {seeded['pipeline_id']} is not readable after the upgrade: {pipeline!r}")
+        expected_org = seeded.get("organisation_id")
+        if expected_org and str((pipeline or {}).get("organisation_id")) != expected_org:
+            raise ValidationError(f"the seeded pipeline moved organisation across the upgrade: {pipeline.get('organisation_id')!r} != {expected_org!r}")
+
+        _status, run = self._api_json("api-get-run-after-upgrade", "GET", f"/api/v1/runs/{seeded['run_id']}", token=token)
+        if str((run or {}).get("id")) != seeded["run_id"] and str((run or {}).get("run_id")) != seeded["run_id"]:
+            raise ValidationError(f"the seeded run {seeded['run_id']} is not readable after the upgrade: {run!r}")
+        self._record_assertion(
+            "api-state-readable-assertion",
+            json.dumps(
+                {
+                    "pipeline_id": seeded["pipeline_id"],
+                    "pipeline_name": (pipeline or {}).get("name"),
+                    "run_id": seeded["run_id"],
+                    "run_status": (run or {}).get("status"),
+                },
+                sort_keys=True,
+            ),
+            outcome="readable-after-upgrade",
+        )
+
+    def _assert_new_migration_head(self) -> str:
+        """Require the database to sit at the NEW release's single Alembic head."""
+        heads_result = self.compose("alembic-heads", self.new_tag, "exec", "-T", _APP_SERVICE, "alembic", "heads")
+        heads = {line[: -len("(head)")].strip() for line in heads_result.stdout.splitlines() if line.strip().endswith("(head)")}
+        if len(heads) != 1:
+            raise ValidationError(f"the new release reports {len(heads)} Alembic head(s) {sorted(heads)!r}; expected exactly one (a multi-head database is the FAR-902 failure)")
+        head = next(iter(heads))
+        revisions = self._database_revisions("database-revisions-at-new-head")
+        if revisions != (head,):
+            raise ValidationError(f"alembic_version is {', '.join(revisions) or '<none>'}, expected the new release head {head!r}; the upgrade did not migrate the database onto the new release's schema")
+        self._record_assertion("new-head-assertion", f"head: {head}\ndatabase: {', '.join(revisions)}", outcome="at-new-head")
+        return head
+
+    def _readiness_body(self, name: str) -> tuple[int, dict[str, Any]]:
+        """Fetch the readiness body once and record it."""
+        url = f"http://127.0.0.1:{self.port}/healthz/ready"
+        argv = ["curl", "--silent", "--show-error", "--max-time", str(max(1, min(10, self.timeout))), "--write-out", "\n%{http_code}", url]
+        result = self.command(name, argv, expected="captured")
+        payload, _separator, status_text = result.stdout.rpartition("\n")
+        try:
+            status = int(status_text.strip())
+        except ValueError:
+            status = -1
+        try:
+            body = json.loads(payload) if payload.strip() else {}
+        except json.JSONDecodeError:
+            body = {}
+        return status, body
+
+    def _assert_readiness_fully_ok(self) -> dict[str, Any]:
+        """Wait until the readiness BODY is healthy, then assert the named checks.
+
+        HTTP 200 alone is not enough: readiness returns 200 while ``degraded``
+        (only ``unavailable`` maps to 503). This asserts the aggregate is ``ok``,
+        no check is ``unavailable``, and the named checks are ``ok`` - after the
+        sweep checks' 60s-cron warm-up. The full check map is written to evidence
+        either way, so a reader sees every check's status.
+        """
+        deadline = time.monotonic() + max(self.timeout, _READY_ALL_OK_MINIMUM_WAIT_SECONDS)
+        poll_interval = 2.0
+        attempt = 0
+        status = -1
+        body: dict[str, Any] = {}
+        while True:
+            attempt += 1
+            status, body = self._readiness_body(f"readiness-all-ok-attempt-{attempt}")
+            checks = body.get("checks") or {}
+            statuses = {name: (check or {}).get("status") for name, check in checks.items()}
+            unavailable = sorted(name for name, value in statuses.items() if value == "unavailable")
+            named_ok = all(statuses.get(name) == "ok" for name in _REQUIRED_READY_CHECKS)
+            if status == 200 and body.get("status") == "ok" and checks and not unavailable and named_ok:
+                detail = json.dumps({"status": body.get("status"), "version": body.get("version"), "checks": statuses}, indent=2, sort_keys=True)
+                self._record_assertion("readiness-all-ok-assertion", detail, outcome="fully-ready")
+                return body
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
+        checks = body.get("checks") or {}
+        statuses = {name: (check or {}).get("status") for name, check in checks.items()}
+        non_ok = {name: value for name, value in statuses.items() if value != "ok"}
+        self._record_assertion(
+            "readiness-all-ok-assertion",
+            json.dumps({"status": body.get("status"), "http": status, "checks": statuses}, indent=2, sort_keys=True),
+            outcome="not-fully-ready",
+        )
+        raise ValidationError(f"readiness never reached a fully healthy body within the warm-up window: HTTP {status}, aggregate {body.get('status')!r}, non-ok checks {non_ok!r}, required checks {_REQUIRED_READY_CHECKS!r}")
 
     def run(self) -> None:
         self.evidence.write_metadata(
@@ -962,12 +1273,19 @@ class Matrix:
         #    serves, so it is inside the snapshot the new release takes.
         self.compose("clean-install-old", self.old_tag, "up", "-d", "--remove-orphans")
         self.ready("clean-install-ready", expected=True)
+        # Seed real application state through the API while the OLD release
+        # serves, so the upgrade must carry it forward (opt-in, FAR-3010).
+        api_state: dict[str, str] | None = self._seed_api_state() if self.seed_api_state else None
         revisions_before = self._database_revisions("database-revisions-before-upgrade")
         self._write_pre_upgrade_row()
         self._assert_pre_upgrade_row("pre-upgrade-row-before-upgrade", after_recovery=False)
 
         self.compose("upgrade-new", self.new_tag, "up", "-d", "--remove-orphans")
         self.ready("upgrade-ready", expected=True)
+        if api_state is not None:
+            self._assert_new_migration_head()
+            self._assert_readiness_fully_ok()
+            self._assert_api_state_readable(api_state)
         # ``--no-log-prefix`` is load-bearing: the entrypoint's own lines are
         # parsed below, and compose would otherwise prefix each with
         # "<service>  | ".
@@ -1039,6 +1357,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--project-name", default=f"farna-control-upgrade-{os.getpid()}")
     parser.add_argument("--port", default="18080")
     parser.add_argument("--timeout", type=int, default=120)
+    parser.add_argument(
+        "--seed-api-state",
+        action="store_true",
+        help=(
+            "Additionally prove real application state survives the upgrade: log in with the "
+            "FARNA_CONTROL_USERS admin entry in --env-file, create a schema + pipeline + run via the "
+            "REST API before the upgrade, then re-read them by id and assert the database is at the "
+            "new release's Alembic head and the readiness body (all checks) is healthy after it."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -1112,6 +1440,7 @@ def main(argv: list[str] | None = None) -> int:
         evidence=evidence,
         port=args.port,
         timeout=args.timeout,
+        seed_api_state=args.seed_api_state,
     )
     cleanup_env = {**os.environ, "TAG": old_tag, "PORT": args.port}
     cleanup = build_compose_command(

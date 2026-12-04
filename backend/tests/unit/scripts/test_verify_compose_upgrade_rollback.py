@@ -969,3 +969,152 @@ def test_a_failed_command_redacts_the_cause_it_names(tmp_path: Path) -> None:
     assert "supersecretvalue" not in message
     assert "[REDACTED]" in message
     assert "auth failed" in message
+
+
+# ---------------------------------------------------------------------------
+# FAR-3010: the optional API-seeded upgrade rehearsal
+# ---------------------------------------------------------------------------
+
+
+class ApiRunner:
+    """A scripted fake for the API-seeded rehearsal's docker/curl calls."""
+
+    def __init__(
+        self,
+        *,
+        readiness: list[dict[str, Any]] | None = None,
+        heads: str = "0373_new (head)\n",
+        revisions: str = "0373_new\n",
+        api: dict[tuple[str, str], Any] | None = None,
+    ) -> None:
+        self.readiness = readiness or []
+        self.heads = heads
+        self.revisions = revisions
+        self.api = api or {}
+        self.calls: list[list[str]] = []
+        self._ready_index = 0
+
+    def __call__(self, argv: list[str], **kwargs: Any) -> SimpleNamespace:
+        call = list(argv)
+        self.calls.append(call)
+        if call[0] == "docker" and "exec" in call:
+            if "alembic" in call and "heads" in call:
+                return SimpleNamespace(returncode=0, stdout=self.heads, stderr="")
+            if "psql" in call:
+                return SimpleNamespace(returncode=0, stdout=self.revisions, stderr="")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if call[0] == "curl":
+            url = call[-1]
+            if url.endswith("/healthz/ready"):
+                body = self.readiness[min(self._ready_index, len(self.readiness) - 1)]
+                self._ready_index += 1
+                return SimpleNamespace(returncode=0, stdout=json.dumps(body) + "\n200", stderr="")
+            method = call[call.index("--request") + 1]
+            path = url.split(str(18080), 1)[-1]
+            payload = self.api.get((method, path), {})
+            return SimpleNamespace(returncode=0, stdout=json.dumps(payload) + "\n200", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+
+def _api_matrix(tmp_path: Path, runner: Any, *, timeout: int = 0) -> Any:
+    (tmp_path / ".env").write_text(
+        "FARNA_CONTROL_DB_PASSWORD=secret\nFARNA_CONTROL_USERS=admin@modulo.run:pw\n",
+        encoding="utf-8",
+    )
+    return Matrix(
+        compose_file=tmp_path / "docker-compose.prod.yml",
+        compose_dir=tmp_path,
+        env_file=tmp_path / ".env",
+        project_name="proof-123",
+        old_tag="v1.0.0",
+        new_tag="v1.1.0",
+        evidence=Evidence(tmp_path / "evidence"),
+        port="18080",
+        timeout=timeout,
+        runner=runner,
+        seed_api_state=True,
+    )
+
+
+def test_api_state_requires_a_users_entry(tmp_path: Path) -> None:
+    """The rehearsal cannot invent a login, so a missing entry is a clear error."""
+    (tmp_path / ".env").write_text("FARNA_CONTROL_DB_PASSWORD=secret\n", encoding="utf-8")
+    matrix = Matrix(
+        compose_file=tmp_path / "docker-compose.prod.yml",
+        compose_dir=tmp_path,
+        env_file=tmp_path / ".env",
+        project_name="proof-123",
+        old_tag="v1.0.0",
+        new_tag="v1.1.0",
+        evidence=Evidence(tmp_path / "evidence"),
+        port="18080",
+        timeout=1,
+        runner=ApiRunner(),
+        seed_api_state=True,
+    )
+    with pytest.raises(ValidationError) as excinfo:
+        matrix._seed_admin_credentials()
+    assert module._SEED_USERS_ENV in str(excinfo.value)
+
+
+def test_api_state_parses_password_with_colons(tmp_path: Path) -> None:
+    """Only the first colon separates email from password."""
+    matrix = _api_matrix(tmp_path, ApiRunner())
+    (tmp_path / ".env").write_text("FARNA_CONTROL_USERS=admin@modulo.run:pw:with:colons\n", encoding="utf-8")
+    email, password = matrix._seed_admin_credentials()
+    assert email == "admin@modulo.run"  # split on the FIRST colon only
+    assert password == "pw:with:colons"
+
+
+def test_new_migration_head_passes_at_head(tmp_path: Path) -> None:
+    matrix = _api_matrix(tmp_path, ApiRunner(heads="0373_new (head)\n", revisions="0373_new\n"))
+    assert matrix._assert_new_migration_head() == "0373_new"
+
+
+def test_new_migration_head_fails_when_database_is_behind(tmp_path: Path) -> None:
+    """A database left on the old head is exactly the silent upgrade failure."""
+    matrix = _api_matrix(tmp_path, ApiRunner(heads="0373_new (head)\n", revisions="0371_old\n"))
+    with pytest.raises(ValidationError) as excinfo:
+        matrix._assert_new_migration_head()
+    assert "0371_old" in str(excinfo.value)
+
+
+def test_new_migration_head_fails_on_multiple_heads(tmp_path: Path) -> None:
+    matrix = _api_matrix(tmp_path, ApiRunner(heads="0372_a (head)\n0373_b (head)\n"))
+    with pytest.raises(ValidationError) as excinfo:
+        matrix._assert_new_migration_head()
+    assert "multi-head" in str(excinfo.value)
+
+
+def _ready_body(**overrides: str) -> dict[str, Any]:
+    checks = {name: {"status": "ok"} for name in module._REQUIRED_READY_CHECKS}
+    checks["redis"] = {"status": "ok"}
+    checks.update({name: {"status": status} for name, status in overrides.items()})
+    aggregate = "ok" if all(check["status"] == "ok" for check in checks.values()) else "degraded"
+    return {"status": aggregate, "version": "1.1.0", "checks": checks}
+
+
+def test_readiness_fully_ok_accepts_a_healthy_body(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(module, "_READY_ALL_OK_MINIMUM_WAIT_SECONDS", 0)
+    matrix = _api_matrix(tmp_path, ApiRunner(readiness=[_ready_body()]))
+    body = matrix._assert_readiness_fully_ok()
+    assert body["status"] == "ok"
+
+
+def test_readiness_fully_ok_fails_on_a_degraded_named_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 200 with dispatcher_reconcile degraded must not count as fully ready."""
+    monkeypatch.setattr(module, "_READY_ALL_OK_MINIMUM_WAIT_SECONDS", 0)
+    matrix = _api_matrix(tmp_path, ApiRunner(readiness=[_ready_body(dispatcher_reconcile="degraded")]))
+    with pytest.raises(ValidationError) as excinfo:
+        matrix._assert_readiness_fully_ok()
+    assert "dispatcher_reconcile" in str(excinfo.value)
+
+
+def test_api_json_redacts_the_runtime_bearer_token(tmp_path: Path) -> None:
+    """The access token is generated at runtime, so it must be redacted explicitly."""
+    runner = ApiRunner(api={("GET", "/api/v1/auth/me"): {"email": "admin@modulo.run"}})
+    matrix = _api_matrix(tmp_path, runner)
+    matrix._api_json("api-me", "GET", "/api/v1/auth/me", token="runtime-bearer-token")
+    transcript = matrix.evidence.transcript.read_text(encoding="utf-8")
+    assert "runtime-bearer-token" not in transcript
+    assert "[REDACTED]" in transcript
