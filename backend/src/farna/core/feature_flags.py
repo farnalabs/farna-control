@@ -335,8 +335,45 @@ DEFAULT_OFF_FLAGS: frozenset[str] = frozenset(
         "autonomy_gating",
         "mcp_human_linked_hitl_authority",
         "system_maps",
+        # FAR-2993: the Assistant is out of scope for Alpha and must be totally
+        # disabled. It is a behaviour flag with no entitlement covering it, so
+        # ``_refresh`` would otherwise resolve it ACTIVE by default (a
+        # community flag with no entitlement is on unless switched off) and the
+        # API would stay reachable even with the routes hidden in the UI.
+        # ``HARD_DISABLED_FLAGS`` (below) is the stronger guarantee: no plan,
+        # licence, system or org override can turn it back on. A stored org
+        # ``feature_overrides`` entry is ignored by both the plan-only
+        # ``require_feature`` gate and the ``GET /plan`` payload, so the SPA
+        # never sees it active while the API answers 402. Enabling it is a
+        # deliberate plan/build decision, never a per-organisation action.
+        "assistant",
     }
 )
+
+
+# FAR-2993: flags that are disabled for ALPHA SCOPE, not for commercial
+# reasons. No plan, licence feature list or org ``feature_overrides`` entry can
+# enable a member of this set — the plan contexts return False, the registry
+# forces it off after every override, and the plan payload reports it inactive.
+# This is deliberately stronger than ``DEFAULT_OFF_FLAGS`` (which still allows a
+# system/org override): the assistant must be unreachable until the feature
+# returns, at which point remove the entry and the code reads it normally.
+HARD_DISABLED_FLAGS: frozenset[str] = frozenset({"assistant"})
+
+
+# FAR-2993: default-OFF flags that an organisation-level ``feature_overrides``
+# entry must NOT be able to enable. ``DEFAULT_OFF_FLAGS`` flags otherwise stay
+# org-toggleable (system_maps, library_collection, ...) and that is why
+# ``effective_feature_flags`` overlays ``settings_json.feature_overrides`` on
+# the plan payload. The Assistant is the exception: it has NO per-organisation
+# enable path at all, so an org override must be ignored here as well as by the
+# plan-only ``require_feature("assistant")`` gate — otherwise the payload the
+# SPA reads would report the flag active while every API call answers 402.
+#
+# Today this set equals ``HARD_DISABLED_FLAGS``. It is kept as its own name
+# because the two are different layers: a future flag could be
+# org-non-overridable yet still licence-enableable.
+NON_ORG_OVERRIDABLE_FLAGS: frozenset[str] = HARD_DISABLED_FLAGS
 
 
 # FAR-2302: the curated set of flags an ORGANISATION ADMIN may set for their
@@ -360,13 +397,17 @@ class CommunityTier:
         self._registry = FeatureFlagRegistry(current_tier="community", has_license_key=False)
 
     def feature_enabled(self, name: str) -> bool:
+        # FAR-2993: Alpha scope, not commerce — hard-disabled before any other
+        # check so no override or licence list can report it enabled.
+        if name in HARD_DISABLED_FLAGS:
+            return False
         flag = self._registry.get_flag(name)
         if flag is None:
             return False
         return flag.currently_active
 
     def list_enabled_features(self) -> list[FeatureFlag]:
-        return [f for f in self._registry.list_flags() if f.currently_active]
+        return [f for f in self._registry.list_flags() if f.currently_active and f.name not in HARD_DISABLED_FLAGS]
 
     def list_all_features(self) -> list[FeatureFlag]:
         """Every known flag (active and inactive) for this context's tier state."""
@@ -398,17 +439,23 @@ class LicenseKeyTier:
         )
 
     def feature_enabled(self, name: str) -> bool:
+        # FAR-2993: a licence naming a hard-disabled flag must never enable it.
+        if name in HARD_DISABLED_FLAGS:
+            return False
         flag = self._registry.get_flag(name)
         if flag is None:
             return False
         return flag.currently_active or name in self._features
 
     def list_enabled_features(self) -> list[FeatureFlag]:
-        return [f for f in self._registry.list_flags() if f.currently_active or f.name in self._features]
+        return [f for f in self._registry.list_flags() if (f.currently_active or f.name in self._features) and f.name not in HARD_DISABLED_FLAGS]
 
     def list_all_features(self) -> list[FeatureFlag]:
-        """Every known flag; licence-named features read active regardless of tier state."""
-        return [replace(flag, currently_active=True) if flag.name in self._features else flag for flag in self._registry.list_flags()]
+        """Every known flag; licence-named features read active regardless of tier state.
+
+        A hard-disabled flag stays inactive even when the licence names it.
+        """
+        return [replace(flag, currently_active=True) if flag.name in self._features and flag.name not in HARD_DISABLED_FLAGS else flag for flag in self._registry.list_flags()]
 
     def tier(self) -> str:
         return self._registry.current_tier
@@ -477,13 +524,16 @@ class DbPlanContext:
         return self._registry.entitlements
 
     def feature_enabled(self, name: str) -> bool:
+        # FAR-2993: hard-disabled flags are Alpha scope, not commerce.
+        if name in HARD_DISABLED_FLAGS:
+            return False
         flag = self._registry.get_flag(name)
         if flag is None:
             return False
         return flag.currently_active
 
     def list_enabled_features(self) -> list[FeatureFlag]:
-        return [f for f in self._registry.list_flags() if f.currently_active]
+        return [f for f in self._registry.list_flags() if f.currently_active and f.name not in HARD_DISABLED_FLAGS]
 
     def list_all_features(self) -> list[FeatureFlag]:
         """Every known flag (active and inactive); licence features are folded in by ``from_db``."""
@@ -747,19 +797,35 @@ def effective_feature_flags(
     (``FeatureFlagRegistry.set_override``) is already folded into each flag's
     ``currently_active`` by the registry before this overlay applies.
 
+    ``NON_ORG_OVERRIDABLE_FLAGS`` are the exception: an org override naming one
+    of them is ignored, so the payload keeps the flag's default-OFF state. This
+    is what makes the ``GET /plan`` payload agree with a plan-only gate for a
+    flag that has no per-organisation enable path (the Assistant, FAR-2993).
+
     Internal-only flags (``INTERNAL_FLAGS``) are filtered from customer-facing
     catalogue and plan responses — they are visible only in dev-mode to internal
     operators via the admin feature-flag endpoints and the MCP ``get_available_features``
     tool.
+
+    FAR-2993: a ``HARD_DISABLED_FLAGS`` member is always reported inactive. That
+    guarantees no plan, licence feature list or org override can make the plan
+    payload disagree with the plan-only gate (which would otherwise show the
+    assistant in the UI while the API answers 402).
 
     Returns copies (``dataclasses.replace``) for overlaid flags so the plan
     context's own registry state is never mutated.
     """
     internal_and_retired = RETIRED_INTERNAL_FLAGS | INTERNAL_FLAGS
     flags = [flag for flag in plan_ctx.list_all_features() if flag.name not in internal_and_retired]
-    if not org_overrides:
-        return flags
-    return [replace(flag, currently_active=org_overrides[flag.name]) if flag.name in org_overrides else flag for flag in flags]
+    result: list[FeatureFlag] = []
+    for flag in flags:
+        if flag.name in HARD_DISABLED_FLAGS:
+            result.append(replace(flag, currently_active=False))
+        elif org_overrides and flag.name in org_overrides and flag.name not in NON_ORG_OVERRIDABLE_FLAGS:
+            result.append(replace(flag, currently_active=org_overrides[flag.name]))
+        else:
+            result.append(flag)
+    return result
 
 
 class FeatureFlagRegistry:
@@ -910,10 +976,16 @@ class FeatureFlagRegistry:
         # before ``_load_catalog``, so guard with getattr. The hardcoded
         # ``DEFAULT_OFF_FLAGS`` set wins over the entitlement grant AND over a
         # DB catalog row marked active — only an explicit override (org
-        # ``feature_overrides`` / system ``set_override``) can turn them on.
-        inactive: set[str] = getattr(self, "_inactive_flags", set()) | DEFAULT_OFF_FLAGS
+        # ``feature_overrides`` / system ``set_override``) can turn them on, and
+        # never for a ``HARD_DISABLED_FLAGS`` member (FAR-2993).
+        inactive: set[str] = getattr(self, "_inactive_flags", set()) | DEFAULT_OFF_FLAGS | HARD_DISABLED_FLAGS
 
         for flag in self._flags:
+            # FAR-2993: hard-disabled means no override (org OR system) can turn
+            # it on — checked first and never reachable by the override below.
+            if flag.name in HARD_DISABLED_FLAGS:
+                flag.currently_active = False
+                continue
             if flag.name in inactive:
                 flag.currently_active = False
             else:
@@ -989,7 +1061,13 @@ class FeatureFlagRegistry:
         Team-level and user-level overrides were removed (FAR-927). The
         resolution order is now:
             system override > org override > tier default.
+
+        FAR-2993: a ``HARD_DISABLED_FLAGS`` member short-circuits to False
+        before any override layer, so no system or org override can enable it.
         """
+        if flag_name in HARD_DISABLED_FLAGS:
+            return False
+
         sys_override = self._overrides.get(flag_name)
         if sys_override is not None:
             return sys_override

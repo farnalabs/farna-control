@@ -595,6 +595,42 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "candidates_api_v1_admin_run_retention_candidates_get",
     },
+    # FAR-2993 gated the /me/assistant surface behind the assistant flag by
+    # adding ``require_feature("assistant")`` to each handler, which changes them.
+    # The routes still declare their success bodies (a plan that enables the
+    # feature serves them), and a live call needs the per-user rows a fixed
+    # sample cannot seed, so pin each success wire shape deterministically. The
+    # 204 delete has no body and is a shaped ``empty`` sample instead.
+    {
+        "path": "/api/v1/me/assistant/skills",
+        "method": "get",
+        "operation_id": "list_user_skills_api_v1_me_assistant_skills_get",
+    },
+    {
+        "path": "/api/v1/me/assistant/skills",
+        "method": "post",
+        "operation_id": "create_user_skill_api_v1_me_assistant_skills_post",
+    },
+    {
+        "path": "/api/v1/me/assistant/skills/{skill_id}",
+        "method": "put",
+        "operation_id": "update_user_skill_api_v1_me_assistant_skills__skill_id__put",
+    },
+    {
+        "path": "/api/v1/me/assistant/context-sources",
+        "method": "get",
+        "operation_id": "get_user_context_sources_api_v1_me_assistant_context_sources_get",
+    },
+    {
+        "path": "/api/v1/me/assistant/context-sources",
+        "method": "delete",
+        "operation_id": "reset_user_context_sources_api_v1_me_assistant_context_sources_delete",
+    },
+    {
+        "path": "/api/v1/me/assistant/context-sources/{source_key}",
+        "method": "put",
+        "operation_id": "set_user_context_source_api_v1_me_assistant_context_sources__source_key__put",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -1427,6 +1463,59 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "terminal_estimated_bytes": 1024,
         "estimate_degraded": False,
     },
+    # FAR-2993 /me/assistant samples. ``/skills`` hosts a list read (get) and a
+    # single-object create (post), so both are keyed by method; the bare key is
+    # the create shape (it must exist for the two-set not-conflated check).
+    "/api/v1/me/assistant/skills": {
+        "id": "00000000-0000-0000-0000-0000000000f0",
+        "name": "Contract round-trip skill",
+        "description": "Created by the contract round-trip",
+        "triggers": ["contract", "round-trip"],
+        "body": "When asked, say hello.",
+        "active": True,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/me/assistant/skills": [
+        {
+            "id": "00000000-0000-0000-0000-0000000000f0",
+            "name": "Contract round-trip skill",
+            "description": "Created by the contract round-trip",
+            "triggers": ["contract", "round-trip"],
+            "body": "When asked, say hello.",
+            "active": True,
+            "created_at": "2026-01-02T03:04:05Z",
+            "updated_at": "2026-01-02T03:04:05Z",
+        }
+    ],
+    "/api/v1/me/assistant/skills/{skill_id}": {
+        "id": "00000000-0000-0000-0000-0000000000f0",
+        "name": "Contract round-trip skill",
+        "description": "Created by the contract round-trip",
+        "triggers": ["contract", "round-trip"],
+        "body": "When asked, say hello.",
+        "active": True,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/me/assistant/context-sources": [
+        {
+            "key": "workspace",
+            "name": "Workspace",
+            "description": "Shared workspace content",
+            "source_mode": "always_on",
+            "is_overridden": False,
+        }
+    ],
+    "/api/v1/me/assistant/context-sources/{source_key}": [
+        {
+            "key": "workspace",
+            "name": "Workspace",
+            "description": "Shared workspace content",
+            "source_mode": "tool",
+            "is_overridden": True,
+        }
+    ],
 }
 
 
@@ -3119,7 +3208,20 @@ async def test_verification_key_not_configured_is_a_rendered_problem_detail(
 # ``stream_events`` (``{event: {data key: JSON type}}``),
 # ``stream_required_events`` (each must appear) and ``stream_terminal_event``
 # (appears exactly once, last).
-SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = ()
+SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
+    {
+        # FAR-2993 gated ``delete_user_skill`` behind the assistant flag (the
+        # handler changed). It answers 204 with no body, so it is a shaped
+        # ``empty`` case rather than a JSON-payload contract sample. The live
+        # case seeds a real skill through the same API first (``seed``).
+        "path": "/api/v1/me/assistant/skills/{skill_id}",
+        "request_path": "/api/v1/me/assistant/skills/{skill_id}",
+        "method": "delete",
+        "operation_id": "delete_user_skill_api_v1_me_assistant_skills__skill_id__delete",
+        "response_shape": "empty",
+        "seed": "user_skill",
+    },
+)
 
 _EVENT_STREAM = "text/event-stream"
 _JSON = "application/json"
@@ -3567,6 +3669,16 @@ async def test_live_shaped_response_matches_its_contract(
     org_id, account_id = write_org
     headers = {"Authorization": f"Bearer {_token(org_id, account_id)}"}
     url = sample.get("request_path", sample["path"])
+    if sample.get("seed") == "user_skill":
+        # A 204 delete needs the row it deletes. Create it through the same real
+        # API in the fresh org, so the seeding path is exercised too.
+        seeded = await integration_client.post(
+            "/api/v1/me/assistant/skills",
+            json={"name": f"contract-roundtrip-{uuid.uuid4().hex[:8]}", "body": "contract round-trip"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/me/assistant/skills -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{skill_id}", seeded.json()["id"])
     body = {"json": sample["request_json"]} if "request_json" in sample else {}
     response = await integration_client.request(sample["method"].upper(), url, headers=headers, **body)
 

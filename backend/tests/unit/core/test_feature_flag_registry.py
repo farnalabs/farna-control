@@ -5,7 +5,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from farna.core.feature_flags import DEFAULT_OFF_FLAGS, RETIRED_INTERNAL_FLAGS, FeatureFlagRegistry
+from farna.core.feature_flags import (
+    DEFAULT_OFF_FLAGS,
+    HARD_DISABLED_FLAGS,
+    RETIRED_INTERNAL_FLAGS,
+    FeatureFlagRegistry,
+)
 
 
 def _make_session() -> AsyncMock:
@@ -419,7 +424,7 @@ class TestDefaultOffFlags:
         registry = _make_default_off_registry("team", has_license_key=True)
         assert registry.get_flag(flag_name).currently_active is False  # type: ignore[union-attr]
 
-    @pytest.mark.parametrize("flag_name", sorted(DEFAULT_OFF_FLAGS))
+    @pytest.mark.parametrize("flag_name", sorted(DEFAULT_OFF_FLAGS - HARD_DISABLED_FLAGS))
     def test_flag_can_be_enabled_via_sys_override(self, flag_name: str) -> None:
         registry = _make_default_off_registry("community")
         flag = registry.get_flag(flag_name)
@@ -431,7 +436,30 @@ class TestDefaultOffFlags:
             registry.clear_override(flag_name)
         assert flag.currently_active is False
 
-    @pytest.mark.parametrize("flag_name", sorted(DEFAULT_OFF_FLAGS))
+    @pytest.mark.parametrize("flag_name", sorted(HARD_DISABLED_FLAGS))
+    def test_hard_disabled_flag_cannot_be_enabled_by_a_system_override(self, flag_name: str) -> None:
+        """FAR-2993: Alpha-scope flags short-circuit before any override layer."""
+        registry = _make_default_off_registry("community")
+        flag = registry.get_flag(flag_name)
+        assert flag is not None
+        try:
+            registry.set_override(flag_name, True)
+            assert flag.currently_active is False
+        finally:
+            registry.clear_override(flag_name)
+
+    @pytest.mark.parametrize("flag_name", sorted(HARD_DISABLED_FLAGS))
+    async def test_hard_disabled_flag_ignores_an_org_override(self, flag_name: str) -> None:
+        """FAR-2993: an org ``feature_overrides`` entry cannot enable it either."""
+        registry = _make_default_off_registry("community")
+        with patch.object(
+            FeatureFlagRegistry,
+            "_get_org_override",
+            new=AsyncMock(return_value=True),
+        ):
+            assert await registry.resolve_flag(flag_name, org_id=uuid.uuid4()) is False
+
+    @pytest.mark.parametrize("flag_name", sorted(DEFAULT_OFF_FLAGS - HARD_DISABLED_FLAGS))
     async def test_resolve_flag_defaults_false_even_with_catalog_row_active(self, flag_name: str) -> None:
         """The ``DEFAULT_OFF_FLAGS`` hardcode wins over a DB catalog row marked
         active — without the hardcode the tier-rank fallback would activate the

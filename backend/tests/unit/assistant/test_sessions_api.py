@@ -14,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 from tests.unit.api.mock_session import configure_mock_session
 
-from farna.api.dependencies import get_db_session
+from farna.api.dependencies import get_db_session, get_plan_context
 from farna.api.main import app
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
@@ -88,6 +88,13 @@ def client():
         yield mock_session
 
     app.dependency_overrides[get_db_session] = _override_get_db_session
+
+    # FAR-2993: the assistant API is feature-gated and default-OFF for Alpha.
+    # The gate is plan-only (no org override), so these provider/model-
+    # resolution tests enable the feature by overriding the plan context.
+    plan = MagicMock()
+    plan.feature_enabled.return_value = True
+    app.dependency_overrides[get_plan_context] = lambda: plan
 
     try:
         yield TestClient(app)

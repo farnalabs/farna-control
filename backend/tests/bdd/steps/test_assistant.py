@@ -12,6 +12,7 @@ import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
 
 from tests.bdd.conftest import ORG_ID, USER_ID, harden_session_double, make_settings
+from tests.helpers.plan_context import AllFeaturesPlanContext
 
 
 def _valid_stream_payload() -> dict[str, Any]:
@@ -20,6 +21,24 @@ def _valid_stream_payload() -> dict[str, Any]:
 
 
 # ── Lazy-import helper — avoids MCP/server startup at module-import time ──
+
+
+def _enabled_plan_overrides() -> dict[Any, Any]:
+    """Dependency overrides that resolve the plan with the assistant enabled.
+
+    The assistant router is gated by ``require_feature("assistant")``, which is
+    default-OFF by design (FAR-2993). The BDD scenarios exercise the route with
+    the feature available, so the plan-context dependencies are overridden with
+    the shared all-features double instead of changing the production default.
+    """
+    from farna.api.dependencies import get_plan_context, get_plan_context_any_credential
+
+    ctx = AllFeaturesPlanContext()
+
+    async def _plan() -> AllFeaturesPlanContext:
+        return ctx
+
+    return {get_plan_context: _plan, get_plan_context_any_credential: _plan}
 
 
 def _make_client(mock_session: Any = None):
@@ -33,9 +52,29 @@ def _make_client(mock_session: Any = None):
         yield mock_session
 
     app.dependency_overrides[get_settings] = make_settings
+    app.dependency_overrides.update(_enabled_plan_overrides())
     if mock_session is not None:
         app.dependency_overrides[get_db_session] = _override_session
     return TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _restore_dependency_overrides():
+    """Snapshot/restore ``app.dependency_overrides`` around every scenario.
+
+    ``_make_client`` installs ``get_settings`` / plan / session overrides and
+    the call sites never close the TestClient, so without this teardown they
+    outlive the module and leak into whichever tests run next (the
+    strict-transport gate runs this module together with the assistant unit
+    suites in one process). Snapshot-and-restore rather than a bare clear so a
+    caller-installed override is never destroyed.
+    """
+    from farna.api.main import app
+
+    saved = dict(app.dependency_overrides)
+    yield
+    app.dependency_overrides.clear()
+    app.dependency_overrides.update(saved)
 
 
 # ── Real-route harness helpers ───────────────────────────────────────────
@@ -115,12 +154,19 @@ def _engine_db_double(chat_session: Any) -> AsyncMock:
     no-op AsyncMocks.
     """
     engine_db = AsyncMock()
+    harden_session_double(engine_db)
     begin_cm = MagicMock()
     begin_cm.__aenter__ = AsyncMock(return_value=None)
     begin_cm.__aexit__ = AsyncMock(return_value=False)
     # begin itself is a sync call that returns an async CM (`async with db.begin()`).
     engine_db.begin = MagicMock(return_value=begin_cm)
     engine_db.get = AsyncMock(return_value=chat_session)
+    # The permission gate's per-request kill-switch read
+    # (``resolve_authz_enforce``) awaits ``session.execute`` and then reads
+    # ``scalar_one_or_none()`` SYNCHRONOUSLY. A bare AsyncMock result makes that
+    # read a never-awaited coroutine; serve the fail-closed "no row -> enforce"
+    # shape (None) as the other session doubles in this module do.
+    engine_db.execute = AsyncMock(return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=None)))
     return engine_db
 
 
@@ -1165,6 +1211,12 @@ def check_assistant_access(request, ctx) -> None:
 
         engine_db_overrides = _auth_overrides("admin")
         engine_db_overrides[get_db_session] = _override_session
+        # FAR-2993: the assistant API is gated behind a plan-only (default-OFF)
+        # feature flag, so enable it on the plan for this scenario; otherwise
+        # the route answers 402 before the stream preamble can exercise the
+        # missing-API-key path the scenario exists to pin. The 402 gate itself
+        # is covered by the unit feature-gate suite.
+        engine_db_overrides.update(_enabled_plan_overrides())
         saved = {key: app.dependency_overrides.get(key, _MISSING) for key in engine_db_overrides}
         app.dependency_overrides.update(engine_db_overrides)
 

@@ -93,7 +93,7 @@
 
     <SpotlightOverlay />
     <CommandPalette ref="commandPaletteRef" />
-    <AssistantPanel v-if="planStore.devMode && canUseAssistant" />
+    <AssistantPanel v-if="planStore.devMode && planStore.featureEnabled('assistant') && canUseAssistant" />
   </div>
 </template>
 

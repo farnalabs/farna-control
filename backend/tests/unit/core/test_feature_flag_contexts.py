@@ -158,6 +158,14 @@ class TestLicenseKeyTier:
         assert "sso" in names
         assert "eval_system" in names
 
+    def test_licence_naming_a_hard_disabled_flag_does_not_enable_it(self) -> None:
+        """FAR-2993: ``assistant`` is Alpha scope, so a licence cannot enable it."""
+        ctx = LicenseKeyTier(_license(tier="team", features=["assistant"]))
+        assert ctx.feature_enabled("assistant") is False
+        assert "assistant" not in {f.name for f in ctx.list_enabled_features()}
+        by_name = {f.name: f.currently_active for f in ctx.list_all_features()}
+        assert by_name["assistant"] is False
+
     def test_tier_and_license_accessors(self) -> None:
         ctx = LicenseKeyTier(_license())
         assert ctx.tier() == "team"
@@ -627,6 +635,51 @@ class TestEffectiveFeatureFlags:
         assert by_name["analytics_page"] is False
         # The plan context's own registry state is untouched (copies only).
         assert ctx.feature_enabled("analytics_page") is True
+
+    def test_effective_flags_force_a_hard_disabled_flag_inactive_under_a_licence(self) -> None:
+        """FAR-2993: a licence naming ``assistant`` must not surface it active."""
+        ctx = LicenseKeyTier(_license(tier="team", features=["assistant"]))
+        by_name = {f.name: f.currently_active for f in effective_feature_flags(ctx)}
+        assert by_name["assistant"] is False
+
+    def test_effective_flags_ignore_an_org_override_for_a_hard_disabled_flag(self) -> None:
+        """The plan payload ignores ``feature_overrides={"assistant": true}``."""
+        ctx = LicenseKeyTier(_license(tier="team", features=["assistant"]))
+        by_name = {f.name: f.currently_active for f in effective_feature_flags(ctx, {"assistant": True})}
+        assert by_name["assistant"] is False
+
+    def test_system_override_cannot_enable_a_hard_disabled_flag(self) -> None:
+        """FAR-2993: even a system override cannot re-enable ``assistant``."""
+        registry = FeatureFlagRegistry(current_tier="community")
+        registry.set_override("assistant", True)
+        flag = registry.get_flag("assistant")
+        assert flag is not None
+        assert flag.currently_active is False
+
+    def test_effective_flags_ignores_org_override_for_non_org_overridable_flag(self) -> None:
+        """FAR-2993: an org override cannot enable the Assistant in the payload.
+
+        ``assistant`` is in ``NON_ORG_OVERRIDABLE_FLAGS``, so ``effective_feature_flags``
+        (the ``GET /plan`` payload) must ignore an org ``feature_overrides`` entry
+        and keep the default-OFF state — otherwise the SPA reports the flag
+        active while the plan-only ``require_feature`` gate answers 402.
+        """
+        ctx = CommunityTier()
+        by_name = {f.name: f.currently_active for f in effective_feature_flags(ctx, {"assistant": True})}
+        assert by_name["assistant"] is False
+        # The plan context itself never saw the override.
+        assert ctx.feature_enabled("assistant") is False
+
+    def test_effective_flags_still_applies_override_for_org_toggleable_default_off_flag(self) -> None:
+        """FAR-2595: the exclusion is assistant-only, not every default-OFF flag.
+
+        A system admin enables ``system_maps`` authoring through the org override
+        and ``GET /plan`` reports it enabled, matching the org-aware gate.
+        """
+        ctx = CommunityTier()
+        by_name = {f.name: f.currently_active for f in effective_feature_flags(ctx, {"system_maps": True})}
+        assert by_name["assistant"] is False
+        assert by_name["system_maps"] is True
 
     def test_effective_flags_without_overrides_returns_full_set(self) -> None:
         ctx = CommunityTier()
