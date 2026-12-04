@@ -130,5 +130,4 @@ bdd/steps/test_stale_jwt_revocation.py:the HITL review enforcement uses a DB-liv
 bdd/steps/test_stale_jwt_revocation.py:the response respects the old role until token refresh
 bdd/steps/test_stale_jwt_revocation.py:this is a documented acceptable gap of up to 15 minutes
 bdd/steps/test_team_membership.py:user "{username}" cannot access team "{team_name}" resources
-bdd/steps/test_view_as_team_non_admin_rejected.py:the view_as_team parameter is ignored
 bdd/steps/test_workflows.py:the signature verifies against the Modulo registry public key

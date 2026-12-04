@@ -344,7 +344,7 @@ describe('useLifecycleMapsStore', () => {
 
     await store.fetchPipelines()
 
-    expect(fetchMock).toHaveBeenCalledWith('/api/v1/pipelines?limit=200', expect.objectContaining({ method: 'GET' }))
+    expect(fetchMock).toHaveBeenCalledWith('/api/v1/pipelines?page_size=100', expect.objectContaining({ method: 'GET' }))
     expect(store.pipelines).toHaveLength(1)
     expect(store.pipelines[0].name).toBe('Deploy')
   })
