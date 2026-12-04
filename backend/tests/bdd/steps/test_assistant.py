@@ -73,6 +73,25 @@ def _make_client(mock_session: Any = None):
     return TestClient(app)
 
 
+@pytest.fixture(autouse=True)
+def _restore_dependency_overrides():
+    """Snapshot/restore ``app.dependency_overrides`` around every scenario.
+
+    ``_make_client`` installs ``get_settings`` / plan / session overrides and
+    the call sites never close the TestClient, so without this teardown they
+    outlive the module and leak into whichever tests run next (the
+    strict-transport gate runs this module together with the assistant unit
+    suites in one process). Snapshot-and-restore rather than a bare clear so a
+    caller-installed override is never destroyed.
+    """
+    from farna.api.main import app
+
+    saved = dict(app.dependency_overrides)
+    yield
+    app.dependency_overrides.clear()
+    app.dependency_overrides.update(saved)
+
+
 # ── Real-route harness helpers ───────────────────────────────────────────
 #
 # These drive the REAL production route objects (farna.api.main.app +

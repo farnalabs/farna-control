@@ -33,7 +33,8 @@ from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.auth.jwt import CLIENT_KIND_BROWSER, create_access_token
 from farna.core.demo import DEMO_ORG_ROLE
-from farna.core.feature_flags import CommunityTier
+from farna.core.feature_flags import CommunityTier, LicenseKeyTier
+from farna.core.license import LicenseData
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
 
@@ -194,6 +195,71 @@ def test_enabled_plan_lifts_the_gate_on_the_admin_assistant_config_route(db: Asy
     response = _request("admin", "GET", _ADMIN_CONFIG)
 
     assert response.status_code == 200, response.text
+
+
+def test_default_org_gets_402_on_the_me_assistant_skills_get(db: AsyncMock) -> None:
+    """The READ routes carry the gate too, not only the mutating ones.
+
+    ``permission_gated_router`` gates only mutating methods, so before FAR-2993
+    the ``/me/assistant/*`` GETs stayed reachable for any authenticated viewer
+    even with the assistant disabled. The plan-only feature gate now guards
+    every route in the surface.
+    """
+    response = _request("viewer", "GET", "/api/v1/me/assistant/skills")
+
+    body = response.json()
+    assert response.status_code == 402, response.text
+    assert body["type"].endswith(":feature_required")
+    assert body["instance"] == "assistant"
+    assert body["status"] == 402
+
+
+def test_default_org_gets_402_on_the_me_assistant_context_sources_get(db: AsyncMock) -> None:
+    response = _request("viewer", "GET", "/api/v1/me/assistant/context-sources")
+
+    body = response.json()
+    assert response.status_code == 402, response.text
+    assert body["type"].endswith(":feature_required")
+    assert body["instance"] == "assistant"
+    assert body["status"] == 402
+
+
+def _license_with_assistant() -> LicenseData:
+    return LicenseData(
+        tier="team",
+        features=["assistant"],
+        expires_at="",
+        org_id=str(_ORG_ID),
+        raw_payload={},
+        raw_key="k",
+    )
+
+
+def test_assistant_stays_inactive_in_the_plan_payload_under_a_licence_and_org_override(db: AsyncMock) -> None:
+    """A licence naming ``assistant`` and an org override must both be ignored.
+
+    FAR-2993: the assistant is an Alpha-scope hard disable, not a commercial
+    flag, so the plan payload must agree with the plan-only gate even when the
+    licence lists it or the org stored ``{"assistant": true}``.
+    """
+    org = SimpleNamespace(
+        id=_ORG_ID,
+        name="Test Org",
+        settings_json={"feature_overrides": {"assistant": True}},
+        daily_spend_limit=None,
+    )
+    plan_ctx = LicenseKeyTier(_license_with_assistant())
+    with (
+        patch("farna.api.routes.viewmodel.set_rls_org", new_callable=AsyncMock),
+        patch("farna.api.routes.viewmodel.set_rls_user_context", new_callable=AsyncMock),
+        patch("farna.api.routes.viewmodel.get_organisation", AsyncMock(return_value=org)),
+        patch("farna.api.routes.viewmodel.resolve_plan_context", AsyncMock(return_value=plan_ctx)),
+    ):
+        response = _request("runner", "GET", "/api/v1/plan")
+
+    assert response.status_code == 200, response.text
+    by_name = {flag["name"]: flag for flag in response.json()["flags"]}
+    assert by_name["assistant"]["currently_active"] is False
 
 
 def test_org_override_does_not_enable_the_assistant(db: AsyncMock) -> None:
