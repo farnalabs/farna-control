@@ -154,6 +154,28 @@ def test_evaluate_admits_a_covering_approval(monkeypatch) -> None:
     assert state == "admit"
 
 
+def test_evaluate_skips_a_held_pr_before_any_network_read(monkeypatch) -> None:
+    """A hold label must block admission even when every other gate would admit.
+
+    The eligibility gate only asks whether ANY PR is worth a train, so a held PR
+    could otherwise be admitted on a tick another PR made eligible. This also
+    asserts the check short-circuits before the per-PR ``gh`` reads.
+    """
+
+    def _explode(*_args, **_kwargs):
+        raise AssertionError("a held PR must not reach same_repo/gh reads")
+
+    monkeypatch.setattr(admit, "same_repo_ok", _explode)
+    monkeypatch.setattr(admit, "_gh_json", _explode)
+    state, detail = admit.evaluate(
+        "owner/name",
+        {"number": 1, "baseRefName": "main", "labels": [{"name": "manual-delivery"}]},
+        admit._utc_now(),
+    )
+    assert state == "skip"
+    assert "hold label" in detail
+
+
 def test_evaluate_skips_a_stale_approval_even_when_commit_id_equals_head(monkeypatch, capsys) -> None:
     """FAR-2871: the merge step would refuse it, so it must not take a train slot."""
     state, detail = _evaluate_approved_pr(monkeypatch, commit_date="2026-11-28T09:11:43Z")

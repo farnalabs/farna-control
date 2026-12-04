@@ -5,8 +5,8 @@
   "pipelines": [
     {
       "workflow": "merge-queue.yml",
-      "expected_max_silence_minutes": 180,
-      "note": "Merge queue fallback poller. Hourly cron (:07); two intervals (120 min) plus an hour of slack."
+      "expected_max_silence_minutes": 300,
+      "note": "Merge queue fallback poller. Every 2 hours (:07); two intervals (240 min) plus an hour of slack."
     },
     {
       "workflow": "deploy-staleness-check.yml",
@@ -52,6 +52,11 @@
       "workflow": "fast-lane-post-merge-audit.yml",
       "expected_max_silence_minutes": 780,
       "note": "Post-merge audit of the fast lane. Every 6 hours; two intervals (720 min) plus an hour of slack."
+    },
+    {
+      "workflow": "deploy.yml",
+      "expected_max_silence_minutes": 780,
+      "note": "Deploy: Staging + Prod. Every 6 hours (:00); two intervals (720 min) plus an hour of slack."
     },
     {
       "workflow": "main-integration.yml",
