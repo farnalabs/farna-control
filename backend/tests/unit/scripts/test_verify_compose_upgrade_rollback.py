@@ -975,8 +975,11 @@ def test_a_failed_command_redacts_the_cause_it_names(tmp_path: Path) -> None:
 # FAR-3010: the optional API-seeded upgrade rehearsal
 # ---------------------------------------------------------------------------
 
-#: The one admin principal the boot seeder grants the ``admin`` role to (db/seed.py).
-_ADMIN_EMAIL = "admin@modulo.run"
+#: A stand-in admin principal for the scripted fake. The real one is whatever
+#: the boot seeder special-cases (see ``backend/src/farna/db/seed.py``); the fake
+#: never reaches the seeder, so any address works and this one avoids the
+#: retired product name.
+_ADMIN_EMAIL = "rehearsal-admin@farna.test"
 
 
 class ApiRunner:
