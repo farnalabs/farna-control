@@ -17,7 +17,11 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from farna.api.middleware.correlation_id import CorrelationIdMiddleware
-from farna.api.middleware.query_guard import RejectNullByteQueryMiddleware, _carries_null_byte
+from farna.api.middleware.query_guard import (
+    RejectNullByteQueryMiddleware,
+    _carries_null_byte,
+    query_guard_would_reject,
+)
 from farna.api.models.problem import ProblemDetail, ProblemType
 
 # ---------------------------------------------------------------------------
@@ -145,3 +149,18 @@ async def test_the_body_is_never_inspected() -> None:
 
     assert response.status_code == 200
     assert response.json() == {"length": 3}
+
+
+# ---------------------------------------------------------------------------
+# The shared predicate the auth-ordering guard consumes (FAR-2952)
+# ---------------------------------------------------------------------------
+
+
+def test_query_guard_would_reject_mirrors_the_middleware_predicate() -> None:
+    # Non-HTTP scopes (lifespan/websocket) never carry a query string to judge.
+    assert query_guard_would_reject({"type": "lifespan"}) is False
+    # HTTP: reject exactly when the raw query carries a NUL (either spelling).
+    assert query_guard_would_reject({"type": "http", "query_string": b"a=%00"}) is True
+    assert query_guard_would_reject({"type": "http", "query_string": b"a=\x00b"}) is True
+    assert query_guard_would_reject({"type": "http", "query_string": b"a=b"}) is False
+    assert query_guard_would_reject({"type": "http", "query_string": b""}) is False
