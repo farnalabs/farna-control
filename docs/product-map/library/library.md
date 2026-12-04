@@ -124,6 +124,34 @@ Library collections (FAR-760) are authored at `/library/collections/new` and vie
       read/materialization seams are patched (`test_workflows.py`)
       <!-- behaviour: library-11 | tests: backend/tests/bdd/features/workflows/import.feature, backend/tests/bdd/steps/test_workflows.py -->
 
+## Catalogue naming and prerequisites (FAR-2941)
+
+The shipped catalogue is **twelve `library_collection` entries among
+fifty-seven built-in primitives**. Simplest Workflow is a `workflow` primitive,
+not a collection: it is the tutorial and the separate start-here path, never a
+catalogue entry and never part of an install order.
+
+Every collection entry declares its prerequisites in
+`content_json.prerequisites` (`{kind, label}` items: connector, model backend,
+sandbox runner, run input or trigger). Both the collection card and the
+collection detail page render them, so a reader can judge the cost of one entry
+without the catalogue implying a sequence. An absent or malformed list renders
+nothing.
+
+Public numbering is internal only: no card or detail page shows an entry
+number or an internal recipe name, and the raw slug is not rendered on the
+detail page. Names, descriptions and the nested `content_json` copy use buyer
+language. Category-creating entries (Improve the Codebase Continuously, Hunt
+for Bugs Continuously) name their closest comparison and state that they are
+not that shape.
+
+The full decision, including the two superseded legacy names and the
+start-here path, is recorded in `docs/library-catalogue-numbering.md`. The
+counts, prerequisite shape and copy hygiene are pinned by
+`backend/tests/unit/library_service/test_catalogue_naming.py`, with the
+buyer-visible rendering covered by `frontend/src/__tests__/LibraryPrimitiveCard.spec.ts`
+and `frontend/src/__tests__/CollectionDetailView.spec.ts`.
+
 ## Known Gaps
 
 - **Workflow import verifies no Ed25519 signature** – `/api/v1/libraries/import/confirm`

@@ -43,6 +43,17 @@
       {{ prim.description }}
     </p>
 
+    <div v-if="prerequisites.length > 0" class="mb-4" data-testid="library-item-prerequisites">
+      <p class="text-xs font-medium text-foreground mb-1">
+        {{ $t('views.LibraryView.prerequisites') }}
+      </p>
+      <ul class="list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
+        <li v-for="(prerequisite, index) in prerequisites" :key="`${prerequisite.kind}-${index}`">
+          {{ prerequisite.label }}
+        </li>
+      </ul>
+    </div>
+
     <div v-if="showTags" class="flex items-center gap-2 flex-wrap mb-4">
       <span
         v-for="tag in (prim.tags || []).slice(0, 3)"
@@ -96,6 +107,8 @@ import { computed } from 'vue'
 import BaseCard from '../ui/BaseCard.vue'
 import Button from '../ui/Button.vue'
 import ToggleSwitch from '../shared/ToggleSwitch.vue'
+import { readPrerequisites } from './prerequisites'
+import type { LibraryPrerequisite } from './prerequisites'
 
 export interface LibraryPrimitive {
   id: string
@@ -134,6 +147,8 @@ defineEmits<{
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
+
+const prerequisites = computed<LibraryPrerequisite[]>(() => readPrerequisites(props.prim.content_json))
 
 /**
  * Collect the declared node ids, or `null` when the node list is unusable: not

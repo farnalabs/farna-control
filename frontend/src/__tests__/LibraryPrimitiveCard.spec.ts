@@ -14,6 +14,7 @@ const i18n = createI18n({
           preview_badge: 'preview',
            collection_badge: 'Collection',
            no_quality_eval_badge: 'Check, not gate',
+           prerequisites: 'Prerequisites',
            create_pipeline: 'Create Pipeline',
           view_details: 'View Details',
           auto_update: 'Auto update',
@@ -569,5 +570,51 @@ describe('LibraryPrimitiveCard', () => {
     // <button> would not, so this fails if either action regresses.
     expect(wrapper.find('[data-testid="library-create-pipeline"]').classes()).toContain('p-button')
     expect(wrapper.find('[data-testid="library-view-details"]').classes()).toContain('p-button')
+  })
+
+  it('states the entry prerequisites on a collection card (FAR-2941)', () => {
+    const wrapper = mountCard({
+      badge: 'collection',
+      showTags: false,
+      prim: {
+        id: 'collection-1',
+        source: 'farna_control',
+        primitive_type: 'library_collection',
+        name: 'Review Every Pull Request',
+        description: null,
+        tags: ['no-quality-eval', 'review'],
+        forked_from: null,
+        auto_update: false,
+        content_json: {
+          prerequisites: [
+            { kind: 'connector', label: 'GitHub token with review write' },
+            { kind: 'model_backend', label: 'One model backend' },
+          ],
+        },
+      },
+    })
+    const block = wrapper.find('[data-testid="library-item-prerequisites"]')
+    expect(block.exists()).toBe(true)
+    expect(block.text()).toContain('Prerequisites')
+    expect(block.text()).toContain('GitHub token with review write')
+    expect(block.text()).toContain('One model backend')
+  })
+
+  it('renders no prerequisites block when the entry declares none', () => {
+    const wrapper = mountCard({
+      badge: 'collection',
+      prim: {
+        id: 'collection-1',
+        source: 'farna_control',
+        primitive_type: 'library_collection',
+        name: 'No Prerequisites',
+        description: null,
+        tags: [],
+        forked_from: null,
+        auto_update: false,
+        content_json: {},
+      },
+    })
+    expect(wrapper.find('[data-testid="library-item-prerequisites"]').exists()).toBe(false)
   })
 })

@@ -12,7 +12,6 @@
     <div v-else-if="collection" class="max-w-2xl mx-auto mt-6 space-y-4">
       <PageHeader :title="collection.name" :subtitle="$t('views.CollectionDetail.subtitle')" />
       <div class="text-sm text-muted-foreground">
-        @{{ collection.slug }} ·
         {{
           collection.status === 'published'
             ? $t('views.LibraryView.collection_status_published')
@@ -20,6 +19,20 @@
         }}
       </div>
       <p v-if="collection.description" class="text-sm">{{ collection.description }}</p>
+      <div
+        v-if="prerequisites.length > 0"
+        class="rounded-lg border bg-card p-4"
+        data-testid="collection-detail-prerequisites"
+      >
+        <h3 class="text-sm font-medium mb-1">
+          {{ $t('views.CollectionDetail.prerequisites') }}
+        </h3>
+        <ul class="list-disc space-y-1 pl-5 text-sm text-muted-foreground">
+          <li v-for="(prerequisite, index) in prerequisites" :key="`${prerequisite.kind}-${index}`">
+            {{ prerequisite.label }}
+          </li>
+        </ul>
+      </div>
       <div>
         <h3 class="text-sm font-medium mb-1">
           {{ $t('views.LibraryView.collection_manifest_pins') }}
@@ -336,7 +349,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import Button from '../components/ui/Button.vue'
@@ -347,6 +360,7 @@ import DataCard from '../components/ui/DataCard.vue'
 import FormDialog from '../components/shared/FormDialog.vue'
 import SkeletonBlock from '../components/shared/SkeletonBlock.vue'
 import TierBackendMappingFields from '../components/library/TierBackendMappingFields.vue'
+import { readPrerequisites } from '../components/library/prerequisites'
 import {
   type TierBackendMapping,
   suggestTierBackendMapping,
@@ -414,12 +428,14 @@ interface CollectionDetail {
   status: string | null
   description: string | null
   manifest_pins: CollectionPin[] | null
+  content_json?: Record<string, unknown> | null
 }
 
 const route = useRoute()
 const { t } = useI18n()
 
 const collection = ref<CollectionDetail | null>(null)
+const prerequisites = computed(() => readPrerequisites(collection.value?.content_json))
 const installs = ref<CollectionInstall[]>([])
 const loading = ref(true)
 const error = ref<string | null>(null)

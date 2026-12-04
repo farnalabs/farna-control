@@ -95,8 +95,31 @@ describe('CollectionDetailView (FAR-760)', () => {
 
     expect(wrapper.text()).toContain('My Collection')
     expect(wrapper.text()).toContain('my-schema@1.0')
+    // FAR-2941: the raw slug is an internal install key, not buyer-visible.
+    expect(wrapper.text()).not.toContain('@my-collection')
     // Draft status exposes the publish action.
     expect(wrapper.find('[data-testid="collection-publish"]').exists()).toBe(true)
+  })
+
+  it('states the entry prerequisites on the detail page (FAR-2941)', async () => {
+    getMock.mockResolvedValue(makeCollection({
+      content_json: {
+        prerequisites: [
+          { kind: 'connector', label: 'GitHub token with review write' },
+          { kind: 'model_backend', label: 'One model backend per review tier' },
+        ],
+      },
+    }))
+    router.push('/library/collections/col-1')
+    await router.isReady()
+    const wrapper = mount(CollectionDetailView, { global: { plugins: [router] } })
+    await nextTick()
+    await nextTick()
+
+    const block = wrapper.find('[data-testid="collection-detail-prerequisites"]')
+    expect(block.exists()).toBe(true)
+    expect(block.text()).toContain('GitHub token with review write')
+    expect(block.text()).toContain('One model backend per review tier')
   })
 
   it('renders an error when the collection cannot be loaded', async () => {

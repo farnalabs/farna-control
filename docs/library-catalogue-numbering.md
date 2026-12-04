@@ -1,0 +1,108 @@
+# Library catalogue: naming, prerequisites and numbering
+
+This note records the decisions made in the FAR-2941 catalogue naming and
+description pass. It is the reference for anyone editing the built-in library
+seed data, the collection cards or the collection detail page.
+
+## The shipped catalogue
+
+At the time of this pass the built-in set in
+`backend/src/farna/core/library_service/_seed_data.py` is:
+
+- **12 `library_collection` entries** (the Collections tab);
+- **57 built-in primitives in total** across every primitive type.
+
+Simplest Workflow is a `workflow` primitive, not a collection. It is the
+tutorial, the one-credential on-ramp, and it is never counted as a catalogue
+entry.
+
+The counts are pinned by
+`backend/tests/unit/library_service/test_catalogue_naming.py`. The BDD browse
+surface asserts the same total in
+`backend/tests/bdd/features/library/browse.feature`. A change that adds or
+removes a built-in updates the seed data, this note, the plan of record and the
+BDD total in the same change.
+
+## Names and descriptions are the public surface
+
+A collection's `name` and `description` columns are shown on its card and its
+detail page. Its `content_json` is also returned by the library API, so the
+nested `name` and `description` keys are public too. Both copies therefore use
+buyer language:
+
+- no internal recipe numbers ("Entry 2", "Entry 3", "Entry 6");
+- no ticket identifiers;
+- no internal module names such as `branch-fixer`, `risk-tiered-review`,
+  `licence-dependency-gate`, `improve-codebase` or `bug-hunter`.
+
+The internal slug stays a stable API and install key. It is no longer rendered
+on the collection detail page, so it is not part of the buyer-visible surface.
+
+Where a builder entry has superseded a legacy collection for the same job, the
+builder entry carries the catalogue name and the legacy entry keeps a narrower,
+honest name. Today that is:
+
+- pending review: **Review Every Pull Request** (risk-tiered) supersedes the
+  narrower **Quick Pull Request Review for GitHub**;
+- licences: **Block Forbidden Licences and Vulnerable Dependencies** (gate)
+  supersedes the **Licence Compliance Report** (report).
+
+## Prerequisites are part of the entry
+
+Every collection entry declares its prerequisites in
+`content_json.prerequisites`:
+
+```json
+"prerequisites": [
+  {"kind": "connector", "label": "GitHub token with review write"},
+  {"kind": "model_backend", "label": "One model backend"}
+]
+```
+
+- `kind` is a stable machine-readable category: `connector`,
+  `model_backend`, `sandbox_runner`, `run_input` or `trigger`.
+- `label` is the short human-readable requirement shown to the user.
+
+The card (`LibraryPrimitiveCard.vue`) and the collection detail page
+(`CollectionDetailView.vue`) both render the list. An absent or malformed list
+renders nothing, so a newly added entry does not break the page. The list
+states the cost of that one entry; it is never an install order.
+
+The shape is deliberately an extension of `content_json`, not a new database
+column, so no migration is needed and the existing API payload carries it.
+
+## Numbering is internal, and the start-here path is separate
+
+**Decision: public numbering does not follow install order, and no entry card
+carries a number.**
+
+The catalogue is unordered. A reader pulls the entry that matches the job they
+have, and every card states that entry's own prerequisites so the cost is
+visible without implying a sequence.
+
+Internal recipe numbers stay internal, for traceability in the source and in the
+plan of record. They must not appear in the seed name, the description or the
+nested `content_json` copy.
+
+The one ordered path is a tutorial, not a catalogue sequence: **Simplest
+Workflow** is the start-here path, one model backend and no connector, and it
+produces one run that ends in a record. It is a `workflow`, not a collection.
+From there a user picks any catalogue entry; the catalogue itself stays
+unordered.
+
+## Category-creating entries state what they are not
+
+Two entries create a category rather than tracing to a competitor SKU:
+**Improve the Codebase Continuously** and **Hunt for Bugs Continuously**. Their
+descriptions name their closest comparison and say plainly that they are not
+that shape:
+
+- Improve the Codebase Continuously: code-health tools report but change
+  nothing, and autonomous fixers respond to a failure; this changes working
+  code and hands over the record of why.
+- Hunt for Bugs Continuously: static analysis flags risk without reproducing
+  it, and autonomous fixers need a reported failure; this reproduces the bug
+  and shows a failing test before proposing a fix.
+
+`backend/tests/unit/library_service/test_catalogue_naming.py` pins both
+statements so a future copy edit cannot drop them silently.
