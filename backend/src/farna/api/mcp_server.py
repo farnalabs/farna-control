@@ -3927,6 +3927,11 @@ _EXTRACTED_REEXPORTS: dict[str, str] = {
     "_render_snapshot_node_details": "pipelines",
     "resource_pipeline_snapshot_detail": "pipelines",
     "_mask_library_content_for_summary": "library",
+    # FAR-2841: library-bundle onboarding tools live in mcp_tools/library.py.
+    "install_bundle": "library",
+    "preflight_bundle": "library",
+    "get_bundle_install": "library",
+    "grant_bundle_agents": "library",
     "_assert_create_model_backend_provider": "connectors",
     "_apply_model_backend_update": "connectors",
     "_collect_model_backend_updates": "connectors",
