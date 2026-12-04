@@ -44,7 +44,7 @@ bdd:
   - backend/tests/bdd/steps/test_alpha_model_backends.py
 depends-on:
   - feat-auth
-status: partial
+status: covered
 ---
 
 # Model Backend Management
@@ -105,7 +105,7 @@ LangChain `BaseChatModel` internally).
       `ModelBackendBase` contract with configuration validation, health checks,
       error handling and rate limiting (`test_model_backends/*`,
       `model_backends/*.feature`)
-      <!-- behaviour: model-backends-08 | tests: none -->
+      <!-- behaviour: model-backends-08 | tests: backend/tests/unit/model_backends/test_shared.py::test_is_model_backend_base, backend/tests/unit/model_backends/test_openai.py::test_default_base_url_is_none, backend/tests/unit/model_backends/test_anthropic.py::test_anthropic_base_url_constant, backend/tests/unit/model_backends/test_anthropic.py::test_invoke_http_4xx_passes_through, backend/tests/bdd/features/model_backends/configure.feature, backend/tests/bdd/features/model_backends/backend_error_handling.feature, backend/tests/bdd/features/model_backends/health_check.feature -->
 - [x] `POST /api/v1/model-backends/{backend_id}/health-check` re-runs the PRD 8.1 check on
       demand against the decrypted stored credential and persists the result - returning
       `healthy` / `unhealthy` (+ auth-failure detail) / `not_applicable` with `checked_at`,
@@ -163,6 +163,12 @@ LangChain `BaseChatModel` internally).
   MCP can create duplicate names where REST returns 409.
 
 ## QA History
+- 2026-12-04: **Improve Architecture product-map walk** - bound
+  `model-backends-08` to the shared per-provider contract tests
+  (`test_shared.py`, `test_openai.py`, `test_anthropic.py`) and the `configure` /
+  `backend_error_handling` / `health_check` BDD features. No product behaviour
+  changed; the shrink-only baseline and generated unbound report were
+  regenerated.
 - 2026-11-18: **Improve Architecture product-map walk** - closed the untracked
   FAR-2329 MCP management surface: the four model-backend MCP tools and their
   fallback-chain replace/clear contract shipped while neither product-map layer

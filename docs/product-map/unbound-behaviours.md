@@ -10,15 +10,8 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 622 of 932 ticked behaviours (234 node, 146 feature, 242 module strength).
+Bound today: 630 of 932 ticked behaviours (242 node, 146 feature, 242 module strength).
 Weak bindings (module-only): 242. This count is ratcheted shrink-only in the baseline.
-
-## docs/product-map/admin/org.md
-
-Derived status: `partial`
-
-- `org-08` - Frontend renders org settings at `/admin/org` with export, product-analytics
-  - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/admin/product-analytics.md
 
@@ -177,8 +170,6 @@ Derived status: `partial`
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `runs-23` - Every run carries WHERE its work was executed (FAR-1141, ADR-042):
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `runs-27` - The run detail page renders the attempt history
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
 
 ## docs/product-map/configure/assistant.md
 
@@ -275,13 +266,6 @@ Derived status: `partial`
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `mcp-17` - Caller-scoped (`.self` permission-key suffix) MCP tools target the
   - why: behaviour text names no test; only code paths (or nothing) are cited
-
-## docs/product-map/configure/model-backends.md
-
-Derived status: `partial`
-
-- `model-backends-08` - Per-provider adapters (openai, anthropic, and peers) share the
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
 
 ## docs/product-map/core/evidence-store.md
 
@@ -540,10 +524,6 @@ Derived status: `partial`
 
 Derived status: `partial`
 
-- `support-diagnostics-01` - A failed run exposes one canonical support reference built by the shared
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
-- `support-diagnostics-02` - An error group exposes one canonical support reference built by
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
 - `support-diagnostics-10` - Kubernetes / Helm needs no extra install: the same module runs inside the
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
@@ -598,10 +578,6 @@ Derived status: `partial`
 
 - `risk-assessment-01` - The `/risk-assessment` route renders under the RUNS sidebar group;
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `risk-assessment-02` - Facet filters (key prefix, pipeline, time window, action) drive
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
-- `risk-assessment-03` - The pipeline facet loads EVERY selectable pipeline, not just the first
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
 - `risk-assessment-04` - Summary card displays total rows and per-action counts (block, warn,
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `risk-assessment-05` - Sortable table renders evidence rows with timestamp, key, action badge,
@@ -611,8 +587,6 @@ Derived status: `partial`
 
 Derived status: `partial`
 
-- `observability-03` - Error reads and error mutations are separate permissions (FAR-2373 /
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
 - `observability-09` - Frontend views behind the shipped routes render the settings and the admin
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
@@ -856,7 +830,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 234  Feature: 146  Module (weak): 242
+Node: 242  Feature: 146  Module (weak): 242
 
 ### Weak (module-only) bindings
 

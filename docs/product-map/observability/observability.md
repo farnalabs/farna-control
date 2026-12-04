@@ -100,7 +100,7 @@ re-enabling. See FAR-547 (error forwarders) and FAR-543 (browser monitoring)._
       `aria-describedby` help line plus the shared tooltip affordance
       (`api/routes/errors.py`, `AdminErrorDetailView.vue`,
       `__tests__/AdminErrorDetailView.spec.ts`)
-      <!-- behaviour: observability-03 | tests: none -->
+      <!-- behaviour: observability-03 | tests: backend/tests/unit/error_tracking/test_error_dashboard.py::test_viewer_can_list_error_groups, backend/tests/unit/error_tracking/test_error_dashboard.py::test_viewer_can_read_group_detail, backend/tests/unit/error_tracking/test_error_dashboard.py::test_viewer_can_list_error_events, backend/tests/unit/error_tracking/test_error_dashboard.py::test_viewer_patch_is_forbidden_and_never_reaches_the_write, backend/tests/unit/error_tracking/test_error_dashboard.py::test_admin_patch_applies_status_and_assignment, frontend/src/__tests__/AdminErrorDetailView.spec.ts::admin: the write controls stay enabled and the assignee picker loads users (FAR-2374) -->
 - [x] Scheduler-starvation detection (FAR-604):
       `GET /api/v1/errors/scheduler-starvation` surfaces pipelines whose
       unstarted pending runs (`status='pending'`, `started_at IS NULL`) carry a
@@ -222,6 +222,11 @@ re-enabling. See FAR-547 (error forwarders) and FAR-543 (browser monitoring)._
   unit/BDD-verified at the API layer only.
 
 ## QA History
+- 2026-12-04: **Improve Architecture product-map walk** - bound
+  `observability-03` to the viewer/admin permission tests in
+  `test_error_dashboard.py` and the admin write-control spec in
+  `AdminErrorDetailView.spec.ts`. No product behaviour changed; the shrink-only
+  baseline and generated unbound report were regenerated.
 - 2026-10-27: **improve-codebase walk** - closed two untracked shipped
   sub-surfaces and one drifted ingestion claim, each re-verified against the
   code. The ingestion bullet said the public API uses a per-org session-key +
