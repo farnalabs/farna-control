@@ -67,14 +67,38 @@ def get_viewmodel_with_view_as_team(team_name: str, request, ctx) -> None:
     request.node._resp = resp
 
 
+def _bearer_headers(role: str) -> dict[str, str]:
+    """A real access token, signed with the same key the auth-order middleware uses.
+
+    ``session_client`` authenticates through dependency overrides, but the
+    FAR-2952 authentication-ordering middleware is an ASGI layer it cannot
+    override, so an undeclared-parameter request would be refused 401 before
+    reaching the strictness check. Mint a token with the live settings secret so
+    the request is authenticated and the 422 contract is what gets exercised.
+    """
+    from farna.auth.jwt import CLIENT_KIND_BROWSER, create_access_token
+    from farna.settings import get_settings
+
+    token = create_access_token(
+        role or "operator",
+        get_settings().secret_key,
+        organisation_id=str(ORG_ID),
+        account_id=str(uuid.uuid4()),
+        org_role=role or "operator",
+        client_kind=CLIENT_KIND_BROWSER,
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
 @when(parsers.parse('I GET /api/pipelines with view_as_team "{team_name}"'))
 def get_pipelines_with_view_as_team(team_name: str, request, ctx) -> None:
     """Hit the REAL ``GET /api/v1/pipelines`` route with the parameter present.
 
-    The pipelines route does not declare a ``view_as_team`` parameter, so the
-    real FastAPI handler silently ignores it - that is exactly what the
-    scenario asserts (the parameter must never elevate a non-admin into team
-    context on endpoints that do not implement view-as-team).
+    The pipelines route does not declare a ``view_as_team`` parameter, so
+    FAR-2957 rejects it with a typed 422 naming the parameter rather than
+    silently ignoring it. The parameter still can never elevate a non-admin into
+    team context on an endpoint that does not implement view-as-team - the
+    guarantee is now stronger (refused outright).
     """
     ctx_role = ctx.get("auth_role", "")
     auth_role = ctx_role.removeprefix("api_key_") if ctx_role.startswith("api_key_") else ctx_role
@@ -90,6 +114,7 @@ def get_pipelines_with_view_as_team(team_name: str, request, ctx) -> None:
     from tests.bdd.conftest import session_client
 
     with session_client(role=auth_role, shaper=shaper) as client:
+        client.headers.update(_bearer_headers(auth_role))
         resp = client.get(f"/api/v1/pipelines?view_as_team={team_name}")
     request.node._resp = resp
 
@@ -99,6 +124,7 @@ def role_changed(role: str, ctx) -> None:
     ctx["auth_role"] = role
 
 
-@then("the view_as_team parameter is ignored")
-def view_as_team_ignored() -> None:
-    pass
+@then(parsers.parse('the response names the undeclared query parameter "{name}"'))
+def response_names_undeclared(name: str, request) -> None:
+    detail = request.node._resp.json().get("detail", "")
+    assert f"query.{name}:" in detail, f"expected the response to name query.{name}, got {detail!r}"
