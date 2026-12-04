@@ -59,7 +59,7 @@ formatted value columns. All strings are i18n-backed and status regions use
       `frontend/src/views/RiskAssessmentView.vue`,
       `frontend/src/components/risk-assessment/RiskAssessmentFacets.vue`,
       `frontend/src/__tests__/RiskAssessmentView.spec.ts`)
-      <!-- behaviour: risk-assessment-02 | tests: none -->
+      <!-- behaviour: risk-assessment-02 | tests: frontend/src/__tests__/RiskAssessmentView.spec.ts::hydrates filters from the URL and re-affirms the deep link, frontend/src/__tests__/RiskAssessmentView.spec.ts::ignores a non-numeric days query param, frontend/src/__tests__/RiskAssessmentView.spec.ts::drops out-of-contract deep-link values to defaults instead of sending a 422 the retry can never clear, frontend/src/__tests__/RiskAssessmentView.spec.ts::keeps a deep link inside the offered time-window vocabulary round-trippable, frontend/src/__tests__/RiskAssessmentView.spec.ts::ignores non-string query params, frontend/src/__tests__/RiskAssessmentView.spec.ts::writes the applied filters to the URL when the operator applies, frontend/src/__tests__/RiskAssessmentView.spec.ts::exposes every gate action in the facet -->
 - [x] The pipeline facet loads EVERY selectable pipeline, not just the first
       page: the list endpoint ignores ``limit`` and caps ``page_size`` at 100,
       so the view walks the offset pages (``page_size=100``, bounded at 20
@@ -70,7 +70,7 @@ formatted value columns. All strings are i18n-backed and status regions use
       it as complete
       (`frontend/src/views/RiskAssessmentView.vue`,
       `frontend/src/__tests__/RiskAssessmentView.spec.ts`)
-      <!-- behaviour: risk-assessment-03 | tests: none -->
+      <!-- behaviour: risk-assessment-03 | tests: frontend/src/__tests__/RiskAssessmentView.spec.ts::walks every pipeline page so the facet can select pipelines beyond the first page, frontend/src/__tests__/RiskAssessmentView.spec.ts::never publishes a partial pipeline list when a later page fails, frontend/src/__tests__/RiskAssessmentView.spec.ts::labels a truncated pipeline list instead of presenting it as complete, frontend/src/__tests__/RiskAssessmentView.spec.ts::surfaces a pipeline list failure without blocking the projection, frontend/src/__tests__/RiskAssessmentView.spec.ts::surfaces a pipeline problem detail and tolerates a missing items list, frontend/src/__tests__/RiskAssessmentView.spec.ts::tolerates a pipeline response without an items array, frontend/src/__tests__/RiskAssessmentView.spec.ts::reports HTTP 0 when the pipeline request has no response object -->
 - [x] Summary card displays total rows and per-action counts (block, warn,
       continue, escalate) with facet degradation indicator and time window note
       <!-- behaviour: risk-assessment-04 | tests: none -->
@@ -89,6 +89,11 @@ formatted value columns. All strings are i18n-backed and status regions use
 
 ## QA History
 
+- 2026-12-04: **Improve Architecture product-map walk** - bound
+  `risk-assessment-02` and `risk-assessment-03` to `RiskAssessmentView.spec.ts`
+  (deep-link hydration/normalisation, applied-filter writes and the bounded
+  all-pages pipeline facet). No product behaviour changed; the shrink-only
+  baseline and generated unbound report were regenerated.
 - 2026-10-31: **Improve Architecture product-map walk** - fixed MAJOR
   (behavior-adversarial / Lens 9 - *unreachable-in-tested-states retry*): a
   deep link carrying an out-of-contract value (`?days=400`, `?days=-5`,

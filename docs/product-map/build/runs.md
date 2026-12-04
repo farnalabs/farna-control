@@ -453,7 +453,7 @@ larger budget runs nightly in `.github/workflows/lifecycle-stateful-nightly.yml`
       failure degrades to unavailable), a monotonic request id discards a stale
       response when the run id changes mid-flight, and a truncation note appears
       when `total` exceeds the returned items (`RunAttemptHistory.spec.ts`)
-      <!-- behaviour: runs-27 | tests: none -->
+      <!-- behaviour: runs-27 | tests: frontend/src/__tests__/RunAttemptHistory.spec.ts::renders every attempt in order with the terminal reason translated, frontend/src/__tests__/RunAttemptHistory.spec.ts::renders the start time as accessible text with a machine-readable datetime, frontend/src/__tests__/RunAttemptHistory.spec.ts::shows an open attempt as running instead of inventing an end state, frontend/src/__tests__/RunAttemptHistory.spec.ts::shows the model and error code when the attempt carries them, frontend/src/__tests__/RunAttemptHistory.spec.ts::states plainly that an older run has no recorded attempts, frontend/src/__tests__/RunAttemptHistory.spec.ts::renders the unavailable state when the request throws, frontend/src/__tests__/RunAttemptHistory.spec.ts::recovers from a failed fetch when the retry affordance is used, frontend/src/__tests__/RunAttemptHistory.spec.ts::discloses when the attempt list is truncated rather than presenting it as complete, frontend/src/__tests__/RunAttemptHistory.spec.ts::tolerates a payload that omits items and total, frontend/src/__tests__/RunAttemptHistory.spec.ts::renders a dash when an attempt carries no model, frontend/src/__tests__/RunAttemptHistory.spec.ts::ignores a stale success response when the run changes mid-flight, frontend/src/__tests__/RunAttemptHistory.spec.ts::ignores a stale rejection when the run changes mid-flight -->
 - [x] `GET /api/v1/runs/{run_id}/schema-enforcement` returns the run's per-node
       schema enforcement records, gated on the same viewer-level `run.status`
       permission as run detail and attempts
@@ -493,6 +493,11 @@ larger budget runs nightly in `.github/workflows/lifecycle-stateful-nightly.yml`
 
 ## QA History
 
+- 2026-12-04: **Improve Architecture product-map walk** - bound `runs-27` to the
+  `RunAttemptHistory.spec.ts` node tests (ordered attempts and terminal reasons,
+  open-attempt state, unavailable/retry handling, truncation disclosure and the
+  stale-response guards). No product behaviour changed; the shrink-only baseline
+  and generated unbound report were regenerated.
 - 2026-10-29: **Improve Architecture product-map walk** – closed the untracked
   FAR-2050 sub-surface. The durable per-node completion record and the
   deadline re-dispatch gate shipped in PR #2283 with a single

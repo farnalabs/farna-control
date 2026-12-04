@@ -52,7 +52,7 @@ Farnalabs service is contacted.
       (`frontend/src/lib/supportReference.ts`,
       `frontend/src/views/RunDetailView.vue`; `supportReference.spec.ts`,
       `RunDetailShare.spec.ts`, `RunDetailView.spec.ts`)
-      <!-- behaviour: support-diagnostics-01 | tests: none -->
+      <!-- behaviour: support-diagnostics-01 | tests: frontend/src/__tests__/supportReference.spec.ts::carries the FULL run id and the error code for a failed run, frontend/src/__tests__/supportReference.spec.ts::omits the parenthetical name when the pipeline name is unknown, frontend/src/__tests__/supportReference.spec.ts::reads error none for a run that did not fail, frontend/src/__tests__/supportReference.spec.ts::derives the url from the app origin when none is supplied, frontend/src/__tests__/supportReference.spec.ts::drops a duplicate trailing slash from the supplied origin, frontend/src/__tests__/supportReference.spec.ts::omits the url line when no origin is available, frontend/src/__tests__/RunDetailShare.spec.ts::renders the copy support reference button when run loads, frontend/src/__tests__/RunDetailShare.spec.ts::copies the canonical support reference to clipboard on click, frontend/src/__tests__/RunDetailShare.spec.ts::shows Copied! text after clicking share button, frontend/src/__tests__/RunDetailView.spec.ts::copies a support reference containing the full run id and error code, frontend/src/__tests__/RunDetailView.spec.ts::warns when the support reference cannot be written to the clipboard -->
 - [x] An error group exposes one canonical support reference built by
       `buildErrorGroupSupportReference`: group id, fingerprint, level and count,
       plus the source segment only when the caller actually has one (the list
@@ -60,7 +60,7 @@ Farnalabs service is contacted.
       page copy it through the same helper so the two surfaces cannot drift
       (`AdminErrorsView.vue`, `AdminErrorDetailView.vue`; `AdminErrorsView.spec.ts`,
       `AdminErrorDetailView.spec.ts`)
-      <!-- behaviour: support-diagnostics-02 | tests: none -->
+      <!-- behaviour: support-diagnostics-02 | tests: frontend/src/__tests__/supportReference.spec.ts::emits the canonical error-group shape, frontend/src/__tests__/supportReference.spec.ts::omits the source segment when the group has no source, frontend/src/__tests__/AdminErrorsView.spec.ts::copies the canonical support reference for an error-group row (FAR-2304), frontend/src/__tests__/AdminErrorsView.spec.ts::warns and keeps the copy label when the clipboard write fails (FAR-2304), frontend/src/__tests__/AdminErrorsView.spec.ts::clears the copied label after 2s without clobbering a newer row (FAR-2304), frontend/src/__tests__/AdminErrorsView.spec.ts::handles rows with no id or non-canonical field types (FAR-2304), frontend/src/__tests__/AdminErrorDetailView.spec.ts::copies the canonical support reference including the group source (FAR-2304), frontend/src/__tests__/AdminErrorDetailView.spec.ts::offers the support reference in instance scope too (read-only copy), frontend/src/__tests__/AdminErrorDetailView.spec.ts::warns and keeps the copy label when the clipboard write fails (FAR-2304), frontend/src/__tests__/AdminErrorDetailView.spec.ts::has no reference and copies nothing before a group loads (FAR-2304), frontend/src/__tests__/AdminErrorDetailView.spec.ts::omits the source segment when the sample event has no source (FAR-2304) -->
 - [x] `farna-control support` builds the redacted bundle and prints the
       pasteable reference line, the absolute bundle path and byte size, the
       instruction to open the bundle before sending it, and one `missing
@@ -158,6 +158,13 @@ Farnalabs service is contacted.
 
 ## QA History
 
+- 2026-12-04: **Improve Architecture product-map walk** - bound
+  `support-diagnostics-01` and `support-diagnostics-02` to
+  `supportReference.spec.ts`, `RunDetailShare.spec.ts`, `RunDetailView.spec.ts`,
+  `AdminErrorsView.spec.ts` and `AdminErrorDetailView.spec.ts` (canonical run and
+  error-group reference shapes plus the copy and failure affordances on every
+  surface). No product behaviour changed; the shrink-only baseline and generated
+  unbound report were regenerated.
 - 2026-11-19: **Improve Architecture product-map walk** - added this tracker for
   the shipped support-diagnostics surface, which neither product-map layer
   described even though `docs/support.md`, the native CLI, the Compose collector,
