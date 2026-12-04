@@ -85,12 +85,16 @@ releases, and the finalize path still reads it.
 
 ### What it is
 
-Seven built-in library collections carry a provenance header inside their
-`content_json`:
+At the time this migration landed, seven built-in library collections carried
+a provenance header inside their `content_json`:
 
 ```json
 "trust_header": {"source": "modulo", "verified": true}
 ```
+
+The built-in set has grown since. `_seed_data.py` is the source of truth for
+the current count (twelve collections at the FAR-2941 catalogue pass), and
+every one of them carries the header.
 
 The header is not the `library_primitives.source` column. That column already
 holds `farna_control` for built-ins (`_make_native` in
@@ -576,7 +580,7 @@ The first three gates below have shipped; the rest record optional follow-ups.
      `LEGACY_SYNTHETIC_FAILURE_MARKERS == ("modulo_synthetic_failure",)` until
      R3.
    - `NOTIFIER_USER_AGENT == "Farna-Control-Notifier/1.0"`.
-   - The seven built-in collections' `content_json["trust_header"]["source"]`
+   - Every built-in collection's `content_json["trust_header"]["source"]`
      equals the approved value.
    A constant test alone would not catch a change to the read path, so pair it
    with the next item.
