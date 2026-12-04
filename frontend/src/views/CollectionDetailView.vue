@@ -22,7 +22,7 @@
       <DataCard
         v-if="prerequisites.length > 0"
         padding="md"
-        :data-test-id="'collection-detail-prerequisites'"
+        :data-testid="'collection-detail-prerequisites'"
       >
         <h3 class="text-sm font-medium mb-1">
           {{ $t('views.CollectionDetail.prerequisites') }}
