@@ -29,7 +29,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from farna.api.models.problem import ProblemDetail, ProblemType
 
-__all__ = ["RejectNullByteQueryMiddleware"]
+__all__ = ["RejectNullByteQueryMiddleware", "query_guard_would_reject"]
 
 _NULL_BYTE_DETAIL = "The request query string contains a NUL byte, which is not a valid URI character."
 
@@ -53,6 +53,24 @@ def _null_byte_response(scope: Scope) -> Any:
         instance=str(scope.get("path", "")),
         request_id=request_id if isinstance(request_id, str) else None,
     ).to_response()
+
+
+def query_guard_would_reject(scope: Scope) -> bool:
+    """Whether THIS middleware will answer the request itself (FAR-2952).
+
+    Exported so :class:`farna.api.middleware.auth_ordering.AuthenticationOrderMiddleware`
+    can ask "will a request-shape guard answer before the route's auth
+    dependency?" without duplicating the predicate. A second, independently
+    written copy of the rule could drift and quietly reopen the hole this
+    predicate exists to let the auth guard see.
+
+    ``False`` for a non-HTTP scope, for an empty query string and for any query
+    string that carries no NUL byte.
+    """
+    if scope.get("type") != "http":
+        return False
+    raw_query = scope.get("query_string") or b""
+    return bool(raw_query and _carries_null_byte(raw_query))
 
 
 class RejectNullByteQueryMiddleware:
