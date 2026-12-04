@@ -1194,6 +1194,29 @@ class Matrix:
             raise ValidationError("api-list-runs returned a run with no run_id")
         return run_id, run.get("status")
 
+    def _assert_object_readable(
+        self,
+        name: str,
+        path: str,
+        token: str,
+        expected_id: str,
+        *,
+        id_keys: tuple[str, ...] = ("id",),
+    ) -> dict[str, Any]:
+        """GET ``path`` and require the response to carry ``expected_id`` under one of ``id_keys``.
+
+        Extracted from :meth:`_assert_api_state_readable` so the per-object
+        re-read stays a flat sequence of assertions rather than a ladder of
+        boolean branches (keeps it under the Sonar S3776 cognitive-complexity
+        threshold).
+        """
+        _status, body = self._api_json(name, "GET", path, token=token)
+        body = body or {}
+        actual_ids = {str(body.get(key)) for key in id_keys}
+        if expected_id not in actual_ids:
+            raise ValidationError(f"{name} did not return the seeded object {expected_id!r} after the upgrade: {body!r}")
+        return body
+
     def _assert_api_state_readable(self, seeded: dict[str, str]) -> None:
         """Re-read the seeded state by id after the upgrade."""
         email, password = self._seed_admin_credentials()
@@ -1201,34 +1224,23 @@ class Matrix:
         token = (login or {}).get("access_token")
         if not token:
             raise ValidationError("api-login-after-upgrade returned no access_token")
-        _status, me = self._api_json("api-me-after-upgrade", "GET", "/api/v1/auth/me", token=token)
-        if str((me or {}).get("email")) != seeded["email"]:
-            raise ValidationError(f"the seeded admin {seeded['email']!r} is not readable after the upgrade: {me!r}")
-
-        _status, pipeline = self._api_json("api-get-pipeline-after-upgrade", "GET", f"/api/v1/pipelines/{seeded['pipeline_id']}", token=token)
-        if str((pipeline or {}).get("id")) != seeded["pipeline_id"]:
-            raise ValidationError(f"the seeded pipeline {seeded['pipeline_id']} is not readable after the upgrade: {pipeline!r}")
+        self._assert_object_readable("api-me-after-upgrade", "/api/v1/auth/me", token, seeded["email"], id_keys=("email",))
+        pipeline = self._assert_object_readable("api-get-pipeline-after-upgrade", f"/api/v1/pipelines/{seeded['pipeline_id']}", token, seeded["pipeline_id"])
         expected_org = seeded.get("organisation_id")
-        if expected_org and str((pipeline or {}).get("organisation_id")) != expected_org:
+        if expected_org and str(pipeline.get("organisation_id")) != expected_org:
             raise ValidationError(f"the seeded pipeline moved organisation across the upgrade: {pipeline.get('organisation_id')!r} != {expected_org!r}")
-
-        _status, schema = self._api_json("api-get-schema-after-upgrade", "GET", f"/api/v1/schemas/{seeded['schema_id']}", token=token)
-        if str((schema or {}).get("id")) != seeded["schema_id"]:
-            raise ValidationError(f"the seeded schema {seeded['schema_id']} is not readable after the upgrade: {schema!r}")
-
-        _status, run = self._api_json("api-get-run-after-upgrade", "GET", f"/api/v1/runs/{seeded['run_id']}", token=token)
-        if str((run or {}).get("id")) != seeded["run_id"] and str((run or {}).get("run_id")) != seeded["run_id"]:
-            raise ValidationError(f"the seeded run {seeded['run_id']} is not readable after the upgrade: {run!r}")
+        schema = self._assert_object_readable("api-get-schema-after-upgrade", f"/api/v1/schemas/{seeded['schema_id']}", token, seeded["schema_id"])
+        run = self._assert_object_readable("api-get-run-after-upgrade", f"/api/v1/runs/{seeded['run_id']}", token, seeded["run_id"], id_keys=("id", "run_id"))
         self._record_assertion(
             "api-state-readable-assertion",
             json.dumps(
                 {
                     "schema_id": seeded["schema_id"],
-                    "schema_name": (schema or {}).get("name"),
+                    "schema_name": schema.get("name"),
                     "pipeline_id": seeded["pipeline_id"],
-                    "pipeline_name": (pipeline or {}).get("name"),
+                    "pipeline_name": pipeline.get("name"),
                     "run_id": seeded["run_id"],
-                    "run_status": (run or {}).get("status"),
+                    "run_status": run.get("status"),
                 },
                 sort_keys=True,
             ),
