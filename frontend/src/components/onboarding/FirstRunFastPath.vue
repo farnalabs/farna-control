@@ -122,12 +122,62 @@
                 <span class="font-medium">{{ $t('views.OnboardingWizard.first_run_readiness_gate') }}:</span>
                 {{ readinessRunnable ? $t('views.OnboardingWizard.first_run_gate_passed') : $t('views.OnboardingWizard.first_run_gate_blocked') }}
               </p>
-              <p class="mt-1">
+              <!-- FAR-2885 (Markie claim boundary): ``gate_fired`` is the
+                   delivery/idempotency marker, not a policy gate. Show the
+                   row ONLY when it fired; a first run must never read "Not
+                   triggered", and the row is not a check the user passed. -->
+              <p v-if="runRecord?.gate_fired" class="mt-1">
                 <span class="font-medium">{{ $t('views.OnboardingWizard.first_run_runtime_gate') }}:</span>
-                {{ runRecord?.gate_fired ? $t('views.OnboardingWizard.first_run_gate_fired') : $t('views.OnboardingWizard.first_run_gate_not_fired') }}
+                {{ $t('views.OnboardingWizard.first_run_gate_fired') }}
               </p>
               <ul v-if="guardrailEntries.length > 0" class="mt-1 list-disc space-y-1 pl-5 text-muted-foreground">
                 <li v-for="[name, count] in guardrailEntries" :key="name">{{ name }}: {{ count }}</li>
+              </ul>
+            </dd>
+          </DataCard>
+          <DataCard padding="sm" class="sm:col-span-2">
+            <dt class="text-xs uppercase tracking-wide text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_audit_label') }}</dt>
+            <dd class="mt-1 text-sm" data-testid="onboarding-wizard-first-run-audit">
+              <ErrorAlert
+                v-if="runAuditError"
+                :message="$t('views.OnboardingWizard.first_run_audit_error')"
+                retry-test-id="onboarding-wizard-first-run-audit-retry"
+                :on-retry="() => emit('retry-audit')"
+              />
+              <p v-else-if="auditEntries.length === 0" class="text-muted-foreground">
+                {{ $t('views.OnboardingWizard.first_run_audit_none') }}
+              </p>
+              <template v-else>
+                <ul class="space-y-1">
+                  <li v-for="(entry, index) in auditEntries" :key="index" class="flex flex-wrap items-baseline gap-x-2">
+                    <code class="font-mono text-xs">{{ entry.excerpt }}</code>
+                    <span v-if="entry.recorded_at" class="text-xs text-muted-foreground">{{ formatAuditTime(entry.recorded_at) }}</span>
+                    <span class="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_audit_attested') }}</span>
+                  </li>
+                </ul>
+                <p class="mt-1 text-xs text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_audit_hint') }}</p>
+              </template>
+            </dd>
+          </DataCard>
+          <DataCard padding="sm" class="sm:col-span-2">
+            <dt class="text-xs uppercase tracking-wide text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_eval_label') }}</dt>
+            <dd class="mt-1 text-sm" data-testid="onboarding-wizard-first-run-eval">
+              <ErrorAlert
+                v-if="runEvalsError"
+                :message="$t('views.OnboardingWizard.first_run_eval_error')"
+                retry-test-id="onboarding-wizard-first-run-eval-retry"
+                :on-retry="() => emit('retry-evals')"
+              />
+              <p v-else-if="evalResults.length === 0" class="text-muted-foreground">
+                {{ $t('views.OnboardingWizard.first_run_eval_none') }}
+              </p>
+              <ul v-else class="space-y-1">
+                <li v-for="result in evalResults" :key="result.id">
+                  <span class="font-medium">{{ result.passed ? $t('views.OnboardingWizard.first_run_eval_passed') : $t('views.OnboardingWizard.first_run_eval_failed') }}</span>
+                  <span v-if="result.outcome" class="text-muted-foreground"> · {{ result.outcome }}</span>
+                  <span v-if="result.score !== null" class="text-muted-foreground"> · {{ $t('views.OnboardingWizard.first_run_eval_score', { score: result.score }) }}</span>
+                  <span v-if="result.detail" class="mt-0.5 block text-xs text-muted-foreground">{{ result.detail }}</span>
+                </li>
               </ul>
             </dd>
           </DataCard>
@@ -161,6 +211,15 @@
             >
               {{ $t('views.OnboardingWizard.first_run_go_dashboard') }}
             </router-link>
+            <a
+              href="https://farna.dev/control/docs/first-governed-run"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="onboarding-wizard-first-run-walkthrough"
+              class="text-sm text-muted-foreground hover:text-foreground underline"
+            >
+              {{ $t('views.OnboardingWizard.first_run_walkthrough') }}
+            </a>
           </div>
         </div>
       </div>
@@ -250,6 +309,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { components } from '@/lib/api/client'
+import { formatDateLogTimestamp, toDate } from '@/lib/formatDate'
 import BaseCard from '../ui/BaseCard.vue'
 import DataCard from '../ui/DataCard.vue'
 import CardHeader from '../ui/CardHeader.vue'
@@ -263,6 +323,8 @@ type FirstRunPhase = 'idle' | 'creating' | 'running' | 'done' | 'handed_off' | '
 type Readiness = components['schemas']['LibraryReadinessResponse']
 type RunRecord = components['schemas']['RunResponse']
 type RunIo = components['schemas']['RunIOResponse']
+type RunAuditEntry = components['schemas']['RunLogEntryModel']
+type RunEvalResult = components['schemas']['RunEvalResultResponse']
 
 const props = defineProps<{
   modelBackendCheck: ModelBackendCheck
@@ -274,6 +336,10 @@ const props = defineProps<{
   runId: string | null
   runRecord: RunRecord | null
   runIo: RunIo | null
+  runAudit: RunAuditEntry[] | null
+  runAuditError: boolean
+  runEvals: RunEvalResult[] | null
+  runEvalsError: boolean
   starting: boolean
   missingWorkflow: boolean
   error: string | null
@@ -283,6 +349,8 @@ const emit = defineEmits<{
   (e: 'update:spec', value: string): void
   (e: 'run'): void
   (e: 'check-backend'): void
+  (e: 'retry-audit'): void
+  (e: 'retry-evals'): void
   (e: 'exit-full-setup'): void
   (e: 'exit-library'): void
 }>()
@@ -425,4 +493,20 @@ const guardrailEntries = computed<Array<[string, number]>>(() => {
   if (!summary) return []
   return Object.entries(summary).filter(([, count]) => typeof count === 'number')
 })
+
+// FAR-2885: the run's real audit events (attested rows of the run's log
+// projection) and its real eval results. ``null`` means "not loaded / failed",
+// so an empty list is a genuine "none recorded", never a fabricated pass.
+const auditEntries = computed<RunAuditEntry[]>(() => props.runAudit ?? [])
+const evalResults = computed<RunEvalResult[]>(() => props.runEvals ?? [])
+
+/**
+ * Render an audit event timestamp. The audit line is a log timestamp, so this
+ * reuses the shared ``formatDateLogTimestamp`` formatter; an invalid value falls
+ * back to the raw recorded string (via ``toDate``) rather than the shared dash,
+ * so an audit line never hides what the run actually recorded.
+ */
+function formatAuditTime(value: string): string {
+  return toDate(value) ? formatDateLogTimestamp(value) : value
+}
 </script>

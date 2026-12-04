@@ -883,6 +883,10 @@ OWNED_PAGES = {
     "/notifications": "frontend/src/views/NotificationsPage.vue",
     "/onboarding": (
         "frontend/src/views/OnboardingWizard.vue",
+        # FAR-2885: the first-run fast path owns its own evidence surface
+        # (run record, gate, audit line, eval result, walkthrough link), so its
+        # static testids are part of the /onboarding page surface.
+        "frontend/src/components/onboarding/FirstRunFastPath.vue",
         # FAR-2973: the install-time tier -> backend mapping step.
         "frontend/src/components/library/TierBackendMappingFields.vue",
     ),

@@ -62,6 +62,51 @@ const runIo = {
   stderr_total_length: 0,
 }
 
+const runLogs = {
+  run_id: 'run-1',
+  entries: [
+    {
+      run_id: 'run-1',
+      source: 'structured_event',
+      provenance: 'attested',
+      excerpt: 'run_started',
+      recorded_at: '2026-01-01T00:00:00Z',
+    },
+    {
+      run_id: 'run-1',
+      source: 'workspace_log_tail',
+      provenance: 'observed',
+      excerpt: 'agent tail',
+      recorded_at: null,
+    },
+  ],
+}
+
+const runEvals = {
+  items: [
+    {
+      id: 'eval-result-1',
+      run_id: 'run-1',
+      node_id: null,
+      eval_id: 'eval-def-1',
+      outcome: 'pass',
+      passed: true,
+      score: 0.9,
+      detail: null,
+      error_code: null,
+      judge_confidence_kind: null,
+      evaluated_at: '2026-01-01T00:00:00Z',
+      resolution: 'auto',
+      resolution_reason: null,
+      resolved_at: null,
+      resolved_by: null,
+    },
+  ],
+  total: 1,
+  page: 1,
+  page_size: 20,
+}
+
 interface MockOverrides {
   backendsTotal?: number
   backendsDataUndefined?: boolean
@@ -76,6 +121,12 @@ interface MockOverrides {
   runPostError?: boolean
   runIo?: unknown
   runIoError?: boolean
+  runLogs?: unknown
+  runLogsError?: boolean
+  runLogsThrows?: boolean
+  runEvals?: unknown
+  runEvalsError?: boolean
+  runEvalsThrows?: boolean
 }
 
 function mockApi(over: MockOverrides = {}) {
@@ -97,6 +148,16 @@ function mockApi(over: MockOverrides = {}) {
     if (url === '/api/v1/runs/{run_id}/io') {
       if (over.runIoError) return { data: undefined, error: { detail: 'io offline' } }
       return { data: over.runIo ?? runIo, error: undefined }
+    }
+    if (url === '/api/v1/runs/{run_id}/logs') {
+      if (over.runLogsThrows) throw new Error('logs request threw')
+      if (over.runLogsError) return { data: undefined, error: { detail: 'logs offline' } }
+      return { data: over.runLogs ?? runLogs, error: undefined }
+    }
+    if (url === '/api/v1/runs/{run_id}/evals') {
+      if (over.runEvalsThrows) throw new Error('evals request threw')
+      if (over.runEvalsError) return { data: undefined, error: { detail: 'evals offline' } }
+      return { data: over.runEvals ?? runEvals, error: undefined }
     }
     return { data: { items: [] }, error: undefined }
   })
@@ -342,6 +403,128 @@ describe('useFirstRun - fast path to a real run', () => {
     expect(firstRun.phase.value).toBe('idle')
     expect(firstRun.runRecord.value).toBeNull()
     expect(firstRun.runResult.value).toBeNull()
+  })
+})
+
+describe('useFirstRun - first-run evidence (audit line + eval result)', () => {
+  it('reads the run audit events and eval results after a terminal run', async () => {
+    mockApi({ runLogs, runEvals })
+    const firstRun = useFirstRun()
+    await firstRun.startFirstRun('Add a greet function')
+
+    expect(api.GET).toHaveBeenCalledWith('/api/v1/runs/{run_id}/logs', {
+      params: { path: { run_id: 'run-1' } },
+    })
+    expect(api.GET).toHaveBeenCalledWith('/api/v1/runs/{run_id}/evals', {
+      params: { path: { run_id: 'run-1' }, query: { page_size: 20 } },
+    })
+    expect(firstRun.runAudit.value).toHaveLength(1)
+    expect(firstRun.runAudit.value?.[0]?.excerpt).toBe('run_started')
+    expect(firstRun.runEvals.value).toHaveLength(1)
+    expect(firstRun.runEvals.value?.[0]?.passed).toBe(true)
+    expect(firstRun.runAuditError.value).toBe(false)
+    expect(firstRun.runEvalsError.value).toBe(false)
+  })
+
+  it('keeps observed and reported log rows out of the audit line', async () => {
+    mockApi({ runLogs })
+    const firstRun = useFirstRun()
+    await firstRun.startFirstRun('Add a greet function')
+
+    // The projection carries observed (workspace tail) rows too; only the
+    // attested audit events belong on the audit line.
+    expect(firstRun.runAudit.value?.map((entry) => entry.provenance)).toEqual(['attested'])
+    expect(firstRun.runAudit.value?.map((entry) => entry.excerpt)).not.toContain('agent tail')
+  })
+
+  it('treats an empty eval list as no eval attached, not as an error', async () => {
+    mockApi({ runEvals: { items: [], total: 0, page: 1, page_size: 20 } })
+    const firstRun = useFirstRun()
+    await firstRun.startFirstRun('Add a greet function')
+
+    expect(firstRun.runEvals.value).toEqual([])
+    expect(firstRun.runEvalsError.value).toBe(false)
+  })
+
+  it('records an audit read failure instead of fabricating an audit line', async () => {
+    mockApi({ runLogsError: true })
+    const firstRun = useFirstRun()
+    await firstRun.startFirstRun('Add a greet function')
+
+    expect(firstRun.runAuditError.value).toBe(true)
+    expect(firstRun.runAudit.value).toBeNull()
+    // The run record is observed truth and must survive a failed audit read.
+    expect(firstRun.phase.value).toBe('done')
+    expect(firstRun.runRecord.value?.status).toBe('complete')
+  })
+
+  it('records an eval read failure instead of fabricating a pass', async () => {
+    mockApi({ runEvalsError: true })
+    const firstRun = useFirstRun()
+    await firstRun.startFirstRun('Add a greet function')
+
+    expect(firstRun.runEvalsError.value).toBe(true)
+    expect(firstRun.runEvals.value).toBeNull()
+    expect(firstRun.phase.value).toBe('done')
+    expect(firstRun.runRecord.value?.status).toBe('complete')
+  })
+
+  it('reset clears the audit and eval evidence', async () => {
+    mockApi({ runLogs, runEvals })
+    const firstRun = useFirstRun()
+    await firstRun.startFirstRun('Add a greet function')
+    firstRun.reset()
+
+    expect(firstRun.runAudit.value).toBeNull()
+    expect(firstRun.runAuditError.value).toBe(false)
+    expect(firstRun.runEvals.value).toBeNull()
+    expect(firstRun.runEvalsError.value).toBe(false)
+  })
+
+  it('clears the audit and eval error when a retry succeeds', async () => {
+    mockApi({ runLogsError: true, runEvalsError: true })
+    const firstRun = useFirstRun()
+    await firstRun.startFirstRun('Add a greet function')
+    expect(firstRun.runAuditError.value).toBe(true)
+    expect(firstRun.runEvalsError.value).toBe(true)
+
+    mockApi({ runLogs, runEvals })
+    await firstRun.loadRunAudit('run-1')
+    await firstRun.loadRunEvals('run-1')
+
+    expect(firstRun.runAuditError.value).toBe(false)
+    expect(firstRun.runAudit.value).toHaveLength(1)
+    expect(firstRun.runEvalsError.value).toBe(false)
+    expect(firstRun.runEvals.value).toHaveLength(1)
+  })
+
+  it('records an audit read failure when the logs request throws', async () => {
+    mockApi({ runLogsThrows: true })
+    const firstRun = useFirstRun()
+    await firstRun.loadRunAudit('run-1')
+
+    expect(firstRun.runAuditError.value).toBe(true)
+    expect(firstRun.runAudit.value).toBeNull()
+  })
+
+  it('records an eval read failure when the evals request throws', async () => {
+    mockApi({ runEvalsThrows: true })
+    const firstRun = useFirstRun()
+    await firstRun.loadRunEvals('run-1')
+
+    expect(firstRun.runEvalsError.value).toBe(true)
+    expect(firstRun.runEvals.value).toBeNull()
+  })
+
+  it('treats a nullish eval items field as an empty list', async () => {
+    // The projection may omit ``items`` entirely; that is still a genuine
+    // "no eval attached", not a failed read (covers the ``?? []`` fallback).
+    mockApi({ runEvals: { items: null, total: 0, page: 1, page_size: 20 } })
+    const firstRun = useFirstRun()
+    await firstRun.loadRunEvals('run-1')
+
+    expect(firstRun.runEvals.value).toEqual([])
+    expect(firstRun.runEvalsError.value).toBe(false)
   })
 })
 

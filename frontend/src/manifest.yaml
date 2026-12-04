@@ -4936,6 +4936,17 @@ elements:
       - testid: onboarding-wizard-first-run-start
         type: button
         dynamic_testid: false
+      # FAR-2885: the terminal first-run evidence set gains the run's audit line
+      # and eval result, plus the link to the public walkthrough it mirrors.
+      - testid: onboarding-wizard-first-run-audit
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-eval
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-walkthrough
+        type: link
+        dynamic_testid: false
       # FAR-2973: the install-time review tier -> backend mapping step, plus the
       # fix link the readiness panel offers when a tier is left unbound.
       - testid: onboarding-wizard-complete-tier-mapping
