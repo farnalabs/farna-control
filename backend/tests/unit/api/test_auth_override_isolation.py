@@ -1,63 +1,82 @@
-"""Regression pin for auth-dependency isolation between unit tests.
+"""Deterministic regression pin for auth-dependency isolation between unit tests.
 
 The merge train's full backend unit run once answered authenticated route
 requests with ``401 Not authenticated`` when an earlier test on the same xdist
 worker left the process-global ``app.dependency_overrides`` in a state that did
 not authenticate. The guard is the autouse
-``_restore_app_dependency_overrides`` fixture in ``tests/unit/conftest.py``:
-it snapshots the override mapping before each test and restores that baseline
+``_restore_app_dependency_overrides`` fixture in ``tests/unit/conftest.py``: it
+snapshots the override mapping before each test and restores that baseline
 after, discarding anything the test (or its fixtures) left behind.
 
-These two ordered tests pin that contract. The first deliberately installs an
-override and does NOT clean it up, standing in for a leaking sibling test. The
-second asserts the override is gone AND that the affected System Maps list
-request still authenticates and returns 200 - the exact request shape the merge
-train saw 401. Without the autouse restore fixture the first assertion in the
-second test fails; the second test would then observe the leaked override, not
-a clean baseline.
+This pin drives that fixture's generator directly - run setup, install a leaked
+override, advance to teardown - rather than relying on two separate tests
+running in sequence. That distinction matters because CI runs unit tests with
+``-n 2 --dist worksteal``, which can place two sibling tests on different
+workers; an ordered pair would then start the "second" test from a clean
+per-worker baseline and pass even with the restore removed. Driving the
+generator keeps the pin on a single worker and fails without the restore: the
+leaked override survives teardown and replaces the baseline.
 """
 
 from __future__ import annotations
 
 import uuid
-from unittest.mock import AsyncMock
-
-from fastapi.testclient import TestClient
+from collections.abc import Callable, Generator
 
 from farna.api.main import app
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
-from tests.unit.api.test_system_maps_routes import _Harness, _install_overrides
+from tests.unit.conftest import _restore_app_dependency_overrides
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
-_BASE = "/api/v1/system-maps"
 
 
-def test_leaky_sibling_installs_an_override_without_cleaning_up() -> None:
-    """Simulate a leaking test: install an auth override and never remove it."""
-    app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(
-        username="leaked",
+def _principal(username: str) -> AuthenticatedPrincipal:
+    return AuthenticatedPrincipal(
+        username=username,
         organisation_id=_ORG_ID,
         account_id=_USER_ID,
         org_role="viewer",
     )
-    assert get_current_user in app.dependency_overrides
 
 
-def test_restored_baseline_authenticates_the_affected_request() -> None:
-    """The next test must start from the restored baseline, then serve the route."""
-    # The override installed by the previous test must NOT survive here.
-    assert get_current_user not in app.dependency_overrides
+def _raw_fixture() -> Callable[[], Generator[None, None, None]]:
+    """Return the fixture's underlying generator function.
 
-    # The affected request: an authenticated list read must not answer 401 even
-    # though the previous test left the process-global app overridden.
-    harness = _Harness()
-    with harness:
-        _install_overrides(harness)
+    ``@pytest.fixture`` returns a ``FixtureFunctionDefinition`` wrapper that
+    refuses direct calls; the raw generator is exposed as ``__wrapped__`` (or is
+    the object itself on pytest versions that return the function unchanged).
+    """
+    return getattr(  # type: ignore[no-any-return]
+        _restore_app_dependency_overrides,
+        "__wrapped__",
+        _restore_app_dependency_overrides,
+    )
+
+
+def test_teardown_discards_a_leaked_override_and_restores_the_baseline() -> None:
+    """A leaked override must not survive the restore fixture's teardown."""
+    baseline_principal = _principal("baseline")
+
+    def _baseline_override() -> AuthenticatedPrincipal:
+        return baseline_principal
+
+    # Baseline auth state the fixture must restore. Only this key is touched.
+    app.dependency_overrides[get_current_user] = _baseline_override
+    try:
+        fixture = _raw_fixture()()
         try:
-            harness.stub("list_maps_by_org", AsyncMock(return_value=[]))
-            response = TestClient(app).get(_BASE)
-            assert response.status_code == 200, response.text
+            next(fixture)  # setup: snapshot the baseline (including _baseline_override)
+            # Simulate a leaking sibling test: replace the override, never clean up.
+            app.dependency_overrides[get_current_user] = lambda: _principal("leaked")
+            assert app.dependency_overrides[get_current_user] is not _baseline_override
         finally:
-            app.dependency_overrides.clear()
+            next(fixture, None)  # teardown: discard the leaked override, restore baseline
+
+        # The baseline callable is back - the leaked override did not survive.
+        assert app.dependency_overrides[get_current_user] is _baseline_override
+        assert app.dependency_overrides[get_current_user]() is baseline_principal
+    finally:
+        # Remove ONLY the key this test installed (never clear the global map).
+        app.dependency_overrides.pop(get_current_user, None)
