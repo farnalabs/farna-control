@@ -132,6 +132,46 @@
             </dd>
           </DataCard>
           <DataCard padding="sm" class="sm:col-span-2">
+            <dt class="text-xs uppercase tracking-wide text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_audit_label') }}</dt>
+            <dd class="mt-1 text-sm" data-testid="onboarding-wizard-first-run-audit">
+              <p v-if="runAuditError" class="text-muted-foreground">
+                {{ $t('views.OnboardingWizard.first_run_audit_error') }}
+              </p>
+              <p v-else-if="auditEntries.length === 0" class="text-muted-foreground">
+                {{ $t('views.OnboardingWizard.first_run_audit_none') }}
+              </p>
+              <template v-else>
+                <ul class="space-y-1">
+                  <li v-for="(entry, index) in auditEntries" :key="index" class="flex flex-wrap items-baseline gap-x-2">
+                    <code class="font-mono text-xs">{{ entry.excerpt }}</code>
+                    <span v-if="entry.recorded_at" class="text-xs text-muted-foreground">{{ formatAuditTime(entry.recorded_at) }}</span>
+                    <span class="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_audit_attested') }}</span>
+                  </li>
+                </ul>
+                <p class="mt-1 text-xs text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_audit_hint') }}</p>
+              </template>
+            </dd>
+          </DataCard>
+          <DataCard padding="sm" class="sm:col-span-2">
+            <dt class="text-xs uppercase tracking-wide text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_eval_label') }}</dt>
+            <dd class="mt-1 text-sm" data-testid="onboarding-wizard-first-run-eval">
+              <p v-if="runEvalsError" class="text-muted-foreground">
+                {{ $t('views.OnboardingWizard.first_run_eval_error') }}
+              </p>
+              <p v-else-if="evalResults.length === 0" class="text-muted-foreground">
+                {{ $t('views.OnboardingWizard.first_run_eval_none') }}
+              </p>
+              <ul v-else class="space-y-1">
+                <li v-for="result in evalResults" :key="result.id">
+                  <span class="font-medium">{{ result.passed ? $t('views.OnboardingWizard.first_run_eval_passed') : $t('views.OnboardingWizard.first_run_eval_failed') }}</span>
+                  <span v-if="result.outcome" class="text-muted-foreground"> · {{ result.outcome }}</span>
+                  <span v-if="result.score !== null" class="text-muted-foreground"> · {{ $t('views.OnboardingWizard.first_run_eval_score', { score: result.score }) }}</span>
+                  <span v-if="result.detail" class="mt-0.5 block text-xs text-muted-foreground">{{ result.detail }}</span>
+                </li>
+              </ul>
+            </dd>
+          </DataCard>
+          <DataCard padding="sm" class="sm:col-span-2">
             <dt class="text-xs uppercase tracking-wide text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_result_label') }}</dt>
             <dd class="mt-1 whitespace-pre-wrap break-words text-sm" data-testid="onboarding-wizard-first-run-output">
               {{ resultPreview || $t('views.OnboardingWizard.first_run_result_not_reported') }}
@@ -161,6 +201,15 @@
             >
               {{ $t('views.OnboardingWizard.first_run_go_dashboard') }}
             </router-link>
+            <a
+              href="https://farna.dev/control/docs/first-governed-run"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="onboarding-wizard-first-run-walkthrough"
+              class="text-sm text-muted-foreground hover:text-foreground underline"
+            >
+              {{ $t('views.OnboardingWizard.first_run_walkthrough') }}
+            </a>
           </div>
         </div>
       </div>
@@ -263,6 +312,8 @@ type FirstRunPhase = 'idle' | 'creating' | 'running' | 'done' | 'handed_off' | '
 type Readiness = components['schemas']['LibraryReadinessResponse']
 type RunRecord = components['schemas']['RunResponse']
 type RunIo = components['schemas']['RunIOResponse']
+type RunAuditEntry = components['schemas']['RunLogEntryModel']
+type RunEvalResult = components['schemas']['RunEvalResultResponse']
 
 const props = defineProps<{
   modelBackendCheck: ModelBackendCheck
@@ -274,6 +325,10 @@ const props = defineProps<{
   runId: string | null
   runRecord: RunRecord | null
   runIo: RunIo | null
+  runAudit: RunAuditEntry[] | null
+  runAuditError: boolean
+  runEvals: RunEvalResult[] | null
+  runEvalsError: boolean
   starting: boolean
   missingWorkflow: boolean
   error: string | null
@@ -425,4 +480,22 @@ const guardrailEntries = computed<Array<[string, number]>>(() => {
   if (!summary) return []
   return Object.entries(summary).filter(([, count]) => typeof count === 'number')
 })
+
+// FAR-2885: the run's real audit events (attested rows of the run's log
+// projection) and its real eval results. ``null`` means "not loaded / failed",
+// so an empty list is a genuine "none recorded", never a fabricated pass.
+const auditEntries = computed<RunAuditEntry[]>(() => props.runAudit ?? [])
+const evalResults = computed<RunEvalResult[]>(() => props.runEvals ?? [])
+
+/** Render an audit event timestamp without asserting a fixed locale format. */
+function formatAuditTime(value: string): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return date.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
 </script>

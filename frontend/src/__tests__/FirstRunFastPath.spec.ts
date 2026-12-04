@@ -24,6 +24,10 @@ function baseProps(over: Props = {}): Props {
     runId: null,
     runRecord: null,
     runIo: null,
+    runAudit: null,
+    runAuditError: false,
+    runEvals: null,
+    runEvalsError: false,
     starting: false,
     missingWorkflow: false,
     error: null,
@@ -238,6 +242,137 @@ describe('FirstRunFastPath - terminal outcomes', () => {
     expect(wrapper.find('[data-testid="onboarding-wizard-first-run-view-run"]').exists()).toBe(true)
     await wrapper.find('[data-testid="onboarding-wizard-first-run-add-bundle"]').trigger('click')
     expect(wrapper.emitted('exit-library')).toHaveLength(1)
+  })
+})
+
+describe('FirstRunFastPath - first-run evidence (audit line + eval result)', () => {
+  const auditEntry = {
+    run_id: 'run-1',
+    source: 'structured_event',
+    provenance: 'attested',
+    excerpt: 'run_started',
+    recorded_at: '2026-01-01T12:00:00Z',
+  }
+
+  const passingEval = {
+    id: 'eval-result-1',
+    run_id: 'run-1',
+    node_id: null,
+    eval_id: 'eval-def-1',
+    outcome: 'pass',
+    passed: true,
+    score: 0.9,
+    detail: null,
+    error_code: null,
+    judge_confidence_kind: null,
+    evaluated_at: '2026-01-01T12:00:00Z',
+    resolution: 'auto',
+    resolution_reason: null,
+    resolved_at: null,
+    resolved_by: null,
+  }
+
+  it("shows the run's real audit event with its attested provenance", () => {
+    const wrapper = mountFastPath({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: completedRun,
+      runAudit: [auditEntry],
+    })
+
+    const audit = wrapper.find('[data-testid="onboarding-wizard-first-run-audit"]')
+    expect(audit.text()).toContain('run_started')
+    expect(audit.text()).toContain('Attested')
+  })
+
+  it('renders an honest "no audit event" line when the run has none', () => {
+    const wrapper = mountFastPath({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: completedRun,
+      runAudit: [],
+    })
+
+    expect(wrapper.find('[data-testid="onboarding-wizard-first-run-audit"]').text()).toContain(
+      'No audit event recorded for this run.',
+    )
+  })
+
+  it('does not turn a failed audit read into an empty audit line', () => {
+    const wrapper = mountFastPath({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: completedRun,
+      runAudit: null,
+      runAuditError: true,
+    })
+
+    const audit = wrapper.find('[data-testid="onboarding-wizard-first-run-audit"]').text()
+    expect(audit).toContain('The audit line could not be loaded.')
+    expect(audit).not.toContain('No audit event recorded')
+  })
+
+  it('shows a passing eval result', () => {
+    const wrapper = mountFastPath({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: completedRun,
+      runEvals: [passingEval],
+    })
+
+    const result = wrapper.find('[data-testid="onboarding-wizard-first-run-eval"]').text()
+    expect(result).toContain('Passed')
+    expect(result).toContain('Score 0.9')
+  })
+
+  it('shows a failing eval result as failed, never as a pass', () => {
+    const wrapper = mountFastPath({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: completedRun,
+      runEvals: [{ ...passingEval, passed: false, outcome: 'fail', score: 0.1 }],
+    })
+
+    const result = wrapper.find('[data-testid="onboarding-wizard-first-run-eval"]').text()
+    expect(result).toContain('Failed')
+    expect(result).not.toContain('Passed')
+  })
+
+  it('renders an honest "no eval attached" line when the run has none', () => {
+    const wrapper = mountFastPath({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: completedRun,
+      runEvals: [],
+    })
+
+    expect(wrapper.find('[data-testid="onboarding-wizard-first-run-eval"]').text()).toContain(
+      'No eval attached to this run.',
+    )
+  })
+
+  it('does not turn a failed eval read into an empty eval line', () => {
+    const wrapper = mountFastPath({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: completedRun,
+      runEvals: null,
+      runEvalsError: true,
+    })
+
+    const result = wrapper.find('[data-testid="onboarding-wizard-first-run-eval"]').text()
+    expect(result).toContain('The eval result could not be loaded.')
+    expect(result).not.toContain('No eval attached')
+  })
+
+  it('links the public walkthrough from the terminal surface', () => {
+    const wrapper = mountFastPath({ phase: 'done', runId: 'run-1', runRecord: completedRun })
+
+    const link = wrapper.find('[data-testid="onboarding-wizard-first-run-walkthrough"]')
+    expect(link.exists()).toBe(true)
+    expect(link.attributes('href')).toBe('https://farna.dev/control/docs/first-governed-run')
+    expect(link.attributes('target')).toBe('_blank')
+    expect(link.attributes('rel')).toContain('noopener')
   })
 })
 

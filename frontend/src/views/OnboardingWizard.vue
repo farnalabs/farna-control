@@ -569,6 +569,10 @@
       :run-id="firstRunRunId"
       :run-record="firstRunRunRecord"
       :run-io="firstRunIo"
+      :run-audit="firstRunAudit"
+      :run-audit-error="firstRunAuditError"
+      :run-evals="firstRunEvals"
+      :run-evals-error="firstRunEvalsError"
       :starting="firstRunStarting"
       :missing-workflow="firstRunMissingWorkflow"
       :error="firstRunError"
@@ -650,6 +654,10 @@ const {
   runId: firstRunRunId,
   runRecord: firstRunRunRecord,
   runResult: firstRunIo,
+  runAudit: firstRunAudit,
+  runAuditError: firstRunAuditError,
+  runEvals: firstRunEvals,
+  runEvalsError: firstRunEvalsError,
   starting: firstRunStarting,
   checkModelBackend,
   startFirstRun,
