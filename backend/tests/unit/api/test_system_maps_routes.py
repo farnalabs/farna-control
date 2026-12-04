@@ -16,8 +16,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 
 from farna.api.main import app
-from farna.auth.jwt import TenantPrincipal
+from farna.auth.jwt import CLIENT_KIND_BROWSER, TenantPrincipal, create_access_token
 from farna.db.repositories.system_map import SystemMapRepository
+from farna.settings import get_settings
 
 # ─── Test constants ───
 
@@ -32,6 +33,19 @@ _BASE = "/api/v1/system-maps"
 
 
 # ─── Test helpers ───
+
+
+def _bearer_headers() -> dict[str, str]:
+    """A real access token for the auth-ordering layer, which ignores dependency overrides."""
+    token = create_access_token(
+        "test@example.test",
+        get_settings().secret_key,
+        organisation_id=str(_ORG_ID),
+        account_id=str(_USER_ID),
+        org_role="operator",
+        client_kind=CLIENT_KIND_BROWSER,
+    )
+    return {"Authorization": f"Bearer {token}"}
 
 
 def _declared_query_parameters(path: str, method: str = "get") -> set[str]:
@@ -616,6 +630,14 @@ def test_list_system_maps_does_not_declare_include_deleted_and_keeps_live_scope(
     harness.stub("list_maps_by_org", list_maps)
 
     assert "include_deleted" not in _declared_query_parameters(_BASE)
+
+    # FAR-2952 auth-ordering: a real bearer token reaches the auth layer, and
+    # FAR-2957 refuses the undeclared parameter with a 422 before the handler.
+    refused = http.get(_BASE, params={"include_deleted": "true"}, headers=_bearer_headers())
+
+    assert refused.status_code == 422, refused.text
+    assert "include_deleted" in refused.text
+    list_maps.assert_not_awaited()
 
     resp = http.get(_BASE)
 
@@ -1770,6 +1792,18 @@ def test_list_attribution_bindings_does_not_declare_include_deleted_and_keeps_li
     harness.stub("list_attribution_bindings", list_bindings)
 
     assert "include_deleted" not in _declared_query_parameters(f"{_BASE}/{{map_id}}/attribution-bindings")
+
+    # FAR-2952 auth-ordering: a real bearer token reaches the auth layer, and
+    # FAR-2957 refuses the undeclared parameter with a 422 before the handler.
+    refused = http.get(
+        f"{_BASE}/{_MAP_ID}/attribution-bindings",
+        params={"include_deleted": "true"},
+        headers=_bearer_headers(),
+    )
+
+    assert refused.status_code == 422, refused.text
+    assert "include_deleted" in refused.text
+    list_bindings.assert_not_awaited()
 
     resp = http.get(f"{_BASE}/{_MAP_ID}/attribution-bindings")
 
