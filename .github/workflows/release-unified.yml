@@ -5610,7 +5610,10 @@ jobs:
   # (repository secret PYPI_TOKEN) is the working publisher for now. Once a
   # human registers the PyPI trusted publisher for this repo/workflow and the
   # `pypi` environment, remove the `password:` parameter and trusted publishing
-  # works again. Until then this job authenticates with the token.
+  # works again. Until then this job authenticates with the token and produces
+  # NO PEP 740 attestations: with an explicit password the publish action
+  # disables trusted publishing, which attestations require (see the publish
+  # step for details).
   # ---------------------------------------------------------------------------
   publish-pypi:
     name: Publish farna-control to PyPI
@@ -5626,7 +5629,6 @@ jobs:
     environment: pypi
     permissions:
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -5731,15 +5733,18 @@ jobs:
         # for this repository, workflow and `pypi` environment; the OIDC
         # exchange fails as invalid-publisher without that registration. Once
         # the trusted publisher exists, remove `password:` to restore OIDC.
-        # Id-token stays declared for the attestations upload (harmless; the
-        # action skips the PyPI OIDC exchange when a password is supplied).
+        # With an explicit password the action sets TRUSTED_PUBLISHING=false and
+        # ignores `attestations: true`, so attestations are disabled explicitly
+        # (PEP 740 attestations require trusted publishing). Restore
+        # `attestations: true` and `id-token: write` on this job when the
+        # trusted publisher is registered and `password:` is removed.
         # FAR-2802: skip when the check above proved this exact version is
         # already published from this GA tag.
         if: steps.pypi-state.outputs.publish == 'true'
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: backend/dist
-          attestations: true
+          attestations: false
           password: ${{ secrets.PYPI_TOKEN }}
 
   # ---------------------------------------------------------------------------
