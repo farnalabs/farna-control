@@ -150,12 +150,19 @@ def _engine_db_double(chat_session: Any) -> AsyncMock:
     no-op AsyncMocks.
     """
     engine_db = AsyncMock()
+    harden_session_double(engine_db)
     begin_cm = MagicMock()
     begin_cm.__aenter__ = AsyncMock(return_value=None)
     begin_cm.__aexit__ = AsyncMock(return_value=False)
     # begin itself is a sync call that returns an async CM (`async with db.begin()`).
     engine_db.begin = MagicMock(return_value=begin_cm)
     engine_db.get = AsyncMock(return_value=chat_session)
+    # The permission gate's per-request kill-switch read
+    # (``resolve_authz_enforce``) awaits ``session.execute`` and then reads
+    # ``scalar_one_or_none()`` SYNCHRONOUSLY. A bare AsyncMock result makes that
+    # read a never-awaited coroutine; serve the fail-closed "no row -> enforce"
+    # shape (None) as the other session doubles in this module do.
+    engine_db.execute = AsyncMock(return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=None)))
     return engine_db
 
 
