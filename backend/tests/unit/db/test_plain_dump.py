@@ -164,6 +164,40 @@ class TestSharedPipeline:
         assert "sup3r" not in " ".join(seen["argv"])
         assert seen["env"]["PGPASSWORD"] == "sup3r"
 
+    def test_dump_plain_sql_pins_an_exported_snapshot_when_given(self, tmp_path: Path) -> None:
+        """FAR-2949: ``--snapshot=<id>`` makes the dump read the exporter's moment."""
+        output = tmp_path / "database.sql"
+        seen: dict[str, Any] = {}
+
+        def _run(argv: list[str], **kwargs: Any) -> MagicMock:
+            seen["argv"] = argv
+            stdout = kwargs.get("stdout")
+            if stdout is not None:
+                stdout.write(_TRAILER)
+            return MagicMock(returncode=0, stderr=b"")
+
+        with patch.object(plain_dump, "server_guc_names", lambda _url, **_kw: set()), patch("farna.db.plain_dump.subprocess.run", side_effect=_run):
+            dump_plain_sql("postgresql://owner@db:5432/x", output, pg_dump="/usr/bin/pg_dump", snapshot_id="00000003-0000001B-1")
+
+        assert "--snapshot=00000003-0000001B-1" in seen["argv"]
+        assert seen["argv"][-1] == "postgresql://owner@db:5432/x", "the DSN stays last, after the flags"
+
+    def test_dump_plain_sql_omits_the_snapshot_flag_by_default(self, tmp_path: Path) -> None:
+        output = tmp_path / "database.sql"
+        seen: dict[str, Any] = {}
+
+        def _run(argv: list[str], **kwargs: Any) -> MagicMock:
+            seen["argv"] = argv
+            stdout = kwargs.get("stdout")
+            if stdout is not None:
+                stdout.write(_TRAILER)
+            return MagicMock(returncode=0, stderr=b"")
+
+        with patch.object(plain_dump, "server_guc_names", lambda _url, **_kw: set()), patch("farna.db.plain_dump.subprocess.run", side_effect=_run):
+            dump_plain_sql("postgresql://owner@db:5432/x", output, pg_dump="/usr/bin/pg_dump")
+
+        assert not any(arg.startswith("--snapshot=") for arg in seen["argv"])
+
     def test_dump_plain_sql_keeps_a_complete_dump_when_pg_settings_is_unreadable(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
         """S6: the preamble rewrite is a replay aid, not the completeness proof."""
         output = tmp_path / "database.sql"

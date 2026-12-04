@@ -15,9 +15,11 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+from farna.core.continuous_improvement import content as continuous_improvement
 from farna.core.library import branch_fixer
 from farna.core.library import risk_tiered_review as risk_review
 from farna.core.library_service.primitive_types import ENTRY_PRIMITIVE_TYPES
+from farna.core.licence_gate import content as licence_gate
 from farna.core.triage import DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD
 from farna.db.models.library_primitive import LibraryPrimitive
 
@@ -2066,6 +2068,110 @@ _BUILTIN_PRIMITIVES.extend(
             description=branch_fixer.BRANCH_FIXER_COLLECTION["description"],
             content_json=branch_fixer.BRANCH_FIXER_COLLECTION,
             tags=list(branch_fixer.BRANCH_FIXER_COLLECTION["tags"]),
+        ),
+    ]
+)
+
+# ---------------------------------------------------------------------------
+# FAR-2935: Entry 6 — licence and dependency gate
+#
+# Entry 6 already exists as a report with a human gate, but a report cannot
+# block: the scan is not deterministic and there is no policy or waiver record.
+# This entry ships the deterministic scanner half (farna.core.licence_gate):
+# the summary agent only reports the scanner's verdict, the policy is versioned
+# and recorded with every verdict, and the baseline captured at install accepts
+# only the violations that already existed. Installing without explicit
+# operator acceptance writes no baseline and the gate fails closed.
+# ---------------------------------------------------------------------------
+_BUILTIN_PRIMITIVES.extend(
+    [
+        _make_native(
+            pid="00000000-0000-0000-0000-0000000000E0",
+            primitive_type="agent",
+            name=licence_gate.AGENT["name"],
+            slug=licence_gate.AGENT_SLUG,
+            description=licence_gate.AGENT["description"],
+            content_json=licence_gate.AGENT,
+            tags=list(licence_gate.AGENT["tags"]),
+        ),
+        _make_native(
+            pid="00000000-0000-0000-0000-0000000000E1",
+            primitive_type="pipeline_template",
+            name=licence_gate.PIPELINE["name"],
+            slug=licence_gate.PIPELINE_SLUG,
+            description=licence_gate.PIPELINE["description"],
+            content_json=licence_gate.PIPELINE,
+            tags=list(licence_gate.PIPELINE["tags"]),
+        ),
+        _make_native(
+            pid="00000000-0000-0000-0000-0000000000E2",
+            primitive_type="library_collection",
+            name=licence_gate.COLLECTION["name"],
+            slug=licence_gate.COLLECTION_SLUG,
+            description=licence_gate.COLLECTION["description"],
+            content_json=licence_gate.COLLECTION,
+            tags=list(licence_gate.COLLECTION["tags"]),
+        ),
+    ]
+)
+
+# ---------------------------------------------------------------------------
+# FAR-2939: continuous-improvement entries — improve codebase and bug hunter
+#
+# Two catalogue entries, appended without reordering the existing set. Each
+# ships a pipeline template whose weekly cron trigger is present and DISABLED,
+# and each run is deduplicated and covered by the deterministic support in
+# ``farna.core.continuous_improvement``. The bug hunter emits an issue plus a
+# branch, never a pull request; the engine enforces that at the output node.
+# ---------------------------------------------------------------------------
+_CI_IMPROVE_DESCRIPTION = (
+    "Improve the codebase continuously. One small improvement per run, delivered as a pull request with the reasoning, the rejected "
+    "alternatives and the test result attached. At most one finding per run, deduplicated against open pull requests and recent "
+    "runs. Ships a weekly schedule that is present and disabled; enable it and pick the cadence when you trust it."
+)
+_CI_BUG_HUNTER_DESCRIPTION = (
+    "Hunt for bugs continuously. One issue per run, carrying a reproduction, a failing test and a candidate fix on a branch. It never "
+    "opens a pull request: a bug needs triage before it needs code. At most one finding per run, deduplicated against open issues and "
+    "recent runs. Ships a weekly schedule that is present and disabled; enable it and pick the cadence when you trust it."
+)
+
+_BUILTIN_PRIMITIVES.extend(
+    [
+        _make_native(
+            pid="00000000-0000-0000-0000-0000000000F0",
+            primitive_type="pipeline_template",
+            name=continuous_improvement.IMPROVE_CODEBASE_PIPELINE["name"],
+            slug=continuous_improvement.IMPROVE_CODEBASE_PIPELINE_SLUG,
+            description=continuous_improvement.IMPROVE_CODEBASE_PIPELINE["description"],
+            content_json=continuous_improvement.IMPROVE_CODEBASE_PIPELINE,
+            tags=list(continuous_improvement.IMPROVE_CODEBASE_PIPELINE["tags"]),
+        ),
+        _make_native(
+            pid="00000000-0000-0000-0000-0000000000F1",
+            primitive_type="library_collection",
+            name="Improve Codebase",
+            slug=continuous_improvement.ENTRY_IMPROVE_CODEBASE_SLUG,
+            description=_CI_IMPROVE_DESCRIPTION,
+            content_json=continuous_improvement.IMPROVE_CODEBASE_COLLECTION,
+            tags=["library_collection", "improve", "codebase", "continuous-improvement"],
+        ),
+        _make_native(
+            pid="00000000-0000-0000-0000-0000000000F2",
+            primitive_type="pipeline_template",
+            name=continuous_improvement.BUG_HUNTER_PIPELINE["name"],
+            slug=continuous_improvement.BUG_HUNTER_PIPELINE_SLUG,
+            description=continuous_improvement.BUG_HUNTER_PIPELINE["description"],
+            content_json=continuous_improvement.BUG_HUNTER_PIPELINE,
+            tags=list(continuous_improvement.BUG_HUNTER_PIPELINE["tags"]),
+        ),
+        _make_native(
+            pid="00000000-0000-0000-0000-0000000000F3",
+            primitive_type="library_collection",
+            name="Bug Hunter",
+            slug=continuous_improvement.ENTRY_BUG_HUNTER_SLUG,
+            description=_CI_BUG_HUNTER_DESCRIPTION,
+            content_json=continuous_improvement.BUG_HUNTER_COLLECTION,
+            tags=["library_collection", "bug-hunter", "bugs", "continuous-improvement"],
         ),
     ]
 )

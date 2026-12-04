@@ -4130,17 +4130,43 @@ def set_conformance_ctx(
     pipeline_id: Any,
     claimed_guardrails: list[Any] | None = None,
     claims_load_failed: bool = False,
+    run_id: Any = None,
 ) -> None:
     """Set the run-scoped conformance context (executor calls before streaming).
 
     *claimed_guardrails* is the hoisted per-run list of claimed guardrail DTOs
     (computed once by the executor); ``claims_load_failed`` marks a run-start
     load failure so the node gate fails CLOSED rather than skipping claims.
+
+    *run_id* is appended for the continuous-improvement node wrappers (FAR-2939),
+    which record findings and coverage against the run. It is optional and last
+    so every existing positional caller is unchanged; a wrapper that needs it
+    treats its absence as "not in a run" and logs rather than guessing.
     """
-    _conformance_ctx_cv.set((session_factory, org_id, environment_profile_id, pipeline_id, claimed_guardrails, claims_load_failed))
+    _conformance_ctx_cv.set((session_factory, org_id, environment_profile_id, pipeline_id, claimed_guardrails, claims_load_failed, run_id))
+
+
+def get_run_id_from_conformance_ctx() -> Any:
+    """Return the run id from the conformance context, or ``None`` when absent.
+
+    Older contexts (and unit tests that build a six-element tuple) have no
+    run id; the continuous-improvement wrappers then skip persistence with a
+    log rather than fabricating one.
+    """
+    ctx = _conformance_ctx_cv.get()
+    if ctx is None or len(ctx) < 7:
+        return None
+    return ctx[6]
 
 
 def get_conformance_ctx() -> tuple[Any, ...] | None:
+    """Return the run-scoped conformance context, or ``None`` when absent.
+
+    The tuple is ``(session_factory, org_id, environment_profile_id,
+    pipeline_id, claimed_guardrails, claims_load_failed, run_id)``. ``run_id``
+    is the appended seventh slot (FAR-2939); older or partial contexts may
+    carry only the first six elements, so every reader indexes defensively.
+    """
     return _conformance_ctx_cv.get()
 
 
@@ -6976,6 +7002,111 @@ def make_manual_node_fn(
 
     _manual_node.__name__ = f"manual_{node_id}"
     return _manual_node
+
+
+def _licence_gate_input_map(raw_input: Any, key: str, *, required: bool) -> dict[str, str] | None:
+    """Validate a manifest / inventory map from ``run_context.input``."""
+    from farna.core.licence_gate.errors import LicenceGateConfigurationError
+
+    if not isinstance(raw_input, dict):
+        raise LicenceGateConfigurationError("licence gate run input is not an object")
+    value = raw_input.get(key)
+    if value is None and not required:
+        return None
+    if not isinstance(value, dict) or (required and not value):
+        qualifier = "a non-empty" if required else "a"
+        raise LicenceGateConfigurationError(f"licence gate run input '{key}' must be {qualifier} mapping")
+    for entry_key, entry_value in value.items():
+        if not isinstance(entry_key, str) or not isinstance(entry_value, str):
+            raise LicenceGateConfigurationError(f"licence gate run input '{key}' must map strings to strings")
+    return dict(value.items())
+
+
+def _licence_gate_runtime_scope() -> tuple[Any, uuid.UUID, uuid.UUID]:
+    """Resolve the run's session factory, org and pipeline (fail closed).
+
+    Reads slots 0 (session factory), 1 (org) and 3 (pipeline) of the
+    seven-element conformance tuple; the appended ``run_id`` (slot 6) is not
+    used here.
+    """
+    from farna.core.licence_gate.errors import LicenceGateConfigurationError
+
+    ctx = get_conformance_ctx()
+    if ctx is None:
+        raise LicenceGateConfigurationError("licence gate has no run conformance context")
+    session_factory, org_raw, _environment_profile_id, pipeline_raw, *_rest = ctx
+    org_id = _parse_uuid_opt(org_raw)
+    pipeline_id = _parse_uuid_opt(pipeline_raw)
+    if session_factory is None or org_id is None or pipeline_id is None:
+        raise LicenceGateConfigurationError("licence gate cannot resolve the run's session, org or pipeline")
+    return session_factory, org_id, pipeline_id
+
+
+def make_licence_gate_fn(
+    node_def: dict[str, Any],
+    *,
+    timeout: float | None = None,
+) -> Any:
+    """Build the deterministic licence-and-dependency gate node (FAR-2935).
+
+    The node reads the manifest snapshot from ``run_context.input``, resolves the
+    pipeline's ``collection_install_id`` (the baseline/waiver scope), runs the
+    deterministic scan + policy + baseline evaluation through
+    :func:`farna.core.licence_gate.baseline.run_gate` (which RECORDS the verdict),
+    and raises when the verdict blocks. It never calls a model: the downstream
+    summary agent is the only model-using node.
+
+    The verdict transaction commits BEFORE a blocking error is raised, so the
+    persisted verdict is the blocking one even though the node/run fails.
+    """
+    node_id = str(node_def["id"])
+    manifest_key = str(node_def.get("manifest_input_key") or "dependency_manifests")
+    inventory_key = str(node_def.get("licence_inventory_input_key") or "licence_inventory")
+
+    @cancellable_node(timeout=timeout, role="context_setter")
+    async def _licence_gate_node(state: dict[str, Any]) -> dict[str, Any]:
+        from farna.core.licence_gate.baseline import run_gate
+        from farna.core.licence_gate.content import VERDICT_INPUT_KEY
+        from farna.core.licence_gate.errors import LicenceGateBlockedError, LicenceGateConfigurationError
+        from farna.db.models.pipeline import Pipeline
+
+        run_context = dict(state.get("run_context") or {})
+        raw_input = run_context.get("input") or {}
+        manifests = _licence_gate_input_map(raw_input, manifest_key, required=True)
+        inventory = _licence_gate_input_map(raw_input, inventory_key, required=False)
+        session_factory, org_id, pipeline_id = _licence_gate_runtime_scope()
+
+        assert manifests is not None  # required=True guarantees a mapping
+
+        async with session_factory() as session, session.begin():
+            await set_rls_org(session, org_id)
+            pipeline = await session.get(Pipeline, pipeline_id)
+            if pipeline is None or pipeline.organisation_id != org_id:
+                raise LicenceGateConfigurationError("licence gate cannot resolve the pipeline in this organisation")
+            install_id = pipeline.collection_install_id
+            if install_id is None:
+                raise LicenceGateConfigurationError("licence gate pipeline is not bound to a collection install, so it has no baseline scope")
+            verdict = await run_gate(
+                session,
+                org_id=org_id,
+                install_id=install_id,
+                manifests=manifests,
+                licence_inventory=inventory,
+            )
+
+        verdict_dict = verdict.to_dict()
+        if verdict.verdict == "fail":
+            # The transaction above committed the blocking verdict.
+            raise LicenceGateBlockedError(verdict_dict)
+        updated_context = {**run_context, VERDICT_INPUT_KEY: verdict_dict}
+        return {
+            "artifacts": [{"node_id": node_id, "status": "completed", "output": verdict_dict}],
+            "output": verdict_dict,
+            "run_context": updated_context,
+        }
+
+    _licence_gate_node.__name__ = f"licence_gate_{node_id}"
+    return _licence_gate_node
 
 
 def _resolve_binding_connector(
@@ -10677,10 +10808,11 @@ def _runner_binding_env_profile_id() -> uuid.UUID | None:
     Read from the run-scoped conformance context (set by the executor via
     ``set_conformance_ctx``). The tuple is
     ``(session_factory, org_id, environment_profile_id, pipeline_id,
-    claimed_guardrails, claims_load_failed)`` — the THIRD slot (index 2)
+    claimed_guardrails, claims_load_failed, run_id)`` — the THIRD slot (index 2)
     carries ``environment_profile_id``, unpacked positionally below with a
-    named local so the slot contract is explicit. Absent context (unit tests,
-    direct dispatch) -> None (no tier refusal applied).
+    named local so the slot contract is explicit. ``run_id`` is the appended
+    seventh slot (FAR-2939); this helper does not read it. Absent context (unit
+    tests, direct dispatch) -> None (no tier refusal applied).
     """
     ctx = get_conformance_ctx()
     if ctx is None or len(ctx) < 3:

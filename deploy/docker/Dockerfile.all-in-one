@@ -4,7 +4,7 @@ FROM node:26-alpine AS frontend-builder
 WORKDIR /app
 COPY frontend/package.json frontend/pnpm-lock.yaml frontend/.npmrc frontend/pnpm-workspace.yaml ./
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
-    npm install -g --ignore-scripts pnpm@12.25.1 && pnpm install --frozen-lockfile --ignore-scripts && \
+    npm install -g --ignore-scripts pnpm@12.26.0 && pnpm install --frozen-lockfile --ignore-scripts && \
     if [ ! -f node_modules/reka-ui/dist/index.d.ts ] && [ -f node_modules/reka-ui/dist/index.d.cts ]; then \
         cp node_modules/reka-ui/dist/index.d.cts node_modules/reka-ui/dist/index.d.ts; \
     fi && \

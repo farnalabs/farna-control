@@ -12,6 +12,10 @@ from farna.db.models.collection_install import CollectionInstall, CollectionInst
 from farna.db.models.composite_template import CompositeTemplate
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.connector_profile import ConnectorProfile
+from farna.db.models.continuous_improvement import (
+    ContinuousImprovementCoverage,
+    ContinuousImprovementFinding,
+)
 from farna.db.models.cost_component import CostComponent, CostComponentKind
 from farna.db.models.daily_run_count import OrgDailyRunCount
 from farna.db.models.environment_profile import EnvironmentProfile
@@ -49,6 +53,11 @@ from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.invitation import Invitation
 from farna.db.models.journey import Journey
 from farna.db.models.library_primitive import LibraryPrimitive
+from farna.db.models.licence_gate import (
+    LicenceGateBaseline,
+    LicenceGateVerdict,
+    LicenceGateWaiver,
+)
 from farna.db.models.lifecycle_map import LifecycleMap
 from farna.db.models.lifecycle_map_stage import LifecycleMapStage
 from farna.db.models.mcp_server import McpServer
@@ -130,6 +139,8 @@ __all__ = [
     "CompositeTemplate",
     "ConnectorInstance",
     "ConnectorProfile",
+    "ContinuousImprovementCoverage",
+    "ContinuousImprovementFinding",
     "CostComponent",
     "CostComponentKind",
     "DeletedDefault",
@@ -155,6 +166,9 @@ __all__ = [
     "Journey",
     "JourneyFact",
     "LibraryPrimitive",
+    "LicenceGateBaseline",
+    "LicenceGateVerdict",
+    "LicenceGateWaiver",
     "LifecycleMap",
     "LifecycleMapStage",
     "McpServer",

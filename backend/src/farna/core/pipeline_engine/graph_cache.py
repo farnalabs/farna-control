@@ -39,6 +39,7 @@ from farna.core.pipeline_engine.jmespath_eval import compile_jmespath, evaluate_
 from farna.core.pipeline_engine.node_runner import (
     make_connector_fn,
     make_hitl_review_fn,
+    make_licence_gate_fn,
     make_manual_node_fn,
     make_node_fn,
     make_router_node_fn,
@@ -160,6 +161,9 @@ _GRAPH_NODE_FIELDS = frozenset(
         "watch_globs",
         "router_config",
         "hitl_config",
+        # FAR-2935: licence-gate node config (run-input key names).
+        "manifest_input_key",
+        "licence_inventory_input_key",
         "policy_gate",
         "fan_out",
         "collect",
@@ -949,7 +953,7 @@ def _make_node_fn(
     max_input_length: int | None = node_def.get("max_input_length")
     token_budget: int | None = node_def.get("token_budget")
 
-    if node_type not in ("agent", "manual", "connector", "dispatch", "sandbox_agent", "router", "hitl"):
+    if node_type not in ("agent", "manual", "connector", "dispatch", "sandbox_agent", "router", "hitl", "licence_gate"):
         raise ValueError(f"Unknown node_type {node_type!r} for node {node_id!r}")
 
     connector_binding = node_def.get("connector_binding")
@@ -976,6 +980,11 @@ def _make_node_fn(
             single_sandbox_node=single_sandbox_node,
             pipeline_stdout_retention_config=pipeline_stdout_retention_config,
         )
+    if node_type == "licence_gate":
+        # FAR-2935: a deterministic, model-free policy gate. It reads the run's
+        # manifest snapshot, evaluates the versioned policy + baseline waivers
+        # (recording the verdict) and raises when the verdict blocks.
+        return make_licence_gate_fn(node_def, timeout=timeout)
     # The ONE routing predicate, shared with ``connector_binding_operation`` /
     # ``node_fires_dispatch_job`` (connectors.base): a binding is routed to the
     # connector unless this node type builds its own node function first
@@ -998,13 +1007,18 @@ def _make_node_fn(
         # (injected at compile time in build_graph_from_json). The gate path is
         # identical to the legacy edge-level HITL gate.
         if node_def.get("agent_id"):
-            return make_node_fn(
+            return _maybe_wrap_continuous_improvement(
+                make_node_fn(
+                    node_def,
+                    role=role,
+                    timeout=timeout,
+                    max_input_length=max_input_length,
+                    token_budget=token_budget,
+                    dag_ancestor_ids=dag_ancestor_ids,
+                ),
                 node_def,
                 role=role,
-                timeout=timeout,
-                max_input_length=max_input_length,
-                token_budget=token_budget,
-                dag_ancestor_ids=dag_ancestor_ids,
+                session_factory=session_factory,
             )
         if connector_binding:
             return make_connector_fn(node_def, timeout=timeout, session_factory=session_factory)
@@ -1016,14 +1030,42 @@ def _make_node_fn(
         return make_manual_node_fn(node_def, timeout=timeout)
     # agent nodes (with or without a frozen agent_id) and connector nodes
     # without a binding default to the general agent node factory.
-    return make_node_fn(
+    return _maybe_wrap_continuous_improvement(
+        make_node_fn(
+            node_def,
+            role=role,
+            timeout=timeout,
+            max_input_length=max_input_length,
+            token_budget=token_budget,
+            dag_ancestor_ids=dag_ancestor_ids,
+        ),
         node_def,
         role=role,
-        timeout=timeout,
-        max_input_length=max_input_length,
-        token_budget=token_budget,
-        dag_ancestor_ids=dag_ancestor_ids,
+        session_factory=session_factory,
     )
+
+
+def _maybe_wrap_continuous_improvement(
+    node_fn: Any,
+    node_def: dict[str, Any],
+    *,
+    role: str | None,
+    session_factory: Callable[..., Any] | None,
+) -> Any:
+    """Wrap a continuous-improvement agent node with its record step (FAR-2939).
+
+    Only the two catalogue pipelines' agent nodes carry these roles, so every
+    other graph is unaffected. The import is lazy to keep the engine's import
+    graph unchanged for the common path.
+    """
+    from farna.core.pipeline_engine.continuous_improvement_nodes import (
+        is_continuous_improvement_role,
+        wrap_continuous_improvement_node,
+    )
+
+    if role is None or not is_continuous_improvement_role(role):
+        return node_fn
+    return wrap_continuous_improvement_node(node_fn, node_def, role=role, session_factory=session_factory)
 
 
 def make_scatter_node_fn(

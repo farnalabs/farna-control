@@ -200,8 +200,11 @@ trust-anchor caveat) are documented in
       there is no single usable period); proration-type invoices mint nothing
       (FAR-2863). A first purchase is marked auto-renewing when the invoice names a
       subscription, under `parent.subscription_details` or the older top-level
-      `subscription` (FAR-2875); its chosen `starts_at` may be up to 90 days after
-      the payment date in Pacific/Auckland, as the checkout counts it (FAR-2876).
+      `subscription` (FAR-2875); its chosen `starts_at` is judged on UTC against a
+      window of one day before to 91 days after the payment date (a one-day
+      tolerance at each end so a buyer in any time zone can pick the dates the
+      checkout offered), and a late payment starts the licence now rather than
+      being refused (FAR-2876).
       A delivery this process recorded while Redis was unavailable stays delivered
       for it after Redis recovers (FAR-2878),
       `checkout.session.completed` is acknowledged but NEVER fulfils (the FAR-180

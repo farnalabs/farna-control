@@ -79,6 +79,7 @@ from farna.core.library_service.install import (
     set_install_tier_backend_mapping,
     template_declares_triggers,
 )
+from farna.core.library_service.preflight import load_install_entities
 from farna.core.library_service.primitive_types import (
     COLLECTION_PIN_TYPES,
     MAX_COLLECTION_PINS,
@@ -149,7 +150,7 @@ from farna.db.crud.rating import (
     submit_rating,
     update_primitive_ratings_aggregate,
 )
-from farna.db.models.collection_install import CollectionInstall, CollectionInstallEntity
+from farna.db.models.collection_install import CollectionInstall
 from farna.db.models.library_primitive import LibraryPrimitive
 from farna.db.models.pipeline_edge import PipelineEdge
 from farna.db.models.team import Team
@@ -3304,12 +3305,48 @@ class CollectionInstallRequest(BaseModel):
     then reported NOT READY naming each unbound tier rather than a tier
     silently falling back to whatever backend its node carries. An unknown tier
     or a blank backend id is refused with 422.
+
+    ``accept_licence_gate_baseline`` is the licence gate entry's EXPLICIT
+    install-time acceptance (FAR-2935). It defaults to false, and the baseline is
+    only captured when the authenticated operator sets it true. When true,
+    ``licence_gate_manifests`` must carry the manifest snapshot being accepted;
+    the installing operator's own account is the baseline owner (identity and
+    timestamp are captured server-side — the body cannot supply an owner). When
+    false or omitted, no baseline is written and the gate fails closed on the
+    existing violations.
     """
 
     tier_backend_mapping: dict[str, str] | None = Field(
         default=None,
         description=_TIER_BACKEND_MAPPING_DESCRIPTION,
     )
+    accept_licence_gate_baseline: bool = Field(
+        default=False,
+        description=("Explicitly accept the licence gate's current violations as the install baseline. The baseline owner is the authenticated operator; false/omitted writes no baseline and the gate fails closed on existing violations."),
+    )
+    licence_gate_manifests: dict[str, str] | None = Field(
+        default=None,
+        description=("The manifest snapshot the baseline accepts: repo-relative manifest path -> file text. Required when accept_licence_gate_baseline is true; the deterministic scanner reads this, never the model."),
+    )
+    licence_gate_licence_inventory: dict[str, str] | None = Field(
+        default=None,
+        description="Optional explicit package -> licence metadata used to resolve the accepted baseline scan.",
+    )
+    licence_gate_baseline_reason: str | None = Field(
+        default=None,
+        description="Why the operator accepts the baseline. Defaults to a standardised acceptance reason.",
+    )
+    licence_gate_baseline_expires_at: datetime | None = Field(
+        default=None,
+        description="When the accepted baseline stops suppressing. Defaults to the policy's baseline window.",
+    )
+
+    @model_validator(mode="after")
+    def _acceptance_requires_manifests(self) -> Self:
+        """Refuse an acceptance with nothing to accept, before any write."""
+        if self.accept_licence_gate_baseline and not self.licence_gate_manifests:
+            raise ValueError("accept_licence_gate_baseline requires a non-empty licence_gate_manifests snapshot")
+        return self
 
 
 class CollectionTierBackendMappingRequest(BaseModel):
@@ -3485,9 +3522,7 @@ async def _load_installed_entities(
     post-transaction call would silently see zero rows on Postgres. Callers
     thread the loaded list into :func:`_install_response`.
     """
-    stmt = select(CollectionInstallEntity).where(CollectionInstallEntity.install_id == install_id).order_by(CollectionInstallEntity.entity_type, CollectionInstallEntity.entity_id)
-    rows = (await session.execute(stmt)).scalars().all()
-    return [{"entity_type": row.entity_type, "entity_id": str(row.entity_id)} for row in rows]
+    return await load_install_entities(session, install_id)
 
 
 @dataclass(frozen=True)
@@ -3586,6 +3621,7 @@ async def _install_collection_in_transaction(
     org_id: uuid.UUID,
     primitive_id: uuid.UUID,
     tier_backend_mapping: dict[str, str] | None = None,
+    licence_gate_baseline: dict[str, Any] | None = None,
 ) -> tuple[CollectionInstall, bool, list[dict[str, Any]], _InstallFacts]:
     """Install a collection and run the post-install gates in one transaction.
 
@@ -3597,6 +3633,9 @@ async def _install_collection_in_transaction(
     ``tier_backend_mapping`` is the caller's optional install-time tier →
     backend binding (FAR-2958), validated and stored by the install service
     inside this transaction with the rest of the install.
+
+    ``licence_gate_baseline`` is the caller's EXPLICIT baseline acceptance
+    (FAR-2935); ``None`` means no acceptance and the gate fails closed.
     """
     async with session.begin():
         await _set_rls_context(session, principal)
@@ -3606,6 +3645,7 @@ async def _install_collection_in_transaction(
             created_by=principal.account_id,
             collection_id=primitive_id,
             tier_backend_mapping=tier_backend_mapping,
+            licence_gate_baseline=licence_gate_baseline,
             viewer_team_id=getattr(principal, "team_id", None),
         )
         install = result.install
@@ -3656,6 +3696,27 @@ async def _install_collection_in_transaction(
     return install, result.already_installed, installed_entities, facts
 
 
+def _licence_gate_baseline_from_request(payload: CollectionInstallRequest | None) -> dict[str, Any] | None:
+    """Build the service's baseline acceptance from the EXPLICIT request flag.
+
+    No flag -> None (no baseline; the gate fails closed). Only
+    ``accept_licence_gate_baseline is True`` produces a config, and the request
+    model has already refused that flag without a manifest snapshot. The owner is
+    never taken from the body: the service resolves the install's ``created_by``
+    (the authenticated operator) to a real human account.
+    """
+    if payload is None or payload.accept_licence_gate_baseline is not True:
+        return None
+    assert payload.licence_gate_manifests is not None  # model validator guarantees this
+    return {
+        "accepted": True,
+        "manifests": payload.licence_gate_manifests,
+        "licence_inventory": payload.licence_gate_licence_inventory,
+        "reason": payload.licence_gate_baseline_reason or "Accepted by the installing operator at install time",
+        "expires_at": payload.licence_gate_baseline_expires_at,
+    }
+
+
 @router.post(
     "/collections/{primitive_id}/install",
     status_code=status.HTTP_201_CREATED,
@@ -3679,12 +3740,20 @@ async def install_collection_endpoint(
     ships the risk-tiered review content (entry 2); the mapping is stored on
     the install record and a partial one makes the install report NOT READY
     naming the unbound tier.
+
+    The body may also carry the licence gate entry's EXPLICIT baseline
+    acceptance (FAR-2935). The baseline is captured only when the authenticated
+    operator sets ``accept_licence_gate_baseline`` true (with the manifest
+    snapshot being accepted); false or omitted writes no baseline and the gate
+    fails closed on existing violations. The baseline owner is the
+    authenticated operator, never a value from the body.
     """
     org_id = _require_organisation_id(principal)
     # FAR-2839: deliberately NOT gated by ``library_collection``. That flag is
     # AUTHORING-ONLY: a shipped, already-published collection must be
     # installable on a default organisation, so install stays ungated.
     tier_backend_mapping = payload.tier_backend_mapping if payload is not None else None
+    licence_gate_baseline = _licence_gate_baseline_from_request(payload)
     try:
         install, already_installed, installed_entities, facts = await _install_collection_in_transaction(
             session,
@@ -3692,6 +3761,7 @@ async def install_collection_endpoint(
             org_id,
             primitive_id,
             tier_backend_mapping,
+            licence_gate_baseline,
         )
     except GitContentRefError as exc:
         _log.warning("install_collection_endpoint: unpinned git-content agent prompt rejected: %s", exc)

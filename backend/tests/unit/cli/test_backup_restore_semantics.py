@@ -91,9 +91,19 @@ def _seed_data_dir(tmp_path: Path) -> Path:
     return data_dir
 
 
+def _null_snapshot_txn(_url: str) -> Any:
+    """A no-op exported-snapshot transaction for the mocked-CLI tests.
+
+    The real one is exercised in ``test_backup_snapshot.py``; these tests mock
+    every database producer, so they must not open a real connection.
+    """
+    return contextlib.nullcontext("00000003-0000001B-1")
+
+
 def _enter_backup_patches(stack: contextlib.ExitStack, lock: MagicMock | None = None) -> None:
     for factory in (
         lambda: patch("farna.cli.backup._print_size"),
+        lambda: patch("farna.cli.backup._export_snapshot_txn", new=_null_snapshot_txn),
         lambda: patch("farna.cli.backup._export_checkpoint_writes_sync", return_value=[]),
         lambda: patch("farna.cli.backup._export_checkpoints_sync", return_value=[]),
         lambda: patch(
@@ -111,7 +121,7 @@ def _enter_backup_patches(stack: contextlib.ExitStack, lock: MagicMock | None = 
         stack.enter_context(patch("farna.cli.backup._acquire_data_lock", return_value=lock))
 
 
-def _write_dump_for(_url: Any, output: Path) -> None:
+def _write_dump_for(_url: Any, output: Path, **_kwargs: Any) -> None:
     # A COMPLETE plain dump: `farna-control backup` now attests dump-time
     # completeness, and restore re-verifies the trailer.
     output.write_bytes(_DUMP_CONTENT.encode("utf-8"))

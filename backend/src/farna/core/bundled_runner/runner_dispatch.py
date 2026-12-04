@@ -33,6 +33,21 @@ and NULL bindings resolve exactly as before.
 E2B keeps its existing path; the adapter only LOUDLY validates legacy
 timeout values for it (:func:`validate_e2b_dispatch_timeout`, GraphValidator
 parity at <=3300, no silent clamp).
+
+Environment contract: the workspace env is assembled by the shared
+:func:`farna.core.pipeline_engine.node_runner._build_sandbox_envs` with the
+SAME precedence as the E2B path (profile/host credentials < per-agent Model
+Backend runner bindings < node ``env_vars_extra``). The bindings are resolved
+through :func:`_sandbox_resolve_runner_bindings` at provision time; dropping
+that layer here silently left an agent with no ``OPENCODE_API_KEY`` (FAR-3003).
+
+Pull-request path limitation (FAR-3003): the shipped ``runner-opencode`` image
+installs ``git``, ``curl``, ``jq`` and ``opencode`` but NOT the GitHub CLI. An
+agent that must open a pull request has to call the GitHub REST API
+(``POST /repos/{owner}/{repo}/pulls``) with a node-supplied token — a
+``GITHUB_TOKEN`` / ``GH_TOKEN`` binding can reach ``GET /user`` successfully —
+rather than assuming ``gh pr create`` exists. Adding ``gh`` to the image is a
+separate, deliberately scoped image change, not something this adapter does.
 """
 
 from __future__ import annotations
@@ -1215,6 +1230,14 @@ async def _resolve_sandbox_envs_with_script_setup(
     budget (raising :class:`ScriptBudgetKilledError` on overrun). EVERY mode
     (script AND llm) issues a run-scoped credential through the
     ``CredentialIssuer`` seam (FAR-1690 A1) and stamps its issuance provenance.
+
+    Per-agent Model Backend credential bindings (FAR-592 / D6) are resolved
+    through the SAME ``_sandbox_resolve_runner_bindings`` seam the E2B path
+    uses, and merged by ``_build_sandbox_envs`` in the shared precedence order
+    (profile/host creds < runner bindings < node ``env_vars_extra``). Without
+    this the bundled runner silently dropped a binding such as
+    ``OPENCODE_API_KEY``, so OpenCode ran with no key and exited 1
+    (FAR-3003).
     """
     from farna.core.credential_issuer import RUN_CREDENTIAL_PROVENANCE_ENV
     from farna.core.pipeline_engine.node_runner import (
@@ -1222,10 +1245,19 @@ async def _resolve_sandbox_envs_with_script_setup(
         _build_sandbox_envs,
         _emit_script_span_event,
         _sandbox_issue_run_credential_for_sandbox,
+        _sandbox_resolve_runner_bindings,
         _sandbox_resolve_secret_ref,
         _sandbox_store_script_lease,
         _sandbox_wallclock_budget_exceeded,
         resolve_env_var_refs,
+    )
+
+    runner_bindings: dict[str, str] = await _sandbox_resolve_runner_bindings(
+        agent_id=_parse_uuid(node_def.get("agent_id")),
+        session_factory=session_factory,
+        org_id=org_id,
+        run_id=run_id,
+        node_id=node_def.get("node_id", ""),
     )
 
     env_vars_extra: dict[str, str] = await resolve_env_var_refs(
@@ -1247,6 +1279,7 @@ async def _resolve_sandbox_envs_with_script_setup(
         input_json=input_json,
         sandbox_mode=sandbox_mode,
         env_vars_extra=env_vars_extra,
+        runner_bindings=runner_bindings,
     )
 
     script_lease_claimed = False

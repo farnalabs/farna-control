@@ -191,10 +191,13 @@ def build_team_payload(
 
     The signer does NOT floor ``starts_at`` at ``now`` (unlike
     ``expires_from``): flooring would silently move a legitimately chosen
-    same-day start into the future. Future-only is enforced where the date
+    same-day start into the future. The window is enforced where the date
     enters the system — the Stripe fulfilment boundary
-    (``core.stripe_fulfilment.resolve_starts_at``) rejects a past date and one
-    more than 90 days ahead rather than clamping either.
+    (``core.stripe_fulfilment.resolve_starts_at``) judges it on UTC. Its strict
+    default (``on_past="keep"``) rejects a past date, while the fulfilment path
+    uses ``on_past="start_now"`` to clamp a past start to the payment instant
+    rather than refuse it; either way a start beyond the 90-day horizon (plus
+    the one-day tolerance) is rejected.
     """
     _validate_term_inputs(renewal_mode, expires_from, starts_at, period_end)
     resolved_org_id = org_id or str(uuid.uuid5(uuid.NAMESPACE_DNS, f"modulo:{org_name}"))

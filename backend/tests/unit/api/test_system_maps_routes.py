@@ -48,6 +48,12 @@ def _bearer_headers() -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def _declared_query_parameters(path: str, method: str = "get") -> set[str]:
+    """Query parameter names the published OpenAPI document declares for one operation."""
+    operation = app.openapi()["paths"][path][method]
+    return {parameter["name"] for parameter in operation.get("parameters", []) if parameter.get("in") == "query"}
+
+
 def _map_row(
     *,
     map_id: uuid.UUID = _MAP_ID,
@@ -609,21 +615,35 @@ def test_list_system_maps_passes_name_to_repository_before_pagination(
     assert resp.json()["items"][0]["name"] == "Matching map"
 
 
-def test_list_system_maps_refuses_undeclared_include_deleted(
+def test_list_system_maps_does_not_declare_include_deleted_and_keeps_live_scope(
     client: tuple[TestClient, _Harness],
 ) -> None:
+    """The list route does not accept `include_deleted` and always reads the live scope.
+
+    FAR-2957 rejects an undeclared query parameter before the route runs, so an
+    authenticated `?include_deleted=true` never reaches the handler. The
+    guarantee that matters is structural: `include_deleted` is not part of the
+    published contract, and the repository is asked for published (live) maps.
+    """
     http, harness = client
     list_maps = AsyncMock(return_value=[])
     harness.stub("list_maps_by_org", list_maps)
 
-    # FAR-2957 makes the OpenAPI document the contract: an undeclared query
-    # parameter is refused before the route runs, so include_deleted can never
-    # widen the live-scope read.
-    resp = http.get(_BASE, params={"include_deleted": "true"}, headers=_bearer_headers())
+    assert "include_deleted" not in _declared_query_parameters(_BASE)
 
-    assert resp.status_code == 422, resp.text
-    assert "include_deleted" in resp.text
+    # FAR-2952 auth-ordering: a real bearer token reaches the auth layer, and
+    # FAR-2957 refuses the undeclared parameter with a 422 before the handler.
+    refused = http.get(_BASE, params={"include_deleted": "true"}, headers=_bearer_headers())
+
+    assert refused.status_code == 422, refused.text
+    assert "include_deleted" in refused.text
     list_maps.assert_not_awaited()
+
+    resp = http.get(_BASE)
+
+    assert resp.status_code == 200, resp.text
+    assert list_maps.await_args.kwargs["published_only"] is True
+    assert "include_deleted" not in list_maps.await_args.kwargs
 
 
 def test_list_system_maps_filters_by_name(client: tuple[TestClient, _Harness]) -> None:
@@ -1755,23 +1775,40 @@ def test_create_attribution_binding_rejects_unmatched_node_pipeline(
     assert "different pipeline" in resp.json()["detail"]
 
 
-def test_list_attribution_bindings_refuses_undeclared_include_deleted(
+def test_list_attribution_bindings_does_not_declare_include_deleted_and_keeps_live_scope(
     client: tuple[TestClient, _Harness],
 ) -> None:
+    """The bindings route does not accept `include_deleted` and always reads the live scope.
+
+    FAR-2957 rejects an undeclared query parameter before the route runs, so an
+    authenticated `?include_deleted=true` never reaches the handler. The
+    guarantee that matters is structural: `include_deleted` is not part of the
+    published contract, and the repository is never asked for soft-deleted
+    bindings (it falls back to its live-scope default).
+    """
     http, harness = client
     harness.stub("get_map_by_id", AsyncMock(return_value=_map_row()))
     list_bindings = AsyncMock(return_value=[])
     harness.stub("list_attribution_bindings", list_bindings)
 
-    resp = http.get(
+    assert "include_deleted" not in _declared_query_parameters(f"{_BASE}/{{map_id}}/attribution-bindings")
+
+    # FAR-2952 auth-ordering: a real bearer token reaches the auth layer, and
+    # FAR-2957 refuses the undeclared parameter with a 422 before the handler.
+    refused = http.get(
         f"{_BASE}/{_MAP_ID}/attribution-bindings",
         params={"include_deleted": "true"},
         headers=_bearer_headers(),
     )
 
-    assert resp.status_code == 422, resp.text
-    assert "include_deleted" in resp.text
+    assert refused.status_code == 422, refused.text
+    assert "include_deleted" in refused.text
     list_bindings.assert_not_awaited()
+
+    resp = http.get(f"{_BASE}/{_MAP_ID}/attribution-bindings")
+
+    assert resp.status_code == 200, resp.text
+    assert "include_deleted" not in list_bindings.await_args.kwargs
 
 
 def test_list_attribution_bindings_returns_list(client: tuple[TestClient, _Harness]) -> None:

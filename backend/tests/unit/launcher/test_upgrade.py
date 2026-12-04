@@ -2804,6 +2804,65 @@ class TestExtractAndVerifyBundle:
         with pytest.raises(UpgradeError, match="is missing"):
             upgrade_module.extract_and_verify_bundle(tarball, staging)
 
+    @staticmethod
+    def _archive_with_python_symlink(tmp_path: Path, linkname: str) -> Path:
+        """Build an archive shaped like the real bundle: a venv interpreter symlink.
+
+        The link is written as a tar ``SYMTYPE`` member so the archive can be
+        built on a host without symlink privileges (the extractor, not the
+        builder, is what is under test).
+        """
+        import io
+        import tarfile as tarfile_mod
+
+        bundle_name = "farna-control-1.0.0-linux-amd64"
+        version_payload = b"bundle-v1.0.0\n"
+        archive_path = tmp_path / f"{bundle_name}.tar.gz"
+        with tarfile_mod.open(archive_path, "w:gz") as archive:
+            root = tarfile_mod.TarInfo(bundle_name)
+            root.type = tarfile_mod.DIRTYPE
+            root.mode = 0o755
+            archive.addfile(root)
+
+            version = tarfile_mod.TarInfo(f"{bundle_name}/VERSION")
+            version.size = len(version_payload)
+            archive.addfile(version, io.BytesIO(version_payload))
+
+            sums_payload = f"{hashlib.sha256(version_payload).hexdigest()}  VERSION\n".encode()
+            sums = tarfile_mod.TarInfo(f"{bundle_name}/SHA256SUMS")
+            sums.size = len(sums_payload)
+            archive.addfile(sums, io.BytesIO(sums_payload))
+
+            runtime_python = tarfile_mod.TarInfo(f"{bundle_name}/runtime/bin/python3.12")
+            runtime_python.size = 0
+            runtime_python.mode = 0o755
+            archive.addfile(runtime_python, io.BytesIO(b""))
+
+            link = tarfile_mod.TarInfo(f"{bundle_name}/backend/.venv/bin/python")
+            link.type = tarfile_mod.SYMTYPE
+            link.linkname = linkname
+            archive.addfile(link)
+        return archive_path
+
+    def test_extract_refuses_absolute_symlink(self, tmp_path: Path) -> None:
+        """FAR-3008: the strict ``data`` filter is the security property - keep it."""
+        archive = self._archive_with_python_symlink(
+            tmp_path,
+            "/home/runner/work/_temp/uv-python-dir/cpython-3.12-linux-x86_64-gnu/bin/python3.12",
+        )
+        with pytest.raises(UpgradeError, match="is a link to an absolute path"):
+            upgrade_module.extract_and_verify_bundle(archive, tmp_path / "staging-absolute")
+
+    def test_extract_accepts_relative_symlink_inside_the_archive(self, tmp_path: Path) -> None:
+        """FAR-3008: the shipped bundle's venv link is relative and stays inside."""
+        if os.name != "posix":
+            pytest.skip("POSIX symlinks")
+        archive = self._archive_with_python_symlink(tmp_path, "../../../runtime/bin/python3.12")
+        extracted = upgrade_module.extract_and_verify_bundle(archive, tmp_path / "staging-relative")
+        interpreter = extracted / "backend/.venv/bin/python"
+        assert interpreter.is_symlink()
+        assert interpreter.resolve() == (extracted / "runtime/bin/python3.12").resolve()
+
 
 class TestVerifyExtractedBundleArtifacts:
     def test_calls_verify_artifacts(self, tmp_path):

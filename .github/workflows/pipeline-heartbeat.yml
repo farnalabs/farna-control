@@ -2,11 +2,11 @@
 # stops firing at all.
 #
 # Why this exists: the estate's fallback pollers were retuned to slow cadences
-# (merge queue hourly, watchdogs hourly or every 2 hours, macOS staple every 3
-# hours - PR #3604) because GitHub demonstrably DROPS high-frequency cron events
-# on busy repositories. Slow pollers are only safe while something notices when
-# a schedule stops firing entirely. This is that thing, and it is what lets the
-# rest stay slow.
+# (merge queue every 2 hours, watchdogs hourly or every 2 hours, macOS staple
+# every 3 hours - PR #3604) because GitHub demonstrably DROPS high-frequency cron
+# events on busy repositories. Slow pollers are only safe while something notices
+# when a schedule stops firing entirely. This is that thing, and it is what lets
+# the rest stay slow.
 #
 # What it does: reads .github/pipeline-heartbeat.json (the declared cadence of
 # every scheduled pipeline) and asks the Actions API for the newest run each

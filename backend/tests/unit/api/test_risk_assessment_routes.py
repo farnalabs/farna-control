@@ -489,6 +489,16 @@ class TestRiskAssessmentNoOutcomeFacet:
         assert resp.status_code == 422, resp.text
         assert "outcome" in resp.text
 
+    def test_outcome_parameter_not_in_openapi(self) -> None:
+        # The route simply doesn't declare an 'outcome' query parameter.
+        # FAR-2957 rejects an undeclared query parameter with a typed 422 before
+        # the route runs, so the request no longer reaches the handler. Assert the
+        # contract directly: the parameter is absent from the published schema.
+        operation = app.openapi()["paths"][_RISK_ASSESSMENT_URL]["get"]
+        declared = {parameter["name"] for parameter in operation.get("parameters", []) if parameter.get("in") == "query"}
+
+        assert "outcome" not in declared
+
 
 def _scalar_result(value: int | None) -> MagicMock:
     result = MagicMock()

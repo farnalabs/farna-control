@@ -639,7 +639,7 @@ def test_resume_guard_rejects_a_missing_ga_tag(tmp_path: Path) -> None:
 
 HELM_STEP = "Push Helm chart to OCI registry"
 PYPI_STEP = "Check whether this version is already published on PyPI"
-PYPI_PUBLISH_STEP = "Publish farna-control via Trusted Publishing"
+PYPI_PUBLISH_STEP = "Publish farna-control to PyPI"
 FREEZE_LIFT_STEP = "Lift release freeze after successful GA publication"
 
 
