@@ -391,6 +391,12 @@ def darwin_only(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "platform", "darwin")
 
 
+def test_launchd_label_is_the_farna_control_namespace() -> None:
+    """FAR-3021: the LaunchAgent label and plist carry the Farna Control name."""
+    assert LAUNCHD_LABEL == "dev.farna.control.launcher"
+    assert LAUNCHD_PLIST_FILENAME == "dev.farna.control.launcher.plist"
+
+
 def test_darwin_install_round_trip(darwin_only: None, tmp_path: Path) -> None:
     executable = _executable(tmp_path)
     unit_path = tmp_path / "LaunchAgents" / LAUNCHD_PLIST_FILENAME

@@ -66,7 +66,7 @@ from farna.launcher.platform import is_windows
 # The published console-script name (also the unit's ExecStart program).
 CONSOLE_SCRIPT_NAME = "modulo"
 UNIT_FILENAME = "modulo.service"
-LAUNCHD_LABEL = "run.modulo.launcher"
+LAUNCHD_LABEL = "dev.farna.control.launcher"
 LAUNCHD_PLIST_FILENAME = f"{LAUNCHD_LABEL}.plist"
 # PID-1 systemd marker; on hosts without it, `systemctl --user` is probed.
 SYSTEMD_MARKER_PATH = Path("/run/systemd/system")

@@ -139,13 +139,13 @@ def test_macos_dmg_contract_structurally_verifies_staging_and_post_mount_gates()
     step, build_run = _native_installer_step()
     plist_script = (REPO_ROOT / "scripts" / "create-macos-info-plist.sh").read_text(encoding="utf-8")
     bundle_script = (REPO_ROOT / "scripts" / "macos" / "build-native-bundle.sh").read_text(encoding="utf-8")
-    icon_path = REPO_ROOT / "scripts" / "macos" / "assets" / "Modulo.svg"
+    icon_path = REPO_ROOT / "scripts" / "macos" / "assets" / "farna-control-icon.svg"
     lines = build_run.splitlines()
 
     assert step["if"] == "${{ env.RUN_NATIVE_BUILD == 'true' }}"
     assert icon_path.is_file()
     assert icon_path.stat().st_size > 0
-    assert "CFBundleIconFile</key><string>Modulo.icns" in plist_script
+    assert "CFBundleIconFile</key><string>FarnaControl.icns" in plist_script
     assert "CFBundleIdentifier</key><string>dev.farna.control<" in plist_script
     assert "CFBundleDisplayName</key><string>Farna Control<" in plist_script
     assert "iconutil --convert icns" in bundle_script
@@ -183,7 +183,7 @@ def test_macos_dmg_contract_structurally_verifies_staging_and_post_mount_gates()
         assert len(matches) == 1, name
         assert attach_index < matches[0]
     assert '[[ -L "$1" && "$(readlink "$1")" == "/Applications" ]]' in build_run
-    assert 'plutil -extract CFBundleIconFile raw -o - "$1" | grep -Fxq Modulo.icns' in build_run
+    assert 'plutil -extract CFBundleIconFile raw -o - "$1" | grep -Fxq FarnaControl.icns' in build_run
 
 
 def test_macos_dmg_contract_structurally_preserves_signing_notarization_and_gatekeeper_order() -> None:
@@ -819,10 +819,10 @@ codesign() {
     return 0
   fi
   if [[ "$calls" -le $(( ${FAKE_CODESIGN_STALLS:-0} + ${FAKE_CODESIGN_FAILURES:-0} )) ]]; then
-    printf 'build/FarnaControl.app/Contents/MacOS/modulo: %s\\n' "${FAKE_CODESIGN_MESSAGE:-}" >&2
+    printf 'build/FarnaControl.app/Contents/MacOS/FarnaControl: %s\\n' "${FAKE_CODESIGN_MESSAGE:-}" >&2
     return "${FAKE_CODESIGN_STATUS:-1}"
   fi
-  printf 'build/FarnaControl.app/Contents/MacOS/modulo: replacing existing signature\\n' >&2
+  printf 'build/FarnaControl.app/Contents/MacOS/FarnaControl: replacing existing signature\\n' >&2
   return 0
 }
 
@@ -1677,7 +1677,7 @@ def test_macos_notarization_fails_loudly_on_a_non_accepted_status(tmp_path: Path
                     "issues": [
                         {
                             "severity": "error",
-                            "path": "Farna Control.app/Contents/MacOS/modulo",
+                            "path": "Farna Control.app/Contents/MacOS/FarnaControl",
                             "message": "The binary is not signed with a valid Developer ID certificate.",
                         }
                     ],
@@ -1911,7 +1911,7 @@ def _macho_app(tmp_path: Path) -> Path:
     runtime = contents / "Resources" / "bundle" / "runtime"
     lib = runtime / "lib"
     files: dict[Path, bytes] = {
-        contents / "MacOS" / "modulo": _THIN_MACHO_ARM64,
+        contents / "MacOS" / "FarnaControl": _THIN_MACHO_ARM64,
         lib / "thread3.0.6" / "libtcl9thread3.0.6.dylib": _THIN_MACHO_ARM64,
         lib / "itcl4.3.8" / "libitcl4.3.8.dylib": _THIN_MACHO_ARM64,
         lib / "python3.12" / "lib-dynload" / "_ssl.cpython-312-darwin.so": _THIN_MACHO_ARM64,
@@ -1961,7 +1961,7 @@ def test_macos_macho_discovery_selects_non_executable_dylibs_and_extension_modul
     assert result.returncode == 0, result.stderr
     selected = set(_relative_lines(result.stdout, app))
     assert selected == {
-        "Contents/MacOS/modulo",
+        "Contents/MacOS/FarnaControl",
         "Contents/Resources/bundle/runtime/lib/thread3.0.6/libtcl9thread3.0.6.dylib",
         "Contents/Resources/bundle/runtime/lib/itcl4.3.8/libitcl4.3.8.dylib",
         "Contents/Resources/bundle/runtime/lib/python3.12/lib-dynload/_ssl.cpython-312-darwin.so",
@@ -3024,7 +3024,7 @@ def test_macos_macho_assertion_logs_its_line_and_fails_on_an_architecture_mismat
 
 # --- FAR-2589 review: a command word glued to its quoted argument ------------
 #
-# `file"${APP_ROOT}/Contents/MacOS/modulo"` (a lost separator) is ONE valid
+# `file"${APP_ROOT}/Contents/MacOS/FarnaControl"` (a lost separator) is ONE valid
 # word, so bash -n and shellcheck both accept it; on the macOS runner it runs a
 # command named `file/.../modulo` and the build dies at its final check. Only a
 # lexical scan catches the class before a runner does.
@@ -3068,10 +3068,10 @@ def test_installer_bash_never_glues_a_command_word_to_its_quoted_argument() -> N
 def test_glued_command_word_scan_flags_the_reviewed_build_script_typo() -> None:
     """Negative control: the exact PR #3291 line is caught; heredoc bodies are not."""
     script = _bundle_build_script()
-    typo = script.replace('file "${APP_ROOT}/Contents/MacOS/modulo"', 'file"${APP_ROOT}/Contents/MacOS/modulo"')
+    typo = script.replace('file "${APP_ROOT}/Contents/MacOS/FarnaControl"', 'file"${APP_ROOT}/Contents/MacOS/FarnaControl"')
     assert typo != script
 
-    assert _glued_command_words(typo) == ['file"${APP_ROOT}/Contents/MacOS/modulo"']
+    assert _glued_command_words(typo) == ['file"${APP_ROOT}/Contents/MacOS/FarnaControl"']
     assert not _glued_command_words("cat <<'PY'\nprint\"x\"\nPY\n")
 
 
@@ -3081,10 +3081,10 @@ def test_macos_bundle_build_ends_with_the_launcher_identity_checks() -> None:
     tail = script[script.index("# END bundle_version_stamp") :].splitlines()[1:5]
 
     assert tail == [
-        'file "${APP_ROOT}/Contents/MacOS/modulo"',
+        'file "${APP_ROOT}/Contents/MacOS/FarnaControl"',
         '"${BUNDLE_ROOT}/pg/bin/postgres" --version',
         '"${BUNDLE_ROOT}/redis/redis-server" --version',
-        '"${APP_ROOT}/Contents/MacOS/modulo" --help >/dev/null',
+        '"${APP_ROOT}/Contents/MacOS/FarnaControl" --help >/dev/null',
     ]
 
 
@@ -3448,3 +3448,59 @@ def test_macos_every_covered_hdiutil_call_site_routes_through_the_retry_helper()
     smoke_body = build_run[build_run.index(trap_line) :]
     offenders = _unwrapped_hdiutil_commands(smoke_body.replace(create_block, ""))
     assert not offenders, offenders
+
+
+# ---------------------------------------------------------------------------
+# FAR-3021: branded icon/background, Finder launch, bytecode seal, Farna
+# Control naming. Structural pins for the workflow and build scripts.
+# ---------------------------------------------------------------------------
+
+
+def test_macos_metadata_names_the_farna_control_bundle_identity() -> None:
+    plist = (REPO_ROOT / "scripts" / "create-macos-info-plist.sh").read_text(encoding="utf-8")
+
+    assert "CFBundleExecutable</key><string>FarnaControl<" in plist
+    assert "CFBundleIconFile</key><string>FarnaControl.icns<" in plist
+    assert "CFBundleIconName</key><string>FarnaControl<" in plist
+
+
+def test_macos_dmg_presents_the_branded_background_before_finder_layout() -> None:
+    _step, build_run = _native_installer_step()
+    lines = build_run.splitlines()
+
+    render_index = next(index for index, line in enumerate(lines) if "qlmanage -t -s 1600" in line)
+    osascript_index = next(index for index, line in enumerate(lines) if 'osascript - "$DMG_STAGING"' in line)
+    assert render_index < osascript_index
+    assert "scripts/macos/assets/dmg-background.svg" in build_run
+    assert 'mv "$DMG_STAGING/.background/dmg-background.svg.png" "$DMG_STAGING/.background/background.png"' in build_run
+    assert '[[ -s "$DMG_STAGING/.background/background.png" ]]' in build_run
+    assert 'set background picture of icon view options of dmgWindow to (item 1 of argv) & "/.background/background.png"' in build_run
+    # The background render must not introduce the forbidden exit between the
+    # AppleScript and the DMG creation.
+    dmg_create = next(index for index, line in enumerate(lines) if "hdiutil_with_resource_busy_retry dmg_create" in line)
+    assert not any("exit 1" in line for line in lines[osascript_index:dmg_create])
+
+
+def test_macos_bundle_purges_bytecode_before_the_version_stamp() -> None:
+    script = _bundle_build_script()
+
+    assert "export PYTHONDONTWRITEBYTECODE=1" in script
+    assert 'putenv("PYTHONDONTWRITEBYTECODE=1")' in script
+    purge = script.index("__pycache__' -prune -exec rm -rf")
+    stamp = script.index("# BEGIN bundle_version_stamp")
+    assert purge < stamp
+    assert "the signed bundle would mutate on first run" in script
+
+
+def test_macos_bundle_seal_is_guarded_before_signing_and_after_first_run() -> None:
+    _step, build_run = _native_installer_step()
+
+    pre_sign = build_run.index("present under the app before signing")
+    discovery = build_run.index("run_pre_smoke nested_binary_discovery")
+    assert pre_sign < discovery
+    assert "-name '*.pyc' -o -name '__pycache__'" in build_run
+    assert 'run_assertion "installed_app_codesign_after_first_run"' in build_run
+    assert 'run_assertion "installed_bundle_has_no_bytecode"' in build_run
+    invalid_negative = build_run.index('run_assertion "invalid_bundled_binary_negative"')
+    post_run = build_run.index('run_assertion "installed_app_codesign_after_first_run"')
+    assert invalid_negative < post_run

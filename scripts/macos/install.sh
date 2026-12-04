@@ -95,7 +95,7 @@ done < <(for candidate in "$MOUNT"/*.app; do [[ -d "$candidate" && ! -L "$candid
 [[ "$app_count" -eq 1 ]] || { echo "ERROR: expected exactly one non-symlink .app bundle on the DMG, found ${app_count}" >&2; exit 1; }
 [[ -d "$APP" && ! -L "$APP" ]] || { echo 'ERROR: DMG does not contain the expected non-symlink .app bundle' >&2; exit 1; }
 codesign --verify --deep --strict "$APP"
-LAUNCHER="$APP/Contents/MacOS/modulo"
+LAUNCHER="$APP/Contents/MacOS/FarnaControl"
 [[ -f "$LAUNCHER" && ! -L "$LAUNCHER" ]] || { echo "ERROR: app bundle is missing its native launcher: $LAUNCHER" >&2; exit 1; }
 LAUNCHER_FILE_OUTPUT="$(file "$LAUNCHER" 2>&1)"
 case "$LAUNCHER_FILE_OUTPUT" in
@@ -115,7 +115,19 @@ elif [[ "${FARNA_CONTROL_MACOS_REHEARSAL_ALLOW_UNSTAPLED_TICKET:-}" == '1' && "$
 else
   spctl --assess --type execute "$APP"
 fi
-INSTALL_ROOT="${FARNA_CONTROL_INSTALL_ROOT:-$HOME/Library/Application Support/Modulo}"
+DEFAULT_INSTALL_ROOT="$HOME/Library/Application Support/Farna Control"
+LEGACY_INSTALL_ROOT="$HOME/Library/Application Support/Modulo"
+LEGACY_PLIST="$HOME/Library/LaunchAgents/run.modulo.launcher.plist"
+# One-time migration from the pre-rebrand macOS root (FAR-3021). Only when the
+# operator has not overridden a root: an override names the location they want,
+# so moving anything else would be wrong.
+if [[ -z "${FARNA_CONTROL_INSTALL_ROOT:-}" && -z "${FARNA_CONTROL_DATA_DIR:-}" \
+      && -d "$LEGACY_INSTALL_ROOT" && ! -e "$DEFAULT_INSTALL_ROOT" ]]; then
+  printf 'install.sh: migrating the pre-rebrand macOS install root: %s -> %s\n' "$LEGACY_INSTALL_ROOT" "$DEFAULT_INSTALL_ROOT" >&2
+  launchctl unload -w "$LEGACY_PLIST" >/dev/null 2>&1 || true
+  mv "$LEGACY_INSTALL_ROOT" "$DEFAULT_INSTALL_ROOT"
+fi
+INSTALL_ROOT="${FARNA_CONTROL_INSTALL_ROOT:-$DEFAULT_INSTALL_ROOT}"
 mkdir -p "$INSTALL_ROOT"
 TARGET="$INSTALL_ROOT/$(basename "$APP")"
 # The installed launcher mirrors the mounted one; derive it from LAUNCHER so the
@@ -129,8 +141,8 @@ env -u PYTHONPATH -u PYTHONHOME \
   "$TARGET/Contents/Resources/bundle/runtime/bin/python3" \
   -c 'import farna.launcher.supervisor'
 mkdir -p "$HOME/Library/LaunchAgents"
-PLIST="$HOME/Library/LaunchAgents/run.modulo.launcher.plist"
-DATA_DIR="${FARNA_CONTROL_DATA_DIR:-$HOME/Library/Application Support/Modulo/data}"
+PLIST="$HOME/Library/LaunchAgents/dev.farna.control.launcher.plist"
+DATA_DIR="${FARNA_CONTROL_DATA_DIR:-$DEFAULT_INSTALL_ROOT/data}"
 
 configure_product_analytics() {
   # Ask ONCE (first run, interactive terminal) whether to send anonymous
@@ -215,7 +227,7 @@ from farna.launcher.service import render_launchd_plist
 app = Path(sys.argv[1])
 plist_path = Path(sys.argv[2])
 data_dir = Path(sys.argv[3])
-plist_path.write_text(render_launchd_plist(app / 'Contents/MacOS/modulo', data_dir=data_dir), encoding='utf-8')
+plist_path.write_text(render_launchd_plist(app / 'Contents/MacOS/FarnaControl', data_dir=data_dir), encoding='utf-8')
 PY
 launchctl unload -w "$PLIST" >/dev/null 2>&1 || true
 launchctl load -w "$PLIST"

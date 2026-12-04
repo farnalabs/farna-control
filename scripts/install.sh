@@ -606,7 +606,7 @@ apply_legacy_install_migration() {
 if [[ -n "${FARNA_CONTROL_DATA_DIR:-}" ]]; then
   DATA_DIR="$(absolute_from_invocation "${FARNA_CONTROL_DATA_DIR}")"
 elif [[ "$(uname -s)" = "Darwin" && -z "${XDG_DATA_HOME:-}" ]]; then
-  DATA_DIR="${HOME}/Library/Application Support/Modulo/data"
+  DATA_DIR="${HOME}/Library/Application Support/Farna Control/data"
 else
   DATA_DIR="$(absolute_from_invocation "${XDG_DATA_HOME:-${HOME}/.local/share}")/modulo/data"
 fi

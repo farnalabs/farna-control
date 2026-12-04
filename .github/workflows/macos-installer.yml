@@ -247,7 +247,7 @@ jobs:
           set -euo pipefail
           test -x scripts/macos/build-native-bundle.sh
           test -x scripts/macos/install.sh
-          test -s scripts/macos/assets/Modulo.svg
+          test -s scripts/macos/assets/farna-control-icon.svg
           grep -q 'CFBundleIconFile' scripts/create-macos-info-plist.sh
           grep -q 'iconutil --convert icns' scripts/macos/build-native-bundle.sh
           grep -q 'ln -s /Applications' .github/workflows/macos-installer.yml
@@ -338,9 +338,9 @@ jobs:
           rm -rf build
            scripts/macos/build-native-bundle.sh "$VERSION_NUM" "$PWD/build" "$MACOS_ARCH"
           APP="build/FarnaControl.app"
-          test -x "$APP/Contents/MacOS/modulo"
-          file "$APP/Contents/MacOS/modulo" | grep -E "Mach-O 64-bit executable $MACOS_ARCH"
-          otool -L "$APP/Contents/MacOS/modulo"
+          test -x "$APP/Contents/MacOS/FarnaControl"
+          file "$APP/Contents/MacOS/FarnaControl" | grep -E "Mach-O 64-bit executable $MACOS_ARCH"
+          otool -L "$APP/Contents/MacOS/FarnaControl"
           RUNTIME="$APP/Contents/Resources/bundle/runtime/bin/python3"
           echo '::group::Verify bundled Python runtime artifact contract'
           RUNTIME_FILE_OUTPUT="$(file "$RUNTIME")"
@@ -374,7 +374,7 @@ jobs:
 
            "$APP/Contents/Resources/bundle/pg/bin/postgres" --version | grep -Eq 'PostgreSQL[)]?[[:space:]]+16[.]'
            "$APP/Contents/Resources/bundle/redis/redis-server" --version | grep -Eq 'v=8[.]'
-           "$APP/Contents/MacOS/modulo" --help >/dev/null
+           "$APP/Contents/MacOS/FarnaControl" --help >/dev/null
            echo '::group::Verify bundle symlinks stay inside the app'
            APP_REALPATH="$(cd "$APP" && pwd -P)"
            while IFS= read -r -d '' link; do
@@ -687,13 +687,13 @@ jobs:
             }
 
             # Disable the LaunchAgent job first (prevents KeepAlive from restarting)
-            launchctl disable "gui/$(id -u)/run.modulo.launcher" 2>/dev/null || true
+            launchctl disable "gui/$(id -u)/dev.farna.control.launcher" 2>/dev/null || true
 
             # Stop the LaunchAgent service (ignore failure if not running)
-            launchctl stop "gui/$(id -u)/run.modulo.launcher" 2>/dev/null || true
+            launchctl stop "gui/$(id -u)/dev.farna.control.launcher" 2>/dev/null || true
 
             # Unload the LaunchAgent with retry loop (up to 3 attempts, 1s delay)
-            PLIST="$HOME/Library/LaunchAgents/run.modulo.launcher.plist"
+            PLIST="$HOME/Library/LaunchAgents/dev.farna.control.launcher.plist"
             unload_ok=0
             for _attempt in 1 2 3; do
                 if launchctl unload -w "$PLIST" 2>/dev/null; then
@@ -706,7 +706,7 @@ jobs:
                 cleanup_result launchagent_unload failed "unload retries exhausted"
               else
                 # Verify it's gone (should fail if successfully removed)
-                if ! launchctl print "gui/$(id -u)/run.modulo.launcher" >/dev/null 2>&1; then
+                if ! launchctl print "gui/$(id -u)/dev.farna.control.launcher" >/dev/null 2>&1; then
                   cleanup_result launchagent_unload ok
                 else
                   cleanup_result launchagent_unload failed "service still loaded after unload"
@@ -961,7 +961,7 @@ jobs:
           # Every timestamped codesign call depends on Apple's timestamp
           # authority (TSA). Its temporary unavailability failed the release
           # recut run 44150528228 with
-          #   "...Contents/MacOS/modulo: A timestamp was expected but was not found."
+          #   "...Contents/MacOS/FarnaControl: A timestamp was expected but was not found."
           # on BOTH macOS jobs with a valid "Developer ID Application" identity
           # (nested_binary_discovery and foreign_binary_scan had already passed),
           # which skipped final-release-manifest and blocked Create GitHub
@@ -1354,6 +1354,13 @@ jobs:
           run_pre_smoke keychain_find_identity security find-identity -v -p codesigning "$KEYCHAIN"
 
           APP="build/FarnaControl.app"
+          # FAR-3021: the app runs Python from inside its signed bundle, so no
+          # __pycache__/*.pyc may ship. If any is present the first run rewrites
+          # signed bytes and codesign --verify / spctl break. Fail before signing.
+          if find "$APP/Contents/Resources/bundle" \( -name '*.pyc' -o -name '__pycache__' \) -print -quit | grep -q .; then
+            echo '::error::bundled Python bytecode (__pycache__/*.pyc) is present under the app before signing; the signed bundle would mutate on first run' >&2
+            exit 1
+          fi
           # Select EVERY Mach-O file under Contents - executables, dylibs, .so
           # extension modules and bundles - by magic bytes, whatever their
           # permission bits. The previous `find -perm -111` selection skipped
@@ -1480,6 +1487,15 @@ jobs:
           finder_layout_status=not_attempted
           finder_layout_output="$DATA/finder-layout.log"
           rm -f "$finder_layout_output"
+          # Branded DMG background (FAR-3021). Render the checked-in SVG to a
+          # PNG QuickLook/Finder can use as the icon-view background, BEFORE the
+          # AppleScript that attaches it. A missing or empty render fails here.
+          BACKGROUND_SVG="$GITHUB_WORKSPACE/scripts/macos/assets/dmg-background.svg"
+          [[ -s "$BACKGROUND_SVG" ]]
+          mkdir -p "$DMG_STAGING/.background"
+          qlmanage -t -s 1600 -o "$DMG_STAGING/.background" "$BACKGROUND_SVG" >/dev/null
+          mv "$DMG_STAGING/.background/dmg-background.svg.png" "$DMG_STAGING/.background/background.png"
+          [[ -s "$DMG_STAGING/.background/background.png" ]]
           set +e
           osascript - "$DMG_STAGING" <<'APPLESCRIPT' >"$finder_layout_output" 2>&1
           on run argv
@@ -1492,6 +1508,7 @@ jobs:
               set bounds of dmgWindow to {120, 120, 920, 620}
               set arrangement of icon view options of dmgWindow to not arranged
               set icon size of icon view options of dmgWindow to 128
+              set background picture of icon view options of dmgWindow to (item 1 of argv) & "/.background/background.png"
               set position of item "Farna Control.app" of dmgWindow to {220, 260}
               set position of item "Applications" of dmgWindow to {700, 260}
               close dmgWindow
@@ -1694,13 +1711,13 @@ jobs:
           # shellcheck disable=SC2016
           run_pre_smoke mounted_dmg_applications_alias bash -c '[[ -L "$1" && "$(readlink "$1")" == "/Applications" ]]' bash "$MOUNT/Applications"
           # shellcheck disable=SC2016
-          run_pre_smoke mounted_dmg_icon bash -c '[[ -s "$1" ]]' bash "$MOUNTED_APP/Contents/Resources/Modulo.icns"
+          run_pre_smoke mounted_dmg_icon bash -c '[[ -s "$1" ]]' bash "$MOUNTED_APP/Contents/Resources/FarnaControl.icns"
           # shellcheck disable=SC2016
-          run_pre_smoke mounted_dmg_plist_icon bash -c 'plutil -extract CFBundleIconFile raw -o - "$1" | grep -Fxq Modulo.icns' bash "$MOUNTED_APP/Contents/Info.plist"
+          run_pre_smoke mounted_dmg_plist_icon bash -c 'plutil -extract CFBundleIconFile raw -o - "$1" | grep -Fxq FarnaControl.icns' bash "$MOUNTED_APP/Contents/Info.plist"
           # shellcheck disable=SC2016
           run_pre_smoke mounted_runtime_contract bash -c '[[ -x "$1" ]]' bash "$RUNTIME"
           # shellcheck disable=SC2016
-           run_pre_smoke mounted_app_file bash -c 'file "$1" | grep -E "Mach-O 64-bit executable $2"' bash "$MOUNTED_APP/Contents/MacOS/modulo" "$MACOS_ARCH"
+           run_pre_smoke mounted_app_file bash -c 'file "$1" | grep -E "Mach-O 64-bit executable $2"' bash "$MOUNTED_APP/Contents/MacOS/FarnaControl" "$MACOS_ARCH"
           # shellcheck disable=SC2016
           run_pre_smoke mounted_app_codesign codesign --verify --deep --strict "$MOUNTED_APP"
           if [[ "$dmg_staple_ticket_unavailable" -eq 1 ]]; then
@@ -1750,7 +1767,7 @@ jobs:
             # END mounted_app_spctl_with_retry
           fi
           # shellcheck disable=SC2016
-          run_pre_smoke mounted_app_help "$MOUNTED_APP/Contents/MacOS/modulo" --help
+          run_pre_smoke mounted_app_help "$MOUNTED_APP/Contents/MacOS/FarnaControl" --help
           # shellcheck disable=SC2016
            run_pre_smoke runtime_file bash -c 'file "$1" | grep -F "Mach-O 64-bit executable $2"' bash "$RUNTIME" "$MACOS_ARCH"
           # shellcheck disable=SC2016
@@ -1765,7 +1782,7 @@ jobs:
             printf "runtime version raw=%q normalized=%q extracted=%q\\n" "$runtime_version_output" "$runtime_version" "$runtime_semver"
             [[ "$runtime_semver" == "3.12.14" ]]
           ' bash "$DATA/pre-smoke-runtime_version.log"
-          PLIST="$HOME/Library/LaunchAgents/run.modulo.launcher.plist"
+          PLIST="$HOME/Library/LaunchAgents/dev.farna.control.launcher.plist"
           # shellcheck disable=SC2016
           hdiutil_with_resource_busy_retry pre_install_detach hdiutil detach "$MOUNT" || exit $?
           # shellcheck disable=SC2016
@@ -1805,7 +1822,7 @@ jobs:
 
 
           run_assertion "launchctl_print_post_install" \
-            launchctl print "gui/$(id -u)/run.modulo.launcher" || exit 1
+            launchctl print "gui/$(id -u)/dev.farna.control.launcher" || exit 1
 
            # state.json on disk is the HMAC envelope
            # {"payload": {"api_port": ...}, "mac": "..."}. Reading a top-level
@@ -1890,7 +1907,7 @@ jobs:
                ls -la "$DATA_DIR" 2>&1 || true
                ls -la "$DATA_DIR/logs" 2>&1 || true
                printf "\n=== launchctl ===\n"
-               launchctl print "gui/$(id -u)/run.modulo.launcher" 2>&1 \
+               launchctl print "gui/$(id -u)/dev.farna.control.launcher" 2>&1 \
                  | grep -E "state =|pid =|runs =|last exit code|program =|immediate reason" \
                  | head -n 12 || true
                printf "\n=== processes ===\n"
@@ -1944,18 +1961,18 @@ jobs:
            # Service PID / binary identity
            # shellcheck disable=SC2016
            run_assertion "service_pid" bash -c '
-             SERVICE_PID="$(launchctl print "gui/$(id -u)/run.modulo.launcher" | awk '\''/pid =/ {print $3; exit}'\'')"
+             SERVICE_PID="$(launchctl print "gui/$(id -u)/dev.farna.control.launcher" | awk '\''/pid =/ {print $3; exit}'\'')"
              [[ "$SERVICE_PID" =~ ^[0-9]+$ ]] || exit 1
              echo "$SERVICE_PID"
            ' || exit 1
-           SERVICE_PID="$(launchctl print "gui/$(id -u)/run.modulo.launcher" | awk '/pid =/ {print $3; exit}')"
+           SERVICE_PID="$(launchctl print "gui/$(id -u)/dev.farna.control.launcher" | awk '/pid =/ {print $3; exit}')"
 
            # Resolve the process text executable without shell globbing.  Bash 3.2
            # parses an unquoted glob in [[ ]] as syntax, and command= + awk '{print
            # $1}' also loses spaces in an executable path. Expansion is deferred to
            # the child shell on purpose, so SC2016 does not apply here.
            #
-           # The installed launcher (Contents/MacOS/modulo) is a Mach-O shim that
+           # The installed launcher (Contents/MacOS/FarnaControl) is a Mach-O shim that
            # execv's the bundled interpreter, so after exec the process's actual
            # text executable is Contents/Resources/bundle/runtime/bin/python3*.
            # Accept exactly those two, and nothing else: a host python, a temp
@@ -1988,7 +2005,7 @@ jobs:
              # Known-good executables only: the launcher shim itself, or the
              # bundled interpreter that shim execs.
              case "$SERVICE_BINARY" in
-               "$INSTALL_ROOT"/*/Contents/MacOS/modulo) : ;;
+               "$INSTALL_ROOT"/*/Contents/MacOS/FarnaControl) : ;;
                "$INSTALL_ROOT"/*/Contents/Resources/bundle/runtime/bin/python3*) : ;;
                *) fail "text executable is neither the launcher nor the bundled interpreter" ;;
              esac
@@ -2029,11 +2046,19 @@ jobs:
            # Invalid bundled binary negative test
            INSTALLED_APP="$INSTALL_ROOT/Farna Control.app"
            run_assertion "invalid_bundled_binary_negative" bash -c '
-             if "'"$INSTALLED_APP"'/Contents/MacOS/modulo" start --data-dir "'"$DATA"'/failure" --bin-dir "'"$DATA"'/missing-bin" >"'"$DATA"'/invalid-bin.stderr" 2>&1; then
+             if "'"$INSTALLED_APP"'/Contents/MacOS/FarnaControl" start --data-dir "'"$DATA"'/failure" --bin-dir "'"$DATA"'/missing-bin" >"'"$DATA"'/invalid-bin.stderr" 2>&1; then
                exit 1
              fi
              grep -Eiq "bundled binaries not found|missing:.*(initdb|postgres|redis-server)" "'"$DATA"'/invalid-bin.stderr" || exit 1
            ' || exit 1
+
+           # FAR-3021: the installed app has now run Python for the first time.
+           # Prove the signed bundle is STILL sealed and that first-run bytecode
+           # never mutated it (the launcher exports PYTHONDONTWRITEBYTECODE=1).
+           run_assertion "installed_app_codesign_after_first_run" bash -c 'codesign --verify --deep --strict "$1"' bash "$INSTALLED_APP" || exit 1
+           run_assertion "installed_bundle_has_no_bytecode" bash -c '
+             ! find "$1/Contents/Resources/bundle" \( -name "*.pyc" -o -name "__pycache__" \) -print -quit | grep -q .
+           ' bash "$INSTALLED_APP" || exit 1
 
            # Launchctl unload / cleanup path
            run_assertion "launchctl_unload" \
@@ -2041,7 +2066,7 @@ jobs:
 
             # shellcheck disable=SC2016
             run_assertion "launchagent_gone_after_unload" bash -c '
-              ! launchctl print "gui/$(id -u)/run.modulo.launcher" >/dev/null 2>&1
+              ! launchctl print "gui/$(id -u)/dev.farna.control.launcher" >/dev/null 2>&1
             ' || exit 1
 
             # Stop the Postgres/Redis children the installed launcher started
@@ -2055,11 +2080,11 @@ jobs:
 
             # shellcheck disable=SC2016
             run_assertion "launchagent_gone_after_cleanup" bash -c '
-             ! launchctl print "gui/$(id -u)/run.modulo.launcher" >/dev/null 2>&1
+             ! launchctl print "gui/$(id -u)/dev.farna.control.launcher" >/dev/null 2>&1
            ' || exit 1
 
-            run_assertion "no_owned_modulo_processes" bash -c '
-              ! pgrep -f "'"$INSTALL_ROOT"'/.*/Contents/MacOS/modulo" >/dev/null 2>&1
+            run_assertion "no_owned_farna_control_processes" bash -c '
+              ! pgrep -f "'"$INSTALL_ROOT"'/.*/Contents/MacOS/FarnaControl" >/dev/null 2>&1
             ' || exit 1
 
             run_assertion "no_owned_postgres_redis" bash -c '

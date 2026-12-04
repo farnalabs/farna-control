@@ -52,7 +52,7 @@ def default_data_dir() -> Path:
     if sys.platform == "darwin":
         if xdg:
             return Path(xdg).expanduser() / "modulo" / "data"
-        return Path.home() / "Library" / "Application Support" / "Modulo" / "data"
+        return Path.home() / "Library" / "Application Support" / "Farna Control" / "data"
     root = Path(xdg).expanduser() if xdg else Path.home() / ".local" / "share"
     return root / "modulo" / "data"
 

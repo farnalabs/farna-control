@@ -7,6 +7,7 @@ code:
   - backend/src/farna/launcher/upgrade.py
   - backend/src/farna/launcher/manifest.py
   - backend/src/farna/launcher/entry.py
+  - backend/src/farna/launcher/app_launch.py
   - backend/src/farna/launcher/service.py
   - backend/src/farna/launcher/supervisor.py
   - backend/src/farna/launcher/initdb.py
@@ -62,6 +63,7 @@ unit-tests:
   - backend/tests/unit/launcher/test_supervisor.py
   - backend/tests/unit/launcher/test_native_shim_env_contract.py
   - backend/tests/unit/launcher/test_entry.py
+  - backend/tests/unit/launcher/test_app_launch.py
 bdd:
 depends-on: []
 status: partial
@@ -352,6 +354,49 @@ tracked as known residuals: the Helm frontend configmap
       `test_gate0_paths.py::test_gate0_covers_bundled_boot_critical_modules`,
       `::test_gate0_covers_bundled_boot_critical_directories`).
       <!-- behaviour: native-single-install-15 | tests: backend/tests/unit/tools/test_gate0_paths.py::test_gate0_covers_bundled_boot_critical_modules -->
+
+## Delivery Checklist
+
+- [x] The macOS app ships the canonical Farna Control square icon: the build
+      renders `scripts/macos/assets/farna-control-icon.svg` into
+      `FarnaControl.icns`, and the Info.plist names `FarnaControl` for both
+      `CFBundleIconFile` and `CFBundleIconName`. The horizontal lockup is
+      checked in as `scripts/macos/assets/farna-control-lockup.svg`.
+      (`scripts/macos/build-native-bundle.sh`,
+      `scripts/create-macos-info-plist.sh`,
+      `test_macos_installer_normalize.py::test_macos_dmg_contract_structurally_verifies_staging_and_post_mount_gates`).
+- [x] The DMG has a branded background: `scripts/macos/assets/dmg-background.svg`
+      is rendered to `.background/background.png` before the Finder layout step
+      and attached to the icon view, so the drag-to-Applications instruction is
+      visible. The two icon centres stay clear.
+      (`scripts/macos/assets/dmg-background.svg`,
+      `.github/workflows/macos-installer.yml`).
+- [x] A Finder double-click works without `install.sh`: a no-argument launch
+      resolves the bundle, reads the API port from `state.json`, installs the
+      LaunchAgent when the stack is not running, waits for `/healthz/ready`, and
+      opens the UI. A startup failure shows a native dialog naming
+      `<data dir>/launcher.log`.
+      (`backend/src/farna/launcher/app_launch.py`,
+      `test_app_launch.py::test_main_healthy_service_opens_without_installing`,
+      `::test_main_unhealthy_service_installs_then_opens`,
+      `::test_main_start_failure_shows_the_dialog_and_returns_nonzero`).
+- [x] The code signature survives the first run: the build purges
+      `__pycache__`/`*.pyc`, the compiled launcher exports
+      `PYTHONDONTWRITEBYTECODE=1`, and the workflow verifies the signed bundle is
+      still sealed with no first-run bytecode after the smoke run.
+      (`scripts/macos/build-native-bundle.sh`,
+      `.github/workflows/macos-installer.yml`,
+      `test_macos_bundle_build_ends_with_the_launcher_identity_checks`).
+- [x] The macOS surface uses the Farna Control name: the bundle executable is
+      `Contents/MacOS/FarnaControl`, the LaunchAgent label is
+      `dev.farna.control.launcher`, and the default data root is
+      `~/Library/Application Support/Farna Control/data` (with a one-time move
+      from the pre-rebrand root when no override is set). The Linux unit name
+      and the console-script name are unchanged.
+      (`backend/src/farna/launcher/platform.py`,
+      `backend/src/farna/launcher/service.py`, `scripts/macos/install.sh`,
+      `test_platform.py::test_macos_data_dir_uses_the_farna_control_root`,
+      `test_service.py::test_launchd_label_is_the_farna_control_namespace`).
 
 ## Known Gaps
 

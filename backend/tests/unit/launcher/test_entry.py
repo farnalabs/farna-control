@@ -1510,7 +1510,7 @@ def test_default_data_dir_home(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_default_data_dir_darwin(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
-    expected_default = Path.home() / "Library" / "Application Support" / "Modulo" / "data"
+    expected_default = Path.home() / "Library" / "Application Support" / "Farna Control" / "data"
     assert entry_module.default_data_dir() == expected_default
 
     monkeypatch.setenv("XDG_DATA_HOME", "/custom/xdg")

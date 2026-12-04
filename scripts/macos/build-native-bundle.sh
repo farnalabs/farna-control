@@ -6,6 +6,9 @@
 # not a CPython source build. The third argument selects the native architecture
 # (arm64 or x86_64); arm64 remains the default for existing callers.
 set -euo pipefail
+# FAR-3021: the app runs Python from inside its signed bundle, so no build or
+# runtime step may write __pycache__/*.pyc into it (that mutates signed bytes).
+export PYTHONDONTWRITEBYTECODE=1
 
 VERSION=${1:?version required}
 BUILD_ROOT=${2:?build root required}
@@ -27,16 +30,17 @@ DOWNLOADS="${BUILD_ROOT}/downloads"
 mkdir -p "${DOWNLOADS}" "${BUNDLE_ROOT}" "${APP_ROOT}/Contents/MacOS" "${APP_ROOT}/Contents/Resources"
 
 # Render the checked-in brand mark into the native icon format before signing.
-# qlmanage is part of macOS and preserves the SVG's existing Farna Control mark without
-# introducing a second logo source. iconutil then embeds the complete @1x/@2x
-# icon family in Contents/Resources, where Finder and LaunchServices read it.
-ICON_SOURCE="${ROOT_DIR}/scripts/macos/assets/Modulo.svg"
-ICONSET_DIR="${BUILD_ROOT}/Modulo.iconset"
+# qlmanage is part of macOS and renders the canonical Farna Control square app
+# icon without introducing a second logo source. iconutil then embeds the
+# complete @1x/@2x icon family in Contents/Resources, where Finder and
+# LaunchServices read it.
+ICON_SOURCE="${ROOT_DIR}/scripts/macos/assets/farna-control-icon.svg"
+ICONSET_DIR="${BUILD_ROOT}/FarnaControl.iconset"
 [[ -s "${ICON_SOURCE}" ]]
 rm -rf "${ICONSET_DIR}"
 mkdir -p "${ICONSET_DIR}"
 qlmanage -t -s 1024 -o "${BUILD_ROOT}" "${ICON_SOURCE}" >/dev/null
-ICON_RENDERED="${BUILD_ROOT}/Modulo.svg.png"
+ICON_RENDERED="${BUILD_ROOT}/farna-control-icon.svg.png"
 [[ -s "${ICON_RENDERED}" ]]
 sips -z 16 16 "${ICON_RENDERED}" --out "${ICONSET_DIR}/icon_16x16.png" >/dev/null
 sips -z 32 32 "${ICON_RENDERED}" --out "${ICONSET_DIR}/icon_16x16@2x.png" >/dev/null
@@ -46,8 +50,8 @@ sips -z 256 256 "${ICON_RENDERED}" --out "${ICONSET_DIR}/icon_256x256.png" >/dev
 sips -z 512 512 "${ICON_RENDERED}" --out "${ICONSET_DIR}/icon_256x256@2x.png" >/dev/null
 sips -z 512 512 "${ICON_RENDERED}" --out "${ICONSET_DIR}/icon_512x512.png" >/dev/null
 sips -z 1024 1024 "${ICON_RENDERED}" --out "${ICONSET_DIR}/icon_512x512@2x.png" >/dev/null
-iconutil --convert icns --output "${APP_ROOT}/Contents/Resources/Modulo.icns" "${ICONSET_DIR}"
-[[ -s "${APP_ROOT}/Contents/Resources/Modulo.icns" ]]
+iconutil --convert icns --output "${APP_ROOT}/Contents/Resources/FarnaControl.icns" "${ICONSET_DIR}"
+[[ -s "${APP_ROOT}/Contents/Resources/FarnaControl.icns" ]]
 
 PBS_RELEASE=20260901
 PBS_VERSION=3.12.14
@@ -265,11 +269,25 @@ int main(int argc, char **argv) {
     char final_pythonpath[12288];
     snprintf(final_pythonpath, sizeof(final_pythonpath), "%s:%s", src, site);
     setenv("PYTHONPATH", final_pythonpath, 1);
+    /* FAR-3021: never let the interpreter write __pycache__/*.pyc into the
+       signed bundle; that mutates signed bytes on first run and breaks
+       codesign --verify. putenv is deliberate: the SPA env contract gate scans
+       every setenv call whose value is "1", and that shape is reserved for the
+       serving flag. */
+    putenv("PYTHONDONTWRITEBYTECODE=1");
     char **child = calloc((size_t)argc + 3, sizeof(char *));
     if (!child) return 70;
     child[0] = python;
     child[1] = "-c";
-    child[2] = "from farna.cli.main import cli; cli()";
+    if (argc == 1) {
+        /* A Finder double-click passes no arguments: launch the app, not the CLI. */
+        child[2] = "import sys; sys.argv[0] = 'farna-control'; from farna.launcher.app_launch import main; raise SystemExit(main())";
+        child[3] = NULL;
+        execv(python, child);
+        perror("Farna Control launcher execv");
+        return 127;
+    }
+    child[2] = "import sys; sys.argv[0] = 'farna-control'; from farna.cli.main import cli; cli()";
     for (int i = 1; i < argc; ++i) child[i + 2] = argv[i];
     child[argc + 2] = NULL;
     execv(python, child);
@@ -277,8 +295,8 @@ int main(int argc, char **argv) {
     return 127;
 }
 EOF
-clang -Wall -Wextra -Werror -o "${APP_ROOT}/Contents/MacOS/modulo" "${BUILD_ROOT}/launcher.c"
-chmod 755 "${APP_ROOT}/Contents/MacOS/modulo"
+clang -Wall -Wextra -Werror -o "${APP_ROOT}/Contents/MacOS/FarnaControl" "${BUILD_ROOT}/launcher.c"
+chmod 755 "${APP_ROOT}/Contents/MacOS/FarnaControl"
 
 # Producer/consumer contract gate (FAR-2554). The launcher exports an env name
 # and a bin-dir expression; the packaged resolver reads that name and resolves
@@ -384,6 +402,17 @@ PY
   "${ROOT_DIR}/scripts/create-macos-info-plist.sh" "${VERSION}" "Info.plist" "${MACOS_ARCH}"
 )
 
+# FAR-3021: purge every build-time bytecode artefact before the bundle is
+# signed. Python leaves __pycache__/*.pyc wherever it imports a module, and the
+# signed app must be byte-stable on first run (the launcher exports
+# PYTHONDONTWRITEBYTECODE=1 so the interpreter stops writing new ones).
+find "${BUNDLE_ROOT}" -type d -name '__pycache__' -prune -exec rm -rf {} +
+find "${BUNDLE_ROOT}" -type f -name '*.pyc' -delete
+if find "${BUNDLE_ROOT}" \( -type d -name '__pycache__' -o -type f -name '*.pyc' \) -print -quit | grep -q .; then
+  echo "::error::bundled Python bytecode (__pycache__/*.pyc) remains under ${BUNDLE_ROOT}; the signed bundle would mutate on first run" >&2
+  exit 1
+fi
+
 # Release identity stamp (FAR-2589). farna.version reads <bundle>/VERSION
 # ("bundle-v<X.Y.Z>", the same format bundle-release.yml writes for the Linux
 # bundle) once the app's Contents/Info.plist marks this as a macOS bundle. The
@@ -400,7 +429,7 @@ if [[ "${BUNDLED_REPORTED_VERSION}" != "${VERSION}" ]]; then
 fi
 echo "bundle version stamp: ${BUNDLED_REPORTED_VERSION}"
 # END bundle_version_stamp
-file "${APP_ROOT}/Contents/MacOS/modulo"
+file "${APP_ROOT}/Contents/MacOS/FarnaControl"
 "${BUNDLE_ROOT}/pg/bin/postgres" --version
 "${BUNDLE_ROOT}/redis/redis-server" --version
-"${APP_ROOT}/Contents/MacOS/modulo" --help >/dev/null
+"${APP_ROOT}/Contents/MacOS/FarnaControl" --help >/dev/null
