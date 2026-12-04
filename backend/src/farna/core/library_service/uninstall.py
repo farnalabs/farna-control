@@ -90,6 +90,35 @@ async def _load_entity_rows(
     return list(result.scalars())
 
 
+async def _eval_is_unmodified(
+    session: AsyncSession,
+    entity_id: uuid.UUID,
+    *,
+    pipeline_id: str | None,
+    org_id: uuid.UUID | None,
+    fingerprints: Mapping[str, str] | None,
+) -> bool:
+    """Return True if a pinned eval still matches its install (FAR-2971).
+
+    An ``eval`` row has no ``collection_install_id`` column. Its provenance is
+    the installed pipeline the pin bound it to, so it is unmodified only while
+    it is still scoped there. Content is checked against the install-time
+    fingerprint too: an operator edit to type/config/threshold/name is
+    preserved, not deleted.
+    """
+    entity = await session.scalar(select(Eval).where(Eval.id == entity_id))
+    if entity is None:
+        return False
+    if not pipeline_id or str(entity.pipeline_id) != pipeline_id:
+        return False
+    stored = (fingerprints or {}).get(str(entity_id))
+    if org_id is not None and stored:
+        current = await compute_entity_fingerprint(session, org_id, "eval", entity_id)
+        if current is not None and current != stored:
+            return False
+    return True
+
+
 async def _check_unmodified(
     session: AsyncSession,
     entity_type: str,
@@ -103,13 +132,8 @@ async def _check_unmodified(
     """Check if an entity still carries the install's provenance stamp.
 
     Returns True if the entity is unmodified (collection_install_id still
-    matches); False if the user already detached it.
-
-    An ``eval`` row has no ``collection_install_id`` column (FAR-2971). Its
-    provenance is the installed pipeline the pin bound it to, so the caller
-    passes that pipeline id and the row is unmodified only while it is still
-    scoped there. Content is checked against the install-time fingerprint too:
-    an operator edit to type/config/threshold/name is preserved, not deleted.
+    matches); False if the user already detached it. An ``eval`` has no
+    provenance column; :func:`_eval_is_unmodified` owns that decision.
     """
     if entity_type == "schema":
         entity = await session.scalar(select(Schema).where(Schema.id == entity_id))
@@ -127,18 +151,26 @@ async def _check_unmodified(
             return False
         return bool(entity.collection_install_id == install_id)
     if entity_type == "eval":
-        entity = await session.scalar(select(Eval).where(Eval.id == entity_id))
-        if entity is None:
-            return False
-        if not pipeline_id or str(entity.pipeline_id) != pipeline_id:
-            return False
-        stored = (fingerprints or {}).get(str(entity_id))
-        if org_id is not None and stored:
-            current = await compute_entity_fingerprint(session, org_id, "eval", entity_id)
-            if current is not None and current != stored:
-                return False
-        return True
+        return await _eval_is_unmodified(
+            session,
+            entity_id,
+            pipeline_id=pipeline_id,
+            org_id=org_id,
+            fingerprints=fingerprints,
+        )
     return False
+
+
+async def _retire_eval(session: AsyncSession, entity_id: uuid.UUID) -> None:
+    """Soft-delete a pinned eval, preserving its ``eval_results`` evidence.
+
+    FAR-2971: ``Eval`` inherits ``SoftDeleteMixin`` and owns the governance
+    ``eval_results`` rows through an ON DELETE CASCADE FK, so hard-deleting it
+    would destroy evidence; stamp the model's own soft-delete column instead.
+    """
+    entity = await session.scalar(select(Eval).where(Eval.id == entity_id))
+    if entity is not None:
+        entity.deleted_at = func.now()
 
 
 async def _delete_entity(
@@ -172,13 +204,9 @@ async def _delete_entity(
             else:
                 await session.delete(entity)
     elif entity_type == "eval":
-        # FAR-2971: a pinned eval is retired with its entry. Eval inherits
-        # SoftDeleteMixin and owns the governance ``eval_results`` rows through
-        # an ON DELETE CASCADE FK, so hard-deleting it would destroy evidence;
-        # stamp the model's own soft-delete column instead.
-        entity = await session.scalar(select(Eval).where(Eval.id == entity_id))
-        if entity is not None:
-            entity.deleted_at = func.now()
+        # FAR-2971: a pinned eval is retired with its entry (soft-delete,
+        # preserving its scored evidence) rather than hard-deleted.
+        await _retire_eval(session, entity_id)
 
 
 async def _detach_entity(
