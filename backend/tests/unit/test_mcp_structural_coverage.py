@@ -54,6 +54,11 @@ _EXPECTED_TOOLS = frozenset(
         "review_hitl",
         "copy_library_primitive",
         "search_library",
+        # FAR-2841: MCP parity for library-bundle onboarding.
+        "install_bundle",
+        "preflight_bundle",
+        "get_bundle_install",
+        "grant_bundle_agents",
         "list_trigger_events",
         "list_triggers",
         "get_trigger",
