@@ -481,17 +481,27 @@ class TestChosenStartsAt:
         assert resp.status_code == 200, resp.text
         assert mock_fulfil.await_args.kwargs["starts_at"] is None
 
-    def test_a_past_start_is_rejected_with_a_distinguishable_reason(self, client: TestClient) -> None:
-        past = (datetime.now(UTC) - timedelta(days=1)).date().isoformat()
-        body = json.dumps(_invoice_event_with_starts_at("evt_past", past)).encode()
+    def test_a_late_chosen_start_fulfils_and_starts_now(self, fulfilment_client: TestClient) -> None:
+        """FAR-2876: an invoice paid days after the chosen start is not refused.
 
-        with patch(_FULFIL_MODULE, new=AsyncMock(return_value="key")) as mock_fulfil:
-            resp = _post(client, body, _sign(body))
+        The webhook validates with ``on_past="start_now"``, so the past choice is
+        snapped to the payment instant and the email says the licence is active now.
+        """
+        paid_at = (datetime.now(UTC) - timedelta(days=5)).replace(microsecond=0)
+        chosen = (paid_at - timedelta(days=3)).date().isoformat()
+        event = _invoice_event_with_starts_at("evt_late_start", chosen)
+        event["created"] = int(paid_at.timestamp())
+        event["data"]["object"]["billing_reason"] = "subscription_create"
 
-        assert resp.status_code == 422, resp.text
-        assert resp.json()["code"] == "starts_at_in_past"
-        assert "already passed" in resp.json()["detail"]
-        mock_fulfil.assert_not_awaited()
+        resp, mock_send = _post_with_mail(fulfilment_client, event)
+
+        assert resp.status_code == 200, resp.text
+        data = parse_and_verify(_minted_key(mock_send)).license_data
+        assert data is not None
+        assert data.starts_at == paid_at.isoformat()
+        _recipients, _subject, _html, text = _sent(mock_send)
+        assert "It is active now." in text
+        assert chosen not in text
 
     def test_a_start_beyond_ninety_days_is_rejected_with_its_own_reason(self, client: TestClient) -> None:
         body = json.dumps(_invoice_event_with_starts_at("evt_far", _future_date(120))).encode()
@@ -554,6 +564,18 @@ class TestChosenStartsAt:
         assert data is not None
         assert data.starts_at == f"{starts_at}T00:00:00+00:00"
         assert datetime.fromisoformat(data.expires_at) > datetime.fromisoformat(data.starts_at)
+
+    @pytest.mark.parametrize("days_ahead", [91, 90, 0])
+    def test_every_edge_the_checkout_accepts_is_accepted_at_fulfilment(self, fulfilment_client: TestClient, days_ahead: int) -> None:
+        """FAR-2876: the checkout's window ``[UTC_today - 1, UTC_today + 91]`` survives fulfilment."""
+        starts_at = _future_date(days_ahead)
+        body = json.dumps(_invoice_event_with_starts_at(f"evt_edge_{days_ahead}", starts_at)).encode()
+
+        with patch("farna.core.stripe_fulfilment.send_email", new=MagicMock(return_value=True)) as mock_send:
+            resp = _post(fulfilment_client, body, _sign(body))
+
+        assert resp.status_code == 200, resp.text
+        mock_send.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
@@ -745,8 +767,7 @@ class TestRenewalInvoice:
 
     @pytest.mark.parametrize("billing_reason", ["subscription_create", "manual", "quote_accept", "subscription", 7])
     def test_first_purchase_date_checks_still_apply(self, client: TestClient, billing_reason: object) -> None:
-        past = (datetime.now(UTC) - timedelta(days=2)).date().isoformat()
-        event = _invoice_event_with_starts_at("evt_first_past", past)
+        event = _invoice_event_with_starts_at("evt_first_far", _future_date(120))
         event["created"] = int(time.time())
         event["data"]["object"]["billing_reason"] = billing_reason
         body = json.dumps(event).encode()
@@ -755,7 +776,7 @@ class TestRenewalInvoice:
             resp = _post(client, body, _sign(body))
 
         assert resp.status_code == 422, resp.text
-        assert resp.json()["code"] == "starts_at_in_past"
+        assert resp.json()["code"] == "starts_at_too_far_ahead"
         mock_fulfil.assert_not_awaited()
 
     def test_a_redelivered_first_purchase_is_judged_at_payment_time(self, fulfilment_client: TestClient) -> None:
@@ -1438,8 +1459,7 @@ class TestOperatorAlerts:
         delivered on the error path; the subject marks it as needing action so
         it never reads as a completed sale.
         """
-        past = (datetime.now(UTC) - timedelta(days=1)).date().isoformat()
-        body = json.dumps(_live(_invoice_event_with_starts_at("evt_refused", past))).encode()
+        body = json.dumps(_live(_invoice_event_with_starts_at("evt_refused", _future_date(120)))).encode()
 
         with (
             patch(_FULFIL_MODULE, new=AsyncMock(return_value="key")) as mock_fulfil,
@@ -1459,8 +1479,7 @@ class TestOperatorAlerts:
         A slow/retrying SMTP server must not hold the response open: the bound
         abandons the send and logs it, leaving the refusal visible in Stripe.
         """
-        past = (datetime.now(UTC) - timedelta(days=1)).date().isoformat()
-        body = json.dumps(_live(_invoice_event_with_starts_at("evt_refused_hang", past))).encode()
+        body = json.dumps(_live(_invoice_event_with_starts_at("evt_refused_hang", _future_date(120)))).encode()
 
         async def _hang(*_args: object, **_kwargs: object) -> None:
             await asyncio.sleep(10)
