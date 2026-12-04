@@ -106,13 +106,23 @@ const DEACTIVATED_ROUTES: Record<string, string> = {
   // sidebar reshape now derives requiresSystemAdmin from the SYSTEM group, so
   // the redirect is the intended gate for the e2e org-admin identity.
   '/settings/monitoring': 'system_admin_only — SYSTEM sidebar group; backend gate require_system_permission("system.config.manage")',
+  // --- feature_flag: assistant (FAR-2993): the assistant is HARD_DISABLED for
+  // Alpha scope — no plan, licence or org feature_overrides entry can enable it
+  // (backend HARD_DISABLED_FLAGS), so enforceRouteFeatureFlag bounces these
+  // routes to the dashboard in BOTH environments. When FAR-2993 is lifted the
+  // flag reads normally again and these three entries must come out (a listed
+  // route that starts rendering still runs every check, so they are safe to
+  // keep only while the flag genuinely deactivates them).
+  '/admin/assistant': 'feature_flag: assistant — FAR-2993 hard-disabled for Alpha; enforceRouteFeatureFlag redirects to dashboard',
+  '/settings/assistant': 'feature_flag: assistant — FAR-2993 hard-disabled for Alpha; enforceRouteFeatureFlag redirects to dashboard',
+  '/assistant': 'feature_flag: assistant — FAR-2993 hard-disabled for Alpha; enforceRouteFeatureFlag redirects to dashboard',
   // --- private_preview: documented mechanism, currently deactivates nothing.
   // Both e2e identities run with dev mode on (local mock dev_mode: true;
   // staging org flag observed on 2026-10-16), so preview routes render in
-  // both environments. The 4 routes that remain preview-only (/runs/diff,
-  // /feedback/inbox, /assistant, /settings/assistant) were removed after they
-  // were observed RENDERING on staging; if the staging dev-mode flag is turned
-  // off again they must come back.
+  // both environments. The remaining preview-only routes (/runs/diff,
+  // /feedback/inbox) were removed after they were observed RENDERING on
+  // staging; if the staging dev-mode flag is turned off again they must come
+  // back.
 }
 
 const DEACTIVATED_ROUTES_SET = new Set(Object.keys(DEACTIVATED_ROUTES))
