@@ -569,11 +569,17 @@
       :run-id="firstRunRunId"
       :run-record="firstRunRunRecord"
       :run-io="firstRunIo"
+      :run-audit="firstRunAudit"
+      :run-audit-error="firstRunAuditError"
+      :run-evals="firstRunEvals"
+      :run-evals-error="firstRunEvalsError"
       :starting="firstRunStarting"
       :missing-workflow="firstRunMissingWorkflow"
       :error="firstRunError"
       @run="runFirstRun"
       @check-backend="checkModelBackend"
+      @retry-audit="retryFirstRunAudit"
+      @retry-evals="retryFirstRunEvals"
       @exit-full-setup="exitFirstRunToFullSetup"
       @exit-library="exitFirstRunToLibrary"
     />
@@ -650,9 +656,15 @@ const {
   runId: firstRunRunId,
   runRecord: firstRunRunRecord,
   runResult: firstRunIo,
+  runAudit: firstRunAudit,
+  runAuditError: firstRunAuditError,
+  runEvals: firstRunEvals,
+  runEvalsError: firstRunEvalsError,
   starting: firstRunStarting,
   checkModelBackend,
   startFirstRun,
+  loadRunAudit: loadFirstRunAudit,
+  loadRunEvals: loadFirstRunEvals,
   reset: resetFirstRun,
   dispose: disposeFirstRun,
 } = useFirstRun()
@@ -1056,6 +1068,14 @@ function enterFirstRun() {
 
 function runFirstRun() {
   void startFirstRun(firstRunSpec.value)
+}
+
+function retryFirstRunAudit() {
+  if (firstRunRunId.value) void loadFirstRunAudit(firstRunRunId.value)
+}
+
+function retryFirstRunEvals() {
+  if (firstRunRunId.value) void loadFirstRunEvals(firstRunRunId.value)
 }
 
 function exitFirstRunToFullSetup() {
