@@ -3514,6 +3514,9 @@ def test_macos_bundle_purges_bytecode_before_the_version_stamp() -> None:
     purge = script.index("__pycache__' -prune -exec rm -rf")
     stamp = script.index("# BEGIN bundle_version_stamp")
     assert purge < stamp
+    assert 'PYC_FOUND="$(find "${BUNDLE_ROOT}"' in script
+    assert "find failed while verifying the bytecode purge" in script
+    assert '[[ -z "$PYC_FOUND" ]]' in script
     assert "the signed bundle would mutate on first run" in script
 
 

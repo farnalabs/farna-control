@@ -269,6 +269,129 @@ def test_migrate_legacy_data_dir_refuses_when_the_agent_is_still_loaded(tmp_path
     assert plist.exists()
 
 
+def test_migrate_legacy_data_dir_default_seams_with_a_plist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The default seam resolution runs before the plist-present branch."""
+    default_dir = tmp_path / "Application Support" / DATA_DIR_NAME / "data"
+    legacy = tmp_path / "legacy-root"
+    legacy.mkdir()
+    plist = tmp_path / "legacy.plist"
+    plist.write_text("<plist/>", encoding="utf-8")
+    moved: list[tuple[Path, Path]] = []
+    monkeypatch.setattr(app_launch, "legacy_plist_path", lambda: plist)
+    monkeypatch.setattr(app_launch, "legacy_data_root", lambda: legacy)
+    monkeypatch.setattr(app_launch, "_unload_legacy_agent", lambda path: None)
+    monkeypatch.setattr(app_launch, "_legacy_agent_loaded", lambda: False)
+    monkeypatch.setattr(app_launch, "_default_move", lambda src, dst: moved.append((src, dst)))
+
+    migrate_legacy_data_dir(default_dir)
+
+    assert not plist.exists()
+    assert moved == [(legacy, default_dir.parent)]
+
+
+def test_migrate_legacy_data_dir_default_seams_without_a_plist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The default seam resolution runs when there is no legacy agent to unload."""
+    default_dir = tmp_path / "Application Support" / DATA_DIR_NAME / "data"
+    legacy = tmp_path / "legacy-root"
+    legacy.mkdir()
+    moved: list[tuple[Path, Path]] = []
+    monkeypatch.setattr(app_launch, "legacy_plist_path", lambda: tmp_path / "absent.plist")
+    monkeypatch.setattr(app_launch, "legacy_data_root", lambda: legacy)
+    monkeypatch.setattr(app_launch, "_unload_legacy_agent", lambda path: pytest.fail("must not unload"))
+    monkeypatch.setattr(app_launch, "_legacy_agent_loaded", lambda: pytest.fail("must not probe"))
+    monkeypatch.setattr(app_launch, "_default_move", lambda src, dst: moved.append((src, dst)))
+
+    migrate_legacy_data_dir(default_dir)
+
+    assert moved == [(legacy, default_dir.parent)]
+
+
+# ---------------------------------------------------------------------------
+# Bounded-command helpers
+# ---------------------------------------------------------------------------
+
+
+def test_run_bounded_returns_the_completed_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    expected = subprocess.CompletedProcess(["x"], 0, "out", "")
+    seen: dict[str, object] = {}
+
+    def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        seen["argv"] = argv
+        seen.update(kwargs)
+        return expected
+
+    monkeypatch.setattr(app_launch.subprocess, "run", run)
+
+    assert app_launch._run_bounded(["x"]) is expected
+    assert seen == {
+        "argv": ["x"],
+        "check": False,
+        "capture_output": True,
+        "text": True,
+        "timeout": app_launch.COMMAND_TIMEOUT_SECONDS,
+    }
+
+
+def test_run_bounded_returns_none_on_a_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(cmd=argv, timeout=1)
+
+    monkeypatch.setattr(app_launch.subprocess, "run", run)
+
+    assert app_launch._run_bounded(["x"]) is None
+
+
+def test_run_bounded_returns_none_on_an_os_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        raise OSError("cannot exec")
+
+    monkeypatch.setattr(app_launch.subprocess, "run", run)
+
+    assert app_launch._run_bounded(["x"]) is None
+
+
+def test_unload_legacy_agent_uses_the_bounded_launchctl(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    calls: list[list[str]] = []
+    plist = tmp_path / "legacy.plist"
+    monkeypatch.setattr(app_launch, "_run_bounded", lambda argv: calls.append(argv))
+
+    app_launch._unload_legacy_agent(plist)
+
+    assert calls == [[app_launch.LAUNCHCTL, "unload", "-w", str(plist)]]
+
+
+def test_default_move_moves_a_real_directory(tmp_path: Path) -> None:
+    source = tmp_path / "old-root"
+    source.mkdir()
+    (source / "marker").write_text("kept", encoding="utf-8")
+    destination = tmp_path / "new-root"
+
+    app_launch._default_move(source, destination)
+
+    assert (destination / "marker").read_text(encoding="utf-8") == "kept"
+    assert not source.exists()
+
+
+@pytest.mark.parametrize(("returncode", "expected"), [(0, True), (1, False)])
+def test_legacy_agent_loaded_reads_launchctl(monkeypatch: pytest.MonkeyPatch, returncode: int, expected: bool) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        app_launch,
+        "_run_bounded",
+        lambda argv: calls.append(argv) or subprocess.CompletedProcess(argv, returncode, "", ""),
+    )
+
+    assert app_launch._legacy_agent_loaded() is expected
+    assert calls[0][:2] == [app_launch.LAUNCHCTL, "print"]
+    assert calls[0][2].endswith(f"/{service_module.LEGACY_LAUNCHD_LABEL}")
+
+
+def test_legacy_agent_loaded_fails_closed_when_the_probe_cannot_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(app_launch, "_run_bounded", lambda argv: None)
+
+    assert app_launch._legacy_agent_loaded() is True
+
+
 # ---------------------------------------------------------------------------
 # state.json parsing
 # ---------------------------------------------------------------------------
@@ -650,6 +773,59 @@ def test_main_refuses_a_dmg_or_translocated_bundle(monkeypatch: pytest.MonkeyPat
     assert "Drag Farna Control to Applications" in dialogs[0]
 
 
+@pytest.mark.parametrize(
+    "bundle_root",
+    [
+        "/Volumes/Farna Control/Farna Control.app",
+        "/private/var/folders/x/AppTranslocation/ABC/d/Farna Control.app",
+    ],
+)
+def test_main_refuses_a_bad_location_before_the_default_migration(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bundle_root: str) -> None:
+    """FAR-3021: a DMG/translocated launch must not touch the real legacy data/agent."""
+    monkeypatch.setenv("FARNA_CONTROL_FRONTEND_DIST", f"{bundle_root}/Contents/Resources/bundle/frontend-dist")
+    data_dir = tmp_path / "default-data"
+    monkeypatch.setattr(app_launch, "default_data_dir", lambda: data_dir)
+    migrated: list[Path] = []
+    dialogs: list[str] = []
+
+    code = main(
+        probe=lambda port: True,
+        opener=lambda port: None,
+        dialog=dialogs.append,
+        migrate=migrated.append,
+    )
+
+    assert code == 1
+    assert not migrated
+    assert "Drag Farna Control to Applications" in dialogs[0]
+
+
+def test_main_reports_a_migration_failure(monkeypatch: pytest.MonkeyPatch, app_bundle: Path, tmp_path: Path) -> None:
+    data_dir = tmp_path / "default-data"
+    monkeypatch.setattr(app_launch, "default_data_dir", lambda: data_dir)
+    monkeypatch.delenv("FARNA_CONTROL_DATA_DIR", raising=False)
+    dialogs: list[str] = []
+
+    def failing_migrate(path: Path) -> None:
+        raise LaunchError("the pre-rebrand service is still loaded")
+
+    code = main(probe=lambda port: True, opener=lambda port: None, dialog=dialogs.append, migrate=failing_migrate)
+
+    assert code == 1
+    assert "still loaded" in dialogs[0]
+
+
+def test_main_reports_a_data_dir_create_failure(app_bundle: Path, tmp_path: Path) -> None:
+    blocked = tmp_path / "not-a-directory"
+    blocked.write_text("file", encoding="utf-8")
+    dialogs: list[str] = []
+
+    code = main(data_dir=blocked, probe=lambda port: True, opener=lambda port: None, dialog=dialogs.append)
+
+    assert code == 1
+    assert "could not create" in dialogs[0]
+
+
 def test_main_reports_an_installer_failure(app_bundle: Path, tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     _seed_launcher_state(data_dir, 18127)
@@ -697,12 +873,19 @@ def test_main_without_a_data_dir_uses_the_default(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(app_launch, "default_data_dir", lambda: data_dir)
     _seed_launcher_state(data_dir, 18000)
     opened: list[int] = []
+    migrated: list[Path] = []
 
-    code = main(probe=lambda port: True, opener=opened.append, dialog=lambda message: None)
+    code = main(
+        probe=lambda port: True,
+        opener=opened.append,
+        dialog=lambda message: None,
+        migrate=migrated.append,
+    )
 
     assert code == 0
     assert data_dir.is_dir()
     assert opened == [18000]
+    assert migrated == [data_dir]
 
 
 def test_main_honours_the_data_dir_env(monkeypatch: pytest.MonkeyPatch, app_bundle: Path, tmp_path: Path) -> None:

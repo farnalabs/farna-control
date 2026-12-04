@@ -36,12 +36,11 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from farna.launcher.env_contract import DATA_DIR_ENV, read_env
 from farna.launcher.state import STATE_FILENAME
 
 __all__ = ["main"]
 
-#: The data-dir override; when set, the pre-rebrand migration never runs.
-DATA_DIR_ENV = "FARNA_CONTROL_DATA_DIR"
 #: The readiness path served by the bundled API (never the bare ``/healthz``).
 HEALTH_PATH = "/healthz/ready"
 #: How long to wait for a first boot before showing the failure dialog.
@@ -134,7 +133,7 @@ def resolve_data_dir(data_dir: Path | None) -> tuple[Path, bool]:
     """
     if data_dir is not None:
         return data_dir, True
-    override = os.environ.get(DATA_DIR_ENV)
+    override = read_env(os.environ, DATA_DIR_ENV)
     if override:
         return Path(override).expanduser(), True
     return default_data_dir(), False
@@ -357,6 +356,16 @@ def main(
     except (OSError, RuntimeError) as exc:
         return _abort(str(exc), data_dir, dialog)
 
+    # Resolve and validate the bundle BEFORE the migration: a double-click from
+    # the mounted DMG or a translocated copy must be refused without touching
+    # the user's legacy data root or LaunchAgent.
+    try:
+        bundle_root = bundle_root_from_env()
+        ensure_application_location(bundle_root)
+        launcher = validate_bundle_launcher(bundle_root)
+    except (LaunchError, OSError) as exc:
+        return _abort(str(exc), resolved_data_dir, dialog)
+
     if not explicit_data_dir:
         try:
             migrate(resolved_data_dir)
@@ -367,13 +376,6 @@ def main(
         resolved_data_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         return _abort(f"could not create {resolved_data_dir}: {exc}", resolved_data_dir, dialog)
-
-    try:
-        bundle_root = bundle_root_from_env()
-        ensure_application_location(bundle_root)
-        launcher = validate_bundle_launcher(bundle_root)
-    except (LaunchError, OSError) as exc:
-        return _abort(str(exc), resolved_data_dir, dialog)
 
     try:
         initial_port = read_api_port(resolved_data_dir)

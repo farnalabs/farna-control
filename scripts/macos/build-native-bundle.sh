@@ -408,10 +408,16 @@ PY
 # PYTHONDONTWRITEBYTECODE=1 so the interpreter stops writing new ones).
 find "${BUNDLE_ROOT}" -type d -name '__pycache__' -prune -exec rm -rf {} +
 find "${BUNDLE_ROOT}" -type f -name '*.pyc' -delete
-if find "${BUNDLE_ROOT}" \( -type d -name '__pycache__' -o -type f -name '*.pyc' \) -print -quit | grep -q .; then
-  echo "::error::bundled Python bytecode (__pycache__/*.pyc) remains under ${BUNDLE_ROOT}; the signed bundle would mutate on first run" >&2
+# Fail CLOSED: a pipe into grep would report grep's status, so a find error
+# would read as "no match" under pipefail and let a dirty bundle through.
+PYC_FOUND="$(find "${BUNDLE_ROOT}" \( -type d -name '__pycache__' -o -type f -name '*.pyc' \) -print -quit)" || {
+  echo "::error::find failed while verifying the bytecode purge under ${BUNDLE_ROOT}" >&2
   exit 1
-fi
+}
+[[ -z "$PYC_FOUND" ]] || {
+  echo "::error::bundled Python bytecode (__pycache__/*.pyc) remains under ${BUNDLE_ROOT}: ${PYC_FOUND}; the signed bundle would mutate on first run" >&2
+  exit 1
+}
 
 # Release identity stamp (FAR-2589). farna.version reads <bundle>/VERSION
 # ("bundle-v<X.Y.Z>", the same format bundle-release.yml writes for the Linux
