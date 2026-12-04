@@ -7,7 +7,6 @@ fallback which must only apply when no model was resolved.
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -15,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 from tests.unit.api.mock_session import configure_mock_session
 
-from farna.api.dependencies import get_db_session
+from farna.api.dependencies import get_db_session, get_plan_context
 from farna.api.main import app
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
@@ -91,13 +90,14 @@ def client():
     app.dependency_overrides[get_db_session] = _override_get_db_session
 
     # FAR-2993: the assistant API is feature-gated and default-OFF for Alpha.
-    # These tests exercise provider/model resolution, so enable the feature via
-    # an explicit org override (the only path that turns a default-off flag on).
-    org = SimpleNamespace(settings_json={"feature_overrides": {"assistant": True}})
+    # The gate is plan-only (no org override), so these provider/model-
+    # resolution tests enable the feature by overriding the plan context.
+    plan = MagicMock()
+    plan.feature_enabled.return_value = True
+    app.dependency_overrides[get_plan_context] = lambda: plan
 
     try:
-        with patch("farna.db.crud.organisation.get_organisation", AsyncMock(return_value=org)):
-            yield TestClient(app)
+        yield TestClient(app)
     finally:
         app.dependency_overrides.clear()
 

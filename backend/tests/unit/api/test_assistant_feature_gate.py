@@ -2,17 +2,19 @@
 
 The assistant is out of scope for Alpha and must be totally disabled. Hiding
 its routes in the manifest makes the UI unreachable but leaves the API open, so
-``main.py`` mounts both assistant routers behind ``require_org_feature(
-"assistant")``. These tests drive the REAL app, middleware and auth/permission
-dependency chain (only the DB session, engine and plan context are doubled) and
-prove:
+``main.py`` mounts both assistant routers behind ``require_feature("assistant")``.
+That gate is PLAN-ONLY: it reads the tier/licence-derived plan state and
+deliberately ignores ``organisations.settings_json.feature_overrides``, so there
+is no per-organisation enable path. These tests drive the REAL app, middleware
+and auth/permission dependency chain (only the DB session, engine and plan
+context are doubled) and prove:
 
-* a default org is rejected with 402 FEATURE_REQUIRED on both the user and the
+* a default plan is rejected with 402 FEATURE_REQUIRED on both the user and the
   admin surface, with a principal that WOULD pass the route's permission gate;
-* an explicit org override lifts the feature gate so the request is no longer
-  402;
-* a viewer is still denied when the feature is enabled - by the
-  ``assistant.use`` permission gate - and never reaches the assistant.
+* a plan that enables the feature lifts the gate; a viewer is then denied by the
+  ``assistant.use`` permission gate, not by the feature gate;
+* an org ``feature_overrides`` row does NOT enable the feature - the plan-only
+  gate ignores it by design.
 """
 
 from __future__ import annotations
@@ -44,6 +46,22 @@ _SESSIONS = "/api/v1/assistant/sessions"
 _ADMIN_CONFIG = "/api/v1/admin/assistant/config"
 _CREATE_SESSION_BODY = {"context_window_tokens": 200000, "provider": "openai", "model": "gpt-4o"}
 _DENIED_DETAIL = "Permission 'assistant.use' requires 'runner' role"
+
+
+class _EnabledPlan:
+    """Plan context that reports every feature enabled (a licensed team plan)."""
+
+    def feature_enabled(self, name: str) -> bool:
+        return True
+
+    def list_enabled_features(self) -> list[Any]:
+        return []
+
+    def tier(self) -> str:
+        return "team"
+
+    def has_license_key(self) -> bool:
+        return True
 
 
 def _make_settings() -> Settings:
@@ -93,7 +111,7 @@ def db() -> Generator[AsyncMock, None, None]:
     app.dependency_overrides[get_settings] = _make_settings
     app.dependency_overrides[get_db_session] = override_session
     app.dependency_overrides[_get_engine] = lambda: MagicMock()
-    # The REAL community plan context: ``assistant`` ships default-OFF now, so
+    # The REAL community plan context: ``assistant`` ships default-OFF, so
     # ``feature_enabled("assistant")`` is False and the router gate must reject.
     app.dependency_overrides[get_plan_context] = lambda: CommunityTier()
     with (
@@ -104,6 +122,11 @@ def db() -> Generator[AsyncMock, None, None]:
     ):
         yield session
     app.dependency_overrides.clear()
+
+
+def _use_plan(plan: Any) -> None:
+    """Point the plan-context dependency at ``plan`` for the next request."""
+    app.dependency_overrides[get_plan_context] = lambda: plan
 
 
 def _request(role: str, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
@@ -133,10 +156,9 @@ def test_community_plan_defaults_the_assistant_off() -> None:
 
 
 def test_default_org_gets_402_on_the_assistant_session_route(db: AsyncMock) -> None:
-    with patch("farna.db.crud.organisation.get_organisation", AsyncMock(return_value=None)):
-        # ``runner`` WOULD pass ``require_permission("assistant.use")``; the 402
-        # therefore can only come from the feature gate, not a permission denial.
-        response = _request("runner", "POST", _SESSIONS, _CREATE_SESSION_BODY)
+    # ``runner`` WOULD pass ``require_permission("assistant.use")``; the 402
+    # therefore can only come from the feature gate, not a permission denial.
+    response = _request("runner", "POST", _SESSIONS, _CREATE_SESSION_BODY)
 
     assert response.status_code == 402, response.text
     assert response.json()["instance"] == "assistant"
@@ -145,44 +167,62 @@ def test_default_org_gets_402_on_the_assistant_session_route(db: AsyncMock) -> N
 
 
 def test_default_org_gets_402_on_the_admin_assistant_config_route(db: AsyncMock) -> None:
-    with patch("farna.db.crud.organisation.get_organisation", AsyncMock(return_value=None)):
-        # ``admin`` WOULD pass ``require_permission("admin.assistant.manage")``.
-        response = _request("admin", "GET", _ADMIN_CONFIG)
+    # ``admin`` WOULD pass ``require_permission("admin.assistant.manage")``.
+    response = _request("admin", "GET", _ADMIN_CONFIG)
 
     assert response.status_code == 402, response.text
     assert response.json()["instance"] == "assistant"
     assert response.json()["type"] == "urn:problem:modulo:feature_required"
 
 
-def test_org_override_lifts_the_gate_on_the_assistant_session_route(db: AsyncMock) -> None:
+def test_enabled_plan_lifts_the_gate_on_the_assistant_session_route(db: AsyncMock) -> None:
     db.flush = AsyncMock(side_effect=lambda: [_stamp_new_row(call.args[0]) for call in db.add.call_args_list])
+    _use_plan(_EnabledPlan())
 
-    with patch("farna.db.crud.organisation.get_organisation", AsyncMock(return_value=_org_with_override(True))):
-        response = _request("runner", "POST", _SESSIONS, _CREATE_SESSION_BODY)
+    response = _request("runner", "POST", _SESSIONS, _CREATE_SESSION_BODY)
 
     assert response.status_code == 201, response.text
 
 
-def test_org_override_lifts_the_gate_on_the_admin_assistant_config_route(db: AsyncMock) -> None:
-    with patch("farna.db.crud.organisation.get_organisation", AsyncMock(return_value=_org_with_override(True))):
-        response = _request("admin", "GET", _ADMIN_CONFIG)
+def test_enabled_plan_lifts_the_gate_on_the_admin_assistant_config_route(db: AsyncMock) -> None:
+    _use_plan(_EnabledPlan())
+
+    response = _request("admin", "GET", _ADMIN_CONFIG)
 
     assert response.status_code == 200, response.text
 
 
-def test_viewer_is_denied_by_the_feature_gate_when_the_assistant_is_off(db: AsyncMock) -> None:
-    with patch("farna.db.crud.organisation.get_organisation", AsyncMock(return_value=None)):
-        response = _request(DEMO_ORG_ROLE, "POST", _SESSIONS, _CREATE_SESSION_BODY)
+def test_org_override_does_not_enable_the_assistant(db: AsyncMock) -> None:
+    """The gate is plan-only, so an org ``feature_overrides`` row is ignored.
+
+    FAR-2993 requires the assistant to be TOTALLY disabled for Alpha with no
+    per-organisation enable path. Unlike ``require_org_feature``, the
+    plan-only gate never reads ``settings_json.feature_overrides``: an org that
+    stored ``{"assistant": true}`` still gets 402.
+    """
+    with patch("farna.db.crud.organisation.get_organisation", AsyncMock(return_value=_org_with_override(True))):
+        response = _request("runner", "POST", _SESSIONS, _CREATE_SESSION_BODY)
 
     assert response.status_code == 402, response.text
     assert response.json()["instance"] == "assistant"
+    assert response.json()["type"] == "urn:problem:modulo:feature_required"
+    db.add.assert_not_called()
+
+
+def test_viewer_is_denied_by_the_feature_gate_when_the_assistant_is_off(db: AsyncMock) -> None:
+    response = _request(DEMO_ORG_ROLE, "POST", _SESSIONS, _CREATE_SESSION_BODY)
+
+    assert response.status_code == 402, response.text
+    assert response.json()["instance"] == "assistant"
+    assert response.json()["type"] == "urn:problem:modulo:feature_required"
 
 
 def test_viewer_is_denied_by_the_permission_gate_when_the_assistant_is_enabled(db: AsyncMock) -> None:
-    # With the feature enabled the router gate passes, so the role gate decides:
+    # With the feature enabled the router gate passes, so the ROLE gate decides:
     # a viewer (including the read-only demo user) is refused with 403.
-    with patch("farna.db.crud.organisation.get_organisation", AsyncMock(return_value=_org_with_override(True))):
-        response = _request(DEMO_ORG_ROLE, "POST", _SESSIONS, _CREATE_SESSION_BODY)
+    _use_plan(_EnabledPlan())
+
+    response = _request(DEMO_ORG_ROLE, "POST", _SESSIONS, _CREATE_SESSION_BODY)
 
     assert response.status_code == 403, response.text
     assert response.json()["detail"] == _DENIED_DETAIL

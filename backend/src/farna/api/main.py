@@ -25,7 +25,7 @@ from farna.api.dependencies import (
     get_or_create_engine,
     get_or_create_session_factory,
     pg_connection_string,
-    require_org_feature,
+    require_feature,
 )
 from farna.api.exception_handlers import (
     http_exception_handler,
@@ -1408,10 +1408,12 @@ app.include_router(mcp_servers_router)
 app.include_router(admin_notifications_router)
 app.include_router(admin_orgs_router)
 # FAR-2993: the Assistant is out of scope for Alpha. A hidden UI is not a
-# disabled feature — gate the whole surface behind the (default-OFF) assistant
-# flag, applying the org override overlay so an explicit admin override still
-# works and an unreadable override fails closed.
-app.include_router(admin_assistant_router, dependencies=[require_org_feature("assistant")])
+# disabled feature — gate the whole surface behind the plan-only (default-OFF)
+# assistant flag. The gate is deliberately plan-only: no org override is read,
+# so there is no per-organisation enable path. ``assistant`` sits in
+# ``DEFAULT_OFF_FLAGS``, so the default plan answers 402 for every org;
+# re-enabling it requires a plan/build change and is a deliberate decision.
+app.include_router(admin_assistant_router, dependencies=[require_feature("assistant")])
 app.include_router(admin_monitor_config_router)
 app.include_router(admin_rotation_router)
 app.include_router(admin_evidence_retention_router)
@@ -1440,7 +1442,7 @@ app.include_router(error_notification_rules_router)
 app.include_router(errors_router)
 app.include_router(events_router)
 app.include_router(evidence_router)
-app.include_router(assistant_router, dependencies=[require_org_feature("assistant")])
+app.include_router(assistant_router, dependencies=[require_feature("assistant")])
 app.include_router(manifest_router)
 app.include_router(metrics_router)
 app.include_router(product_analytics_identity_router)
