@@ -24,7 +24,7 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
-from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
+from farna.auth.jwt import CLIENT_KIND_BROWSER, AuthenticatedPrincipal, TenantPrincipal, create_access_token
 from farna.core.evidence_redaction import REDACTED_SENTINEL
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
@@ -114,6 +114,25 @@ def _client(org_role: str) -> Generator[TestClient, None, None]:
         yield TestClient(app)
     finally:
         app.dependency_overrides.clear()
+
+
+def _bearer(org_role: str = "viewer") -> dict[str, str]:
+    """A real access token for the ASGI auth-ordering middleware.
+
+    The middleware decodes the Bearer token before a pre-routing shape guard
+    answers, so a dependency override cannot stand in for it. Minting with the
+    live settings key lets an authenticated request reach the strict
+    query-parameter guard.
+    """
+    token = create_access_token(
+        "tester@example.test",
+        get_settings().secret_key,
+        organisation_id=str(_ORG_ID),
+        account_id=str(_USER_ID),
+        org_role=org_role,
+        client_kind=CLIENT_KIND_BROWSER,
+    )
+    return {"Authorization": f"Bearer {token}"}
 
 
 def _viewer_catch_all_rule() -> MagicMock:
@@ -451,9 +470,9 @@ class TestRiskAssessmentNoOutcomeFacet:
     """No outcome parameter is accepted (deferred to predicate unit)."""
 
     def test_outcome_parameter_not_in_openapi(self) -> None:
-        # The route simply doesn't declare an 'outcome' query parameter.
-        # This is verified by the absence of the parameter in the schema.
-        # Here we just verify the endpoint doesn't crash on an unknown param.
+        # The route does not declare an 'outcome' query parameter, so the strict
+        # query-parameter guard (FAR-2957) rejects it with a typed 422 instead of
+        # silently ignoring it.
         row = _fake_evidence()
         with (
             _client("viewer") as client,
@@ -471,11 +490,10 @@ class TestRiskAssessmentNoOutcomeFacet:
                 new=AsyncMock(return_value=({"block": 1, "warn": 0, "continue": 0, "escalate": 0}, False)),
             ),
         ):
-            # FastAPI will ignore unknown query params (or return 422 if strict)
-            resp = client.get(f"{_RISK_ASSESSMENT_URL}?outcome=pass")
+            resp = client.get(f"{_RISK_ASSESSMENT_URL}?outcome=pass", headers=_bearer())
 
-        # Should not error on unknown param (FastAPI ignores extra params by default)
-        assert resp.status_code == 200
+        assert resp.status_code == 422, resp.text
+        assert "query.outcome: Extra inputs are not permitted" in resp.json()["detail"]
 
 
 def _scalar_result(value: int | None) -> MagicMock:

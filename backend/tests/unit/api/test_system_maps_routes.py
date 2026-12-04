@@ -16,8 +16,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 
 from farna.api.main import app
-from farna.auth.jwt import TenantPrincipal
+from farna.auth.jwt import CLIENT_KIND_BROWSER, TenantPrincipal, create_access_token
 from farna.db.repositories.system_map import SystemMapRepository
+from farna.settings import get_settings
 
 # ─── Test constants ───
 
@@ -595,17 +596,43 @@ def test_list_system_maps_passes_name_to_repository_before_pagination(
     assert resp.json()["items"][0]["name"] == "Matching map"
 
 
-def test_list_system_maps_ignores_include_deleted_and_keeps_live_scope(
+def _bearer() -> dict[str, str]:
+    """A real access token, signed with the key the ASGI auth middleware verifies.
+
+    The authentication-ordering middleware (FAR-2952) decodes the Bearer token
+    itself before a pre-routing shape guard answers, so a dependency override
+    cannot stand in for it. Minting with the live settings key lets an
+    authenticated request reach the strict query-parameter guard.
+    """
+    token = create_access_token(
+        "operator@example.test",
+        get_settings().secret_key,
+        organisation_id=str(_ORG_ID),
+        account_id=str(_USER_ID),
+        org_role="operator",
+        client_kind=CLIENT_KIND_BROWSER,
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_list_system_maps_rejects_undeclared_include_deleted_parameter(
     client: tuple[TestClient, _Harness],
 ) -> None:
+    """An undeclared parameter cannot widen scope to soft-deleted rows.
+
+    ``include_deleted`` is deliberately not part of the documented contract, so
+    the strict query-parameter guard (FAR-2957) rejects it with a typed 422
+    naming the parameter instead of silently ignoring it and listing live rows.
+    """
     http, harness = client
     list_maps = AsyncMock(return_value=[])
     harness.stub("list_maps_by_org", list_maps)
 
-    resp = http.get(_BASE, params={"include_deleted": "true"})
+    resp = http.get(_BASE, params={"include_deleted": "true"}, headers=_bearer())
 
-    assert resp.status_code == 200, resp.text
-    assert "include_deleted" not in list_maps.await_args.kwargs
+    assert resp.status_code == 422, resp.text
+    assert "query.include_deleted: Extra inputs are not permitted" in resp.json()["detail"]
+    list_maps.assert_not_awaited()
 
 
 def test_list_system_maps_filters_by_name(client: tuple[TestClient, _Harness]) -> None:
@@ -1737,18 +1764,29 @@ def test_create_attribution_binding_rejects_unmatched_node_pipeline(
     assert "different pipeline" in resp.json()["detail"]
 
 
-def test_list_attribution_bindings_ignores_include_deleted_and_keeps_live_scope(
+def test_list_attribution_bindings_rejects_undeclared_include_deleted_parameter(
     client: tuple[TestClient, _Harness],
 ) -> None:
+    """An undeclared parameter cannot widen scope to soft-deleted bindings.
+
+    ``include_deleted`` is deliberately not part of the documented contract, so
+    the strict query-parameter guard (FAR-2957) rejects it with a typed 422
+    naming the parameter instead of silently ignoring it and listing live rows.
+    """
     http, harness = client
     harness.stub("get_map_by_id", AsyncMock(return_value=_map_row()))
     list_bindings = AsyncMock(return_value=[])
     harness.stub("list_attribution_bindings", list_bindings)
 
-    resp = http.get(f"{_BASE}/{_MAP_ID}/attribution-bindings", params={"include_deleted": "true"})
+    resp = http.get(
+        f"{_BASE}/{_MAP_ID}/attribution-bindings",
+        params={"include_deleted": "true"},
+        headers=_bearer(),
+    )
 
-    assert resp.status_code == 200, resp.text
-    assert "include_deleted" not in list_bindings.await_args.kwargs
+    assert resp.status_code == 422, resp.text
+    assert "query.include_deleted: Extra inputs are not permitted" in resp.json()["detail"]
+    list_bindings.assert_not_awaited()
 
 
 def test_list_attribution_bindings_returns_list(client: tuple[TestClient, _Harness]) -> None:
