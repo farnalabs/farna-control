@@ -22,6 +22,40 @@ def _valid_stream_payload() -> dict[str, Any]:
 # ── Lazy-import helper — avoids MCP/server startup at module-import time ──
 
 
+class _EnabledPlanContext:
+    """Minimal plan-context double that enables every feature.
+
+    The assistant router is gated by ``require_feature("assistant")``, which is
+    default-OFF by design (FAR-2993). The BDD scenarios exercise the route with
+    the feature available, so the plan-context dependencies are overridden with
+    this double instead of changing the production default.
+    """
+
+    def feature_enabled(self, name: str) -> bool:
+        return True
+
+    def list_enabled_features(self) -> list[str]:
+        return []
+
+    def tier(self) -> str:
+        return "team"
+
+    def has_license_key(self) -> bool:
+        return True
+
+
+def _enabled_plan_overrides() -> dict[Any, Any]:
+    """Dependency overrides that resolve the plan with the assistant enabled."""
+    from farna.api.dependencies import get_plan_context, get_plan_context_any_credential
+
+    ctx = _EnabledPlanContext()
+
+    async def _plan() -> _EnabledPlanContext:
+        return ctx
+
+    return {get_plan_context: _plan, get_plan_context_any_credential: _plan}
+
+
 def _make_client(mock_session: Any = None):
     from fastapi.testclient import TestClient
 
@@ -33,6 +67,7 @@ def _make_client(mock_session: Any = None):
         yield mock_session
 
     app.dependency_overrides[get_settings] = make_settings
+    app.dependency_overrides.update(_enabled_plan_overrides())
     if mock_session is not None:
         app.dependency_overrides[get_db_session] = _override_session
     return TestClient(app)
@@ -1165,6 +1200,10 @@ def check_assistant_access(request, ctx) -> None:
 
         engine_db_overrides = _auth_overrides("admin")
         engine_db_overrides[get_db_session] = _override_session
+        # The stream route sits behind the default-OFF assistant feature gate;
+        # enable it so this scenario exercises the route's no-API-key outcome
+        # (the 402 gate is covered by the unit feature-gate suite).
+        engine_db_overrides.update(_enabled_plan_overrides())
         saved = {key: app.dependency_overrides.get(key, _MISSING) for key in engine_db_overrides}
         app.dependency_overrides.update(engine_db_overrides)
 

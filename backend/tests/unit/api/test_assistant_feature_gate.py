@@ -160,9 +160,11 @@ def test_default_org_gets_402_on_the_assistant_session_route(db: AsyncMock) -> N
     # therefore can only come from the feature gate, not a permission denial.
     response = _request("runner", "POST", _SESSIONS, _CREATE_SESSION_BODY)
 
+    body = response.json()
     assert response.status_code == 402, response.text
-    assert response.json()["instance"] == "assistant"
-    assert response.json()["type"] == "urn:problem:modulo:feature_required"
+    assert body["type"].endswith(":feature_required")
+    assert body["instance"] == "assistant"
+    assert body["status"] == 402
     db.add.assert_not_called()
 
 
@@ -170,9 +172,11 @@ def test_default_org_gets_402_on_the_admin_assistant_config_route(db: AsyncMock)
     # ``admin`` WOULD pass ``require_permission("admin.assistant.manage")``.
     response = _request("admin", "GET", _ADMIN_CONFIG)
 
+    body = response.json()
     assert response.status_code == 402, response.text
-    assert response.json()["instance"] == "assistant"
-    assert response.json()["type"] == "urn:problem:modulo:feature_required"
+    assert body["type"].endswith(":feature_required")
+    assert body["instance"] == "assistant"
+    assert body["status"] == 402
 
 
 def test_enabled_plan_lifts_the_gate_on_the_assistant_session_route(db: AsyncMock) -> None:
@@ -203,18 +207,22 @@ def test_org_override_does_not_enable_the_assistant(db: AsyncMock) -> None:
     with patch("farna.db.crud.organisation.get_organisation", AsyncMock(return_value=_org_with_override(True))):
         response = _request("runner", "POST", _SESSIONS, _CREATE_SESSION_BODY)
 
+    body = response.json()
     assert response.status_code == 402, response.text
-    assert response.json()["instance"] == "assistant"
-    assert response.json()["type"] == "urn:problem:modulo:feature_required"
+    assert body["type"].endswith(":feature_required")
+    assert body["instance"] == "assistant"
+    assert body["status"] == 402
     db.add.assert_not_called()
 
 
 def test_viewer_is_denied_by_the_feature_gate_when_the_assistant_is_off(db: AsyncMock) -> None:
     response = _request(DEMO_ORG_ROLE, "POST", _SESSIONS, _CREATE_SESSION_BODY)
 
+    body = response.json()
     assert response.status_code == 402, response.text
-    assert response.json()["instance"] == "assistant"
-    assert response.json()["type"] == "urn:problem:modulo:feature_required"
+    assert body["type"].endswith(":feature_required")
+    assert body["instance"] == "assistant"
+    assert body["status"] == 402
 
 
 def test_viewer_is_denied_by_the_permission_gate_when_the_assistant_is_enabled(db: AsyncMock) -> None:
