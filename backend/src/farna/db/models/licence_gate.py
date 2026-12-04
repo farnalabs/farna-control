@@ -49,11 +49,10 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from farna.db.models.base import Base
+from farna.db.models.base import UUID_DEFAULT_SQL, Base
 
 # Repeated DDL literals kept in ONE place so the model and the migration stay
 # obviously aligned and Sonar's duplicated-literal rule has a single source.
-_UUID_DEFAULT_SQL = "gen_random_uuid()"
 _COLLECTION_INSTALL_INSTALL_ID = "collection_install.install_id"
 
 
@@ -66,7 +65,7 @@ class LicenceGateBaseline(Base):
         Uuid(),
         primary_key=True,
         default=uuid.uuid4,
-        server_default=text(_UUID_DEFAULT_SQL),
+        server_default=text(UUID_DEFAULT_SQL),
     )
     collection_install_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(),
@@ -123,7 +122,7 @@ class LicenceGateWaiver(Base):
         Uuid(),
         primary_key=True,
         default=uuid.uuid4,
-        server_default=text(_UUID_DEFAULT_SQL),
+        server_default=text(UUID_DEFAULT_SQL),
     )
     baseline_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(),
@@ -187,7 +186,7 @@ class LicenceGateVerdict(Base):
         Uuid(),
         primary_key=True,
         default=uuid.uuid4,
-        server_default=text(_UUID_DEFAULT_SQL),
+        server_default=text(UUID_DEFAULT_SQL),
     )
     collection_install_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(),

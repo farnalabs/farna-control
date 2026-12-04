@@ -17,6 +17,13 @@ ONDELETE_SET_NULL: Final[str] = "SET NULL"
 # rule from firing on a module with many account FKs).
 FK_ACCOUNTS_ID: Final[str] = "accounts.id"
 
+# Server-side UUID default shared by every model that wants a DB-generated id
+# beyond the ``OrgScoped`` mixin. Model modules import this instead of
+# re-declaring the ``"gen_random_uuid()"`` literal (the architecture gate
+# ``tests/architecture/test_duplicate_validation_predicates.py`` fails on a
+# private string constant re-declared across modules).
+UUID_DEFAULT_SQL: Final[str] = "gen_random_uuid()"
+
 # Column type for a JSON column whose physical Postgres type is ``jsonb``: use
 # it for the columns migration ``0147_json_to_jsonb_standardize`` promoted and
 # for every column a migration created ``jsonb`` directly. Generic ``JSON``

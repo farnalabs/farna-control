@@ -31,6 +31,13 @@ _ORG_SCOPED_EXEMPT_TABLES: frozenset[str] = frozenset(
         "licence_gate_baselines",
         "licence_gate_verdicts",
         "licence_gate_waivers",
+        # continuous_improvement_findings / _coverage (FAR-2939) are aggregate
+        # children of the org-scoped ``pipelines`` row, the same shape as the
+        # licence-gate records: every read/write resolves the pipeline under the
+        # caller's organisation context first, so they carry no organisation_id
+        # of their own.
+        "continuous_improvement_findings",
+        "continuous_improvement_coverage",
         # organisation_cost_state (FAR-1833) is a one-row-per-org child keyed by
         # ``org_id`` (its primary key), not ``organisation_id``, so it is outside
         # the generic organisation_id sweep. It STILL enables its own ``org_id``
@@ -51,6 +58,8 @@ def test_org_scoped_exempt_tables_is_pinned() -> None:
     assert sorted(_ORG_SCOPED_EXEMPT_TABLES) == [
         "accounts",
         "collection_install_entity",
+        "continuous_improvement_coverage",
+        "continuous_improvement_findings",
         "feature_flag_catalog",
         "licence_gate_baselines",
         "licence_gate_verdicts",
@@ -77,6 +86,8 @@ def test_initial_schema_contains_required_tables() -> None:
         "composite_templates",
         "connector_instances",
         "connector_profiles",
+        "continuous_improvement_coverage",
+        "continuous_improvement_findings",
         "cost_components",
         "deleted_defaults",
         "dismissals",

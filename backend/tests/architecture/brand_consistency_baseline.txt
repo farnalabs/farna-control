@@ -972,3 +972,11 @@ frontend/src/__tests__/auth-web-locks.spec.ts	1
 # migration plan keeps the builtin trust source as "modulo", and
 # test_persisted_identifier_contract.py pins that exact literal), not brand copy.
 backend/src/farna/core/licence_gate/content.py	1
+
+# Added by the FAR-2939 continuous-improvement entries (improve-codebase and
+# bug-hunter): the same frozen trust-header provenance literal
+# {"source": "modulo", ...} as the FAR-2933/2934/2935 siblings. It is an
+# internal identifier (the persisted-value migration plan keeps the builtin
+# trust source as "modulo", and test_persisted_identifier_contract.py pins that
+# exact literal), not brand copy.
+backend/src/farna/core/continuous_improvement/content.py	1
