@@ -578,6 +578,8 @@
       :error="firstRunError"
       @run="runFirstRun"
       @check-backend="checkModelBackend"
+      @retry-audit="retryFirstRunAudit"
+      @retry-evals="retryFirstRunEvals"
       @exit-full-setup="exitFirstRunToFullSetup"
       @exit-library="exitFirstRunToLibrary"
     />
@@ -661,6 +663,8 @@ const {
   starting: firstRunStarting,
   checkModelBackend,
   startFirstRun,
+  loadRunAudit: loadFirstRunAudit,
+  loadRunEvals: loadFirstRunEvals,
   reset: resetFirstRun,
   dispose: disposeFirstRun,
 } = useFirstRun()
@@ -1064,6 +1068,14 @@ function enterFirstRun() {
 
 function runFirstRun() {
   void startFirstRun(firstRunSpec.value)
+}
+
+function retryFirstRunAudit() {
+  if (firstRunRunId.value) void loadFirstRunAudit(firstRunRunId.value)
+}
+
+function retryFirstRunEvals() {
+  if (firstRunRunId.value) void loadFirstRunEvals(firstRunRunId.value)
 }
 
 function exitFirstRunToFullSetup() {

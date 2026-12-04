@@ -476,6 +476,23 @@ describe('useFirstRun - first-run evidence (audit line + eval result)', () => {
     expect(firstRun.runEvals.value).toBeNull()
     expect(firstRun.runEvalsError.value).toBe(false)
   })
+
+  it('clears the audit and eval error when a retry succeeds', async () => {
+    mockApi({ runLogsError: true, runEvalsError: true })
+    const firstRun = useFirstRun()
+    await firstRun.startFirstRun('Add a greet function')
+    expect(firstRun.runAuditError.value).toBe(true)
+    expect(firstRun.runEvalsError.value).toBe(true)
+
+    mockApi({ runLogs, runEvals })
+    await firstRun.loadRunAudit('run-1')
+    await firstRun.loadRunEvals('run-1')
+
+    expect(firstRun.runAuditError.value).toBe(false)
+    expect(firstRun.runAudit.value).toHaveLength(1)
+    expect(firstRun.runEvalsError.value).toBe(false)
+    expect(firstRun.runEvals.value).toHaveLength(1)
+  })
 })
 
 describe('useFirstRun - backend check and starter resolution edges', () => {

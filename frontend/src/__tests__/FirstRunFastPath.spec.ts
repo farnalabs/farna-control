@@ -224,7 +224,7 @@ describe('FirstRunFastPath - terminal outcomes', () => {
     expect(gate).not.toContain('note')
   })
 
-  it('omits the delivery guard row when it did not fire, never saying "Not triggered"', () => {
+  it('omits the delivery guard row when it did not fire and never says "Not triggered"', () => {
     const wrapper = mountFastPath({
       phase: 'done',
       runRecord: { ...completedRun, gate_fired: false },
@@ -325,6 +325,31 @@ describe('FirstRunFastPath - first-run evidence (audit line + eval result)', () 
     expect(audit).not.toContain('No audit event recorded')
   })
 
+  it('offers a retry for a failed audit read', async () => {
+    const wrapper = mountFastPath({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: completedRun,
+      runAudit: null,
+      runAuditError: true,
+    })
+
+    await wrapper.find('[data-testid="onboarding-wizard-first-run-audit-retry"]').trigger('click')
+    expect(wrapper.emitted('retry-audit')).toHaveLength(1)
+  })
+
+  it('renders an invalid audit timestamp as the raw recorded value', () => {
+    const wrapper = mountFastPath({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: completedRun,
+      runAudit: [{ ...auditEntry, recorded_at: 'not-a-timestamp' }],
+    })
+
+    const audit = wrapper.find('[data-testid="onboarding-wizard-first-run-audit"]').text()
+    expect(audit).toContain('not-a-timestamp')
+  })
+
   it('shows a passing eval result', () => {
     const wrapper = mountFastPath({
       phase: 'done',
@@ -376,6 +401,19 @@ describe('FirstRunFastPath - first-run evidence (audit line + eval result)', () 
     const result = wrapper.find('[data-testid="onboarding-wizard-first-run-eval"]').text()
     expect(result).toContain('The eval result could not be loaded.')
     expect(result).not.toContain('No eval attached')
+  })
+
+  it('offers a retry for a failed eval read', async () => {
+    const wrapper = mountFastPath({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: completedRun,
+      runEvals: null,
+      runEvalsError: true,
+    })
+
+    await wrapper.find('[data-testid="onboarding-wizard-first-run-eval-retry"]').trigger('click')
+    expect(wrapper.emitted('retry-evals')).toHaveLength(1)
   })
 
   it('links the public walkthrough from the terminal surface', () => {

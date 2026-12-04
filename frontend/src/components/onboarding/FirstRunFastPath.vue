@@ -138,9 +138,12 @@
           <DataCard padding="sm" class="sm:col-span-2">
             <dt class="text-xs uppercase tracking-wide text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_audit_label') }}</dt>
             <dd class="mt-1 text-sm" data-testid="onboarding-wizard-first-run-audit">
-              <p v-if="runAuditError" class="text-muted-foreground">
-                {{ $t('views.OnboardingWizard.first_run_audit_error') }}
-              </p>
+              <ErrorAlert
+                v-if="runAuditError"
+                :message="$t('views.OnboardingWizard.first_run_audit_error')"
+                retry-test-id="onboarding-wizard-first-run-audit-retry"
+                :on-retry="() => emit('retry-audit')"
+              />
               <p v-else-if="auditEntries.length === 0" class="text-muted-foreground">
                 {{ $t('views.OnboardingWizard.first_run_audit_none') }}
               </p>
@@ -159,9 +162,12 @@
           <DataCard padding="sm" class="sm:col-span-2">
             <dt class="text-xs uppercase tracking-wide text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_eval_label') }}</dt>
             <dd class="mt-1 text-sm" data-testid="onboarding-wizard-first-run-eval">
-              <p v-if="runEvalsError" class="text-muted-foreground">
-                {{ $t('views.OnboardingWizard.first_run_eval_error') }}
-              </p>
+              <ErrorAlert
+                v-if="runEvalsError"
+                :message="$t('views.OnboardingWizard.first_run_eval_error')"
+                retry-test-id="onboarding-wizard-first-run-eval-retry"
+                :on-retry="() => emit('retry-evals')"
+              />
               <p v-else-if="evalResults.length === 0" class="text-muted-foreground">
                 {{ $t('views.OnboardingWizard.first_run_eval_none') }}
               </p>
@@ -303,6 +309,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { components } from '@/lib/api/client'
+import { formatDateLogTimestamp, toDate } from '@/lib/formatDate'
 import BaseCard from '../ui/BaseCard.vue'
 import DataCard from '../ui/DataCard.vue'
 import CardHeader from '../ui/CardHeader.vue'
@@ -342,6 +349,8 @@ const emit = defineEmits<{
   (e: 'update:spec', value: string): void
   (e: 'run'): void
   (e: 'check-backend'): void
+  (e: 'retry-audit'): void
+  (e: 'retry-evals'): void
   (e: 'exit-full-setup'): void
   (e: 'exit-library'): void
 }>()
@@ -491,15 +500,13 @@ const guardrailEntries = computed<Array<[string, number]>>(() => {
 const auditEntries = computed<RunAuditEntry[]>(() => props.runAudit ?? [])
 const evalResults = computed<RunEvalResult[]>(() => props.runEvals ?? [])
 
-/** Render an audit event timestamp without asserting a fixed locale format. */
+/**
+ * Render an audit event timestamp. The audit line is a log timestamp, so this
+ * reuses the shared ``formatDateLogTimestamp`` formatter; an invalid value falls
+ * back to the raw recorded string (via ``toDate``) rather than the shared dash,
+ * so an audit line never hides what the run actually recorded.
+ */
 function formatAuditTime(value: string): string {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return date.toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  })
+  return toDate(value) ? formatDateLogTimestamp(value) : value
 }
 </script>

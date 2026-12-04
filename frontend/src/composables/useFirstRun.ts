@@ -191,6 +191,7 @@ export function useFirstRun(options: FirstRunOptions = {}) {
       runAudit.value = (data.entries ?? []).filter(
         (entry) => entry.provenance === 'attested',
       )
+      runAuditError.value = false
     } catch {
       runAuditError.value = true
     }
@@ -213,6 +214,7 @@ export function useFirstRun(options: FirstRunOptions = {}) {
         return
       }
       runEvals.value = data.items ?? []
+      runEvalsError.value = false
     } catch {
       runEvalsError.value = true
     }
@@ -376,6 +378,8 @@ export function useFirstRun(options: FirstRunOptions = {}) {
     starting,
     checkModelBackend,
     startFirstRun,
+    loadRunAudit,
+    loadRunEvals,
     reset,
     dispose,
   }
