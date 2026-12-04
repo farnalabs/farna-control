@@ -5604,6 +5604,13 @@ jobs:
   # PyPI package publish (promote only). This is the repository's sole live
   # PyPI publisher; the legacy release.yml workflow is a read-only migration
   # wrapper and must never gain a second publisher.
+  #
+  # FAR-3011: trusted publishing is NOT registered for this repository, so the
+  # OIDC exchange is refused (invalid-publisher). The org API token
+  # (repository secret PYPI_TOKEN) is the working publisher for now. Once a
+  # human registers the PyPI trusted publisher for this repo/workflow and the
+  # `pypi` environment, remove the `password:` parameter and trusted publishing
+  # works again. Until then this job authenticates with the token.
   # ---------------------------------------------------------------------------
   publish-pypi:
     name: Publish farna-control to PyPI
@@ -5718,9 +5725,14 @@ jobs:
               ;;
           esac
 
-      - name: Publish farna-control via Trusted Publishing
-        # PyPI Trusted Publisher must be registered by a human for this
-        # repository, workflow and `pypi` environment before promote can upload.
+      - name: Publish farna-control to PyPI
+        # FAR-3011: the org API token (repository secret PYPI_TOKEN) is the
+        # working publisher until a human registers the PyPI trusted publisher
+        # for this repository, workflow and `pypi` environment; the OIDC
+        # exchange fails as invalid-publisher without that registration. Once
+        # the trusted publisher exists, remove `password:` to restore OIDC.
+        # Id-token stays declared for the attestations upload (harmless; the
+        # action skips the PyPI OIDC exchange when a password is supplied).
         # FAR-2802: skip when the check above proved this exact version is
         # already published from this GA tag.
         if: steps.pypi-state.outputs.publish == 'true'
@@ -5728,6 +5740,7 @@ jobs:
         with:
           packages-dir: backend/dist
           attestations: true
+          password: ${{ secrets.PYPI_TOKEN }}
 
   # ---------------------------------------------------------------------------
   # SBOM production (runs for ALL modes)
