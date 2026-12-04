@@ -656,6 +656,31 @@ class TestEffectiveFeatureFlags:
         assert flag is not None
         assert flag.currently_active is False
 
+    def test_effective_flags_ignores_org_override_for_non_org_overridable_flag(self) -> None:
+        """FAR-2993: an org override cannot enable the Assistant in the payload.
+
+        ``assistant`` is in ``NON_ORG_OVERRIDABLE_FLAGS``, so ``effective_feature_flags``
+        (the ``GET /plan`` payload) must ignore an org ``feature_overrides`` entry
+        and keep the default-OFF state — otherwise the SPA reports the flag
+        active while the plan-only ``require_feature`` gate answers 402.
+        """
+        ctx = CommunityTier()
+        by_name = {f.name: f.currently_active for f in effective_feature_flags(ctx, {"assistant": True})}
+        assert by_name["assistant"] is False
+        # The plan context itself never saw the override.
+        assert ctx.feature_enabled("assistant") is False
+
+    def test_effective_flags_still_applies_override_for_org_toggleable_default_off_flag(self) -> None:
+        """FAR-2595: the exclusion is assistant-only, not every default-OFF flag.
+
+        A system admin enables ``system_maps`` authoring through the org override
+        and ``GET /plan`` reports it enabled, matching the org-aware gate.
+        """
+        ctx = CommunityTier()
+        by_name = {f.name: f.currently_active for f in effective_feature_flags(ctx, {"system_maps": True})}
+        assert by_name["assistant"] is False
+        assert by_name["system_maps"] is True
+
     def test_effective_flags_without_overrides_returns_full_set(self) -> None:
         ctx = CommunityTier()
         flags = effective_feature_flags(ctx)

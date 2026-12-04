@@ -12,6 +12,7 @@ import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
 
 from tests.bdd.conftest import ORG_ID, USER_ID, harden_session_double, make_settings
+from tests.helpers.plan_context import AllFeaturesPlanContext
 
 
 def _valid_stream_payload() -> dict[str, Any]:
@@ -22,35 +23,19 @@ def _valid_stream_payload() -> dict[str, Any]:
 # ── Lazy-import helper — avoids MCP/server startup at module-import time ──
 
 
-class _EnabledPlanContext:
-    """Minimal plan-context double that enables every feature.
+def _enabled_plan_overrides() -> dict[Any, Any]:
+    """Dependency overrides that resolve the plan with the assistant enabled.
 
     The assistant router is gated by ``require_feature("assistant")``, which is
     default-OFF by design (FAR-2993). The BDD scenarios exercise the route with
     the feature available, so the plan-context dependencies are overridden with
-    this double instead of changing the production default.
+    the shared all-features double instead of changing the production default.
     """
-
-    def feature_enabled(self, name: str) -> bool:
-        return True
-
-    def list_enabled_features(self) -> list[str]:
-        return []
-
-    def tier(self) -> str:
-        return "team"
-
-    def has_license_key(self) -> bool:
-        return True
-
-
-def _enabled_plan_overrides() -> dict[Any, Any]:
-    """Dependency overrides that resolve the plan with the assistant enabled."""
     from farna.api.dependencies import get_plan_context, get_plan_context_any_credential
 
-    ctx = _EnabledPlanContext()
+    ctx = AllFeaturesPlanContext()
 
-    async def _plan() -> _EnabledPlanContext:
+    async def _plan() -> AllFeaturesPlanContext:
         return ctx
 
     return {get_plan_context: _plan, get_plan_context_any_credential: _plan}

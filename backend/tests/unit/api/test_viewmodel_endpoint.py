@@ -422,6 +422,33 @@ def test_viewmodel_current_feature_flags_full_set_with_org_overlay(client: TestC
     assert by_name["eval_system"]["active"] is True
 
 
+def test_plan_bootstrap_ignores_org_override_for_assistant(client: TestClient) -> None:
+    """FAR-2993: ``GET /api/v1/plan`` must not report an org override as enabling the Assistant.
+
+    ``require_feature("assistant")`` is plan-only, so the payload the SPA reads
+    must agree: an org ``feature_overrides["assistant"] = true`` is ignored and
+    the flag stays default-OFF, while a default-OFF flag that IS org-toggleable
+    (``system_maps``) still honours its override.
+    """
+    from farna.core.feature_flags import CommunityTier
+
+    org = _make_org(settings_json={"feature_overrides": {"assistant": True, "system_maps": True}})
+
+    with (
+        patch("farna.api.routes.viewmodel.set_rls_org"),
+        patch("farna.api.routes.viewmodel.set_rls_user_context"),
+        patch("farna.api.routes.viewmodel.get_organisation", return_value=org),
+        patch("farna.api.routes.viewmodel.resolve_plan_context", return_value=CommunityTier()),
+        patch("farna.api.routes.viewmodel.resolve_effective_license", return_value=None),
+    ):
+        resp = client.get("/api/v1/plan")
+
+    assert resp.status_code == 200, resp.text
+    by_name = {f["name"]: f["currently_active"] for f in resp.json()["flags"]}
+    assert by_name["assistant"] is False
+    assert by_name["system_maps"] is True
+
+
 def test_viewmodel_current_includes_org_info(client: TestClient) -> None:
     pipeline = _make_pipeline()
     run = _make_run()
