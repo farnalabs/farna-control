@@ -19,10 +19,10 @@
         }}
       </div>
       <p v-if="collection.description" class="text-sm">{{ collection.description }}</p>
-      <div
+      <DataCard
         v-if="prerequisites.length > 0"
-        class="rounded-lg border bg-card p-4"
-        data-testid="collection-detail-prerequisites"
+        padding="md"
+        :data-test-id="'collection-detail-prerequisites'"
       >
         <h3 class="text-sm font-medium mb-1">
           {{ $t('views.CollectionDetail.prerequisites') }}
@@ -32,7 +32,7 @@
             {{ prerequisite.label }}
           </li>
         </ul>
-      </div>
+      </DataCard>
       <div>
         <h3 class="text-sm font-medium mb-1">
           {{ $t('views.LibraryView.collection_manifest_pins') }}

@@ -52,6 +52,10 @@ _LICENSE_CHECKER_AGENT_NAME = "License Checker Agent"
 _CHANGELOG_GENERATOR_NAME = "Changelog Generator"
 _REVIEW_GATE_LABEL = "Review Gate"
 _REVIEW_DECISION_DESCRIPTION = "Review decision with optional comments."
+# Shared prerequisite labels (S1192): every builder collection declares the same
+# model-backend prerequisite, and several share the read/write GitHub token one.
+_PREREQ_MODEL_BACKEND_LABEL = "One model backend"
+_PREREQ_GITHUB_RW_LABEL = "GitHub token with read and write access"
 
 # FAR-2941: buyer-facing catalogue copy for the builder entries. The content
 # modules keep their internal names (which tests and manifests refer to); the
@@ -1204,7 +1208,7 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "prerequisites": [
                     {"kind": "connector", "label": "GitHub token with review write"},
-                    {"kind": "model_backend", "label": "One model backend"},
+                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                 ],
                 "trust_header": {"source": "modulo", "verified": True},
             },
@@ -1341,8 +1345,8 @@ _BUILTIN_PRIMITIVES.extend(
                     }
                 ],
                 "prerequisites": [
-                    {"kind": "connector", "label": "GitHub token with read and write access"},
-                    {"kind": "model_backend", "label": "One model backend"},
+                    {"kind": "connector", "label": _PREREQ_GITHUB_RW_LABEL},
+                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                     {"kind": "sandbox_runner", "label": "A sandbox runner for the implementation step"},
                 ],
                 "trust_header": {"source": "modulo", "verified": True},
@@ -1464,7 +1468,7 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "prerequisites": [
                     {"kind": "connector", "label": "GitHub token with write access"},
-                    {"kind": "model_backend", "label": "One model backend"},
+                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                 ],
                 "trust_header": {"source": "modulo", "verified": True},
             },
@@ -1581,8 +1585,8 @@ _BUILTIN_PRIMITIVES.extend(
                     }
                 ],
                 "prerequisites": [
-                    {"kind": "connector", "label": "GitHub token with read and write access"},
-                    {"kind": "model_backend", "label": "One model backend"},
+                    {"kind": "connector", "label": _PREREQ_GITHUB_RW_LABEL},
+                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                 ],
                 "trust_header": {"source": "modulo", "verified": True},
             },
@@ -1674,8 +1678,8 @@ _BUILTIN_PRIMITIVES.extend(
                     }
                 ],
                 "prerequisites": [
-                    {"kind": "connector", "label": "GitHub token with read and write access"},
-                    {"kind": "model_backend", "label": "One model backend"},
+                    {"kind": "connector", "label": _PREREQ_GITHUB_RW_LABEL},
+                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                 ],
                 "trust_header": {"source": "modulo", "verified": True},
             },
@@ -1845,8 +1849,8 @@ _BUILTIN_PRIMITIVES.extend(
                     }
                 ],
                 "prerequisites": [
-                    {"kind": "connector", "label": "GitHub token with read and write access"},
-                    {"kind": "model_backend", "label": "One model backend"},
+                    {"kind": "connector", "label": _PREREQ_GITHUB_RW_LABEL},
+                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                 ],
                 "trust_header": {"source": "modulo", "verified": True},
             },
@@ -1977,7 +1981,7 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "prerequisites": [
                     {"kind": "connector", "label": "GitHub token with read access"},
-                    {"kind": "model_backend", "label": "One model backend"},
+                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                 ],
                 "trust_header": {"source": "modulo", "verified": True},
             },
@@ -2137,7 +2141,7 @@ _BUILTIN_PRIMITIVES.extend(
                 "description": _BRANCH_FIXER_COLLECTION_DESCRIPTION,
                 "prerequisites": [
                     {"kind": "connector", "label": "GitHub token with write access and CI read"},
-                    {"kind": "model_backend", "label": "One model backend"},
+                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                     {"kind": "sandbox_runner", "label": "A sandbox runner for the fix step"},
                 ],
             },
@@ -2244,8 +2248,8 @@ _BUILTIN_PRIMITIVES.extend(
                 "name": _CI_IMPROVE_COLLECTION_NAME,
                 "description": _CI_IMPROVE_DESCRIPTION,
                 "prerequisites": [
-                    {"kind": "connector", "label": "GitHub token with read and write access"},
-                    {"kind": "model_backend", "label": "One model backend"},
+                    {"kind": "connector", "label": _PREREQ_GITHUB_RW_LABEL},
+                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                     {"kind": "sandbox_runner", "label": "A sandbox runner for the change step"},
                     {"kind": "trigger", "label": "A cron trigger, shipped disabled"},
                 ],
@@ -2272,8 +2276,8 @@ _BUILTIN_PRIMITIVES.extend(
                 "name": _CI_BUG_HUNTER_COLLECTION_NAME,
                 "description": _CI_BUG_HUNTER_DESCRIPTION,
                 "prerequisites": [
-                    {"kind": "connector", "label": "GitHub token with read and write access"},
-                    {"kind": "model_backend", "label": "One model backend"},
+                    {"kind": "connector", "label": _PREREQ_GITHUB_RW_LABEL},
+                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                     {"kind": "sandbox_runner", "label": "A sandbox runner to reproduce and fix"},
                     {"kind": "trigger", "label": "A cron trigger, shipped disabled"},
                 ],
