@@ -330,8 +330,8 @@ def test_the_parameters_removed_from_shipped_callers_are_undeclared() -> None:
 def test_schema_without_a_paths_mapping_yields_no_contracts() -> None:
     # A document with no ``paths`` (or a non-mapping one) publishes no
     # parameter sets, so nothing can be enforced.
-    assert build_query_contracts({}) == {}
-    assert build_query_contracts({"paths": []}) == {}
+    assert not build_query_contracts({})
+    assert not build_query_contracts({"paths": []})
 
 
 def test_non_string_template_and_non_mapping_path_item_are_skipped() -> None:
@@ -381,12 +381,12 @@ class _RaisingApp:
 
 def test_an_app_without_openapi_enforces_nothing() -> None:
     # No document means no published parameter set, so nothing is refused.
-    assert undeclared_query_parameters(_scope("/api/v1/pipelines", "GET", "nonsense=1"), _BareApp()) == ()
+    assert not undeclared_query_parameters(_scope("/api/v1/pipelines", "GET", "nonsense=1"), _BareApp())
 
 
 def test_an_openapi_failure_does_not_become_a_request_failure() -> None:
     # A schema that cannot be built must degrade to "no contracts", never 500.
-    assert undeclared_query_parameters(_scope("/api/v1/pipelines", "GET", "nonsense=1"), _RaisingApp()) == ()
+    assert not undeclared_query_parameters(_scope("/api/v1/pipelines", "GET", "nonsense=1"), _RaisingApp())
 
 
 async def test_a_non_http_scope_is_passed_through_untouched() -> None:
