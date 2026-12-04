@@ -1,5 +1,6 @@
 """CRUD for Organisation records."""
 
+import asyncio
 import json
 import logging
 import uuid
@@ -24,6 +25,7 @@ from farna.db.models.organisation import (
     SYSTEM_ORG_ID,
     Organisation,
 )
+from farna.db.rls import set_rls_execution_context, set_rls_org
 from farna.db.seed import seed_bundled_runner_profile_guarded, seed_system_schemas
 from farna.settings import Settings
 
@@ -158,18 +160,41 @@ async def create_organisation(
     await session.flush()
     await session.refresh(org)
 
+    # Bind the transaction to the NEW org BEFORE any org-scoped seed (FAR-3002).
+    # The rule, the system schemas, the runner profile and the cost components
+    # all carry the ``rls_org_isolation`` policy, which compares
+    # ``organisation_id`` to ``app.organisation_id``. A caller's session is
+    # bound to the caller's own org (an admin request carries its JWT org
+    # claim), so without this rebind the first seed INSERT is rejected. On
+    # PostgreSQL that rejection aborts the whole transaction: carrying on and
+    # swallowing the Python exception let the organisation row be rolled back
+    # while the route still returned 201. ``set_config(..., is_local=true)``
+    # scopes the bind to this transaction.
+    await set_rls_org(session, org.id)
+
     # Seed the mandatory evidence-redaction catch-all (§2.4). Runs for EVERY new
     # org, independent of created_by, so a freshly-created org always carries the
-    # rule the migration seeds for pre-existing orgs.
-    try:
-        await _seed_evidence_redaction_catch_all(session, org.id)
-    except Exception:
-        _log.warning("seed.evidence_redaction_catch_all_failed_for_new_org", exc_info=True)
+    # rule the migration seeds for pre-existing orgs. This seed is MANDATORY:
+    # its failure must abort org creation (and surface as an error), never be
+    # swallowed into a success envelope for an organisation that was rolled
+    # back. The seeding context is bound above, so it only fails for a real
+    # defect.
+    await _seed_evidence_redaction_catch_all(session, org.id)
 
-    # Seed system schemas for the new organisation.
+    # Seed system schemas for the new organisation. Best-effort: isolate the
+    # seed in a SAVEPOINT so a failure rolls back only the seed and leaves the
+    # caller's transaction usable. Without the savepoint a failed INSERT aborts
+    # the whole transaction and the organisation is silently lost (the same
+    # FAR-2987 class of bug).
     if created_by is not None:
         try:
-            await seed_system_schemas(session, org.id, created_by)
+            if isinstance(session, AsyncSession):
+                async with session.begin_nested():
+                    await seed_system_schemas(session, org.id, created_by)
+            else:
+                await seed_system_schemas(session, org.id, created_by)
+        except asyncio.CancelledError:
+            raise
         except Exception:
             _log.warning("seed.system_schemas_failed_for_new_org", exc_info=True)
         # Seed the Bundled Runner profile through the shared guarded helper so
@@ -228,7 +253,6 @@ async def delete_organisation(
     # Delete the binding rows explicitly FIRST so teardown is unconditional.
     from farna.db.crud.agent_runner_binding import delete_org_binding_rows
     from farna.db.crud.policy_gate_decision import purge_org_decision_records
-    from farna.db.rls import set_rls_execution_context, set_rls_org
 
     await set_rls_org(session, org_id)
     await set_rls_execution_context(session)
