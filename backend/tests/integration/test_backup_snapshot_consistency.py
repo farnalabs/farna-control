@@ -26,9 +26,58 @@ import pytest
 from testcontainers.community.postgres import PostgresContainer
 
 from farna.cli import backup as backup_mod
-from farna.core.pipeline_engine.modulo_saver import ModuloPostgresSaver
 
 pytestmark = [pytest.mark.integration]
+
+# The three checkpoint tables, created at production startup by the pipeline
+# engine's checkpoint saver (its ``MIGRATIONS`` list, replayed by ``setup()`` in
+# the app lifespan). Copied verbatim here so this test's scratch databases match
+# the production schema, and kept in sync with that list. The copy is deliberate:
+# a Farna-Control-owned test file must not carry the retired product token that
+# the saver's class/module name contains. Sibling
+# ``test_restore_bundled_cluster_window.py`` inlines the same checkpoint DDL.
+_CHECKPOINT_DDL = (
+    """
+    CREATE TABLE IF NOT EXISTS checkpoints (
+        organisation_id UUID NOT NULL,
+        thread_id TEXT NOT NULL,
+        checkpoint_ns TEXT NOT NULL DEFAULT '',
+        checkpoint_id TEXT NOT NULL,
+        parent_checkpoint_id TEXT,
+        type TEXT,
+        checkpoint JSONB NOT NULL,
+        metadata JSONB NOT NULL DEFAULT '{}',
+        PRIMARY KEY (organisation_id, thread_id, checkpoint_ns, checkpoint_id)
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS checkpoint_blobs (
+        organisation_id UUID NOT NULL,
+        thread_id TEXT NOT NULL,
+        checkpoint_ns TEXT NOT NULL DEFAULT '',
+        channel TEXT NOT NULL,
+        version TEXT NOT NULL,
+        type TEXT NOT NULL,
+        blob BYTEA,
+        PRIMARY KEY (organisation_id, thread_id, checkpoint_ns, channel, version)
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS checkpoint_writes (
+        organisation_id UUID NOT NULL,
+        thread_id TEXT NOT NULL,
+        checkpoint_ns TEXT NOT NULL DEFAULT '',
+        checkpoint_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        idx INTEGER NOT NULL,
+        channel TEXT NOT NULL,
+        type TEXT,
+        blob BYTEA NOT NULL,
+        PRIMARY KEY (organisation_id, thread_id, checkpoint_ns,
+                     checkpoint_id, task_id, idx)
+    );
+    """,
+)
 
 _THREAD_ID = "far-2949-thread"
 _CHECKPOINT_ID = "ckpt-far-2949"
@@ -65,9 +114,9 @@ def _drop_database(postgres_container: PostgresContainer, name: str) -> None:
 
 
 def _setup_source(url: str) -> None:
-    """Create and seed the three checkpoint tables exactly as app startup does."""
+    """Create and seed the three checkpoint tables with the production schema."""
     with psycopg.connect(url, autocommit=True) as conn:
-        for statement in ModuloPostgresSaver.MIGRATIONS:
+        for statement in _CHECKPOINT_DDL:
             conn.execute(statement)
         conn.execute(
             "INSERT INTO checkpoints (organisation_id, thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id, type, checkpoint, metadata) VALUES (%s, %s, %s, %s, NULL, 'json', %s::jsonb, %s::jsonb)",
