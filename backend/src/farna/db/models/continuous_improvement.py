@@ -48,9 +48,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from farna.db.models.base import JSONB_COL, Base
-
-_UUID_DEFAULT_SQL = "gen_random_uuid()"
+from farna.db.models.base import JSONB_COL, UUID_DEFAULT_SQL, Base
 
 #: The closed artefact-kind vocabulary (mirrors the DB CHECK constraint).
 ARTEFACT_KIND_VALUES: tuple[str, ...] = ("pull_request", "issue")
@@ -75,7 +73,7 @@ class ContinuousImprovementFinding(Base):
         Uuid(),
         primary_key=True,
         default=uuid.uuid4,
-        server_default=text(_UUID_DEFAULT_SQL),
+        server_default=text(UUID_DEFAULT_SQL),
     )
     pipeline_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(),
@@ -120,7 +118,7 @@ class ContinuousImprovementCoverage(Base):
         Uuid(),
         primary_key=True,
         default=uuid.uuid4,
-        server_default=text(_UUID_DEFAULT_SQL),
+        server_default=text(UUID_DEFAULT_SQL),
     )
     pipeline_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(),
