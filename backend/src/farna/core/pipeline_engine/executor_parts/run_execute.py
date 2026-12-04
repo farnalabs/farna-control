@@ -430,6 +430,7 @@ class RunExecuteMixin(_ExecutorHost):
             pipeline_id,
             claimed,
             claims_load_failed,
+            run_id,
         )
         broker = _ref("get_registry")().get_or_create(run_id)
         _ref("set_cancellation_check")(self._check_db_cancellation(org_id, run_id))
@@ -2093,6 +2094,7 @@ class RunExecuteMixin(_ExecutorHost):
             scope.pipeline_id,
             claimed,
             claims_load_failed,
+            scope.run_id,
         )
 
         async with self._session_factory() as session, session.begin():

@@ -12,6 +12,10 @@ from farna.db.models.collection_install import CollectionInstall, CollectionInst
 from farna.db.models.composite_template import CompositeTemplate
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.connector_profile import ConnectorProfile
+from farna.db.models.continuous_improvement import (
+    ContinuousImprovementCoverage,
+    ContinuousImprovementFinding,
+)
 from farna.db.models.cost_component import CostComponent, CostComponentKind
 from farna.db.models.daily_run_count import OrgDailyRunCount
 from farna.db.models.environment_profile import EnvironmentProfile
@@ -135,6 +139,8 @@ __all__ = [
     "CompositeTemplate",
     "ConnectorInstance",
     "ConnectorProfile",
+    "ContinuousImprovementCoverage",
+    "ContinuousImprovementFinding",
     "CostComponent",
     "CostComponentKind",
     "DeletedDefault",
