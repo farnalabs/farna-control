@@ -52,6 +52,38 @@ _LICENSE_CHECKER_AGENT_NAME = "License Checker Agent"
 _CHANGELOG_GENERATOR_NAME = "Changelog Generator"
 _REVIEW_GATE_LABEL = "Review Gate"
 _REVIEW_DECISION_DESCRIPTION = "Review decision with optional comments."
+# Shared prerequisite labels (S1192): every builder collection declares the same
+# model-backend prerequisite, and several share the read/write GitHub token one.
+_PREREQ_MODEL_BACKEND_LABEL = "One model backend"
+_PREREQ_GITHUB_RW_LABEL = "GitHub token with read and write access"
+
+# FAR-2941: buyer-facing catalogue copy for the builder entries. The content
+# modules keep their internal names (which tests and manifests refer to); the
+# seed row and its copied ``content_json`` carry the public name and
+# description, so no internal recipe label reaches a card or detail page.
+_RISK_REVIEW_COLLECTION_NAME = "Review Every Pull Request"
+_RISK_REVIEW_COLLECTION_DESCRIPTION = (
+    "Give every pull request a formal, consistent review decision at the depth its risk deserves. A risk classifier "
+    "records its reasons, a deterministic escalation floor sends auth, migrations, payments, crypto and infrastructure "
+    "changes to a deep review whatever the model thinks, and three reviewer tiers sit behind conditional edges with a "
+    "context routing table and the cost per review. The output is a review decision and the record behind it, not a "
+    "pile of comments."
+)
+_BRANCH_FIXER_COLLECTION_NAME = "Fix the Failing Pull Request"
+_BRANCH_FIXER_COLLECTION_DESCRIPTION = (
+    "Diagnose routine CI failures and fix them on the branch, or escalate with the reason it stopped. Ships the failure "
+    "classifier, the fixer, first-class guards (an attempt budget keyed by failure class, no test edits, a footprint "
+    "check), both the same-branch and new-branch write paths, and the escalation record."
+)
+_LICENCE_GATE_COLLECTION_NAME = "Block Forbidden and High-Severity Licences"
+_LICENCE_GATE_COLLECTION_DESCRIPTION = (
+    "Block a change that introduces a forbidden licence or a blocking severity. The scanner is deterministic and "
+    "offline (manifests, lockfiles and licence metadata), the policy is versioned and recorded with every verdict, and a "
+    "baseline captured at install accepts only the violations that already existed. Every run must supply the manifest "
+    "snapshot under 'dependency_manifests'; without it the gate fails closed."
+)
+_CI_IMPROVE_COLLECTION_NAME = "Improve the Codebase Continuously"
+_CI_BUG_HUNTER_COLLECTION_NAME = "Hunt for Bugs Continuously"
 
 
 # ---------------------------------------------------------------------------
@@ -1162,9 +1194,9 @@ _BUILTIN_PRIMITIVES.extend(
         _make_native(
             pid="00000000-0000-0000-0000-000000000098",
             primitive_type="library_collection",
-            name="GitHub PR Reviewer",
+            name="Quick Pull Request Review for GitHub",
             slug="github-pr-reviewer",
-            description=("One-click AI PR review for GitHub repos. Installs a review agent, decision schema, and pipeline. Requires: model backend + GitHub token."),
+            description=("Give a GitHub pull request a structured AI review in one install: a review agent, a decision schema, and a pipeline. For review depth that follows the risk of each change, use Review Every Pull Request."),
             content_json={
                 "manifest_pins": [
                     {"slug": "pr-review-decision", "version": "1.0"},
@@ -1177,6 +1209,10 @@ _BUILTIN_PRIMITIVES.extend(
                         "description": ("GitHub token for reading PR diffs and posting review comments"),
                         "capabilities": ["code_review", "write"],
                     }
+                ],
+                "prerequisites": [
+                    {"kind": "connector", "label": "GitHub token with review write"},
+                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                 ],
                 "trust_header": {"source": "modulo", "verified": True},
             },
@@ -1295,9 +1331,9 @@ _BUILTIN_PRIMITIVES.extend(
         _make_native(
             pid="00000000-0000-0000-0000-000000000099",
             primitive_type="library_collection",
-            name="Prompt-to-PR",
+            name="Turn a Ticket into a Pull Request",
             slug="prompt-to-pr",
-            description=("Turn a task description into a GitHub PR. Installs an implement agent, review agent, and pipeline. Requires: model backend + GitHub token."),
+            description=("Take a task description or ticket and produce a reviewed GitHub pull request: an implement agent, a review agent, and a pipeline that records how the change was made."),
             content_json={
                 "manifest_pins": [
                     {"slug": "pr-review-decision", "version": "1.0"},
@@ -1311,6 +1347,11 @@ _BUILTIN_PRIMITIVES.extend(
                         "description": "GitHub token for reading code, pushing branches, and creating PRs",
                         "capabilities": ["read", "write", "code_review"],
                     }
+                ],
+                "prerequisites": [
+                    {"kind": "connector", "label": _PREREQ_GITHUB_RW_LABEL},
+                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
+                    {"kind": "sandbox_runner", "label": "A sandbox runner for the implementation step"},
                 ],
                 "trust_header": {"source": "modulo", "verified": True},
             },
@@ -1414,9 +1455,9 @@ _BUILTIN_PRIMITIVES.extend(
         _make_native(
             pid="00000000-0000-0000-0000-00000000009A",
             primitive_type="library_collection",
-            name=_CHANGELOG_GENERATOR_NAME,
+            name="Write a Changelog from Merged Pull Requests",
             slug="changelog-generator",
-            description=("Auto-generate a conventional-commits changelog from merged PRs. Installs a changelog agent and pipeline. Requires: GitHub token."),
+            description=("Generate a conventional-commits changelog from merged pull requests, with a changelog agent and a pipeline that records the release it was built from."),
             content_json={
                 "manifest_pins": [
                     {"slug": "changelog-agent", "version": "1.0"},
@@ -1428,6 +1469,10 @@ _BUILTIN_PRIMITIVES.extend(
                         "description": "GitHub token for reading merged PRs and creating releases",
                         "capabilities": ["read", "write"],
                     }
+                ],
+                "prerequisites": [
+                    {"kind": "connector", "label": "GitHub token with write access"},
+                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                 ],
                 "trust_header": {"source": "modulo", "verified": True},
             },
@@ -1528,9 +1573,9 @@ _BUILTIN_PRIMITIVES.extend(
         _make_native(
             pid="00000000-0000-0000-0000-00000000009B",
             primitive_type="library_collection",
-            name="Release Notes Generator",
+            name="Write Release Notes from Merged Pull Requests",
             slug="release-notes-generator",
-            description=("Generate marketing-ready release notes from merged PRs and closed issues. Installs a release-notes agent and pipeline. Requires: GitHub or Linear token."),
+            description=("Turn merged pull requests and closed issues into release notes a customer can read, with a release-notes agent and a pipeline that records the source range."),
             content_json={
                 "manifest_pins": [
                     {"slug": "release-notes-agent", "version": "1.0"},
@@ -1542,6 +1587,10 @@ _BUILTIN_PRIMITIVES.extend(
                         "description": "GitHub token for reading PRs/issues and writing release notes",
                         "capabilities": ["read", "write"],
                     }
+                ],
+                "prerequisites": [
+                    {"kind": "connector", "label": _PREREQ_GITHUB_RW_LABEL},
+                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                 ],
                 "trust_header": {"source": "modulo", "verified": True},
             },
@@ -1617,9 +1666,9 @@ _BUILTIN_PRIMITIVES.extend(
         _make_native(
             pid="00000000-0000-0000-0000-00000000009C",
             primitive_type="library_collection",
-            name="PR Description Writer",
+            name="Describe the Pull Request",
             slug="pr-description-writer",
-            description=("Auto-generate structured PR descriptions (What/Why/How/Testing) from a branch diff. Installs a PR description agent and pipeline. Requires: GitHub token."),
+            description=("Generate a structured pull request description (what changed, why, how, and how it was tested) from the branch diff, with a PR description agent and a pipeline."),
             content_json={
                 "manifest_pins": [
                     {"slug": "pr-description-agent", "version": "1.0"},
@@ -1631,6 +1680,10 @@ _BUILTIN_PRIMITIVES.extend(
                         "description": "GitHub token for reading diffs and writing PR descriptions",
                         "capabilities": ["read", "write"],
                     }
+                ],
+                "prerequisites": [
+                    {"kind": "connector", "label": _PREREQ_GITHUB_RW_LABEL},
+                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                 ],
                 "trust_header": {"source": "modulo", "verified": True},
             },
@@ -1784,9 +1837,9 @@ _BUILTIN_PRIMITIVES.extend(
         _make_native(
             pid="00000000-0000-0000-0000-00000000009D",
             primitive_type="library_collection",
-            name="Issue Triage",
+            name="Triage Incoming Issues",
             slug="issue-triage",
-            description=("Auto-triage new GitHub issues with category, priority, acceptance criteria, and label suggestions. Installs a triage agent and pipeline. Requires: GitHub token."),
+            description=("Classify new GitHub issues with a category, priority, acceptance criteria, and suggested labels. Applies labels automatically and keeps the reasoning and a human gate before anything that routes a person's work."),
             content_json={
                 "manifest_pins": [
                     {"slug": "issue-triage-agent", "version": "1.0"},
@@ -1798,6 +1851,10 @@ _BUILTIN_PRIMITIVES.extend(
                         "description": "GitHub token for reading issues and applying labels",
                         "capabilities": ["read", "write"],
                     }
+                ],
+                "prerequisites": [
+                    {"kind": "connector", "label": _PREREQ_GITHUB_RW_LABEL},
+                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                 ],
                 "trust_header": {"source": "modulo", "verified": True},
             },
@@ -1911,9 +1968,9 @@ _BUILTIN_PRIMITIVES.extend(
         _make_native(
             pid="00000000-0000-0000-0000-00000000009E",
             primitive_type="library_collection",
-            name="License Checker",
+            name="Licence Compliance Report",
             slug="license-checker",
-            description=("Scan a repo's dependency manifests for license compliance. Classifies each dependency by restrictiveness and flags commercial-use concerns. Installs a license-checker agent and pipeline. Requires: GitHub token or filesystem access."),
+            description=("Scan a repository's dependency manifests for licence compliance, classify each dependency by restrictiveness, and flag commercial-use concerns. Produces a report with a human gate; use Block Forbidden and High-Severity Licences when you need a gate that blocks."),
             content_json={
                 "manifest_pins": [
                     {"slug": "license-checker-agent", "version": "1.0"},
@@ -1925,6 +1982,10 @@ _BUILTIN_PRIMITIVES.extend(
                         "description": "GitHub token for reading repository dependency files",
                         "capabilities": ["read"],
                     }
+                ],
+                "prerequisites": [
+                    {"kind": "connector", "label": "GitHub token with read access"},
+                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                 ],
                 "trust_header": {"source": "modulo", "verified": True},
             },
@@ -2008,10 +2069,18 @@ _BUILTIN_PRIMITIVES.extend(
         _make_native(
             pid="00000000-0000-0000-0000-0000000000C6",
             primitive_type="library_collection",
-            name=risk_review.REVIEW_TIER_COLLECTION["name"],
+            name=_RISK_REVIEW_COLLECTION_NAME,
             slug=risk_review.COLLECTION_SLUG,
-            description=risk_review.REVIEW_TIER_COLLECTION["description"],
-            content_json=risk_review.REVIEW_TIER_COLLECTION,
+            description=_RISK_REVIEW_COLLECTION_DESCRIPTION,
+            content_json={
+                **risk_review.REVIEW_TIER_COLLECTION,
+                "name": _RISK_REVIEW_COLLECTION_NAME,
+                "description": _RISK_REVIEW_COLLECTION_DESCRIPTION,
+                "prerequisites": [
+                    {"kind": "connector", "label": "GitHub token with review write"},
+                    {"kind": "model_backend", "label": "One model backend per review tier (light, standard and deep)"},
+                ],
+            },
             tags=list(risk_review.REVIEW_TIER_COLLECTION["tags"]),
         ),
     ]
@@ -2067,10 +2136,19 @@ _BUILTIN_PRIMITIVES.extend(
         _make_native(
             pid="00000000-0000-0000-0000-0000000000D3",
             primitive_type="library_collection",
-            name=branch_fixer.BRANCH_FIXER_COLLECTION["name"],
+            name=_BRANCH_FIXER_COLLECTION_NAME,
             slug=branch_fixer.COLLECTION_SLUG,
-            description=branch_fixer.BRANCH_FIXER_COLLECTION["description"],
-            content_json=branch_fixer.BRANCH_FIXER_COLLECTION,
+            description=_BRANCH_FIXER_COLLECTION_DESCRIPTION,
+            content_json={
+                **branch_fixer.BRANCH_FIXER_COLLECTION,
+                "name": _BRANCH_FIXER_COLLECTION_NAME,
+                "description": _BRANCH_FIXER_COLLECTION_DESCRIPTION,
+                "prerequisites": [
+                    {"kind": "connector", "label": "GitHub token with write access and CI read"},
+                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
+                    {"kind": "sandbox_runner", "label": "A sandbox runner for the fix step"},
+                ],
+            },
             tags=list(branch_fixer.BRANCH_FIXER_COLLECTION["tags"]),
         ),
     ]
@@ -2110,10 +2188,18 @@ _BUILTIN_PRIMITIVES.extend(
         _make_native(
             pid="00000000-0000-0000-0000-0000000000E2",
             primitive_type="library_collection",
-            name=licence_gate.COLLECTION["name"],
+            name=_LICENCE_GATE_COLLECTION_NAME,
             slug=licence_gate.COLLECTION_SLUG,
-            description=licence_gate.COLLECTION["description"],
-            content_json=licence_gate.COLLECTION,
+            description=_LICENCE_GATE_COLLECTION_DESCRIPTION,
+            content_json={
+                **licence_gate.COLLECTION,
+                "name": _LICENCE_GATE_COLLECTION_NAME,
+                "description": _LICENCE_GATE_COLLECTION_DESCRIPTION,
+                "prerequisites": [
+                    {"kind": "model_backend", "label": "One model backend to summarise the scanner verdict"},
+                    {"kind": "run_input", "label": "A dependency manifest snapshot supplied on every run"},
+                ],
+            },
             tags=list(licence_gate.COLLECTION["tags"]),
         ),
     ]
@@ -2131,12 +2217,17 @@ _BUILTIN_PRIMITIVES.extend(
 _CI_IMPROVE_DESCRIPTION = (
     "Improve the codebase continuously. One small improvement per run, delivered as a pull request with the reasoning, the rejected "
     "alternatives and the test result attached. At most one finding per run, deduplicated against open pull requests and recent "
-    "runs. Ships a weekly schedule that is present and disabled; enable it and pick the cadence when you trust it."
+    "runs. Ships a weekly schedule that is present and disabled; enable it and pick the cadence when you trust it. Closest "
+    "comparison: code-health tools such as CodeScene and SonarQube report on the codebase but change nothing, and autonomous "
+    "fixers respond to a failure rather than improve code that already works. This is not that: it changes working code and hands "
+    "over the record of why."
 )
 _CI_BUG_HUNTER_DESCRIPTION = (
     "Hunt for bugs continuously. One issue per run, carrying a reproduction, a failing test and a candidate fix on a branch. It never "
     "opens a pull request: a bug needs triage before it needs code. At most one finding per run, deduplicated against open issues and "
-    "recent runs. Ships a weekly schedule that is present and disabled; enable it and pick the cadence when you trust it."
+    "recent runs. Ships a weekly schedule that is present and disabled; enable it and pick the cadence when you trust it. Closest "
+    "comparison: static-analysis tools such as CodeScene and SonarQube flag risk without reproducing it, and autonomous fixers need "
+    "a reported failure before they act. This is not that: it reproduces the bug and shows a failing test before proposing a fix."
 )
 
 _BUILTIN_PRIMITIVES.extend(
@@ -2153,10 +2244,20 @@ _BUILTIN_PRIMITIVES.extend(
         _make_native(
             pid="00000000-0000-0000-0000-0000000000F1",
             primitive_type="library_collection",
-            name="Improve Codebase",
+            name=_CI_IMPROVE_COLLECTION_NAME,
             slug=continuous_improvement.ENTRY_IMPROVE_CODEBASE_SLUG,
             description=_CI_IMPROVE_DESCRIPTION,
-            content_json=continuous_improvement.IMPROVE_CODEBASE_COLLECTION,
+            content_json={
+                **continuous_improvement.IMPROVE_CODEBASE_COLLECTION,
+                "name": _CI_IMPROVE_COLLECTION_NAME,
+                "description": _CI_IMPROVE_DESCRIPTION,
+                "prerequisites": [
+                    {"kind": "connector", "label": _PREREQ_GITHUB_RW_LABEL},
+                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
+                    {"kind": "sandbox_runner", "label": "A sandbox runner for the change step"},
+                    {"kind": "trigger", "label": "A cron trigger, shipped disabled"},
+                ],
+            },
             tags=["library_collection", "improve", "codebase", "continuous-improvement"],
         ),
         _make_native(
@@ -2171,10 +2272,20 @@ _BUILTIN_PRIMITIVES.extend(
         _make_native(
             pid="00000000-0000-0000-0000-0000000000F3",
             primitive_type="library_collection",
-            name="Bug Hunter",
+            name=_CI_BUG_HUNTER_COLLECTION_NAME,
             slug=continuous_improvement.ENTRY_BUG_HUNTER_SLUG,
             description=_CI_BUG_HUNTER_DESCRIPTION,
-            content_json=continuous_improvement.BUG_HUNTER_COLLECTION,
+            content_json={
+                **continuous_improvement.BUG_HUNTER_COLLECTION,
+                "name": _CI_BUG_HUNTER_COLLECTION_NAME,
+                "description": _CI_BUG_HUNTER_DESCRIPTION,
+                "prerequisites": [
+                    {"kind": "connector", "label": _PREREQ_GITHUB_RW_LABEL},
+                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
+                    {"kind": "sandbox_runner", "label": "A sandbox runner to reproduce and fix"},
+                    {"kind": "trigger", "label": "A cron trigger, shipped disabled"},
+                ],
+            },
             tags=["library_collection", "bug-hunter", "bugs", "continuous-improvement"],
         ),
     ]

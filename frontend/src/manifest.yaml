@@ -1551,6 +1551,9 @@ elements:
       - testid: collection-install
         type: button
         dynamic_testid: false
+      - testid: collection-detail-prerequisites
+        type: element
+        dynamic_testid: false
       - testid: collection-install-error
         type: element
         dynamic_testid: false
@@ -4564,6 +4567,9 @@ elements:
         type: element
         dynamic_testid: false
       - testid: library-collection-posture-label
+        type: element
+        dynamic_testid: false
+      - testid: library-item-prerequisites
         type: element
         dynamic_testid: false
       - testid: library-section-collections
@@ -8086,6 +8092,8 @@ features:
         status: covered
         behaviours:
             - "[x] The library lists native primitives with search and type filtering"
+            - "[x] Every shipped collection card and its detail page state that entry's own prerequisites, read from the primitive's `content_json.prerequisites` (a connector, model backend, sandbox runner, run input or trigger), so a buyer can judge the cost before installing; the catalogue is unordered and carries no install-order numbering, and the separate start-here path is the Simplest Workflow tutorial (FAR-2941; docs/library-catalogue-numbering.md; backend/tests/unit/library_service/test_catalogue_naming.py; frontend/src/__tests__/LibraryPrimitiveCard.spec.ts; frontend/src/__tests__/CollectionDetailView.spec.ts)"
+            - "[x] The shipped catalogue is twelve `library_collection` entries among fifty-seven built-in primitives, and Simplest Workflow is a `workflow` (the tutorial), never a collection; a unit test fails when either count drifts so a new entry updates the docs and the BDD total in the same change (FAR-2941; backend/tests/unit/library_service/test_catalogue_naming.py, backend/tests/bdd/features/library/browse.feature)"
             - "[x] Library items can be copied into the org with the CopyToAdaptWizard"
             - "[x] Library collections AUTHORING is gated by the default-off library_collection feature flag and CONSUMPTION is not: create, update, publish and version-create 404 when the flag is off, while install, uninstall, the install reads and the update preview/upgrade stay ungated, so a default organisation can install, update and remove a shipped collection; a collection is created as a draft, its manifest pins are updated while draft, and it is published — invalid/duplicate pins, an empty manifest and more than MAX_COLLECTION_PINS are rejected 422, a duplicate slug is 409 (docs/product-map/library/library.md, backend/tests/unit/api/test_library_collection.py)"
             - "[x] Workflow bundle export writes a .modulo.zip / signed YAML bundle with org-private fields (owner_team_id, visibility, credentials/ciphertexts, env secrets) stripped, and workflow import runs a two-phase REST contract — /import/analyse resolves connector/schema(abstract_name)/model-backend references and detects pipeline-name conflicts with a disambiguation suffix, /import/confirm materialises the pipeline (200 imported); a tampered non-JSON bundle is rejected 400 without creating entities (backend/tests/bdd/features/workflows/import.feature, workflows/export.feature, steps/test_workflows.py)"
