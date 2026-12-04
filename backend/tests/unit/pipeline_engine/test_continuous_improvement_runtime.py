@@ -264,3 +264,100 @@ async def test_coverage_reads_a_present_envelope_and_reports_found(engine: Async
     own = {"checked": ["dead code"], "summary": "Found one."}
     result = await _run(engine, ROLE_COVERAGE, state, own)
     assert result["output"]["coverage"]["outcome"] == "found"
+
+
+@pytest.mark.asyncio
+async def test_bug_hunter_reads_evidence_declared_on_the_finding_item(engine: AsyncEngine) -> None:
+    """The scout schema puts the evidence on the finding item, not the top level.
+
+    A schema-valid output that carries no top-level reproduction/failing_test/
+    candidate_branch/candidate_fix must still record the finding instead of
+    raising inside the failure-isolated wrapper and losing the record.
+    """
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    output = {
+        "findings": [
+            {
+                "path": "src/parse.py",
+                "title": "IndexError on empty input",
+                "signature": "parse-empty",
+                "reproduction": "parse('') -> IndexError",
+                "failing_test": "tests/unit/test_parse.py::test_empty_input",
+                "candidate_branch": "bugfix/empty-input",
+                "candidate_fix": "guard the empty list before indexing",
+            }
+        ],
+        "title": "IndexError on empty input",
+        "body": "Reproduced with parse('').",
+        "checked": ["error handling paths"],
+    }
+
+    result = await _run(engine, ROLE_BUG_HUNTER_OUTPUT, {}, output)
+
+    assert result["output"]["emitted"] == 1
+    async with maker() as session:
+        rows = (await session.execute(select(ContinuousImprovementFinding))).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].artefact_kind == "issue"
+    assert rows[0].artefact_ref == "bugfix/empty-input"
+
+
+@pytest.mark.asyncio
+async def test_multiple_distinct_findings_record_only_one_artefact(engine: AsyncEngine) -> None:
+    """The entry promises one finding per run; the cap is structural, not prompt-only."""
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    output = {
+        "findings": [
+            {"path": "", "title": ""},
+            {"path": "src/a.py", "title": "First finding"},
+            {"path": "src/b.py", "title": "Second finding"},
+        ],
+        "title": "First finding",
+        "body": "Body.",
+        "candidate_branch": "chore/first",
+    }
+
+    result = await _run(engine, ROLE_IMPROVE_CODEBASE_OUTPUT, {}, output)
+
+    assert result["output"]["findings_found"] == 1
+    assert result["output"]["emitted"] == 1
+    assert result["output"]["suppressed"] == 0
+    async with maker() as session:
+        rows = (await session.execute(select(ContinuousImprovementFinding))).scalars().all()
+    assert len(rows) == 1
+
+
+@pytest.mark.asyncio
+async def test_identical_findings_in_one_output_are_recorded_once(engine: AsyncEngine) -> None:
+    """Two identical findings cannot both bypass the pre-run dedupe snapshot."""
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    finding = {"path": "src/a.py", "title": "Same finding"}
+    output = {"findings": [dict(finding), dict(finding)], "title": "Same finding", "body": "Body."}
+
+    result = await _run(engine, ROLE_IMPROVE_CODEBASE_OUTPUT, {}, output)
+
+    assert result["output"]["findings_found"] == 1
+    assert result["output"]["emitted"] == 1
+    async with maker() as session:
+        rows = (await session.execute(select(ContinuousImprovementFinding))).scalars().all()
+    assert len(rows) == 1
+
+
+@pytest.mark.asyncio
+async def test_coverage_without_an_envelope_counts_raw_findings_as_emitted(engine: AsyncEngine) -> None:
+    """A raw upstream output carrying findings but no envelope still writes a row."""
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    state = {"output": {"findings": [{"path": "src/app.py", "title": "Duplicate handler"}]}}
+    own = {"checked": ["dead code"], "summary": "Found one."}
+
+    result = await _run(engine, ROLE_COVERAGE, state, own)
+
+    coverage = result["output"]["coverage"]
+    assert coverage["findings_found"] == 1
+    assert coverage["emitted"] == 1
+    assert coverage["suppressed"] == 0
+    assert coverage["outcome"] == "found"
+    async with maker() as session:
+        rows = (await session.execute(select(ContinuousImprovementCoverage))).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].findings_found == 1

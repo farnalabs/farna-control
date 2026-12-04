@@ -69,7 +69,7 @@ SCOUT_OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "required": ["findings", "checked"],
     "properties": {
-        "findings": {"type": "array", "items": _FINDING_ITEM},
+        "findings": {"type": "array", "maxItems": 1, "items": _FINDING_ITEM},
         "checked": {
             "type": "array",
             "items": {"type": "string"},

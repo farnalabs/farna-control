@@ -4160,6 +4160,13 @@ def get_run_id_from_conformance_ctx() -> Any:
 
 
 def get_conformance_ctx() -> tuple[Any, ...] | None:
+    """Return the run-scoped conformance context, or ``None`` when absent.
+
+    The tuple is ``(session_factory, org_id, environment_profile_id,
+    pipeline_id, claimed_guardrails, claims_load_failed, run_id)``. ``run_id``
+    is the appended seventh slot (FAR-2939); older or partial contexts may
+    carry only the first six elements, so every reader indexes defensively.
+    """
     return _conformance_ctx_cv.get()
 
 
@@ -7016,7 +7023,12 @@ def _licence_gate_input_map(raw_input: Any, key: str, *, required: bool) -> dict
 
 
 def _licence_gate_runtime_scope() -> tuple[Any, uuid.UUID, uuid.UUID]:
-    """Resolve the run's session factory, org and pipeline (fail closed)."""
+    """Resolve the run's session factory, org and pipeline (fail closed).
+
+    Reads slots 0 (session factory), 1 (org) and 3 (pipeline) of the
+    seven-element conformance tuple; the appended ``run_id`` (slot 6) is not
+    used here.
+    """
     from farna.core.licence_gate.errors import LicenceGateConfigurationError
 
     ctx = get_conformance_ctx()
@@ -10796,10 +10808,11 @@ def _runner_binding_env_profile_id() -> uuid.UUID | None:
     Read from the run-scoped conformance context (set by the executor via
     ``set_conformance_ctx``). The tuple is
     ``(session_factory, org_id, environment_profile_id, pipeline_id,
-    claimed_guardrails, claims_load_failed)`` — the THIRD slot (index 2)
+    claimed_guardrails, claims_load_failed, run_id)`` — the THIRD slot (index 2)
     carries ``environment_profile_id``, unpacked positionally below with a
-    named local so the slot contract is explicit. Absent context (unit tests,
-    direct dispatch) -> None (no tier refusal applied).
+    named local so the slot contract is explicit. ``run_id`` is the appended
+    seventh slot (FAR-2939); this helper does not read it. Absent context (unit
+    tests, direct dispatch) -> None (no tier refusal applied).
     """
     ctx = get_conformance_ctx()
     if ctx is None or len(ctx) < 3:

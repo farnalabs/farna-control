@@ -50,6 +50,13 @@ ROLE_COVERAGE = "continuous_improvement_coverage"
 OUTPUT_ROLES: frozenset[str] = frozenset({ROLE_IMPROVE_CODEBASE_OUTPUT, ROLE_BUG_HUNTER_OUTPUT})
 CONTINUOUS_IMPROVEMENT_ROLES: frozenset[str] = OUTPUT_ROLES | {ROLE_COVERAGE}
 
+#: The entry copy promises "at most one finding per run". The scout schema
+#: declares ``maxItems: 1`` on ``findings``, but a model can still return more
+#: (or two identical findings), so the runtime enforces the cap structurally:
+#: at most this many candidates are considered, which also means two identical
+#: findings in one output can never both be recorded.
+MAX_FINDINGS_PER_RUN = 1
+
 #: What each entry's scout is instructed to inspect. Used as the deterministic
 #: fallback scope when the model does not return a ``checked`` list, so a run
 #: that found nothing still reports a real, non-empty scope.
@@ -116,6 +123,22 @@ def _string_list(value: Any) -> tuple[str, ...]:
     return tuple(str(item).strip() for item in value if isinstance(item, str) and item.strip())
 
 
+def _evidence(output: dict[str, Any], item: dict[str, Any], key: str) -> str | None:
+    """Read a bug-hunter evidence field, falling back to the finding item.
+
+    ``SCOUT_OUTPUT_SCHEMA`` declares ``reproduction``, ``failing_test``,
+    ``candidate_branch`` and ``candidate_fix`` on each finding item and does
+    not require them at the top level, so a schema-valid output may carry the
+    evidence only inside ``findings[0]``. Read the top-level value first (the
+    prompt asks for it there for the issue descriptor), then the item.
+    """
+    for source in (output, item):
+        value = source.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
 @dataclass(frozen=True)
 class OutputRecord:
     """The deterministic envelope merged into an output node's result."""
@@ -158,23 +181,33 @@ async def record_output(
     at = now or datetime.now(UTC)
     entry = entry_for_role(role)
     kind = entry_artefact_kind(entry)
-    candidates = [candidate for candidate in (candidate_from_dict(item) for item in extract_finding_dicts(output)) if candidate is not None]
+    # Pair each candidate with its raw finding item so bug-hunter evidence
+    # declared on the item (not just at the top level) is available below.
+    # Cap to one finding: the entry promises at most one artefact per run, so
+    # a multi-finding output (or two identical findings) records just one.
+    paired: list[tuple[dict[str, Any], CandidateFinding]] = []
+    for item in extract_finding_dicts(output):
+        candidate = candidate_from_dict(item)
+        if candidate is not None:
+            paired.append((item, candidate))
+    candidates = paired[:MAX_FINDINGS_PER_RUN]
 
-    fingerprints = {candidate.fingerprint() for candidate in candidates}
+    fingerprints = {candidate.fingerprint() for _item, candidate in candidates}
     earliest = at - timedelta(days=max(policy.open_artefact_days, policy.recent_finding_days, 0))
     recorded = await store.load_recorded(session, pipeline_id=pipeline_id, fingerprints=fingerprints, since=earliest)
 
     emitted = 0
     suppressed = 0
     decisions: list[DedupeDecision] = []
-    for candidate in candidates:
+    for item, candidate in candidates:
         decision = evaluate_dedupe(candidate, recorded, now=at, policy=policy)
         decisions.append(decision)
         if decision.duplicate:
             suppressed += 1
             continue
         emitted += 1
-        artefact_ref = str(output.get("candidate_branch") or output.get("artefact_ref") or "").strip() or None
+        candidate_branch = _evidence(output, item, "candidate_branch")
+        artefact_ref = candidate_branch or str(output.get("artefact_ref") or "").strip() or None
         # Record the descriptor the entry is ALLOWED to produce. The model cannot
         # turn a bug hunter into a pull request: the kind comes from the entry.
         build_entry_output(
@@ -183,10 +216,10 @@ async def record_output(
             title=str(output.get("title") or candidate.title or "Continuous improvement finding"),
             body=str(output.get("body") or output.get("summary") or candidate.title or "Continuous improvement finding"),
             artefact_ref=artefact_ref,
-            candidate_branch=output.get("candidate_branch"),
-            reproduction=output.get("reproduction"),
-            failing_test=output.get("failing_test"),
-            candidate_fix=output.get("candidate_fix"),
+            candidate_branch=candidate_branch,
+            reproduction=_evidence(output, item, "reproduction"),
+            failing_test=_evidence(output, item, "failing_test"),
+            candidate_fix=_evidence(output, item, "candidate_fix"),
             requested_kind=kind,
         )
         await store.record_finding(
@@ -235,10 +268,13 @@ async def record_coverage(
         emitted = int(upstream_output.get("emitted") or 0)
         suppressed = int(upstream_output.get("suppressed") or 0)
     else:
-        # No envelope (a scout that produced no structured findings): count what
-        # the raw output carries so the coverage record is still truthful.
+        # No envelope (the output wrapper did not run): count what the raw
+        # output carries. With no suppression information to divide the raw
+        # findings into emitted vs suppressed, count them all as emitted so
+        # ``emitted + suppressed == findings_found`` holds and the coverage row
+        # is still written instead of raising inside the failure-isolated wrapper.
         findings_found = len(extract_finding_dicts(upstream_output))
-        emitted = 0
+        emitted = findings_found
         suppressed = 0
     report = build_coverage_report(
         checked=checked,

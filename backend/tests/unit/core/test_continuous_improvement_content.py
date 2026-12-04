@@ -75,3 +75,9 @@ def test_the_bug_hunter_pipeline_has_no_pull_request_publishing_node() -> None:
     # And no node declares a pull-request output kind.
     for node in content.BUG_HUNTER_PIPELINE["graph_nodes"]:
         assert node.get("role") != "improve_codebase_output"
+
+
+def test_the_scout_schema_caps_findings_at_one() -> None:
+    """The schema enforces the entry's 'at most one finding per run' promise."""
+    findings = content.SCOUT_OUTPUT_SCHEMA["properties"]["findings"]
+    assert findings["maxItems"] == 1

@@ -60,6 +60,10 @@ END $$;
 
 _APP_ROLES: tuple[str, ...] = ("farna_control_app", "farna_control_system")
 
+# Re-declared locally rather than imported from ``farna.db.models.base``:
+# Alembic migration files are frozen historical snapshots and are excluded from
+# the duplicate-constant gate, so each migration keeps its own copy and never
+# depends on a model module that may move or change after this revision ships.
 _UUID_DEFAULT_SQL = "gen_random_uuid()"
 _ARTEFACT_KIND_CHECK = "artefact_kind IS NULL OR artefact_kind IN ('pull_request', 'issue')"
 _COVERAGE_OUTCOME_CHECK = "outcome IN ('found', 'nothing_found', 'duplicate_suppressed')"
