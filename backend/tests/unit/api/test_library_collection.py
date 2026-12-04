@@ -241,7 +241,7 @@ def _make_collection_pin_primitive(
 class TestPrimitiveTypesConstant:
     """Verify the canonical PRIMITIVE_TYPES constant."""
 
-    def test_includes_all_nine_types(self) -> None:
+    def test_includes_all_ten_types(self) -> None:
         expected = {
             "schema",
             "agent",
@@ -252,6 +252,7 @@ class TestPrimitiveTypesConstant:
             "integration",
             "lifecycle_map",
             "library_collection",
+            "eval",
         }
         assert set(PRIMITIVE_TYPES) == expected
 
@@ -1846,6 +1847,8 @@ class TestInstallCollectionService:
         assert install.resolved_manifest == {
             "schemas": {},
             "agents": {},
+            # FAR-2971: no eval pin, so nothing was materialised.
+            "evals": {},
             "pipeline_id": None,
             # FAR-2931: install-time trigger provenance snapshot.
             "trigger_ids": [],

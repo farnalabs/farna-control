@@ -15,11 +15,16 @@ PRIMITIVE_TYPES: tuple[str, ...] = (
     "integration",
     "lifecycle_map",
     "library_collection",
+    # FAR-2971: an eval definition an entry pins and installs as a real
+    # ``evals`` row bound to the installed pipeline (not an entry itself).
+    "eval",
 )
 
 # Allowed pin types for library_collection manifests (ADR 032).
-# Only atomic, non-collection types may be pinned.
-COLLECTION_PIN_TYPES: frozenset[str] = frozenset({"schema", "agent", "workflow", "pipeline_template"})
+# Only atomic, non-collection types may be pinned. FAR-2971 adds ``eval`` so a
+# shipped entry can carry a real quality evaluation instead of only a label
+# saying it has none.
+COLLECTION_PIN_TYPES: frozenset[str] = frozenset({"schema", "agent", "workflow", "pipeline_template", "eval"})
 
 # Eval-posture partition (FAR-2940). A shipped entry cannot pin or run a
 # QUALITY eval (see ``test_eval_posture.py``), so it is labelled accordingly.
@@ -44,7 +49,9 @@ ENTRY_PRIMITIVE_TYPES: frozenset[str] = frozenset(
 #   consumed inside an entry;
 # * ``integration`` is connector configuration, not a unit of output;
 # * ``lifecycle_map`` is a view over the product's own data (ADR 008), not an
-#   entry that produces an output to grade.
-NON_ENTRY_PRIMITIVE_TYPES: frozenset[str] = frozenset({"schema", "test_fixture", "integration", "lifecycle_map"})
+#   entry that produces an output to grade;
+# * ``eval`` DEFINES a grading rule an entry can pin (FAR-2971); it is the
+#   check, not the unit of work being checked.
+NON_ENTRY_PRIMITIVE_TYPES: frozenset[str] = frozenset({"schema", "test_fixture", "integration", "lifecycle_map", "eval"})
 
 MAX_COLLECTION_PINS: int = 25
