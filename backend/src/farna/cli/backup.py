@@ -378,7 +378,7 @@ def _redact_url_secrets(text: str, raw_url: str) -> str:
     return _redact_secrets(text, password)
 
 
-def _connect(raw_url: str, *, timeout: int = 10, row_factory: Any | None = None) -> Any:
+def _connect(raw_url: str, *, timeout: int = 10, row_factory: Any | None = None, autocommit: bool = False) -> Any:
     """psycopg connect with the password OUT of the DSN.
 
     EVERY psycopg connection in this module goes through here — the read-only
@@ -394,7 +394,7 @@ def _connect(raw_url: str, *, timeout: int = 10, row_factory: Any | None = None)
     from farna.db.url_utils import psycopg_connect_args
 
     dsn, password = psycopg_connect_args(raw_url)
-    connect_kwargs: dict[str, Any] = {"connect_timeout": timeout, "password": password}
+    connect_kwargs: dict[str, Any] = {"connect_timeout": timeout, "password": password, "autocommit": autocommit}
     if row_factory is not None:
         connect_kwargs["row_factory"] = row_factory
     try:
@@ -442,7 +442,7 @@ def _decredential_url(raw_url: str) -> tuple[str, str | None]:
     return split_postgres_credentials(raw_url)
 
 
-def _run_pg_dump(raw_url: str, output: Path, timeout: int = 300) -> None:
+def _run_pg_dump(raw_url: str, output: Path, timeout: int = 300, *, snapshot_id: str | None = None) -> None:
     """Dump through the ONE shared plain-SQL pipeline (FAR-2667).
 
     The argv, the 0600 file creation, the client-newer-than-server preamble
@@ -454,12 +454,17 @@ def _run_pg_dump(raw_url: str, output: Path, timeout: int = 300) -> None:
     The client is version-checked first (:func:`_assert_pg_dump_supports_server`)
     so an older bundled client fails early, before a partial dump, against a 17
     or 18 server.
+
+    ``snapshot_id`` pins the dump to an exported snapshot the caller is holding
+    open (FAR-2949), so the dump and the JSON exports that follow it read one
+    database moment. ``None`` is the pre-upgrade-snapshot path, which has no
+    concurrent reader to agree with.
     """
     from farna.db import plain_dump
 
     try:
         pg_dump_exe = _assert_pg_dump_supports_server(raw_url)
-        plain_dump.dump_plain_sql(raw_url, output, pg_dump=pg_dump_exe, timeout_seconds=timeout)
+        plain_dump.dump_plain_sql(raw_url, output, pg_dump=pg_dump_exe, timeout_seconds=timeout, snapshot_id=snapshot_id)
     except ValueError as exc:
         raise RuntimeError(f"pg_dump failed: {exc}") from exc
 
@@ -602,27 +607,115 @@ def _take_safety_dump(raw_url: str, timeout: int = 300, output_dir: Path | None 
 
 # ── Sync data export (via psycopg) ────────────────────────────────────────────
 
+#: One REPEATABLE READ, READ ONLY transaction is the only isolation level and
+#: access mode from which PostgreSQL exports a snapshot or imports one.
+_SNAPSHOT_TXN_BEGIN = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
+#: Server-generated snapshot ids are ``<xmin>-<xmax>-<counter>`` in hex, e.g.
+#: ``00000003-0000001B-1``. ``SET TRANSACTION SNAPSHOT`` is a utility statement
+#: that cannot take a bind parameter, so the id is validated then embedded as a
+#: quoted literal — it is server output, never operator input, and the check
+#: refuses anything unexpected before it reaches SQL.
+_SNAPSHOT_ID_RE = re.compile(r"\A[0-9A-Za-z_-]{1,128}\Z")
 
-def _export_checkpoint_blobs_sync(raw_url: str) -> list[dict[str, Any]]:
+
+def _snapshot_import_statement(snapshot_id: str) -> str:
+    """Return ``SET TRANSACTION SNAPSHOT '<id>'`` for a validated id."""
+    if not _SNAPSHOT_ID_RE.match(snapshot_id):
+        raise RuntimeError(f"refusing an unexpected pg_export_snapshot id: {snapshot_id!r}")
+    return f"SET TRANSACTION SNAPSHOT '{snapshot_id}'"
+
+
+@contextlib.contextmanager
+def _export_snapshot_txn(raw_url: str) -> Iterator[str]:
+    """Hold ONE exported PostgreSQL snapshot open for a whole archive build.
+
+    ``pg_dump`` alone is consistent, but the checkpoint JSON exports run
+    afterwards on separate connections. Without a shared exported snapshot a
+    concurrent writer (a retention purge, a run finishing) between the dump and
+    an export leaves the archive mixing two database moments; restore then
+    reloads checkpoint tables that never coexisted with the dumped rows
+    (FAR-2949). ``pg_export_snapshot()`` on a REPEATABLE READ, READ ONLY
+    transaction gives the dump and all three exports one snapshot.
+
+    The exporting transaction MUST stay open until every reader has finished:
+    PostgreSQL discards the snapshot when it ends. This context manager wraps
+    the whole archive build and rolls the transaction back (it is read only, so
+    there is nothing to commit) and closes the connection on success AND on
+    failure — an abandoned idle-in-transaction session would keep holding locks
+    and a snapshot.
+
+    Fails closed: if the server cannot export a snapshot, the backup is refused
+    with the reason instead of silently falling back to the old mixed-time
+    behaviour.
+    """
     if psycopg is None:
         raise RuntimeError(_ERR_PSYCOPG_UNAVAILABLE)
-    with _connect(raw_url, row_factory=dict_row) as conn, conn.cursor() as cur:
+    # autocommit + an explicit BEGIN gives exact control of the transaction
+    # characteristics and keeps psycopg from starting its own implicit one.
+    conn = _connect(raw_url, autocommit=True)
+    try:
+        try:
+            conn.execute(_SNAPSHOT_TXN_BEGIN)
+            row = conn.execute("SELECT pg_export_snapshot()").fetchone()
+        except Exception as exc:
+            message = _redact_url_secrets(str(exc), raw_url)
+            raise RuntimeError(
+                f"Could not export a PostgreSQL snapshot for a consistent backup ({message}). The backup FAILED rather than write an archive that mixes different moments; check the database user's privileges and that the server supports pg_export_snapshot() (PostgreSQL 9.2+)."
+            ) from exc
+        if not row or not row[0]:
+            raise RuntimeError("Could not export a PostgreSQL snapshot for a consistent backup: pg_export_snapshot() returned no snapshot id.")
+        yield str(row[0])
+    finally:
+        with contextlib.suppress(Exception):
+            conn.execute("ROLLBACK")
+        conn.close()
+
+
+@contextlib.contextmanager
+def _snapshot_export_connection(raw_url: str, snapshot_id: str | None, *, row_factory: Any | None = None) -> Iterator[Any]:
+    """A read connection pinned to *snapshot_id* before its first query.
+
+    With ``snapshot_id=None`` this is the ordinary read connection (the legacy
+    behaviour). With an id it opens a REPEATABLE READ, READ ONLY transaction and
+    imports the exported snapshot first, so the export reads the same moment as
+    ``database.sql``. The transaction is rolled back and the connection closed
+    on every path.
+    """
+    if snapshot_id is None:
+        with _connect(raw_url, row_factory=row_factory) as conn:
+            yield conn
+        return
+    conn = _connect(raw_url, row_factory=row_factory, autocommit=True)
+    try:
+        conn.execute(_SNAPSHOT_TXN_BEGIN)
+        conn.execute(_snapshot_import_statement(snapshot_id))
+        yield conn
+    finally:
+        with contextlib.suppress(Exception):
+            conn.execute("ROLLBACK")
+        conn.close()
+
+
+def _export_checkpoint_blobs_sync(raw_url: str, snapshot_id: str | None = None) -> list[dict[str, Any]]:
+    if psycopg is None:
+        raise RuntimeError(_ERR_PSYCOPG_UNAVAILABLE)
+    with _snapshot_export_connection(raw_url, snapshot_id, row_factory=dict_row) as conn, conn.cursor() as cur:
         cur.execute("SELECT * FROM checkpoint_blobs ORDER BY organisation_id, thread_id, checkpoint_ns, channel, version")
         return [_serialise_export_row(row) for row in cur]
 
 
-def _export_checkpoints_sync(raw_url: str) -> list[dict[str, Any]]:
+def _export_checkpoints_sync(raw_url: str, snapshot_id: str | None = None) -> list[dict[str, Any]]:
     if psycopg is None:
         raise RuntimeError(_ERR_PSYCOPG_UNAVAILABLE)
-    with _connect(raw_url, row_factory=dict_row) as conn, conn.cursor() as cur:
+    with _snapshot_export_connection(raw_url, snapshot_id, row_factory=dict_row) as conn, conn.cursor() as cur:
         cur.execute("SELECT * FROM checkpoints ORDER BY organisation_id, thread_id, checkpoint_ns, checkpoint_id")
         return [_serialise_export_row(row) for row in cur]
 
 
-def _export_checkpoint_writes_sync(raw_url: str) -> list[dict[str, Any]]:
+def _export_checkpoint_writes_sync(raw_url: str, snapshot_id: str | None = None) -> list[dict[str, Any]]:
     if psycopg is None:
         raise RuntimeError(_ERR_PSYCOPG_UNAVAILABLE)
-    with _connect(raw_url, row_factory=dict_row) as conn, conn.cursor() as cur:
+    with _snapshot_export_connection(raw_url, snapshot_id, row_factory=dict_row) as conn, conn.cursor() as cur:
         cur.execute("SELECT * FROM checkpoint_writes ORDER BY organisation_id, thread_id, checkpoint_ns, checkpoint_id, task_id, idx")
         return [_serialise_export_row(row) for row in cur]
 
@@ -630,11 +723,11 @@ def _export_checkpoint_writes_sync(raw_url: str) -> list[dict[str, Any]]:
 _CREDENTIALS_TABLES: list[str] = ["connector_instances", "model_backends"]
 
 
-def _export_credentials_references_sync(raw_url: str) -> dict[str, list[dict[str, Any]]]:
+def _export_credentials_references_sync(raw_url: str, snapshot_id: str | None = None) -> dict[str, list[dict[str, Any]]]:
     if psycopg is None:
         raise RuntimeError(_ERR_PSYCOPG_UNAVAILABLE)
     result: dict[str, list[dict[str, Any]]] = {}
-    with _connect(raw_url, row_factory=dict_row) as conn:
+    with _snapshot_export_connection(raw_url, snapshot_id, row_factory=dict_row) as conn:
         for table in _CREDENTIALS_TABLES:
             rows: list[dict[str, Any]] = []
             with conn.cursor() as cur:
@@ -2806,35 +2899,42 @@ def backup(db_url: str | None, output_dir: Path | None, data_dir: Path | None, i
             _record_last_backup(data_dir, datetime.now(UTC).isoformat())
             launcher_section, launcher_checksums = _launcher_snapshot_files(data_dir, backup_dir, include_secrets)
 
-        click.echo("Running pg_dump...")
-        _run_pg_dump(raw_url, backup_dir / _DB_SQL_FILE)
-        file_checksums[_DB_SQL_FILE] = _file_checksum(backup_dir / _DB_SQL_FILE)
-        click.echo("  database.sql written")
+        # ONE exported snapshot for every database artifact (FAR-2949). The
+        # transaction stays open for the dump and all exports, so a concurrent
+        # writer (a retention purge, a run finishing) cannot land between
+        # database.sql and the checkpoint JSON and leave the archive mixing two
+        # moments. It is rolled back and closed by the context manager on both
+        # success and failure.
+        with _export_snapshot_txn(raw_url) as snapshot_id:
+            click.echo("Running pg_dump...")
+            _run_pg_dump(raw_url, backup_dir / _DB_SQL_FILE, snapshot_id=snapshot_id)
+            file_checksums[_DB_SQL_FILE] = _file_checksum(backup_dir / _DB_SQL_FILE)
+            click.echo("  database.sql written")
 
-        click.echo("Exporting checkpoint_blobs...")
-        blobs = _export_checkpoint_blobs_sync(raw_url)
-        _write_json(backup_dir / _BLOBS_JSON_FILE, blobs)
-        file_checksums[_BLOBS_JSON_FILE] = _file_checksum(backup_dir / _BLOBS_JSON_FILE)
-        click.echo(f"  {len(blobs)} checkpoint blob records exported")
+            click.echo("Exporting checkpoint_blobs...")
+            blobs = _export_checkpoint_blobs_sync(raw_url, snapshot_id=snapshot_id)
+            _write_json(backup_dir / _BLOBS_JSON_FILE, blobs)
+            file_checksums[_BLOBS_JSON_FILE] = _file_checksum(backup_dir / _BLOBS_JSON_FILE)
+            click.echo(f"  {len(blobs)} checkpoint blob records exported")
 
-        click.echo("Exporting checkpoints...")
-        checkpoints = _export_checkpoints_sync(raw_url)
-        _write_json(backup_dir / _CHECKPOINTS_JSON_FILE, checkpoints)
-        file_checksums[_CHECKPOINTS_JSON_FILE] = _file_checksum(backup_dir / _CHECKPOINTS_JSON_FILE)
-        click.echo(f"  {len(checkpoints)} checkpoint records exported")
+            click.echo("Exporting checkpoints...")
+            checkpoints = _export_checkpoints_sync(raw_url, snapshot_id=snapshot_id)
+            _write_json(backup_dir / _CHECKPOINTS_JSON_FILE, checkpoints)
+            file_checksums[_CHECKPOINTS_JSON_FILE] = _file_checksum(backup_dir / _CHECKPOINTS_JSON_FILE)
+            click.echo(f"  {len(checkpoints)} checkpoint records exported")
 
-        click.echo("Exporting checkpoint_writes...")
-        cwrites = _export_checkpoint_writes_sync(raw_url)
-        _write_json(backup_dir / _WRITES_JSON_FILE, cwrites)
-        file_checksums[_WRITES_JSON_FILE] = _file_checksum(backup_dir / _WRITES_JSON_FILE)
-        click.echo(f"  {len(cwrites)} checkpoint write records exported")
+            click.echo("Exporting checkpoint_writes...")
+            cwrites = _export_checkpoint_writes_sync(raw_url, snapshot_id=snapshot_id)
+            _write_json(backup_dir / _WRITES_JSON_FILE, cwrites)
+            file_checksums[_WRITES_JSON_FILE] = _file_checksum(backup_dir / _WRITES_JSON_FILE)
+            click.echo(f"  {len(cwrites)} checkpoint write records exported")
 
-        click.echo("Exporting credentials references...")
-        creds = _export_credentials_references_sync(raw_url)
-        _write_json(backup_dir / _CREDS_JSON_FILE, creds)
-        file_checksums[_CREDS_JSON_FILE] = _file_checksum(backup_dir / _CREDS_JSON_FILE)
-        total_creds = sum(len(v) for v in creds.values())
-        click.echo(f"  {total_creds} credential records referenced")
+            click.echo("Exporting credentials references...")
+            creds = _export_credentials_references_sync(raw_url, snapshot_id=snapshot_id)
+            _write_json(backup_dir / _CREDS_JSON_FILE, creds)
+            file_checksums[_CREDS_JSON_FILE] = _file_checksum(backup_dir / _CREDS_JSON_FILE)
+            total_creds = sum(len(v) for v in creds.values())
+            click.echo(f"  {total_creds} credential records referenced")
 
         ride_along_checksums = {name: _file_checksum(backup_dir / name) for name in launcher_checksums}
         manifest: dict[str, Any] = {

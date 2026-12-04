@@ -342,6 +342,7 @@ def dump_plain_sql(
     *,
     pg_dump: str = "pg_dump",
     timeout_seconds: int = _DUMP_TIMEOUT_SECONDS,
+    snapshot_id: str | None = None,
 ) -> int:
     """The ONE plain-dump pipeline both producers call; returns the dump size.
 
@@ -350,12 +351,20 @@ def dump_plain_sql(
     the file a restore will replay. The dump URL is normalised to a libpq
     scheme and stripped of its password (it goes to the child as ``PGPASSWORD``
     only), so a SQLAlchemy ``postgresql+asyncpg://`` URL works here too.
+
+    ``snapshot_id`` pins the dump to an exported PostgreSQL snapshot (FAR-2949):
+    the caller must hold the exporting transaction open for the whole dump.
+    ``backup`` uses it so ``database.sql`` and the checkpoint JSON exports all
+    read one database moment; the pre-upgrade snapshot leaves it ``None``.
     """
     from farna.db.url_utils import normalise_libpq_url, pg_child_env, split_postgres_credentials
 
     executable = resolve_pg_dump(pg_dump)
     dsn, password = split_postgres_credentials(normalise_libpq_url(db_url))
-    argv = [executable, "--clean", "--if-exists", "--no-owner", "--no-acl", "--format=plain", dsn]
+    argv = [executable, "--clean", "--if-exists", "--no-owner", "--no-acl", "--format=plain"]
+    if snapshot_id is not None:
+        argv.append(f"--snapshot={snapshot_id}")
+    argv.append(dsn)
     fd = os.open(str(output), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, _PRIVATE_MODE)
     try:
         with os.fdopen(fd, "wb") as out:

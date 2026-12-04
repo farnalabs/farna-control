@@ -48,6 +48,23 @@ from farna.cli.backup import (
 
 _TEST_APP_DB_URL = "postgresql+asyncpg://modulo:pw@127.0.0.1:5432/farna_control"
 
+
+def _snapshot_txn(_url: str) -> Any:
+    """A stand-in for the real exported-snapshot transaction.
+
+    The backup CLI tests mock every database-touching producer, so they must
+    not open a real psycopg connection just to export a snapshot. The real
+    context manager (isolation level, snapshot import, close-on-failure) is
+    tested directly in ``test_backup_snapshot.py``.
+    """
+    return contextlib.nullcontext("00000003-0000001B-1")
+
+
+@pytest.fixture(autouse=True)
+def _stub_exported_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("farna.cli.backup._export_snapshot_txn", _snapshot_txn)
+
+
 #: A COMPLETE plain pg_dump: the completion trailer is what proves the dump
 #: finished (FAR-2667). Fixtures write this instead of an arbitrary string so
 #: they model an archive the real producer emits.
