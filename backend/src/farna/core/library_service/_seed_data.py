@@ -75,7 +75,7 @@ _BRANCH_FIXER_COLLECTION_DESCRIPTION = (
     "classifier, the fixer, first-class guards (an attempt budget keyed by failure class, no test edits, a footprint "
     "check), both the same-branch and new-branch write paths, and the escalation record."
 )
-_LICENCE_GATE_COLLECTION_NAME = "Block Forbidden Licences and Vulnerable Dependencies"
+_LICENCE_GATE_COLLECTION_NAME = "Block Forbidden and High-Severity Licences"
 _LICENCE_GATE_COLLECTION_DESCRIPTION = (
     "Block a change that introduces a forbidden licence or a blocking severity. The scanner is deterministic and "
     "offline (manifests, lockfiles and licence metadata), the policy is versioned and recorded with every verdict, and a "
@@ -1966,7 +1966,7 @@ _BUILTIN_PRIMITIVES.extend(
             primitive_type="library_collection",
             name="Licence Compliance Report",
             slug="license-checker",
-            description=("Scan a repository's dependency manifests for licence compliance, classify each dependency by restrictiveness, and flag commercial-use concerns. Produces a report with a human gate; use Block Forbidden Licences and Vulnerable Dependencies when you need a gate that blocks."),
+            description=("Scan a repository's dependency manifests for licence compliance, classify each dependency by restrictiveness, and flag commercial-use concerns. Produces a report with a human gate; use Block Forbidden and High-Severity Licences when you need a gate that blocks."),
             content_json={
                 "manifest_pins": [
                     {"slug": "license-checker-agent", "version": "1.0"},

@@ -44,7 +44,7 @@ honest name. Today that is:
 
 - pending review: **Review Every Pull Request** (risk-tiered) supersedes the
   narrower **Quick Pull Request Review for GitHub**;
-- licences: **Block Forbidden Licences and Vulnerable Dependencies** (gate)
+- licences: **Block Forbidden and High-Severity Licences** (gate)
   supersedes the **Licence Compliance Report** (report).
 
 ## Prerequisites are part of the entry
