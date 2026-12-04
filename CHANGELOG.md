@@ -27,3 +27,16 @@ and this project adheres to
      release workflow. Released history begins with the next release: this
      file did not exist before then, and no historical entries are
      backfilled. -->
+
+## [0.3.335] — 2026-12-04
+
+### Features
+- [#3978](https://github.com/farnalabs/farna-control/pull/3978) — feat(FAR-2935): deterministic licence and dependency gate with baseline waivers
+- [#3980](https://github.com/farnalabs/farna-control/pull/3980) — feat(FAR-2937): weekly repository and governance digest over the activity report
+
+### Fixes
+- [#3988](https://github.com/farnalabs/farna-control/pull/3988) — fix(FAR-3003): inject model-backend credential bindings into the bundled runner
+- [#3987](https://github.com/farnalabs/farna-control/pull/3987) — fix(FAR-3008): make the shipped venv interpreter link relocatable
+- [#3986](https://github.com/farnalabs/farna-control/pull/3986) — fix(FAR-3009): bound offset on every list route so an oversized offset cannot 5xx
+
+_Plus 5 internal changes and fixes._
