@@ -1422,6 +1422,41 @@ describe('OnboardingWizard - first run with one credential and no connector (FAR
     expect(evalText).toContain('meets the spec')
   })
 
+  it('re-reads the audit and eval evidence when the fast path asks to retry', async () => {
+    mockApis({ modelBackends: 1, library: [simplestWorkflowItem] })
+    const wrapper = mountWizard()
+    await nextTick()
+
+    await wrapper.find('[data-testid="onboarding-wizard-start-first-run"]').trigger('click')
+    await nextTick()
+
+    const logsCalls = () =>
+      (api.GET as Mock).mock.calls.filter(([url]) => url === '/api/v1/runs/{run_id}/logs').length
+    const evalCalls = () =>
+      (api.GET as Mock).mock.calls.filter(([url]) => url === '/api/v1/runs/{run_id}/evals').length
+
+    // Before a run exists there is no run id, so the retry handlers are no-ops.
+    wrapper.findComponent(FirstRunFastPath).vm.$emit('retry-audit')
+    wrapper.findComponent(FirstRunFastPath).vm.$emit('retry-evals')
+    await nextTick()
+    expect(logsCalls()).toBe(0)
+    expect(evalCalls()).toBe(0)
+
+    // Reach a terminal run so a run id exists, then retry both reads.
+    await wrapper.find('[data-testid="onboarding-wizard-first-run-spec"]').setValue('Add a greet function')
+    await wrapper.find('[data-testid="onboarding-wizard-first-run-start"]').trigger('click')
+    await nextTick()
+
+    const logsBefore = logsCalls()
+    const evalsBefore = evalCalls()
+    wrapper.findComponent(FirstRunFastPath).vm.$emit('retry-audit')
+    wrapper.findComponent(FirstRunFastPath).vm.$emit('retry-evals')
+    await nextTick()
+
+    expect(logsCalls()).toBe(logsBefore + 1)
+    expect(evalCalls()).toBe(evalsBefore + 1)
+  })
+
   it('trims a whole-dollar cost to no trailing dot or zeros', async () => {
     // A fixed-point `15.000000` must render `$15`, not `$15.` or `$15.000000`:
     // this pins the second step of trimTrailingFractionalZeros (drop the dot the

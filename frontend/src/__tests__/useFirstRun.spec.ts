@@ -123,8 +123,10 @@ interface MockOverrides {
   runIoError?: boolean
   runLogs?: unknown
   runLogsError?: boolean
+  runLogsThrows?: boolean
   runEvals?: unknown
   runEvalsError?: boolean
+  runEvalsThrows?: boolean
 }
 
 function mockApi(over: MockOverrides = {}) {
@@ -148,10 +150,12 @@ function mockApi(over: MockOverrides = {}) {
       return { data: over.runIo ?? runIo, error: undefined }
     }
     if (url === '/api/v1/runs/{run_id}/logs') {
+      if (over.runLogsThrows) throw new Error('logs request threw')
       if (over.runLogsError) return { data: undefined, error: { detail: 'logs offline' } }
       return { data: over.runLogs ?? runLogs, error: undefined }
     }
     if (url === '/api/v1/runs/{run_id}/evals') {
+      if (over.runEvalsThrows) throw new Error('evals request threw')
       if (over.runEvalsError) return { data: undefined, error: { detail: 'evals offline' } }
       return { data: over.runEvals ?? runEvals, error: undefined }
     }
@@ -492,6 +496,35 @@ describe('useFirstRun - first-run evidence (audit line + eval result)', () => {
     expect(firstRun.runAudit.value).toHaveLength(1)
     expect(firstRun.runEvalsError.value).toBe(false)
     expect(firstRun.runEvals.value).toHaveLength(1)
+  })
+
+  it('records an audit read failure when the logs request throws', async () => {
+    mockApi({ runLogsThrows: true })
+    const firstRun = useFirstRun()
+    await firstRun.loadRunAudit('run-1')
+
+    expect(firstRun.runAuditError.value).toBe(true)
+    expect(firstRun.runAudit.value).toBeNull()
+  })
+
+  it('records an eval read failure when the evals request throws', async () => {
+    mockApi({ runEvalsThrows: true })
+    const firstRun = useFirstRun()
+    await firstRun.loadRunEvals('run-1')
+
+    expect(firstRun.runEvalsError.value).toBe(true)
+    expect(firstRun.runEvals.value).toBeNull()
+  })
+
+  it('treats a nullish eval items field as an empty list', async () => {
+    // The projection may omit ``items`` entirely; that is still a genuine
+    // "no eval attached", not a failed read (covers the ``?? []`` fallback).
+    mockApi({ runEvals: { items: null, total: 0, page: 1, page_size: 20 } })
+    const firstRun = useFirstRun()
+    await firstRun.loadRunEvals('run-1')
+
+    expect(firstRun.runEvals.value).toEqual([])
+    expect(firstRun.runEvalsError.value).toBe(false)
   })
 })
 
