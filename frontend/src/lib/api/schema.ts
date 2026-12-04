@@ -6930,8 +6930,8 @@ export interface paths {
          * Get Collection Update Endpoint
          * @description Surface the update-available state and per-entity delta for an install.
          *
-         *     The delta is grouped per entity type (schemas / agents / pipelines) and
-         *     classifies every manifest pin as added / changed / unchanged / removed,
+         *     The delta is grouped per entity type (schemas / agents / evals / pipelines)
+         *     and classifies every manifest pin as added / changed / unchanged / removed,
          *     with the installed entities each pin maps to and whether each entity was
          *     operator-modified (preserved on upgrade).
          */
@@ -13906,6 +13906,8 @@ export interface components {
             schemas?: components["schemas"]["CollectionDeltaEntry"][];
             /** Agents */
             agents?: components["schemas"]["CollectionDeltaEntry"][];
+            /** Evals */
+            evals?: components["schemas"]["CollectionDeltaEntry"][];
             /** Pipelines */
             pipelines?: components["schemas"]["CollectionDeltaEntry"][];
         };

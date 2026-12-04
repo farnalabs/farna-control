@@ -507,7 +507,11 @@ async function loadLastRunDates() {
     // Coverage window: only the newest 100 runs are inspected, so the Last-Run
     // column resolves for pipelines with a run inside that window; older
     // pipelines honestly show "—" (absence of data, not absence of runs).
-    const response = await api.GET('/api/v1/runs', { params: { query: { page_size: 100, sort_by: 'created_at', sort_order: 'desc' } } })
+    // `GET /api/v1/runs` declares no sort_by/sort_order and the list is always
+    // newest-first (db.crud.run.list_runs orders by created_at DESC), so the
+    // previously-sent sort parameters were silently ignored. They are dropped
+    // because FAR-2957 now rejects an undeclared query parameter with a 422.
+    const response = await api.GET('/api/v1/runs', { params: { query: { page_size: 100 } } })
     if (response.data) {
       const items = (response.data as any).items as any[]
       const map: Record<string, string> = {}

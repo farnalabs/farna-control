@@ -223,8 +223,8 @@ class TestOrgDeletionPath6PurgesFirst:
         with (
             patch("farna.db.crud.organisation.get_organisation", AsyncMock(return_value=org)),
             patch("farna.db.crud.agent_runner_binding.delete_org_binding_rows", AsyncMock()),
-            patch("farna.db.rls.set_rls_org", AsyncMock()),
-            patch("farna.db.rls.set_rls_execution_context", AsyncMock()),
+            patch("farna.db.crud.organisation.set_rls_org", AsyncMock()),
+            patch("farna.db.crud.organisation.set_rls_execution_context", AsyncMock()),
             patch("farna.db.crud.policy_gate_decision.purge_org_decision_records", purge),
         ):
             deleted = await organisation.delete_organisation(session, _ORG_ID)

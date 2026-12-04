@@ -16,7 +16,6 @@ import shutil
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
-from urllib.request import urlretrieve
 
 import pytest
 
@@ -30,6 +29,7 @@ from tests.helpers.testcontainers_harness import (
 from tests.helpers.tier1b_backends import (
     QWEN_05B_GGUF,
     assert_health_and_completion,
+    download_gguf,
     make_backend,
     ssrf_loopback_consent,  # noqa: F401 — imported fixture, autouse via module namespace
 )
@@ -100,7 +100,7 @@ def llamacpp_service() -> Iterator[ContainerHandle]:
     """llama.cpp server over a host-downloaded GGUF bind mount."""
     model_dir = Path(tempfile.mkdtemp(prefix="llamacpp-tier1b-"))
     try:
-        urlretrieve(QWEN_05B_GGUF, str(model_dir / "qwen2.5-0.5b.gguf"))  # noqa: S310 - pinned https GGUF URL
+        download_gguf(QWEN_05B_GGUF, model_dir / "qwen2.5-0.5b.gguf")
     except Exception as exc:
         shutil.rmtree(model_dir, ignore_errors=True)
         pytest.skip(f"Tier 1b llamacpp model seed unavailable (recorded skip): {exc}")
@@ -161,7 +161,7 @@ def localai_service() -> ContainerHandle:
     """LocalAI CPU image serving a Qwen2.5 GGUF seeded through a bind mount."""
     model_dir = Path(tempfile.mkdtemp(prefix="localai-tier1b-"))
     try:
-        urlretrieve(QWEN_05B_GGUF, str(model_dir / "qwen2.5-0.5b.gguf"))  # noqa: S310 - pinned https GGUF URL
+        download_gguf(QWEN_05B_GGUF, model_dir / "qwen2.5-0.5b.gguf")
         (model_dir / "qwen2.yml").write_text("name: qwen2\nbackend: llama\nparameters:\n  model: qwen2.5-0.5b.gguf\n")
     except Exception as exc:
         shutil.rmtree(model_dir, ignore_errors=True)

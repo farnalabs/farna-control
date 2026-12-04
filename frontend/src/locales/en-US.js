@@ -479,6 +479,7 @@ export default {
       "create_collection": "Create Collection",
       "collection_badge": "Collection",
       "no_quality_eval_badge": "Check, not gate",
+      "prerequisites": "Prerequisites",
       "copy_to_adapt": "Copy to Adapt",
       "copy_to_adapt_creating": "Copying...",
       "view_details": "View Details",
@@ -513,6 +514,7 @@ export default {
     },
     "CollectionDetail": {
       "subtitle": "Review this collection's pinned primitives, status, and installation options.",
+      "prerequisites": "Prerequisites",
       "install": "Install",
       "installing": "Installing...",
       "install_failed": "Failed to install this collection",

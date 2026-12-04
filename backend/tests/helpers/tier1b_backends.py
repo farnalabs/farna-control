@@ -26,7 +26,10 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from pathlib import Path
+from time import monotonic
 from typing import TYPE_CHECKING
+from urllib.request import urlopen
 
 import pytest
 
@@ -36,6 +39,37 @@ if TYPE_CHECKING:
     from farna.model_backends.module import OpenAICompatibleBackend
 
 QWEN_05B_GGUF = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+
+# The llama.cpp and LocalAI fixtures seed their container from a GGUF downloaded
+# on the HOST. ``urlretrieve`` has NO timeout, so a HuggingFace connection that
+# accepts and then stalls blocks the fixture until the suite-level ``--timeout``
+# fires and fails the whole tier1b gate (observed 2026-12-04, merge-train run
+# 47374292107: the localai fixture hung the full 900s inside urlretrieve). Bound
+# each socket read and the whole transfer so a stalled seed raises and the
+# fixture records its existing skip - a seed outage is "unavailable", not a gate
+# failure. The total bound stays below the suite ``--timeout`` so the recorded
+# skip always wins the race.
+GGUF_DOWNLOAD_READ_TIMEOUT_SECONDS = 60.0
+GGUF_DOWNLOAD_TOTAL_TIMEOUT_SECONDS = 240.0
+
+
+def download_gguf(url: str, dest: Path) -> None:
+    """Download a seed GGUF with bounded socket reads and total wall-clock time.
+
+    Raises on a stalled or over-budget transfer (``TimeoutError`` included) so
+    the caller's recorded-skip path runs instead of the suite-level timeout
+    firing and failing the gate.
+    """
+    deadline = monotonic() + GGUF_DOWNLOAD_TOTAL_TIMEOUT_SECONDS
+    with (
+        urlopen(url, timeout=GGUF_DOWNLOAD_READ_TIMEOUT_SECONDS) as response,  # noqa: S310 - pinned https GGUF URL
+        dest.open("wb") as handle,
+    ):
+        while chunk := response.read(1 << 20):
+            if monotonic() > deadline:
+                raise TimeoutError(f"seed GGUF download exceeded {GGUF_DOWNLOAD_TOTAL_TIMEOUT_SECONDS:.0f}s")
+            handle.write(chunk)
+
 
 # A local model server is a THIRD-PARTY container: it can accept a connection
 # and then never return a completion. Without a bound that hung call consumes

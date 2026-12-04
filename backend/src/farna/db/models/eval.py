@@ -24,6 +24,11 @@ _VALID_EVAL_TYPES = (
     "human_set",
 )
 
+# Public alias (FAR-2971): the library install path validates a pinned eval's
+# ``eval_type`` against the same vocabulary the DB CHECK enforces, so the two
+# cannot drift. The private name is retained for the module's own DDL builder.
+EVAL_TYPE_VALUES: tuple[str, ...] = _VALID_EVAL_TYPES
+
 # Build the SQL fragment once so both CheckConstraints share a single source of truth.
 _eval_type_sql = ", ".join(f"'{v}'" for v in _VALID_EVAL_TYPES)
 
