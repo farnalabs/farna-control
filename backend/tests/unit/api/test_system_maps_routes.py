@@ -34,6 +34,12 @@ _BASE = "/api/v1/system-maps"
 # ─── Test helpers ───
 
 
+def _declared_query_parameters(path: str, method: str = "get") -> set[str]:
+    """Query parameter names the published OpenAPI document declares for one operation."""
+    operation = app.openapi()["paths"][path][method]
+    return {parameter["name"] for parameter in operation.get("parameters", []) if parameter.get("in") == "query"}
+
+
 def _map_row(
     *,
     map_id: uuid.UUID = _MAP_ID,
@@ -595,16 +601,26 @@ def test_list_system_maps_passes_name_to_repository_before_pagination(
     assert resp.json()["items"][0]["name"] == "Matching map"
 
 
-def test_list_system_maps_ignores_include_deleted_and_keeps_live_scope(
+def test_list_system_maps_does_not_declare_include_deleted_and_keeps_live_scope(
     client: tuple[TestClient, _Harness],
 ) -> None:
+    """The list route does not accept `include_deleted` and always reads the live scope.
+
+    FAR-2957 rejects an undeclared query parameter before the route runs, so an
+    authenticated `?include_deleted=true` never reaches the handler. The
+    guarantee that matters is structural: `include_deleted` is not part of the
+    published contract, and the repository is asked for published (live) maps.
+    """
     http, harness = client
     list_maps = AsyncMock(return_value=[])
     harness.stub("list_maps_by_org", list_maps)
 
-    resp = http.get(_BASE, params={"include_deleted": "true"})
+    assert "include_deleted" not in _declared_query_parameters(_BASE)
+
+    resp = http.get(_BASE)
 
     assert resp.status_code == 200, resp.text
+    assert list_maps.await_args.kwargs["published_only"] is True
     assert "include_deleted" not in list_maps.await_args.kwargs
 
 
@@ -1737,15 +1753,25 @@ def test_create_attribution_binding_rejects_unmatched_node_pipeline(
     assert "different pipeline" in resp.json()["detail"]
 
 
-def test_list_attribution_bindings_ignores_include_deleted_and_keeps_live_scope(
+def test_list_attribution_bindings_does_not_declare_include_deleted_and_keeps_live_scope(
     client: tuple[TestClient, _Harness],
 ) -> None:
+    """The bindings route does not accept `include_deleted` and always reads the live scope.
+
+    FAR-2957 rejects an undeclared query parameter before the route runs, so an
+    authenticated `?include_deleted=true` never reaches the handler. The
+    guarantee that matters is structural: `include_deleted` is not part of the
+    published contract, and the repository is never asked for soft-deleted
+    bindings (it falls back to its live-scope default).
+    """
     http, harness = client
     harness.stub("get_map_by_id", AsyncMock(return_value=_map_row()))
     list_bindings = AsyncMock(return_value=[])
     harness.stub("list_attribution_bindings", list_bindings)
 
-    resp = http.get(f"{_BASE}/{_MAP_ID}/attribution-bindings", params={"include_deleted": "true"})
+    assert "include_deleted" not in _declared_query_parameters(f"{_BASE}/{{map_id}}/attribution-bindings")
+
+    resp = http.get(f"{_BASE}/{_MAP_ID}/attribution-bindings")
 
     assert resp.status_code == 200, resp.text
     assert "include_deleted" not in list_bindings.await_args.kwargs

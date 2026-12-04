@@ -452,30 +452,13 @@ class TestRiskAssessmentNoOutcomeFacet:
 
     def test_outcome_parameter_not_in_openapi(self) -> None:
         # The route simply doesn't declare an 'outcome' query parameter.
-        # This is verified by the absence of the parameter in the schema.
-        # Here we just verify the endpoint doesn't crash on an unknown param.
-        row = _fake_evidence()
-        with (
-            _client("viewer") as client,
-            patch(
-                f"{_ROUTES}._load_risk_assessment_rows",
-                new=AsyncMock(return_value=([row], False)),
-            ),
-            patch(f"{_ROUTES}.set_rls_org", new=AsyncMock()),
-            patch(f"{_ROUTES}.set_rls_user_context", new=AsyncMock()),
-            patch(f"{_ROUTES}.load_redaction_rules", new=AsyncMock(return_value=[_viewer_catch_all_rule()])),
-            patch(f"{_ROUTES}._load_risk_assessment_row_actions", new=AsyncMock(return_value=({}, False))),
-            patch(f"{_ROUTES}._count_risk_assessment_rows", new=AsyncMock(return_value=1)),
-            patch(
-                f"{_ROUTES}._count_risk_assessment_by_action",
-                new=AsyncMock(return_value=({"block": 1, "warn": 0, "continue": 0, "escalate": 0}, False)),
-            ),
-        ):
-            # FastAPI will ignore unknown query params (or return 422 if strict)
-            resp = client.get(f"{_RISK_ASSESSMENT_URL}?outcome=pass")
+        # FAR-2957 rejects an undeclared query parameter with a typed 422 before
+        # the route runs, so the request no longer reaches the handler. Assert the
+        # contract directly: the parameter is absent from the published schema.
+        operation = app.openapi()["paths"][_RISK_ASSESSMENT_URL]["get"]
+        declared = {parameter["name"] for parameter in operation.get("parameters", []) if parameter.get("in") == "query"}
 
-        # Should not error on unknown param (FastAPI ignores extra params by default)
-        assert resp.status_code == 200
+        assert "outcome" not in declared
 
 
 def _scalar_result(value: int | None) -> MagicMock:
