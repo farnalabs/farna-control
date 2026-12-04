@@ -975,6 +975,9 @@ def test_a_failed_command_redacts_the_cause_it_names(tmp_path: Path) -> None:
 # FAR-3010: the optional API-seeded upgrade rehearsal
 # ---------------------------------------------------------------------------
 
+#: The one admin principal the boot seeder grants the ``admin`` role to (db/seed.py).
+_ADMIN_EMAIL = "admin@modulo.run"
+
 
 class ApiRunner:
     """A scripted fake for the API-seeded rehearsal's docker/curl calls."""
@@ -1018,7 +1021,7 @@ class ApiRunner:
 
 def _api_matrix(tmp_path: Path, runner: Any, *, timeout: int = 0) -> Any:
     (tmp_path / ".env").write_text(
-        "FARNA_CONTROL_DB_PASSWORD=secret\nFARNA_CONTROL_USERS=admin@modulo.run:pw\n",
+        f"FARNA_CONTROL_DB_PASSWORD=secret\nFARNA_CONTROL_USERS={_ADMIN_EMAIL}:pw\n",
         encoding="utf-8",
     )
     return Matrix(
@@ -1060,9 +1063,9 @@ def test_api_state_requires_a_users_entry(tmp_path: Path) -> None:
 def test_api_state_parses_password_with_colons(tmp_path: Path) -> None:
     """Only the first colon separates email from password."""
     matrix = _api_matrix(tmp_path, ApiRunner())
-    (tmp_path / ".env").write_text("FARNA_CONTROL_USERS=admin@modulo.run:pw:with:colons\n", encoding="utf-8")
+    (tmp_path / ".env").write_text(f"FARNA_CONTROL_USERS={_ADMIN_EMAIL}:pw:with:colons\n", encoding="utf-8")
     email, password = matrix._seed_admin_credentials()
-    assert email == "admin@modulo.run"  # split on the FIRST colon only
+    assert email == _ADMIN_EMAIL  # split on the FIRST colon only
     assert password == "pw:with:colons"
 
 
@@ -1112,9 +1115,81 @@ def test_readiness_fully_ok_fails_on_a_degraded_named_check(tmp_path: Path, monk
 
 def test_api_json_redacts_the_runtime_bearer_token(tmp_path: Path) -> None:
     """The access token is generated at runtime, so it must be redacted explicitly."""
-    runner = ApiRunner(api={("GET", "/api/v1/auth/me"): {"email": "admin@modulo.run"}})
+    runner = ApiRunner(api={("GET", "/api/v1/auth/me"): {"email": _ADMIN_EMAIL}})
     matrix = _api_matrix(tmp_path, runner)
     matrix._api_json("api-me", "GET", "/api/v1/auth/me", token="runtime-bearer-token")
     transcript = matrix.evidence.transcript.read_text(encoding="utf-8")
     assert "runtime-bearer-token" not in transcript
     assert "[REDACTED]" in transcript
+
+
+_LOGIN_TOKEN = "leaky-login-access-token-UNIQUE"
+_REHEARSAL_PASSWORD = "RehearsalPassw0rd-UNIQUE"
+
+
+def _full_api_state_map(token: str) -> dict[tuple[str, str], Any]:
+    """Every API call the seed + post-upgrade re-read flow makes, keyed by (method, path)."""
+    org, schema, pipeline, run = "org-1", "schema-1", "pipeline-1", "run-1"
+    return {
+        ("POST", "/api/v1/auth/login"): {"access_token": token},
+        ("GET", "/api/v1/auth/me"): {"email": _ADMIN_EMAIL, "org_role": "admin"},
+        ("POST", "/api/v1/schemas"): {"id": schema, "name": "rehearsal-output"},
+        ("POST", "/api/v1/pipelines"): {"id": pipeline, "organisation_id": org, "name": "rehearsal-pipeline"},
+        ("PUT", f"/api/v1/pipelines/{pipeline}/graph"): {},
+        ("POST", "/api/v1/runs"): {},
+        ("GET", f"/api/v1/runs?pipeline_id={pipeline}"): {"items": [{"run_id": run, "run_number": 1, "status": "awaiting_human"}]},
+        ("GET", f"/api/v1/pipelines/{pipeline}"): {"id": pipeline, "organisation_id": org, "name": "rehearsal-pipeline"},
+        ("GET", f"/api/v1/schemas/{schema}"): {"id": schema, "name": "rehearsal-output"},
+        ("GET", f"/api/v1/runs/{run}"): {"id": run, "status": "awaiting_human"},
+    }
+
+
+def _write_seeded_env(tmp_path: Path, password: str) -> None:
+    (tmp_path / ".env").write_text(
+        f"FARNA_CONTROL_DB_PASSWORD=db-secret\nFARNA_CONTROL_USERS={_ADMIN_EMAIL}:{password}\n",
+        encoding="utf-8",
+    )
+
+
+def _evidence_text(directory: Path) -> str:
+    return "\n".join(path.read_text(encoding="utf-8", errors="replace") for path in sorted(directory.iterdir()) if path.is_file())
+
+
+def test_api_seed_and_read_flow_never_leaks_the_login_credentials(tmp_path: Path) -> None:
+    """The seed -> upgrade -> re-read flow must not write the split password or token to evidence."""
+    runner = ApiRunner(api=_full_api_state_map(_LOGIN_TOKEN))
+    matrix = _api_matrix(tmp_path, runner)
+    _write_seeded_env(tmp_path, _REHEARSAL_PASSWORD)
+
+    seeded = matrix._seed_api_state()
+    matrix._assert_api_state_readable(seeded)
+
+    assert seeded == {
+        "email": _ADMIN_EMAIL,
+        "organisation_id": "org-1",
+        "schema_id": "schema-1",
+        "pipeline_id": "pipeline-1",
+        "run_id": "run-1",
+    }
+
+    evidence_text = _evidence_text(matrix.evidence.directory)
+    assert _REHEARSAL_PASSWORD not in evidence_text, "the split admin password must never reach the evidence directory"
+    assert _LOGIN_TOKEN not in evidence_text, "the access_token from the login response must be redacted before the stdout artefact is written"
+    assert "[REDACTED]" in evidence_text
+
+    rows = [json.loads(line) for line in matrix.evidence.transcript.read_text(encoding="utf-8").splitlines() if line.strip()]
+    names = {row["name"] for row in rows}
+    assert {"api-login", "api-login-after-upgrade", "api-get-schema-after-upgrade"} <= names
+
+
+def test_api_state_readable_fails_when_the_schema_is_not_readable(tmp_path: Path) -> None:
+    """The docstring says every seeded object is re-read, so a missing schema must fail the leg."""
+    api = _full_api_state_map(_LOGIN_TOKEN)
+    api[("GET", "/api/v1/schemas/schema-1")] = {"id": "different-schema"}
+    matrix = _api_matrix(tmp_path, ApiRunner(api=api))
+    _write_seeded_env(tmp_path, _REHEARSAL_PASSWORD)
+
+    seeded = matrix._seed_api_state()
+    with pytest.raises(ValidationError) as excinfo:
+        matrix._assert_api_state_readable(seeded)
+    assert "schema-1" in str(excinfo.value)

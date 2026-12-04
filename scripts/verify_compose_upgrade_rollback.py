@@ -371,6 +371,22 @@ class Evidence:
     def add_secrets(self, secrets: set[str]) -> None:
         self._secrets.update(secrets)
 
+    def rescrub(self) -> None:
+        """Re-redact already-written evidence after a runtime secret is learned.
+
+        A credential that only appears in a command's *response* (the login
+        ``access_token``) cannot be redacted at record time - it is unknown until
+        the response is parsed. Once it is registered with :meth:`add_secrets`,
+        this rewrites every text artefact already on disk so the raw value never
+        survives in the evidence directory.
+        """
+        for path in self.directory.iterdir():
+            if path.is_file():
+                text = path.read_text(encoding="utf-8", errors="replace")
+                redacted = _redact(text, self._secrets)
+                if redacted != text:
+                    path.write_text(redacted, encoding="utf-8")
+
     def redact(self, text: str) -> str:
         """Redact configured credential values from text bound for a log or error."""
         return _redact(text, self._secrets)
@@ -1031,9 +1047,18 @@ class Matrix:
         if not payload.strip():
             return status, None
         try:
-            return status, json.loads(payload)
+            data = json.loads(payload)
         except json.JSONDecodeError as exc:
             raise ValidationError(f"{name} returned a non-JSON body: {_tail_excerpt(payload, limit=400)}") from exc
+        # The login ``access_token`` only exists in the response, so it is not
+        # known when ``command()`` writes the stdout artefact. Register it and
+        # rescrub the already-written evidence so the raw token never survives.
+        if isinstance(data, dict):
+            response_token = data.get("access_token")
+            if isinstance(response_token, str) and response_token:
+                self.evidence.add_secrets({response_token})
+                self.evidence.rescrub()
+        return status, data
 
     def _seed_admin_credentials(self) -> tuple[str, str]:
         """Read the one admin principal from ``FARNA_CONTROL_USERS``.
@@ -1048,6 +1073,10 @@ class Matrix:
         if ":" not in entry:
             raise ValidationError(f"--seed-api-state needs a {_SEED_USERS_ENV}=<email>:<password> entry in {self.env_file} so the rehearsal can log in and seed application state (init-env.sh does not create a login)")
         email, _separator, password = entry.partition(":")
+        # The env-file sweep redacts the whole ``email:password`` value, but the
+        # login body sends the password on its own, so register the split value
+        # explicitly or it lands verbatim in commands.jsonl.
+        self.evidence.add_secrets({password})
         return email, password
 
     def _seed_api_state(self) -> dict[str, str]:
@@ -1183,6 +1212,10 @@ class Matrix:
         if expected_org and str((pipeline or {}).get("organisation_id")) != expected_org:
             raise ValidationError(f"the seeded pipeline moved organisation across the upgrade: {pipeline.get('organisation_id')!r} != {expected_org!r}")
 
+        _status, schema = self._api_json("api-get-schema-after-upgrade", "GET", f"/api/v1/schemas/{seeded['schema_id']}", token=token)
+        if str((schema or {}).get("id")) != seeded["schema_id"]:
+            raise ValidationError(f"the seeded schema {seeded['schema_id']} is not readable after the upgrade: {schema!r}")
+
         _status, run = self._api_json("api-get-run-after-upgrade", "GET", f"/api/v1/runs/{seeded['run_id']}", token=token)
         if str((run or {}).get("id")) != seeded["run_id"] and str((run or {}).get("run_id")) != seeded["run_id"]:
             raise ValidationError(f"the seeded run {seeded['run_id']} is not readable after the upgrade: {run!r}")
@@ -1190,6 +1223,8 @@ class Matrix:
             "api-state-readable-assertion",
             json.dumps(
                 {
+                    "schema_id": seeded["schema_id"],
+                    "schema_name": (schema or {}).get("name"),
                     "pipeline_id": seeded["pipeline_id"],
                     "pipeline_name": (pipeline or {}).get("name"),
                     "run_id": seeded["run_id"],

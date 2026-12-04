@@ -114,7 +114,7 @@ FROM_BUNDLE=bundle-v0.3.334
 TO_BUNDLE=bundle-v0.3.335
 PROJECT=far3010-rehearsal          # must be unique on a shared host
 PORT=19081                         # never 80/443 on a shared host
-REPO_ROOT=../modulo                 # path to the farna-control checkout
+REPO_ROOT=../farna-control          # path to the farna-control checkout
 WORK=$(mktemp -d)
 
 # 1. Download the published compose assets and verify them.
