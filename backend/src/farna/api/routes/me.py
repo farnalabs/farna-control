@@ -368,6 +368,13 @@ async def change_password(
 # would stay reachable for any authenticated viewer even though the assistant is
 # hard-disabled for Alpha.
 
+# FAR-2993: the Assistant is out of scope for Alpha. ``me_router`` also serves
+# non-assistant routes, so the flag cannot be a router-level dependency; every
+# /me/assistant route below carries ``require_feature("assistant")`` itself
+# (reads included), so the surface answers 402 even for an authenticated
+# principal while the flag (default-OFF) is off. The gate is plan-only: an org
+# ``feature_overrides`` row cannot re-enable the assistant.
+
 
 # FAR-2682: deliberate JWT-only route. User-owned content keyed on the calling
 # account; an ``mk_`` key is a machine identity with no per-user skills. Do not
