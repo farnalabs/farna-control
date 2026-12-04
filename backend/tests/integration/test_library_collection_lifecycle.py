@@ -179,6 +179,39 @@ async def _seed_agent(
     return prim_id
 
 
+async def _seed_eval(
+    db_engine: AsyncEngine,
+    org_id: uuid.UUID,
+    slug: str,
+    *,
+    name: str | None = None,
+    version: str = "1.0",
+    eval_type: str = "regex",
+    config: dict[str, Any] | None = None,
+    pass_threshold: float | None = 0.5,
+) -> uuid.UUID:
+    """Seed an ``eval`` library primitive (FAR-2971)."""
+    prim_id = uuid.uuid4()
+    content: dict[str, Any] = {
+        "eval_type": eval_type,
+        "config_json": config or {},
+        "pass_threshold": pass_threshold,
+    }
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text("INSERT INTO library_primitives (id, organisation_id, source, primitive_type, name, slug, author, version, tags, content_json, visibility, tier) VALUES (:id, :oid, 'local', 'eval', :name, :slug, 'test', :version, '[]'::json, :content, 'org', 'native')"),
+            {
+                "id": str(prim_id),
+                "oid": str(org_id),
+                "name": name or slug,
+                "slug": slug,
+                "version": version,
+                "content": __import__("json").dumps(content),
+            },
+        )
+    return prim_id
+
+
 async def _seed_collection(
     db_engine: AsyncEngine,
     org_id: uuid.UUID,
@@ -1481,3 +1514,174 @@ async def test_onboarding_pipeline_endpoint_round_trips_a_real_materialisation(
     # particular container shape.
     nodes = stored_graph.get("nodes") if isinstance(stored_graph, dict) else stored_graph
     assert nodes, "the endpoint round-trip produced an EMPTY pipeline graph"
+
+
+# ---------------------------------------------------------------------------
+# FAR-2971: eval pin survives install -> upgrade -> uninstall with evidence
+# ---------------------------------------------------------------------------
+
+
+async def test_eval_pin_upgrade_bumps_definition_and_uninstall_keeps_eval_result(
+    db_engine: AsyncEngine,
+    db_session: AsyncSession,
+    org: uuid.UUID,
+    user: uuid.UUID,
+    model_backend: uuid.UUID,
+) -> None:
+    """A pinned eval upgrades through the shared update path, and uninstall
+    retains the scored ``eval_results`` row (the pipeline is retired, not
+    hard-deleted, so neither the eval nor its evidence cascades away).
+    """
+    schema_slug = "eval-input"
+    clean_slug = "clean-gate"
+    edited_slug = "edited-gate"
+    await _seed_schema(db_engine, org, schema_slug, name="Eval Input")
+    await _seed_eval(db_engine, org, clean_slug, name="Clean Gate", config={"pattern": "^OK"})
+    await _seed_eval(db_engine, org, edited_slug, name="Edited Gate", config={"pattern": "^YES"})
+
+    pins_v1 = [
+        {"slug": schema_slug, "version": "1.0"},
+        {"slug": clean_slug, "version": "1.0"},
+        {"slug": edited_slug, "version": "1.0"},
+    ]
+    collection_v1 = await _seed_collection(db_engine, org, pins_v1, slug="eval-collection")
+
+    install_result = await install_collection(db_session, org, user, collection_v1)
+    install = install_result.install
+    await db_session.commit()
+    install_id = install.install_id
+
+    resolved = install.resolved_manifest or {}
+    pipeline_id = uuid.UUID(str(resolved["pipeline_id"]))
+    clean_eval_id = uuid.UUID(resolved["pin_entity_ids"][clean_slug]["eval"][0])
+    edited_eval_id = uuid.UUID(resolved["pin_entity_ids"][edited_slug]["eval"][0])
+    assert resolved["entity_fingerprints"].get(str(clean_eval_id)), "eval fingerprint must be snapshotted at install"
+
+    # A real run + eval result scored by definition version 1.
+    run_id = uuid.uuid4()
+    snapshot_id = uuid.uuid4()
+    result_id = uuid.uuid4()
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text(
+                "INSERT INTO pipeline_snapshots "
+                "(id, pipeline_id, organisation_id, snapshot_version, graph_json, "
+                "connector_bindings_json, schema_pins_json, prompt_pins_json, "
+                "model_backend_pins_json, run_context_defaults) "
+                "VALUES (:id, :pid, :oid, 1, '{}'::jsonb, '{}'::jsonb, '[]'::jsonb, "
+                "'[]'::jsonb, '[]'::jsonb, '{}'::jsonb)"
+            ),
+            {"id": str(snapshot_id), "pid": str(pipeline_id), "oid": str(org)},
+        )
+        await conn.execute(
+            text("INSERT INTO runs (id, organisation_id, pipeline_id, snapshot_id, langgraph_thread_id, trigger_type, input_hash, run_number) VALUES (:rid, :oid, :pid, :sid, :thread, 'manual', 'hash', 1)"),
+            {
+                "rid": str(run_id),
+                "oid": str(org),
+                "pid": str(pipeline_id),
+                "sid": str(snapshot_id),
+                "thread": str(uuid.uuid4()),
+            },
+        )
+        await conn.execute(
+            text("INSERT INTO eval_results (id, organisation_id, run_id, eval_id, eval_definition_version, passed, outcome) VALUES (:id, :oid, :rid, :eid, 1, true, 'pass')"),
+            {"id": str(result_id), "oid": str(org), "rid": str(run_id), "eid": str(clean_eval_id)},
+        )
+        # Operator edits one eval's configuration after install.
+        await conn.execute(
+            text('UPDATE evals SET config_json = \'{"pattern": "^OPERATOR"}\'::jsonb WHERE id = :id'),
+            {"id": str(edited_eval_id)},
+        )
+
+    # Publish v1.1 with changed config for both evals.
+    await _seed_eval(db_engine, org, clean_slug, name="Clean Gate", version="1.1", config={"pattern": "^OK_V2"})
+    await _seed_eval(db_engine, org, edited_slug, name="Edited Gate", version="1.1", config={"pattern": "^YES_V2"})
+    pins_v2 = [
+        {"slug": schema_slug, "version": "1.0"},
+        {"slug": clean_slug, "version": "1.1"},
+        {"slug": edited_slug, "version": "1.1"},
+    ]
+    collection_v2 = await _seed_collection(db_engine, org, pins_v2, slug="eval-collection", version="1.1", version_group_id=collection_v1)
+
+    preview = await detect_collection_update(db_session, org, install_id, collection_v1)
+    await db_session.rollback()
+    assert preview["delta"] is not None
+    eval_entries = {e["slug"]: e for e in preview["delta"]["evals"]}
+    assert eval_entries[clean_slug]["action"] == "upgrade"
+    assert eval_entries[clean_slug]["entities"][0]["modified"] is False
+    assert eval_entries[edited_slug]["entities"][0]["modified"] is True
+
+    upgrade = await upgrade_collection(
+        db_session,
+        org_id=org,
+        created_by=user,
+        install_id=install_id,
+        collection_id=collection_v1,
+    )
+    await db_session.commit()
+    assert upgrade["to_version"] == "1.1"
+    refreshed_install = await db_session.get(CollectionInstall, install_id)
+    assert refreshed_install is not None
+    assert refreshed_install.collection_id == collection_v2
+    assert ("clean-gate", "eval") in {(r["slug"], r["entity_type"]) for r in upgrade["reconciled"]}
+    assert ("edited-gate", "eval") in {(p["slug"], p["entity_type"]) for p in upgrade["preserved"]}
+
+    async with db_engine.connect() as conn:
+        clean_row = (
+            await conn.execute(
+                text("SELECT version, config_json, pre_version_raw FROM evals WHERE id = :id"),
+                {"id": str(clean_eval_id)},
+            )
+        ).one()
+        edited_row = (
+            await conn.execute(
+                text("SELECT version, config_json FROM evals WHERE id = :id"),
+                {"id": str(edited_eval_id)},
+            )
+        ).one()
+        result_version = (
+            await conn.execute(
+                text("SELECT eval_definition_version FROM eval_results WHERE id = :id"),
+                {"id": str(result_id)},
+            )
+        ).scalar_one()
+
+    # Finding 3: version bumped and previous content recorded; the historical
+    # result still identifies definition version 1.
+    assert clean_row[0] == 2
+    assert clean_row[1] == {"pattern": "^OK_V2"}
+    assert clean_row[2] == {"config_json": {"pattern": "^OK"}}
+    assert result_version == 1
+    # Finding 2: the operator-edited eval is preserved untouched.
+    assert edited_row[0] == 1
+    assert edited_row[1] == {"pattern": "^OPERATOR"}
+
+    report = await uninstall_collection(db_session, org, install_id)
+    await db_session.commit()
+    assert any(entry["entity_type"] == "eval" for entry in report["deleted"])
+
+    async with db_engine.connect() as conn:
+        surviving_results = (
+            await conn.execute(
+                text("SELECT count(*) FROM eval_results WHERE id = :id"),
+                {"id": str(result_id)},
+            )
+        ).scalar_one()
+        pipeline_deleted_at = (
+            await conn.execute(
+                text("SELECT deleted_at FROM pipelines WHERE id = :id"),
+                {"id": str(pipeline_id)},
+            )
+        ).scalar_one()
+        clean_deleted_at = (
+            await conn.execute(
+                text("SELECT deleted_at FROM evals WHERE id = :id"),
+                {"id": str(clean_eval_id)},
+            )
+        ).scalar_one_or_none()
+
+    # Finding 1: the historical eval result survives; the eval and pipeline
+    # are retired rather than cascaded away.
+    assert surviving_results == 1, "eval_results must survive collection uninstall"
+    assert pipeline_deleted_at is not None, "an eval-bearing install retires its pipeline"
+    assert clean_deleted_at is not None, "the pinned eval is retired with its entry"

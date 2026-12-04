@@ -3449,8 +3449,12 @@ class CollectionDeltaEntry(BaseModel):
 
 
 class CollectionUpdateDelta(BaseModel):
+    # FAR-2971: evals are a pinnable entity type; the service returns an
+    # ``evals`` bucket and it must survive the Pydantic dto (an undeclared
+    # field is silently dropped from the update-preview API).
     schemas: list[CollectionDeltaEntry] = Field(default_factory=list)
     agents: list[CollectionDeltaEntry] = Field(default_factory=list)
+    evals: list[CollectionDeltaEntry] = Field(default_factory=list)
     pipelines: list[CollectionDeltaEntry] = Field(default_factory=list)
 
 
@@ -4579,8 +4583,8 @@ async def get_collection_update_endpoint(
 ) -> CollectionUpdateResponse:
     """Surface the update-available state and per-entity delta for an install.
 
-    The delta is grouped per entity type (schemas / agents / pipelines) and
-    classifies every manifest pin as added / changed / unchanged / removed,
+    The delta is grouped per entity type (schemas / agents / evals / pipelines)
+    and classifies every manifest pin as added / changed / unchanged / removed,
     with the installed entities each pin maps to and whether each entity was
     operator-modified (preserved on upgrade).
     """

@@ -8,8 +8,12 @@ is detached from provenance rather than deleted.
 In reverse topological order (evals → pipelines → agents → schemas): unmodified
 entities are deleted; modified entities have their provenance detached.
 A pinned ``eval`` (FAR-2971) has no provenance column, so it is unmodified while
-it is still scoped to the installed pipeline and is retired with the entry via
-the model's soft-delete column (preserving its eval results).
+it is still scoped to the installed pipeline and its content still matches the
+install-time fingerprint; it is retired with the entry via the model's
+soft-delete column. An eval-bearing install also RETIRES its pipeline
+(soft-delete) instead of hard-deleting it, because a hard pipeline delete
+cascades through ``evals`` into ``eval_results`` and would destroy the evidence
+the eval produced.
 Per-item savepoints: a blocked deletion (e.g. governance decision records
 present) is reported and the batch continues.
 
@@ -23,12 +27,14 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Mapping
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.core.library_service.install import compute_entity_fingerprint
 from farna.db.models import Agent, CollectionInstall, CollectionInstallEntity, Eval, Pipeline, Schema
 from farna.db.models.run import Run
 from farna.db.models.trigger import Trigger
@@ -91,6 +97,8 @@ async def _check_unmodified(
     install_id: uuid.UUID,
     *,
     pipeline_id: str | None = None,
+    org_id: uuid.UUID | None = None,
+    fingerprints: Mapping[str, str] | None = None,
 ) -> bool:
     """Check if an entity still carries the install's provenance stamp.
 
@@ -100,7 +108,8 @@ async def _check_unmodified(
     An ``eval`` row has no ``collection_install_id`` column (FAR-2971). Its
     provenance is the installed pipeline the pin bound it to, so the caller
     passes that pipeline id and the row is unmodified only while it is still
-    scoped there. A row re-bound elsewhere is attached to other work.
+    scoped there. Content is checked against the install-time fingerprint too:
+    an operator edit to type/config/threshold/name is preserved, not deleted.
     """
     if entity_type == "schema":
         entity = await session.scalar(select(Schema).where(Schema.id == entity_id))
@@ -121,7 +130,14 @@ async def _check_unmodified(
         entity = await session.scalar(select(Eval).where(Eval.id == entity_id))
         if entity is None:
             return False
-        return bool(pipeline_id) and str(entity.pipeline_id) == pipeline_id
+        if not pipeline_id or str(entity.pipeline_id) != pipeline_id:
+            return False
+        stored = (fingerprints or {}).get(str(entity_id))
+        if org_id is not None and stored:
+            current = await compute_entity_fingerprint(session, org_id, "eval", entity_id)
+            if current is not None and current != stored:
+                return False
+        return True
     return False
 
 
@@ -129,8 +145,17 @@ async def _delete_entity(
     session: AsyncSession,
     entity_type: str,
     entity_id: uuid.UUID,
+    *,
+    retire_pipeline: bool = False,
 ) -> None:
-    """Delete an unmodified entity."""
+    """Delete an unmodified entity.
+
+    ``retire_pipeline`` soft-deletes an unmodified pipeline instead of hard
+    deleting it. The eval-bearing uninstall path sets it: ``evals.pipeline_id``
+    and ``eval_results.eval_id`` both cascade from a hard pipeline delete, so
+    retiring the pipeline is what lets the pinned eval and its scored evidence
+    survive the uninstall (FAR-2971).
+    """
     if entity_type == "schema":
         entity = await session.scalar(select(Schema).where(Schema.id == entity_id))
         if entity is not None:
@@ -142,7 +167,10 @@ async def _delete_entity(
     elif entity_type == "pipeline":
         entity = await session.scalar(include_soft_deleted(select(Pipeline).where(Pipeline.id == entity_id)))
         if entity is not None:
-            await session.delete(entity)
+            if retire_pipeline:
+                entity.deleted_at = func.now()
+            else:
+                await session.delete(entity)
     elif entity_type == "eval":
         # FAR-2971: a pinned eval is retired with its entry. Eval inherits
         # SoftDeleteMixin and owns the governance ``eval_results`` rows through
@@ -238,6 +266,11 @@ async def uninstall_collection(
     # FAR-2971: an eval has no collection_install_id stamp; provenance is the
     # installed pipeline recorded in the install snapshot.
     pipeline_id = str((install.resolved_manifest or {}).get("pipeline_id") or "") or None
+    # FAR-2971: an eval-bearing install retires its pipeline instead of hard
+    # deleting it. A hard delete cascades through evals -> eval_results; the
+    # eval row and its scored evidence must survive the entry's removal.
+    retire_pipeline = any(row.entity_type == "eval" for row in entity_rows)
+    fingerprints = (install.resolved_manifest or {}).get("entity_fingerprints") or {}
 
     deleted: list[dict[str, str]] = []
     detached: list[dict[str, str]] = []
@@ -252,6 +285,9 @@ async def uninstall_collection(
             detached=detached,
             blocked=blocked,
             pipeline_id=pipeline_id,
+            retire_pipeline=retire_pipeline,
+            org_id=org_id,
+            fingerprints=fingerprints,
         )
 
     # Retire the CollectionInstall provenance row via SOFT delete — the row is
@@ -295,6 +331,9 @@ async def _process_uninstall_entity(
     detached: list[dict[str, str]],
     blocked: list[dict[str, str]],
     pipeline_id: str | None = None,
+    retire_pipeline: bool = False,
+    org_id: uuid.UUID | None = None,
+    fingerprints: Mapping[str, str] | None = None,
 ) -> None:
     """Delete an unmodified entity, or detach a modified one, into the report."""
     # Triggers carry no ``collection_install_id`` provenance column; their
@@ -311,8 +350,16 @@ async def _process_uninstall_entity(
     if not await _entity_exists(session, entity_row.entity_type, entity_row.entity_id):
         return
 
-    if await _check_unmodified(session, entity_row.entity_type, entity_row.entity_id, install_id, pipeline_id=pipeline_id):
-        await _delete_unmodified_entity(session, entity_row, deleted=deleted, blocked=blocked)
+    if await _check_unmodified(
+        session,
+        entity_row.entity_type,
+        entity_row.entity_id,
+        install_id,
+        pipeline_id=pipeline_id,
+        org_id=org_id,
+        fingerprints=fingerprints,
+    ):
+        await _delete_unmodified_entity(session, entity_row, deleted=deleted, blocked=blocked, retire_pipeline=retire_pipeline)
         return
 
     await _detach_entity(session, entity_row.entity_type, entity_row.entity_id)
@@ -378,11 +425,12 @@ async def _delete_unmodified_entity(
     *,
     deleted: list[dict[str, str]],
     blocked: list[dict[str, str]],
+    retire_pipeline: bool = False,
 ) -> None:
     """Delete one unmodified entity in a savepoint, recording the outcome."""
     try:
         async with session.begin_nested():
-            await _delete_entity(session, entity_row.entity_type, entity_row.entity_id)
+            await _delete_entity(session, entity_row.entity_type, entity_row.entity_id, retire_pipeline=retire_pipeline)
         deleted.append(_entity_ref(entity_row))
     except IntegrityError as exc:
         _record_integrity_block(exc, entity_row, blocked)

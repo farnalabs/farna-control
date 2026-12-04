@@ -41,11 +41,13 @@ from typing import Any
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.core.eval_engine.eval_definition_write import _apply_eval_update
 from farna.core.library_service.install import (
     _PIN_TYPE_ORDER,
     _schema_definition_from_content,
     compute_entity_fingerprint,
     create_eval_from_pin,
+    eval_entity_fingerprint,
     eval_pin_definition,
     eval_pin_name,
 )
@@ -301,7 +303,9 @@ def _action_for_change(change: str, entities: list[dict[str, Any]]) -> str:
     """Resolve the operator action for a pin from its change and entities."""
     if change != "changed":
         return _ACTION_BY_CHANGE[change]
-    upgradable = any(not e["modified"] and e["entity_type"] in ("schema", "agent") for e in entities)
+    # FAR-2971: a changed, unmodified eval pin is APPLIED by ``upgrade_collection``
+    # (through the shared eval update path), so it is "upgrade", never "report".
+    upgradable = any(not e["modified"] and e["entity_type"] in ("schema", "agent", "eval") for e in entities)
     if upgradable:
         return "upgrade"
     only_structural = bool(entities) and any(e["entity_type"] == "pipeline" for e in entities)
@@ -472,7 +476,7 @@ async def _content_drifted(
 ) -> bool:
     """Whether a stamped schema/agent's content drifted from its snapshot."""
     stored = fingerprints.get(eid)
-    if not stored or etype not in ("schema", "agent"):
+    if not stored or etype not in ("schema", "agent", "eval"):
         return False
     current = await compute_entity_fingerprint(session, org_id, etype, uuid.UUID(eid))
     return current is not None and current != stored
@@ -500,10 +504,14 @@ async def _classify_entity(
         return
     if etype == "eval":
         # An Eval row carries no collection_install_id stamp; its ownership is
-        # the installed pipeline it is scoped to. A row bound elsewhere (or a
-        # pipeline the install no longer owns) counts as operator-modified.
+        # the installed pipeline it is scoped to, and its content (type,
+        # config, threshold, name) is fingerprinted at install. EITHER a
+        # re-bound pipeline OR operator content drift means preserve it.
         pipeline_id = str((install.resolved_manifest or {}).get("pipeline_id") or "")
-        states[eid] = "unmodified" if pipeline_id and str(getattr(entity, "pipeline_id", "")) == pipeline_id else "modified"
+        if not pipeline_id or str(getattr(entity, "pipeline_id", "")) != pipeline_id or await _content_drifted(session, org_id, etype, eid, fingerprints):
+            states[eid] = "modified"
+        else:
+            states[eid] = "unmodified"
         return
     if getattr(entity, "collection_install_id", None) != install.install_id:
         states[eid] = "modified"
@@ -960,6 +968,7 @@ class _CollectionReconciler:
                 pin=new_prim,
             )
             self._pin_entity_ids.setdefault(slug, {}).setdefault("eval", []).append(str(row.id))
+            self._fingerprint_eval(row)
             self.reconciled.append({"slug": slug, "entity_type": "eval", "entity_id": str(row.id)})
             return
         for ent in entry["entities"]:
@@ -971,15 +980,37 @@ class _CollectionReconciler:
             existing_row = await self._session.get(Eval, uuid.UUID(ent["entity_id"]))
             if existing_row is None:
                 raise EvalPinDriftError(f"Eval pin '{slug}' points at an installed eval that no longer exists ({ent['entity_id']}); the pin set has drifted")
-            self._apply_eval_definition(existing_row, definition, new_prim.name)
+            self._apply_eval_definition(existing_row, definition, new_prim.name, uuid.UUID(pipeline_id))
+            self._fingerprint_eval(existing_row)
             self.reconciled.append({"slug": slug, "entity_type": "eval", "entity_id": ent["entity_id"]})
 
+    def _fingerprint_eval(self, row: Eval) -> None:
+        """Re-baseline the eval fingerprint after an upgrade-applied change.
+
+        Without this, the next uninstall would mistake the system-applied
+        content for an operator edit and preserve (rather than retire) the eval.
+        Fingerprint the just-updated row directly: a ``session.get`` lookup can
+        return a stale identity-map value before the flush.
+        """
+        self._new_fingerprints[str(row.id)] = eval_entity_fingerprint(row)
+
     @staticmethod
-    def _apply_eval_definition(row: Eval, definition: dict[str, Any], pin_name: str) -> None:
-        row.eval_type = definition["eval_type"]
-        row.config_json = definition["config_json"]
-        row.pass_threshold = definition["pass_threshold"]
-        row.name = eval_pin_name(pin_name, row.id)
+    def _apply_eval_definition(row: Eval, definition: dict[str, Any], pin_name: str, pipeline_id: uuid.UUID) -> None:
+        # FAR-2971: route through the shared update path so the definition
+        # version is bumped and pre_version_raw records the previous content.
+        # eval_results.eval_definition_version then still identifies the
+        # definition that scored each result.
+        _apply_eval_update(
+            row,
+            pipeline_id=pipeline_id,
+            node_id=row.node_id,
+            name=eval_pin_name(pin_name, row.id),
+            eval_type=definition["eval_type"],
+            config_json=definition["config_json"],
+            pass_threshold=definition["pass_threshold"],
+            suite_id=row.suite_id,
+            eval_suite_id=row.eval_suite_id,
+        )
 
     async def _reconcile_schema_pin(self, entry: dict[str, Any], slug: str, new_prim: LibraryPrimitive | None) -> None:
         if new_prim is None:

@@ -24,12 +24,14 @@ from farna.core.library_service.install import (
     _materialise_install,
     _resolve_pin,
     create_eval_from_pin,
+    eval_entity_fingerprint,
     eval_pin_definition,
     eval_pin_name,
+    snapshot_entity_fingerprints,
 )
 from farna.core.library_service.primitive_types import COLLECTION_PIN_TYPES, NON_ENTRY_PRIMITIVE_TYPES, PRIMITIVE_TYPES
-from farna.core.library_service.uninstall import _check_unmodified, uninstall_collection
-from farna.core.library_service.upgrade import EvalPinDriftError, _assert_eval_pins_healthy, _classify_entity, _entity_exists
+from farna.core.library_service.uninstall import _check_unmodified, _delete_entity, uninstall_collection
+from farna.core.library_service.upgrade import EvalPinDriftError, _action_for_change, _assert_eval_pins_healthy, _classify_entity, _entity_exists
 from farna.db.models.eval import Eval
 from farna.db.models.library_primitive import LibraryPrimitive
 
@@ -336,6 +338,11 @@ async def test_upgrade_rewrites_an_unmodified_eval_in_place() -> None:
     assert existing.config_json == {"schema": {}}
     assert existing.pass_threshold == pytest.approx(0.5)
     assert str(eval_id) in (existing.name or "")
+    # FAR-2971 finding 3: the shared update path stamps the definition version
+    # and records the pre-edit content, so eval_results.eval_definition_version
+    # still identifies what scored a historical result.
+    assert existing.version == 2
+    assert existing.pre_version_raw == {"config_json": {"pattern": "old"}}
     assert reconciler.reconciled == [{"slug": pin.slug, "entity_type": "eval", "entity_id": str(eval_id)}]
 
 
@@ -570,7 +577,16 @@ async def test_reconciler_skips_non_eval_entity_entries() -> None:
     session, _ = _fake_session()
     pin = _pin()
     eid = uuid.uuid4()
-    session.get = AsyncMock(return_value=SimpleNamespace(id=eid))
+    existing = Eval(
+        id=eid,
+        organisation_id=_ORG_ID,
+        pipeline_id=uuid.uuid4(),
+        name="Gate",
+        account_id=_ACCOUNT_ID,
+        eval_type="regex",
+        config_json={"pattern": "old"},
+    )
+    session.get = AsyncMock(return_value=existing)
     reconciler = _reconciler(session, {pin.slug: {"eval": [str(eid)]}}, pin)
     delta = {
         "evals": [
@@ -753,3 +769,157 @@ async def test_uninstall_preserves_an_eval_bound_to_another_pipeline() -> None:
     assert eval_obj.deleted_at is None
     assert report["detached"] == [{"entity_type": "eval", "entity_id": str(eval_id)}]
     assert not report["deleted"]
+
+
+# ---------------------------------------------------------------------------
+# Finding 2: eval content fingerprints detect operator edits
+# ---------------------------------------------------------------------------
+
+
+def _eval_row(**overrides: Any) -> Eval:
+    fields: dict[str, Any] = {
+        "id": uuid.uuid4(),
+        "organisation_id": _ORG_ID,
+        "pipeline_id": uuid.uuid4(),
+        "name": "Quality Gate",
+        "account_id": _ACCOUNT_ID,
+        "eval_type": "regex",
+        "config_json": {"pattern": "ok"},
+        "pass_threshold": 0.5,
+        "version": 1,
+    }
+    fields.update(overrides)
+    return Eval(**fields)
+
+
+def test_eval_fingerprint_changes_for_every_operator_editable_field() -> None:
+    baseline = eval_entity_fingerprint(_eval_row())
+    mutations = [
+        {"name": "Operator Renamed"},
+        {"eval_type": "json_schema"},
+        {"config_json": {"pattern": "different"}},
+        {"pass_threshold": 0.9},
+        {"node_id": uuid.uuid4()},
+    ]
+    for mutation in mutations:
+        assert eval_entity_fingerprint(_eval_row(**mutation)) != baseline, mutation
+
+
+async def test_snapshot_entity_fingerprints_includes_an_eval() -> None:
+    row = _eval_row()
+    session = MagicMock()
+    session.get = AsyncMock(return_value=row)
+
+    fingerprints = await snapshot_entity_fingerprints(
+        session,
+        _ORG_ID,
+        [{"entity_type": "eval", "entity_id": str(row.id)}],
+    )
+
+    assert fingerprints == {str(row.id): eval_entity_fingerprint(row)}
+
+
+async def test_upgrade_classifies_an_operator_edited_eval_as_modified() -> None:
+    row = _eval_row()
+    stored = eval_entity_fingerprint(row)
+    row.config_json = {"pattern": "operator edited"}
+    install = SimpleNamespace(install_id=uuid.uuid4(), resolved_manifest={"pipeline_id": str(row.pipeline_id)})
+    session = MagicMock()
+    session.get = AsyncMock(return_value=row)
+    states: dict[str, str] = {}
+
+    await _classify_entity(session, _ORG_ID, install, {str(row.id): stored}, "eval", str(row.id), states)
+
+    assert states[str(row.id)] == "modified"
+
+
+async def test_upgrade_classifies_an_unedited_eval_as_unmodified() -> None:
+    row = _eval_row()
+    stored = eval_entity_fingerprint(row)
+    install = SimpleNamespace(install_id=uuid.uuid4(), resolved_manifest={"pipeline_id": str(row.pipeline_id)})
+    session = MagicMock()
+    session.get = AsyncMock(return_value=row)
+    states: dict[str, str] = {}
+
+    await _classify_entity(session, _ORG_ID, install, {str(row.id): stored}, "eval", str(row.id), states)
+
+    assert states[str(row.id)] == "unmodified"
+
+
+async def test_uninstall_check_unmodified_preserves_an_operator_edited_eval() -> None:
+    row = _eval_row()
+    stored = eval_entity_fingerprint(row)
+    row.config_json = {"pattern": "operator edited"}
+    session = MagicMock()
+    session.scalar = AsyncMock(return_value=row)
+    session.get = AsyncMock(return_value=row)
+
+    assert (
+        await _check_unmodified(
+            session,
+            "eval",
+            row.id,
+            uuid.uuid4(),
+            pipeline_id=str(row.pipeline_id),
+            org_id=_ORG_ID,
+            fingerprints={str(row.id): stored},
+        )
+        is False
+    )
+
+
+# ---------------------------------------------------------------------------
+# Finding 1 (unit half): an eval-bearing uninstall retires the pipeline
+# ---------------------------------------------------------------------------
+
+
+async def test_delete_entity_retires_an_eval_bearing_pipeline() -> None:
+    session = MagicMock()
+    session.delete = AsyncMock()
+    pipeline = SimpleNamespace(id=uuid.uuid4(), deleted_at=None)
+    session.scalar = AsyncMock(return_value=pipeline)
+
+    await _delete_entity(session, "pipeline", pipeline.id, retire_pipeline=True)
+
+    assert pipeline.deleted_at is not None
+    session.delete.assert_not_awaited()
+
+
+async def test_delete_entity_still_hard_deletes_a_non_eval_pipeline() -> None:
+    session = MagicMock()
+    session.delete = AsyncMock()
+    pipeline = SimpleNamespace(id=uuid.uuid4(), deleted_at=None)
+    session.scalar = AsyncMock(return_value=pipeline)
+
+    await _delete_entity(session, "pipeline", pipeline.id, retire_pipeline=False)
+
+    session.delete.assert_awaited_once_with(pipeline)
+    assert pipeline.deleted_at is None
+
+
+# ---------------------------------------------------------------------------
+# Finding 4: the update-preview dto must carry the evals bucket
+# ---------------------------------------------------------------------------
+
+
+def test_update_preview_delta_keeps_the_evals_bucket() -> None:
+    from farna.api.routes.library import CollectionUpdateDelta
+
+    entry = {
+        "entity_type": "eval",
+        "slug": "quality-gate",
+        "from_version": "1.0",
+        "to_version": "1.1",
+        "change": "changed",
+        "action": "upgrade",
+        "entities": [{"entity_type": "eval", "entity_id": str(uuid.uuid4()), "modified": False}],
+    }
+    delta = CollectionUpdateDelta(schemas=[], agents=[], evals=[entry], pipelines=[])
+
+    assert len(delta.evals) == 1
+    assert delta.evals[0].action == "upgrade"
+
+
+def test_changed_unmodified_eval_action_is_applied_not_reported() -> None:
+    assert _action_for_change("changed", [{"entity_type": "eval", "modified": False}]) == "upgrade"
+    assert _action_for_change("changed", [{"entity_type": "eval", "modified": True}]) == "report"

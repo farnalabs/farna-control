@@ -1942,13 +1942,34 @@ def agent_entity_fingerprint(agent: Agent) -> str:
     )
 
 
+def eval_entity_fingerprint(eval_row: Eval) -> str:
+    """Content fingerprint of an installed eval definition.
+
+    FAR-2971: upgrade must not clobber an operator edit to an eval's type,
+    configuration, threshold or name. Those fields are exactly what this hash
+    covers; the installed pipeline binding is tracked separately.
+    """
+    return _canonical_hash(
+        {
+            "name": eval_row.name,
+            "eval_type": eval_row.eval_type,
+            "config_json": eval_row.config_json,
+            # Normalise the Numeric round-trip: a fresh row carries a float
+            # (0.5) while a DB-loaded row carries Decimal('0.500000'). Hashing
+            # the raw value would make every persisted eval look operator-edited.
+            "pass_threshold": None if eval_row.pass_threshold is None else f"{float(eval_row.pass_threshold):.12g}",
+            "node_id": str(eval_row.node_id) if eval_row.node_id else None,
+        }
+    )
+
+
 async def compute_entity_fingerprint(
     session: AsyncSession,
     org_id: uuid.UUID,
     entity_type: str,
     entity_id: uuid.UUID,
 ) -> str | None:
-    """Compute the current content fingerprint of an installed schema/agent.
+    """Compute the current content fingerprint of an installed schema/agent/eval.
 
     Returns None when the entity cannot be fingerprinted (unknown type, row
     missing, schema with no version row) — callers treat None as "no
@@ -1975,6 +1996,11 @@ async def compute_entity_fingerprint(
         if agent is None or agent.organisation_id != org_id:
             return None
         return agent_entity_fingerprint(agent)
+    if entity_type == "eval":
+        eval_row = await session.get(Eval, entity_id)
+        if eval_row is None or eval_row.organisation_id != org_id:
+            return None
+        return eval_entity_fingerprint(eval_row)
     return None
 
 
@@ -1983,14 +2009,16 @@ async def snapshot_entity_fingerprints(
     org_id: uuid.UUID,
     entities: list[dict[str, str]],
 ) -> dict[str, str]:
-    """Fingerprint every stamped schema/agent entity at install time.
+    """Fingerprint every stamped schema/agent/eval entity at install time.
 
     Pipelines are deliberately excluded: the upgrade flow never rewrites a
-    pipeline graph, so there is no write for a fingerprint to protect.
+    pipeline graph, so there is no write for a fingerprint to protect. Evals
+    are included (FAR-2971): upgrade may rewrite an eval definition, so an
+    operator edit must be detectable and preserved.
     """
     fingerprints: dict[str, str] = {}
     for ent in entities:
-        if ent.get("entity_type") not in ("schema", "agent"):
+        if ent.get("entity_type") not in ("schema", "agent", "eval"):
             continue
         fp = await compute_entity_fingerprint(session, org_id, ent["entity_type"], uuid.UUID(ent["entity_id"]))
         if fp is not None:
