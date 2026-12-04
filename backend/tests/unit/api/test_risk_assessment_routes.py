@@ -24,7 +24,7 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
-from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
+from farna.auth.jwt import CLIENT_KIND_BROWSER, AuthenticatedPrincipal, TenantPrincipal, create_access_token
 from farna.core.evidence_redaction import REDACTED_SENTINEL
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
@@ -47,6 +47,25 @@ def _make_settings() -> Settings:
         fernet_key=_VALID_32,
         admin_password="testpass",
     )
+
+
+def _bearer() -> dict[str, str]:
+    """A real access token signed with the key the auth-ordering ASGI layer uses.
+
+    The authentication-ordering middleware decodes the Bearer token with the real
+    ``get_settings().secret_key`` and is not bypassable by a dependency override,
+    so a request that carries an undeclared query parameter must present a real
+    token to get past it to the strict query-parameter gate (FAR-2957).
+    """
+    token = create_access_token(
+        "tester",
+        get_settings().secret_key,
+        organisation_id=str(_ORG_ID),
+        account_id=str(_USER_ID),
+        org_role="viewer",
+        client_kind=CLIENT_KIND_BROWSER,
+    )
+    return {"Authorization": f"Bearer {token}"}
 
 
 def _make_mock_session() -> AsyncMock:
@@ -451,31 +470,15 @@ class TestRiskAssessmentNoOutcomeFacet:
     """No outcome parameter is accepted (deferred to predicate unit)."""
 
     def test_outcome_parameter_not_in_openapi(self) -> None:
-        # The route simply doesn't declare an 'outcome' query parameter.
-        # This is verified by the absence of the parameter in the schema.
-        # Here we just verify the endpoint doesn't crash on an unknown param.
-        row = _fake_evidence()
-        with (
-            _client("viewer") as client,
-            patch(
-                f"{_ROUTES}._load_risk_assessment_rows",
-                new=AsyncMock(return_value=([row], False)),
-            ),
-            patch(f"{_ROUTES}.set_rls_org", new=AsyncMock()),
-            patch(f"{_ROUTES}.set_rls_user_context", new=AsyncMock()),
-            patch(f"{_ROUTES}.load_redaction_rules", new=AsyncMock(return_value=[_viewer_catch_all_rule()])),
-            patch(f"{_ROUTES}._load_risk_assessment_row_actions", new=AsyncMock(return_value=({}, False))),
-            patch(f"{_ROUTES}._count_risk_assessment_rows", new=AsyncMock(return_value=1)),
-            patch(
-                f"{_ROUTES}._count_risk_assessment_by_action",
-                new=AsyncMock(return_value=({"block": 1, "warn": 0, "continue": 0, "escalate": 0}, False)),
-            ),
-        ):
-            # FastAPI will ignore unknown query params (or return 422 if strict)
-            resp = client.get(f"{_RISK_ASSESSMENT_URL}?outcome=pass")
+        # The route does not declare an 'outcome' query parameter. The closed
+        # parameter-set contract (FAR-2957) means an authenticated caller that
+        # still sends one is refused with the typed 422 that names it, rather
+        # than the parameter being silently ignored.
+        with _client("viewer") as client:
+            resp = client.get(f"{_RISK_ASSESSMENT_URL}?outcome=pass", headers=_bearer())
 
-        # Should not error on unknown param (FastAPI ignores extra params by default)
-        assert resp.status_code == 200
+        assert resp.status_code == 422
+        assert resp.json()["detail"] == "query.outcome: Extra inputs are not permitted"
 
 
 def _scalar_result(value: int | None) -> MagicMock:

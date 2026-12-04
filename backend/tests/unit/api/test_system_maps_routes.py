@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 
 from farna.api.main import app
-from farna.auth.jwt import TenantPrincipal
+from farna.auth.jwt import CLIENT_KIND_BROWSER, TenantPrincipal, create_access_token
 from farna.db.repositories.system_map import SystemMapRepository
 
 # ─── Test constants ───
@@ -29,6 +29,27 @@ _TEAM_ID = uuid.UUID("55555555-5555-5555-5555-555555555555")
 _OTHER_TEAM_ID = uuid.UUID("66666666-6666-6666-6666-666666666666")
 
 _BASE = "/api/v1/system-maps"
+
+
+def _bearer() -> dict[str, str]:
+    """A real access token signed with the key the auth-ordering ASGI layer uses.
+
+    The authentication-ordering middleware decodes the Bearer token with the real
+    ``get_settings().secret_key`` and is not bypassable by a dependency override,
+    so a request that carries an undeclared query parameter must present a real
+    token to get past it to the strict query-parameter gate (FAR-2957).
+    """
+    from farna.settings import get_settings
+
+    token = create_access_token(
+        "test",
+        get_settings().secret_key,
+        organisation_id=str(_ORG_ID),
+        account_id=str(_USER_ID),
+        org_role="operator",
+        client_kind=CLIENT_KIND_BROWSER,
+    )
+    return {"Authorization": f"Bearer {token}"}
 
 
 # ─── Test helpers ───
@@ -598,14 +619,18 @@ def test_list_system_maps_passes_name_to_repository_before_pagination(
 def test_list_system_maps_ignores_include_deleted_and_keeps_live_scope(
     client: tuple[TestClient, _Harness],
 ) -> None:
+    # ``include_deleted`` is not a declared list filter, so the closed
+    # parameter-set contract (FAR-2957) refuses it with the typed 422 that names
+    # it for an authenticated caller - it is no longer silently ignored.
     http, harness = client
     list_maps = AsyncMock(return_value=[])
     harness.stub("list_maps_by_org", list_maps)
 
-    resp = http.get(_BASE, params={"include_deleted": "true"})
+    resp = http.get(_BASE, params={"include_deleted": "true"}, headers=_bearer())
 
-    assert resp.status_code == 200, resp.text
-    assert "include_deleted" not in list_maps.await_args.kwargs
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"] == "query.include_deleted: Extra inputs are not permitted"
+    list_maps.assert_not_awaited()
 
 
 def test_list_system_maps_filters_by_name(client: tuple[TestClient, _Harness]) -> None:
@@ -1740,15 +1765,19 @@ def test_create_attribution_binding_rejects_unmatched_node_pipeline(
 def test_list_attribution_bindings_ignores_include_deleted_and_keeps_live_scope(
     client: tuple[TestClient, _Harness],
 ) -> None:
+    # ``include_deleted`` is not a declared list filter, so the closed
+    # parameter-set contract (FAR-2957) refuses it with the typed 422 that names
+    # it for an authenticated caller - it is no longer silently ignored.
     http, harness = client
     harness.stub("get_map_by_id", AsyncMock(return_value=_map_row()))
     list_bindings = AsyncMock(return_value=[])
     harness.stub("list_attribution_bindings", list_bindings)
 
-    resp = http.get(f"{_BASE}/{_MAP_ID}/attribution-bindings", params={"include_deleted": "true"})
+    resp = http.get(f"{_BASE}/{_MAP_ID}/attribution-bindings", params={"include_deleted": "true"}, headers=_bearer())
 
-    assert resp.status_code == 200, resp.text
-    assert "include_deleted" not in list_bindings.await_args.kwargs
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"] == "query.include_deleted: Extra inputs are not permitted"
+    list_bindings.assert_not_awaited()
 
 
 def test_list_attribution_bindings_returns_list(client: tuple[TestClient, _Harness]) -> None:
