@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""Cheap merge-train eligibility gate (the first, seconds-long decision).
+
+The merge-queue workflow fires on a two-hourly schedule AND on event-driven
+``repository_dispatch`` (PR approval, the merge-queue watchdog, and the train's
+own self-chain). Before this gate, every such tick ran ``freeze-gate`` ->
+``event-gate`` -> ``admit`` and then, only if admission found something, the
+heavy train (build -> validate -> merge). An idle tick was cheap-ish but still
+paid for admission's per-PR GitHub reads; an approval whose checks were red or
+pending could still reach the train.
+
+This gate answers ONE question in seconds: **is there at least one open PR the
+train could act on right now?** If not, every heavy job is gated off and the
+tick costs seconds. It is deliberately coarse and conservative - it only decides
+"definitely nothing to do" vs "maybe something, let the train decide". It never
+merges, labels, comments, or mutates anything.
+
+Eligibility (all must hold for at least one PR):
+  * the PR is open and not a draft;
+  * ``reviewDecision`` is ``APPROVED``;
+  * the fast-tier workflow ("CI: Fast Validation") looks green in the PR's
+    ``statusCheckRollup``. This is a CHEAP PROXY, not admission's authoritative
+    criterion: admission re-reads the fast tier with ``gh run list --commit
+    <head>`` + ``fast_tier_state`` (pinned to the head SHA). The two read the
+    same underlying checks, but the rollup can lag a run, so a disagreement here
+    can at worst launch a train that admission then finds nothing to admit -
+    WASTED, never incorrect (admission is always the gate that admits). We
+    deliberately narrow to the fast tier rather than requiring every rollup
+    entry: a pending/failing NON-required check would otherwise strand an
+    admittable PR forever. The merge queue's own ``merge-gate/verified`` /
+    ``merge-train/validated`` statuses are ignored (the former is posted only at
+    merge time; the latter on ``main``);
+  * it carries none of ``SKIP_LABELS`` - the ``HELD_LABELS`` (a human is driving
+    it, or the Branch Fixer escalated it) or the ``hotfix`` label (a hotfix is
+    not a train candidate, per admission). Skipping hotfix here too stops a
+    hotfix-only PR launching a train that admits nothing.
+
+Fails LOUD (non-zero exit + ``::error::``) when the PR list cannot be read: a
+transient API error must never be read as "nothing to do" and silently strand
+approved work. The next scheduled tick retries.
+
+Outputs (written to ``$GITHUB_OUTPUT``): ``eligible=true|false`` and
+``eligible_count=<n>``. Exits 0 for both the eligible and the not-eligible case.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+#: The workflow whose green-at-head state admission actually requires. Keeping
+#: the eligibility gate on the same signal (rather than the whole rollup) means a
+#: non-required check that is pending or failing can never make an otherwise
+#: admittable PR look ineligible forever.
+FAST_TIER_WORKFLOW = "CI: Fast Validation"
+
+#: The merge queue's own commit statuses. ``merge-gate/verified`` is a required
+#: check posted only immediately before ``gh pr merge``; ``merge-train/validated``
+#: is posted on ``main``. Neither can be a precondition for running the queue.
+EXCLUDED_CHECKS = frozenset({"merge-gate/verified", "merge-train/validated"})
+
+#: Check-run conclusions / commit-status states that count as "passing".
+PASSING = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
+
+#: Labels that hold a PR out of the train (a human is driving it, or the Branch
+#: Fixer could not resolve it).
+HELD_LABELS = frozenset({"manual-delivery", "modulo-cannot-fix"})
+
+#: A hotfix is not a merge-train candidate (admission skips it); excluding it
+#: here too stops a hotfix-only PR from launching a train that admits nothing.
+HOTFIX_LABEL = "hotfix"
+
+#: Every label that makes a PR ineligible for the train, shared with admission so
+#: the gate and admission cannot drift on which labels are skipped.
+SKIP_LABELS = HELD_LABELS | frozenset({HOTFIX_LABEL})
+
+
+def _gh_json(*args: str) -> object:
+    """Run ``gh`` with JSON output; raise on a non-zero exit (fail loud)."""
+    proc = subprocess.run(["gh", *args], capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"gh {' '.join(args)} exited {proc.returncode}: {proc.stderr.strip()[:500]}")
+    return json.loads(proc.stdout) if proc.stdout.strip() else []
+
+
+def _status_context_passing(entry: dict) -> bool:
+    """True when a StatusContext entry's state is one of the passing states."""
+    return str(entry.get("state") or "").upper() in PASSING
+
+
+def _check_run_passing(entry: dict) -> bool:
+    """True when a CheckRun entry is completed with a passing conclusion."""
+    status = str(entry.get("status") or "").upper()
+    conclusion = str(entry.get("conclusion") or "").upper()
+    return status == "COMPLETED" and conclusion in PASSING
+
+
+def _entry_passing(entry: object) -> bool:
+    """True when a single rollup entry is passing, or is one to ignore."""
+    if not isinstance(entry, dict):
+        return True
+    name = str(entry.get("context") or entry.get("name") or "")
+    if name in EXCLUDED_CHECKS:
+        return True
+    # A StatusContext carries a ``state``; a CheckRun carries status+conclusion.
+    if "state" in entry or entry.get("__typename") == "StatusContext":
+        return _status_context_passing(entry)
+    return _check_run_passing(entry)
+
+
+def checks_all_passing(rollup: object) -> bool:
+    """True when the fast-tier workflow's checks are completed and passing.
+
+    Aligned with the merge train's admission criterion (``fast_tier_state``): a
+    PR is admitted once its fast-tier workflow is green at the head SHA, NOT on
+    every check/status in ``statusCheckRollup``. Narrowing to the fast tier stops
+    an unrelated non-required check that is pending or failing from making an
+    otherwise-admittable PR look ineligible forever.
+
+    An absent rollup, or one with no fast-tier entries, is NOT passing: the fast
+    tier has not reported yet (or is not a check-run workflow here), so the PR is
+    not ready. ``EXCLUDED_CHECKS`` are ignored even if they appear.
+    """
+    if not isinstance(rollup, list) or not rollup:
+        return False
+    fast_tier = [entry for entry in rollup if isinstance(entry, dict) and str(entry.get("workflowName") or "") == FAST_TIER_WORKFLOW]
+    if not fast_tier:
+        return False
+    return all(_entry_passing(entry) for entry in fast_tier)
+
+
+def _label_names(labels: object) -> set[str]:
+    return {str(lbl.get("name")) for lbl in (labels or []) if isinstance(lbl, dict) and lbl.get("name")}
+
+
+def is_held(labels: object) -> bool:
+    """True when a PR carries a hold label (manual-delivery / escalation)."""
+    return bool(_label_names(labels) & HELD_LABELS)
+
+
+def is_skipped(labels: object) -> bool:
+    """True when a label makes the PR ineligible for the train.
+
+    Covers the hold labels AND the hotfix label admission also skips, from the
+    shared ``SKIP_LABELS`` set so the gate and admission cannot drift.
+    """
+    return bool(_label_names(labels) & SKIP_LABELS)
+
+
+def eligible_pr_numbers(prs: object) -> list[int]:
+    """Return the numbers of open PRs eligible for the train."""
+    eligible: list[int] = []
+    if not isinstance(prs, list):
+        return eligible
+    for pr in prs:
+        if not isinstance(pr, dict):
+            continue
+        if pr.get("isDraft"):
+            continue
+        if pr.get("reviewDecision") != "APPROVED":
+            continue
+        if is_skipped(pr.get("labels")):
+            continue
+        if not checks_all_passing(pr.get("statusCheckRollup")):
+            continue
+        number = pr.get("number")
+        if isinstance(number, int):
+            eligible.append(number)
+    return eligible
+
+
+def main() -> int:
+    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    list_args = [
+        "pr",
+        "list",
+        "--state",
+        "open",
+        "--limit",
+        "100",
+        "--json",
+        "number,isDraft,reviewDecision,labels,statusCheckRollup",
+    ]
+    # Use the same explicit ``--repo`` admission passes rather than relying on
+    # gh's cwd inference (this script runs from a checkout, but being explicit
+    # keeps the read pinned to the workflow's repository).
+    if repo:
+        list_args[2:2] = ["--repo", repo]
+    try:
+        prs = _gh_json(*list_args)
+    except Exception as exc:  # fail loud: never read an API error as "nothing to do"
+        print(f"::error::merge-train eligibility gate could not list open PRs: {exc}", file=sys.stderr)
+        return 1
+
+    eligible = eligible_pr_numbers(prs)
+    open_count = len(prs) if isinstance(prs, list) else 0
+
+    output_path = os.environ.get("GITHUB_OUTPUT")
+    if output_path:
+        with Path(output_path).open("a", encoding="utf-8") as fh:
+            fh.write(f"eligible={'true' if eligible else 'false'}\n")
+            fh.write(f"eligible_count={len(eligible)}\n")
+
+    listed = ", ".join(f"#{n}" for n in eligible)
+    print(f"Eligibility gate: {len(eligible)} eligible PR(s) of {open_count} open{(' - ' + listed) if listed else ''}.")
+
+    if not eligible:
+        summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary_path:
+            with Path(summary_path).open("a", encoding="utf-8") as fh:
+                fh.write("## Merge train: NO ELIGIBLE PR (eligibility gate)\n\n")
+                fh.write("No open PR is eligible right now (none approved with the fast tier green and not held), so the merge train was skipped. This tick cost seconds, not a train.\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

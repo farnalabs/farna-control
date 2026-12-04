@@ -94,15 +94,18 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           REF_NAME: ${{ github.ref_name }}
           # Grace window: how long production is allowed to lag behind main
-          # HEAD before starvation is declared. A normal cycle is ~4-6h: the
-          # deploy throttle (DEPLOY_INTERVAL_HOURS, default 3h) + pre-deploy CI
-          # (~30-40 min) + the deploy itself (~45-50 min) + staging E2E, with
-          # merges queueing behind it. Default 10h - one full throttle period
-          # of headroom above that, so ordinary queueing cannot flap this alert
-          # (at 6h it did: three flaps in the three days to 2026-11-19, 2-5.5h
-          # each, and every transition is an email). Overridable via the
+          # HEAD before starvation is declared. The deploy now runs on a
+          # SIX-HOURLY schedule (with the secondary interval rate-limit clamped
+          # below the period), so a merge that lands just after a tick waits up
+          # to ~6h for the next; the pipeline then adds pre-deploy CI
+          # (~30-40 min) + the deploy itself (~45-50 min) + staging E2E + prod
+          # smoke, with merges queueing behind it. Default 12h - one full
+          # schedule period plus the worst realistic pipeline duration and retry
+          # headroom - so ordinary queueing cannot flap this alert (at 6h it
+          # did: three flaps in the three days to 2026-11-19, 2-5.5h each, and
+          # every transition is an email). Overridable via the
           # STALENESS_GRACE_HOURS repo variable.
-          GRACE_HOURS: ${{ vars.STALENESS_GRACE_HOURS || 10 }}
+          GRACE_HOURS: ${{ vars.STALENESS_GRACE_HOURS || 12 }}
           # FAR-2116: consecutive FAILED deploy runs before the deploy itself is
           # declared unhealthy. 2 is the ticket's suggestion: a single red
           # deploy is normal (transient npm timeout, a flake in pre-deploy CI),
