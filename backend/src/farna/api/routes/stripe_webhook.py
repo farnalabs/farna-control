@@ -86,15 +86,19 @@ Chosen licence start (FAR-2146)
 -------------------------------
 A first purchase may state when its licence should begin, as ``starts_at`` in
 the checkout/subscription metadata (an ISO 8601 date such as ``2027-03-12``).
-The value is validated HERE, before fulfilment: a past date, one more than 90
-days ahead (counted from the date in Pacific/Auckland, as the checkout does),
-or an unparseable value is rejected with 422 and a machine-readable
-``error`` code (``starts_at_in_past`` / ``starts_at_too_far_ahead`` /
-``starts_at_malformed``), never silently clamped. Both date rules are judged at
-the time the payment event was created, so a redelivery days later reaches the
-same verdict as the first attempt. The event is left unclaimed, so the rejection
-is visible in Stripe's webhook log rather than becoming a licence that begins on
-the wrong day.
+UTC is the single calendar (FAR-2876): the accepted window is
+``[UTC_today - 1 day, UTC_today + 91 days]`` — a one-day tolerance at each end
+so a buyer in any time zone can choose the same dates the checkout offered.
+The value is validated HERE, before fulfilment, and an over-eager future start
+or an unparseable value is rejected with 422 and a machine-readable ``error``
+code (``starts_at_too_far_ahead`` / ``starts_at_malformed``), never silently
+clamped. Fulfilment is asked for ``on_past="start_now"``: a chosen start at or
+before the payment instant — including an invoice paid days after the chosen
+start — is never refused, and the licence (and the email) says it is active
+now. The rules are judged at the time the payment event was created, so a
+redelivery days later reaches the same verdict as the first attempt. A refused
+event is left unclaimed, so the rejection is visible in Stripe's webhook log
+rather than becoming a licence that begins on the wrong day.
 """
 
 from __future__ import annotations
@@ -1066,12 +1070,13 @@ async def _dispatch_fulfilment(background_tasks: BackgroundTasks, settings: Sett
     else:
         starts_at = _extract_starts_at(event)
         purchased_at = _purchased_at(event)
-        # Validate the customer-chosen start AT THE BOUNDARY (FAR-2146), so a
-        # bad date is reported to the caller. Nothing is minted and the event
-        # is not claimed: the rejection is explicit rather than a silent clamp
-        # to "now" or to the 90-day horizon.
+        # Validate the customer-chosen start AT THE BOUNDARY (FAR-2146), so an
+        # out-of-window or malformed date is reported to the caller. A past
+        # start is NOT a rejection under FAR-2876: on_past="start_now" resolves
+        # it to the payment instant (a late payment still gets a key), and only
+        # the forward horizon above can refuse a well-formed date.
         try:
-            resolve_starts_at(starts_at, now=purchased_at)
+            resolve_starts_at(starts_at, now=purchased_at, on_past="start_now")
         except StartsAtRejectedError as exc:
             _log.exception(
                 "stripe.webhook.starts_at_rejected event=%s event_id=%s reason=%s value=%r detail=%s",
@@ -1082,7 +1087,12 @@ async def _dispatch_fulfilment(background_tasks: BackgroundTasks, settings: Sett
                 exc.detail,
             )
             raise await _refuse_paid_invoice(settings, event, exc.reason, exc.detail) from exc
-        fulfilment.update(renewal_mode=_renewal_mode_for(event), starts_at=starts_at, purchased_at=purchased_at)
+        fulfilment.update(
+            renewal_mode=_renewal_mode_for(event),
+            starts_at=starts_at,
+            purchased_at=purchased_at,
+            on_past="start_now",
+        )
 
     _log.info(
         "stripe.webhook.fulfilling event=%s event_id=%s billing_reason=%s renewal_mode=%s",
