@@ -6,8 +6,8 @@
 #
 # What it tests:
 # 1. OLD condition (age from main HEAD commit): on an active repo where main
-#    HEAD was committed <10h ago, the condition NEVER fires even when prod is
-#    11h behind.
+#    HEAD was committed <12h ago, the condition NEVER fires even when prod is
+#    13h behind.
 # 2. NEW condition (age from prod build timestamp): when prod's build is
 #    older than the grace window and prod SHA != main HEAD, the condition
 #    fires.
@@ -18,7 +18,7 @@
 set -euo pipefail
 
 # Default matches GRACE_HOURS_DEFAULT in .github/scripts/deploy_health.py.
-GRACE_HOURS="${STALENESS_GRACE_HOURS:-10}"
+GRACE_HOURS="${STALENESS_GRACE_HOURS:-12}"
 RESULT_STARVATION="exit 1 (STARVATION)"
 RESULT_WITHIN_GRACE="exit 0 (within grace)"
 PASS=0
@@ -38,17 +38,17 @@ assert_eq() {
 echo "=== FAR-910 proof: old vs new staleness condition ==="
 echo ""
 
-# ---- Scenario: prod is 11h behind, main HEAD is 30 minutes old ----
+# ---- Scenario: prod is 13h behind, main HEAD is 30 minutes old ----
 # This is the exact outage scenario: prod was last built 09/15 17:14 UTC,
 # main HEAD was committed ~30min ago, prod SHA != main HEAD.
 NOW_TS=$(date -u +%s)
 
 # Simulate main HEAD committed 30 minutes ago
 MAIN_COMMIT_TS=$((NOW_TS - 30 * 60))
-# Simulate prod built 11 hours ago
-PROD_BUILD_TS=$((NOW_TS - 11 * 3600))
+# Simulate prod built 13 hours ago
+PROD_BUILD_TS=$((NOW_TS - 13 * 3600))
 
-echo "Scenario: prod is 11h old, main HEAD is 30min old"
+echo "Scenario: prod is 13h old, main HEAD is 30min old"
 echo "  NOW=$(date -u -d "@$NOW_TS" +%Y-%m-%dT%H:%M:%SZ)"
 echo "  MAIN_DATE=$(date -u -d "@$MAIN_COMMIT_TS" +%Y-%m-%dT%H:%M:%SZ)"
 echo "  PROD_BUILD=$(date -u -d "@$PROD_BUILD_TS" +%Y-%m-%dT%H:%M:%SZ)"
@@ -75,7 +75,7 @@ else
   NEW_RESULT="${RESULT_WITHIN_GRACE}"
 fi
 echo "  AGE_H=$NEW_AGE_H, GRACE=$GRACE_HOURS -> $NEW_RESULT"
-assert_eq "New condition SHOULD fire (prod is 11h stale)" "${RESULT_STARVATION}" "$NEW_RESULT"
+assert_eq "New condition SHOULD fire (prod is 13h stale)" "${RESULT_STARVATION}" "$NEW_RESULT"
 echo ""
 
 # ---- Scenario: prod is 4h behind (within grace), main HEAD is 30min old ----
