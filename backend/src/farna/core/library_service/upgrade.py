@@ -534,6 +534,43 @@ async def _classify_entities(
     return states
 
 
+def _assert_existing_eval_pin_healthy(
+    old: dict[str, str],
+    new_by_slug: dict[str, dict[str, str]],
+    pin_entity_ids: dict[str, dict[str, list[str]]],
+    entity_states: dict[str, str],
+    new_pin_prims: dict[str, LibraryPrimitive],
+) -> None:
+    """Validate one already-pinned eval against the incoming pin set."""
+    slug = old["slug"]
+    recorded = (pin_entity_ids.get(slug) or {}).get("eval") or []
+    if not recorded:
+        raise EvalPinDriftError(f"Eval pin '{slug}' has no installed eval recorded; the install's pin set has drifted")
+    missing = [eid for eid in recorded if entity_states.get(eid) == "missing"]
+    if missing:
+        raise EvalPinDriftError(f"Eval pin '{slug}' points at an installed eval that no longer exists ({', '.join(missing)}); the pin set has drifted")
+    new = new_by_slug.get(slug)
+    if new is None:
+        # Removed pin: reported by the delta, never silently deleted.
+        return
+    new_type = new.get("primitive_type", "")
+    if new_type and new_type != "eval":
+        raise EvalPinDriftError(f"Eval pin '{slug}' now resolves to '{new_type}', not an eval primitive; the pin set has drifted")
+    if slug not in new_pin_prims:
+        raise EvalPinDriftError(f"Eval pin '{slug}@{new.get('version', '')}' no longer resolves to a visible eval primitive; the pin set has drifted")
+
+
+def _assert_added_eval_pins_healthy(
+    old_slugs: set[str],
+    new_pins: list[dict[str, str]],
+    new_pin_prims: dict[str, LibraryPrimitive],
+) -> None:
+    """Validate that every newly-added eval pin resolves to a visible primitive."""
+    for new in new_pins:
+        if new.get("primitive_type") == "eval" and new["slug"] not in old_slugs and new["slug"] not in new_pin_prims:
+            raise EvalPinDriftError(f"Eval pin '{new['slug']}@{new.get('version', '')}' does not resolve to a visible eval primitive; the pin set has drifted")
+
+
 def _assert_eval_pins_healthy(
     old_pins: list[dict[str, str]],
     new_pins: list[dict[str, str]],
@@ -549,31 +586,13 @@ def _assert_eval_pins_healthy(
     repairs the entry or the install; the update does not guess.
     """
     new_by_slug = {p["slug"]: p for p in new_pins}
+    old_slugs = {p["slug"] for p in old_pins if p.get("primitive_type") == "eval"}
     for old in old_pins:
-        if old.get("primitive_type") != "eval":
-            continue
-        slug = old["slug"]
-        recorded = (pin_entity_ids.get(slug) or {}).get("eval") or []
-        if not recorded:
-            raise EvalPinDriftError(f"Eval pin '{slug}' has no installed eval recorded; the install's pin set has drifted")
-        missing = [eid for eid in recorded if entity_states.get(eid) == "missing"]
-        if missing:
-            raise EvalPinDriftError(f"Eval pin '{slug}' points at an installed eval that no longer exists ({', '.join(missing)}); the pin set has drifted")
-        new = new_by_slug.get(slug)
-        if new is None:
-            # Removed pin: reported by the delta, never silently deleted.
-            continue
-        new_type = new.get("primitive_type", "")
-        if new_type and new_type != "eval":
-            raise EvalPinDriftError(f"Eval pin '{slug}' now resolves to '{new_type}', not an eval primitive; the pin set has drifted")
-        if slug not in new_pin_prims:
-            raise EvalPinDriftError(f"Eval pin '{slug}@{new.get('version', '')}' no longer resolves to a visible eval primitive; the pin set has drifted")
+        if old.get("primitive_type") == "eval":
+            _assert_existing_eval_pin_healthy(old, new_by_slug, pin_entity_ids, entity_states, new_pin_prims)
     # An added eval pin must resolve too; otherwise the update would report an
     # added pin it can never apply.
-    old_slugs = {p["slug"] for p in old_pins if p.get("primitive_type") == "eval"}
-    for new in new_pins:
-        if new.get("primitive_type") == "eval" and new["slug"] not in old_slugs and new["slug"] not in new_pin_prims:
-            raise EvalPinDriftError(f"Eval pin '{new['slug']}@{new.get('version', '')}' does not resolve to a visible eval primitive; the pin set has drifted")
+    _assert_added_eval_pins_healthy(old_slugs, new_pins, new_pin_prims)
 
 
 async def _pipeline_state(
