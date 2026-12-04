@@ -8,7 +8,6 @@ Tests for:
 
 from __future__ import annotations
 
-import logging
 import uuid
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -187,9 +186,32 @@ class TestSeedEvidenceRedactionCatchAll:
         seed.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_create_organisation_survives_a_failed_catch_all_seed(self, caplog: pytest.LogCaptureFixture) -> None:
-        # The seed is best-effort: a failure must be logged and swallowed so org
-        # creation still commits, rather than rolling back the new organisation.
+    async def test_create_organisation_binds_the_new_org_before_seeding(self) -> None:
+        # FAR-3002: the RLS context must be bound to the NEW org before any
+        # org-scoped seed INSERT, or the policy rejects it.
+        session = AsyncMock()
+        session.add = MagicMock()  # sync call — not awaitable
+        calls: list[str] = []
+
+        async def _record_bind(_session: object, _org_id: object) -> None:
+            calls.append("bind")
+
+        async def _record_seed(_session: object, _org_id: object) -> None:
+            calls.append("seed")
+
+        with (
+            patch("farna.db.crud.organisation.set_rls_org", new=_record_bind),
+            patch("farna.db.crud.organisation._seed_evidence_redaction_catch_all", new=_record_seed),
+        ):
+            await create_organisation(session, name="Bound Org", slug="bound-org")
+
+        assert calls == ["bind", "seed"]
+
+    @pytest.mark.asyncio
+    async def test_create_organisation_propagates_a_failed_catch_all_seed(self) -> None:
+        # The catch-all rule is mandatory: if it cannot be seeded, creation must
+        # fail and roll back, never return an organisation that was not
+        # persisted (the FAR-3002 201-with-no-row bug).
         session = AsyncMock()
         session.add = MagicMock()  # sync call — not awaitable
 
@@ -198,10 +220,6 @@ class TestSeedEvidenceRedactionCatchAll:
                 "farna.db.crud.organisation._seed_evidence_redaction_catch_all",
                 new=AsyncMock(side_effect=RuntimeError("seed failed")),
             ),
-            caplog.at_level(logging.WARNING, logger="farna.db.crud.organisation"),
+            pytest.raises(RuntimeError, match="seed failed"),
         ):
-            org = await create_organisation(session, name="Survivor Org", slug="survivor-org")
-
-        assert org.name == "Survivor Org"
-        assert org.slug == "survivor-org"
-        assert any("seed.evidence_redaction_catch_all_failed_for_new_org" in record.getMessage() for record in caplog.records)
+            await create_organisation(session, name="Doomed Org", slug="doomed-org")
