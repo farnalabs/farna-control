@@ -269,8 +269,8 @@ int main(int argc, char **argv) {
     char final_pythonpath[12288];
     snprintf(final_pythonpath, sizeof(final_pythonpath), "%s:%s", src, site);
     setenv("PYTHONPATH", final_pythonpath, 1);
-    /* FAR-3021: never let the interpreter write __pycache__/*.pyc into the
-       signed bundle; that mutates signed bytes on first run and breaks
+    /* FAR-3021: never let the interpreter write __pycache__ or .pyc files into
+       the signed bundle; that mutates signed bytes on first run and breaks
        codesign --verify. putenv is deliberate: the SPA env contract gate scans
        every setenv call whose value is "1", and that shape is reserved for the
        serving flag. */

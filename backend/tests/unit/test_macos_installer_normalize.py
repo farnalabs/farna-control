@@ -3520,6 +3520,37 @@ def test_macos_bundle_purges_bytecode_before_the_version_stamp() -> None:
     assert "the signed bundle would mutate on first run" in script
 
 
+def test_macos_launcher_c_has_no_nested_block_comments() -> None:
+    """FAR-3021: a `/*` inside a C block comment is `-Werror,-Wcomment`.
+
+    The build compiles the launcher with `-Werror`; clang rejects a nested
+    block-comment opener. This is the same class as the run 47446138180 failure,
+    where `__pycache__/*.pyc` inside a comment broke the arm64 build.
+    """
+    source = _launcher_c_source(_bundle_build_script())
+    offenders: list[tuple[int, str]] = []
+    in_block = False
+    for number, line in enumerate(source.splitlines(), start=1):
+        if in_block:
+            close = line.find("*/")
+            nested = line.find("/*")
+            if nested != -1 and (close == -1 or nested < close):
+                offenders.append((number, line.strip()))
+            if close != -1:
+                in_block = False
+            continue
+        open_at = line.find("/*")
+        if open_at == -1:
+            continue
+        close = line.find("*/", open_at + 2)
+        if close == -1:
+            in_block = True
+
+    assert not offenders, offenders
+    assert "__pycache__ or .pyc files" in source
+    assert "__pycache__/*.pyc" not in source
+
+
 def test_macos_bundle_seal_is_guarded_before_signing_and_after_first_run() -> None:
     _step, build_run = _native_installer_step()
 
