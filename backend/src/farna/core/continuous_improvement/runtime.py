@@ -229,14 +229,17 @@ async def record_coverage(
     at = now or datetime.now(UTC)
     entry = _entry_from_output(upstream_output)
     checked = _string_list(own_output.get("checked")) or _string_list(upstream_output.get("checked")) or DEFAULT_CHECKS[entry]
-    findings_found = int(upstream_output.get("findings_found") or 0)
-    emitted = int(upstream_output.get("emitted") or 0)
-    suppressed = int(upstream_output.get("suppressed") or 0)
-    if findings_found == 0 and not (emitted or suppressed):
+    has_envelope = any(key in upstream_output for key in ("findings_found", "emitted", "suppressed"))
+    if has_envelope:
+        findings_found = int(upstream_output.get("findings_found") or 0)
+        emitted = int(upstream_output.get("emitted") or 0)
+        suppressed = int(upstream_output.get("suppressed") or 0)
+    else:
         # No envelope (a scout that produced no structured findings): count what
         # the raw output carries so the coverage record is still truthful.
-        finding_count = len(extract_finding_dicts(upstream_output))
-        findings_found = finding_count
+        findings_found = len(extract_finding_dicts(upstream_output))
+        emitted = 0
+        suppressed = 0
     report = build_coverage_report(
         checked=checked,
         findings_found=findings_found,

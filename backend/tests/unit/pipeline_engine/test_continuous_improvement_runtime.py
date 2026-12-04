@@ -27,7 +27,7 @@ from farna.core.continuous_improvement.runtime import (
     ROLE_IMPROVE_CODEBASE_OUTPUT,
 )
 from farna.core.pipeline_engine import node_runner
-from farna.core.pipeline_engine.continuous_improvement_nodes import _parse_uuid, _persist, wrap_continuous_improvement_node
+from farna.core.pipeline_engine.continuous_improvement_nodes import _merge_output, _parse_uuid, _persist, wrap_continuous_improvement_node
 from farna.core.pipeline_engine.graph_cache import _make_node_fn, _maybe_wrap_continuous_improvement
 from farna.core.pipeline_engine.node_runner import set_conformance_ctx
 from farna.db.models.base import Base
@@ -246,3 +246,18 @@ async def test_a_non_dict_output_is_replaced_by_the_deterministic_envelope(engin
     result = await wrapped({})
     assert isinstance(result["output"], dict)
     assert result["output"]["coverage"]["outcome"] == "nothing_found"
+
+
+def test_merge_output_skips_artifacts_without_a_dict_output() -> None:
+    result = {"output": {}, "artifacts": [{"output": "not-a-dict"}, "not-a-dict", {"output": {"kept": True}}]}
+    _merge_output(result, {"output_kind": "issue"})
+    assert result["output"]["output_kind"] == "issue"
+    assert result["artifacts"][2]["output"]["output_kind"] == "issue"
+
+
+@pytest.mark.asyncio
+async def test_coverage_reads_a_present_envelope_and_reports_found(engine: AsyncEngine) -> None:
+    state = {"output": {"output_kind": "pull_request", "findings_found": 1, "emitted": 1, "suppressed": 0}}
+    own = {"checked": ["dead code"], "summary": "Found one."}
+    result = await _run(engine, ROLE_COVERAGE, state, own)
+    assert result["output"]["coverage"]["outcome"] == "found"

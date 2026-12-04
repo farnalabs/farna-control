@@ -29,7 +29,6 @@ from farna.core.continuous_improvement import runtime
 from farna.core.continuous_improvement.runtime import (
     CONTINUOUS_IMPROVEMENT_ROLES,
     OUTPUT_ROLES,
-    ROLE_COVERAGE,
 )
 
 _log = logging.getLogger(__name__)
@@ -100,7 +99,7 @@ async def _persist(role: str, state: dict[str, Any], result: dict[str, Any], ses
                 output=output_dict,
             )
             _merge_output(result, record.to_output())
-        elif role == ROLE_COVERAGE:
+        else:
             upstream = state.get("output")
             upstream_dict = upstream if isinstance(upstream, dict) else {}
             report = await runtime.record_coverage(
