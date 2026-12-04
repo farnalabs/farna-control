@@ -517,6 +517,25 @@ async def _claim_event(settings: Settings, event_id: str) -> bool:
     return True
 
 
+def _email_start_state(
+    chosen_start: datetime | None,
+    reference: datetime,
+    billing_period: BillingPeriod | None,
+) -> tuple[str | None, bool]:
+    """The email's start sentence input: ``(iso_start_to_state, active_now)``.
+
+    A renewal's period has already begun, so its email states no later start.
+    A first purchase whose start is at or before the reference is active now, so
+    the email must say so rather than repeat a past date the buyer chose
+    (FAR-2876). Otherwise the future start is stated as-is.
+    """
+    if billing_period is not None or chosen_start is None:
+        return None, False
+    if chosen_start <= reference:
+        return None, True
+    return chosen_start.isoformat(), False
+
+
 async def fulfil_team_purchase(
     settings: Settings,
     *,
@@ -625,13 +644,7 @@ async def fulfil_team_purchase(
         # A renewal's period has already begun, so its email states no later
         # start. A start at or before the reference is active now, and the email
         # must say so rather than repeat a past date the buyer chose.
-        email_start: str | None = None
-        active_now = False
-        if billing_period is None and chosen_start is not None:
-            if chosen_start <= reference:
-                active_now = True
-            else:
-                email_start = chosen_start.isoformat()
+        email_start, active_now = _email_start_state(chosen_start, reference, billing_period)
         if send_key_email and not await _send_license_email(
             settings,
             customer_email,
