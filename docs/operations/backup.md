@@ -255,7 +255,9 @@ Why running alongside the launcher is safe:
 - the database artifact is a **logical `pg_dump`**, not a copy of the live
   `pgdata` directory. PostgreSQL takes a consistent server-side snapshot of an
   actively written database, which is the same instrument the enforced
-  pre-upgrade snapshot uses;
+  pre-upgrade snapshot uses, and the checkpoint/credential JSON exports read
+  that same exported snapshot (see *One snapshot for the whole archive* below),
+  so the archive is one database moment rather than a dump plus later exports;
 - the launcher files in the archive (`state.json`, and with `--include-secrets`
   `secrets.json` / `config.env`, plus `tls/`) are small configuration files that
   the launcher does not rewrite while it serves; `state.json` is itself written
@@ -306,6 +308,32 @@ schema head, a SHA-256 checksum per file, and the dump-time completeness
 attestation. `pg_dump` and `psql` must be on `PATH`; a client whose major is
 newer than the server is supported (the dump preamble is rewritten to drop
 settings the server does not know).
+
+#### One snapshot for the whole archive
+
+`farna-control backup` builds every database artifact from **one exported
+PostgreSQL snapshot**. It opens a `REPEATABLE READ`, `READ ONLY` transaction,
+exports the snapshot with `pg_export_snapshot()`, and holds that transaction
+open while `pg_dump` reads it (`--snapshot=<id>`) and every JSON export (the
+three checkpoint exports and `credentials_references.json`) imports it with
+`SET TRANSACTION SNAPSHOT`. The transaction is rolled back and its connection
+closed on both success and failure, so a failed backup never leaves an
+idle-in-transaction session holding locks or a snapshot.
+
+This matters because restore replays `database.sql` and then **truncates and
+reloads** the checkpoint tables from the JSON. Before this guarantee, a
+concurrent writer (a retention purge, a run finishing, an operator change) that
+committed between the dump and an export produced an archive that mixed two
+moments: the restored database could contain checkpoint state that never
+coexisted with the dumped data. If a snapshot cannot be exported (for example
+the server refuses `pg_export_snapshot()`), the backup **fails with the reason**
+rather than silently writing a mixed-time archive.
+
+The archive file set (`database.sql`, the three checkpoint JSON files,
+`credentials_references.json`, `backup-info.json`) and the restore path are
+unchanged, so **archives taken before this change remain valid** and restore
+exactly as they did before.
+
 
 `farna-control backup` now refuses a dump that is empty, truncated, or a
 pg_dump custom-format (`-Fc`) archive: the snapshot is proven complete before

@@ -397,7 +397,33 @@ operator-facing contract lives in `docs/operations/backup.md`.
       `scripts/package_compose_release.py`).
       <!-- behaviour: backup-restore-28 | tests: none -->
 
+## Consistency guarantee (FAR-2949)
+
+The whole archive is read from ONE exported PostgreSQL snapshot
+(`pg_export_snapshot()` on a `REPEATABLE READ`, `READ ONLY` transaction). The
+`pg_dump` reads it with `--snapshot=<id>` and each JSON export imports it with
+`SET TRANSACTION SNAPSHOT`, so a concurrent writer cannot land between
+`database.sql` and the checkpoint exports and make restore reload state that
+never coexisted with the dump. The exporting transaction is rolled back and
+closed on success and on failure, and an unexportable snapshot fails the backup
+with the reason rather than writing a mixed-time archive. The archive file set
+and the restore path are unchanged, so pre-change archives remain valid. Proven
+on real Postgres by
+`backend/tests/integration/test_backup_snapshot_consistency.py` (seeds a
+checkpoint row, commits a purge after the dump, restores into a fresh database
+and asserts the purge is not visible) and at the unit level by
+`backend/tests/unit/cli/test_backup_snapshot.py`.
+
 ## Accepted Residuals
+
+- The exporting snapshot transaction is held open for the whole archive build.
+  A large database with a long `pg_dump` therefore keeps one session idle in
+  transaction for that duration: it holds back vacuum's cleanup of dead tuples
+  and it counts against the server's `idle_in_transaction_session_timeout`. If
+  that timeout is configured shorter than the build, the server terminates the
+  exporter and a later export fails closed (the backup fails; it does not fall
+  back to mixed time). Operators with a large database should keep the timeout
+  above their expected backup duration. Read-only, so no row locks are taken.
 
 - The pre-upgrade dump is written by the tenant-serving application container,
   so that process can read and write its own disaster-recovery point. Accepted
@@ -446,6 +472,19 @@ operator-facing contract lives in `docs/operations/backup.md`.
   release.
 
 ## QA History
+
+- 2026-12-04 (FAR-2949): `farna-control backup` now builds the whole archive
+  from one exported PostgreSQL snapshot. Previously `database.sql` was a
+  consistent `pg_dump`, but the three checkpoint JSON exports ran afterwards on
+  their own connections, so a concurrent writer (a retention purge, a run
+  finishing) between the dump and an export produced an archive mixing two
+  moments; restore then reloaded checkpoint rows that never coexisted with the
+  dump. The fix threads one `pg_export_snapshot()` id through `--snapshot=` and
+  `SET TRANSACTION SNAPSHOT`, holds the exporting transaction for the whole
+  build, and fails closed if it cannot be exported. The archive file set and the
+  restore path are unchanged, so old archives still restore. Verified by a
+  real-Postgres test that commits a purge after the dump, restores into a fresh
+  database, and asserts the purge is not visible.
 
 - 2026-11-24 (FAR-2667 seventh review round): three findings on the restore
   window. (1) The POSIX-only E2E in `test_upgrade.py` still asserted a restore
