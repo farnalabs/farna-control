@@ -1508,7 +1508,8 @@ jobs:
               set bounds of dmgWindow to {120, 120, 920, 620}
               set arrangement of icon view options of dmgWindow to not arranged
               set icon size of icon view options of dmgWindow to 128
-              set background picture of icon view options of dmgWindow to (item 1 of argv) & "/.background/background.png"
+              set backgroundImage to POSIX file ((item 1 of argv) & "/.background/background.png") as alias
+              set background picture of icon view options of dmgWindow to backgroundImage
               set position of item "Farna Control.app" of dmgWindow to {220, 260}
               set position of item "Applications" of dmgWindow to {700, 260}
               close dmgWindow

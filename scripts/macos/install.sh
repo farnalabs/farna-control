@@ -125,6 +125,7 @@ if [[ -z "${FARNA_CONTROL_INSTALL_ROOT:-}" && -z "${FARNA_CONTROL_DATA_DIR:-}" \
       && -d "$LEGACY_INSTALL_ROOT" && ! -e "$DEFAULT_INSTALL_ROOT" ]]; then
   printf 'install.sh: migrating the pre-rebrand macOS install root: %s -> %s\n' "$LEGACY_INSTALL_ROOT" "$DEFAULT_INSTALL_ROOT" >&2
   launchctl unload -w "$LEGACY_PLIST" >/dev/null 2>&1 || true
+  rm -f "$LEGACY_PLIST"
   mv "$LEGACY_INSTALL_ROOT" "$DEFAULT_INSTALL_ROOT"
 fi
 INSTALL_ROOT="${FARNA_CONTROL_INSTALL_ROOT:-$DEFAULT_INSTALL_ROOT}"

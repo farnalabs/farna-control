@@ -3474,7 +3474,8 @@ def test_macos_dmg_presents_the_branded_background_before_finder_layout() -> Non
     assert "scripts/macos/assets/dmg-background.svg" in build_run
     assert 'mv "$DMG_STAGING/.background/dmg-background.svg.png" "$DMG_STAGING/.background/background.png"' in build_run
     assert '[[ -s "$DMG_STAGING/.background/background.png" ]]' in build_run
-    assert 'set background picture of icon view options of dmgWindow to (item 1 of argv) & "/.background/background.png"' in build_run
+    assert 'set backgroundImage to POSIX file ((item 1 of argv) & "/.background/background.png") as alias' in build_run
+    assert "set background picture of icon view options of dmgWindow to backgroundImage" in build_run
     # The background render must not introduce the forbidden exit between the
     # AppleScript and the DMG creation.
     dmg_create = next(index for index, line in enumerate(lines) if "hdiutil_with_resource_busy_retry dmg_create" in line)
@@ -3504,3 +3505,11 @@ def test_macos_bundle_seal_is_guarded_before_signing_and_after_first_run() -> No
     invalid_negative = build_run.index('run_assertion "invalid_bundled_binary_negative"')
     post_run = build_run.index('run_assertion "installed_app_codesign_after_first_run"')
     assert invalid_negative < post_run
+
+
+def test_macos_signature_diagnostics_skips_the_renamed_launcher() -> None:
+    """FAR-3021: the seal scan must skip MacOS/FarnaControl, not the old name."""
+    helper = (REPO_ROOT / "scripts" / "macos" / "signature-diagnostics.sh").read_text(encoding="utf-8")
+
+    assert '"MacOS/FarnaControl"' in helper
+    assert '"MacOS/modulo"' not in helper
