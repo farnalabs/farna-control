@@ -24,6 +24,7 @@ from fastapi.testclient import TestClient
 from farna.api.dependencies import get_db_session
 from farna.api.main import app
 from farna.api.middleware.query_param_strictness import (
+    StrictQueryParameterMiddleware,
     build_query_contracts,
     undeclared_query_parameters,
 )
@@ -319,3 +320,92 @@ def test_the_parameters_removed_from_shipped_callers_are_undeclared() -> None:
         "sort_by",
         "sort_order",
     )
+
+
+# ---------------------------------------------------------------------------
+# Contract-building robustness: a malformed document is ignored, never fatal
+# ---------------------------------------------------------------------------
+
+
+def test_schema_without_a_paths_mapping_yields_no_contracts() -> None:
+    # A document with no ``paths`` (or a non-mapping one) publishes no
+    # parameter sets, so nothing can be enforced.
+    assert build_query_contracts({}) == {}
+    assert build_query_contracts({"paths": []}) == {}
+
+
+def test_non_string_template_and_non_mapping_path_item_are_skipped() -> None:
+    schema = {
+        "paths": {
+            "/api/v1/ok": {"get": {"parameters": [{"name": "page", "in": "query"}]}},
+            "/api/v1/broken": "not-a-mapping",
+            123: {"get": {"parameters": [{"name": "page", "in": "query"}]}},
+        }
+    }
+
+    contracts = build_query_contracts(schema)
+
+    assert [contract.pattern.pattern for contract in contracts["GET"]] == ["^/api/v1/ok$"]
+
+
+def test_a_parameter_without_a_usable_name_is_ignored() -> None:
+    schema = {
+        "paths": {
+            "/api/v1/thing": {
+                "get": {
+                    "parameters": [
+                        {"name": "", "in": "query"},
+                        {"name": 7, "in": "query"},
+                        {"name": "kept", "in": "query"},
+                    ]
+                }
+            }
+        }
+    }
+
+    contracts = build_query_contracts(schema)
+
+    assert contracts["GET"][0].allowed == frozenset({"kept"})
+
+
+class _BareApp:
+    """An app-like object with no OpenAPI document."""
+
+
+class _RaisingApp:
+    """An app whose ``openapi()`` raises, as a broken schema would."""
+
+    def openapi(self) -> dict[str, object]:
+        raise RuntimeError("schema build failed")
+
+
+def test_an_app_without_openapi_enforces_nothing() -> None:
+    # No document means no published parameter set, so nothing is refused.
+    assert undeclared_query_parameters(_scope("/api/v1/pipelines", "GET", "nonsense=1"), _BareApp()) == ()
+
+
+def test_an_openapi_failure_does_not_become_a_request_failure() -> None:
+    # A schema that cannot be built must degrade to "no contracts", never 500.
+    assert undeclared_query_parameters(_scope("/api/v1/pipelines", "GET", "nonsense=1"), _RaisingApp()) == ()
+
+
+async def test_a_non_http_scope_is_passed_through_untouched() -> None:
+    # Lifespan (and websocket) scopes carry no query string; the middleware
+    # must hand them to the wrapped app unchanged rather than inspect them.
+    seen: list[dict[str, object]] = []
+
+    async def downstream(scope: dict[str, object], _receive: object, _send: object) -> None:
+        seen.append(scope)
+
+    async def _receive() -> dict[str, object]:
+        return {}
+
+    async def _send(_message: dict[str, object]) -> None:
+        return None
+
+    middleware = StrictQueryParameterMiddleware(downstream)  # type: ignore[arg-type]
+    scope: dict[str, object] = {"type": "lifespan"}
+
+    await middleware(scope, _receive, _send)  # type: ignore[arg-type]
+
+    assert seen == [scope]

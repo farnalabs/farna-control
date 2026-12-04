@@ -227,3 +227,53 @@ def test_every_guarded_api_route_refuses_an_unauthenticated_request() -> None:
 
     assert checked > 800, f"expected the whole guarded API surface twice, saw {checked} checks"
     assert not violations, "API routes that did not refuse an unauthenticated request:\n" + "\n".join(violations)
+
+
+# ---------------------------------------------------------------------------
+# The pre-auth credential classifier: every branch of the 401 decision
+# ---------------------------------------------------------------------------
+
+
+def test_unauthenticated_non_bearer_scheme_is_refused_with_401() -> None:
+    """A non-Bearer credential is left to the route, but the shape guard runs first."""
+    response = TestClient(app).get("/api/v1/pipelines?cursor=%00", headers={"Authorization": "Basic dXNlcjpwYXNz"})
+
+    assert response.status_code == 401, response.text
+    assert response.json()["type"] == _problem_type(ProblemType.UNAUTHORIZED)
+
+
+def test_unauthenticated_empty_bearer_credentials_is_refused_with_401() -> None:
+    response = TestClient(app).get("/api/v1/pipelines?cursor=%00", headers={"Authorization": "Bearer "})
+
+    assert response.status_code == 401, response.text
+
+
+def test_unauthenticated_undecodable_bearer_on_a_guarded_shape_is_refused_with_401() -> None:
+    response = TestClient(app).get("/api/v1/pipelines?cursor=%00", headers={"Authorization": "Bearer not-a-jwt"})
+
+    assert response.status_code == 401, response.text
+    assert response.json()["detail"] == "Invalid or expired token"
+
+
+def test_an_api_key_bearer_is_left_to_the_route_dependency(authenticated_app: TestClient) -> None:
+    # The pre-auth guard does not decode ``mk_`` keys; it lets them through to
+    # the route dependency (here the downstream NUL guard answers first, proving
+    # the request passed the auth layer untouched).
+    response = authenticated_app.get("/api/v1/pipelines?cursor=%00", headers={"Authorization": "Bearer mk_test-key"})
+
+    assert response.status_code == 422, response.text
+
+
+def test_a_non_api_path_is_left_to_the_route_guards() -> None:
+    # A pre-routing shape guard would reject this, but the path is outside the
+    # API surface, so the auth-ordering guard hands it straight through.
+    response = TestClient(app).get("/healthz?probe=%00")
+
+    assert response.status_code == 422, response.text
+
+
+def test_an_options_preflight_is_left_to_cors_and_the_router() -> None:
+    # The auth-ordering guard must never answer a CORS preflight itself.
+    response = TestClient(app).request("OPTIONS", "/api/v1/pipelines?cursor=%00")
+
+    assert response.status_code != 401, response.text

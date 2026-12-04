@@ -516,13 +516,21 @@ async def test_caller_supplied_org_cannot_redirect_the_tenant(sso_client: AsyncC
     await _make_only_login_active_org(db_engine, org_id)
 
     attacker_org = str(uuid.uuid4())
-    variants = [
-        ({"org_id": attacker_org, "slug": "attacker"}, {}),
-        ({}, {"X-Org-Id": attacker_org, "X-Organisation-Id": attacker_org, "X-Organisation-Slug": "attacker"}),
-        ({"org_id": attacker_org}, {"X-Org-Id": attacker_org}),
-    ]
-    for params, headers in variants:
-        resp = await sso_client.get("/api/v1/auth/sso/providers", params=params, headers=headers)
+    # A query parameter the operation does not declare is refused outright by
+    # the strict query-parameter guard (FAR-2957), so caller-supplied tenancy
+    # cannot even reach the resolver.
+    for params in ({"org_id": attacker_org, "slug": "attacker"}, {"org_id": attacker_org}):
+        resp = await sso_client.get("/api/v1/auth/sso/providers", params=params)
+        assert resp.status_code == 422, resp.text
+        assert "Extra inputs are not permitted" in resp.json()["detail"], resp.text
+
+    # Headers are not part of the closed query-parameter contract, so they reach
+    # the resolver - which derives the tenant and ignores them.
+    for headers in (
+        {"X-Org-Id": attacker_org, "X-Organisation-Id": attacker_org, "X-Organisation-Slug": "attacker"},
+        {"X-Org-Id": attacker_org},
+    ):
+        resp = await sso_client.get("/api/v1/auth/sso/providers", headers=headers)
         assert resp.status_code == 200, resp.text
         # Still the DB-derived org's provider. If caller input were honoured the
         # attacker slug/UUID has no provider -> empty list.
