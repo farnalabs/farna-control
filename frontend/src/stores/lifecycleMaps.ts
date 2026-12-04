@@ -545,7 +545,10 @@ export const useLifecycleMapsStore = defineStore('lifecycleMaps', () => {
   async function fetchPipelines() {
     error.value = null
     try {
-      const data = await get<{ items: PipelineSummary[] }>('/api/v1/pipelines?limit=200')
+      // `limit` is not a declared query parameter on the pipelines list (it was
+      // silently ignored, so this always returned the default 20). page_size is
+      // declared and capped at 100 by the route.
+      const data = await get<{ items: PipelineSummary[] }>('/api/v1/pipelines?page_size=100')
       pipelines.value = data.items || []
     } catch (e: unknown) {
       pipelines.value = []
