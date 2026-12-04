@@ -158,7 +158,7 @@ uv sync --frozen --no-dev --no-install-project --project "${BUNDLE_ROOT}/backend
 RUNTIME_SITE_PACKAGES="${BUNDLE_ROOT}/runtime/lib/python3.12/site-packages"
 mkdir -p "${RUNTIME_SITE_PACKAGES}"
 printf '%s\n' '../../../../backend/src' > "${RUNTIME_SITE_PACKAGES}/modulo-bundle.pth"
-env -u PYTHONPATH -u PYTHONHOME "${BUNDLE_ROOT}/runtime/bin/python3" -c 'import farna.launcher.supervisor'
+env -u PYTHONPATH -u PYTHONHOME "${BUNDLE_ROOT}/runtime/bin/python3" -c 'import farna.launcher.app_launch, farna.launcher.supervisor'
 
 # Assert the installed bundle's actual launcher module emits PostgreSQL's
 # server argv contract as separate elements. A shell command string would be

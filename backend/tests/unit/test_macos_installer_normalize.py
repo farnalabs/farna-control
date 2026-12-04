@@ -174,6 +174,8 @@ def test_macos_dmg_contract_structurally_verifies_staging_and_post_mount_gates()
     mounted_checks = {
         "app": r"run_pre_smoke mounted_dmg_app bash -c",
         "alias": r"run_pre_smoke mounted_dmg_applications_alias bash -c",
+        "background": r"run_pre_smoke mounted_dmg_background bash -c",
+        "layout": r"run_pre_smoke mounted_dmg_layout bash -c",
         "icon": r"run_pre_smoke mounted_dmg_icon bash -c",
         "plist": r"run_pre_smoke mounted_dmg_plist_icon bash -c",
     }
@@ -184,6 +186,8 @@ def test_macos_dmg_contract_structurally_verifies_staging_and_post_mount_gates()
         assert attach_index < matches[0]
     assert '[[ -L "$1" && "$(readlink "$1")" == "/Applications" ]]' in build_run
     assert 'plutil -extract CFBundleIconFile raw -o - "$1" | grep -Fxq FarnaControl.icns' in build_run
+    assert 'run_pre_smoke mounted_dmg_background bash -c \'[[ -s "$1/.background/background.png" ]]\' bash "$MOUNT"' in build_run
+    assert 'run_pre_smoke mounted_dmg_layout bash -c \'[[ -s "$1/.DS_Store" ]]\' bash "$MOUNT"' in build_run
 
 
 def test_macos_dmg_contract_structurally_preserves_signing_notarization_and_gatekeeper_order() -> None:
@@ -3468,18 +3472,37 @@ def test_macos_dmg_presents_the_branded_background_before_finder_layout() -> Non
     _step, build_run = _native_installer_step()
     lines = build_run.splitlines()
 
-    render_index = next(index for index, line in enumerate(lines) if "qlmanage -t -s 1600" in line)
+    copy_index = next(index for index, line in enumerate(lines) if 'cp "$BACKGROUND_PNG" "$DMG_STAGING/.background/background.png"' in line)
     osascript_index = next(index for index, line in enumerate(lines) if 'osascript - "$DMG_STAGING"' in line)
-    assert render_index < osascript_index
-    assert "scripts/macos/assets/dmg-background.svg" in build_run
-    assert 'mv "$DMG_STAGING/.background/dmg-background.svg.png" "$DMG_STAGING/.background/background.png"' in build_run
-    assert '[[ -s "$DMG_STAGING/.background/background.png" ]]' in build_run
+    assert copy_index < osascript_index
+    assert "scripts/macos/assets/dmg-background.png" in build_run
+    assert 'BACKGROUND_WIDTH="$(sips -g pixelWidth "$DMG_STAGING/.background/background.png"' in build_run
+    assert 'BACKGROUND_HEIGHT="$(sips -g pixelHeight "$DMG_STAGING/.background/background.png"' in build_run
+    assert '[[ "$BACKGROUND_WIDTH" == "800" ]]' in build_run
+    assert '[[ "$BACKGROUND_HEIGHT" == "500" ]]' in build_run
+    assert "qlmanage" not in build_run
     assert 'set backgroundImage to POSIX file ((item 1 of argv) & "/.background/background.png") as alias' in build_run
     assert "set background picture of icon view options of dmgWindow to backgroundImage" in build_run
-    # The background render must not introduce the forbidden exit between the
-    # AppleScript and the DMG creation.
+    # Finder layout only persists through .DS_Store; wait for it and gate on it.
+    wait_index = next(index for index, line in enumerate(lines) if "for _finder_layout_attempt in $(seq 1 10); do" in line)
+    assert osascript_index < wait_index
+    assert any('[[ -s "$DMG_STAGING/.DS_Store" ]]' in line for line in lines[wait_index:])
+    # The background render/wait must not introduce the forbidden exit between
+    # the AppleScript and the DMG creation.
     dmg_create = next(index for index, line in enumerate(lines) if "hdiutil_with_resource_busy_retry dmg_create" in line)
     assert not any("exit 1" in line for line in lines[osascript_index:dmg_create])
+
+
+def test_macos_dmg_background_png_is_800x500() -> None:
+    """FAR-3021: the checked-in DMG background is a real 800x500 PNG."""
+    import struct
+
+    png = (REPO_ROOT / "scripts" / "macos" / "assets" / "dmg-background.png").read_bytes()
+
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+    width, height = struct.unpack(">II", png[16:24])
+    assert width == 800
+    assert height == 500
 
 
 def test_macos_bundle_purges_bytecode_before_the_version_stamp() -> None:
@@ -3487,6 +3510,7 @@ def test_macos_bundle_purges_bytecode_before_the_version_stamp() -> None:
 
     assert "export PYTHONDONTWRITEBYTECODE=1" in script
     assert 'putenv("PYTHONDONTWRITEBYTECODE=1")' in script
+    assert "import farna.launcher.app_launch, farna.launcher.supervisor" in script
     purge = script.index("__pycache__' -prune -exec rm -rf")
     stamp = script.index("# BEGIN bundle_version_stamp")
     assert purge < stamp
@@ -3500,11 +3524,55 @@ def test_macos_bundle_seal_is_guarded_before_signing_and_after_first_run() -> No
     discovery = build_run.index("run_pre_smoke nested_binary_discovery")
     assert pre_sign < discovery
     assert "-name '*.pyc' -o -name '__pycache__'" in build_run
+    # Both bytecode gates capture `find` output and fail closed when the scan
+    # itself errors; neither pipes the scan into grep.
+    assert build_run.count('PYC_FOUND="$(find') == 2
+    assert build_run.count('[[ -n "$PYC_FOUND" ]]') == 1
+    assert build_run.count('[[ -z "$PYC_FOUND" ]]') == 1
+    assert "could not scan the app bundle for bundled Python bytecode before signing" in build_run
+    assert "could not scan the installed bundle for Python bytecode" in build_run
     assert 'run_assertion "installed_app_codesign_after_first_run"' in build_run
     assert 'run_assertion "installed_bundle_has_no_bytecode"' in build_run
     invalid_negative = build_run.index('run_assertion "invalid_bundled_binary_negative"')
     post_run = build_run.index('run_assertion "installed_app_codesign_after_first_run"')
     assert invalid_negative < post_run
+
+
+def test_macos_smoke_exercises_the_no_argument_finder_launch() -> None:
+    """FAR-3021: the no-arg shim dispatch is exercised against the healthy stack."""
+    _step, build_run = _native_installer_step()
+
+    assert 'run_assertion "finder_no_argument_launch"' in build_run
+    assert '"$INSTALLED_APP/Contents/MacOS/FarnaControl" "$DATA" "$NOARG_OPENER" "$NOARG_OPEN_RECORD" "$API_PORT"' in build_run
+    assert 'env FARNA_CONTROL_DATA_DIR="$2" FARNA_CONTROL_OPEN_COMMAND="$3" "$1"' in build_run
+    assert 'grep -Fxq "http://127.0.0.1:$5/" "$4"' in build_run
+    assert build_run.index('run_assertion "native_stack_stability"') < build_run.index('run_assertion "finder_no_argument_launch"')
+
+
+def test_macos_legacy_launchd_identity_is_pinned_for_the_migration() -> None:
+    """FAR-3021: the migration must target the exact pre-rebrand LaunchAgent."""
+    from farna.launcher.service import LEGACY_LAUNCHD_LABEL, LEGACY_LAUNCHD_PLIST_FILENAME
+
+    assert LEGACY_LAUNCHD_LABEL == "run.modulo.launcher"
+    assert LEGACY_LAUNCHD_PLIST_FILENAME == "run.modulo.launcher.plist"
+    installer = (REPO_ROOT / "scripts" / "macos" / "install.sh").read_text(encoding="utf-8")
+    assert 'LEGACY_PLIST="$HOME/Library/LaunchAgents/run.modulo.launcher.plist"' in installer
+
+
+def test_macos_installer_never_writes_bytecode_and_bounds_launchctl() -> None:
+    """FAR-3021: the scripted installer is seal-safe and bounded like the Python seam."""
+    installer = (REPO_ROOT / "scripts" / "macos" / "install.sh").read_text(encoding="utf-8")
+
+    assert "export PYTHONDONTWRITEBYTECODE=1" in installer
+    assert installer.count('runtime/bin/python3" -B') == 2
+    assert 'if [[ -z "${FARNA_CONTROL_DATA_DIR:-}" ]]; then' in installer
+    assert 'FARNA_CONTROL_INSTALL_ROOT:-}" && -z "${FARNA_CONTROL_DATA_DIR' not in installer
+    assert '/bin/launchctl unload -w "$LEGACY_PLIST"' in installer
+    assert '/bin/launchctl print "gui/$(id -u)/$LEGACY_LABEL"' in installer
+    assert 'rm -f "$LEGACY_PLIST"' in installer
+    assert 'if [[ -d "$LEGACY_INSTALL_ROOT" && ! -e "$DEFAULT_INSTALL_ROOT" ]]' in installer
+    assert "for _attempt in 1 2 3; do" in installer
+    assert '/bin/launchctl load -w "$PLIST"' in installer
 
 
 def test_macos_signature_diagnostics_skips_the_renamed_launcher() -> None:

@@ -1356,8 +1356,13 @@ jobs:
           APP="build/FarnaControl.app"
           # FAR-3021: the app runs Python from inside its signed bundle, so no
           # __pycache__/*.pyc may ship. If any is present the first run rewrites
-          # signed bytes and codesign --verify / spctl break. Fail before signing.
-          if find "$APP/Contents/Resources/bundle" \( -name '*.pyc' -o -name '__pycache__' \) -print -quit | grep -q .; then
+          # signed bytes and codesign --verify / spctl break. Fail before signing,
+          # and fail closed if the scan itself cannot run.
+          PYC_FOUND="$(find "$APP/Contents/Resources/bundle" \( -name '*.pyc' -o -name '__pycache__' \) -print -quit)" || {
+            echo '::error::could not scan the app bundle for bundled Python bytecode before signing' >&2
+            exit 1
+          }
+          if [[ -n "$PYC_FOUND" ]]; then
             echo '::error::bundled Python bytecode (__pycache__/*.pyc) is present under the app before signing; the signed bundle would mutate on first run' >&2
             exit 1
           fi
@@ -1487,15 +1492,17 @@ jobs:
           finder_layout_status=not_attempted
           finder_layout_output="$DATA/finder-layout.log"
           rm -f "$finder_layout_output"
-          # Branded DMG background (FAR-3021). Render the checked-in SVG to a
-          # PNG QuickLook/Finder can use as the icon-view background, BEFORE the
-          # AppleScript that attaches it. A missing or empty render fails here.
-          BACKGROUND_SVG="$GITHUB_WORKSPACE/scripts/macos/assets/dmg-background.svg"
-          [[ -s "$BACKGROUND_SVG" ]]
+          # Branded DMG background (FAR-3021). Ship a checked-in 800x500 PNG as
+          # the Finder icon-view background, BEFORE the AppleScript attaches it.
+          # The dimensions are asserted here so a wrong asset fails the build.
+          BACKGROUND_PNG="$GITHUB_WORKSPACE/scripts/macos/assets/dmg-background.png"
+          [[ -s "$BACKGROUND_PNG" ]]
           mkdir -p "$DMG_STAGING/.background"
-          qlmanage -t -s 1600 -o "$DMG_STAGING/.background" "$BACKGROUND_SVG" >/dev/null
-          mv "$DMG_STAGING/.background/dmg-background.svg.png" "$DMG_STAGING/.background/background.png"
-          [[ -s "$DMG_STAGING/.background/background.png" ]]
+          cp "$BACKGROUND_PNG" "$DMG_STAGING/.background/background.png"
+          BACKGROUND_WIDTH="$(sips -g pixelWidth "$DMG_STAGING/.background/background.png" | awk '/pixelWidth/ {print $2}')"
+          BACKGROUND_HEIGHT="$(sips -g pixelHeight "$DMG_STAGING/.background/background.png" | awk '/pixelHeight/ {print $2}')"
+          [[ "$BACKGROUND_WIDTH" == "800" ]]
+          [[ "$BACKGROUND_HEIGHT" == "500" ]]
           set +e
           osascript - "$DMG_STAGING" <<'APPLESCRIPT' >"$finder_layout_output" 2>&1
           on run argv
@@ -1532,6 +1539,15 @@ jobs:
             fi
           fi
           printf 'pre_smoke: finder_layout_status=%s\n' "$finder_layout_status"
+          # FAR-3021: the background and icon positions only persist once Finder
+          # writes the .DS_Store. Wait up to 10s for it, then fail loudly: the
+          # post-mount mounted_dmg_layout gate below is the hard contract that
+          # the layout is attached.
+          for _finder_layout_attempt in $(seq 1 10); do
+            [[ -s "$DMG_STAGING/.DS_Store" ]] && break
+            sleep 1
+          done
+          [[ -s "$DMG_STAGING/.DS_Store" ]]
           test -L "$DMG_STAGING/Applications"
           # FAR-2629: `hdiutil create` intermittently failed on the GitHub macOS
           # runners with
@@ -1711,6 +1727,10 @@ jobs:
           run_pre_smoke mounted_dmg_app bash -c '[[ -d "$1" && ! -L "$1" ]]' bash "$MOUNTED_APP"
           # shellcheck disable=SC2016
           run_pre_smoke mounted_dmg_applications_alias bash -c '[[ -L "$1" && "$(readlink "$1")" == "/Applications" ]]' bash "$MOUNT/Applications"
+          # shellcheck disable=SC2016
+          run_pre_smoke mounted_dmg_background bash -c '[[ -s "$1/.background/background.png" ]]' bash "$MOUNT"
+          # shellcheck disable=SC2016
+          run_pre_smoke mounted_dmg_layout bash -c '[[ -s "$1/.DS_Store" ]]' bash "$MOUNT"
           # shellcheck disable=SC2016
           run_pre_smoke mounted_dmg_icon bash -c '[[ -s "$1" ]]' bash "$MOUNTED_APP/Contents/Resources/FarnaControl.icns"
           # shellcheck disable=SC2016
@@ -1959,6 +1979,26 @@ jobs:
               SMOKE_EXPECTED_VERSION="$3" bash scripts/native-stack-assertions.sh "$cli" "$2/native-stack-assertions" "$2"
             ' bash "$INSTALL_ROOT" "$DATA" "$VERSION_NUM" || exit 1
 
+           # FAR-3021: prove the Finder double-click path end to end. The
+           # compiled shim dispatches a no-argument launch to app_launch; with
+           # the opener overridden to a recorder it must resolve the bundle and
+           # open the READY URL. FARNA_CONTROL_DATA_DIR points it at the smoke
+           # data dir the LaunchAgent was installed with.
+           INSTALLED_APP="$INSTALL_ROOT/Farna Control.app"
+           NOARG_OPENER="$DATA/finder-noarg-opener.sh"
+           NOARG_OPEN_RECORD="$DATA/finder-noarg-open.txt"
+           rm -f "$NOARG_OPEN_RECORD"
+           {
+             printf '%s\n' '#!/bin/sh'
+             printf '%s\n' "printf '%s\\n' \"\$1\" > \"$NOARG_OPEN_RECORD\""
+           } > "$NOARG_OPENER"
+           chmod 700 "$NOARG_OPENER"
+           # shellcheck disable=SC2016
+           run_assertion "finder_no_argument_launch" bash -c '
+             env FARNA_CONTROL_DATA_DIR="$2" FARNA_CONTROL_OPEN_COMMAND="$3" "$1" >"$4" 2>&1
+             grep -Fxq "http://127.0.0.1:$5/" "$4"
+           ' bash "$INSTALLED_APP/Contents/MacOS/FarnaControl" "$DATA" "$NOARG_OPENER" "$NOARG_OPEN_RECORD" "$API_PORT" || exit 1
+
            # Service PID / binary identity
            # shellcheck disable=SC2016
            run_assertion "service_pid" bash -c '
@@ -2045,7 +2085,6 @@ jobs:
            ' || exit 1
 
            # Invalid bundled binary negative test
-           INSTALLED_APP="$INSTALL_ROOT/Farna Control.app"
            run_assertion "invalid_bundled_binary_negative" bash -c '
              if "'"$INSTALLED_APP"'/Contents/MacOS/FarnaControl" start --data-dir "'"$DATA"'/failure" --bin-dir "'"$DATA"'/missing-bin" >"'"$DATA"'/invalid-bin.stderr" 2>&1; then
                exit 1
@@ -2058,7 +2097,11 @@ jobs:
            # never mutated it (the launcher exports PYTHONDONTWRITEBYTECODE=1).
            run_assertion "installed_app_codesign_after_first_run" bash -c 'codesign --verify --deep --strict "$1"' bash "$INSTALLED_APP" || exit 1
            run_assertion "installed_bundle_has_no_bytecode" bash -c '
-             ! find "$1/Contents/Resources/bundle" \( -name "*.pyc" -o -name "__pycache__" \) -print -quit | grep -q .
+             PYC_FOUND="$(find "$1/Contents/Resources/bundle" \( -name "*.pyc" -o -name "__pycache__" \) -print -quit)" || {
+               printf "could not scan the installed bundle for Python bytecode\n" >&2
+               exit 1
+             }
+             [[ -z "$PYC_FOUND" ]]
            ' bash "$INSTALLED_APP" || exit 1
 
            # Launchctl unload / cleanup path

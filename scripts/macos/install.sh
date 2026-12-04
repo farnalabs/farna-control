@@ -11,6 +11,10 @@
 # telemetry by default" stays true. The prompt is skipped when stdin is not a
 # terminal or --no-telemetry-prompt is passed, so scripted installs never block.
 set -euo pipefail
+# FAR-3021: the installed app is signed, so nothing this installer runs may
+# write __pycache__/*.pyc into it. `-B` on the bundled interpreter calls below
+# is the belt-and-braces pair for this export.
+export PYTHONDONTWRITEBYTECODE=1
 
 DMG=""
 NO_TELEMETRY_PROMPT=0
@@ -118,15 +122,26 @@ fi
 DEFAULT_INSTALL_ROOT="$HOME/Library/Application Support/Farna Control"
 LEGACY_INSTALL_ROOT="$HOME/Library/Application Support/Modulo"
 LEGACY_PLIST="$HOME/Library/LaunchAgents/run.modulo.launcher.plist"
-# One-time migration from the pre-rebrand macOS root (FAR-3021). Only when the
-# operator has not overridden a root: an override names the location they want,
-# so moving anything else would be wrong.
-if [[ -z "${FARNA_CONTROL_INSTALL_ROOT:-}" && -z "${FARNA_CONTROL_DATA_DIR:-}" \
-      && -d "$LEGACY_INSTALL_ROOT" && ! -e "$DEFAULT_INSTALL_ROOT" ]]; then
-  printf 'install.sh: migrating the pre-rebrand macOS install root: %s -> %s\n' "$LEGACY_INSTALL_ROOT" "$DEFAULT_INSTALL_ROOT" >&2
-  launchctl unload -w "$LEGACY_PLIST" >/dev/null 2>&1 || true
-  rm -f "$LEGACY_PLIST"
-  mv "$LEGACY_INSTALL_ROOT" "$DEFAULT_INSTALL_ROOT"
+LEGACY_LABEL="$(basename "$LEGACY_PLIST" .plist)"
+# One-time migration from the pre-rebrand macOS install/data root (FAR-3021).
+# Only an explicit FARNA_CONTROL_DATA_DIR suppresses it; an install-root
+# override does not, because the data dir is what is being migrated. The
+# pre-rebrand agent is always unloaded and removed, the migration fails closed
+# if the label is somehow still loaded, and the legacy root is moved only when
+# the new default root does not exist.
+if [[ -z "${FARNA_CONTROL_DATA_DIR:-}" ]]; then
+  if [[ -e "$LEGACY_PLIST" ]]; then
+    /bin/launchctl unload -w "$LEGACY_PLIST" >/dev/null 2>&1 || true
+    if /bin/launchctl print "gui/$(id -u)/$LEGACY_LABEL" >/dev/null 2>&1; then
+      echo "ERROR: the pre-rebrand Farna Control service ($LEGACY_LABEL) is still loaded; stop it before upgrading." >&2
+      exit 1
+    fi
+    rm -f "$LEGACY_PLIST"
+  fi
+  if [[ -d "$LEGACY_INSTALL_ROOT" && ! -e "$DEFAULT_INSTALL_ROOT" ]]; then
+    printf 'install.sh: migrating the pre-rebrand macOS install root: %s -> %s\n' "$LEGACY_INSTALL_ROOT" "$DEFAULT_INSTALL_ROOT" >&2
+    mv "$LEGACY_INSTALL_ROOT" "$DEFAULT_INSTALL_ROOT"
+  fi
 fi
 INSTALL_ROOT="${FARNA_CONTROL_INSTALL_ROOT:-$DEFAULT_INSTALL_ROOT}"
 mkdir -p "$INSTALL_ROOT"
@@ -139,7 +154,7 @@ cp -R "$APP" "$TARGET"
 # Verify the copied, relocatable app—not the mounted source bundle—can import
 # the supervisor with the same clean environment used by launchd children.
 env -u PYTHONPATH -u PYTHONHOME \
-  "$TARGET/Contents/Resources/bundle/runtime/bin/python3" \
+  "$TARGET/Contents/Resources/bundle/runtime/bin/python3" -B \
   -c 'import farna.launcher.supervisor'
 mkdir -p "$HOME/Library/LaunchAgents"
 PLIST="$HOME/Library/LaunchAgents/dev.farna.control.launcher.plist"
@@ -221,7 +236,7 @@ configure_product_analytics() {
 
 configure_product_analytics
 PYTHONPATH="$TARGET/Contents/Resources/bundle/backend/src:$TARGET/Contents/Resources/bundle/backend/.venv/lib/python3.12/site-packages" \
-  "$TARGET/Contents/Resources/bundle/runtime/bin/python3" - "$TARGET" "$PLIST" "$DATA_DIR" <<'PY'
+  "$TARGET/Contents/Resources/bundle/runtime/bin/python3" -B - "$TARGET" "$PLIST" "$DATA_DIR" <<'PY'
 import sys
 from pathlib import Path
 from farna.launcher.service import render_launchd_plist
@@ -230,8 +245,16 @@ plist_path = Path(sys.argv[2])
 data_dir = Path(sys.argv[3])
 plist_path.write_text(render_launchd_plist(app / 'Contents/MacOS/FarnaControl', data_dir=data_dir), encoding='utf-8')
 PY
-launchctl unload -w "$PLIST" >/dev/null 2>&1 || true
-launchctl load -w "$PLIST"
+/bin/launchctl unload -w "$PLIST" >/dev/null 2>&1 || true
+load_ok=0
+for _attempt in 1 2 3; do
+  if /bin/launchctl load -w "$PLIST"; then
+    load_ok=1
+    break
+  fi
+  [[ "$_attempt" -lt 3 ]] && sleep 1
+done
+[[ "$load_ok" -eq 1 ]] || { echo "ERROR: could not load the Farna Control LaunchAgent after 3 attempts" >&2; exit 1; }
 printf 'Farna Control installed at %s\n' "$TARGET"
 printf '\n'
 printf 'The install creates no login account. The app starts now through its LaunchAgent\n'

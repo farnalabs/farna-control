@@ -19,6 +19,7 @@ __all__ = [
     "default_data_dir",
     "initdb_locale",
     "is_windows",
+    "legacy_data_dir",
     "supports_posix_file_locking",
     "supports_posix_process_groups",
     "supports_posix_security_bits",
@@ -51,10 +52,19 @@ def default_data_dir() -> Path:
     xdg = os.environ.get("XDG_DATA_HOME")
     if sys.platform == "darwin":
         if xdg:
-            return Path(xdg).expanduser() / "modulo" / "data"
+            return Path(xdg).expanduser() / "farna-control" / "data"
         return Path.home() / "Library" / "Application Support" / "Farna Control" / "data"
     root = Path(xdg).expanduser() if xdg else Path.home() / ".local" / "share"
     return root / "modulo" / "data"
+
+
+def legacy_data_dir() -> Path:
+    """Return the pre-rebrand macOS data directory (the migration source).
+
+    The drag path and the scripted installer both move its parent (the legacy
+    ``Application Support`` root) to the Farna Control root on first use.
+    """
+    return Path.home() / "Library" / "Application Support" / "Modulo" / "data"
 
 
 def binary_name(name: str) -> str:

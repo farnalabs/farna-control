@@ -1514,7 +1514,7 @@ def test_default_data_dir_darwin(monkeypatch: pytest.MonkeyPatch) -> None:
     assert entry_module.default_data_dir() == expected_default
 
     monkeypatch.setenv("XDG_DATA_HOME", "/custom/xdg")
-    assert entry_module.default_data_dir() == Path("/custom/xdg/modulo/data")
+    assert entry_module.default_data_dir() == Path("/custom/xdg/farna-control/data")
 
 
 # ---------------------------------------------------------------------------
