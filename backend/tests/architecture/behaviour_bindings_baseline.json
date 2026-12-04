@@ -569,17 +569,9 @@
       "entry": "docs/product-map/configure/mcp.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "model-backends-08": {
-      "entry": "docs/product-map/configure/model-backends.md",
-      "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
-    },
     "native-single-install-16": {
       "entry": "docs/product-map/infra/native-single-install.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "observability-03": {
-      "entry": "docs/product-map/observability/observability.md",
-      "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
     },
     "observability-09": {
       "entry": "docs/product-map/observability/observability.md",
@@ -607,10 +599,6 @@
     },
     "oidc-integration-06": {
       "entry": "docs/product-map/auth/oidc-integration.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "org-08": {
-      "entry": "docs/product-map/admin/org.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
     "org-entity-01": {
@@ -725,14 +713,6 @@
       "entry": "docs/product-map/monitor/risk-assessment.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "risk-assessment-02": {
-      "entry": "docs/product-map/monitor/risk-assessment.md",
-      "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
-    },
-    "risk-assessment-03": {
-      "entry": "docs/product-map/monitor/risk-assessment.md",
-      "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
-    },
     "risk-assessment-04": {
       "entry": "docs/product-map/monitor/risk-assessment.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
@@ -820,10 +800,6 @@
     "runs-23": {
       "entry": "docs/product-map/build/runs.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "runs-27": {
-      "entry": "docs/product-map/build/runs.md",
-      "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
     },
     "runtime-02": {
       "entry": "docs/product-map/system/runtime.md",
@@ -1100,14 +1076,6 @@
     "ssrf-16": {
       "entry": "docs/product-map/core/ssrf.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "support-diagnostics-01": {
-      "entry": "docs/product-map/infra/support-diagnostics.md",
-      "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
-    },
-    "support-diagnostics-02": {
-      "entry": "docs/product-map/infra/support-diagnostics.md",
-      "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
     },
     "support-diagnostics-10": {
       "entry": "docs/product-map/infra/support-diagnostics.md",
