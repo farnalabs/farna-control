@@ -208,7 +208,7 @@ describe('FirstRunFastPath - terminal outcomes', () => {
     )
   })
 
-  it('shows a fired runtime gate and only the numeric guardrail entries', () => {
+  it('shows the delivery guard only when it fired, with only the numeric guardrail entries', () => {
     const wrapper = mountFastPath({
       phase: 'done',
       runRecord: {
@@ -219,9 +219,22 @@ describe('FirstRunFastPath - terminal outcomes', () => {
     })
 
     const gate = wrapper.find('[data-testid="onboarding-wizard-first-run-gate"]').text()
-    expect(gate).toContain('Runtime gate: Fired')
+    expect(gate).toContain('Delivery guard: Fired')
     expect(gate).toContain('pii: 2')
     expect(gate).not.toContain('note')
+  })
+
+  it('omits the delivery guard row when it did not fire, never saying "Not triggered"', () => {
+    const wrapper = mountFastPath({
+      phase: 'done',
+      runRecord: { ...completedRun, gate_fired: false },
+    })
+
+    const gate = wrapper.find('[data-testid="onboarding-wizard-first-run-gate"]').text()
+    expect(gate).not.toContain('Delivery guard')
+    expect(gate).not.toContain('Not triggered')
+    // The readiness check is still shown: it is a real pre-run check.
+    expect(gate).toContain('Readiness check: Passed')
   })
 
   it('shows a blocked readiness gate when the run record is not runnable', () => {
@@ -232,7 +245,7 @@ describe('FirstRunFastPath - terminal outcomes', () => {
     })
 
     expect(wrapper.find('[data-testid="onboarding-wizard-first-run-gate"]').text()).toContain(
-      'Readiness: Blocked',
+      'Readiness check: Blocked',
     )
   })
 

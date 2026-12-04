@@ -122,9 +122,13 @@
                 <span class="font-medium">{{ $t('views.OnboardingWizard.first_run_readiness_gate') }}:</span>
                 {{ readinessRunnable ? $t('views.OnboardingWizard.first_run_gate_passed') : $t('views.OnboardingWizard.first_run_gate_blocked') }}
               </p>
-              <p class="mt-1">
+              <!-- FAR-2885 (Markie claim boundary): ``gate_fired`` is the
+                   delivery/idempotency marker, not a policy gate. Show the
+                   row ONLY when it fired; a first run must never read "Not
+                   triggered", and the row is not a check the user passed. -->
+              <p v-if="runRecord?.gate_fired" class="mt-1">
                 <span class="font-medium">{{ $t('views.OnboardingWizard.first_run_runtime_gate') }}:</span>
-                {{ runRecord?.gate_fired ? $t('views.OnboardingWizard.first_run_gate_fired') : $t('views.OnboardingWizard.first_run_gate_not_fired') }}
+                {{ $t('views.OnboardingWizard.first_run_gate_fired') }}
               </p>
               <ul v-if="guardrailEntries.length > 0" class="mt-1 list-disc space-y-1 pl-5 text-muted-foreground">
                 <li v-for="[name, count] in guardrailEntries" :key="name">{{ name }}: {{ count }}</li>
