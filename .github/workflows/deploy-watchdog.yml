@@ -20,7 +20,7 @@ name: "Deploy: Staleness Watchdog"
 # Division of labour with deploy-staleness-check.yml (independent cron; both
 # must exist):
 #   - deploy-staleness-check.yml = app-level VISIBILITY (hourly): reads the
-#     app's /api/v1/deployment build SHA vs origin/main; 10h grace; escalates
+#     app's /api/v1/deployment build SHA vs origin/main; 12h grace; escalates
 #     with ::error:: once staleness exceeds the grace window. It does NOT
 #     heal.
 #   - deploy-watchdog.yml (this file) = fly-level SELF-HEAL (hourly): compares
@@ -115,10 +115,11 @@ jobs:
           # in the script the scalar stays a plain literal, so future comment
           # growth cannot silently break the workflow again.
           REPO: ${{ github.repository }}
-          # Shared staleness grace (10h default: one throttle period of headroom
-          # above a ~4-6h normal delivery cycle). Keep this in step with
+          # Shared staleness grace (12h default: one full six-hourly schedule
+          # period above a normal delivery cycle, plus a multi-hour pipeline and
+          # retry headroom). Keep this in step with
           # deploy_health.GRACE_HOURS_DEFAULT and deploy-staleness-check.yml.
-          GRACE_HOURS: ${{ vars.STALENESS_GRACE_HOURS || 10 }}
+          GRACE_HOURS: ${{ vars.STALENESS_GRACE_HOURS || 12 }}
         run: |
           set -o pipefail
 
@@ -576,7 +577,7 @@ jobs:
               "Production was behind origin/main and the watchdog re-dispatched deploy.yml, but it could not evaluate the deploy failure streak locally. It is not escalating; check the deploy run if production stays stale."
           else
             # Not escalating: the self-heal path worked. A later in-sync tick
-            # (or the staleness check's 10h grace) covers a deploy that fails
+            # (or the staleness check's 12h grace) covers a deploy that fails
             # after this dispatch, and the recovery email is accurate because
             # it carries the measured detail rather than claiming prod is current.
             emit_verdict "true" "the deploy watchdog re-dispatched deploy.yml" \

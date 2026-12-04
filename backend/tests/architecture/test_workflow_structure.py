@@ -2333,6 +2333,99 @@ def test_deploy_throttle_declares_and_emits_last_deploy_on_every_branch() -> Non
     assert not violations, "deploy.yml throttle does not emit last_deploy on every branch:\n" + "\n".join(violations)
 
 
+def test_deploy_throttle_targets_the_resolved_run_sha_not_github_sha() -> None:
+    """A manual RC dispatch deploys ``release_sha``, so the SHA gate must use run_sha.
+
+    ``github.sha`` is only the dispatch ref's HEAD (usually main). When a manual
+    RC dispatch supplies ``release_sha``, the deploy target is that SHA, resolved
+    once by the run_identity step as ``run_sha``. Comparing production against
+    ``github.sha`` reports a spurious ``up_to_date`` (and skips the RC deploy)
+    whenever the dispatch ref already matches production.
+    """
+    env = _step_named(DEPLOY_YML, THROTTLE_CHECK_STEP).get("env") or {}
+    target = env.get("TARGET_SHA")
+    assert target == "${{ steps.run_identity.outputs.run_sha }}", f"TARGET_SHA must be the resolved run SHA (release_sha when supplied), got {target!r}"
+
+
+def test_deploy_throttle_ignores_a_non_sha_healthz_version_fallback() -> None:
+    """The healthz fallback returns a semver version, never a commit SHA.
+
+    ``ReadinessResponse.version`` is semver (e.g. ``0.3.335``), so accepting it as
+    ``PROD_SHA`` makes it impossible to ever match ``TARGET_SHA``: an unreadable
+    ``/api/v1/deployment`` would look like "production is behind" and silently
+    redeploy instead of failing loud. Only a SHA-shaped value may be used.
+    """
+    script = _throttle_script()
+    assert 'get("version")' in script, "the healthz fallback must read ReadinessResponse.version"
+    assert 'PROD_HEALTH_VERSION="$(printf' in script, "the version must be captured before any SHA-shape check"
+    assert "grep -Eq '^[0-9a-fA-F]{7,40}$'" in script, "the version fallback must be gated on a commit-SHA shape"
+    assert 'PROD_SHA="$PROD_HEALTH_VERSION"' in script, "only the shape-checked version may populate PROD_SHA"
+
+
+def test_deploy_throttle_sha_gate_skips_when_production_matches_the_target() -> None:
+    """The SHA gate must skip a no-op tick with ``skip_reason=up_to_date``.
+
+    The six-hourly schedule fires whether or not main moved; a production that
+    already runs the target commit must cost seconds, not a full pipeline. Pin
+    the comparison and the emitted outputs so a future edit cannot turn the
+    primary "is there work?" decision back into a silent full run (or a false
+    deploy).
+    """
+    script = _throttle_script()
+    assert 'if [ "$PROD_SHA" = "$TARGET_SHA" ]; then' in script, "the SHA gate must compare production against the target commit"
+    up_to_date = script.split('if [ "$PROD_SHA" = "$TARGET_SHA" ]; then', 1)[1].split("fi", 1)[0]
+    for emitted in ('echo "should_deploy=false"', 'echo "deployed=false"', 'echo "skip_reason=up_to_date"'):
+        assert emitted in up_to_date, f"the up_to_date branch must emit {emitted!r}"
+    assert "exit 0" in up_to_date, "an up_to_date tick must exit 0 (a successful no-op)"
+
+
+def test_deploy_throttle_sha_gate_fails_loud_when_a_sha_is_unreadable() -> None:
+    """An unreadable production/target SHA must FAIL the gate, never skip silently.
+
+    A deploy workflow that concludes success without deploying is the worst
+    failure mode (FAR-528 lineage): a silent skip on an unreadable SHA would
+    starve production while every run stays green. Pin the ::error:: and the
+    non-zero exit.
+    """
+    script = _throttle_script()
+    assert 'if [ -z "$PROD_SHA" ] || [ -z "$TARGET_SHA" ]; then' in script, "the gate must fail on EITHER SHA being empty"
+    unreadable = script.split('if [ -z "$PROD_SHA" ] || [ -z "$TARGET_SHA" ]; then', 1)[1].split("fi", 1)[0]
+    assert "::error::" in unreadable, "an unreadable SHA must emit ::error::"
+    assert "exit 1" in unreadable, "an unreadable SHA must fail the step loudly (exit 1), never skip"
+
+
+def test_deploy_throttle_interval_is_clamped_below_the_schedule_period() -> None:
+    """The secondary interval rate-limit must be clamped below the schedule period.
+
+    The repo variable ``DEPLOY_INTERVAL_HOURS`` can be set ABOVE the six-hourly
+    schedule period (it was 8h when the schedule landed). An interval >= the
+    period makes the throttle skip every other tick and pushes the real cadence
+    to ~12h, beyond the staleness grace - silently restoring the starvation the
+    schedule exists to prevent. The clamp must derive from the schedule period,
+    not a hard-coded 5, so it cannot drift if the cron changes.
+    """
+    script = _throttle_script()
+    assert "SCHEDULE_PERIOD_HOURS=6" in script, "the throttle must declare the schedule period it clamps against"
+    assert 'if [ "$INTERVAL_HOURS" -gt $((SCHEDULE_PERIOD_HOURS - 1)) ]; then' in script, "the interval must be clamped below the schedule period"
+    assert "INTERVAL_HOURS=$((SCHEDULE_PERIOD_HOURS - 1))" in script, "the clamp must set the effective interval below the period"
+
+
+def test_deploy_throttle_status_distinguishes_up_to_date_from_throttled() -> None:
+    """An up_to_date skip must not surface as 'THROTTLED - NO DEPLOY'.
+
+    Production already matching the target is not a throttle, so the status job
+    name and summary must name the up_to_date case separately while keeping the
+    throttle marker for the genuine throttle reasons.
+    """
+    display_name = str((_deploy_jobs().get("deploy-throttle-status") or {}).get("name") or "")
+    assert "skip_reason == 'up_to_date'" in display_name, "the status job name must branch on the up_to_date skip reason"
+    assert "UP TO DATE" in display_name, "the status job name must label an up_to_date skip"
+    assert "THROTTLED - NO DEPLOY" in display_name, "the genuine throttle reasons must keep the throttle marker"
+    summary = str(_step_named(DEPLOY_YML, "Write throttle/deploy summary annotation").get("run") or "")
+    assert 'if [ "$SKIP_REASON" = "up_to_date" ]; then' in summary, "the summary must branch on up_to_date"
+    assert "UP TO DATE — NO DEPLOYMENT PERFORMED" in summary, "the summary annotation must not call an up_to_date skip throttled"
+
+
 def test_production_deploy_is_unreachable_with_deployed_false() -> None:
     """`deploy-production` must be hard-gated on `deployed == 'true'`.
 

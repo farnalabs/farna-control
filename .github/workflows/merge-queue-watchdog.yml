@@ -29,7 +29,7 @@ name: "Merge: Queue Watchdog"
 #      can legitimately have an unstarted job (queue waiting on event-gate's
 #      CHAIN_READY_AT sleep), and cancelling it would destroy good queue work.
 #   2. Re-arm the queue when no run is in progress/queued and the last
-#      completed run is older than the hourly cron's recovery window. A
+#      completed run is older than the watchdog's re-arm window. A
 #      quiet-but-healthy repo must NOT be re-armed repeatedly;
 #      the threshold adds no load relative to design intent and is self-limiting
 #      (a dispatched run becomes in-progress/queued, blocking the next tick).
@@ -47,7 +47,7 @@ name: "Merge: Queue Watchdog"
 #      alive FOR RE-ARM PURPOSES (#2) - it just must no longer suppress the
 #      stall alert.
 #   4. Escalate on a zero-merge window: fire when NO PR has merged at all
-#      for > 90 min AND either (a) approved PRs wait in a CLEAN or UNSTABLE
+#      for > 240 min AND either (a) approved PRs wait in a CLEAN or UNSTABLE
 #      merge state — UNSTABLE is GitHub's state for non-passing checks, i.e.
 #      approved-but-red-CI, which is exactly the FAR-1843 shape; a
 #      CLEAN-only selector reads 0 during that outage because red-CI PRs
@@ -83,8 +83,9 @@ name: "Merge: Queue Watchdog"
 on:
   schedule:
     # Fallback poller (not a primary trigger): every 2 hours at :22 - up to ~2h
-    # detection latency is accepted because the merge queue itself is hourly (:07),
-    # so a faster out-of-band sweep buys nothing (FAR-2369, breadth over speed).
+    # detection latency is accepted because the merge queue itself is two-hourly
+    # (:07), so a faster out-of-band sweep buys nothing (FAR-2369, breadth over
+    # speed).
     # Off-boundary minutes; dropped ticks remain covered by the escalation below and
     # repository_dispatch, which also gives an on-demand re-arm.
     - cron: "22 */2 * * *"
@@ -234,7 +235,10 @@ jobs:
           LAST_COMPLETED="$(gh run list --repo "$REPO" --workflow "$WORKFLOW" --status completed --limit 1 --json updatedAt 2>/dev/null)" || LAST_COMPLETED="[]"
           LAST_COMPLETED_AGE="$(echo "$LAST_COMPLETED" | python3 -c "$PY_AGE" 2>/dev/null)" || LAST_COMPLETED_AGE="-1"
 
-          REARM_MIN=60   # match merge-queue.yml's hourly cron cadence
+          REARM_MIN=60   # re-arm once the last completed run is an hour old; the
+                         # two-hourly cron (:07) normally beats this :22 watchdog
+                         # to the next tick, so this only fires when a tick was
+                         # dropped or wedged
           ALERT_MIN_STALE=60  # stall threshold: no SUCCESSFUL run for this long
 
           # ---- 3. Decide whether to re-arm ----
@@ -357,11 +361,12 @@ jobs:
           #   5b. open NON-DRAFT PRs await review/CI and NONE is
           #       approved+mergeable — nothing is getting approved.
           # Both require an actual zero-merge window; a quiet repo with no
-          # open non-draft PRs never alerts. Bound: 90 min = six missed
-          #  hourly queue passes — long enough to absorb a burst of
-          # queue-cancelling merges elsewhere, short enough that a multi-hour
-          # starvation is always visible.
-          ZERO_MERGE_MIN=90
+          # open non-draft PRs never alerts. Bound: 240 min = two missed
+          #  two-hourly queue passes — with a 120-min queue interval a 90-min
+          # window would fire between healthy ticks; two full intervals absorb a
+          # burst of queue-cancelling merges elsewhere while still making a
+          # multi-hour starvation visible.
+          ZERO_MERGE_MIN=240
           MERGEABLE_WAITING="$(echo "$OPEN_PRS" | jq '[.[] | select(.reviewDecision == "APPROVED") | select(.mergeStateStatus == "CLEAN" or .mergeStateStatus == "UNSTABLE")] | length' 2>/dev/null)" || MERGEABLE_WAITING="0"
            case "$MERGEABLE_WAITING" in
              ''|*[!0-9]*) MERGEABLE_WAITING="0" ;;
