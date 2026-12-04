@@ -362,18 +362,15 @@ async def change_password(
 
 # ── User-level Assistant Skills ────────────────────────────────────────────
 #
-# FAR-2993: every ``/me/assistant/*`` route carries the plan-only
-# ``require_feature("assistant")`` gate. The router's ``permission_gated_router``
-# only attaches ``assistant.use`` to mutating methods, so without this a READ
-# would stay reachable for any authenticated viewer even though the assistant is
-# hard-disabled for Alpha.
-
 # FAR-2993: the Assistant is out of scope for Alpha. ``me_router`` also serves
 # non-assistant routes, so the flag cannot be a router-level dependency; every
 # /me/assistant route below carries ``require_feature("assistant")`` itself
 # (reads included), so the surface answers 402 even for an authenticated
-# principal while the flag (default-OFF) is off. The gate is plan-only: an org
-# ``feature_overrides`` row cannot re-enable the assistant.
+# principal while the flag (default-OFF) is off. The router's
+# ``permission_gated_router`` only attaches ``assistant.use`` to mutating
+# methods, so without the feature gate a READ would stay open. The gate is
+# plan-only, and the flag is hard-disabled (no licence or org override can
+# re-enable it).
 
 
 # FAR-2682: deliberate JWT-only route. User-owned content keyed on the calling
