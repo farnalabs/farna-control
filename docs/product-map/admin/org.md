@@ -25,7 +25,7 @@ bdd:
   - backend/tests/bdd/features/organisation/org_deletion.feature
 depends-on:
   - feat-teams
-status: partial
+status: covered
 ---
 
 # Organization Settings
@@ -94,7 +94,7 @@ kill-switch, authorization enforcement).
       (`frontend/src/manifest.yaml` testids). The page intentionally has no
       self-service organization-delete action: active-org deletion is refused by
       every self-service API route (403, FAR-2225)
-      <!-- behaviour: org-08 | tests: none -->
+      <!-- behaviour: org-08 | tests: frontend/src/__tests__/AdminOrgSettingsView.spec.ts::renders the organisation info section, frontend/src/__tests__/AdminOrgSettingsView.spec.ts::renders the data export section, frontend/src/__tests__/AdminOrgSettingsView.spec.ts::exports the organisation data and offers download and re-export, frontend/src/__tests__/AdminOrgSettingsView.spec.ts::renders a toggle row for each org-settable feature flag, frontend/src/__tests__/AdminOrgSettingsView.spec.ts::does not render an organisation delete action -->
 - [x] Self-service org profile (`GET`/`PUT /api/v1/admin/org` in
       `api/routes/admin.py`): admins read and rename the org (slug immutable -
       `test_update_org_ignores_slug_changes`) and regenerate the org API key
@@ -131,6 +131,11 @@ behavior is covered by the citations above.
 
 ## QA History
 
+- 2026-12-04: **Improve Architecture product-map walk** - bound `org-08` to its
+  proving frontend tests in `AdminOrgSettingsView.spec.ts` (organisation info,
+  data export, org feature-flag toggles, and the deliberate absence of a
+  self-service delete action). No product behaviour changed; the shrink-only
+  baseline and generated unbound report were regenerated.
 - 2026-11-25: **Improve Architecture product-map walk** - bound the two
   member-facing org settings reads to focused tests in
   `backend/tests/unit/api/test_org_settings_routes.py`: the display-currency
