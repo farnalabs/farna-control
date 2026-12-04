@@ -1573,19 +1573,38 @@ def test_list_messages_unexpected_error_returns_500(client: TestClient) -> None:
 
 
 def test_list_sessions_sqlalchemy_error_returns_503(client: TestClient) -> None:
-    """GET /sessions returns 503 on SQLAlchemyError."""
+    """GET /sessions returns 503 on SQLAlchemyError.
+
+    The assistant feature gate (FAR-2993) runs first and reads the org override
+    through ``get_organisation``. Patch that read so the whole ``execute`` double
+    can raise for the ROUTE read: otherwise the gate catches the same
+    SQLAlchemyError and fails closed with 402 instead of reaching the route.
+    The org enabling ``assistant`` keeps this test about the route's 503 path.
+    """
     client.mock_session.execute = AsyncMock(side_effect=SQLAlchemyError("db down"))  # type: ignore[attr-defined]
-    with patch("farna.api.routes.assistant.set_rls_org", new_callable=AsyncMock):
+    org = SimpleNamespace(settings_json={"feature_overrides": {"assistant": True}})
+    with (
+        patch("farna.db.crud.organisation.get_organisation", AsyncMock(return_value=org)),
+        patch("farna.api.routes.assistant.set_rls_org", new_callable=AsyncMock),
+    ):
         resp = client.get("/api/v1/assistant/sessions")
     assert resp.status_code == 503
 
 
 def test_get_session_sqlalchemy_error_returns_503(client: TestClient) -> None:
-    """GET /sessions/{id} returns 503 on SQLAlchemyError."""
+    """GET /sessions/{id} returns 503 on SQLAlchemyError.
+
+    The org override keeps the feature gate from consuming the raising
+    ``execute`` double (see the sibling list test).
+    """
     chat_session = _owned_chat_session()
     client.mock_session.get = AsyncMock(return_value=chat_session)  # type: ignore[attr-defined]
     client.mock_session.execute = AsyncMock(side_effect=SQLAlchemyError("db down"))  # type: ignore[attr-defined]
-    with patch("farna.api.routes.assistant.set_rls_org", new_callable=AsyncMock):
+    org = SimpleNamespace(settings_json={"feature_overrides": {"assistant": True}})
+    with (
+        patch("farna.db.crud.organisation.get_organisation", AsyncMock(return_value=org)),
+        patch("farna.api.routes.assistant.set_rls_org", new_callable=AsyncMock),
+    ):
         resp = client.get(f"/api/v1/assistant/sessions/{chat_session.id}")
     assert resp.status_code == 503
 

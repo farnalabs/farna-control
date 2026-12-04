@@ -7,6 +7,7 @@ fallback which must only apply when no model was resolved.
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -89,8 +90,14 @@ def client():
 
     app.dependency_overrides[get_db_session] = _override_get_db_session
 
+    # FAR-2993: the assistant API is feature-gated and default-OFF for Alpha.
+    # These tests exercise provider/model resolution, so enable the feature via
+    # an explicit org override (the only path that turns a default-off flag on).
+    org = SimpleNamespace(settings_json={"feature_overrides": {"assistant": True}})
+
     try:
-        yield TestClient(app)
+        with patch("farna.db.crud.organisation.get_organisation", AsyncMock(return_value=org)):
+            yield TestClient(app)
     finally:
         app.dependency_overrides.clear()
 

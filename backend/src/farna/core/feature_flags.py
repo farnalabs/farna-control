@@ -335,6 +335,15 @@ DEFAULT_OFF_FLAGS: frozenset[str] = frozenset(
         "autonomy_gating",
         "mcp_human_linked_hitl_authority",
         "system_maps",
+        # FAR-2993: the Assistant is out of scope for Alpha and must be totally
+        # disabled. It is a behaviour flag with no entitlement covering it, so
+        # ``_refresh`` would otherwise resolve it ACTIVE by default (a
+        # community flag with no entitlement is on unless switched off) and the
+        # API would stay reachable even with the routes hidden in the UI.
+        # Default-OFF here means only an explicit system-admin override (org
+        # ``feature_overrides`` / ``set_override``) can turn it on; it stays
+        # ``org_admin_settable=False`` so an org admin cannot re-enable it.
+        "assistant",
     }
 )
 
