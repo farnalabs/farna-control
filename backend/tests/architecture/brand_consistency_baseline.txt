@@ -705,6 +705,7 @@ docs/operations/bundled-runner-rented-compute.md	8
 docs/operations/far-1511-worker-event-loop-stalls.md	2
 docs/operations/far-1524-pg-connection-drops.md	1
 docs/operations/self-hosted-admin.md	9
+docs/operations/upgrade-rehearsal.md	6
 docs/plugin-api.md	17
 docs/product-map/README.md	5
 docs/product-map/admin/plugins.md	2
