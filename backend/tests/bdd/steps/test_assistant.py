@@ -1139,7 +1139,7 @@ def check_assistant_access(request, ctx) -> None:
     engine db double and the permission-mode seams are the scenario's own
     mocks, not invented new pieces.
     """
-    from farna.api.dependencies import get_db_session
+    from farna.api.dependencies import get_db_session, get_plan_context
     from farna.api.main import app
     from farna.api.routes import assistant as assistant_routes
 
@@ -1165,6 +1165,16 @@ def check_assistant_access(request, ctx) -> None:
 
         engine_db_overrides = _auth_overrides("admin")
         engine_db_overrides[get_db_session] = _override_session
+
+        # FAR-2993: the assistant API is gated behind a plan-only (default-OFF)
+        # feature flag. The Background enables the assistant in its config, so
+        # enable it on the plan too; otherwise the route answers 402 before the
+        # stream preamble can exercise the missing-API-key path this scenario
+        # exists to pin.
+        plan = MagicMock()
+        plan.feature_enabled.return_value = True
+        engine_db_overrides[get_plan_context] = lambda: plan
+
         saved = {key: app.dependency_overrides.get(key, _MISSING) for key in engine_db_overrides}
         app.dependency_overrides.update(engine_db_overrides)
 
