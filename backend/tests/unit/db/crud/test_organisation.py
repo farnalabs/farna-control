@@ -8,6 +8,7 @@ Tests for:
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -223,3 +224,21 @@ class TestSeedEvidenceRedactionCatchAll:
             pytest.raises(RuntimeError, match="seed failed"),
         ):
             await create_organisation(session, name="Doomed Org", slug="doomed-org")
+
+    @pytest.mark.asyncio
+    async def test_create_organisation_reraises_cancellation_from_the_system_schema_seed(self) -> None:
+        # Cancellation is not a best-effort seed failure: it must propagate so
+        # the surrounding task can unwind instead of the seed being swallowed.
+        session = AsyncMock()
+        session.add = MagicMock()  # sync call — not awaitable
+
+        with (
+            patch("farna.db.crud.organisation.set_rls_org", new=AsyncMock()),
+            patch("farna.db.crud.organisation._seed_evidence_redaction_catch_all", new=AsyncMock()),
+            patch(
+                "farna.db.crud.organisation.seed_system_schemas",
+                new=AsyncMock(side_effect=asyncio.CancelledError()),
+            ),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await create_organisation(session, name="Cancelled Org", slug="cancelled-org", created_by=uuid.uuid4())

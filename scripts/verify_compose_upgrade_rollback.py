@@ -289,9 +289,9 @@ _READY_MINIMUM_WAIT_SECONDS = 300
 #: Env-file entry the optional API rehearsal logs in as. The bundled
 #: ``init-env.sh`` does not write it, so ``--seed-api-state`` requires the
 #: operator to add one ``FARNA_CONTROL_USERS=<admin email>:<password>`` entry.
-#: The email must be ``admin``/``admin@modulo.run``: the boot seeder grants the
-#: ``admin`` org role only to those two (db/seed.py::seed_modulo_user), and the
-#: rehearsal's writes need it.
+#: The email must be one of the two built-in admin principals the boot seeder
+#: grants the ``admin`` org role to (see ``db/seed.py``), and the rehearsal's
+#: writes need that role.
 _SEED_USERS_ENV = "FARNA_CONTROL_USERS"
 
 #: Readiness checks the upgrade rehearsal requires to report ``ok`` in the
@@ -1114,7 +1114,7 @@ class Matrix:
         _status, me = self._api_json("api-me", "GET", "/api/v1/auth/me", token=token)
         role = (me or {}).get("org_role")
         if role != "admin":
-            raise ValidationError(f"--seed-api-state needs an admin principal, but {email!r} resolved to org_role {role!r}; use admin@modulo.run in {_SEED_USERS_ENV} (the boot seeder grants admin only to admin/admin@modulo.run)")
+            raise ValidationError(f"--seed-api-state needs an admin principal, but {email!r} resolved to org_role {role!r}; use a built-in admin principal in {_SEED_USERS_ENV} (the boot seeder grants admin only to its built-in admin accounts)")
         return email, role, token
 
     def _create_rehearsal_schema(self, token: str) -> str:

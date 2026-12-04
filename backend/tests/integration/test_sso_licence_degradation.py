@@ -516,16 +516,40 @@ async def test_caller_supplied_org_cannot_redirect_the_tenant(sso_client: AsyncC
     await _make_only_login_active_org(db_engine, org_id)
 
     attacker_org = str(uuid.uuid4())
-    variants = [
-        ({"org_id": attacker_org, "slug": "attacker"}, {}),
-        ({}, {"X-Org-Id": attacker_org, "X-Organisation-Id": attacker_org, "X-Organisation-Slug": "attacker"}),
-        ({"org_id": attacker_org}, {"X-Org-Id": attacker_org}),
+    # A caller-supplied tenant hint in the QUERY is not part of the documented
+    # contract, so the strict query-parameter guard (FAR-2957) rejects it
+    # outright (422) - an even stronger guarantee than silently ignoring it.
+    query_variants = [
+        {"org_id": attacker_org, "slug": "attacker"},
+        {"org_id": attacker_org},
     ]
-    for params, headers in variants:
-        resp = await sso_client.get("/api/v1/auth/sso/providers", params=params, headers=headers)
+    for params in query_variants:
+        resp = await sso_client.get("/api/v1/auth/sso/providers", params=params)
+        assert resp.status_code == 422, resp.text
+        detail = resp.json()["detail"]
+        for name in params:
+            assert f"query.{name}: Extra inputs are not permitted" in detail, resp.text
+
+    # A query hint combined with a header hint is still rejected on the query.
+    combined = await sso_client.get(
+        "/api/v1/auth/sso/providers",
+        params={"org_id": attacker_org},
+        headers={"X-Org-Id": attacker_org},
+    )
+    assert combined.status_code == 422, combined.text
+    assert "query.org_id: Extra inputs are not permitted" in combined.json()["detail"]
+
+    # The same hint in a HEADER is not a documented input either; the trusted
+    # tenant is DERIVED, so the request still succeeds and returns the
+    # DB-derived org's provider. If caller input were honoured the attacker
+    # slug/UUID has no provider -> empty list.
+    header_variants = [
+        {"X-Org-Id": attacker_org, "X-Organisation-Id": attacker_org, "X-Organisation-Slug": "attacker"},
+        {},
+    ]
+    for headers in header_variants:
+        resp = await sso_client.get("/api/v1/auth/sso/providers", headers=headers)
         assert resp.status_code == 200, resp.text
-        # Still the DB-derived org's provider. If caller input were honoured the
-        # attacker slug/UUID has no provider -> empty list.
         assert provider_id in {p["provider_id"] for p in resp.json()["oidc"]}, resp.text
 
 

@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from farna.api.middleware.correlation_id import CorrelationIdMiddleware
-from farna.api.middleware.query_guard import RejectNullByteQueryMiddleware, _carries_null_byte
+from farna.api.middleware.query_guard import RejectNullByteQueryMiddleware, _carries_null_byte, query_guard_would_reject
 from farna.api.models.problem import ProblemDetail, ProblemType
 
 # ---------------------------------------------------------------------------
@@ -45,6 +45,12 @@ def test_a_double_encoded_nul_is_not_a_nul() -> None:
     # %2500 decodes to the literal text "%00", not a NUL byte, so rejecting it
     # would reject a legitimate (if odd) value.
     assert _carries_null_byte(b"a=%2500b") is False
+
+
+def test_the_guard_predicate_ignores_a_non_http_scope() -> None:
+    # The WebSocket handshake and other non-HTTP scopes are not request shapes,
+    # so the authentication-ordering guard must never believe this guard fires.
+    assert query_guard_would_reject({"type": "websocket", "query_string": b"a=%00"}) is False
 
 
 # ---------------------------------------------------------------------------

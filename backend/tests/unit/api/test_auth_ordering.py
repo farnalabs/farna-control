@@ -134,6 +134,69 @@ def test_unauthenticated_undecodable_bearer_is_refused_with_401() -> None:
     assert response.json()["detail"] == "Invalid or expired token"
 
 
+def test_a_shape_refusal_with_an_undecodable_bearer_is_401_from_the_guard() -> None:
+    """With a pre-routing shape refusal present, the guard decodes the Bearer itself.
+
+    ``page=0`` alone is answered by the route dependency, but a NUL query makes
+    the authentication-ordering guard the responder, so an undecodable Bearer is
+    refused here with the same ``Invalid or expired token`` wording.
+    """
+    response = TestClient(app).get(
+        "/api/v1/pipelines?cursor=%00",
+        headers={"Authorization": "Bearer not-a-jwt"},
+    )
+
+    assert response.status_code == 401, response.text
+    assert response.json()["detail"] == "Invalid or expired token"
+
+
+def test_a_non_bearer_scheme_is_refused_as_unauthenticated() -> None:
+    """HTTPBearer is the only accepted scheme, so Basic is unauthenticated."""
+    response = TestClient(app).get(
+        "/api/v1/pipelines?cursor=%00",
+        headers={"Authorization": "Basic dXNlcjpwYXNz"},
+    )
+
+    assert response.status_code == 401, response.text
+    assert response.json()["detail"] == "Not authenticated"
+
+
+def test_an_empty_bearer_credential_is_refused_as_unauthenticated() -> None:
+    """A Bearer scheme with no token presents no credential."""
+    response = TestClient(app).get(
+        "/api/v1/pipelines?cursor=%00",
+        headers={"Authorization": "Bearer "},
+    )
+
+    assert response.status_code == 401, response.text
+    assert response.json()["detail"] == "Not authenticated"
+
+
+def test_an_api_key_credential_is_left_to_the_route_dependency(authenticated_app: TestClient) -> None:
+    """An ``mk_`` key needs the database, so the guard passes it to the route."""
+    response = authenticated_app.get(
+        "/api/v1/pipelines?nonsense=1",
+        headers={"Authorization": "Bearer mk_livekey"},
+    )
+
+    assert response.status_code == 422, response.text
+    assert "query.nonsense" in response.json()["detail"]
+
+
+def test_a_non_api_path_is_not_answered_by_the_auth_guard() -> None:
+    """A shape refusal on a non-API path belongs to the shape guard, not auth."""
+    response = TestClient(app).get("/healthz?cursor=%00")
+
+    assert response.status_code != 401, response.text
+
+
+def test_an_options_request_is_not_answered_by_the_auth_guard() -> None:
+    """CORS preflight is not an authenticated request; the guard passes it on."""
+    response = TestClient(app).request("OPTIONS", "/api/v1/pipelines?cursor=%00")
+
+    assert response.status_code != 401, response.text
+
+
 def test_unauthenticated_request_carries_the_correlation_id() -> None:
     """The refusal is rendered inside CorrelationIdMiddleware, like every error."""
     response = TestClient(app).get("/api/v1/pipelines?cursor=%00")

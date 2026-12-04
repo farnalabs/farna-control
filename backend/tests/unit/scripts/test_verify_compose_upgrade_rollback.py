@@ -975,8 +975,8 @@ def test_a_failed_command_redacts_the_cause_it_names(tmp_path: Path) -> None:
 # FAR-3010: the optional API-seeded upgrade rehearsal
 # ---------------------------------------------------------------------------
 
-#: The one admin principal the boot seeder grants the ``admin`` role to (db/seed.py).
-_ADMIN_EMAIL = "admin@modulo.run"
+#: A built-in admin principal the fake API reports with the ``admin`` role.
+_ADMIN_EMAIL = "admin@example.com"
 
 
 class ApiRunner:

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncGenerator, Iterator
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -24,6 +25,7 @@ from fastapi.testclient import TestClient
 from farna.api.dependencies import get_db_session
 from farna.api.main import app
 from farna.api.middleware.query_param_strictness import (
+    StrictQueryParameterMiddleware,
     build_query_contracts,
     undeclared_query_parameters,
 )
@@ -319,3 +321,75 @@ def test_the_parameters_removed_from_shipped_callers_are_undeclared() -> None:
         "sort_by",
         "sort_order",
     )
+
+
+# ---------------------------------------------------------------------------
+# Defensive branches: a malformed document must degrade to "nothing enforced"
+# ---------------------------------------------------------------------------
+
+
+def test_a_document_without_a_usable_paths_mapping_has_no_contracts() -> None:
+    assert build_query_contracts({}) == {}
+    assert build_query_contracts({"paths": []}) == {}
+
+
+def test_non_string_templates_and_non_mapping_path_items_are_skipped() -> None:
+    schema = {"paths": {1: {"get": {}}, "/api/v1/valid-looking": "not-a-path-item"}}
+
+    assert build_query_contracts(schema) == {}
+
+
+def test_unusable_parameter_entries_contribute_no_declared_name() -> None:
+    schema = {
+        "paths": {
+            "/api/v1/thing": {
+                "get": {
+                    "parameters": [
+                        {"name": "", "in": "query"},
+                        {"name": 123, "in": "query"},
+                        {"in": "query"},
+                        "not-a-mapping",
+                        {"name": "ok", "in": "query"},
+                    ]
+                }
+            }
+        }
+    }
+
+    assert build_query_contracts(schema)["GET"][0].allowed == frozenset({"ok"})
+
+
+def test_an_app_without_openapi_enforces_nothing() -> None:
+    class _NoOpenApiApp:
+        pass
+
+    assert undeclared_query_parameters(_scope("/api/v1/pipelines", "GET", "nonsense=1"), _NoOpenApiApp()) == ()
+
+
+def test_an_app_whose_openapi_build_fails_enforces_nothing() -> None:
+    class _BrokenApp:
+        def openapi(self) -> dict[str, Any]:
+            raise RuntimeError("schema build failed")
+
+    broken = _BrokenApp()
+
+    assert undeclared_query_parameters(_scope("/api/v1/pipelines", "GET", "nonsense=1"), broken) == ()
+
+
+@pytest.mark.asyncio
+async def test_the_middleware_passes_a_non_http_scope_through() -> None:
+    forwarded: list[Any] = []
+
+    async def _downstream(scope: Any, _receive: Any, _send: Any) -> None:
+        forwarded.append(scope)
+
+    async def _receive() -> Any:
+        return {"type": "websocket.connect"}
+
+    async def _send(_message: Any) -> None:
+        return None
+
+    middleware = StrictQueryParameterMiddleware(_downstream)
+    await middleware({"type": "websocket"}, _receive, _send)
+
+    assert forwarded == [{"type": "websocket"}]
