@@ -59,6 +59,7 @@ from farna.core.team_visibility import install_visible_to_viewer
 from farna.core.workflow_import_export import BUNDLE_FORMAT_VERSION, materialize_import, resolve_connector_type
 from farna.db.models.agent import Agent
 from farna.db.models.collection_install import CollectionInstall, CollectionInstallEntity
+from farna.db.models.eval import EVAL_TYPE_VALUES, Eval
 from farna.db.models.library_primitive import LibraryPrimitive
 from farna.db.models.organisation import Organisation
 from farna.db.models.schema import Schema, SchemaVersion
@@ -74,6 +75,9 @@ __all__ = [
     "agent_entity_fingerprint",
     "collect_trigger_declarations",
     "compute_entity_fingerprint",
+    "create_eval_from_pin",
+    "eval_pin_definition",
+    "eval_pin_name",
     "install_collection",
     "install_collection_batch",
     "install_library_item",
@@ -91,7 +95,12 @@ logger = logging.getLogger(__name__)
 # resolved by trying each namespace in this fixed order and taking the FIRST
 # type whose namespace contains the slug; a version mismatch on a hit fails
 # loudly rather than falling through to a later type.
-_PIN_TYPE_ORDER: tuple[str, ...] = ("schema", "agent", "workflow", "pipeline_template")
+#
+# FAR-2971: ``eval`` is last. An eval is a non-entry definition and a slug
+# collision with an installable entity would otherwise shadow the entity; the
+# pinned eval's content is materialised separately (it needs the installed
+# pipeline id), so it never participates in bundle assembly.
+_PIN_TYPE_ORDER: tuple[str, ...] = ("schema", "agent", "workflow", "pipeline_template", "eval")
 
 # Sources whose primitives are visible to EVERY organisation via the
 # library_service resolver (ADR 032 §4): built-in primitives come from the
@@ -983,6 +992,122 @@ class ConnectorBindingUnresolvedError(CollectionInstallError):
     """
 
 
+# ---------------------------------------------------------------------------
+# FAR-2971: pinned eval definitions
+# ---------------------------------------------------------------------------
+
+# ``Eval.name`` is TEXT in the DB, but a name is a human label rendered in the
+# evals list. The installed eval id is kept in full (that is what makes the name
+# UNIQUE across re-installs and across two pins that share a display name); the
+# human prefix is what gets truncated. This mirrors the evidence index, which
+# labels artefacts with the identifier (``eval-result:<uuid>``) rather than a
+# free-form title.
+_EVAL_NAME_MAX_LENGTH = 255
+
+
+def eval_pin_definition(pin: LibraryPrimitive) -> dict[str, Any]:
+    """Validate and normalise an ``eval`` pin's definition.
+
+    Raises :class:`CollectionInstallError` (refuse-before-write) for a malformed
+    definition rather than letting the DB CHECK produce an opaque IntegrityError.
+    """
+    content = pin.content_json or {}
+    eval_type = content.get("eval_type") or content.get("type")
+    if not isinstance(eval_type, str) or eval_type not in EVAL_TYPE_VALUES:
+        allowed = ", ".join(EVAL_TYPE_VALUES)
+        raise CollectionInstallError(f"Eval pin '{pin.name}' (slug '{pin.slug}') has unsupported eval_type {eval_type!r}; allowed: {allowed}")
+    config = content.get("config_json", content.get("config", {}))
+    if config is None:
+        config = {}
+    if not isinstance(config, dict):
+        raise CollectionInstallError(f"Eval pin '{pin.name}' (slug '{pin.slug}') has non-object config_json")
+    threshold = content.get("pass_threshold")
+    if threshold is not None:
+        if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
+            raise CollectionInstallError(f"Eval pin '{pin.name}' (slug '{pin.slug}') pass_threshold must be a number between 0 and 1")
+        if not 0 <= float(threshold) <= 1:
+            raise CollectionInstallError(f"Eval pin '{pin.name}' (slug '{pin.slug}') pass_threshold must be between 0 and 1")
+        threshold = float(threshold)
+    return {"eval_type": eval_type, "config_json": config, "pass_threshold": threshold}
+
+
+def eval_pin_name(pin_name: str, installed_eval_id: uuid.UUID) -> str:
+    """Name an installed eval by its INSTALLED id (unique), truncating the title.
+
+    Two pins may share a display name (evaluations are named within a pipeline,
+    not globally), so the id is the uniqueness guarantee. The id is never
+    truncated; only the human prefix is, to fit the 255-character label bound.
+    """
+    suffix = f" [{installed_eval_id}]"
+    prefix_budget = max(_EVAL_NAME_MAX_LENGTH - len(suffix), 0)
+    return f"{pin_name[:prefix_budget]}{suffix}"
+
+
+def create_eval_from_pin(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    pipeline_id: uuid.UUID,
+    pin: LibraryPrimitive,
+) -> Eval:
+    """Materialise one pinned eval as a real ``evals`` row on the pipeline.
+
+    The row is scoped to the INSTALLED pipeline (``pipeline_id``), so it runs
+    against the entry that pinned it. No ``PolicyGate`` is created: a gate needs
+    a node binding in the installed graph, which this pin does not carry.
+    """
+    definition = eval_pin_definition(pin)
+    eval_id = uuid.uuid4()
+    row = Eval(
+        id=eval_id,
+        organisation_id=org_id,
+        pipeline_id=pipeline_id,
+        node_id=None,
+        name=eval_pin_name(pin.name, eval_id),
+        account_id=account_id,
+        eval_type=definition["eval_type"],
+        config_json=definition["config_json"],
+        pass_threshold=definition["pass_threshold"],
+    )
+    session.add(row)
+    return row
+
+
+def _materialise_eval_pins(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    pipeline_id: uuid.UUID | None,
+    resolved_pins: list[LibraryPrimitive],
+) -> tuple[list[dict[str, str]], dict[str, str]]:
+    """Create the install's pinned evals and return their entity records/map.
+
+    An eval pin cannot materialise without the installed pipeline it is scoped
+    to, so an eval pin in a bundle that produced no pipeline is refused loudly
+    rather than silently dropped.
+    """
+    eval_pins = [pin for pin in resolved_pins if pin.primitive_type == "eval"]
+    if not eval_pins:
+        return [], {}
+    if pipeline_id is None:
+        raise CollectionInstallError("Collection pins an eval but the install produced no pipeline to bind it to")
+    entities: list[dict[str, str]] = []
+    ids: dict[str, str] = {}
+    for pin in eval_pins:
+        row = create_eval_from_pin(
+            session,
+            org_id=org_id,
+            account_id=account_id,
+            pipeline_id=pipeline_id,
+            pin=pin,
+        )
+        entities.append({"entity_type": "eval", "entity_id": str(row.id)})
+        ids[pin.slug] = str(row.id)
+    return entities, ids
+
+
 @dataclass(frozen=True)
 class LibraryItemInstallResult:
     """Outcome of :func:`install_library_item`.
@@ -1261,6 +1386,10 @@ def _build_bundle_from_pins(
     - ``pipeline_template`` pins → embedded template agents/nodes/edges
       (template agents are materialised as real agents and the template's
       ``agent_index``-referenced graph is emitted as real pipeline nodes)
+    - ``eval`` pins → nothing in the bundle; they are materialised SEPARATELY
+      after the import, because an eval binds to the installed pipeline id
+      (FAR-2971). They are still accepted here so a collection that pins an
+      eval is not refused as an unsupported pin.
 
     Unrecognised pin types are NOT silently dropped — they raise loudly so a
     shipped collection can never install a silently-empty pipeline (ADR 032
@@ -1302,6 +1431,12 @@ def _build_bundle_from_pins(
             _append_pipeline_template_pin(pin, content, agents, graph_nodes, edges, schema_ids_by_slug)
         elif ptype == "agent":
             _append_agent_pin(pin, agents, graph_nodes, schema_ids_by_slug)
+        elif ptype == "eval":
+            # FAR-2971: validated and materialised against the installed
+            # pipeline by ``_materialise_install``; it contributes no bundle
+            # entity. Validating here keeps a malformed eval pin a
+            # refuse-before-any-write error (preflight sees the same failure).
+            eval_pin_definition(pin)
         else:
             raise CollectionInstallError(f"Collection pin '{pin.name}' (slug '{pin.slug}') has unsupported primitive type '{ptype}' for installation")
 
@@ -1939,6 +2074,7 @@ def _map_pin_entity_ids(
     """
     agents_map: dict[str, str] = result.get("agents", {}) or {}
     schemas_map: dict[str, str] = result.get("schemas", {}) or {}
+    eval_map: dict[str, str] = result.get("evals", {}) or {}
     agent_pool, schema_pool = _pin_embed_pools(resolved_pins, agents_map, schemas_map)
 
     out: dict[str, dict[str, list[str]]] = {}
@@ -1953,6 +2089,9 @@ def _map_pin_entity_ids(
             _map_standalone_pin(pin, schemas_map, agents_map, _add)
         elif pin.primitive_type in ("workflow", "pipeline_template"):
             agent_cursor, schema_cursor = _map_embedded_pin_entities(pin, agent_pool, schema_pool, agent_cursor, schema_cursor, _add)
+        elif pin.primitive_type == "eval" and pin.slug in eval_map:
+            # FAR-2971: the pinned eval the install created, keyed by its pin.
+            _add(pin.slug, "eval", eval_map[pin.slug])
     return out
 
 
@@ -2194,6 +2333,9 @@ async def _materialise_install(
     the ``CollectionInstall`` row, the ``materialize_import`` call, entity
     stamping, the entity child rows, the FAR-759 fingerprint snapshot, the
     connector checklist and the install-scoped tier mapping.
+
+    FAR-2971: ``eval`` pins are materialised HERE too (after the import gives us
+    the pipeline id) as real ``evals`` rows bound to that pipeline.
     """
     # Triggers are materialised HERE (after ``materialize_import`` gives us the
     # pipeline id), not by the import engine — pop them so the engine's bundle
@@ -2263,6 +2405,21 @@ async def _materialise_install(
         entities = [*entities, *trigger_entities]
         trigger_ids = [ent["entity_id"] for ent in trigger_entities]
 
+    # FAR-2971: an eval pin is materialised here, after the pipeline exists, as
+    # a real ``evals`` row bound to that pipeline. Its id is recorded on the
+    # pin→entity map so a later upgrade can find (and refuse to silently
+    # recreate) the eval the install created.
+    eval_entities, eval_ids = _materialise_eval_pins(
+        session,
+        org_id=org_id,
+        account_id=created_by,
+        pipeline_id=uuid.UUID(str(pipeline_id_str)) if pipeline_id_str else None,
+        resolved_pins=resolved_pins,
+    )
+    entities = [*entities, *eval_entities]
+    if eval_ids:
+        result["evals"] = eval_ids
+
     # Record entities in collection_install_entity
     _record_entities(session, install_id, entities)
 
@@ -2284,6 +2441,7 @@ async def _materialise_install(
     install.resolved_manifest = {
         "schemas": result.get("schemas", {}),
         "agents": result.get("agents", {}),
+        "evals": result.get("evals", {}),
         "pipeline_id": result.get("pipeline_id"),
         "trigger_ids": trigger_ids,
         "warnings": warnings,

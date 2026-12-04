@@ -1124,7 +1124,7 @@ async def test_collection_upgrade_surfaces_delta_reconciles_and_preserves_modifi
     assert report["available_version"] == "1.1"
     delta = report["delta"]
     assert delta is not None
-    assert set(delta) == {"schemas", "agents", "pipelines"}
+    assert set(delta) == {"schemas", "agents", "evals", "pipelines"}
 
     schema_entries = {e["slug"]: e for e in delta["schemas"]}
     assert schema_entries["input-schema"]["change"] == "changed"

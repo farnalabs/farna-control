@@ -45,9 +45,13 @@ from farna.core.library_service.install import (
     _PIN_TYPE_ORDER,
     _schema_definition_from_content,
     compute_entity_fingerprint,
+    create_eval_from_pin,
+    eval_pin_definition,
+    eval_pin_name,
 )
 from farna.db.models.agent import Agent
 from farna.db.models.collection_install import CollectionInstall
+from farna.db.models.eval import Eval
 from farna.db.models.library_primitive import LibraryPrimitive
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.schema import Schema, SchemaVersion
@@ -55,6 +59,7 @@ from farna.db.soft_delete import include_soft_deleted
 
 __all__ = [
     "CollectionUpgradeError",
+    "EvalPinDriftError",
     "NoUpdateAvailableError",
     "UpgradeInstallNotFoundError",
     "detect_collection_update",
@@ -73,6 +78,16 @@ class UpgradeInstallNotFoundError(CollectionUpgradeError):
 
 class NoUpdateAvailableError(CollectionUpgradeError):
     """Raised when an upgrade is requested but no newer published version exists."""
+
+
+class EvalPinDriftError(CollectionUpgradeError):
+    """The eval pin set no longer matches what the install actually wrote.
+
+    A scheduled/manual upgrade must not silently no-op when a tracked eval pin
+    has drifted (the installed eval row is gone, or a changed pin no longer
+    resolves to an ``eval`` primitive). Repairing that automatically would
+    discard provenance, so the update refuses and names the drift.
+    """
 
 
 # ---------------------------------------------------------------------------
@@ -264,6 +279,10 @@ _BUCKET_BY_TYPE = {
     "agent": "agents",
     "workflow": "pipelines",
     "pipeline_template": "pipelines",
+    # FAR-2971: pinned evals reconcile into their own bucket; without an
+    # explicit entry they would fall through to "pipelines" and be reported as
+    # a structural pipeline change.
+    "eval": "evals",
 }
 
 
@@ -385,11 +404,11 @@ def build_collection_delta(
     """Build the per-entity-type update delta (pure function).
 
     ``entity_states`` maps entity id → ``unmodified`` / ``modified`` /
-    ``missing``. Buckets are schemas / agents / pipelines; a
+    ``missing``. Buckets are schemas / agents / evals / pipelines; a
     workflow/pipeline_template pin lands in the pipelines bucket and carries
     the pipeline entity plus its embedded schema/agent entities.
     """
-    delta: dict[str, list[dict[str, Any]]] = {"schemas": [], "agents": [], "pipelines": []}
+    delta: dict[str, list[dict[str, Any]]] = {"schemas": [], "agents": [], "evals": [], "pipelines": []}
 
     old_by_slug = {p["slug"]: p for p in old_pins}
     new_by_slug = {p["slug"]: p for p in new_pins}
@@ -437,6 +456,10 @@ async def _entity_exists(
     if entity_type == "pipeline":
         stmt = include_soft_deleted(select(Pipeline).where(Pipeline.id == entity_id))
         return await session.scalar(stmt)
+    if entity_type == "eval":
+        # Soft-delete filtered on purpose: a removed eval definition is "missing"
+        # drift for the pin that installed it.
+        return await session.get(Eval, entity_id)
     return None
 
 
@@ -475,6 +498,13 @@ async def _classify_entity(
     if entity is None:
         states[eid] = "missing"
         return
+    if etype == "eval":
+        # An Eval row carries no collection_install_id stamp; its ownership is
+        # the installed pipeline it is scoped to. A row bound elsewhere (or a
+        # pipeline the install no longer owns) counts as operator-modified.
+        pipeline_id = str((install.resolved_manifest or {}).get("pipeline_id") or "")
+        states[eid] = "unmodified" if pipeline_id and str(getattr(entity, "pipeline_id", "")) == pipeline_id else "modified"
+        return
     if getattr(entity, "collection_install_id", None) != install.install_id:
         states[eid] = "modified"
         return
@@ -502,6 +532,48 @@ async def _classify_entities(
             for eid in ids:
                 await _classify_entity(session, org_id, install, fingerprints, etype, eid, states)
     return states
+
+
+def _assert_eval_pins_healthy(
+    old_pins: list[dict[str, str]],
+    new_pins: list[dict[str, str]],
+    pin_entity_ids: dict[str, dict[str, list[str]]],
+    entity_states: dict[str, str],
+    new_pin_prims: dict[str, LibraryPrimitive],
+) -> None:
+    """Refuse the update when a tracked eval pin has drifted.
+
+    Drift is any state in which applying the pin set would be a silent no-op or
+    a silent recreation: a recorded eval entity is gone, or a changed eval pin
+    no longer resolves to an eval primitive at the pinned version. The caller
+    repairs the entry or the install; the update does not guess.
+    """
+    new_by_slug = {p["slug"]: p for p in new_pins}
+    for old in old_pins:
+        if old.get("primitive_type") != "eval":
+            continue
+        slug = old["slug"]
+        recorded = (pin_entity_ids.get(slug) or {}).get("eval") or []
+        if not recorded:
+            raise EvalPinDriftError(f"Eval pin '{slug}' has no installed eval recorded; the install's pin set has drifted")
+        missing = [eid for eid in recorded if entity_states.get(eid) == "missing"]
+        if missing:
+            raise EvalPinDriftError(f"Eval pin '{slug}' points at an installed eval that no longer exists ({', '.join(missing)}); the pin set has drifted")
+        new = new_by_slug.get(slug)
+        if new is None:
+            # Removed pin: reported by the delta, never silently deleted.
+            continue
+        new_type = new.get("primitive_type", "")
+        if new_type and new_type != "eval":
+            raise EvalPinDriftError(f"Eval pin '{slug}' now resolves to '{new_type}', not an eval primitive; the pin set has drifted")
+        if slug not in new_pin_prims:
+            raise EvalPinDriftError(f"Eval pin '{slug}@{new.get('version', '')}' no longer resolves to a visible eval primitive; the pin set has drifted")
+    # An added eval pin must resolve too; otherwise the update would report an
+    # added pin it can never apply.
+    old_slugs = {p["slug"] for p in old_pins if p.get("primitive_type") == "eval"}
+    for new in new_pins:
+        if new.get("primitive_type") == "eval" and new["slug"] not in old_slugs and new["slug"] not in new_pin_prims:
+            raise EvalPinDriftError(f"Eval pin '{new['slug']}@{new.get('version', '')}' does not resolve to a visible eval primitive; the pin set has drifted")
 
 
 async def _pipeline_state(
@@ -584,7 +656,7 @@ async def detect_collection_update(
           "current_version": str | None,
           "available_version": str | None,
           "available_version_id": uuid | None,
-          "delta": {"schemas": [...], "agents": [...], "pipelines": [...]} | None,
+          "delta": {"schemas": [...], "agents": [...], "evals": [...], "pipelines": [...]} | None,
           "warnings": [str, ...],
         }
 
@@ -814,6 +886,9 @@ class _CollectionReconciler:
         new_pin_prims: dict[str, LibraryPrimitive],
         schema_map: dict[str, uuid.UUID],
         new_fingerprints: dict[str, str],
+        *,
+        created_by: uuid.UUID,
+        pipeline_id: str | None,
     ) -> None:
         self._session = session
         self._org_id = org_id
@@ -821,20 +896,28 @@ class _CollectionReconciler:
         self._new_pin_prims = new_pin_prims
         self._schema_map = schema_map
         self._new_fingerprints = new_fingerprints
+        self._created_by = created_by
+        self._pipeline_id = pipeline_id
         self.warnings: list[str] = []
         self.reconciled: list[dict[str, str]] = []
         self.preserved: list[dict[str, str]] = []
         self.reported: list[dict[str, str]] = []
 
     async def reconcile_delta(self, delta: dict[str, list[dict[str, Any]]]) -> None:
-        """Reconcile changed pins: schemas first (agents may reference them), then agents, then workflows."""
-        for bucket in ("schemas", "agents", "pipelines"):
-            for entry in delta[bucket]:
+        """Reconcile changed pins: schemas first (agents may reference them), then agents, evals, then workflows."""
+        for bucket in ("schemas", "agents", "evals", "pipelines"):
+            for entry in delta.get(bucket, []):
                 await self._reconcile_entry(entry)
 
     async def _reconcile_entry(self, entry: dict[str, Any]) -> None:
         change = entry["change"]
         slug = entry["slug"]
+        # FAR-2971: eval pins are applied (added/changed) or reported (removed);
+        # the generic added/removed early-return below would silently skip a
+        # new eval pin.
+        if entry["entity_type"] == "eval":
+            await self._reconcile_eval_pin(entry, slug, self._new_pin_prims.get(slug) if slug else None)
+            return
         if change in ("added", "removed"):
             self.reported.append({"slug": slug or "", "change": change, "entity_type": entry["entity_type"]})
             return
@@ -848,6 +931,55 @@ class _CollectionReconciler:
             await self._reconcile_agent_pin(entry, slug, new_prim)
         elif ptype in ("workflow", "pipeline_template"):
             await self._reconcile_embedded_pin(entry, slug, new_prim)
+
+    async def _reconcile_eval_pin(self, entry: dict[str, Any], slug: str, new_prim: LibraryPrimitive | None) -> None:
+        """Apply an eval pin to the installed pipeline, or report its removal.
+
+        Added pins are materialised; changed pins rewrite an UNMODIFIED eval row
+        in place (id stays stable); operator-modified evals are preserved;
+        removed pins are reported, never deleted (deletion is uninstall's job).
+        """
+        if entry["change"] == "removed":
+            self.reported.append({"slug": slug or "", "change": "removed", "entity_type": "eval"})
+            return
+        if entry["change"] == "unchanged":
+            return
+        if new_prim is None:
+            raise EvalPinDriftError(f"Eval pin '{slug}' could not be resolved at version {entry.get('to_version')}; the pin set has drifted")
+        definition = eval_pin_definition(new_prim)
+        pipeline_id = self._pipeline_id
+        if not pipeline_id:
+            raise EvalPinDriftError(f"Eval pin '{slug}' cannot be applied: the install records no pipeline")
+        entity_ids = [ent["entity_id"] for ent in entry["entities"] if ent["entity_type"] == "eval"]
+        if not entity_ids:
+            row = create_eval_from_pin(
+                self._session,
+                org_id=self._org_id,
+                account_id=self._created_by,
+                pipeline_id=uuid.UUID(pipeline_id),
+                pin=new_prim,
+            )
+            self._pin_entity_ids.setdefault(slug, {}).setdefault("eval", []).append(str(row.id))
+            self.reconciled.append({"slug": slug, "entity_type": "eval", "entity_id": str(row.id)})
+            return
+        for ent in entry["entities"]:
+            if ent["entity_type"] != "eval":
+                continue
+            if ent["modified"]:
+                self.preserved.append({"slug": slug, "entity_type": "eval", "entity_id": ent["entity_id"]})
+                continue
+            existing_row = await self._session.get(Eval, uuid.UUID(ent["entity_id"]))
+            if existing_row is None:
+                raise EvalPinDriftError(f"Eval pin '{slug}' points at an installed eval that no longer exists ({ent['entity_id']}); the pin set has drifted")
+            self._apply_eval_definition(existing_row, definition, new_prim.name)
+            self.reconciled.append({"slug": slug, "entity_type": "eval", "entity_id": ent["entity_id"]})
+
+    @staticmethod
+    def _apply_eval_definition(row: Eval, definition: dict[str, Any], pin_name: str) -> None:
+        row.eval_type = definition["eval_type"]
+        row.config_json = definition["config_json"]
+        row.pass_threshold = definition["pass_threshold"]
+        row.name = eval_pin_name(pin_name, row.id)
 
     async def _reconcile_schema_pin(self, entry: dict[str, Any], slug: str, new_prim: LibraryPrimitive | None) -> None:
         if new_prim is None:
@@ -1059,8 +1191,11 @@ async def upgrade_collection(
     mismatched, ``NoUpdateAvailableError`` when no newer published version
     exists, and ``CollectionUpgradeError`` when the collection row is not
     visible for the install.
+
+    FAR-2971: a pinned eval is applied to the installed pipeline on upgrade; a
+    drifted eval pin set refuses the update with :class:`EvalPinDriftError`
+    rather than silently no-opping.
     """
-    del created_by  # reserved for future audit of reconciling principal
     install = await _load_install(session, org_id, install_id, collection_id)
     collection = await session.get(LibraryPrimitive, install.collection_id)
     if collection is None:
@@ -1076,6 +1211,8 @@ async def upgrade_collection(
     pin_entity_ids = await _load_pin_entity_ids(session, org_id, install, old_pins)
     entity_states = await _classify_entities(session, org_id, install, pin_entity_ids)
     pipeline_id, pipeline_modified = await _pipeline_state(session, install, (install.resolved_manifest or {}).get("pipeline_id"))
+    # FAR-2971: refuse a drifted eval pin set BEFORE any reconciliation write.
+    _assert_eval_pins_healthy(old_pins, new_pins, pin_entity_ids, entity_states, new_pin_prims)
     delta = build_collection_delta(
         old_pins,
         new_pins,
@@ -1093,6 +1230,8 @@ async def upgrade_collection(
         new_pin_prims,
         _schema_slug_map(pin_entity_ids),
         new_fingerprints,
+        created_by=created_by,
+        pipeline_id=(install.resolved_manifest or {}).get("pipeline_id"),
     )
     await reconciler.reconcile_delta(delta)
 
