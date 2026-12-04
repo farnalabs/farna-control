@@ -64,16 +64,20 @@ CONTRIBUTION_PUBLISHED = "published"
 
 
 # ---------------------------------------------------------------------------
-# Eval posture (FAR-2940) — check, not gate
+# Eval posture (FAR-2940, extended by FAR-2971) — check, not gate
 # ---------------------------------------------------------------------------
-# No shipped library primitive can pin or run a QUALITY eval (a ``model_judge``
-# eval that fails on a plausible bad output). The platform evidence is:
+# No SHIPPED entry currently pins a QUALITY eval (a ``model_judge`` eval that
+# fails on a plausible bad output), so every job-shaped entry states visibly
+# that it carries none. The platform can now carry one: FAR-2971 added the
+# ``eval`` primitive type and made it pinnable, and install/upgrade materialise
+# a pinned eval as a real ``evals`` row bound to the installed pipeline. No
+# seeded entry pins one yet — the catalogue work that removes this label per
+# entry is tracked separately, and an eval is never invented here.
 #
-# * a collection manifest pins only ``schema | agent | workflow |
-#   pipeline_template`` (ADR 032; ``PRIMITIVE_TYPES`` has no ``eval`` member at
-#   all, so an eval cannot even exist as a library primitive);
+# Remaining limits at the time of writing:
 # * the install bundle does not import evals and strips any declared
-#   ``policy_gate`` block, because evals and gates are not part of a bundle;
+#   ``policy_gate`` block; a pinned eval is materialised as a pipeline-scoped
+#   eval definition (not a node-bound PolicyGate);
 # * the only in-library eval carrier, a composite's ``output_validation``, runs
 #   ``regex`` / ``json_schema`` only and refuses ``model_judge`` (ADR 066 D11);
 # * an agent's ``evals`` column round-trips through install/import but has no

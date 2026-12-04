@@ -313,7 +313,7 @@ class TestResolvePin:
         session = MagicMock()
         deleted = _prim(uuid.uuid4(), primitive_type="schema", slug="s", version="1.0", deleted_at="2020-01-01")
         with (
-            patch.object(install_mod, "get_primitive_by_slug", new=AsyncMock(side_effect=[deleted, None, None, None])),
+            patch.object(install_mod, "get_primitive_by_slug", new=AsyncMock(side_effect=[deleted, None, None, None, None])),
             pytest.raises(PinResolutionError, match="does not resolve"),
         ):
             await _resolve_pin(session, _ORG_ID, "s", "1.0")

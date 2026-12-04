@@ -39,7 +39,7 @@ class LibraryPrimitive(SoftDeleteMixin, OrgScoped):
     __table_args__ = (
         CheckConstraint("source IN ('local', 'registry', 'farna_control', 'community')", name="ck_library_primitives_source"),
         CheckConstraint(
-            "primitive_type IN ('schema', 'workflow', 'agent', 'integration', 'test_fixture', 'pipeline_template', 'composite', 'lifecycle_map', 'library_collection')",
+            "primitive_type IN ('schema', 'workflow', 'agent', 'integration', 'test_fixture', 'pipeline_template', 'composite', 'lifecycle_map', 'library_collection', 'eval')",
             name="ck_library_primitives_type",
         ),
         CheckConstraint(

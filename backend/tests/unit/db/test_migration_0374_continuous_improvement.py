@@ -17,7 +17,11 @@ _VERSIONS_DIR = Path(__file__).resolve().parents[3] / "src" / "farna" / "db" / "
 def test_continuous_improvement_migration_keeps_a_single_linear_head() -> None:
     head = assert_single_linear_head(script_directory())
 
-    assert head == "0374_continuous_improvement"
+    # Head-agnostic: the helper already asserts exactly one head and strict
+    # linearity. Pinning the literal head here made every later migration edit
+    # this file (the anti-pattern its docstring promises to avoid).
+    assert isinstance(head, str)
+    assert head
 
 
 def test_migration_declares_identity_and_parent() -> None:
