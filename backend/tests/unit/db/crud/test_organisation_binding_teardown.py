@@ -38,8 +38,8 @@ async def test_delete_organisation_deletes_binding_rows_first() -> None:
             "farna.db.crud.organisation.get_organisation",
             new=AsyncMock(return_value=SimpleNamespace(id=org_id)),
         ),
-        patch("farna.db.rls.set_rls_org") as set_org,
-        patch("farna.db.rls.set_rls_execution_context") as set_ctx,
+        patch("farna.db.crud.organisation.set_rls_org") as set_org,
+        patch("farna.db.crud.organisation.set_rls_execution_context") as set_ctx,
         patch("farna.db.crud.agent_runner_binding.delete_org_binding_rows") as delete_rows,
     ):
         assert await org_crud.delete_organisation(session, org_id) is True
