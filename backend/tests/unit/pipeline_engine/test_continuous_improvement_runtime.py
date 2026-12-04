@@ -186,7 +186,7 @@ def test_runtime_helpers_cover_their_guards() -> None:
         runtime.entry_for_role("nope")
     assert runtime._entry_from_output({"output_kind": "issue"}) == "bug-hunter"
     assert runtime.candidate_from_dict({"path": "", "title": ""}) is None
-    assert runtime._string_list("not-a-list") == ()
+    assert not runtime._string_list("not-a-list")
 
 
 @pytest.mark.asyncio
@@ -194,7 +194,7 @@ async def test_store_returns_nothing_for_an_empty_fingerprint_set(engine: AsyncE
     maker = async_sessionmaker(engine, expire_on_commit=False)
     async with maker() as session:
         recorded = await store.load_recorded(session, pipeline_id=_PIPELINE_ID, fingerprints=set(), since=datetime(2026, 1, 1, tzinfo=UTC))
-    assert recorded == []
+    assert not recorded
 
 
 def test_parse_uuid_returns_none_for_an_invalid_value() -> None:
@@ -215,6 +215,9 @@ async def test_persist_guards_skip_when_the_context_is_incomplete() -> None:
 
     node_runner.set_conformance_ctx(object(), _ORG_ID, None, _PIPELINE_ID, [], False)
     await _persist(ROLE_COVERAGE, state, result, object())
+
+    # Every guard returned before the merge step, so the raw output is untouched.
+    assert result["output"] == "not-a-dict"
 
 
 def test_get_run_id_is_none_when_the_context_has_no_run_id() -> None:
