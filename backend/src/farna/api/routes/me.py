@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.constants import MSG_THIS_FEATURE_NOT_AVAILABLE
 from farna.api.db_error_handling import handle_db_errors
-from farna.api.dependencies import get_db_session, require_permission
+from farna.api.dependencies import get_db_session, require_feature, require_permission
 from farna.api.permission_router import permission_gated_router
 from farna.api.routes.admin_assistant import (
     SkillCreate,
@@ -362,11 +362,18 @@ async def change_password(
 
 # ── User-level Assistant Skills ────────────────────────────────────────────
 
+# FAR-2993: the Assistant is out of scope for Alpha. ``me_router`` also serves
+# non-assistant routes, so the flag cannot be a router-level dependency; every
+# /me/assistant route below carries ``require_feature("assistant")`` itself
+# (reads included), so the surface answers 402 even for an authenticated
+# principal while the flag (default-OFF) is off. The gate is plan-only: an org
+# ``feature_overrides`` row cannot re-enable the assistant.
+
 
 # FAR-2682: deliberate JWT-only route. User-owned content keyed on the calling
 # account; an ``mk_`` key is a machine identity with no per-user skills. Do not
 # widen this in a credential sweep.
-@router.get("/me/assistant/skills")
+@router.get("/me/assistant/skills", dependencies=[require_feature("assistant")])
 @handle_db_errors("me.list_user_skills")
 async def list_user_skills(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
@@ -389,7 +396,10 @@ async def list_user_skills(
 @router.post(
     "/me/assistant/skills",
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(audited("user_skill_created", "user_skill", principal_dep=get_current_tenant_user))],
+    dependencies=[
+        require_feature("assistant"),
+        Depends(audited("user_skill_created", "user_skill", principal_dep=get_current_tenant_user)),
+    ],
 )
 @handle_db_errors("me.create_user_skill")
 async def create_user_skill(
@@ -424,7 +434,10 @@ async def create_user_skill(
 
 @router.put(
     "/me/assistant/skills/{skill_id}",
-    dependencies=[Depends(audited("user_skill_updated", "user_skill", principal_dep=get_current_tenant_user))],
+    dependencies=[
+        require_feature("assistant"),
+        Depends(audited("user_skill_updated", "user_skill", principal_dep=get_current_tenant_user)),
+    ],
 )
 @handle_db_errors("me.update_user_skill")
 async def update_user_skill(
@@ -462,10 +475,11 @@ async def update_user_skill(
     "/me/assistant/skills/{skill_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     dependencies=[
+        require_feature("assistant"),
         Depends(
             audited("user_skill_deleted", "user_skill", principal_dep=get_current_tenant_user, fail_closed=True),
             scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
-        )
+        ),
     ],
 )
 @handle_db_errors("me.delete_user_skill")
@@ -497,7 +511,7 @@ class ContextSourceModeUpdate(BaseModel):
 # FAR-2682: deliberate JWT-only route. The per-user override layer is keyed on
 # the calling account; an ``mk_`` key has no per-user overrides. Do not widen
 # this in a credential sweep.
-@router.get("/me/assistant/context-sources")
+@router.get("/me/assistant/context-sources", dependencies=[require_feature("assistant")])
 @handle_db_errors("me.get_user_context_sources")
 async def get_user_context_sources(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
@@ -520,7 +534,10 @@ async def get_user_context_sources(
 
 @router.put(
     "/me/assistant/context-sources/{source_key}",
-    dependencies=[Depends(audited("user_context_source_set", "user_context_source", principal_dep=get_current_tenant_user))],
+    dependencies=[
+        require_feature("assistant"),
+        Depends(audited("user_context_source_set", "user_context_source", principal_dep=get_current_tenant_user)),
+    ],
 )
 @handle_db_errors("me.set_user_context_source")
 async def set_user_context_source(
@@ -554,6 +571,7 @@ async def set_user_context_source(
     "/me/assistant/context-sources",
     status_code=status.HTTP_200_OK,
     dependencies=[
+        require_feature("assistant"),
         Depends(
             audited(
                 "user_context_sources_reset",
@@ -562,7 +580,7 @@ async def set_user_context_source(
                 fail_closed=True,
             ),
             scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
-        )
+        ),
     ],
 )
 @handle_db_errors("me.reset_user_context_sources")

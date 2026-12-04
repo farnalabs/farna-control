@@ -45,7 +45,10 @@ _NOW = datetime(2025, 1, 1, tzinfo=UTC)
 
 _SESSIONS = "/api/v1/assistant/sessions"
 _ADMIN_CONFIG = "/api/v1/admin/assistant/config"
+_ME_SKILLS = "/api/v1/me/assistant/skills"
+_ME_CONTEXT_SOURCES = "/api/v1/me/assistant/context-sources"
 _CREATE_SESSION_BODY = {"context_window_tokens": 200000, "provider": "openai", "model": "gpt-4o"}
+_CREATE_SKILL_BODY = {"name": "skill", "body": "body"}
 _DENIED_DETAIL = "Permission 'assistant.use' requires 'runner' role"
 
 
@@ -220,3 +223,51 @@ def test_viewer_is_denied_by_the_permission_gate_when_the_assistant_is_enabled(d
     assert response.status_code == 403, response.text
     assert response.json()["detail"] == _DENIED_DETAIL
     db.add.assert_not_called()
+
+
+def test_default_org_gets_402_on_the_me_assistant_skills_read(db: AsyncMock) -> None:
+    """The broad ``me_router`` must not leave the /me/assistant reads open.
+
+    ``runner`` WOULD pass ``require_permission("assistant.use")``, so a 402 can
+    only come from the feature gate carried on the route itself.
+    """
+    response = _request("runner", "GET", _ME_SKILLS)
+
+    body = response.json()
+    assert response.status_code == 402, response.text
+    assert body["type"].endswith(":feature_required")
+    assert body["instance"] == "assistant"
+    assert body["status"] == 402
+
+
+def test_default_org_gets_402_on_the_me_assistant_context_sources_read(db: AsyncMock) -> None:
+    response = _request("runner", "GET", _ME_CONTEXT_SOURCES)
+
+    body = response.json()
+    assert response.status_code == 402, response.text
+    assert body["type"].endswith(":feature_required")
+    assert body["instance"] == "assistant"
+    assert body["status"] == 402
+
+
+def test_default_org_gets_402_on_the_me_assistant_skill_write(db: AsyncMock) -> None:
+    response = _request("runner", "POST", _ME_SKILLS, _CREATE_SKILL_BODY)
+
+    body = response.json()
+    assert response.status_code == 402, response.text
+    assert body["type"].endswith(":feature_required")
+    assert body["instance"] == "assistant"
+    assert body["status"] == 402
+    db.add.assert_not_called()
+
+
+def test_viewer_gets_402_on_the_me_assistant_reads_when_the_assistant_is_off(db: AsyncMock) -> None:
+    # Reads stay open to viewers only when the feature is ON (``assistant.use``
+    # gates writes); with the flag OFF the feature gate must reject first.
+    for path in (_ME_SKILLS, _ME_CONTEXT_SOURCES):
+        response = _request(DEMO_ORG_ROLE, "GET", path)
+
+        body = response.json()
+        assert response.status_code == 402, response.text
+        assert body["type"].endswith(":feature_required")
+        assert body["instance"] == "assistant"
