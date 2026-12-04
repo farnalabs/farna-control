@@ -33,12 +33,12 @@ Feature: View as Team — Non-Admin Rejection
     When I GET /api/viewmodel/current with view_as_team "engineering"
     Then the response status is 403
 
-  Scenario: view_as_team is silently ignored for non-admins on valid endpoints
+  Scenario: view_as_team is rejected on endpoints that do not declare it
     Given a team "engineering" exists
     And I am authenticated as an operator in org "acme"
     When I GET /api/pipelines with view_as_team "engineering"
-    Then the response status is 200
-    And the view_as_team parameter is ignored
+    Then the response status is 422
+    And the response names the undeclared query parameter "view_as_team"
 
   Scenario: Admin can still use view_as_team after being demoted
     Given a team "engineering" exists

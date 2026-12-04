@@ -295,7 +295,10 @@ async function loadData() {
   try {
     const [mapData, pipelinesData] = await Promise.all([
       get<LifecycleMap>(`/api/v1/lifecycle-maps/${props.mapId}`).catch(() => null),
-      get<{ items: PipelineSummary[] }>('/api/v1/pipelines?limit=200').catch(() => ({ items: [] })),
+      // `limit` is not a declared query parameter on the pipelines list (it was
+      // silently ignored, so this always returned the default 20). page_size is
+      // declared and capped at 100 by the route.
+      get<{ items: PipelineSummary[] }>('/api/v1/pipelines?page_size=100').catch(() => ({ items: [] })),
     ])
     mapName.value = mapData?.name ?? ''
     pipelines.value = pipelinesData.items || []
