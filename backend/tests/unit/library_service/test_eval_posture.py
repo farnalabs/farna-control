@@ -1,14 +1,18 @@
-"""FAR-2940: no shipped library entry can pin or run a quality eval.
+"""FAR-2940 / FAR-2971: the eval posture of shipped library entries.
 
-The catalogue positions evals as gates, but no shipped primitive can carry a
-quality eval today, so every job-shaped entry states plainly that it carries
-no quality eval (a real HITL gate is separate and left intact). This module
-pins both halves:
+The catalogue positions evals as gates. FAR-2971 made an ``eval`` a pinnable
+library primitive and install/upgrade materialise a pinned eval as a real
+``evals`` row bound to the installed pipeline, so the platform CAN now attach a
+quality eval to an entry. No shipped entry pins one yet, so every job-shaped
+entry still states plainly that it carries no quality eval (a real HITL gate is
+separate and left intact). This module pins both halves:
 
-* the label is present on every shipped entry and on no non-entry primitive;
-* the platform cannot attach a real quality eval to an entry (collection pins
-  exclude ``eval``, no eval primitive type exists, install strips declared
-  ``policy_gate`` blocks, and the composite engine refuses ``model_judge``).
+* the label is present on every currently-shipped entry and on no non-entry
+  primitive;
+* the new capability is real (``eval`` is a primitive type and an allowed pin
+  type), while the remaining limits are explicit (no seeded entry pins one, the
+  composite engine still refuses ``model_judge``, install still strips declared
+  ``policy_gate`` blocks).
 """
 
 from __future__ import annotations
@@ -122,18 +126,23 @@ def test_the_label_is_exposed_on_the_library_api_response() -> None:
 
 
 # ---------------------------------------------------------------------------
-# The platform cannot attach a quality eval to an entry.
+# The platform CAN now attach a quality eval to an entry (FAR-2971); the
+# remaining limits are explicit.
 # ---------------------------------------------------------------------------
 
 
-def test_no_eval_primitive_type_exists() -> None:
-    assert "eval" not in PRIMITIVE_TYPES
+def test_eval_primitive_type_exists() -> None:
+    assert "eval" in PRIMITIVE_TYPES
 
 
-def test_collection_pins_cannot_name_an_eval() -> None:
-    allowed = frozenset({"schema", "agent", "workflow", "pipeline_template"})
-    assert COLLECTION_PIN_TYPES.issuperset(allowed)
-    assert COLLECTION_PIN_TYPES.issubset(allowed)
+def test_collection_pins_can_name_an_eval() -> None:
+    assert "eval" in COLLECTION_PIN_TYPES
+
+
+def test_eval_is_not_an_entry() -> None:
+    """An eval is the check an entry pins, never a unit of work itself."""
+    assert "eval" in NON_ENTRY_PRIMITIVE_TYPES
+    assert "eval" not in ENTRY_PRIMITIVE_TYPES
 
 
 def test_no_shipped_composite_runs_a_non_shape_eval() -> None:
