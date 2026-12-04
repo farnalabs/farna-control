@@ -1052,6 +1052,31 @@ class Matrix:
 
     def _seed_api_state(self) -> dict[str, str]:
         """Log in and create a schema, pipeline and run through the API."""
+        email, role, token = self._open_seeded_admin_session()
+        schema_id = self._create_rehearsal_schema(token)
+        pipeline_id, organisation_id = self._create_rehearsal_pipeline(token)
+        self._configure_rehearsal_manual_gate(token, pipeline_id, schema_id)
+        run_id, run_status = self._trigger_and_locate_rehearsal_run(token, pipeline_id)
+        self._record_assertion(
+            "api-state-seeded-assertion",
+            json.dumps(
+                {
+                    "email": email,
+                    "org_role": role,
+                    "organisation_id": organisation_id,
+                    "schema_id": schema_id,
+                    "pipeline_id": pipeline_id,
+                    "run_id": run_id,
+                    "run_status": run_status,
+                },
+                sort_keys=True,
+            ),
+            outcome="seeded",
+        )
+        return {"email": email, "organisation_id": organisation_id, "schema_id": schema_id, "pipeline_id": pipeline_id, "run_id": run_id}
+
+    def _open_seeded_admin_session(self) -> tuple[str, str, str]:
+        """Log in with the operator-provided admin principal and return its identity and token."""
         email, password = self._seed_admin_credentials()
         _status, login = self._api_json("api-login", "POST", "/api/v1/auth/login", body={"email": email, "password": password})
         token = (login or {}).get("access_token")
@@ -1061,7 +1086,10 @@ class Matrix:
         role = (me or {}).get("org_role")
         if role != "admin":
             raise ValidationError(f"--seed-api-state needs an admin principal, but {email!r} resolved to org_role {role!r}; use admin@modulo.run in {_SEED_USERS_ENV} (the boot seeder grants admin only to admin/admin@modulo.run)")
+        return email, role, token
 
+    def _create_rehearsal_schema(self, token: str) -> str:
+        """Create the schema the rehearsal run writes its output against."""
         _status, schema = self._api_json(
             "api-create-schema",
             "POST",
@@ -1075,6 +1103,10 @@ class Matrix:
         schema_id = str((schema or {}).get("id") or "")
         if not schema_id:
             raise ValidationError("api-create-schema returned no id")
+        return schema_id
+
+    def _create_rehearsal_pipeline(self, token: str) -> tuple[str, str]:
+        """Create the pipeline the rehearsal run belongs to and return its id and organisation id."""
         _status, pipeline = self._api_json(
             "api-create-pipeline",
             "POST",
@@ -1085,11 +1117,15 @@ class Matrix:
         pipeline_id = str((pipeline or {}).get("id") or "")
         if not pipeline_id:
             raise ValidationError("api-create-pipeline returned no id")
-        organisation_id = str((pipeline or {}).get("organisation_id") or "")
+        return pipeline_id, str((pipeline or {}).get("organisation_id") or "")
 
-        # A `manual` node is deterministic and needs no model backend: the run
-        # parks in awaiting_human, which is still a real, persisted run row - the
-        # thing this leg proves survives the upgrade.
+    def _configure_rehearsal_manual_gate(self, token: str, pipeline_id: str, schema_id: str) -> None:
+        """Set a single ``manual`` node so the run parks in awaiting_human without a model backend.
+
+        A manual node is deterministic: the run parks in awaiting_human, which is
+        still a real, persisted run row - the thing this leg proves survives the
+        upgrade.
+        """
         node_id = str(uuid.uuid4())
         self._api_json(
             "api-set-graph",
@@ -1109,6 +1145,9 @@ class Matrix:
             },
             token=token,
         )
+
+    def _trigger_and_locate_rehearsal_run(self, token: str, pipeline_id: str) -> tuple[str, Any]:
+        """Trigger a run for the pipeline and return the newest run's id and status."""
         self._api_json(
             "api-trigger-run",
             "POST",
@@ -1124,23 +1163,7 @@ class Matrix:
         run_id = str(run.get("run_id") or "")
         if not run_id:
             raise ValidationError("api-list-runs returned a run with no run_id")
-        self._record_assertion(
-            "api-state-seeded-assertion",
-            json.dumps(
-                {
-                    "email": email,
-                    "org_role": role,
-                    "organisation_id": organisation_id,
-                    "schema_id": schema_id,
-                    "pipeline_id": pipeline_id,
-                    "run_id": run_id,
-                    "run_status": run.get("status"),
-                },
-                sort_keys=True,
-            ),
-            outcome="seeded",
-        )
-        return {"email": email, "organisation_id": organisation_id, "schema_id": schema_id, "pipeline_id": pipeline_id, "run_id": run_id}
+        return run_id, run.get("status")
 
     def _assert_api_state_readable(self, seeded: dict[str, str]) -> None:
         """Re-read the seeded state by id after the upgrade."""
