@@ -24,7 +24,7 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
-from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
+from farna.auth.jwt import CLIENT_KIND_BROWSER, AuthenticatedPrincipal, TenantPrincipal, create_access_token
 from farna.core.evidence_redaction import REDACTED_SENTINEL
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
@@ -38,6 +38,19 @@ _PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000cc")
 _NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
 _ROUTES = "farna.api.routes.evidence"
+
+
+def _bearer_headers() -> dict[str, str]:
+    """A real access token for the auth-ordering layer, which ignores dependency overrides."""
+    token = create_access_token(
+        "viewer@example.test",
+        get_settings().secret_key,
+        organisation_id=str(_ORG_ID),
+        account_id=str(_USER_ID),
+        org_role="viewer",
+        client_kind=CLIENT_KIND_BROWSER,
+    )
+    return {"Authorization": f"Bearer {token}"}
 
 
 def _make_settings() -> Settings:
@@ -450,10 +463,10 @@ class TestRiskAssessmentInvalidAction:
 class TestRiskAssessmentNoOutcomeFacet:
     """No outcome parameter is accepted (deferred to predicate unit)."""
 
-    def test_outcome_parameter_not_in_openapi(self) -> None:
-        # The route simply doesn't declare an 'outcome' query parameter.
-        # This is verified by the absence of the parameter in the schema.
-        # Here we just verify the endpoint doesn't crash on an unknown param.
+    def test_outcome_parameter_is_refused_as_undeclared(self) -> None:
+        # The route does not declare an 'outcome' query parameter. FAR-2957 makes
+        # the OpenAPI document the contract, so an undeclared parameter is now
+        # refused before the route runs rather than silently ignored.
         row = _fake_evidence()
         with (
             _client("viewer") as client,
@@ -471,11 +484,10 @@ class TestRiskAssessmentNoOutcomeFacet:
                 new=AsyncMock(return_value=({"block": 1, "warn": 0, "continue": 0, "escalate": 0}, False)),
             ),
         ):
-            # FastAPI will ignore unknown query params (or return 422 if strict)
-            resp = client.get(f"{_RISK_ASSESSMENT_URL}?outcome=pass")
+            resp = client.get(f"{_RISK_ASSESSMENT_URL}?outcome=pass", headers=_bearer_headers())
 
-        # Should not error on unknown param (FastAPI ignores extra params by default)
-        assert resp.status_code == 200
+        assert resp.status_code == 422, resp.text
+        assert "outcome" in resp.text
 
 
 def _scalar_result(value: int | None) -> MagicMock:
