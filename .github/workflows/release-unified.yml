@@ -5689,23 +5689,36 @@ jobs:
           # FAR-2802: this is a downstream job (needs: release), which lifts
           # release-freeze on success, so a resume dispatch cannot reach it - a
           # failed publish is recovered by re-running the failed jobs. Re-running
-          # must therefore be idempotent. Read the publication state rather than
-          # re-uploading: 404 -> not published (publish); 200 -> published, and
-          # the file set must match this build exactly (skip); anything else
-          # fails closed.
-          JSON_FILE="$(mktemp)"
-          STATUS="$(curl --silent --show-error --location \
-            --proto '=https' --proto-redir '=https' \
-            --output "$JSON_FILE" --write-out '%{http_code}' \
-            "https://pypi.org/pypi/farna-control/${VERSION}/json")"
-          case "$STATUS" in
-            200)
+          # must therefore be idempotent.
+          #
+          # FAR-3022: a single 404 from the JSON API is NOT proof of absence. On
+          # the 0.4.0 promote the upload succeeded while
+          # /pypi/farna-control/<version>/json 404'd for a short window and the
+          # simple index already listed the version. The helper queries BOTH
+          # endpoints, treats one 404 as inconclusive, and only reports ABSENT
+          # when both agree. Exit codes: 0 PUBLISHED, 1 ABSENT, 2 UNKNOWN.
+          STATE_FILE="$RUNNER_TEMP/pypi-publication-state.txt"
+          set +e
+          python3 ../scripts/pypi_publication_state.py \
+            --package farna-control \
+            --version "$VERSION" \
+            --attempts 6 \
+            --delay-seconds 10 > "$STATE_FILE"
+          STATE_RC=$?
+          set -e
+          echo "pypi_publication_state exit=${STATE_RC}"
+          case "$STATE_RC" in
+            0)
               LOCAL_FILES="$(find dist -maxdepth 1 -type f \( -name '*.whl' -o -name '*.tar.gz' \) -printf '%f\n' | sort)"
               if [ -z "$LOCAL_FILES" ]; then
                 echo "::error::No local distributions in backend/dist; refusing to compare the PyPI publication state."
                 exit 1
               fi
-              PUBLISHED_FILES="$(jq -r '.urls[]?.filename' "$JSON_FILE" | sort)"
+              PUBLISHED_FILES="$(sort "$STATE_FILE")"
+              if [ -z "$PUBLISHED_FILES" ]; then
+                echo "::error::The helper reported farna-control ${VERSION} as PUBLISHED but printed no filenames; refusing to guess the file set."
+                exit 1
+              fi
               if [ "$LOCAL_FILES" != "$PUBLISHED_FILES" ]; then
                 echo "::error::PyPI already has farna-control ${VERSION} with a different file set than this build; refusing to publish and never overwriting a published version."
                 echo "--- local backend/dist"
@@ -5717,12 +5730,12 @@ jobs:
               echo "::notice::farna-control ${VERSION} is already published on PyPI with the same file set; skipping the upload."
               echo "publish=false" >> "$GITHUB_OUTPUT"
               ;;
-            404)
-              echo "farna-control ${VERSION} is not published on PyPI yet; the publish step will upload it."
+            1)
+              echo "farna-control ${VERSION} is not published on PyPI yet (both the JSON API and the simple index agree); the publish step will upload it."
               echo "publish=true" >> "$GITHUB_OUTPUT"
               ;;
             *)
-              echo "::error::Unexpected PyPI response ${STATUS} for farna-control ${VERSION}; refusing to guess the publication state."
+              echo "::error::Could not determine the PyPI publication state for farna-control ${VERSION} (UNKNOWN, exit ${STATE_RC}); refusing to guess and preventing a duplicate upload."
               exit 1
               ;;
           esac
@@ -5746,6 +5759,60 @@ jobs:
           packages-dir: backend/dist
           attestations: false
           password: ${{ secrets.PYPI_TOKEN }}
+
+      - name: Verify the PyPI publication after upload
+        # FAR-3022: right after an upload the JSON endpoint can still return 404
+        # while the simple index catches up, so a single 404 inside the poll
+        # window is not a failure. Poll the helper (bounded to about 5 minutes)
+        # until it reports PUBLISHED, then require the published file set to
+        # match this build exactly.
+        if: steps.pypi-state.outputs.publish == 'true'
+        working-directory: backend
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          STATE_FILE="$RUNNER_TEMP/pypi-publication-verify.txt"
+          MAX_POLLS=10
+          POLL_SECONDS=30
+          PUBLISHED_FILES=""
+          for poll in $(seq 1 "$MAX_POLLS"); do
+            set +e
+            python3 ../scripts/pypi_publication_state.py \
+              --package farna-control \
+              --version "$VERSION" \
+              --attempts 1 \
+              --delay-seconds 0 > "$STATE_FILE"
+            STATE_RC=$?
+            set -e
+            if [ "$STATE_RC" -eq 0 ]; then
+              PUBLISHED_FILES="$(sort "$STATE_FILE")"
+              break
+            fi
+            echo "PyPI has not surfaced farna-control ${VERSION} yet (poll ${poll}/${MAX_POLLS}, helper exit ${STATE_RC})."
+            if [ "$poll" -lt "$MAX_POLLS" ]; then
+              sleep "$POLL_SECONDS"
+            fi
+          done
+          if [ -z "$PUBLISHED_FILES" ]; then
+            echo "::error::farna-control ${VERSION} did not appear on PyPI within $((MAX_POLLS * POLL_SECONDS)) seconds of the upload; the publication cannot be verified."
+            exit 1
+          fi
+          LOCAL_FILES="$(find dist -maxdepth 1 -type f \( -name '*.whl' -o -name '*.tar.gz' \) -printf '%f\n' | sort)"
+          if [ -z "$LOCAL_FILES" ]; then
+            echo "::error::No local distributions in backend/dist; cannot verify the PyPI publication against this build."
+            exit 1
+          fi
+          if [ "$LOCAL_FILES" != "$PUBLISHED_FILES" ]; then
+            echo "::error::PyPI reports farna-control ${VERSION} with a different file set than this build after upload."
+            echo "--- local backend/dist"
+            printf '%s\n' "$LOCAL_FILES"
+            echo "--- published on PyPI"
+            printf '%s\n' "$PUBLISHED_FILES"
+            exit 1
+          fi
+          echo "::notice::Verified farna-control ${VERSION} on PyPI with the expected file set."
 
   # ---------------------------------------------------------------------------
   # SBOM production (runs for ALL modes)
