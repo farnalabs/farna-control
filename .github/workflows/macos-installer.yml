@@ -2047,16 +2047,26 @@ jobs:
              grep -Eiq "bundled binaries not found|missing:.*(initdb|postgres|redis-server)" "'"$DATA"'/invalid-bin.stderr" || exit 1
            ' || exit 1
 
-           # FAR-3021: the installed app has now run Python for the first time.
-           # Prove the signed bundle is STILL sealed and that first-run bytecode
-           # never mutated it (the launcher exports PYTHONDONTWRITEBYTECODE=1).
-           run_assertion "installed_app_codesign_after_first_run" bash -c 'codesign --verify --deep --strict "$1"' bash "$INSTALLED_APP" || exit 1
+           # FAR-3021: run the bytecode scan FIRST so the next run tells stray
+           # .pyc apart from any other seal break before the codesign gate.
            run_assertion "installed_bundle_has_no_bytecode" bash -c '
              PYC_FOUND="$(find "$1/Contents/Resources/bundle" \( -name "*.pyc" -o -name "__pycache__" \) -print -quit)" || {
                printf "could not scan the installed bundle for Python bytecode\n" >&2
                exit 1
              }
              [[ -z "$PYC_FOUND" ]]
+           ' bash "$INSTALLED_APP" || exit 1
+           # FAR-3021: the installed app has now run Python for the first time.
+           # Prove the signed bundle is STILL sealed; on failure run the FULL
+           # signature diagnostics so the offending file is named. The helper is
+           # diagnostics-only and always exits 0, so the assertion stays hard.
+           run_assertion "installed_app_codesign_after_first_run" bash -c '
+             if codesign --verify --deep --strict --verbose=4 "$1"; then
+               exit 0
+             fi
+             printf "post-first-run codesign verification failed for %s\n" "$1" >&2
+             bash scripts/macos/signature-diagnostics.sh post_first_run "$1"
+             exit 1
            ' bash "$INSTALLED_APP" || exit 1
 
            # Launchctl unload / cleanup path

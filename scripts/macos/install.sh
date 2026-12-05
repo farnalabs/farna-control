@@ -150,7 +150,18 @@ TARGET="$INSTALL_ROOT/$(basename "$APP")"
 # retired product name stays out of this file (brand-consistency gate).
 INSTALLED_LAUNCHER="$TARGET${LAUNCHER#"$APP"}"
 rm -rf "$TARGET"
-cp -R "$APP" "$TARGET"
+# ditto preserves the signature-relevant metadata (extended attributes,
+# resource forks, timestamps) that `cp -R` can drop, which breaks the seal of a
+# signed app. This is the macOS-recommended way to copy a signed bundle.
+/usr/bin/ditto "$APP" "$TARGET"
+# Prove the copy kept the seal BEFORE launchd can start anything: a broken copy
+# is an install-time failure naming the installed app, not a first-run codesign
+# failure that is hard to attribute.
+if ! codesign --verify --deep --strict "$TARGET"; then
+  echo "ERROR: the installed app failed code-signature verification after copy: $TARGET" >&2
+  echo "       the installer copy is broken; re-run the installer from the DMG" >&2
+  exit 1
+fi
 # Verify the copied, relocatable app—not the mounted source bundle—can import
 # the supervisor with the same clean environment used by launchd children.
 env -u PYTHONPATH -u PYTHONHOME \

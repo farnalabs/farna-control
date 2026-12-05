@@ -3617,8 +3617,15 @@ def test_macos_bundle_seal_is_guarded_before_signing_and_after_first_run() -> No
     assert 'run_assertion "installed_app_codesign_after_first_run"' in build_run
     assert 'run_assertion "installed_bundle_has_no_bytecode"' in build_run
     invalid_negative = build_run.index('run_assertion "invalid_bundled_binary_negative"')
+    post_bytecode = build_run.index('run_assertion "installed_bundle_has_no_bytecode"')
     post_run = build_run.index('run_assertion "installed_app_codesign_after_first_run"')
-    assert invalid_negative < post_run
+    assert invalid_negative < post_bytecode
+    assert post_bytecode < post_run
+    # On a codesign failure the FULL diagnostics name the offending file; the
+    # assertion still fails hard after they run.
+    assert 'codesign --verify --deep --strict --verbose=4 "$1"' in build_run
+    assert 'bash scripts/macos/signature-diagnostics.sh post_first_run "$1"' in build_run
+    assert "post-first-run codesign verification failed for %s" in build_run
 
 
 def test_macos_smoke_exercises_the_no_argument_finder_launch() -> None:
@@ -3656,6 +3663,20 @@ def test_macos_installer_never_writes_bytecode_and_bounds_launchctl() -> None:
     assert 'if [[ -d "$LEGACY_INSTALL_ROOT" && ! -e "$DEFAULT_INSTALL_ROOT" ]]' in installer
     assert "for _attempt in 1 2 3; do" in installer
     assert '/bin/launchctl load -w "$PLIST"' in installer
+
+
+def test_macos_installer_copies_the_signed_app_with_ditto_and_verifies_it() -> None:
+    """FAR-3021: `ditto` preserves the seal; a post-copy codesign gate proves it."""
+    installer = (REPO_ROOT / "scripts" / "macos" / "install.sh").read_text(encoding="utf-8")
+
+    assert 'rm -rf "$TARGET"' in installer
+    assert '/usr/bin/ditto "$APP" "$TARGET"' in installer
+    assert 'cp -R "$APP" "$TARGET"' not in installer
+    assert 'if ! codesign --verify --deep --strict "$TARGET"; then' in installer
+    assert "failed code-signature verification after copy: $TARGET" in installer
+    copy_index = installer.index('/usr/bin/ditto "$APP" "$TARGET"')
+    verify_index = installer.index('codesign --verify --deep --strict "$TARGET"')
+    assert copy_index < verify_index
 
 
 def test_macos_signature_diagnostics_skips_the_renamed_launcher() -> None:
