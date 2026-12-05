@@ -660,6 +660,12 @@ def test_saq_children_gated_on_migration_head(monkeypatch: pytest.MonkeyPatch, t
         child_env = spec.env_builder({})
         assert child_env["SECRET_KEY"] == "a" * 32
         assert child_env["FERNET_KEY"] == FERNET_KEY
+        # FAR-3021: both workers are Python children of the launcher; -B must be
+        # on the argv because a child does not inherit the parent's flag.
+        argv = spec.argv_builder()
+        assert argv[0] == sys.executable
+        assert argv[1] == "-B"
+        assert argv[2] == "-m"
 
     assert head_calls["n"] == 1
 
@@ -1510,11 +1516,11 @@ def test_default_data_dir_home(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_default_data_dir_darwin(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
-    expected_default = Path.home() / "Library" / "Application Support" / "Modulo" / "data"
+    expected_default = Path.home() / "Library" / "Application Support" / "Farna Control" / "data"
     assert entry_module.default_data_dir() == expected_default
 
     monkeypatch.setenv("XDG_DATA_HOME", "/custom/xdg")
-    assert entry_module.default_data_dir() == Path("/custom/xdg/modulo/data")
+    assert entry_module.default_data_dir() == Path("/custom/xdg/farna-control/data")
 
 
 # ---------------------------------------------------------------------------

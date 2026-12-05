@@ -695,6 +695,10 @@ def _pypi_violations(script: str) -> list[str]:
         problems.append("does not set publish=false when already published")
     if 'echo "publish=true" >> "$GITHUB_OUTPUT"' not in script:
         problems.append("does not set publish=true when unpublished")
+    if "0)" not in script:
+        problems.append("does not handle a PUBLISHED (exit 0) result")
+    if "1)" not in script:
+        problems.append("does not treat an ABSENT (exit 1) result as unpublished")
     if "different file set" not in script:
         problems.append("does not fail loudly when the published file set differs")
     if "Could not determine the PyPI publication state" not in script:
@@ -826,7 +830,9 @@ exit 127
 
 # FAR-3022: the real helper (scripts/pypi_publication_state.py) is exercised by
 # its own unit tests; here it is stubbed so the workflow step's own branching
-# (PUBLISHED / ABSENT / UNKNOWN) is what gets tested.
+# (PUBLISHED / ABSENT / UNKNOWN) is what gets tested. The stub prints the
+# published filenames on PUBLISHED (exit 0), nothing on ABSENT (exit 1), and
+# nothing on UNKNOWN (exit 2).
 _PYPI_HELPER_STUB = """\
 import os
 
@@ -837,6 +843,7 @@ if mode == "published":
     raise SystemExit(0)
 if mode == "different":
     print("farna_control-0.2.0-py3-none-any.whl")
+    print("farna_control-0.2.0.tar.gz")
     print("farna_control-0.2.0-py3-none-macosx_11_0_arm64.whl")
     raise SystemExit(0)
 if mode == "error":

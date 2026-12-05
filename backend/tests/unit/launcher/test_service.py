@@ -391,6 +391,17 @@ def darwin_only(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "platform", "darwin")
 
 
+def test_launchd_label_is_the_farna_control_namespace() -> None:
+    """FAR-3021: the LaunchAgent label and plist carry the Farna Control name."""
+    from farna.launcher import service as service_module
+
+    assert LAUNCHD_LABEL == "dev.farna.control.launcher"
+    assert LAUNCHD_PLIST_FILENAME == "dev.farna.control.launcher.plist"
+    assert service_module.LEGACY_LAUNCHD_LABEL != LAUNCHD_LABEL
+    assert service_module.LEGACY_LAUNCHD_LABEL.endswith(".launcher")
+    assert f"{service_module.LEGACY_LAUNCHD_LABEL}.plist" == service_module.LEGACY_LAUNCHD_PLIST_FILENAME
+
+
 def test_darwin_install_round_trip(darwin_only: None, tmp_path: Path) -> None:
     executable = _executable(tmp_path)
     unit_path = tmp_path / "LaunchAgents" / LAUNCHD_PLIST_FILENAME
@@ -410,8 +421,8 @@ def test_darwin_install_round_trip(darwin_only: None, tmp_path: Path) -> None:
     assert unit_path.exists()
     content = unit_path.read_text(encoding="utf-8")
     assert str(executable) in content
-    assert ["launchctl", "unload", str(unit_path)] in [list(argv) for argv in runner.calls]
-    assert ["launchctl", "load", "-w", str(unit_path)] in [list(argv) for argv in runner.calls]
+    assert ["/bin/launchctl", "unload", str(unit_path)] in [list(argv) for argv in runner.calls]
+    assert ["/bin/launchctl", "load", "-w", str(unit_path)] in [list(argv) for argv in runner.calls]
 
 
 def test_render_launchd_plist_includes_data_dir_when_provided(tmp_path: Path) -> None:
@@ -427,7 +438,7 @@ def test_render_launchd_plist_includes_data_dir_when_provided(tmp_path: Path) ->
 def test_darwin_install_load_failure(darwin_only: None, tmp_path: Path) -> None:
     executable = _executable(tmp_path)
     unit_path = tmp_path / "LaunchAgents" / LAUNCHD_PLIST_FILENAME
-    runner = FakeRunner({("launchctl", "load"): (1, "load failed")})
+    runner = FakeRunner({("/bin/launchctl", "load"): (1, "load failed")})
 
     result = install(
         runner=runner,
@@ -437,6 +448,48 @@ def test_darwin_install_load_failure(darwin_only: None, tmp_path: Path) -> None:
     assert result.enabled is False
     assert result.started is False
     assert any("launchctl load -w" in warning for warning in result.warnings)
+
+
+def test_darwin_install_retries_the_load(darwin_only: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """FAR-3021: a transient launchctl load failure is retried (unload + load)."""
+    from farna.launcher import service as service_module
+
+    executable = _executable(tmp_path)
+    unit_path = tmp_path / "LaunchAgents" / LAUNCHD_PLIST_FILENAME
+    calls: list[list[str]] = []
+
+    def runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        calls.append(list(argv))
+        if argv[:2] == ["/bin/launchctl", "load"]:
+            loads = sum(1 for call in calls if call[:2] == ["/bin/launchctl", "load"])
+            return subprocess.CompletedProcess(argv, 1 if loads == 1 else 0, "", "load failed" if loads == 1 else "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(service_module.time, "sleep", lambda _seconds: None)
+    result = install(runner=runner, unit_path=unit_path, executable=executable)
+
+    assert result.enabled is True
+    load_indexes = [index for index, call in enumerate(calls) if call[:2] == ["/bin/launchctl", "load"]]
+    assert len(load_indexes) == 2
+    assert calls[load_indexes[0] + 1][:2] == ["/bin/launchctl", "unload"]
+
+
+def test_default_runner_bounds_each_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-3021: launchctl/systemctl management calls cannot hang the launcher."""
+    from farna.launcher import service as service_module
+
+    seen: dict[str, object] = {}
+
+    def timeout(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        seen["timeout"] = kwargs.get("timeout")
+        raise subprocess.TimeoutExpired(cmd=argv, timeout=kwargs.get("timeout"))
+
+    monkeypatch.setattr(service_module.subprocess, "run", timeout)
+    result = service_module._default_runner(["systemctl", "--user", "status"])
+
+    assert seen["timeout"] == service_module.MANAGEMENT_COMMAND_TIMEOUT_SECONDS
+    assert result.returncode == 124
+    assert "timed out" in result.stderr
 
 
 def test_darwin_uninstall_round_trip(darwin_only: None, tmp_path: Path) -> None:

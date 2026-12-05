@@ -11,6 +11,10 @@
 # telemetry by default" stays true. The prompt is skipped when stdin is not a
 # terminal or --no-telemetry-prompt is passed, so scripted installs never block.
 set -euo pipefail
+# FAR-3021: the installed app is signed, so nothing this installer runs may
+# write __pycache__/*.pyc into it. `-B` on the bundled interpreter calls below
+# is the belt-and-braces pair for this export.
+export PYTHONDONTWRITEBYTECODE=1
 
 DMG=""
 NO_TELEMETRY_PROMPT=0
@@ -95,7 +99,7 @@ done < <(for candidate in "$MOUNT"/*.app; do [[ -d "$candidate" && ! -L "$candid
 [[ "$app_count" -eq 1 ]] || { echo "ERROR: expected exactly one non-symlink .app bundle on the DMG, found ${app_count}" >&2; exit 1; }
 [[ -d "$APP" && ! -L "$APP" ]] || { echo 'ERROR: DMG does not contain the expected non-symlink .app bundle' >&2; exit 1; }
 codesign --verify --deep --strict "$APP"
-LAUNCHER="$APP/Contents/MacOS/modulo"
+LAUNCHER="$APP/Contents/MacOS/FarnaControl"
 [[ -f "$LAUNCHER" && ! -L "$LAUNCHER" ]] || { echo "ERROR: app bundle is missing its native launcher: $LAUNCHER" >&2; exit 1; }
 LAUNCHER_FILE_OUTPUT="$(file "$LAUNCHER" 2>&1)"
 case "$LAUNCHER_FILE_OUTPUT" in
@@ -115,22 +119,57 @@ elif [[ "${FARNA_CONTROL_MACOS_REHEARSAL_ALLOW_UNSTAPLED_TICKET:-}" == '1' && "$
 else
   spctl --assess --type execute "$APP"
 fi
-INSTALL_ROOT="${FARNA_CONTROL_INSTALL_ROOT:-$HOME/Library/Application Support/Modulo}"
+DEFAULT_INSTALL_ROOT="$HOME/Library/Application Support/Farna Control"
+LEGACY_INSTALL_ROOT="$HOME/Library/Application Support/Modulo"
+LEGACY_PLIST="$HOME/Library/LaunchAgents/run.modulo.launcher.plist"
+LEGACY_LABEL="$(basename "$LEGACY_PLIST" .plist)"
+# One-time migration from the pre-rebrand macOS install/data root (FAR-3021).
+# Only an explicit FARNA_CONTROL_DATA_DIR suppresses it; an install-root
+# override does not, because the data dir is what is being migrated. The
+# pre-rebrand agent is always unloaded and removed, the migration fails closed
+# if the label is somehow still loaded, and the legacy root is moved only when
+# the new default root does not exist.
+if [[ -z "${FARNA_CONTROL_DATA_DIR:-}" ]]; then
+  if [[ -e "$LEGACY_PLIST" ]]; then
+    /bin/launchctl unload -w "$LEGACY_PLIST" >/dev/null 2>&1 || true
+    if /bin/launchctl print "gui/$(id -u)/$LEGACY_LABEL" >/dev/null 2>&1; then
+      echo "ERROR: the pre-rebrand Farna Control service ($LEGACY_LABEL) is still loaded; stop it before upgrading." >&2
+      exit 1
+    fi
+    rm -f "$LEGACY_PLIST"
+  fi
+  if [[ -d "$LEGACY_INSTALL_ROOT" && ! -e "$DEFAULT_INSTALL_ROOT" ]]; then
+    printf 'install.sh: migrating the pre-rebrand macOS install root: %s -> %s\n' "$LEGACY_INSTALL_ROOT" "$DEFAULT_INSTALL_ROOT" >&2
+    mv "$LEGACY_INSTALL_ROOT" "$DEFAULT_INSTALL_ROOT"
+  fi
+fi
+INSTALL_ROOT="${FARNA_CONTROL_INSTALL_ROOT:-$DEFAULT_INSTALL_ROOT}"
 mkdir -p "$INSTALL_ROOT"
 TARGET="$INSTALL_ROOT/$(basename "$APP")"
 # The installed launcher mirrors the mounted one; derive it from LAUNCHER so the
 # retired product name stays out of this file (brand-consistency gate).
 INSTALLED_LAUNCHER="$TARGET${LAUNCHER#"$APP"}"
 rm -rf "$TARGET"
-cp -R "$APP" "$TARGET"
+# ditto preserves the signature-relevant metadata (extended attributes,
+# resource forks, timestamps) that `cp -R` can drop, which breaks the seal of a
+# signed app. This is the macOS-recommended way to copy a signed bundle.
+/usr/bin/ditto "$APP" "$TARGET"
+# Prove the copy kept the seal BEFORE launchd can start anything: a broken copy
+# is an install-time failure naming the installed app, not a first-run codesign
+# failure that is hard to attribute.
+if ! codesign --verify --deep --strict "$TARGET"; then
+  echo "ERROR: the installed app failed code-signature verification after copy: $TARGET" >&2
+  echo "       the installer copy is broken; re-run the installer from the DMG" >&2
+  exit 1
+fi
 # Verify the copied, relocatable app—not the mounted source bundle—can import
 # the supervisor with the same clean environment used by launchd children.
 env -u PYTHONPATH -u PYTHONHOME \
-  "$TARGET/Contents/Resources/bundle/runtime/bin/python3" \
+  "$TARGET/Contents/Resources/bundle/runtime/bin/python3" -B \
   -c 'import farna.launcher.supervisor'
 mkdir -p "$HOME/Library/LaunchAgents"
-PLIST="$HOME/Library/LaunchAgents/run.modulo.launcher.plist"
-DATA_DIR="${FARNA_CONTROL_DATA_DIR:-$HOME/Library/Application Support/Modulo/data}"
+PLIST="$HOME/Library/LaunchAgents/dev.farna.control.launcher.plist"
+DATA_DIR="${FARNA_CONTROL_DATA_DIR:-$DEFAULT_INSTALL_ROOT/data}"
 
 configure_product_analytics() {
   # Ask ONCE (first run, interactive terminal) whether to send anonymous
@@ -208,17 +247,25 @@ configure_product_analytics() {
 
 configure_product_analytics
 PYTHONPATH="$TARGET/Contents/Resources/bundle/backend/src:$TARGET/Contents/Resources/bundle/backend/.venv/lib/python3.12/site-packages" \
-  "$TARGET/Contents/Resources/bundle/runtime/bin/python3" - "$TARGET" "$PLIST" "$DATA_DIR" <<'PY'
+  "$TARGET/Contents/Resources/bundle/runtime/bin/python3" -B - "$TARGET" "$PLIST" "$DATA_DIR" <<'PY'
 import sys
 from pathlib import Path
 from farna.launcher.service import render_launchd_plist
 app = Path(sys.argv[1])
 plist_path = Path(sys.argv[2])
 data_dir = Path(sys.argv[3])
-plist_path.write_text(render_launchd_plist(app / 'Contents/MacOS/modulo', data_dir=data_dir), encoding='utf-8')
+plist_path.write_text(render_launchd_plist(app / 'Contents/MacOS/FarnaControl', data_dir=data_dir), encoding='utf-8')
 PY
-launchctl unload -w "$PLIST" >/dev/null 2>&1 || true
-launchctl load -w "$PLIST"
+/bin/launchctl unload -w "$PLIST" >/dev/null 2>&1 || true
+load_ok=0
+for _attempt in 1 2 3; do
+  if /bin/launchctl load -w "$PLIST"; then
+    load_ok=1
+    break
+  fi
+  [[ "$_attempt" -lt 3 ]] && sleep 1
+done
+[[ "$load_ok" -eq 1 ]] || { echo "ERROR: could not load the Farna Control LaunchAgent after 3 attempts" >&2; exit 1; }
 printf 'Farna Control installed at %s\n' "$TARGET"
 printf '\n'
 printf 'The install creates no login account. The app starts now through its LaunchAgent\n'
