@@ -65,6 +65,7 @@ from typing import Any
 
 from farna.db.alignment import EXIT_DATABASE_AHEAD
 from farna.launcher import policy
+from farna.launcher.env_contract import INSTALL_ROOT_ENV, read_env
 from farna.launcher.platform import is_windows
 
 # The published console-script name for a wheel/venv install (also historically
@@ -74,7 +75,6 @@ CONSOLE_SCRIPT_NAME = "modulo"
 CONSOLE_SCRIPT_NAME_CURRENT = "farna-control"
 # Every Linux wrapper (bundle launcher, install.sh shim, deb wrapper) exports the
 # install root; the launcher inside it is the authoritative executable.
-INSTALL_ROOT_ENV = "FARNA_CONTROL_INSTALL_ROOT"
 INSTALL_ROOT_LAUNCHER_RELATIVE_PATH = Path("current") / "launcher"
 UNIT_FILENAME = "modulo.service"
 LAUNCHD_LABEL = "dev.farna.control.launcher"
@@ -96,7 +96,6 @@ CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[str]]
 __all__ = [
     "CONSOLE_SCRIPT_NAME",
     "CONSOLE_SCRIPT_NAME_CURRENT",
-    "INSTALL_ROOT_ENV",
     "LAUNCHD_LABEL",
     "LAUNCHD_PLIST_FILENAME",
     "LEGACY_LAUNCHD_LABEL",
@@ -216,7 +215,7 @@ def resolve_executable(argv0: str | None = None) -> Path:
     if resolved.is_file() and os.access(resolved, os.X_OK):
         return resolved
 
-    install_root = os.environ.get(INSTALL_ROOT_ENV)
+    install_root = read_env(os.environ, INSTALL_ROOT_ENV)
     if install_root:
         launcher = Path(install_root).expanduser() / INSTALL_ROOT_LAUNCHER_RELATIVE_PATH
         with contextlib.suppress(OSError):
