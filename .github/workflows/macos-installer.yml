@@ -1683,7 +1683,7 @@ jobs:
           # shellcheck disable=SC2016
           run_pre_smoke mounted_dmg_applications_alias bash -c '[[ -L "$1" && "$(readlink "$1")" == "/Applications" ]]' bash "$MOUNT/Applications"
           # shellcheck disable=SC2016
-          run_pre_smoke mounted_dmg_background bash -c '[[ -s "$1/.background/background.png" ]]' bash "$MOUNT"
+          run_pre_smoke mounted_dmg_background bash -c '[[ -s "$1/.background.png" || -s "$1/.background/background.png" ]]' bash "$MOUNT"
           # shellcheck disable=SC2016
           run_pre_smoke mounted_dmg_layout bash -c '[[ -s "$1/.DS_Store" ]]' bash "$MOUNT"
           # shellcheck disable=SC2016

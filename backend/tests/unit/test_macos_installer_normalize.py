@@ -191,7 +191,7 @@ def test_macos_dmg_contract_structurally_verifies_staging_and_post_mount_gates()
         assert attach_index < matches[0]
     assert '[[ -L "$1" && "$(readlink "$1")" == "/Applications" ]]' in build_run
     assert 'plutil -extract CFBundleIconFile raw -o - "$1" | grep -Fxq FarnaControl.icns' in build_run
-    assert 'run_pre_smoke mounted_dmg_background bash -c \'[[ -s "$1/.background/background.png" ]]\' bash "$MOUNT"' in build_run
+    assert 'run_pre_smoke mounted_dmg_background bash -c \'[[ -s "$1/.background.png" || -s "$1/.background/background.png" ]]\' bash "$MOUNT"' in build_run
     assert 'run_pre_smoke mounted_dmg_layout bash -c \'[[ -s "$1/.DS_Store" ]]\' bash "$MOUNT"' in build_run
 
 
@@ -3522,7 +3522,7 @@ def test_macos_dmg_uses_dmgbuild_with_the_branded_background_and_layout() -> Non
     assert '-D volume_name="Farna Control $4"' in create_block
     assert '"Farna Control $4" "$5"' in create_block
     # Both hard post-mount gates remain.
-    assert 'run_pre_smoke mounted_dmg_background bash -c \'[[ -s "$1/.background/background.png" ]]\' bash "$MOUNT"' in build_run
+    assert 'run_pre_smoke mounted_dmg_background bash -c \'[[ -s "$1/.background.png" || -s "$1/.background/background.png" ]]\' bash "$MOUNT"' in build_run
     assert 'run_pre_smoke mounted_dmg_layout bash -c \'[[ -s "$1/.DS_Store" ]]\' bash "$MOUNT"' in build_run
 
 
