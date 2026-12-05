@@ -3611,7 +3611,7 @@ def test_macos_bundle_seal_is_guarded_before_signing_and_after_first_run() -> No
     # itself errors; neither pipes the scan into grep.
     assert build_run.count('PYC_FOUND="$(find') == 2
     assert build_run.count('[[ -n "$PYC_FOUND" ]]') == 1
-    assert build_run.count('[[ -z "$PYC_FOUND" ]]') == 1
+    assert build_run.count('[[ -z "$PYC_FOUND" ]] || { printf "unexpected Python bytecode in the signed bundle: %s\\n" "$PYC_FOUND" >&2; exit 1; }') == 1
     assert "could not scan the app bundle for bundled Python bytecode before signing" in build_run
     assert "could not scan the installed bundle for Python bytecode" in build_run
     assert 'run_assertion "installed_app_codesign_after_first_run"' in build_run

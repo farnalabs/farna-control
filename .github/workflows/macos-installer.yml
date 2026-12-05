@@ -2054,7 +2054,7 @@ jobs:
                printf "could not scan the installed bundle for Python bytecode\n" >&2
                exit 1
              }
-             [[ -z "$PYC_FOUND" ]]
+             [[ -z "$PYC_FOUND" ]] || { printf "unexpected Python bytecode in the signed bundle: %s\n" "$PYC_FOUND" >&2; exit 1; }
            ' bash "$INSTALLED_APP" || exit 1
            # FAR-3021: the installed app has now run Python for the first time.
            # Prove the signed bundle is STILL sealed; on failure run the FULL
