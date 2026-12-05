@@ -7,6 +7,7 @@ code:
   - backend/src/farna/launcher/upgrade.py
   - backend/src/farna/launcher/manifest.py
   - backend/src/farna/launcher/entry.py
+  - backend/src/farna/launcher/state.py
   - backend/src/farna/launcher/app_launch.py
   - backend/src/farna/launcher/service.py
   - backend/src/farna/launcher/supervisor.py
@@ -63,6 +64,7 @@ unit-tests:
   - backend/tests/unit/launcher/test_supervisor.py
   - backend/tests/unit/launcher/test_native_shim_env_contract.py
   - backend/tests/unit/launcher/test_entry.py
+  - backend/tests/unit/launcher/test_state.py
   - backend/tests/unit/launcher/test_app_launch.py
 bdd:
 depends-on: []
@@ -409,6 +411,34 @@ tracked as known residuals: the Helm frontend configmap
       `test_app_launch.py::test_migrate_legacy_data_dir_moves_and_removes_the_plist`,
       `::test_main_honours_the_data_dir_env`).
       <!-- behaviour: native-single-install-20 | tests: backend/tests/unit/launcher/test_platform.py::test_macos_data_dir_uses_the_farna_control_root, backend/tests/unit/launcher/test_service.py::test_launchd_label_is_the_farna_control_namespace, backend/tests/unit/launcher/test_app_launch.py::test_migrate_legacy_data_dir_moves_and_removes_the_plist, backend/tests/unit/launcher/test_app_launch.py::test_main_honours_the_data_dir_env -->
+- [x] A Finder launch that has to start (or reload) the service posts a
+      best-effort macOS notification ("Starting Farna Control. The first run can
+      take a minute.") immediately before installing the LaunchAgent, and posts
+      none when the HMAC-state API port already answers healthy. A missing,
+      denied or timed-out `osascript` is swallowed so a failed notification can
+      never fail the launch; the Dock icon stays the primary progress indicator.
+      (`backend/src/farna/launcher/app_launch.py`;
+      `test_app_launch.py::test_main_notifies_before_starting_the_service`,
+      `::test_main_already_healthy_does_not_notify`,
+      `::test_main_notification_failure_does_not_change_the_exit_code`,
+      `::test_show_starting_notification_swallows_an_osascript_failure`).
+      <!-- behaviour: native-single-install-21 | tests: backend/tests/unit/launcher/test_app_launch.py::test_main_notifies_before_starting_the_service, backend/tests/unit/launcher/test_app_launch.py::test_main_already_healthy_does_not_notify, backend/tests/unit/launcher/test_app_launch.py::test_main_notification_failure_does_not_change_the_exit_code, backend/tests/unit/launcher/test_app_launch.py::test_show_starting_notification_swallows_an_osascript_failure -->
+- [x] On a later boot, a stored Postgres/Redis/API port that another process
+      has since taken (a developer's own listener) is re-picked to the next free
+      port instead of failing the 300s startup. `reconcile_ports` re-scans each
+      stored port with the already-chosen siblings excluded, so the three stay
+      distinct, and preserves `schema_version` and `last_backup_at` exactly;
+      `_load_or_init_state` re-saves the HMAC-signed state and logs the old and
+      new ports to stderr (`launcher.log`). A boot whose ports are all still
+      free is unchanged and silent. The data-dir lock is held first, so a running
+      service is never re-picked.
+      (`backend/src/farna/launcher/state.py`, `backend/src/farna/launcher/entry.py`;
+      `test_state.py::test_reconcile_ports_repicks_a_busy_stored_port`,
+      `::test_reconcile_ports_is_a_noop_when_every_stored_port_is_free`,
+      `::test_reconcile_ports_keeps_the_three_ports_distinct`,
+      `test_entry.py::test_load_or_init_state_reconciles_a_port_taken_after_first_boot`,
+      `::test_load_or_init_state_existing`).
+      <!-- behaviour: native-single-install-22 | tests: backend/tests/unit/launcher/test_state.py::test_reconcile_ports_repicks_a_busy_stored_port, backend/tests/unit/launcher/test_state.py::test_reconcile_ports_is_a_noop_when_every_stored_port_is_free, backend/tests/unit/launcher/test_state.py::test_reconcile_ports_keeps_the_three_ports_distinct, backend/tests/unit/launcher/test_entry.py::test_load_or_init_state_reconciles_a_port_taken_after_first_boot, backend/tests/unit/launcher/test_entry.py::test_load_or_init_state_existing -->
 
 ## Known Gaps
 
@@ -436,6 +466,14 @@ tracked as known residuals: the Helm frontend configmap
 
 ## QA History
 
+- 2026-12-05: FAR-3027 added visible progress and a port-conflict recovery to
+  the macOS Finder launch. The launcher now posts a best-effort starting
+  notification only when it has to install the LaunchAgent, and a stored
+  Postgres/Redis/API port taken by a later-boot listener is re-picked (state.json
+  re-saved, all three kept distinct, `last_backup_at`/`schema_version`
+  preserved) instead of a 300s startup failure. Added the notification and
+  reconcile unit tests and regenerated the behaviour bindings baseline and
+  unbound report. The macOS bundle build was not run locally.
 - 2026-11-24: FAR-2741 added the install-time product-analytics opt-in to all
   three install paths, extended `scripts/test-windows-installer.ps1` with the
   default-OFF contract checks, and documented the three variables in both

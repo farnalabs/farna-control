@@ -36,7 +36,7 @@ import json
 import logging
 import os
 import socket
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -76,6 +76,7 @@ __all__ = [
     "find_free_port",
     "initial_state",
     "load_state",
+    "reconcile_ports",
     "save_state",
 ]
 
@@ -184,6 +185,33 @@ def initial_state() -> LauncherState:
     redis_port = find_free_port(DEFAULT_REDIS_PORT, exclude={postgres_port})
     api_port = find_free_port(DEFAULT_API_PORT, exclude={postgres_port, redis_port})
     return LauncherState(postgres_port=postgres_port, redis_port=redis_port, api_port=api_port)
+
+
+def reconcile_ports(state: LauncherState) -> LauncherState:
+    """Re-pick any stored port a later-boot listener now holds (FAR-3027).
+
+    :func:`initial_state` scans upward from the non-default high ports on the
+    FIRST boot only; later boots reuse the stored ports verbatim. A developer's
+    own Postgres/Redis/API listener that took a stored port after the first boot
+    would make the bundled service fail to bind, surfacing as a 300s startup
+    failure. Re-scan each stored port here, excluding the ports already chosen
+    in this pass so the three bundled services stay distinct. A port that is
+    still free is unchanged; a busy one moves to the next free port above it.
+
+    ``schema_version`` and ``last_backup_at`` are preserved exactly via
+    :func:`dataclasses.replace`. The SAME object is returned when nothing moved.
+    """
+    postgres_port = find_free_port(state.postgres_port)
+    redis_port = find_free_port(state.redis_port, exclude={postgres_port})
+    api_port = find_free_port(state.api_port, exclude={postgres_port, redis_port})
+    if (postgres_port, redis_port, api_port) == (state.postgres_port, state.redis_port, state.api_port):
+        return state
+    return replace(
+        state,
+        postgres_port=postgres_port,
+        redis_port=redis_port,
+        api_port=api_port,
+    )
 
 
 def save_state(state: LauncherState, path: Path, hmac_key: bytes) -> None:

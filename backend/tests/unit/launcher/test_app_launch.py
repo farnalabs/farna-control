@@ -33,6 +33,7 @@ from farna.launcher.app_launch import (
     probe_ready,
     read_api_port,
     show_failure_dialog,
+    show_starting_notification,
 )
 
 DATA_DIR_NAME = "Farna Control"
@@ -593,6 +594,47 @@ def test_applescript_string_escapes_quotes_and_backslashes() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Starting notification (FAR-3027)
+# ---------------------------------------------------------------------------
+
+
+def test_show_starting_notification_invokes_the_system_osascript(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The notification is one bounded osascript display-notification call."""
+    calls: list[tuple[list[str], dict[str, Any]]] = []
+    monkeypatch.setattr(app_launch.subprocess, "run", lambda argv, **kwargs: calls.append((argv, kwargs)))
+
+    show_starting_notification()
+
+    assert len(calls) == 1
+    argv, kwargs = calls[0]
+    assert argv[:2] == ["/usr/bin/osascript", "-e"]
+    assert 'display notification "Starting Farna Control. The first run can take a minute." with title "Farna Control"' in argv[2]
+    assert kwargs["check"] is False
+    assert kwargs["capture_output"] is True
+    assert kwargs["text"] is True
+    assert kwargs["timeout"] == app_launch.COMMAND_TIMEOUT_SECONDS
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        OSError("osascript missing"),
+        subprocess.SubprocessError("automation denied"),
+        subprocess.TimeoutExpired(cmd="osascript", timeout=1),
+    ],
+)
+def test_show_starting_notification_swallows_an_osascript_failure(monkeypatch: pytest.MonkeyPatch, failure: Exception) -> None:
+    """A missing/denied/timed-out notification must never raise into the launch."""
+
+    def refuse(argv: list[str], **kwargs: object) -> None:
+        raise failure
+
+    monkeypatch.setattr(app_launch.subprocess, "run", refuse)
+
+    assert show_starting_notification() is None
+
+
+# ---------------------------------------------------------------------------
 # LaunchAgent install
 # ---------------------------------------------------------------------------
 
@@ -659,6 +701,7 @@ def test_main_first_launch_without_state_installs_then_opens(app_bundle: Path, t
         data_dir=data_dir,
         probe=lambda port: True,
         installer=booting_installer,
+        notify=lambda: None,
         opener=opened.append,
         dialog=lambda message: None,
     )
@@ -679,6 +722,7 @@ def test_main_unhealthy_service_installs_then_opens(app_bundle: Path, tmp_path: 
         data_dir=data_dir,
         probe=lambda port: next(answers),
         installer=lambda **kwargs: installed.append(kwargs),
+        notify=lambda: None,
         opener=opened.append,
         dialog=lambda message: None,
     )
@@ -690,6 +734,66 @@ def test_main_unhealthy_service_installs_then_opens(app_bundle: Path, tmp_path: 
     assert opened == [18124]
 
 
+def test_main_notifies_before_starting_the_service(app_bundle: Path, tmp_path: Path) -> None:
+    """FAR-3027: the starting notification fires on the unhealthy path, before install."""
+    data_dir = tmp_path / "data"
+    _seed_launcher_state(data_dir, 18141)
+    answers = iter([False, True])
+    events: list[str] = []
+
+    code = main(
+        data_dir=data_dir,
+        probe=lambda port: next(answers),
+        installer=lambda **kwargs: events.append("install"),
+        notify=lambda: events.append("notify"),
+        opener=lambda port: None,
+        dialog=lambda message: None,
+    )
+
+    assert code == 0
+    assert events == ["notify", "install"]
+
+
+def test_main_already_healthy_does_not_notify(app_bundle: Path, tmp_path: Path) -> None:
+    """FAR-3027: a launch that finds the service healthy stays silent."""
+    data_dir = tmp_path / "data"
+    _seed_launcher_state(data_dir, 18142)
+    notifications: list[str] = []
+
+    code = main(
+        data_dir=data_dir,
+        probe=lambda port: True,
+        notify=lambda: notifications.append("notify"),
+        opener=lambda port: None,
+        dialog=lambda message: None,
+    )
+
+    assert code == 0
+    assert not notifications
+
+
+def test_main_notification_failure_does_not_change_the_exit_code(monkeypatch: pytest.MonkeyPatch, app_bundle: Path, tmp_path: Path) -> None:
+    """FAR-3027: a failing default notification must not fail the launch."""
+    data_dir = tmp_path / "data"
+    _seed_launcher_state(data_dir, 18143)
+    answers = iter([False, True])
+
+    def refuse(argv: list[str], **kwargs: object) -> None:
+        raise OSError("osascript missing")
+
+    monkeypatch.setattr(app_launch.subprocess, "run", refuse)
+
+    code = main(
+        data_dir=data_dir,
+        probe=lambda port: next(answers),
+        installer=lambda **kwargs: None,
+        opener=lambda port: None,
+        dialog=lambda message: None,
+    )
+
+    assert code == 0
+
+
 def test_main_start_failure_shows_the_dialog_and_returns_nonzero(app_bundle: Path, tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     _seed_launcher_state(data_dir, 18125)
@@ -699,6 +803,7 @@ def test_main_start_failure_shows_the_dialog_and_returns_nonzero(app_bundle: Pat
         data_dir=data_dir,
         probe=lambda port: False,
         installer=lambda **kwargs: None,
+        notify=lambda: None,
         opener=lambda port: None,
         dialog=dialogs.append,
         timeout=0.0,
@@ -838,6 +943,7 @@ def test_main_reports_an_installer_failure(app_bundle: Path, tmp_path: Path) -> 
         data_dir=data_dir,
         probe=lambda port: False,
         installer=failing_installer,
+        notify=lambda: None,
         opener=lambda port: None,
         dialog=dialogs.append,
     )

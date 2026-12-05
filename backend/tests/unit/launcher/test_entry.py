@@ -1540,8 +1540,8 @@ def test_load_or_init_state_fresh(tmp_path: Path) -> None:
     assert (data_dir / "state.json").exists()
 
 
-def test_load_or_init_state_existing(tmp_path: Path) -> None:
-    """When state.json exists, loads it."""
+def test_load_or_init_state_existing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """When state.json exists and every port is free, it loads unchanged (no rewrite)."""
     import farna.launcher.state as state_mod
 
     data_dir = tmp_path / "data"
@@ -1552,6 +1552,43 @@ def test_load_or_init_state_existing(tmp_path: Path) -> None:
     state_mod.save_state(fresh, data_dir / "state.json", secrets.state_hmac_key)
     loaded = entry_module._load_or_init_state(data_dir, secrets, state_mod)
     assert loaded.postgres_port == fresh.postgres_port
+    # FAR-3027: the no-change branch is silent and does not rewrite state.json.
+    assert not capsys.readouterr().err
+
+
+def test_load_or_init_state_reconciles_a_port_taken_after_first_boot(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """FAR-3027: a stored port a later listener holds is re-picked and re-saved."""
+    import socket as socket_module
+
+    import farna.launcher.state as state_mod
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    secrets = type("S", (), {"state_hmac_key": bytes(range(32))})()
+    state_path = data_dir / state_mod.STATE_FILENAME
+    busy = state_mod.find_free_port(state_mod.DEFAULT_POSTGRES_PORT)
+    holder = socket_module.socket(socket_module.AF_INET, socket_module.SOCK_STREAM)
+    holder.bind(("127.0.0.1", busy))
+    holder.listen(1)
+    try:
+        stored = state_mod.LauncherState(
+            postgres_port=busy,
+            redis_port=state_mod.DEFAULT_REDIS_PORT,
+            api_port=state_mod.DEFAULT_API_PORT,
+            last_backup_at="2026-01-01T00:00:00Z",
+        )
+        state_mod.save_state(stored, state_path, secrets.state_hmac_key)
+
+        reconciled = entry_module._load_or_init_state(data_dir, secrets, state_mod)
+
+        assert reconciled.postgres_port != busy
+        # The reconciled (HMAC-signed) state is what every later boot reads.
+        persisted = state_mod.load_state(state_path, secrets.state_hmac_key)
+        assert persisted == reconciled
+        assert persisted.last_backup_at == "2026-01-01T00:00:00Z"
+        assert f"postgres {busy}->{reconciled.postgres_port}" in capsys.readouterr().err
+    finally:
+        holder.close()
 
 
 # ---------------------------------------------------------------------------

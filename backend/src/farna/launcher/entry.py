@@ -632,9 +632,33 @@ def _upgrade_context_provider(marker_path: Path, now: Callable[[], float], windo
 
 
 def _load_or_init_state(data_dir: Path, secrets: Any, state_module: Any) -> Any:
+    """Load the persisted ports, or allocate them on first boot (FAR-3027).
+
+    On a later boot the stored ports are reused, but another process (a
+    developer's own Postgres/Redis/API listener) may have taken one since the
+    first boot. The data-dir lock is already held here, so the bundled service
+    cannot be the holder; :func:`state.reconcile_ports` re-picks any busy port,
+    and the reconciled state is re-saved (HMAC-signed) so the app and every
+    later boot read the new port. A concise ``sys.stderr`` line names the old
+    and new ports — the LaunchAgent sends stderr to ``launcher.log``.
+    """
     path = data_dir / state_module.STATE_FILENAME
     if path.exists():
-        return state_module.load_state(path, secrets.state_hmac_key)
+        loaded = state_module.load_state(path, secrets.state_hmac_key)
+        reconciled = state_module.reconcile_ports(loaded)
+        if reconciled is not loaded:
+            state_module.save_state(reconciled, path, secrets.state_hmac_key)
+            changes = ", ".join(
+                f"{name} {before}->{after}"
+                for name, before, after in (
+                    ("postgres", loaded.postgres_port, reconciled.postgres_port),
+                    ("redis", loaded.redis_port, reconciled.redis_port),
+                    ("api", loaded.api_port, reconciled.api_port),
+                )
+                if before != after
+            )
+            sys.stderr.write(f"launcher: stored port(s) were taken by another process; re-picked {changes}\n")
+        return reconciled
     fresh = state_module.initial_state()
     state_module.save_state(fresh, path, secrets.state_hmac_key)
     return fresh
