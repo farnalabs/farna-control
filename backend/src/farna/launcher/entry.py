@@ -123,6 +123,30 @@ def _validate_sql_identifier(name: str, what: str) -> str:
     return name
 
 
+def _announce_url(data_dir: Path) -> None:
+    """Best-effort: print the ready URL to stdout (FAR-3029).
+
+    A successful boot must never fail because its URL could not be announced, so
+    a missing/unreadable ``state.json`` (or any unexpected error) is swallowed.
+    """
+    try:
+        from farna.launcher import ui
+
+        port = ui.read_api_port(data_dir)
+        if port is None:
+            return
+        sys.stdout.write(f"Farna Control is running at {ui.url_for_port(port)}\n")
+        sys.stdout.flush()
+    except Exception:  # best-effort: the URL announcement is advisory only
+        _log.debug("entry.ready_url_unavailable", exc_info=True)
+
+
+def _detached_failure_hint(message: str, data_dir: Path) -> str:
+    """Append the absolute launcher-log path and the ``farna-control logs`` hint."""
+    log_path = data_dir / LAUNCHER_LOG_FILENAME
+    return f"{message}\nSee {log_path} for details, or run `farna-control logs` with the same --data-dir."
+
+
 SECRETS_FILENAME = "secrets.json"
 PGDATA_DIRNAME = "pgdata"
 LAUNCHER_LOG_FILENAME = "launcher.log"
@@ -265,8 +289,11 @@ def _start_detached(data_dir: Path, bin_dir: Path | None, *, clear_degraded: boo
         os.close(write_fd)
         outcome = _await_detached_handshake(read_fd)
         if outcome is None:
+            # The stack is usable: tell the operator where it is before exiting
+            # (best-effort; a state.json read failure never fails the boot).
+            _announce_url(data_dir)
             os._exit(0)
-        sys.stderr.write(outcome + "\n")
+        sys.stderr.write(_detached_failure_hint(outcome, data_dir) + "\n")
         sys.stderr.flush()
         os._exit(1)
     os.close(read_fd)
@@ -283,7 +310,7 @@ def _start_detached(data_dir: Path, bin_dir: Path | None, *, clear_degraded: boo
             os.write(write_fd, message)
         # Also reach the (possibly redirected) stderr so the launcher log
         # carries the failure even when no handshake reader exists.
-        sys.stderr.write(f"detached boot failed: {exc}\n")
+        sys.stderr.write(_detached_failure_hint(f"detached boot failed: {exc}", data_dir) + "\n")
         sys.stderr.flush()
         os.close(write_fd)
         return 1
@@ -294,7 +321,7 @@ def _start_detached(data_dir: Path, bin_dir: Path | None, *, clear_degraded: boo
         message = f"failed: {exc}".encode()
         with contextlib.suppress(OSError):
             os.write(write_fd, message)
-        sys.stderr.write(f"detached boot failed: {exc}\n")
+        sys.stderr.write(_detached_failure_hint(f"detached boot failed: {exc}", data_dir) + "\n")
         sys.stderr.flush()
         os.close(write_fd)
         raise
@@ -368,6 +395,7 @@ def _serve_until_shutdown(
     ready_fd: int | None,
     degraded_path: Path,
     data_dir: Path,
+    ready_callback: Callable[[], None] | None = None,
 ) -> int:
     """Serve until signalled, then return the clean/degraded exit code.
 
@@ -395,6 +423,15 @@ def _serve_until_shutdown(
             with contextlib.suppress(OSError):
                 os.write(ready_fd, b"ready\n")
         serve(POSTGRES_HOST, launcher_state.api_port, run_state.serve_stop)
+    elif ready_callback is not None:
+        _serve_api(
+            POSTGRES_HOST,
+            launcher_state.api_port,
+            run_state.serve_stop,
+            run_state.force_exit,
+            ready_fd=ready_fd,
+            ready_callback=ready_callback,
+        )
     else:
         _serve_api(POSTGRES_HOST, launcher_state.api_port, run_state.serve_stop, run_state.force_exit, ready_fd=ready_fd)
     monitor_abnormal = not supervisor.monitor_thread_alive() and supervisor.degraded_reason is None and not run_state.shutdown_requested.is_set()
@@ -481,6 +518,10 @@ def _run_foreground(
                 return alignment_exit
             settings = _build_settings()
             _add_saq_children(supervisor, settings, composed)
+            # Foreground: announce the URL once the API lifespan reports ready.
+            # Detached: the grandchild's stdout is the launcher log, so the
+            # waiting parent prints instead (see ``_start_detached``).
+            ready_callback = (lambda: _announce_url(data_dir)) if ready_fd is None else None
             return _serve_until_shutdown(
                 supervisor,
                 run_state,
@@ -489,6 +530,7 @@ def _run_foreground(
                 ready_fd=ready_fd,
                 degraded_path=degraded_path,
                 data_dir=data_dir,
+                ready_callback=ready_callback,
             )
         except (BootError, LauncherError, env_safety.AmbientEnvironmentError):
             raise
@@ -1113,7 +1155,15 @@ def _ensure_app_database(launcher_state: Any, secrets: Any) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _serve_api(host: str, port: int, stop_event: threading.Event, force_exit: threading.Event, *, ready_fd: int | None = None) -> None:
+def _serve_api(
+    host: str,
+    port: int,
+    stop_event: threading.Event,
+    force_exit: threading.Event,
+    *,
+    ready_fd: int | None = None,
+    ready_callback: Callable[[], None] | None = None,
+) -> None:
     """Serve the API with uvicorn in-process; the entry owns signal handling.
 
     A first Ctrl-C starts the graceful drain; a SECOND one (``force_exit``)
@@ -1126,6 +1176,10 @@ def _serve_api(host: str, port: int, stop_event: threading.Event, force_exit: th
     is about to be constructed. If startup never reaches that signal the
     handshake fails closed with a clear message instead of leaving the detached
     caller to time out.
+
+    A foreground serve passes ``ready_callback`` instead of ``ready_fd`` so the
+    CLI can print the UI URL once the stack is usable; the callback is
+    best-effort and can never fail the startup.
     """
     import uvicorn
 
@@ -1133,14 +1187,20 @@ def _serve_api(host: str, port: int, stop_event: threading.Event, force_exit: th
 
     signalled = threading.Event()
 
-    if ready_fd is not None:
+    if ready_fd is not None or ready_callback is not None:
         ready_sink = ready_fd
 
         def _signal_ready() -> None:
             if signalled.is_set():
                 return
-            with contextlib.suppress(OSError):
-                os.write(ready_sink, b"ready\n")
+            if ready_sink is not None:
+                with contextlib.suppress(OSError):
+                    os.write(ready_sink, b"ready\n")
+            if ready_callback is not None:
+                try:
+                    ready_callback()
+                except Exception:  # best-effort: the URL announcement is advisory
+                    _log.debug("entry.ready_callback_failed", exc_info=True)
             signalled.set()
 
         set_startup_ready_callback(_signal_ready)
@@ -1154,7 +1214,7 @@ def _serve_api(host: str, port: int, stop_event: threading.Event, force_exit: th
     try:
         server.run()
     finally:
-        if ready_fd is not None:
+        if ready_fd is not None or ready_callback is not None:
             set_startup_ready_callback(None)
     if ready_fd is not None and not signalled.is_set():
         # The lifespan never reached the readiness signal (startup raised or

@@ -178,10 +178,12 @@ What the package does and does not do:
   `ca-certificates` and `openssl`; for 0.3.329 that is `libc6 (>= 2.34)`,
   `libcrypt1`, `libgcc-s1`, `libstdc++6`, `zlib1g`, `ca-certificates` and
   `openssl`, all present on a stock Ubuntu 22.04 / 24.04.
-- It starts **no** system service and runs nothing as root. Each user runs
-  `farna-control start` for themselves, exactly like the tarball install. The
-  data dir (`~/.local/share/modulo/data`) and its runtime keys are created on
-  that user's first start.
+- It starts **no root service** and runs nothing as root. Each user runs
+  `farna-control start` (or installs a systemd *user* unit with
+  `farna-control service install`) for themselves, exactly like the tarball
+  install, and opens the running UI with `farna-control open`. The data dir
+  (`~/.local/share/modulo/data`) and its runtime keys are created on that user's
+  first start.
 - `sudo apt remove farna-control` and `sudo apt purge farna-control` remove the
   program only. They never touch any user's data dir; delete
   `~/.local/share/modulo/data` yourself if you want the data gone. Stop the

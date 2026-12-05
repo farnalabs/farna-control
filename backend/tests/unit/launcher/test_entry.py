@@ -919,7 +919,12 @@ def test_detach_failure_is_signalled_through_the_handshake(monkeypatch: pytest.M
     monkeypatch.setattr(entry_module, "_run_foreground", failing_run_foreground)
     code = run_start(tmp_path / "data", detach=True)
     assert code == 1
-    assert "bundled binaries not found" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "bundled binaries not found" in err
+    # FAR-3029: a detached failure names the ABSOLUTE launcher log and the
+    # `farna-control logs` command.
+    assert str(tmp_path / "data" / entry_module.LAUNCHER_LOG_FILENAME) in err
+    assert "farna-control logs" in err
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX fork mechanics")
@@ -2430,3 +2435,112 @@ def test_redis_quote_escapes_quotes_and_backslashes() -> None:
     raw = f'a "b" {backslash}c'
     expected = '"a ' + backslash + '"b' + backslash + '" ' + backslash * 2 + 'c"'
     assert entry_module._redis_quote(raw) == expected
+
+
+# ---------------------------------------------------------------------------
+# FAR-3029: ready URL announcement (foreground + detached)
+# ---------------------------------------------------------------------------
+
+
+def test_announce_url_prints_the_ready_url(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The ready URL is printed to stdout in the exact documented shape."""
+    monkeypatch.setattr("farna.launcher.ui.read_api_port", lambda _data_dir: 18123)
+
+    entry_module._announce_url(tmp_path)
+
+    assert "Farna Control is running at http://127.0.0.1:18123/" in capsys.readouterr().out
+
+
+def test_announce_url_is_silent_when_not_initialised(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr("farna.launcher.ui.read_api_port", lambda _data_dir: None)
+
+    entry_module._announce_url(tmp_path)
+
+    assert not capsys.readouterr().out
+
+
+def test_announce_url_never_raises_on_a_state_read_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Best-effort: a broken state.json must not turn a good boot into a failure."""
+    from farna.launcher.ui import LaunchError
+
+    def _boom(_data_dir: Path) -> int:
+        raise LaunchError("tampered state.json")
+
+    monkeypatch.setattr("farna.launcher.ui.read_api_port", _boom)
+
+    entry_module._announce_url(tmp_path)  # must not raise
+
+    assert not capsys.readouterr().out
+
+
+def test_detached_failure_hint_names_the_absolute_log_and_logs_command(tmp_path: Path) -> None:
+    hint = entry_module._detached_failure_hint("detached boot failed: boom", tmp_path)
+
+    assert "detached boot failed: boom" in hint
+    assert str(tmp_path / "launcher.log") in hint
+    assert "farna-control logs" in hint
+
+
+def test_serve_until_shutdown_forwards_the_ready_callback(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    received: dict[str, object] = {}
+
+    def _fake_serve_api(host: str, port: int, stop_event: threading.Event, force_exit: threading.Event, *, ready_fd: int | None = None, ready_callback: object = None) -> None:
+        received["ready_callback"] = ready_callback
+
+    monkeypatch.setattr(entry_module, "_serve_api", _fake_serve_api)
+
+    def _callback() -> None:
+        return None
+
+    code = entry_module._serve_until_shutdown(
+        _ServePhaseSupervisor(),
+        entry_module._RunState(),
+        SimpleNamespace(api_port=18001),
+        serve=None,
+        ready_fd=None,
+        degraded_path=tmp_path / "degraded.json",
+        data_dir=tmp_path,
+        ready_callback=_callback,
+    )
+
+    assert code == 0
+    assert received["ready_callback"] is _callback
+
+
+def test_serve_api_runs_the_ready_callback_in_foreground(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A foreground serve announces the URL via the lifespan ready callback."""
+    import uvicorn
+
+    import farna.api.main as api_main
+
+    class _FakeServer:
+        def __init__(self, config: object) -> None:
+            self.should_exit = False
+            self.force_exit = False
+
+        def run(self) -> None:
+            api_main._signal_startup_ready()
+
+    monkeypatch.setattr(uvicorn, "Config", lambda *args, **kwargs: object())
+    monkeypatch.setattr(uvicorn, "Server", _FakeServer)
+    api_main.set_startup_ready_callback(None)
+
+    stop_event = threading.Event()
+    stop_event.set()
+    force_exit = threading.Event()
+    force_exit.set()
+    fired: list[bool] = []
+    try:
+        entry_module._serve_api(
+            "127.0.0.1",
+            18000,
+            stop_event,
+            force_exit,
+            ready_fd=None,
+            ready_callback=lambda: fired.append(True),
+        )
+    finally:
+        api_main.set_startup_ready_callback(None)
+
+    assert fired == [True]
+    assert api_main._startup_ready_callback is None

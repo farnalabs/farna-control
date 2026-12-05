@@ -32,11 +32,14 @@ Remaining facts this module encodes:
 * Data dir: the user-scoped default (``~/.local/share/modulo/data`` via the
   entry's ``default_data_dir``) — machine-wide dirs are a future extension
   per ADR 031, so the unit runs plain ``farna-control start`` with no override.
-* Executable assumption (documented seam): the INSTALLED ``modulo`` console
-  script, resolved from ``sys.argv[0]`` (a wheel/venv install whose
-  console-script entry point is executing) — falling back to PATH lookup.
-  Frozen/zipapp deployments would need a different resolution; not
-  supported here.
+* Executable assumption (documented seam): the INSTALLED launcher, resolved
+  from ``sys.argv[0]`` (a wheel/venv install whose console-script entry point
+  is executing) or, for the native Linux tarball/.deb whose bundle launcher runs
+  ``python3 -c`` (so ``sys.argv[0]`` is ``-c``), from
+  ``$FARNA_CONTROL_INSTALL_ROOT/current/launcher`` — falling back to the
+  ``farna-control`` shim, then the legacy ``modulo`` script on PATH.
+  Frozen/zipapp deployments would need a different resolution; not supported
+  here.
 * Linger: ``loginctl enable-linger`` typically requires privileges — this
   module tries ``pkexec`` first and, on failure, PRINTS the documented
   ``sudo loginctl enable-linger <user>`` fallback command instead of
@@ -64,8 +67,15 @@ from farna.db.alignment import EXIT_DATABASE_AHEAD
 from farna.launcher import policy
 from farna.launcher.platform import is_windows
 
-# The published console-script name (also the unit's ExecStart program).
+# The published console-script name for a wheel/venv install (also historically
+# the unit's ExecStart program). The native Linux tarball and .deb install a
+# ``farna-control`` shim instead, so PATH resolution tries that FIRST (FAR-3029).
 CONSOLE_SCRIPT_NAME = "modulo"
+CONSOLE_SCRIPT_NAME_CURRENT = "farna-control"
+# Every Linux wrapper (bundle launcher, install.sh shim, deb wrapper) exports the
+# install root; the launcher inside it is the authoritative executable.
+INSTALL_ROOT_ENV = "FARNA_CONTROL_INSTALL_ROOT"
+INSTALL_ROOT_LAUNCHER_RELATIVE_PATH = Path("current") / "launcher"
 UNIT_FILENAME = "modulo.service"
 LAUNCHD_LABEL = "dev.farna.control.launcher"
 LAUNCHD_PLIST_FILENAME = f"{LAUNCHD_LABEL}.plist"
@@ -85,6 +95,8 @@ CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[str]]
 
 __all__ = [
     "CONSOLE_SCRIPT_NAME",
+    "CONSOLE_SCRIPT_NAME_CURRENT",
+    "INSTALL_ROOT_ENV",
     "LAUNCHD_LABEL",
     "LAUNCHD_PLIST_FILENAME",
     "LEGACY_LAUNCHD_LABEL",
@@ -182,22 +194,41 @@ def assert_systemd_available(runner: CommandRunner, *, marker_path: Path = SYSTE
 
 
 def resolve_executable(argv0: str | None = None) -> Path:
-    """Resolve the INSTALLED console script (``sys.argv[0]`` assumption).
+    """Resolve the INSTALLED launcher executable.
 
-    The unit must run the installed binary, not a temp/dev path: the
-    console script's own location (``sys.argv[0]`` of the running CLI) is
-    the authoritative answer on a wheel/venv install; PATH lookup is the
-    fallback when the CLI was invoked through some wrapper that rewrote
-    argv[0].
+    The unit must run the installed binary, not a temp/dev path. There are two
+    shapes to handle (FAR-3029):
+
+    * a wheel/venv install, where ``sys.argv[0]`` is the executing console
+      script, so that path is the authoritative answer;
+    * the native Linux tarball or ``.deb``, whose bundle launcher runs the CLI
+      through ``python3 -c ...``: inside it ``sys.argv[0]`` is ``-c``, which is
+      not an executable file. Every such wrapper exports
+      ``FARNA_CONTROL_INSTALL_ROOT``; ``<root>/current/launcher`` is then the
+      real executable.
+
+    When neither the argv0 candidate nor the install-root launcher resolves,
+    fall back to PATH: the current ``farna-control`` shim first, then the legacy
+    ``modulo`` console script.
     """
     candidate = Path(argv0 if argv0 is not None else sys.argv[0] or CONSOLE_SCRIPT_NAME)
     resolved = candidate.expanduser().resolve()
     if resolved.is_file() and os.access(resolved, os.X_OK):
         return resolved
-    found = shutil.which(CONSOLE_SCRIPT_NAME)
-    if found:
-        return Path(found).resolve()
-    raise ServiceError("could not resolve the installed `modulo` executable (sys.argv[0] is not an executable file and no `modulo` is on PATH) — install the farnalabs-modulo wheel and retry")
+
+    install_root = os.environ.get(INSTALL_ROOT_ENV)
+    if install_root:
+        launcher = Path(install_root).expanduser() / INSTALL_ROOT_LAUNCHER_RELATIVE_PATH
+        with contextlib.suppress(OSError):
+            launcher = launcher.resolve()
+        if launcher.is_file() and os.access(launcher, os.X_OK):
+            return launcher
+
+    for name in (CONSOLE_SCRIPT_NAME_CURRENT, CONSOLE_SCRIPT_NAME):
+        found = shutil.which(name)
+        if found:
+            return Path(found).resolve()
+    raise ServiceError(f"could not resolve the installed `farna-control` executable (sys.argv[0] is not an executable file, no {INSTALL_ROOT_ENV} launcher resolved and no `farna-control` is on PATH) — install the farna-control Linux tarball or .deb (or the wheel) and retry")
 
 
 def resolve_username() -> str:
