@@ -73,7 +73,13 @@ path needs no script: open the DMG, drag "Farna Control.app" onto the
 Applications alias, then double-click the app. The first double-click installs
 the per-user LaunchAgent itself (via the bundled launcher), waits for the stack
 to report ready, and opens the UI; a first boot that fails shows a dialog naming
-`~/Library/Application Support/Farna Control/data/launcher.log`. The CLI remains
+`~/Library/Application Support/Farna Control/data/launcher.log`. When it has to
+start the service, the launch posts a best-effort macOS notification that the
+first run can take a minute (the Dock icon stays put while it waits). If a stored
+Postgres, Redis or API port has since been taken by another process, the launcher
+re-picks a free port, re-saves the HMAC-signed `state.json` and records the old
+and new ports in `launcher.log`, so a later boot recovers instead of failing
+after the readiness timeout. The CLI remains
 available inside the bundle at
 `/Applications/Farna Control.app/Contents/MacOS/FarnaControl` for `status`,
 `users add` and the rest of the `farna-control` surface. Both the drag path and

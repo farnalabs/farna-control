@@ -59,11 +59,14 @@ DEFAULT_OPEN_COMMAND = "/usr/bin/open"
 LAUNCHCTL = "/bin/launchctl"
 #: The compiled launcher inside the app bundle.
 BUNDLE_LAUNCHER_RELATIVE_PATH = Path("Contents") / "MacOS" / "FarnaControl"
+#: Body of the macOS notification shown while the service starts.
+STARTING_NOTIFICATION_MESSAGE = "Starting Farna Control. The first run can take a minute."
 
 HealthProbe = Callable[[int], bool]
 UnloadAgent = Callable[[Path], None]
 IsLoaded = Callable[[], bool]
 MovePath = Callable[[Path, Path], None]
+Notify = Callable[[], None]
 
 
 class LaunchError(RuntimeError):
@@ -297,6 +300,30 @@ def show_failure_dialog(message: str) -> None:
         sys.stderr.write(f"Farna Control launcher: could not show a dialog ({exc}): {message}\n")
 
 
+def show_starting_notification() -> None:
+    """Post a best-effort macOS notification while the service starts (FAR-3027).
+
+    A first boot (initdb plus migrations) can take a while and the Dock icon is
+    the only other progress signal, so tell the operator the wait is expected.
+    The launch must never fail because the notification could not be shown: a
+    missing ``osascript``, a refused automation permission or a timeout is
+    swallowed silently.
+    """
+    script = f'display notification "{STARTING_NOTIFICATION_MESSAGE}" with title "Farna Control"'
+    try:
+        subprocess.run(  # noqa: S603 - fixed system tool
+            ["/usr/bin/osascript", "-e", script],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=COMMAND_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError):
+        # subprocess.SubprocessError covers TimeoutExpired; the notification is
+        # advisory, so a failure here must not abort the launch.
+        return
+
+
 def _wait_until_ready(
     data_dir: Path,
     *,
@@ -368,13 +395,21 @@ def _ensure_service(
     data_dir: Path,
     probe: HealthProbe | None,
     installer: Callable[..., object] | None,
+    notify: Notify | None,
 ) -> None:
-    """Start the LaunchAgent when the HMAC-state API is not already healthy."""
+    """Start the LaunchAgent when the HMAC-state API is not already healthy.
+
+    The starting notification is posted only on this unhealthy branch, right
+    before the install, so a launch that finds the service already healthy stays
+    silent (FAR-3027).
+    """
     probe = probe if probe is not None else probe_ready
     installer = installer if installer is not None else install_launch_agent
+    notify = notify if notify is not None else show_starting_notification
     initial_port = read_api_port(data_dir)
     if initial_port is not None and probe(initial_port):
         return
+    notify()
     try:
         installer(
             executable=launcher,
@@ -420,6 +455,7 @@ def main(
     sleep: Callable[[float], None] | None = None,
     clock: Callable[[], float] | None = None,
     installer: Callable[..., object] | None = None,
+    notify: Notify | None = None,
     opener: Callable[[int], None] | None = None,
     dialog: Callable[[str], None] | None = None,
     migrate: Callable[[Path], None] | None = None,
@@ -436,7 +472,7 @@ def main(
         resolved_data_dir, explicit_data_dir = _resolve_data_dir(data_dir)
         launcher = _resolve_launcher()
         _prepare_data_dir(resolved_data_dir, explicit_data_dir, migrate)
-        _ensure_service(launcher, resolved_data_dir, probe, installer)
+        _ensure_service(launcher, resolved_data_dir, probe, installer, notify)
         _open_when_ready(
             resolved_data_dir,
             probe=probe,
