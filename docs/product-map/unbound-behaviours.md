@@ -10,7 +10,7 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 630 of 932 ticked behaviours (242 node, 146 feature, 242 module strength).
+Bound today: 645 of 932 ticked behaviours (254 node, 149 feature, 242 module strength).
 Weak bindings (module-only): 242. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/product-analytics.md
@@ -789,36 +789,6 @@ Derived status: `partial`
 
 - `trigger-engine-01` - Per-funnel queueing is bounded per state class, and the capacity queue
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `trigger-engine-03` - Trigger CRUD via `/api/v1/triggers` (list, create, PUT update, delete,
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
-- `trigger-engine-06` - Every trigger has a REQUIRED name (FAR-2227): trimmed, 1-255 characters,
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
-- `trigger-engine-07` - Manual run trigger: `POST /api/v1/runs` returns 202 and starts a pending
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `trigger-engine-08` - Webhook delivery (`POST /api/v1/triggers/{id}/webhook`): HMAC-SHA256
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `trigger-engine-09` - Webhook delivery also accepts GitHub's `X-Hub-Signature-256`
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `trigger-engine-10` - Flood protection: a duplicate payload hash → 400 and rapid duplicates are
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `trigger-engine-11` - Webhook payload mapping: event filters and field mappings are applied to
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `trigger-engine-12` - Cron triggers: cron expression + IANA timezone are validated (invalid
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `trigger-engine-13` - Cron preview (`GET /api/v1/triggers/{id}/cron/preview`) returns the
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `trigger-engine-14` - Polling triggers evaluate a connector condition on a schedule (JMESPath),
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `trigger-engine-15` - Ongoing triggers top the pipeline up toward a target in-flight count,
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `trigger-engine-16` - Agent-signal triggers fire a child pipeline when a watched node
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `trigger-engine-17` - Org-wide pause kill-switch (`PUT /api/v1/admin/orgs/{org}/triggers/pause`):
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `trigger-engine-18` - Every delivery/evaluation is recorded to an immutable `TriggerEvent` log;
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `trigger-engine-19` - Webhook replay (`POST /api/v1/triggers/{id}/webhook/replay/{event_id}`)
-  - why: behaviour text names no test; only code paths (or nothing) are cited
 - `trigger-engine-23` - The streak badge in `SettingsTriggersView` renders for every trigger type
   - why: behaviour text cites a test artefact that does not resolve to a proving test
 
@@ -830,7 +800,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 242  Feature: 146  Module (weak): 242
+Node: 254  Feature: 149  Module (weak): 242
 
 ### Weak (module-only) bindings
 
