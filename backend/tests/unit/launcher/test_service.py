@@ -209,7 +209,7 @@ def test_resolve_executable_falls_back_to_path(monkeypatch: pytest.MonkeyPatch, 
     monkeypatch.delenv("FARNA_CONTROL_INSTALL_ROOT", raising=False)
     fake_bin = tmp_path / "fakebin"
     fake_bin.mkdir()
-    # PATH holds ONLY the fake dir, so the legacy `modulo` fallback is
+    # PATH holds ONLY the fake dir, so the legacy binary-name fallback is
     # deterministic (no host `farna-control` shim can shadow it).
     name = "modulo.exe" if sys.platform == "win32" else "modulo"
     fake = fake_bin / name
@@ -249,7 +249,7 @@ def test_resolve_executable_uses_the_install_root_launcher_when_argv0_is_dash_c(
 
 
 def test_resolve_executable_falls_back_to_the_farna_control_shim(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """FAR-3029: the tar/deb install a ``farna-control`` shim, not ``modulo``."""
+    """FAR-3029: the tar/deb install a ``farna-control`` shim, not the retired name."""
     monkeypatch.delenv("FARNA_CONTROL_INSTALL_ROOT", raising=False)
     fake_bin = tmp_path / "fakebin"
     fake_bin.mkdir()

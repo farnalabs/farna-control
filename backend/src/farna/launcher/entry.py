@@ -1159,6 +1159,36 @@ def _ensure_app_database(launcher_state: Any, secrets: Any) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _make_ready_callback(
+    signalled: threading.Event,
+    ready_fd: int | None,
+    ready_callback: Callable[[], None] | None,
+) -> Callable[[], None]:
+    """Build the one-shot readiness callback for a foreground or detached serve.
+
+    Writes ``ready`` to ``ready_fd`` (the detached handshake) and/or calls
+    ``ready_callback`` (the foreground URL announcement) exactly once, guarded by
+    ``signalled`` so a repeated lifespan signal is a no-op. Extracted from
+    :func:`_serve_api` to keep that function's cognitive complexity within the
+    SonarCloud budget.
+    """
+
+    def _signal_ready() -> None:
+        if signalled.is_set():
+            return
+        if ready_fd is not None:
+            with contextlib.suppress(OSError):
+                os.write(ready_fd, b"ready\n")
+        if ready_callback is not None:
+            try:
+                ready_callback()
+            except Exception:  # best-effort: the URL announcement is advisory
+                _log.debug("entry.ready_callback_failed", exc_info=True)
+        signalled.set()
+
+    return _signal_ready
+
+
 def _serve_api(
     host: str,
     port: int,
@@ -1190,24 +1220,10 @@ def _serve_api(
     from farna.api.main import app, set_startup_ready_callback
 
     signalled = threading.Event()
+    announce_ready = ready_fd is not None or ready_callback is not None
 
-    if ready_fd is not None or ready_callback is not None:
-        ready_sink = ready_fd
-
-        def _signal_ready() -> None:
-            if signalled.is_set():
-                return
-            if ready_sink is not None:
-                with contextlib.suppress(OSError):
-                    os.write(ready_sink, b"ready\n")
-            if ready_callback is not None:
-                try:
-                    ready_callback()
-                except Exception:  # best-effort: the URL announcement is advisory
-                    _log.debug("entry.ready_callback_failed", exc_info=True)
-            signalled.set()
-
-        set_startup_ready_callback(_signal_ready)
+    if announce_ready:
+        set_startup_ready_callback(_make_ready_callback(signalled, ready_fd, ready_callback))
     config = uvicorn.Config(app, host=host, port=port, server_header=False)
     server = uvicorn.Server(config)
     # The entry owns signal handling (SIGINT/SIGTERM must drive the ordered
@@ -1218,7 +1234,7 @@ def _serve_api(
     try:
         server.run()
     finally:
-        if ready_fd is not None or ready_callback is not None:
+        if announce_ready:
             set_startup_ready_callback(None)
     if ready_fd is not None and not signalled.is_set():
         # The lifespan never reached the readiness signal (startup raised or
