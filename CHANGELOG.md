@@ -28,6 +28,23 @@ and this project adheres to
      file did not exist before then, and no historical entries are
      backfilled. -->
 
+## [0.4.0] — 2026-12-05
+
+### Features
+- [#4006](https://github.com/farnalabs/farna-control/pull/4006) — feat(FAR-2885): first-run surface ends on the audit line and eval result, and links the walkthrough
+- [#4002](https://github.com/farnalabs/farna-control/pull/4002) — feat(FAR-2941): catalogue naming, prerequisites and count corrections
+- [#4000](https://github.com/farnalabs/farna-control/pull/4000) — feat(FAR-2971): pinnable eval primitive on collections
+- [#3991](https://github.com/farnalabs/farna-control/pull/3991) — feat(FAR-2939): continuous improvement entries with dedupe, coverage, caps and bug-hunter output
+- [#3979](https://github.com/farnalabs/farna-control/pull/3979) — feat(FAR-2841): MCP install, preflight, install-read and agent-grant tools
+
+### Fixes
+- [#3989](https://github.com/farnalabs/farna-control/pull/3989) — fix(FAR-2957): reject undeclared query parameters, add Allow to API 405s, and answer 401 before validation
+- [#3985](https://github.com/farnalabs/farna-control/pull/3985) — fix(FAR-3002): persist the organisation after an RLS failure in the seed path
+- [#4004](https://github.com/farnalabs/farna-control/pull/4004) — fix(FAR-2949): build the backup archive from one exported PostgreSQL snapshot
+- [#4001](https://github.com/farnalabs/farna-control/pull/4001) — fix(FAR-2876): use a UTC licence-start window with a one-day tolerance
+
+_Plus 12 internal changes and fixes._
+
 ## [0.3.335] — 2026-12-04
 
 ### Features
