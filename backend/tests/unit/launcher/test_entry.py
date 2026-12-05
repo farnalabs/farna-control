@@ -660,6 +660,12 @@ def test_saq_children_gated_on_migration_head(monkeypatch: pytest.MonkeyPatch, t
         child_env = spec.env_builder({})
         assert child_env["SECRET_KEY"] == "a" * 32
         assert child_env["FERNET_KEY"] == FERNET_KEY
+        # FAR-3021: both workers are Python children of the launcher; -B must be
+        # on the argv because a child does not inherit the parent's flag.
+        argv = spec.argv_builder()
+        assert argv[0] == sys.executable
+        assert argv[1] == "-B"
+        assert argv[2] == "-m"
 
     assert head_calls["n"] == 1
 
