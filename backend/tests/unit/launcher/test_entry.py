@@ -2544,3 +2544,158 @@ def test_serve_api_runs_the_ready_callback_in_foreground(monkeypatch: pytest.Mon
 
     assert fired == [True]
     assert api_main._startup_ready_callback is None
+
+
+def test_detached_failure_hint_uses_an_absolute_log_path_with_a_relative_data_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A relative ``--data-dir`` must still name an ABSOLUTE launcher-log path."""
+    monkeypatch.chdir(tmp_path)
+    hint = entry_module._detached_failure_hint("detached boot failed: boom", Path("reldata"))
+
+    expected = (Path("reldata") / entry_module.LAUNCHER_LOG_FILENAME).resolve()
+    assert expected.is_absolute()
+    assert str(expected) in hint
+
+
+class _DetachExitError(Exception):
+    """Sentinel raised by the faked ``os._exit`` so the test can assert the code."""
+
+    def __init__(self, code: int) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def test_detach_intermediate_parent_announces_ready_and_exits_zero(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The second-fork parent (the handshake waiter) announces and exits 0.
+
+    Every other detach test makes ``os.fork`` return 0 both times (the
+    grandchild), so the intermediate-parent branch was unexercised. Here the
+    first fork is the child and the second is the positive-pid parent.
+    """
+    monkeypatch.setattr(sys, "platform", "linux")  # POSIX detach path on any host
+    forks = iter([0, 4242])
+    monkeypatch.setattr(os, "fork", lambda: next(forks), raising=False)
+    monkeypatch.setattr(os, "setsid", lambda: None, raising=False)
+    monkeypatch.setattr(os, "pipe", lambda: (101, 102))
+    closed: list[int] = []
+    monkeypatch.setattr(os, "close", lambda fd: closed.append(fd))
+    handshake_seen: list[int] = []
+    monkeypatch.setattr(entry_module, "_await_detached_handshake", lambda read_fd: handshake_seen.append(read_fd) or None)
+    announced: list[Path] = []
+    monkeypatch.setattr(entry_module, "_announce_url", lambda data_dir: announced.append(data_dir))
+
+    exits: list[int] = []
+
+    def _fake_exit(code: int) -> None:
+        exits.append(code)
+        raise _DetachExitError(code)
+
+    monkeypatch.setattr(os, "_exit", _fake_exit)
+
+    with pytest.raises(_DetachExitError) as exc_info:
+        run_start(tmp_path / "data", detach=True)
+
+    assert exc_info.value.code == 0
+    assert handshake_seen == [101]
+    assert announced == [tmp_path / "data"]
+    assert 102 in closed  # the write end is closed before exiting
+    assert exits == [0]
+
+
+def test_detach_intermediate_parent_reports_failure_and_exits_one(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The intermediate-parent branch's failure arm writes the hint and exits 1."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    forks = iter([0, 4242])
+    monkeypatch.setattr(os, "fork", lambda: next(forks), raising=False)
+    monkeypatch.setattr(os, "setsid", lambda: None, raising=False)
+    monkeypatch.setattr(os, "pipe", lambda: (101, 102))
+    monkeypatch.setattr(os, "close", lambda fd: None)
+    monkeypatch.setattr(entry_module, "_await_detached_handshake", lambda read_fd: "detached boot failed: boom")
+    announced: list[Path] = []
+    monkeypatch.setattr(entry_module, "_announce_url", lambda data_dir: announced.append(data_dir))
+
+    exits: list[int] = []
+
+    def _fake_exit(code: int) -> None:
+        exits.append(code)
+        raise _DetachExitError(code)
+
+    monkeypatch.setattr(os, "_exit", _fake_exit)
+
+    with pytest.raises(_DetachExitError) as exc_info:
+        run_start(tmp_path / "data", detach=True)
+
+    assert exc_info.value.code == 1
+    assert exits == [1]
+    assert not announced  # a failed boot never announces a URL
+    err = capsys.readouterr().err
+    assert "detached boot failed: boom" in err
+    expected_log = (tmp_path / "data" / entry_module.LAUNCHER_LOG_FILENAME).resolve()
+    assert str(expected_log) in err
+
+
+def test_serve_api_keeps_starting_when_the_ready_callback_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A raising ready callback is swallowed; startup/teardown still complete."""
+    import uvicorn
+
+    import farna.api.main as api_main
+
+    class _FakeServer:
+        def __init__(self, config: object) -> None:
+            self.should_exit = False
+            self.force_exit = False
+
+        def run(self) -> None:
+            api_main._signal_startup_ready()
+
+    monkeypatch.setattr(uvicorn, "Config", lambda *args, **kwargs: object())
+    monkeypatch.setattr(uvicorn, "Server", _FakeServer)
+    api_main.set_startup_ready_callback(None)
+
+    stop_event = threading.Event()
+    stop_event.set()
+    force_exit = threading.Event()
+    force_exit.set()
+
+    def _boom() -> None:
+        raise RuntimeError("announce failed")
+
+    try:
+        entry_module._serve_api("127.0.0.1", 18000, stop_event, force_exit, ready_fd=None, ready_callback=_boom)
+    finally:
+        api_main.set_startup_ready_callback(None)
+
+    assert api_main._startup_ready_callback is None
+
+
+def test_serve_api_without_ready_fd_or_callback_wires_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both readiness hooks unset: no startup-ready callback is installed."""
+    import uvicorn
+
+    import farna.api.main as api_main
+
+    installed: list[object] = []
+    monkeypatch.setattr(api_main, "set_startup_ready_callback", lambda callback: installed.append(callback))
+
+    class _FakeServer:
+        def __init__(self, config: object) -> None:
+            self.should_exit = False
+            self.force_exit = False
+
+        def run(self) -> None:
+            return None
+
+    monkeypatch.setattr(uvicorn, "Config", lambda *args, **kwargs: object())
+    monkeypatch.setattr(uvicorn, "Server", _FakeServer)
+
+    stop_event = threading.Event()
+    stop_event.set()
+    force_exit = threading.Event()
+    force_exit.set()
+
+    entry_module._serve_api("127.0.0.1", 18000, stop_event, force_exit, ready_fd=None)
+
+    assert installed == []

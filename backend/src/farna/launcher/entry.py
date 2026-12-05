@@ -142,8 +142,12 @@ def _announce_url(data_dir: Path) -> None:
 
 
 def _detached_failure_hint(message: str, data_dir: Path) -> str:
-    """Append the absolute launcher-log path and the ``farna-control logs`` hint."""
-    log_path = data_dir / LAUNCHER_LOG_FILENAME
+    """Append the absolute launcher-log path and the ``farna-control logs`` hint.
+
+    ``data_dir`` may be relative (a relative ``--data-dir``); the log path must
+    always be ABSOLUTE so the operator can open it from anywhere.
+    """
+    log_path = (data_dir / LAUNCHER_LOG_FILENAME).resolve()
     return f"{message}\nSee {log_path} for details, or run `farna-control logs` with the same --data-dir."
 
 
