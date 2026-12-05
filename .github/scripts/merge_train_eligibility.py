@@ -39,8 +39,16 @@ Fails LOUD (non-zero exit + ``::error::``) when the PR list cannot be read: a
 transient API error must never be read as "nothing to do" and silently strand
 approved work. The next scheduled tick retries.
 
-Outputs (written to ``$GITHUB_OUTPUT``): ``eligible=true|false`` and
-``eligible_count=<n>``. Exits 0 for both the eligible and the not-eligible case.
+Outputs (written to ``$GITHUB_OUTPUT``): ``eligible=true|false``,
+``eligible_count=<n>`` and ``nominated=true|false``. Exits 0 for both the
+eligible and the not-eligible case.
+
+An OPT-IN nominated PR set (``NOMINATED_PRS``, FAR-3024) overrides the verdict to
+``eligible=true`` so the train runs and admission can decide, even when this
+cheap auto-check finds nothing. Nomination changes only whether the train runs;
+admission remains the authoritative gate. Presence is decided by
+``parse_nominated_prs`` (the single nomination parser), so an empty or
+commas-only value is treated exactly like an absent one.
 """
 
 from __future__ import annotations
@@ -150,6 +158,42 @@ def is_skipped(labels: object) -> bool:
     return bool(_label_names(labels) & SKIP_LABELS)
 
 
+def parse_nominated_prs(raw: str | None) -> list[int]:
+    """Parse the OPT-IN nominated PR set into an ordered, de-duplicated list.
+
+    ``NOMINATED_PRS`` is a comma-separated list of PR numbers (FAR-3024). Empty,
+    absent, or commas-only (e.g. ``","``) returns ``[]`` - auto-selection, exactly
+    today's behaviour. Each token must be a positive integer; a malformed token
+    fails LOUD rather than silently dropping part of an operator's nomination,
+    because a typo must never select a different set than the operator asked for.
+    Duplicates are removed preserving first-occurrence order so a repeated number
+    cannot be admitted (and squash-merged) twice.
+
+    This is the ONE nomination parser: the eligibility gate, admission and the
+    event-gate presence check all defer to it so they cannot drift on what counts
+    as "a nomination is present".
+    """
+    if raw is None or not raw.strip():
+        return []
+    numbers: list[int] = []
+    seen: set[int] = set()
+    for token in raw.split(","):
+        text = token.strip()
+        if not text:
+            continue
+        try:
+            number = int(text)
+        except ValueError:
+            raise SystemExit(f"::error::NOMINATED_PRS contains a non-numeric entry {text!r}; expected comma-separated PR numbers.") from None
+        if number < 1:
+            raise SystemExit(f"::error::NOMINATED_PRS contains a non-positive entry {number}; expected comma-separated PR numbers.")
+        if number in seen:
+            continue
+        seen.add(number)
+        numbers.append(number)
+    return numbers
+
+
 def eligible_pr_numbers(prs: object) -> list[int]:
     """Return the numbers of open PRs eligible for the train."""
     eligible: list[int] = []
@@ -174,6 +218,14 @@ def eligible_pr_numbers(prs: object) -> list[int]:
 
 def main() -> int:
     repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    # An OPT-IN nominated PR set (FAR-3024). This gate is deliberately coarse and
+    # must never block an operator's nomination: when one is present the train
+    # runs so the authoritative admission gate can decide, even if this cheap
+    # auto-check finds nothing. Empty/absent keeps today's behaviour exactly.
+    # Presence is decided by the shared parser, not a raw strip, so a commas-only
+    # value (which parses to no PRs) does NOT force the train to run.
+    nominated_raw = os.environ.get("NOMINATED_PRS", "")
+    nominated = parse_nominated_prs(nominated_raw)
     list_args = [
         "pr",
         "list",
@@ -197,17 +249,23 @@ def main() -> int:
 
     eligible = eligible_pr_numbers(prs)
     open_count = len(prs) if isinstance(prs, list) else 0
+    nomination_present = bool(nominated)
+    # A nomination forces the train to run; the auto-check stays advisory only.
+    run_eligible = nomination_present or bool(eligible)
 
     output_path = os.environ.get("GITHUB_OUTPUT")
     if output_path:
         with Path(output_path).open("a", encoding="utf-8") as fh:
-            fh.write(f"eligible={'true' if eligible else 'false'}\n")
+            fh.write(f"eligible={'true' if run_eligible else 'false'}\n")
             fh.write(f"eligible_count={len(eligible)}\n")
+            fh.write(f"nominated={'true' if nomination_present else 'false'}\n")
 
     listed = ", ".join(f"#{n}" for n in eligible)
     print(f"Eligibility gate: {len(eligible)} eligible PR(s) of {open_count} open{(' - ' + listed) if listed else ''}.")
+    if nomination_present:
+        print(f"Nominated run present (NOMINATED_PRS={nominated_raw}) - running the train so admission decides, regardless of the auto-check.")
 
-    if not eligible:
+    if not run_eligible:
         summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary_path:
             with Path(summary_path).open("a", encoding="utf-8") as fh:
