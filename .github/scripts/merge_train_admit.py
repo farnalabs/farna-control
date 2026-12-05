@@ -593,6 +593,40 @@ def compose_manifest(
     }
 
 
+def _collect_records(repo: str, prs: list[dict], now: dt.datetime) -> tuple[list[dict], list[dict], list[dict]]:
+    """Evaluate each open PR, printing its verdict and bucketing the record.
+
+    One PR's evaluation error never fails the whole pass: it is recorded as a
+    skip carrying the error text. Ordering follows ``prs`` (already sorted by
+    ``createdAt``).
+    """
+    eligible: list[dict] = []
+    waiting: list[dict] = []
+    skipped: list[dict] = []
+    for pr in prs:
+        number = int(pr["number"])
+        try:
+            state, detail = evaluate(repo, pr, now)
+        except Exception as exc:  # one PR never fails the pass
+            state, detail = "skip", f"error evaluating PR: {exc}"
+        record = {
+            "number": number,
+            "title": pr.get("title", ""),
+            "head_ref": pr.get("headRefName", ""),
+            "detail": detail,
+        }
+        if state == "admit":
+            eligible.append(record)
+            print(f"  ADMIT  #{number} {record['title']} -- {detail}")
+        elif state == "waiting":
+            waiting.append(record)
+            print(f"  wait   #{number} -- {detail}")
+        else:
+            skipped.append(record)
+            print(f"  skip   #{number} -- {detail}")
+    return eligible, waiting, skipped
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True, help="manifest JSON output path")
@@ -631,31 +665,7 @@ def main() -> int:
         prs = []
     prs.sort(key=lambda p: p.get("createdAt") or "")
 
-    eligible: list[dict] = []
-    waiting: list[dict] = []
-    skipped: list[dict] = []
-
-    for pr in prs:
-        number = int(pr["number"])
-        try:
-            state, detail = evaluate(repo, pr, now)
-        except Exception as exc:  # one PR never fails the pass
-            state, detail = "skip", f"error evaluating PR: {exc}"
-        record = {
-            "number": number,
-            "title": pr.get("title", ""),
-            "head_ref": pr.get("headRefName", ""),
-            "detail": detail,
-        }
-        if state == "admit":
-            eligible.append(record)
-            print(f"  ADMIT  #{number} {record['title']} -- {detail}")
-        elif state == "waiting":
-            waiting.append(record)
-            print(f"  wait   #{number} -- {detail}")
-        else:
-            skipped.append(record)
-            print(f"  skip   #{number} -- {detail}")
+    eligible, waiting, skipped = _collect_records(repo, prs, now)
 
     batch_size = resolve_batch_size(os.environ.get("TRAIN_BATCH_SIZE"))
     manifest = compose_manifest(repo, eligible, waiting, skipped, batch_size, nominated)
