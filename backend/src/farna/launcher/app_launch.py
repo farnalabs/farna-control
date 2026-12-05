@@ -329,6 +329,90 @@ def _abort(message: str, data_dir: Path | None, dialog: Callable[[str], None]) -
     return 1
 
 
+def _resolve_data_dir(data_dir: Path | None) -> tuple[Path, bool]:
+    """Resolve the data dir, mapping resolution failures to LaunchError."""
+    try:
+        return resolve_data_dir(data_dir)
+    except (OSError, RuntimeError) as exc:
+        raise LaunchError(str(exc)) from exc
+
+
+def _prepare_data_dir(
+    resolved_data_dir: Path,
+    explicit_data_dir: bool,
+    migrate: Callable[[Path], None] | None,
+) -> Path:
+    """Migrate the default root (never an explicit one) and create the data dir."""
+    migrate = migrate if migrate is not None else migrate_legacy_data_dir
+    if not explicit_data_dir:
+        try:
+            migrate(resolved_data_dir)
+        except (LaunchError, OSError) as exc:
+            raise LaunchError(str(exc)) from exc
+    try:
+        resolved_data_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise LaunchError(f"could not create {resolved_data_dir}: {exc}") from exc
+    return resolved_data_dir
+
+
+def _resolve_launcher() -> Path:
+    """Resolve and validate the bundle launcher (never from a mounted DMG)."""
+    bundle_root = bundle_root_from_env()
+    ensure_application_location(bundle_root)
+    return validate_bundle_launcher(bundle_root)
+
+
+def _ensure_service(
+    launcher: Path,
+    data_dir: Path,
+    probe: HealthProbe | None,
+    installer: Callable[..., object] | None,
+) -> None:
+    """Start the LaunchAgent when the HMAC-state API is not already healthy."""
+    probe = probe if probe is not None else probe_ready
+    installer = installer if installer is not None else install_launch_agent
+    initial_port = read_api_port(data_dir)
+    if initial_port is not None and probe(initial_port):
+        return
+    try:
+        installer(
+            executable=launcher,
+            unit_path=default_launchd_plist_path(),
+            data_dir=data_dir,
+        )
+    except (LaunchError, OSError, RuntimeError) as exc:
+        raise LaunchError(f"could not start the Farna Control service: {exc}") from exc
+
+
+def _open_when_ready(
+    data_dir: Path,
+    *,
+    probe: HealthProbe | None,
+    sleep: Callable[[float], None] | None,
+    clock: Callable[[], float] | None,
+    timeout: float,
+    interval: float,
+    opener: Callable[[int], None] | None,
+) -> None:
+    """Wait for readiness and open the UI; a timeout or opener error is fatal."""
+    port = _wait_until_ready(
+        data_dir,
+        probe=probe if probe is not None else probe_ready,
+        clock=clock if clock is not None else time.monotonic,
+        sleep=sleep if sleep is not None else time.sleep,
+        timeout=timeout,
+        interval=interval,
+    )
+    if port is None:
+        raise LaunchError("Farna Control did not become ready")
+    opener = opener if opener is not None else open_url
+    try:
+        opener(port)
+    except (LaunchError, OSError) as exc:
+        raise LaunchError(str(exc)) from exc
+
+
 def main(
     *,
     data_dir: Path | None = None,
@@ -343,68 +427,26 @@ def main(
     interval: float = POLL_INTERVAL_SECONDS,
 ) -> int:
     """Launch the app from a Finder double-click; return the process exit code."""
-    probe = probe if probe is not None else probe_ready
-    sleep = sleep if sleep is not None else time.sleep
-    clock = clock if clock is not None else time.monotonic
-    installer = installer if installer is not None else install_launch_agent
-    opener = opener if opener is not None else open_url
-    dialog = dialog if dialog is not None else show_failure_dialog
-    migrate = migrate if migrate is not None else migrate_legacy_data_dir
-
+    resolved_data_dir: Path | None = None
     try:
-        resolved_data_dir, explicit_data_dir = resolve_data_dir(data_dir)
-    except (OSError, RuntimeError) as exc:
-        return _abort(str(exc), data_dir, dialog)
-
-    # Resolve and validate the bundle BEFORE the migration: a double-click from
-    # the mounted DMG or a translocated copy must be refused without touching
-    # the user's legacy data root or LaunchAgent.
-    try:
-        bundle_root = bundle_root_from_env()
-        ensure_application_location(bundle_root)
-        launcher = validate_bundle_launcher(bundle_root)
-    except (LaunchError, OSError) as exc:
-        return _abort(str(exc), resolved_data_dir, dialog)
-
-    if not explicit_data_dir:
-        try:
-            migrate(resolved_data_dir)
-        except (LaunchError, OSError) as exc:
-            return _abort(str(exc), resolved_data_dir, dialog)
-
-    try:
-        resolved_data_dir.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        return _abort(f"could not create {resolved_data_dir}: {exc}", resolved_data_dir, dialog)
-
-    try:
-        initial_port = read_api_port(resolved_data_dir)
+        # Resolve the data dir first (read-only) so a failure there is reported
+        # with the caller's path, then validate the bundle BEFORE the migration:
+        # a double-click from the mounted DMG or a translocated copy must be
+        # refused without touching the user's legacy data root or LaunchAgent.
+        resolved_data_dir, explicit_data_dir = _resolve_data_dir(data_dir)
+        launcher = _resolve_launcher()
+        _prepare_data_dir(resolved_data_dir, explicit_data_dir, migrate)
+        _ensure_service(launcher, resolved_data_dir, probe, installer)
+        _open_when_ready(
+            resolved_data_dir,
+            probe=probe,
+            sleep=sleep,
+            clock=clock,
+            timeout=timeout,
+            interval=interval,
+            opener=opener,
+        )
     except LaunchError as exc:
-        return _abort(str(exc), resolved_data_dir, dialog)
-
-    if initial_port is None or not probe(initial_port):
-        try:
-            installer(
-                executable=launcher,
-                unit_path=default_launchd_plist_path(),
-                data_dir=resolved_data_dir,
-            )
-        except (LaunchError, OSError, RuntimeError) as exc:
-            return _abort(f"could not start the Farna Control service: {exc}", resolved_data_dir, dialog)
-
-    port = _wait_until_ready(
-        resolved_data_dir,
-        probe=probe,
-        clock=clock,
-        sleep=sleep,
-        timeout=timeout,
-        interval=interval,
-    )
-    if port is None:
-        return _abort("Farna Control did not become ready", resolved_data_dir, dialog)
-
-    try:
-        opener(port)
-    except (LaunchError, OSError) as exc:
-        return _abort(str(exc), resolved_data_dir, dialog)
+        active_dialog = dialog if dialog is not None else show_failure_dialog
+        return _abort(str(exc), resolved_data_dir if resolved_data_dir is not None else data_dir, active_dialog)
     return 0

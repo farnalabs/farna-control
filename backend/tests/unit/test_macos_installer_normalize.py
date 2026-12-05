@@ -3535,7 +3535,6 @@ def test_macos_dmgbuild_settings_pin_the_layout() -> None:
     assert 'format = "UDZO"' in settings
     assert "files = [app]" in settings
     assert 'symlinks = {"Applications": "/Applications"}' in settings
-    assert "background = background" in settings
     assert 'icon_locations = {os.path.basename(app): (220, 260), "Applications": (700, 260)}' in settings
     assert "window_rect = ((120, 120), (800, 500))" in settings
     assert "icon_size = 128" in settings

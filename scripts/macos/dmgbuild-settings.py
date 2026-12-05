@@ -7,7 +7,6 @@ volume_name = defines.get("volume_name", "Farna Control")
 format = "UDZO"
 files = [app]
 symlinks = {"Applications": "/Applications"}
-background = background
 icon_locations = {os.path.basename(app): (220, 260), "Applications": (700, 260)}
 window_rect = ((120, 120), (800, 500))
 icon_size = 128

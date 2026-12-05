@@ -431,6 +431,7 @@ def test_linux_child_shim_argv_is_byte_identical_to_the_historical_shape() -> No
     argv = child_shim_argv(["redis-server", "--port", "1"], parent_pid=parent)
     assert argv == [
         sys.executable,
+        "-B",
         "-m",
         "farna.launcher.supervisor",
         "child-shim",
@@ -457,6 +458,7 @@ def test_child_shim_argv_wraps_when_darwin_identity_is_readable(monkeypatch: pyt
     argv = child_shim_argv(["redis-server", "--port", "1"], parent_pid=4242)
     assert argv == [
         sys.executable,
+        "-B",
         "-m",
         "farna.launcher.supervisor",
         "child-shim",
