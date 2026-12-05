@@ -153,6 +153,9 @@ assert_no_absolute_postgres_refs() {
           printf '::error::bundled PostgreSQL binary %s references absolute path %s\n' "$file" "$dep" >&2
           offenders=1
           ;;
+        # Relative and @loader_path/@rpath references are relocatable; the
+        # default is intentionally a no-op.
+        *) ;;
       esac
     done < <(otool -L "$file" | awk 'NR>1 {print $1}')
   done < <(find "$pg_root" -type f -print0)
