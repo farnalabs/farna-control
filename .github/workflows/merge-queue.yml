@@ -443,9 +443,11 @@ jobs:
           # self-chain so the follow-up run continues the nomination instead of
           # silently falling back to auto-selection. Empty in auto mode.
           REMAINING_NOMINATED=$(jq -r '((.nominated // []) - ([.admitted[]?.number])) | map(tostring) | join(",")' /tmp/train_manifest.json 2>/dev/null || echo "")
-          echo "admitted=$ADMITTED" >> "$GITHUB_OUTPUT"
-          echo "deferred=$DEFERRED" >> "$GITHUB_OUTPUT"
-          echo "remaining_nominated=$REMAINING_NOMINATED" >> "$GITHUB_OUTPUT"
+          {
+            echo "admitted=$ADMITTED"
+            echo "deferred=$DEFERRED"
+            echo "remaining_nominated=$REMAINING_NOMINATED"
+          } >> "$GITHUB_OUTPUT"
           echo "Admitted ${ADMITTED} PR(s) onto the merge train (batch size ${BATCH}; ${DEFERRED} other eligible PR(s) deferred to the next run)."
 
       - name: Upload train manifest
