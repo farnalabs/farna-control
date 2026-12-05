@@ -3569,6 +3569,37 @@ def test_macos_bundle_purges_bytecode_before_the_version_stamp() -> None:
     assert "the signed bundle would mutate on first run" in script
 
 
+def _bundled_python_invocations_without_bytecode_flag(script: str) -> list[str]:
+    """Bundled-interpreter invocations that do not pass the `-B` flag."""
+    offenders: list[str] = []
+    tokens = ('runtime/bin/python3"', 'runtime/bin/python3.12"', 'backend/.venv/bin/python"')
+    for line in script.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#") or "uv sync" in stripped or "snprintf(" in stripped:
+            continue
+        if stripped.startswith(("file ", "otool ")):
+            continue
+        for token in tokens:
+            if token in stripped:
+                if f"{token} -B" not in stripped:
+                    offenders.append(stripped)
+                break
+    return offenders
+
+
+def test_macos_build_every_bundled_python_invocation_uses_bytecode_flag() -> None:
+    """FAR-3021: -B is the only bytecode guarantee that holds from the first import."""
+    assert not _bundled_python_invocations_without_bytecode_flag(_bundle_build_script())
+
+
+def test_macos_bundle_version_stamp_invocation_uses_bytecode_flag() -> None:
+    """The stamp runs AFTER the purge; its encodings import must write no cache."""
+    block = _extract_marked_bash(_bundle_build_script(), "bundle_version_stamp")
+
+    assert 'runtime/bin/python3" -B -c' in block
+    assert "from farna.version import get_version; print(get_version())" in block
+
+
 def test_macos_launcher_c_has_no_nested_block_comments() -> None:
     """FAR-3021: a `/*` inside a C block comment is `-Werror,-Wcomment`.
 

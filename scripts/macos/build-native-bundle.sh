@@ -87,7 +87,7 @@ mv "${BUNDLE_ROOT}/python" "${BUNDLE_ROOT}/runtime"
 # Verify the trusted runtime input before it becomes part of the release bundle.
 file "${BUNDLE_ROOT}/runtime/bin/python3" | grep -E "Mach-O 64-bit executable ${PBS_MACHO_ARCH}" >/dev/null
 otool -L "${BUNDLE_ROOT}/runtime/bin/python3" | grep -q '/usr/lib/libSystem.B.dylib'
-"${BUNDLE_ROOT}/runtime/bin/python3" --version | grep -Fqx "Python ${PBS_VERSION}"
+"${BUNDLE_ROOT}/runtime/bin/python3" -B --version | grep -Fqx "Python ${PBS_VERSION}"
 
 mkdir -p "${BUILD_ROOT}/src"
 tar -xzf "${DOWNLOADS}/postgresql-${PG_VERSION}.tar.gz" -C "${BUILD_ROOT}/src"
@@ -148,7 +148,7 @@ cp "${ROOT_DIR}/backend/alembic.ini" "${ROOT_DIR}/backend/pyproject.toml" "${ROO
 # Build the venv against the bundled interpreter with copies, rather than copying
 # the developer venv. This keeps the signed app relocatable: venv entry points
 # and interpreter links resolve inside the app instead of to build-time paths.
-"${BUNDLE_ROOT}/runtime/bin/python3.12" -m venv --copies "${BUNDLE_ROOT}/backend/.venv"
+"${BUNDLE_ROOT}/runtime/bin/python3.12" -B -m venv --copies "${BUNDLE_ROOT}/backend/.venv"
 uv sync --frozen --no-dev --no-install-project --project "${BUNDLE_ROOT}/backend" --python "${BUNDLE_ROOT}/backend/.venv/bin/python"
 # The native launcher starts the bundled interpreter directly. Its child
 # supervisor processes deliberately receive an allowlisted environment that
@@ -158,13 +158,13 @@ uv sync --frozen --no-dev --no-install-project --project "${BUNDLE_ROOT}/backend
 RUNTIME_SITE_PACKAGES="${BUNDLE_ROOT}/runtime/lib/python3.12/site-packages"
 mkdir -p "${RUNTIME_SITE_PACKAGES}"
 printf '%s\n' '../../../../backend/src' > "${RUNTIME_SITE_PACKAGES}/modulo-bundle.pth"
-env -u PYTHONPATH -u PYTHONHOME "${BUNDLE_ROOT}/runtime/bin/python3" -c 'import farna.launcher.app_launch, farna.launcher.supervisor'
+env -u PYTHONPATH -u PYTHONHOME "${BUNDLE_ROOT}/runtime/bin/python3" -B -c 'import farna.launcher.app_launch, farna.launcher.supervisor'
 
 # Assert the installed bundle's actual launcher module emits PostgreSQL's
 # server argv contract as separate elements. A shell command string would be
 # the wrong contract here: the supervisor passes an argv list directly.
 PYTHONPATH="${BUNDLE_ROOT}/backend/src:${BUNDLE_ROOT}/backend/.venv/lib/python3.12/site-packages" \
-  "${BUNDLE_ROOT}/backend/.venv/bin/python" - "${BUNDLE_ROOT}" <<'PY'
+  "${BUNDLE_ROOT}/backend/.venv/bin/python" -B - "${BUNDLE_ROOT}" <<'PY'
 from pathlib import Path
 import sys
 
@@ -317,7 +317,7 @@ fi
 LAUNCHER_BIN_DIR="${LAUNCHER_BIN_DIR_FORMAT/\%s/${BUNDLE_ROOT}}"
 PYTHONPATH="${BUNDLE_ROOT}/backend/src:${BUNDLE_ROOT}/backend/.venv/lib/python3.12/site-packages" \
   env "${LAUNCHER_BIN_DIR_ENV}=${LAUNCHER_BIN_DIR}" \
-  "${BUNDLE_ROOT}/backend/.venv/bin/python" - "${BUNDLE_ROOT}" "${LAUNCHER_BIN_DIR_ENV}" "${LAUNCHER_BIN_DIR}" <<'PY'
+  "${BUNDLE_ROOT}/backend/.venv/bin/python" -B - "${BUNDLE_ROOT}" "${LAUNCHER_BIN_DIR_ENV}" "${LAUNCHER_BIN_DIR}" <<'PY'
 import sys
 from pathlib import Path
 
@@ -362,7 +362,7 @@ if [[ -z "${LAUNCHER_SERVE_SPA_ENV}" || -z "${LAUNCHER_FRONTEND_DIST_ENV}" || -z
 fi
 LAUNCHER_FRONTEND_DIST="${LAUNCHER_FRONTEND_DIST_FORMAT/\%s/${BUNDLE_ROOT}}"
 PYTHONPATH="${BUNDLE_ROOT}/backend/src:${BUNDLE_ROOT}/backend/.venv/lib/python3.12/site-packages" \
-  "${BUNDLE_ROOT}/backend/.venv/bin/python" - "${BUNDLE_ROOT}" "${LAUNCHER_SERVE_SPA_ENV}" "${LAUNCHER_FRONTEND_DIST_ENV}" "${LAUNCHER_FRONTEND_DIST}" <<'PY'
+  "${BUNDLE_ROOT}/backend/.venv/bin/python" -B - "${BUNDLE_ROOT}" "${LAUNCHER_SERVE_SPA_ENV}" "${LAUNCHER_FRONTEND_DIST_ENV}" "${LAUNCHER_FRONTEND_DIST}" <<'PY'
 import sys
 from pathlib import Path
 
@@ -431,7 +431,7 @@ PYC_FOUND="$(find "${BUNDLE_ROOT}" \( -type d -name '__pycache__' -o -type f -na
 # inherited PYTHONPATH) and fails THIS BUILD unless it reports VERSION.
 # BEGIN bundle_version_stamp
 printf 'bundle-v%s\n' "${VERSION}" > "${BUNDLE_ROOT}/VERSION"
-BUNDLED_REPORTED_VERSION="$(env -u PYTHONPATH -u PYTHONHOME "${BUNDLE_ROOT}/runtime/bin/python3" -c 'from farna.version import get_version; print(get_version())')"
+BUNDLED_REPORTED_VERSION="$(env -u PYTHONPATH -u PYTHONHOME "${BUNDLE_ROOT}/runtime/bin/python3" -B -c 'from farna.version import get_version; print(get_version())')"
 if [[ "${BUNDLED_REPORTED_VERSION}" != "${VERSION}" ]]; then
   echo "::error::the bundled farna.version reports '${BUNDLED_REPORTED_VERSION}', expected the build version '${VERSION}' (stamp ${BUNDLE_ROOT}/VERSION)" >&2
   exit 1
