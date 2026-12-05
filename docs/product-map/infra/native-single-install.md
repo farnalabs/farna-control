@@ -364,9 +364,9 @@ tracked as known residuals: the Helm frontend configmap
       (`scripts/macos/build-native-bundle.sh`, `scripts/create-macos-info-plist.sh`,
       `scripts/macos/assets/dmg-background.png`, `.github/workflows/macos-installer.yml`;
       `test_macos_installer_normalize.py::test_macos_metadata_names_the_farna_control_bundle_identity`,
-      `::test_macos_dmg_presents_the_branded_background_before_finder_layout`,
+      `::test_macos_dmg_uses_dmgbuild_with_the_branded_background_and_layout`,
       `::test_macos_dmg_background_png_is_800x500`).
-      <!-- behaviour: native-single-install-17 | tests: backend/tests/unit/test_macos_installer_normalize.py::test_macos_metadata_names_the_farna_control_bundle_identity, backend/tests/unit/test_macos_installer_normalize.py::test_macos_dmg_presents_the_branded_background_before_finder_layout, backend/tests/unit/test_macos_installer_normalize.py::test_macos_dmg_background_png_is_800x500 -->
+      <!-- behaviour: native-single-install-17 | tests: backend/tests/unit/test_macos_installer_normalize.py::test_macos_metadata_names_the_farna_control_bundle_identity, backend/tests/unit/test_macos_installer_normalize.py::test_macos_dmg_uses_dmgbuild_with_the_branded_background_and_layout, backend/tests/unit/test_macos_installer_normalize.py::test_macos_dmg_background_png_is_800x500 -->
 - [x] A Finder double-click works without `install.sh`: a no-argument launch
       resolves the app root from the launcher's bundle exports, proves the
       `Contents/MacOS/FarnaControl` executable exists, reads the HMAC-verified

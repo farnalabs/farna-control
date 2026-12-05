@@ -121,17 +121,15 @@ def _line_numbers(script: str, pattern: str) -> list[int]:
     return [index for index, line in enumerate(script.splitlines()) if re.search(pattern, line)]
 
 
-def test_macos_finder_heredoc_terminator_is_at_column_zero_after_yaml_parsing() -> None:
-    """Keep YAML parsing from indenting bash's AppleScript heredoc terminator."""
+def test_macos_dmgbuild_invocation_survives_yaml_parsing() -> None:
+    """The dmgbuild command extracted from the parsed step is the one that runs."""
     _step, build_run = _native_installer_step()
-    lines = build_run.splitlines()
-    opener_index = next(index for index, line in enumerate(lines) if "<<'APPLESCRIPT'" in line)
-    terminator_indexes = [index for index, line in enumerate(lines) if line.strip() == "APPLESCRIPT"]
+    block = _extract_marked_bash(build_run, "dmg_create_with_resource_busy_retry")
 
-    assert len(terminator_indexes) == 1
-    terminator_index = terminator_indexes[0]
-    assert terminator_index > opener_index
-    assert lines[terminator_index] == "APPLESCRIPT"
+    assert block.count("uvx --from dmgbuild==1.6.7 dmgbuild") == 1
+    assert "-D volume_name=" in block
+    assert '-s "$1"' in block
+    assert '"Farna Control $4" "$5"' in block
 
 
 def test_macos_dmg_contract_structurally_verifies_staging_and_post_mount_gates() -> None:
@@ -152,24 +150,31 @@ def test_macos_dmg_contract_structurally_verifies_staging_and_post_mount_gates()
 
     staging_start = next(index for index, line in enumerate(lines) if 'mkdir -p "$DMG_STAGING"' in line)
     dmg_create = next(index for index, line in enumerate(lines) if "hdiutil_with_resource_busy_retry dmg_create" in line)
-    hard_staging_checks = {
-        "app": 'test -d "$DMG_STAGING/Farna Control.app"',
-        "alias": 'test -L "$DMG_STAGING/Applications"',
+    staging_checks = {
+        "app": 'cp -R "$APP" "$DMG_STAGING/Farna Control.app"',
+        "app_check": 'test -d "$DMG_STAGING/Farna Control.app"',
+        "background": 'cp "$BACKGROUND_PNG" "$DMG_STAGING/background.png"',
     }
-    for check in hard_staging_checks.values():
+    for check in staging_checks.values():
         check_index = next(index for index, line in enumerate(lines) if line.strip() == check)
         assert staging_start < check_index < dmg_create
-    alias_create = next(index for index, line in enumerate(lines) if line.strip() == 'ln -s /Applications "$DMG_STAGING/Applications"')
-    alias_check = next(index for index, line in enumerate(lines) if line.strip() == hard_staging_checks["alias"])
-    assert alias_create < alias_check
 
-    osascript_index = next(index for index, line in enumerate(lines) if 'osascript - "$DMG_STAGING"' in line)
-    assert osascript_index > staging_start
-    assert any("finder_layout_exit=$?" in line for line in lines[osascript_index:])
-    assert any('if [[ "$finder_layout_exit" -eq 0' in line for line in lines[osascript_index:])
-    assert any('echo "::warning::Finder automation unavailable' in line for line in lines[osascript_index:])
-    assert any("Finder automation completed but produced no .DS_Store" in line for line in lines[osascript_index:])
-    assert not any("exit 1" in line for line in lines[osascript_index:dmg_create])
+    # dmgbuild replaces the Finder AppleScript entirely: Finder automation
+    # cannot run on the headless CI runner, and dmgbuild writes the .DS_Store,
+    # the Applications symlink and the icon positions itself.
+    assert "ln -s /Applications" not in build_run
+    assert "osascript" not in build_run
+    assert "APPLESCRIPT" not in build_run
+    assert "finder_layout" not in build_run
+    assert "for _finder_layout_attempt" not in build_run
+    assert 'BACKGROUND_WIDTH="$(sips -g pixelWidth "$DMG_STAGING/background.png"' in build_run
+    assert 'BACKGROUND_HEIGHT="$(sips -g pixelHeight "$DMG_STAGING/background.png"' in build_run
+    assert '[[ "$BACKGROUND_WIDTH" == "800" ]]' in build_run
+    assert '[[ "$BACKGROUND_HEIGHT" == "500" ]]' in build_run
+    assert "command -v uvx >/dev/null" in build_run
+    assert 'echo "pre_smoke: uvx=$(uvx --version)"' in build_run
+    dmg_build_index = next(index for index, line in enumerate(lines) if "uvx --from dmgbuild==1.6.7 dmgbuild" in line)
+    assert staging_start < dmg_create < dmg_build_index
 
     mounted_checks = {
         "app": r"run_pre_smoke mounted_dmg_app bash -c",
@@ -207,6 +212,9 @@ def test_macos_dmg_contract_structurally_preserves_signing_notarization_and_gate
     ]
     positions = [build_run.index(command) for command in order]
     assert positions == sorted(positions)
+    create_block = _extract_marked_bash(build_run, "dmg_create_with_resource_busy_retry")
+    assert "uvx --from dmgbuild==1.6.7 dmgbuild" in create_block
+    assert "hdiutil create" not in _code_only(build_run)
     assert "run_pre_smoke dmg_staple_validate xcrun stapler validate" in build_run
     assert "run_pre_smoke dmg_spctl spctl --assess --type open" in build_run
     assert "dmg_staple_ticket_unavailable=1" in build_run
@@ -1840,7 +1848,7 @@ def test_macos_nothing_resigns_or_rewrites_the_dmg_after_notarization() -> None:
     submit_index = next(index for index, line in enumerate(lines) if "dmg_notary_submit" in line)
 
     resigning = [line.strip() for line in lines[submit_index:] if not line.strip().startswith("#") and "codesign" in line and "--sign" in line]
-    recreating = [line.strip() for line in lines[submit_index:] if not line.strip().startswith("#") and "hdiutil create" in line]
+    recreating = [line.strip() for line in lines[submit_index:] if not line.strip().startswith("#") and ("hdiutil create" in line or "dmgbuild" in line)]
     rewriting = [line.strip() for line in lines[submit_index:] if not line.strip().startswith("#") and (re.search(r'>>?\s*"\$DMG"', line) or re.search(r'\b(cp|mv)\b[^|]*"\$DMG"\s*$', line))]
 
     assert not resigning, resigning
@@ -3107,23 +3115,24 @@ _HDIUTIL_RESOURCE_BUSY = "hdiutil: create failed - Resource busy"
 #: The detach diagnostic observed in run 44923958746.
 _HDIUTIL_DETACH_RESOURCE_BUSY = 'hdiutil: couldn\'t eject "disk5" - Resource busy'
 
-#: Stand-in `hdiutil`. It fails with a configurable message/status for the
-#: first FAKE_HDIUTIL_FAILURES calls, then creates its output target (the last
-#: argument) so the workflow's `mv -f` has something to move. Call counts live
-#: in a file because the workflow invokes it from a child `bash -c`.
-_FAKE_HDIUTIL = """#!/usr/bin/env bash
+#: Stand-in `uvx`. dmgbuild drives `hdiutil create` internally, so the stub
+#: fails with the same Resource busy diagnostic for the first FAKE_UVX_FAILURES
+#: calls, then creates its output target (the last argument) so the workflow's
+#: `mv -f` has something to move. Call counts live in a file because the
+#: workflow invokes it from a child `bash -c`.
+_FAKE_UVX = """#!/usr/bin/env bash
 set -u
 target=""
 for candidate in "$@"; do target="$candidate"; done
-calls_file="${FAKE_HDIUTIL_CALLS:?}"
+calls_file="${FAKE_UVX_CALLS:?}"
 count=1
 if [[ -f "$calls_file" ]]; then
   count=$(( $(cat "$calls_file") + 1 ))
 fi
 printf '%s\\n' "$count" >"$calls_file"
-if [[ "$count" -le "${FAKE_HDIUTIL_FAILURES:-0}" ]]; then
-  printf 'hdiutil: create failed - %s\\n' "${FAKE_HDIUTIL_MESSAGE:-Resource busy}" >&2
-  exit "${FAKE_HDIUTIL_STATUS:-1}"
+if [[ "$count" -le "${FAKE_UVX_FAILURES:-0}" ]]; then
+  printf 'hdiutil: create failed - %s\\n' "${FAKE_UVX_MESSAGE:-Resource busy}" >&2
+  exit "${FAKE_UVX_STATUS:-1}"
 fi
 printf 'created dmg\\n' >"$target"
 exit 0
@@ -3150,12 +3159,13 @@ def _dmg_create_harness(build_run: str) -> str:
             "export PATH",
             'work="$2"',
             'DATA="$(mktemp -d)"',
+            'GITHUB_WORKSPACE="$work"',
             'VERSION_NUM="0.3.999"',
             'DMG_STAGING="$work/staging"',
             'DMG_TEMP="$work/dmg-temp.dmg"',
             'DMG="$work/FarnaControl.dmg"',
-            'mkdir -p "$DMG_STAGING"',
-            "printf 'payload\\n' >\"$DMG_STAGING/placeholder.txt\"",
+            'mkdir -p "$DMG_STAGING/Farna Control.app"',
+            "printf 'png\\n' >\"$DMG_STAGING/background.png\"",
             _workflow_bash_function(build_run, "redact_pre_smoke_output"),
             _workflow_bash_function(build_run, "run_pre_smoke"),
             _extract_marked_bash(build_run, "hdiutil_with_resource_busy_retry"),
@@ -3185,14 +3195,14 @@ def _run_dmg_create_harness(harness: str, args: list[str], *, env: dict[str, str
 
 
 def _run_dmg_create(tmp_path: Path, **env_overrides: str) -> tuple[subprocess.CompletedProcess[str], int, Path]:
-    """Execute the workflow's DMG creation block against the stub hdiutil."""
+    """Execute the workflow's DMG creation block against the stub uvx/dmgbuild."""
     _step, build_run = _native_installer_step()
     stub_dir = tmp_path / "stub-bin"
-    calls_file = tmp_path / "hdiutil-calls"
-    _write_executable(stub_dir / "hdiutil", _FAKE_HDIUTIL)
+    calls_file = tmp_path / "uvx-calls"
+    _write_executable(stub_dir / "uvx", _FAKE_UVX)
     work = tmp_path / "work"
     work.mkdir()
-    env = {"FAKE_HDIUTIL_CALLS": _posix_path(calls_file), "HDIUTIL_RESOURCE_BUSY_RETRY_DELAY": "0"}
+    env = {"FAKE_UVX_CALLS": _posix_path(calls_file), "HDIUTIL_RESOURCE_BUSY_RETRY_DELAY": "0"}
     env.update(env_overrides)
 
     result = _run_dmg_create_harness(
@@ -3206,7 +3216,7 @@ def _run_dmg_create(tmp_path: Path, **env_overrides: str) -> tuple[subprocess.Co
 
 def test_macos_dmg_create_retries_the_resource_busy_failure_then_accepts(tmp_path: Path) -> None:
     """FAR-2629: one Resource busy attempt is retried and the next success ships."""
-    result, calls, dmg = _run_dmg_create(tmp_path, FAKE_HDIUTIL_FAILURES="1")
+    result, calls, dmg = _run_dmg_create(tmp_path, FAKE_UVX_FAILURES="1")
 
     assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
     assert "REACHED_AFTER_DMG_CREATE" in result.stdout
@@ -3219,13 +3229,13 @@ def test_macos_dmg_create_retries_the_resource_busy_failure_then_accepts(tmp_pat
     assert dmg.is_file()
 
 
-def test_macos_dmg_create_never_retries_another_hdiutil_failure(tmp_path: Path) -> None:
+def test_macos_dmg_create_never_retries_another_build_failure(tmp_path: Path) -> None:
     """FAR-2629: only Resource busy is retried; any other verdict fails at once.
 
     The stub would succeed on a second call, so a regression that retried the
     wrong diagnostic would pass the job instead of failing it here.
     """
-    result, calls, dmg = _run_dmg_create(tmp_path, FAKE_HDIUTIL_FAILURES="1", FAKE_HDIUTIL_MESSAGE="No space left on device", FAKE_HDIUTIL_STATUS="42")
+    result, calls, dmg = _run_dmg_create(tmp_path, FAKE_UVX_FAILURES="1", FAKE_UVX_MESSAGE="No space left on device", FAKE_UVX_STATUS="42")
 
     assert result.returncode == 42
     assert calls == 1
@@ -3237,7 +3247,7 @@ def test_macos_dmg_create_never_retries_another_hdiutil_failure(tmp_path: Path) 
 
 def test_macos_dmg_create_stops_at_the_bounded_attempt_cap(tmp_path: Path) -> None:
     """FAR-2629: a persistent Resource busy fails the step after three attempts."""
-    result, calls, dmg = _run_dmg_create(tmp_path, FAKE_HDIUTIL_FAILURES="99")
+    result, calls, dmg = _run_dmg_create(tmp_path, FAKE_UVX_FAILURES="99")
 
     assert result.returncode == 1
     assert calls == 3
@@ -3260,10 +3270,12 @@ def test_macos_dmg_create_routes_the_single_creation_through_the_shared_retry_he
 
     assert "hdiutil_with_resource_busy_retry dmg_create bash -c" in block
     assert build_run.count("# BEGIN dmg_create_with_resource_busy_retry") == 1
-    # Exactly one DMG creation in the whole job, and it is this one.
+    # Exactly one DMG creation in the whole job, and it is dmgbuild (which
+    # drives hdiutil create internally, so the workflow text has none).
+    assert "uvx --from dmgbuild==1.6.7 dmgbuild" in block
     creation_lines = [line.strip() for line in _code_only(build_run).splitlines() if "hdiutil create" in line]
-    assert len(creation_lines) == 1
-    assert creation_lines[0].startswith("hdiutil create -volname")
+    assert creation_lines == []
+    assert _code_only(build_run).count("uvx --from dmgbuild==1.6.7 dmgbuild") == 1
     # Production bounds: 3 attempts, a 5s pause between them.
     assert "HDIUTIL_RESOURCE_BUSY_MAX_ATTEMPTS:-3" in helper
     assert "HDIUTIL_RESOURCE_BUSY_RETRY_DELAY:-5" in helper
@@ -3280,6 +3292,22 @@ def test_macos_dmg_create_routes_the_single_creation_through_the_shared_retry_he
     # The staging tree is still removed, and only after creation finishes.
     after_retry = build_run[build_run.index("# END dmg_create_with_resource_busy_retry") :]
     assert 'rm -rf "$DMG_STAGING"' in after_retry
+
+
+def test_macos_dmgbuild_creation_is_wrapped_in_the_shared_retry() -> None:
+    """FAR-3021: dmgbuild runs INSIDE the shared Resource-busy retry wrapper."""
+    _step, build_run = _native_installer_step()
+    block = _extract_marked_bash(build_run, "dmg_create_with_resource_busy_retry")
+
+    wrapper = block.index("hdiutil_with_resource_busy_retry dmg_create bash -c")
+    build = block.index("uvx --from dmgbuild==1.6.7 dmgbuild")
+    assert wrapper < build
+    assert '-s "$1"' in block
+    assert '-D app="$2"' in block
+    assert '-D background="$3"' in block
+    assert '-D volume_name="Farna Control $4"' in block
+    assert '"Farna Control $4" "$5"' in block
+    assert 'mv -f "$5" "$6"' in block
 
 
 # --- FAR-2631: the shared retry covers the detach that blocked a release cut ---
@@ -3442,10 +3470,11 @@ def test_macos_every_covered_hdiutil_call_site_routes_through_the_retry_helper()
     cleanup_detach_lines = [line.strip() for line in _code_only(cleanup_region).splitlines() if _HDIUTIL_DETACH_COMMAND.search(line)]
     assert cleanup_detach_lines == ['if hdiutil detach "$MOUNT" >/dev/null 2>&1; then']
 
-    # The one DMG creation still happens inside the wrapped dmg_create gate.
+    # The one DMG creation is dmgbuild, inside the wrapped dmg_create gate.
     create_block = _extract_marked_bash(build_run, "dmg_create_with_resource_busy_retry")
     create_lines = [line.strip() for line in _code_only(create_block).splitlines() if _HDIUTIL_COMMAND.search(line)]
-    assert create_lines == ['hdiutil create -volname "Farna Control $1" -srcfolder "$2" -ov -format UDZO "$3"']
+    assert create_lines == []
+    assert "uvx --from dmgbuild==1.6.7 dmgbuild" in create_block
     assert "hdiutil_with_resource_busy_retry dmg_create bash -c '" in create_block
 
     # Nothing else in the smoke body calls a mutating hdiutil subcommand bare.
@@ -3468,29 +3497,49 @@ def test_macos_metadata_names_the_farna_control_bundle_identity() -> None:
     assert "CFBundleIconName</key><string>FarnaControl<" in plist
 
 
-def test_macos_dmg_presents_the_branded_background_before_finder_layout() -> None:
+def test_macos_dmg_uses_dmgbuild_with_the_branded_background_and_layout() -> None:
+    """FAR-3021: dmgbuild writes the layout; Finder automation is gone."""
     _step, build_run = _native_installer_step()
     lines = build_run.splitlines()
 
-    copy_index = next(index for index, line in enumerate(lines) if 'cp "$BACKGROUND_PNG" "$DMG_STAGING/.background/background.png"' in line)
-    osascript_index = next(index for index, line in enumerate(lines) if 'osascript - "$DMG_STAGING"' in line)
-    assert copy_index < osascript_index
+    copy_index = next(index for index, line in enumerate(lines) if 'cp "$BACKGROUND_PNG" "$DMG_STAGING/background.png"' in line)
+    dmg_create = next(index for index, line in enumerate(lines) if "hdiutil_with_resource_busy_retry dmg_create" in line)
+    assert copy_index < dmg_create
     assert "scripts/macos/assets/dmg-background.png" in build_run
-    assert 'BACKGROUND_WIDTH="$(sips -g pixelWidth "$DMG_STAGING/.background/background.png"' in build_run
-    assert 'BACKGROUND_HEIGHT="$(sips -g pixelHeight "$DMG_STAGING/.background/background.png"' in build_run
+    assert 'BACKGROUND_WIDTH="$(sips -g pixelWidth "$DMG_STAGING/background.png"' in build_run
+    assert 'BACKGROUND_HEIGHT="$(sips -g pixelHeight "$DMG_STAGING/background.png"' in build_run
     assert '[[ "$BACKGROUND_WIDTH" == "800" ]]' in build_run
     assert '[[ "$BACKGROUND_HEIGHT" == "500" ]]' in build_run
     assert "qlmanage" not in build_run
-    assert 'set backgroundImage to POSIX file ((item 1 of argv) & "/.background/background.png") as alias' in build_run
-    assert "set background picture of icon view options of dmgWindow to backgroundImage" in build_run
-    # Finder layout only persists through .DS_Store; wait for it and gate on it.
-    wait_index = next(index for index, line in enumerate(lines) if "for _finder_layout_attempt in $(seq 1 10); do" in line)
-    assert osascript_index < wait_index
-    assert any('[[ -s "$DMG_STAGING/.DS_Store" ]]' in line for line in lines[wait_index:])
-    # The background render/wait must not introduce the forbidden exit between
-    # the AppleScript and the DMG creation.
-    dmg_create = next(index for index, line in enumerate(lines) if "hdiutil_with_resource_busy_retry dmg_create" in line)
-    assert not any("exit 1" in line for line in lines[osascript_index:dmg_create])
+    assert "osascript" not in build_run
+    assert "APPLESCRIPT" not in build_run
+
+    create_block = _extract_marked_bash(build_run, "dmg_create_with_resource_busy_retry")
+    assert "uvx --from dmgbuild==1.6.7 dmgbuild" in create_block
+    assert 'bash "$GITHUB_WORKSPACE/scripts/macos/dmgbuild-settings.py"' in create_block
+    assert '-D app="$2"' in create_block
+    assert '-D background="$3"' in create_block
+    assert '-D volume_name="Farna Control $4"' in create_block
+    assert '"Farna Control $4" "$5"' in create_block
+    # Both hard post-mount gates remain.
+    assert 'run_pre_smoke mounted_dmg_background bash -c \'[[ -s "$1/.background/background.png" ]]\' bash "$MOUNT"' in build_run
+    assert 'run_pre_smoke mounted_dmg_layout bash -c \'[[ -s "$1/.DS_Store" ]]\' bash "$MOUNT"' in build_run
+
+
+def test_macos_dmgbuild_settings_pin_the_layout() -> None:
+    """FAR-3021: the dmgbuild settings carry the layout contract."""
+    settings = (REPO_ROOT / "scripts" / "macos" / "dmgbuild-settings.py").read_text(encoding="utf-8")
+
+    assert 'app = defines["app"]' in settings
+    assert 'background = defines["background"]' in settings
+    assert 'format = "UDZO"' in settings
+    assert "files = [app]" in settings
+    assert 'symlinks = {"Applications": "/Applications"}' in settings
+    assert "background = background" in settings
+    assert 'icon_locations = {os.path.basename(app): (220, 260), "Applications": (700, 260)}' in settings
+    assert "window_rect = ((120, 120), (800, 500))" in settings
+    assert "icon_size = 128" in settings
+    assert 'default_view = "icon-view"' in settings
 
 
 def test_macos_dmg_background_png_is_800x500() -> None:

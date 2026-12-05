@@ -250,8 +250,9 @@ jobs:
           test -s scripts/macos/assets/farna-control-icon.svg
           grep -q 'CFBundleIconFile' scripts/create-macos-info-plist.sh
           grep -q 'iconutil --convert icns' scripts/macos/build-native-bundle.sh
-          grep -q 'ln -s /Applications' .github/workflows/macos-installer.yml
-          grep -q 'Finder' .github/workflows/macos-installer.yml
+          test -s scripts/macos/dmgbuild-settings.py
+          grep -q 'uvx --from dmgbuild==1.6.7' .github/workflows/macos-installer.yml
+          grep -q 'dmgbuild-settings.py' .github/workflows/macos-installer.yml
           shellcheck scripts/macos/build-native-bundle.sh
           shellcheck scripts/macos/install.sh
           bash -n scripts/macos/build-native-bundle.sh
@@ -1483,74 +1484,23 @@ jobs:
           # The build directory is space-free (see build-native-bundle.sh); the
           # DMG ships the bundle under its display name.
           cp -R "$APP" "$DMG_STAGING/Farna Control.app"
-          ln -s /Applications "$DMG_STAGING/Applications"
-          test -L "$DMG_STAGING/Applications"
           test -d "$DMG_STAGING/Farna Control.app"
-          # Finder metadata is optional presentation only. The deterministic
-          # acceptance contract is the app, /Applications alias and app icon;
-          # signing, notarization and Gatekeeper checks below remain hard gates.
-          finder_layout_status=not_attempted
-          finder_layout_output="$DATA/finder-layout.log"
-          rm -f "$finder_layout_output"
-          # Branded DMG background (FAR-3021). Ship a checked-in 800x500 PNG as
-          # the Finder icon-view background, BEFORE the AppleScript attaches it.
-          # The dimensions are asserted here so a wrong asset fails the build.
+          # Branded DMG layout (FAR-3021). dmgbuild writes the .DS_Store, the
+          # /Applications symlink and the icon positions itself, so the layout
+          # is deterministic on a headless CI runner where Finder automation is
+          # unavailable. The checked-in 800x500 PNG is copied to a stable
+          # basename and dimension-checked before use.
           BACKGROUND_PNG="$GITHUB_WORKSPACE/scripts/macos/assets/dmg-background.png"
           [[ -s "$BACKGROUND_PNG" ]]
-          mkdir -p "$DMG_STAGING/.background"
-          cp "$BACKGROUND_PNG" "$DMG_STAGING/.background/background.png"
-          BACKGROUND_WIDTH="$(sips -g pixelWidth "$DMG_STAGING/.background/background.png" | awk '/pixelWidth/ {print $2}')"
-          BACKGROUND_HEIGHT="$(sips -g pixelHeight "$DMG_STAGING/.background/background.png" | awk '/pixelHeight/ {print $2}')"
+          cp "$BACKGROUND_PNG" "$DMG_STAGING/background.png"
+          BACKGROUND_WIDTH="$(sips -g pixelWidth "$DMG_STAGING/background.png" | awk '/pixelWidth/ {print $2}')"
+          BACKGROUND_HEIGHT="$(sips -g pixelHeight "$DMG_STAGING/background.png" | awk '/pixelHeight/ {print $2}')"
           [[ "$BACKGROUND_WIDTH" == "800" ]]
           [[ "$BACKGROUND_HEIGHT" == "500" ]]
-          set +e
-          osascript - "$DMG_STAGING" <<'APPLESCRIPT' >"$finder_layout_output" 2>&1
-          on run argv
-            tell application "Finder"
-              set staging to POSIX file (item 1 of argv) as alias
-              set dmgWindow to make new window at staging
-              set current view of dmgWindow to icon view
-              set toolbar visible of dmgWindow to false
-              set statusbar visible of dmgWindow to false
-              set bounds of dmgWindow to {120, 120, 920, 620}
-              set arrangement of icon view options of dmgWindow to not arranged
-              set icon size of icon view options of dmgWindow to 128
-              set backgroundImage to POSIX file ((item 1 of argv) & "/.background/background.png") as alias
-              set background picture of icon view options of dmgWindow to backgroundImage
-              set position of item "Farna Control.app" of dmgWindow to {220, 260}
-              set position of item "Applications" of dmgWindow to {700, 260}
-              close dmgWindow
-            end tell
-          end run
-          APPLESCRIPT
-          finder_layout_exit=$?
-          set -e
-          if [[ "$finder_layout_exit" -eq 0 && -s "$DMG_STAGING/.DS_Store" ]]; then
-            finder_layout_status=persisted
-            echo 'pre_smoke: finder_layout=persisted (optional presentation metadata)'
-          elif [[ "$finder_layout_exit" -eq 0 ]]; then
-            finder_layout_status=not_persisted
-            echo '::warning::Finder automation completed but produced no .DS_Store; DMG layout is not guaranteed.'
-          else
-            finder_layout_status=unavailable
-            echo "::warning::Finder automation unavailable (exit=$finder_layout_exit); continuing with deterministic DMG contents only."
-            if [[ -s "$finder_layout_output" ]]; then
-              sed -n '1,20p' "$finder_layout_output" >&2
-            fi
-          fi
-          printf 'pre_smoke: finder_layout_status=%s\n' "$finder_layout_status"
-          # FAR-3021: the background and icon positions only persist once Finder
-          # writes the .DS_Store. Wait up to 10s for it, then fail loudly: the
-          # post-mount mounted_dmg_layout gate below is the hard contract that
-          # the layout is attached.
-          for _finder_layout_attempt in $(seq 1 10); do
-            [[ -s "$DMG_STAGING/.DS_Store" ]] && break
-            sleep 1
-          done
-          [[ -s "$DMG_STAGING/.DS_Store" ]]
-          test -L "$DMG_STAGING/Applications"
-          # FAR-2629: `hdiutil create` intermittently failed on the GitHub macOS
-          # runners with
+          command -v uvx >/dev/null
+          echo "pre_smoke: uvx=$(uvx --version)"
+          # FAR-2629: `hdiutil create` (driven by dmgbuild here) intermittently
+          # failed on the GitHub macOS runners with
           #   hdiutil: create failed - Resource busy
           # while the freshly copied staging tree was still settling, which
           # blocked a release cut. FAR-2631 moved that retry into the shared
@@ -1564,9 +1514,14 @@ jobs:
           # shellcheck disable=SC2016
           hdiutil_with_resource_busy_retry dmg_create bash -c '
             set -euo pipefail
-            hdiutil create -volname "Farna Control $1" -srcfolder "$2" -ov -format UDZO "$3"
-            mv -f "$3" "$4"
-          ' bash "$VERSION_NUM" "$DMG_STAGING" "$DMG_TEMP" "$DMG" || exit $?
+            uvx --from dmgbuild==1.6.7 dmgbuild \
+              -s "$1" \
+              -D app="$2" \
+              -D background="$3" \
+              -D volume_name="Farna Control $4" \
+              "Farna Control $4" "$5"
+            mv -f "$5" "$6"
+          ' bash "$GITHUB_WORKSPACE/scripts/macos/dmgbuild-settings.py" "$DMG_STAGING/Farna Control.app" "$DMG_STAGING/background.png" "$VERSION_NUM" "$DMG_TEMP" "$DMG" || exit $?
           # END dmg_create_with_resource_busy_retry
           rm -rf "$DMG_STAGING"
 
