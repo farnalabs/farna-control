@@ -218,3 +218,23 @@ def test_main_stays_not_eligible_without_a_nomination(monkeypatch, tmp_path: Pat
     written = out.read_text(encoding="utf-8")
     assert "eligible=false" in written
     assert "nominated=false" in written
+
+
+@pytest.mark.parametrize("raw", [",", " , ", ",,"], ids=["comma", "spaced-comma", "commas"])
+def test_main_treats_a_commas_only_nomination_as_absent(monkeypatch, tmp_path: Path, raw: str) -> None:
+    """A commas-only value parses to no PRs, so it must NOT force the train to run."""
+    out = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_REPOSITORY", "farnalabs/farna-control")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.setenv("NOMINATED_PRS", raw)
+    monkeypatch.setattr(eligibility, "_gh_json", lambda *_a: [])
+
+    assert eligibility.main() == 0
+    written = out.read_text(encoding="utf-8")
+    assert "eligible=false" in written
+    assert "nominated=false" in written
+
+
+def test_parse_nominated_prs_de_duplicates_preserving_first_order() -> None:
+    """The single parser drops repeats so a PR cannot be admitted twice."""
+    assert eligibility.parse_nominated_prs("10,11,10,12,11") == [10, 11, 12]

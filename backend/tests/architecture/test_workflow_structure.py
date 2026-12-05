@@ -79,6 +79,7 @@ PR_REVIEW_YML = WORKFLOWS / "pr-review.yml"
 MERGE_QUEUE_YML = WORKFLOWS / "merge-queue.yml"
 PR_CONFLICT_YML = WORKFLOWS / "pr-conflict-reconcile.yml"
 MERGE_TRAIN_ADMIT_PY = REPO / ".github" / "scripts" / "merge_train_admit.py"
+MERGE_TRAIN_ELIGIBILITY_PY = REPO / ".github" / "scripts" / "merge_train_eligibility.py"
 
 #: The product-CI workflow's display name — the only workflow the merge
 #: queue's per-branch CI gate may consult.
@@ -1026,6 +1027,7 @@ def test_merge_queue_accepts_a_nominated_pr_set() -> None:
     on = _on_block(workflow)
     raw = _code(MERGE_QUEUE_YML.read_text(encoding="utf-8"))
     admit_source = _code(MERGE_TRAIN_ADMIT_PY.read_text(encoding="utf-8"))
+    eligibility_source = _code(MERGE_TRAIN_ELIGIBILITY_PY.read_text(encoding="utf-8"))
     violations: list[str] = []
 
     workflow_dispatch = on.get("workflow_dispatch")
@@ -1057,8 +1059,23 @@ def test_merge_queue_accepts_a_nominated_pr_set() -> None:
 
     if "NOMINATED_PRS" not in admit_source:
         violations.append("  merge_train_admit.py: does not read the NOMINATED_PRS nomination")
-    if "def parse_nominated_prs" not in admit_source:
-        violations.append("  merge_train_admit.py: the nomination parser (parse_nominated_prs) is missing")
+    if "def parse_nominated_prs" not in eligibility_source:
+        violations.append("  merge_train_eligibility.py: the single nomination parser (parse_nominated_prs) is missing")
+    if "parse_nominated_prs" not in admit_source:
+        violations.append("  merge_train_admit.py: does not use the shared nomination parser (parse_nominated_prs)")
+
+    # A nominated run that defers PRs must carry the remaining nomination into the
+    # self-chain, never silently fall back to auto-selection on the follow-up pass.
+    admit_outputs = (jobs.get("admit") or {}).get("outputs") or {}
+    if "remaining_nominated" not in admit_outputs:
+        violations.append("  merge-queue.yml: the admit job exposes no remaining_nominated output for the self-chain")
+    chain_steps = [step for step in (jobs.get("merge") or {}).get("steps") or [] if "merge-queue-chain" in (step.get("run") or "")]
+    for chain in chain_steps:
+        run = chain.get("run") or ""
+        if "nominated_prs" not in run:
+            violations.append(f"  merge-queue.yml: {chain.get('name')!r} dispatches a chain without carrying nominated_prs")
+        if "REMAINING_NOMINATED" not in run:
+            violations.append(f"  merge-queue.yml: {chain.get('name')!r} does not pass the remaining nominated set into the chained payload")
 
     assert not violations, "merge-queue.yml lost the nominated-PR-set surface (FAR-3024):\n" + "\n".join(violations)
 

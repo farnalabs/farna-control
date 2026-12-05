@@ -334,8 +334,14 @@ jobs:
              *) ;;
            esac
 
+          # FAR-3024: a nomination is present only when it yields at least one PR
+          # number. Ignore whitespace AND empty comma-separated tokens, mirroring
+          # parse_nominated_prs (which returns [] for "" / "," / " , "). A
+          # commas-only value must NOT force a run that admission then reads as
+          # auto-selection.
+          NOMINATION_NORMALISED="${NOMINATED_PRS//[[:space:],]/}"
           NOMINATION_PRESENT=false
-          if [ -n "${NOMINATED_PRS// /}" ]; then
+          if [ -n "$NOMINATION_NORMALISED" ]; then
             NOMINATION_PRESENT=true
           fi
 
@@ -408,6 +414,7 @@ jobs:
     outputs:
       admitted: ${{ steps.collect.outputs.admitted }}
       deferred: ${{ steps.collect.outputs.deferred }}
+      remaining_nominated: ${{ steps.collect.outputs.remaining_nominated }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -431,8 +438,14 @@ jobs:
           ADMITTED=$(jq '(.admitted // []) | length' /tmp/train_manifest.json 2>/dev/null || echo 0)
           DEFERRED=$(jq '.deferred_count // 0' /tmp/train_manifest.json 2>/dev/null || echo 0)
           BATCH=$(jq '.batch_size // 0' /tmp/train_manifest.json 2>/dev/null || echo 0)
+          # FAR-3024: the nominated PRs NOT admitted this pass, in nominated order.
+          # A nominated run that defers some PRs must carry this set into the
+          # self-chain so the follow-up run continues the nomination instead of
+          # silently falling back to auto-selection. Empty in auto mode.
+          REMAINING_NOMINATED=$(jq -r '((.nominated // []) - ([.admitted[]?.number])) | map(tostring) | join(",")' /tmp/train_manifest.json 2>/dev/null || echo "")
           echo "admitted=$ADMITTED" >> "$GITHUB_OUTPUT"
           echo "deferred=$DEFERRED" >> "$GITHUB_OUTPUT"
+          echo "remaining_nominated=$REMAINING_NOMINATED" >> "$GITHUB_OUTPUT"
           echo "Admitted ${ADMITTED} PR(s) onto the merge train (batch size ${BATCH}; ${DEFERRED} other eligible PR(s) deferred to the next run)."
 
       - name: Upload train manifest
@@ -1782,6 +1795,7 @@ jobs:
           REPO: ${{ github.repository }}
           DEFERRED: ${{ needs.admit.outputs.deferred }}
           CURRENT_DEPTH: ${{ github.event.client_payload.depth || 0 }}
+          REMAINING_NOMINATED: ${{ needs.admit.outputs.remaining_nominated }}
         shell: bash
         run: |
           case "$CURRENT_DEPTH" in
@@ -1790,7 +1804,16 @@ jobs:
           esac
           NEXT_DEPTH=$((CURRENT_DEPTH + 1))
           echo "Another ${DEFERRED} eligible PR(s) are waiting - chaining the next one-PR run (depth ${NEXT_DEPTH})."
-          PAYLOAD="$(jq -n --argjson depth "$NEXT_DEPTH" '{event_type: "merge-queue-chain", client_payload: {depth: $depth, ready_at: 0}}')"
+          # FAR-3024: carry the not-yet-admitted nominated set into the chain so a
+          # nominated run NEVER silently falls back to auto-selection on the next
+          # pass. Empty (auto mode) omits the field, leaving the payload exactly as
+          # before.
+          if [ -n "$REMAINING_NOMINATED" ]; then
+            echo "Carrying ${REMAINING_NOMINATED} nominated PR(s) into the next run."
+            PAYLOAD="$(jq -n --argjson depth "$NEXT_DEPTH" --arg nominated "$REMAINING_NOMINATED" '{event_type: "merge-queue-chain", client_payload: {depth: $depth, ready_at: 0, nominated_prs: $nominated}}')"
+          else
+            PAYLOAD="$(jq -n --argjson depth "$NEXT_DEPTH" '{event_type: "merge-queue-chain", client_payload: {depth: $depth, ready_at: 0}}')"
+          fi
           if gh api -X POST "repos/$REPO/dispatches" --input - <<< "$PAYLOAD" 2>&1; then
             echo "Chained the next merge-queue run."
           else

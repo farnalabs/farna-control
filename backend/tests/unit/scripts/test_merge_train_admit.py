@@ -439,6 +439,12 @@ def test_parse_nominated_prs_parses_ordered_numbers() -> None:
     assert admit.parse_nominated_prs(" 12, 3 ,7 ") == [12, 3, 7]
 
 
+def test_parse_nominated_prs_de_duplicates_preserving_first_order() -> None:
+    """A repeated PR must not be admitted (and squash-merged) twice."""
+    assert admit.parse_nominated_prs("10,11,10,12,11") == [10, 11, 12]
+    assert admit.parse_nominated_prs("7,7,7") == [7]
+
+
 @pytest.mark.parametrize("raw", ["1,two", "1, 2.5", "1,,abc"], ids=["word", "float", "mixed"])
 def test_parse_nominated_prs_rejects_a_non_numeric_token(raw) -> None:
     """A malformed nomination fails loud; it must never silently drop a token."""
@@ -519,3 +525,21 @@ def test_main_fails_loud_when_no_nominated_pr_is_admissible(monkeypatch, tmp_pat
     assert "refusing to fall back to auto-selection" in captured.err
     # The manifest is still written so the artifact records what happened.
     assert out.exists()
+
+
+def test_main_reports_the_nominated_count_not_the_eligible_count(monkeypatch, tmp_path: Path, capsys) -> None:
+    """A nominated run's operator message counts the nominated set, not eligibility."""
+    monkeypatch.setenv(admit.NOMINATED_PRS_ENV, "10,11")
+    monkeypatch.setattr(
+        admit,
+        "_gh_json",
+        lambda _args: [{"number": n, "title": "t", "headRefName": "b", "baseRefName": "main", "createdAt": "2026-01-01", "labels": []} for n in (10, 11, 12)],
+    )
+    monkeypatch.setattr(admit, "evaluate", lambda *_args, **_kwargs: ("admit", "approved and fast-tier green at head"))
+    out = tmp_path / "manifest.json"
+    monkeypatch.setattr(sys, "argv", ["merge_train_admit.py", "--out", str(out), "--repo", "owner/name"])
+
+    assert admit.main() == 0
+    printed = capsys.readouterr().out
+    assert "of 2 nominated" in printed
+    assert "of 3 eligible" not in printed

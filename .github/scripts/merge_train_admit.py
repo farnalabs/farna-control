@@ -161,30 +161,10 @@ def resolve_batch_size(raw: str | None) -> int:
     return value
 
 
-def parse_nominated_prs(raw: str | None) -> list[int]:
-    """Parse the OPT-IN nominated PR set into an ordered list of PR numbers.
-
-    ``NOMINATED_PRS`` is a comma-separated list of PR numbers (FAR-3024). Empty
-    or absent returns ``[]`` - auto-selection, exactly today's behaviour. Each
-    token must be a positive integer; a malformed token fails LOUD rather than
-    silently dropping part of an operator's nomination, because a typo must never
-    select a different set than the operator asked for.
-    """
-    if raw is None or not raw.strip():
-        return []
-    numbers: list[int] = []
-    for token in raw.split(","):
-        text = token.strip()
-        if not text:
-            continue
-        try:
-            number = int(text)
-        except ValueError:
-            raise SystemExit(f"::error::NOMINATED_PRS contains a non-numeric entry {text!r}; expected comma-separated PR numbers.") from None
-        if number < 1:
-            raise SystemExit(f"::error::NOMINATED_PRS contains a non-positive entry {number}; expected comma-separated PR numbers.")
-        numbers.append(number)
-    return numbers
+#: The nomination parser is shared with the eligibility gate so the two can never
+#: drift on what counts as a nomination (FAR-3024). Re-exported under its historic
+#: name so callers/tests that import it from this module keep working.
+parse_nominated_prs = eligibility.parse_nominated_prs
 
 
 def resolve_within(raw_path: str, bases: Sequence[Path]) -> Path:
@@ -684,8 +664,11 @@ def main() -> int:
         return 1
     if admitted_numbers:
         listed = ", ".join(f"#{number}" for number in admitted_numbers)
+        # The denominator must match the source: in nominated mode it is the
+        # nominated set size, not the total eligible count (FAR-3024).
         source = "nominated" if nominated else "eligible"
-        print(f"Admitted {len(admitted_numbers)} PR(s) ({listed}) of {len(eligible)} {source} (batch size {batch_size}); {manifest['deferred_count']} deferred to the next run, {len(waiting)} waiting, {len(skipped)} skipped.")
+        total = len(nominated) if nominated else len(eligible)
+        print(f"Admitted {len(admitted_numbers)} PR(s) ({listed}) of {total} {source} (batch size {batch_size}); {manifest['deferred_count']} deferred to the next run, {len(waiting)} waiting, {len(skipped)} skipped.")
     else:
         print(f"Admitted no PR of {len(eligible)} eligible (batch size {batch_size}); {len(waiting)} waiting, {len(skipped)} skipped.")
     return 0
