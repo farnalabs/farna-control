@@ -1571,7 +1571,7 @@ def test_child_shim_argv_wraps_on_macos(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setitem(supervisor_module._PROCESS_BACKENDS, "darwin", _DarwinStub())
     argv = child_shim_argv(["redis-server", "--port", "1"], parent_pid=4242)
-    assert argv[:3] == [sys.executable, "-m", "farna.launcher.supervisor"]
+    assert argv[:4] == [sys.executable, "-B", "-m", "farna.launcher.supervisor"]
     assert argv[argv.index("--parent-pid") + 1] == "4242"
     assert argv[argv.index("--parent-starttime") + 1] == "987654"
 
@@ -1581,7 +1581,7 @@ def test_child_shim_argv_wraps_on_linux() -> None:
     if sys.platform != "linux":
         pytest.skip("Linux-only shim mechanics")
     argv = child_shim_argv(["redis-server", "--port", "1"], parent_pid=os.getpid())
-    assert argv[:3] == [sys.executable, "-m", "farna.launcher.supervisor"]
+    assert argv[:4] == [sys.executable, "-B", "-m", "farna.launcher.supervisor"]
 
 
 def _child_argv_pair(recorded: object = ...) -> list[str]:

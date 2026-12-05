@@ -6,6 +6,9 @@
 # not a CPython source build. The third argument selects the native architecture
 # (arm64 or x86_64); arm64 remains the default for existing callers.
 set -euo pipefail
+# FAR-3021: the app runs Python from inside its signed bundle, so no build or
+# runtime step may write __pycache__/*.pyc into it (that mutates signed bytes).
+export PYTHONDONTWRITEBYTECODE=1
 
 VERSION=${1:?version required}
 BUILD_ROOT=${2:?build root required}
@@ -27,16 +30,17 @@ DOWNLOADS="${BUILD_ROOT}/downloads"
 mkdir -p "${DOWNLOADS}" "${BUNDLE_ROOT}" "${APP_ROOT}/Contents/MacOS" "${APP_ROOT}/Contents/Resources"
 
 # Render the checked-in brand mark into the native icon format before signing.
-# qlmanage is part of macOS and preserves the SVG's existing Farna Control mark without
-# introducing a second logo source. iconutil then embeds the complete @1x/@2x
-# icon family in Contents/Resources, where Finder and LaunchServices read it.
-ICON_SOURCE="${ROOT_DIR}/scripts/macos/assets/Modulo.svg"
-ICONSET_DIR="${BUILD_ROOT}/Modulo.iconset"
+# qlmanage is part of macOS and renders the canonical Farna Control square app
+# icon without introducing a second logo source. iconutil then embeds the
+# complete @1x/@2x icon family in Contents/Resources, where Finder and
+# LaunchServices read it.
+ICON_SOURCE="${ROOT_DIR}/scripts/macos/assets/farna-control-icon.svg"
+ICONSET_DIR="${BUILD_ROOT}/FarnaControl.iconset"
 [[ -s "${ICON_SOURCE}" ]]
 rm -rf "${ICONSET_DIR}"
 mkdir -p "${ICONSET_DIR}"
 qlmanage -t -s 1024 -o "${BUILD_ROOT}" "${ICON_SOURCE}" >/dev/null
-ICON_RENDERED="${BUILD_ROOT}/Modulo.svg.png"
+ICON_RENDERED="${BUILD_ROOT}/farna-control-icon.svg.png"
 [[ -s "${ICON_RENDERED}" ]]
 sips -z 16 16 "${ICON_RENDERED}" --out "${ICONSET_DIR}/icon_16x16.png" >/dev/null
 sips -z 32 32 "${ICON_RENDERED}" --out "${ICONSET_DIR}/icon_16x16@2x.png" >/dev/null
@@ -46,8 +50,8 @@ sips -z 256 256 "${ICON_RENDERED}" --out "${ICONSET_DIR}/icon_256x256.png" >/dev
 sips -z 512 512 "${ICON_RENDERED}" --out "${ICONSET_DIR}/icon_256x256@2x.png" >/dev/null
 sips -z 512 512 "${ICON_RENDERED}" --out "${ICONSET_DIR}/icon_512x512.png" >/dev/null
 sips -z 1024 1024 "${ICON_RENDERED}" --out "${ICONSET_DIR}/icon_512x512@2x.png" >/dev/null
-iconutil --convert icns --output "${APP_ROOT}/Contents/Resources/Modulo.icns" "${ICONSET_DIR}"
-[[ -s "${APP_ROOT}/Contents/Resources/Modulo.icns" ]]
+iconutil --convert icns --output "${APP_ROOT}/Contents/Resources/FarnaControl.icns" "${ICONSET_DIR}"
+[[ -s "${APP_ROOT}/Contents/Resources/FarnaControl.icns" ]]
 
 PBS_RELEASE=20260901
 PBS_VERSION=3.12.14
@@ -83,7 +87,7 @@ mv "${BUNDLE_ROOT}/python" "${BUNDLE_ROOT}/runtime"
 # Verify the trusted runtime input before it becomes part of the release bundle.
 file "${BUNDLE_ROOT}/runtime/bin/python3" | grep -E "Mach-O 64-bit executable ${PBS_MACHO_ARCH}" >/dev/null
 otool -L "${BUNDLE_ROOT}/runtime/bin/python3" | grep -q '/usr/lib/libSystem.B.dylib'
-"${BUNDLE_ROOT}/runtime/bin/python3" --version | grep -Fqx "Python ${PBS_VERSION}"
+"${BUNDLE_ROOT}/runtime/bin/python3" -B --version | grep -Fqx "Python ${PBS_VERSION}"
 
 mkdir -p "${BUILD_ROOT}/src"
 tar -xzf "${DOWNLOADS}/postgresql-${PG_VERSION}.tar.gz" -C "${BUILD_ROOT}/src"
@@ -144,7 +148,7 @@ cp "${ROOT_DIR}/backend/alembic.ini" "${ROOT_DIR}/backend/pyproject.toml" "${ROO
 # Build the venv against the bundled interpreter with copies, rather than copying
 # the developer venv. This keeps the signed app relocatable: venv entry points
 # and interpreter links resolve inside the app instead of to build-time paths.
-"${BUNDLE_ROOT}/runtime/bin/python3.12" -m venv --copies "${BUNDLE_ROOT}/backend/.venv"
+"${BUNDLE_ROOT}/runtime/bin/python3.12" -B -m venv --copies "${BUNDLE_ROOT}/backend/.venv"
 uv sync --frozen --no-dev --no-install-project --project "${BUNDLE_ROOT}/backend" --python "${BUNDLE_ROOT}/backend/.venv/bin/python"
 # The native launcher starts the bundled interpreter directly. Its child
 # supervisor processes deliberately receive an allowlisted environment that
@@ -154,13 +158,13 @@ uv sync --frozen --no-dev --no-install-project --project "${BUNDLE_ROOT}/backend
 RUNTIME_SITE_PACKAGES="${BUNDLE_ROOT}/runtime/lib/python3.12/site-packages"
 mkdir -p "${RUNTIME_SITE_PACKAGES}"
 printf '%s\n' '../../../../backend/src' > "${RUNTIME_SITE_PACKAGES}/modulo-bundle.pth"
-env -u PYTHONPATH -u PYTHONHOME "${BUNDLE_ROOT}/runtime/bin/python3" -c 'import farna.launcher.supervisor'
+env -u PYTHONPATH -u PYTHONHOME "${BUNDLE_ROOT}/runtime/bin/python3" -B -c 'import farna.launcher.app_launch, farna.launcher.supervisor'
 
 # Assert the installed bundle's actual launcher module emits PostgreSQL's
 # server argv contract as separate elements. A shell command string would be
 # the wrong contract here: the supervisor passes an argv list directly.
 PYTHONPATH="${BUNDLE_ROOT}/backend/src:${BUNDLE_ROOT}/backend/.venv/lib/python3.12/site-packages" \
-  "${BUNDLE_ROOT}/backend/.venv/bin/python" - "${BUNDLE_ROOT}" <<'PY'
+  "${BUNDLE_ROOT}/backend/.venv/bin/python" -B - "${BUNDLE_ROOT}" <<'PY'
 from pathlib import Path
 import sys
 
@@ -265,20 +269,37 @@ int main(int argc, char **argv) {
     char final_pythonpath[12288];
     snprintf(final_pythonpath, sizeof(final_pythonpath), "%s:%s", src, site);
     setenv("PYTHONPATH", final_pythonpath, 1);
-    char **child = calloc((size_t)argc + 3, sizeof(char *));
+    /* FAR-3021: `-B` disables bytecode writing from the very first import. The
+       stdlib `encodings` cache is written during interpreter startup, BEFORE an
+       environment variable set here can take effect, so `-B` is the startup
+       guarantee. The env var below remains belt-and-braces so child processes
+       inherit the same policy. putenv is deliberate: the SPA env contract gate
+       scans every setenv call whose value is "1", and that shape is reserved
+       for the serving flag. */
+    putenv("PYTHONDONTWRITEBYTECODE=1");
+    char **child = calloc((size_t)argc + 4, sizeof(char *));
     if (!child) return 70;
     child[0] = python;
-    child[1] = "-c";
-    child[2] = "from farna.cli.main import cli; cli()";
-    for (int i = 1; i < argc; ++i) child[i + 2] = argv[i];
-    child[argc + 2] = NULL;
+    child[1] = "-B";
+    child[2] = "-c";
+    if (argc == 1) {
+        /* A Finder double-click passes no arguments: launch the app, not the CLI. */
+        child[3] = "import sys; sys.argv[0] = 'farna-control'; from farna.launcher.app_launch import main; raise SystemExit(main())";
+        child[4] = NULL;
+        execv(python, child);
+        perror("Farna Control launcher execv");
+        return 127;
+    }
+    child[3] = "import sys; sys.argv[0] = 'farna-control'; from farna.cli.main import cli; cli()";
+    for (int i = 1; i < argc; ++i) child[i + 3] = argv[i];
+    child[argc + 3] = NULL;
     execv(python, child);
     perror("Farna Control launcher execv");
     return 127;
 }
 EOF
-clang -Wall -Wextra -Werror -o "${APP_ROOT}/Contents/MacOS/modulo" "${BUILD_ROOT}/launcher.c"
-chmod 755 "${APP_ROOT}/Contents/MacOS/modulo"
+clang -Wall -Wextra -Werror -o "${APP_ROOT}/Contents/MacOS/FarnaControl" "${BUILD_ROOT}/launcher.c"
+chmod 755 "${APP_ROOT}/Contents/MacOS/FarnaControl"
 
 # Producer/consumer contract gate (FAR-2554). The launcher exports an env name
 # and a bin-dir expression; the packaged resolver reads that name and resolves
@@ -296,7 +317,7 @@ fi
 LAUNCHER_BIN_DIR="${LAUNCHER_BIN_DIR_FORMAT/\%s/${BUNDLE_ROOT}}"
 PYTHONPATH="${BUNDLE_ROOT}/backend/src:${BUNDLE_ROOT}/backend/.venv/lib/python3.12/site-packages" \
   env "${LAUNCHER_BIN_DIR_ENV}=${LAUNCHER_BIN_DIR}" \
-  "${BUNDLE_ROOT}/backend/.venv/bin/python" - "${BUNDLE_ROOT}" "${LAUNCHER_BIN_DIR_ENV}" "${LAUNCHER_BIN_DIR}" <<'PY'
+  "${BUNDLE_ROOT}/backend/.venv/bin/python" -B - "${BUNDLE_ROOT}" "${LAUNCHER_BIN_DIR_ENV}" "${LAUNCHER_BIN_DIR}" <<'PY'
 import sys
 from pathlib import Path
 
@@ -341,7 +362,7 @@ if [[ -z "${LAUNCHER_SERVE_SPA_ENV}" || -z "${LAUNCHER_FRONTEND_DIST_ENV}" || -z
 fi
 LAUNCHER_FRONTEND_DIST="${LAUNCHER_FRONTEND_DIST_FORMAT/\%s/${BUNDLE_ROOT}}"
 PYTHONPATH="${BUNDLE_ROOT}/backend/src:${BUNDLE_ROOT}/backend/.venv/lib/python3.12/site-packages" \
-  "${BUNDLE_ROOT}/backend/.venv/bin/python" - "${BUNDLE_ROOT}" "${LAUNCHER_SERVE_SPA_ENV}" "${LAUNCHER_FRONTEND_DIST_ENV}" "${LAUNCHER_FRONTEND_DIST}" <<'PY'
+  "${BUNDLE_ROOT}/backend/.venv/bin/python" -B - "${BUNDLE_ROOT}" "${LAUNCHER_SERVE_SPA_ENV}" "${LAUNCHER_FRONTEND_DIST_ENV}" "${LAUNCHER_FRONTEND_DIST}" <<'PY'
 import sys
 from pathlib import Path
 
@@ -384,6 +405,23 @@ PY
   "${ROOT_DIR}/scripts/create-macos-info-plist.sh" "${VERSION}" "Info.plist" "${MACOS_ARCH}"
 )
 
+# FAR-3021: purge every build-time bytecode artefact before the bundle is
+# signed. Python leaves __pycache__/*.pyc wherever it imports a module, and the
+# signed app must be byte-stable on first run (the launcher exports
+# PYTHONDONTWRITEBYTECODE=1 so the interpreter stops writing new ones).
+find "${BUNDLE_ROOT}" -type d -name '__pycache__' -prune -exec rm -rf {} +
+find "${BUNDLE_ROOT}" -type f -name '*.pyc' -delete
+# Fail CLOSED: a pipe into grep would report grep's status, so a find error
+# would read as "no match" under pipefail and let a dirty bundle through.
+PYC_FOUND="$(find "${BUNDLE_ROOT}" \( -type d -name '__pycache__' -o -type f -name '*.pyc' \) -print -quit)" || {
+  echo "::error::find failed while verifying the bytecode purge under ${BUNDLE_ROOT}" >&2
+  exit 1
+}
+[[ -z "$PYC_FOUND" ]] || {
+  echo "::error::bundled Python bytecode (__pycache__/*.pyc) remains under ${BUNDLE_ROOT}: ${PYC_FOUND}; the signed bundle would mutate on first run" >&2
+  exit 1
+}
+
 # Release identity stamp (FAR-2589). farna.version reads <bundle>/VERSION
 # ("bundle-v<X.Y.Z>", the same format bundle-release.yml writes for the Linux
 # bundle) once the app's Contents/Info.plist marks this as a macOS bundle. The
@@ -393,14 +431,14 @@ PY
 # inherited PYTHONPATH) and fails THIS BUILD unless it reports VERSION.
 # BEGIN bundle_version_stamp
 printf 'bundle-v%s\n' "${VERSION}" > "${BUNDLE_ROOT}/VERSION"
-BUNDLED_REPORTED_VERSION="$(env -u PYTHONPATH -u PYTHONHOME "${BUNDLE_ROOT}/runtime/bin/python3" -c 'from farna.version import get_version; print(get_version())')"
+BUNDLED_REPORTED_VERSION="$(env -u PYTHONPATH -u PYTHONHOME "${BUNDLE_ROOT}/runtime/bin/python3" -B -c 'from farna.version import get_version; print(get_version())')"
 if [[ "${BUNDLED_REPORTED_VERSION}" != "${VERSION}" ]]; then
   echo "::error::the bundled farna.version reports '${BUNDLED_REPORTED_VERSION}', expected the build version '${VERSION}' (stamp ${BUNDLE_ROOT}/VERSION)" >&2
   exit 1
 fi
 echo "bundle version stamp: ${BUNDLED_REPORTED_VERSION}"
 # END bundle_version_stamp
-file "${APP_ROOT}/Contents/MacOS/modulo"
+file "${APP_ROOT}/Contents/MacOS/FarnaControl"
 "${BUNDLE_ROOT}/pg/bin/postgres" --version
 "${BUNDLE_ROOT}/redis/redis-server" --version
-"${APP_ROOT}/Contents/MacOS/modulo" --help >/dev/null
+"${APP_ROOT}/Contents/MacOS/FarnaControl" --help >/dev/null

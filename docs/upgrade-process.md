@@ -66,6 +66,25 @@ today, and real-host validation is outstanding under FAR-2250. Linux uses
 LaunchAgent seam from the app bundle. See the platform support matrix in
 [`docs/system-requirements.md`](./system-requirements.md).
 
+On macOS there are two equivalent ways to install the app. The scripted path
+(`bash scripts/macos/install.sh <dmg>`) verifies and copies the bundle, writes
+and loads the LaunchAgent, and prints the CLI commands. The drag-to-Applications
+path needs no script: open the DMG, drag "Farna Control.app" onto the
+Applications alias, then double-click the app. The first double-click installs
+the per-user LaunchAgent itself (via the bundled launcher), waits for the stack
+to report ready, and opens the UI; a first boot that fails shows a dialog naming
+`~/Library/Application Support/Farna Control/data/launcher.log`. The CLI remains
+available inside the bundle at
+`/Applications/Farna Control.app/Contents/MacOS/FarnaControl` for `status`,
+`users add` and the rest of the `farna-control` surface. Both the drag path and
+the scripted installer migrate a pre-rebrand install: they unload and remove the
+old LaunchAgent, then move the old Application Support root to the Farna Control
+root only when the new root is absent (so an existing new install is never
+overwritten). Both refuse rather than move anything if the old agent is still
+loaded after the unload; the scripted installer stops with an actionable error.
+Setting `FARNA_CONTROL_DATA_DIR` suppresses the migration because it names the
+data location explicitly (`FARNA_CONTROL_INSTALL_ROOT` alone does not).
+
 The native upgrade swaps the `current` symlink after a verified data
 snapshot; migrations run through the new bundle's boot lifespan. On macOS, install the signed/notarized DMG matching the host architecture:
 

@@ -7,6 +7,7 @@ code:
   - backend/src/farna/launcher/upgrade.py
   - backend/src/farna/launcher/manifest.py
   - backend/src/farna/launcher/entry.py
+  - backend/src/farna/launcher/app_launch.py
   - backend/src/farna/launcher/service.py
   - backend/src/farna/launcher/supervisor.py
   - backend/src/farna/launcher/initdb.py
@@ -62,6 +63,7 @@ unit-tests:
   - backend/tests/unit/launcher/test_supervisor.py
   - backend/tests/unit/launcher/test_native_shim_env_contract.py
   - backend/tests/unit/launcher/test_entry.py
+  - backend/tests/unit/launcher/test_app_launch.py
 bdd:
 depends-on: []
 status: partial
@@ -352,6 +354,61 @@ tracked as known residuals: the Helm frontend configmap
       `test_gate0_paths.py::test_gate0_covers_bundled_boot_critical_modules`,
       `::test_gate0_covers_bundled_boot_critical_directories`).
       <!-- behaviour: native-single-install-15 | tests: backend/tests/unit/tools/test_gate0_paths.py::test_gate0_covers_bundled_boot_critical_modules -->
+
+- [x] The macOS app ships the canonical Farna Control square icon and a branded
+      DMG: the build renders `scripts/macos/assets/farna-control-icon.svg` into
+      `FarnaControl.icns`, the Info.plist names `FarnaControl` for both
+      `CFBundleIconFile` and `CFBundleIconName`, and the DMG uses the checked-in
+      800x500 `dmg-background.png` (copied, dimension-checked, and attached to the
+      Finder icon view so the drag-to-Applications instruction is visible).
+      (`scripts/macos/build-native-bundle.sh`, `scripts/create-macos-info-plist.sh`,
+      `scripts/macos/assets/dmg-background.png`, `.github/workflows/macos-installer.yml`;
+      `test_macos_installer_normalize.py::test_macos_metadata_names_the_farna_control_bundle_identity`,
+      `::test_macos_dmg_uses_dmgbuild_with_the_branded_background_and_layout`,
+      `::test_macos_dmg_background_png_is_800x500`).
+      <!-- behaviour: native-single-install-17 | tests: backend/tests/unit/test_macos_installer_normalize.py::test_macos_metadata_names_the_farna_control_bundle_identity, backend/tests/unit/test_macos_installer_normalize.py::test_macos_dmg_uses_dmgbuild_with_the_branded_background_and_layout, backend/tests/unit/test_macos_installer_normalize.py::test_macos_dmg_background_png_is_800x500 -->
+- [x] A Finder double-click works without `install.sh`: a no-argument launch
+      resolves the app root from the launcher's bundle exports, proves the
+      `Contents/MacOS/FarnaControl` executable exists, reads the HMAC-verified
+      API port, installs the LaunchAgent when the stack is not running, waits
+      for `/healthz/ready`, and opens the UI. A startup failure shows a native
+      dialog naming `<data dir>/launcher.log`; a DMG or translated bundle is
+      refused with "Drag Farna Control to Applications".
+      (`backend/src/farna/launcher/app_launch.py`, `.github/workflows/macos-installer.yml`;
+      `test_app_launch.py::test_bundle_launcher_resolves_the_real_app_root`,
+      `::test_main_healthy_service_opens_without_installing`,
+      `::test_main_first_launch_without_state_installs_then_opens`,
+      `::test_main_start_failure_shows_the_dialog_and_returns_nonzero`,
+      `test_macos_installer_normalize.py::test_macos_smoke_exercises_the_no_argument_finder_launch`).
+      <!-- behaviour: native-single-install-18 | tests: backend/tests/unit/launcher/test_app_launch.py::test_bundle_launcher_resolves_the_real_app_root, backend/tests/unit/launcher/test_app_launch.py::test_main_healthy_service_opens_without_installing, backend/tests/unit/launcher/test_app_launch.py::test_main_first_launch_without_state_installs_then_opens, backend/tests/unit/launcher/test_app_launch.py::test_main_start_failure_shows_the_dialog_and_returns_nonzero, backend/tests/unit/test_macos_installer_normalize.py::test_macos_smoke_exercises_the_no_argument_finder_launch -->
+- [x] The code signature survives the first run: the build purges
+      `__pycache__`/`*.pyc`, the compiled launcher exports
+      `PYTHONDONTWRITEBYTECODE=1`, the scripted installer sets it and runs the
+      bundled interpreter with `-B`, and the workflow's pre-sign and
+      post-first-run bytecode gates fail closed when the scan errors and verify
+      the installed bundle is still sealed.
+      (`scripts/macos/build-native-bundle.sh`, `scripts/macos/install.sh`,
+      `.github/workflows/macos-installer.yml`;
+      `test_macos_installer_normalize.py::test_macos_bundle_purges_bytecode_before_the_version_stamp`,
+      `::test_macos_bundle_seal_is_guarded_before_signing_and_after_first_run`,
+      `::test_macos_installer_never_writes_bytecode_and_bounds_launchctl`).
+      <!-- behaviour: native-single-install-19 | tests: backend/tests/unit/test_macos_installer_normalize.py::test_macos_bundle_purges_bytecode_before_the_version_stamp, backend/tests/unit/test_macos_installer_normalize.py::test_macos_bundle_seal_is_guarded_before_signing_and_after_first_run, backend/tests/unit/test_macos_installer_normalize.py::test_macos_installer_never_writes_bytecode_and_bounds_launchctl -->
+- [x] The macOS surface uses the Farna Control name and migrates a pre-rebrand
+      install on both paths: the bundle executable is
+      `Contents/MacOS/FarnaControl`, the LaunchAgent label is
+      `dev.farna.control.launcher`, and the default data root is
+      `~/Library/Application Support/Farna Control/data`. The drag path and the
+      scripted installer both unload and remove the pre-rebrand LaunchAgent, fail
+      closed if it is still loaded, and move the old Application Support root
+      only when the new root is absent. `FARNA_CONTROL_DATA_DIR` suppresses the
+      migration. The Linux unit name and the console-script name are unchanged.
+      (`backend/src/farna/launcher/platform.py`, `backend/src/farna/launcher/service.py`,
+      `backend/src/farna/launcher/app_launch.py`, `scripts/macos/install.sh`;
+      `test_platform.py::test_macos_data_dir_uses_the_farna_control_root`,
+      `test_service.py::test_launchd_label_is_the_farna_control_namespace`,
+      `test_app_launch.py::test_migrate_legacy_data_dir_moves_and_removes_the_plist`,
+      `::test_main_honours_the_data_dir_env`).
+      <!-- behaviour: native-single-install-20 | tests: backend/tests/unit/launcher/test_platform.py::test_macos_data_dir_uses_the_farna_control_root, backend/tests/unit/launcher/test_service.py::test_launchd_label_is_the_farna_control_namespace, backend/tests/unit/launcher/test_app_launch.py::test_migrate_legacy_data_dir_moves_and_removes_the_plist, backend/tests/unit/launcher/test_app_launch.py::test_main_honours_the_data_dir_env -->
 
 ## Known Gaps
 

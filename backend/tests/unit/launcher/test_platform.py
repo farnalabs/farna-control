@@ -16,6 +16,33 @@ def test_linux_data_dir_preserves_xdg_contract(monkeypatch: pytest.MonkeyPatch, 
     assert platform_module.default_data_dir() == tmp_path / "xdg" / "modulo" / "data"
 
 
+def test_macos_data_dir_uses_the_farna_control_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """FAR-3021: the user-visible macOS data dir is Application Support/Farna Control."""
+    monkeypatch.setattr(platform_module.sys, "platform", "darwin")
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setattr(platform_module.Path, "home", lambda: tmp_path)
+
+    assert platform_module.default_data_dir() == tmp_path / "Library" / "Application Support" / "Farna Control" / "data"
+
+
+def test_macos_data_dir_honours_xdg_with_the_farna_control_name(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """FAR-3021: the macOS XDG override uses the Farna Control name too."""
+    monkeypatch.setattr(platform_module.sys, "platform", "darwin")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+
+    assert platform_module.default_data_dir() == tmp_path / "xdg" / "farna-control" / "data"
+
+
+def test_legacy_data_dir_is_under_application_support(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """FAR-3021: the migration source is the pre-rebrand Application Support root."""
+    monkeypatch.setattr(platform_module.Path, "home", lambda: tmp_path)
+
+    legacy = platform_module.legacy_data_dir()
+
+    assert legacy.parent.parent == tmp_path / "Library" / "Application Support"
+    assert legacy == legacy.parent / "data"
+
+
 def test_windows_data_dir_uses_programdata_without_importing_windows_modules(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(platform_module.sys, "platform", "win32")
     monkeypatch.setenv("PROGRAMDATA", str(tmp_path))

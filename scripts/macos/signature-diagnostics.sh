@@ -304,7 +304,7 @@ for dirpath, dirnames, filenames in os.walk(app):
                     report("fat", f"fat_macho {rel_app}: {' '.join(archs)}")
         if rel_app.startswith("Contents/") and name in filenames and not os.path.islink(path):
             rel = rel_app[len("Contents/"):]
-            if rel in files2 or rel.startswith("_CodeSignature/") or rel in ("MacOS/modulo", "Info.plist", "PkgInfo"):
+            if rel in files2 or rel.startswith("_CodeSignature/") or rel in ("MacOS/FarnaControl", "Info.plist", "PkgInfo"):
                 continue
             if any(pattern.search(rel) for pattern in omit):
                 continue
