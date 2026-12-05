@@ -424,3 +424,98 @@ def test_evaluate_skips_a_pr_carrying_the_halve_marker(monkeypatch) -> None:
     state, detail = admit.evaluate("owner/name", {"number": 7, "baseRefName": "main", "labels": []}, _NOW)
     assert state == "skip"
     assert "halve" in detail
+
+
+# --- the OPT-IN nominated PR set (FAR-3024) -----------------------------------
+
+
+@pytest.mark.parametrize("raw", [None, "", "   ", ","], ids=["none", "empty", "blank", "commas-only"])
+def test_parse_nominated_prs_empty_means_auto_selection(raw) -> None:
+    """Empty or absent nomination is auto-selection, exactly today's behaviour."""
+    assert not admit.parse_nominated_prs(raw)
+
+
+def test_parse_nominated_prs_parses_ordered_numbers() -> None:
+    assert admit.parse_nominated_prs(" 12, 3 ,7 ") == [12, 3, 7]
+
+
+@pytest.mark.parametrize("raw", ["1,two", "1, 2.5", "1,,abc"], ids=["word", "float", "mixed"])
+def test_parse_nominated_prs_rejects_a_non_numeric_token(raw) -> None:
+    """A malformed nomination fails loud; it must never silently drop a token."""
+    with pytest.raises(SystemExit):
+        admit.parse_nominated_prs(raw)
+
+
+@pytest.mark.parametrize("raw", ["0", "-1", "1,0"], ids=["zero", "negative", "mixed"])
+def test_parse_nominated_prs_rejects_a_non_positive_number(raw) -> None:
+    with pytest.raises(SystemExit):
+        admit.parse_nominated_prs(raw)
+
+
+def test_nominated_selection_preserves_the_nominated_order() -> None:
+    eligible = [_record(number) for number in (10, 11, 12)]
+    manifest = admit.compose_manifest("owner/name", eligible, [], [], nominated=[12, 10])
+    assert [pr["number"] for pr in manifest["admitted"]] == [12, 10]
+    assert manifest["nominated"] == [12, 10]
+
+
+def test_nominated_admits_only_admissible_prs() -> None:
+    """A nominated PR that admission did not mark eligible is not admitted."""
+    eligible = [_record(10), _record(12)]
+    waiting = [_record(11, "fast tier pending")]
+    skipped = [_record(13, "not approved")]
+    manifest = admit.compose_manifest("owner/name", eligible, waiting, skipped, nominated=[11, 10, 13])
+
+    assert [pr["number"] for pr in manifest["admitted"]] == [10]
+    # The open-but-inadmissible PRs stay reported once (in waiting/skipped), not duplicated.
+    assert [pr["number"] for pr in manifest["waiting"]] == [11]
+    assert [pr["number"] for pr in manifest["skipped"]] == [13]
+
+
+def test_nominated_unmatched_pr_is_reported_not_admitted() -> None:
+    """A nominated number that is not an open PR is reported, never admitted."""
+    eligible = [_record(10)]
+    manifest = admit.compose_manifest("owner/name", eligible, [], [], nominated=[10, 999])
+
+    assert [pr["number"] for pr in manifest["admitted"]] == [10]
+    assert any(pr["number"] == 999 for pr in manifest["skipped"])
+
+
+def test_nominated_set_is_capped_at_batch_size_with_deferral() -> None:
+    """A nomination larger than the batch admits the first N and defers the rest."""
+    eligible = [_record(number) for number in (10, 11, 12, 13, 14)]
+    manifest = admit.compose_manifest("owner/name", eligible, [], [], batch_size=4, nominated=[10, 11, 12, 13, 14])
+
+    assert [pr["number"] for pr in manifest["admitted"]] == [10, 11, 12, 13]
+    assert manifest["deferred_count"] == 1
+    assert [pr["number"] for pr in manifest["waiting"]] == [14]
+    assert manifest["waiting"][0]["detail"].startswith("nominated; waiting for the next run")
+
+
+def test_empty_nomination_equals_todays_selection() -> None:
+    """Regression: an empty/absent nomination is byte-for-byte today's manifest."""
+    eligible = [_record(number) for number in (10, 11, 12, 13, 14)]
+    baseline = admit.compose_manifest("owner/name", eligible, [], [])
+
+    assert admit.compose_manifest("owner/name", eligible, [], [], nominated=None) == baseline
+    assert admit.compose_manifest("owner/name", eligible, [], [], nominated=[]) == baseline
+
+
+def test_main_fails_loud_when_no_nominated_pr_is_admissible(monkeypatch, tmp_path: Path, capsys) -> None:
+    """A nomination with zero admissible PRs fails loud; it never auto-selects."""
+    monkeypatch.setenv(admit.NOMINATED_PRS_ENV, "999")
+    monkeypatch.setattr(
+        admit,
+        "_gh_json",
+        lambda _args: [{"number": 1, "title": "t", "headRefName": "b", "baseRefName": "main", "createdAt": "2026-01-01", "labels": []}],
+    )
+    monkeypatch.setattr(admit, "evaluate", lambda *_args, **_kwargs: ("skip", "not approved"))
+    out = tmp_path / "manifest.json"
+    monkeypatch.setattr(sys, "argv", ["merge_train_admit.py", "--out", str(out), "--repo", "owner/name"])
+
+    assert admit.main() == 1
+    captured = capsys.readouterr()
+    assert "::error::" in captured.err
+    assert "refusing to fall back to auto-selection" in captured.err
+    # The manifest is still written so the artifact records what happened.
+    assert out.exists()

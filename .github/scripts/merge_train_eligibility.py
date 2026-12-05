@@ -39,8 +39,14 @@ Fails LOUD (non-zero exit + ``::error::``) when the PR list cannot be read: a
 transient API error must never be read as "nothing to do" and silently strand
 approved work. The next scheduled tick retries.
 
-Outputs (written to ``$GITHUB_OUTPUT``): ``eligible=true|false`` and
-``eligible_count=<n>``. Exits 0 for both the eligible and the not-eligible case.
+Outputs (written to ``$GITHUB_OUTPUT``): ``eligible=true|false``,
+``eligible_count=<n>`` and ``nominated=true|false``. Exits 0 for both the
+eligible and the not-eligible case.
+
+An OPT-IN nominated PR set (``NOMINATED_PRS``, FAR-3024) overrides the verdict to
+``eligible=true`` so the train runs and admission can decide, even when this
+cheap auto-check finds nothing. Nomination changes only whether the train runs;
+admission remains the authoritative gate.
 """
 
 from __future__ import annotations
@@ -174,6 +180,11 @@ def eligible_pr_numbers(prs: object) -> list[int]:
 
 def main() -> int:
     repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    # An OPT-IN nominated PR set (FAR-3024). This gate is deliberately coarse and
+    # must never block an operator's nomination: when one is present the train
+    # runs so the authoritative admission gate can decide, even if this cheap
+    # auto-check finds nothing. Empty/absent keeps today's behaviour exactly.
+    nominated = os.environ.get("NOMINATED_PRS", "").strip()
     list_args = [
         "pr",
         "list",
@@ -197,17 +208,23 @@ def main() -> int:
 
     eligible = eligible_pr_numbers(prs)
     open_count = len(prs) if isinstance(prs, list) else 0
+    nomination_present = bool(nominated)
+    # A nomination forces the train to run; the auto-check stays advisory only.
+    run_eligible = nomination_present or bool(eligible)
 
     output_path = os.environ.get("GITHUB_OUTPUT")
     if output_path:
         with Path(output_path).open("a", encoding="utf-8") as fh:
-            fh.write(f"eligible={'true' if eligible else 'false'}\n")
+            fh.write(f"eligible={'true' if run_eligible else 'false'}\n")
             fh.write(f"eligible_count={len(eligible)}\n")
+            fh.write(f"nominated={'true' if nomination_present else 'false'}\n")
 
     listed = ", ".join(f"#{n}" for n in eligible)
     print(f"Eligibility gate: {len(eligible)} eligible PR(s) of {open_count} open{(' - ' + listed) if listed else ''}.")
+    if nomination_present:
+        print(f"Nominated run present (NOMINATED_PRS={nominated}) - running the train so admission decides, regardless of the auto-check.")
 
-    if not eligible:
+    if not run_eligible:
         summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary_path:
             with Path(summary_path).open("a", encoding="utf-8") as fh:

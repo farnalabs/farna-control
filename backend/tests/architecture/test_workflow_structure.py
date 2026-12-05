@@ -1013,6 +1013,56 @@ def test_merge_train_admits_a_batch_of_four_by_default() -> None:
     assert not violations, "the merge train is no longer a batch of four (FAR-2949):\n" + "\n".join(violations)
 
 
+def test_merge_queue_accepts_a_nominated_pr_set() -> None:
+    """FAR-3024: the merge queue can be triggered with a nominated PR set.
+
+    An OPT-IN ``nominated_prs`` input on ``workflow_dispatch`` and the same field
+    on the ``repository_dispatch`` ``client_payload`` feed ``NOMINATED_PRS`` into
+    the eligibility gate and admission. Empty/absent keeps today's auto-selection
+    (oldest approved up to TRAIN_BATCH_SIZE). The nomination selects only WHICH
+    approved PRs are admitted; every authoritative gate still runs.
+    """
+    workflow = _load_yaml(MERGE_QUEUE_YML)
+    on = _on_block(workflow)
+    raw = _code(MERGE_QUEUE_YML.read_text(encoding="utf-8"))
+    admit_source = _code(MERGE_TRAIN_ADMIT_PY.read_text(encoding="utf-8"))
+    violations: list[str] = []
+
+    workflow_dispatch = on.get("workflow_dispatch")
+    if not isinstance(workflow_dispatch, dict):
+        violations.append("  merge-queue.yml: workflow_dispatch is no longer a mapping (the nominated_prs input moved)")
+    else:
+        inputs = workflow_dispatch.get("inputs") or {}
+        if "nominated_prs" not in inputs:
+            violations.append("  merge-queue.yml: workflow_dispatch has no nominated_prs input")
+
+    if "client_payload.nominated_prs" not in raw:
+        violations.append("  merge-queue.yml: does not honour nominated_prs from the repository_dispatch client_payload")
+
+    jobs = workflow.get("jobs") or {}
+
+    def _step_env(job_name: str, step_name: str) -> dict:
+        job = jobs.get(job_name) or {}
+        for step in job.get("steps") or []:
+            if isinstance(step, dict) and step.get("name") == step_name:
+                return step.get("env") or {}
+        return {}
+
+    eligibility_env = _step_env("eligibility-gate", "Decide whether any open PR is eligible for the merge train")
+    if "NOMINATED_PRS" not in eligibility_env:
+        violations.append("  merge-queue.yml: the eligibility gate does not receive NOMINATED_PRS, so a nomination cannot force the train to run")
+    admit_env = _step_env("admit", "Admit a batch of PRs onto the train manifest")
+    if "NOMINATED_PRS" not in admit_env:
+        violations.append("  merge-queue.yml: the admit job does not pass NOMINATED_PRS into admission")
+
+    if "NOMINATED_PRS" not in admit_source:
+        violations.append("  merge_train_admit.py: does not read the NOMINATED_PRS nomination")
+    if "def parse_nominated_prs" not in admit_source:
+        violations.append("  merge_train_admit.py: the nomination parser (parse_nominated_prs) is missing")
+
+    assert not violations, "merge-queue.yml lost the nominated-PR-set surface (FAR-3024):\n" + "\n".join(violations)
+
+
 def test_failed_train_triage_repairs_the_batch_instead_of_reselecting() -> None:
     """A failed batch is repaired in place: no hold, same batch, fixer dispatched.
 
