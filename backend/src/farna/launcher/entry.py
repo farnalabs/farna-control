@@ -799,8 +799,8 @@ def _add_saq_children(supervisor: Any, settings: Any, composed: dict[str, str]) 
         return env
 
     for name, module_argv in (
-        ("saq-runs", [sys.executable, "-m", "saq", "farna.core.saq_worker.runs_settings"]),
-        ("saq-system", [sys.executable, "-m", "farna.core.saq_worker"]),
+        ("saq-runs", [sys.executable, "-B", "-m", "saq", "farna.core.saq_worker.runs_settings"]),
+        ("saq-system", [sys.executable, "-B", "-m", "farna.core.saq_worker"]),
     ):
 
         def _build_argv(argv: list[str] = module_argv) -> list[str]:

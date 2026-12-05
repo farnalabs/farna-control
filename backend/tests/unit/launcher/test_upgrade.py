@@ -2909,7 +2909,7 @@ class TestDarwinServiceLifecycle:
     def test_stop_and_restart_use_launchctl(self, tmp_path, monkeypatch):
         data_dir = tmp_path / "data"
         data_dir.mkdir()
-        plist_path = tmp_path / "LaunchAgents" / "run.modulo.launcher.plist"
+        plist_path = tmp_path / "LaunchAgents" / "dev.farna.control.launcher.plist"
         plist_path.parent.mkdir()
         plist_path.write_text("<plist/>", encoding="utf-8")
         calls = []

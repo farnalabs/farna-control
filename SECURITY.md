@@ -78,7 +78,7 @@ party may request an extension to the 90-day window.
 | Latest 0.x (alpha) | Security fixes only |
 | Earlier 0.x | No — upgrade to the latest |
 
-During the alpha phase, only the latest pre-release receives security patches;
+During the alpha phase, only the latest release receives security patches;
 earlier 0.x releases receive no patches, so please upgrade before reporting. We
 recommend always running the most recent version. Even during alpha, security
 bugs are treated as high priority and are not held for a full release cycle.

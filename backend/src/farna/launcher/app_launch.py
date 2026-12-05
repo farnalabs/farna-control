@@ -1,0 +1,452 @@
+"""Finder launch path for the macOS app bundle (FAR-3021).
+
+A double-click on "Farna Control.app" starts ``Contents/MacOS/FarnaControl``
+with no arguments. Before FAR-3021 that forwarded straight to the CLI, printed
+usage and exited: the app was installed by dragging it into ``/Applications``,
+which never runs ``install.sh``, so no LaunchAgent existed to start the stack.
+
+This module turns a no-argument launch into the real app launch:
+
+1. resolve the data dir (``FARNA_CONTROL_DATA_DIR`` first, else the platform
+   default) and run the one-time pre-rebrand migration for the default;
+2. resolve the app bundle root from the environment the compiled launcher
+   exports and prove the launcher is a real executable;
+3. read the API port from the HMAC-verified ``state.json``;
+4. if the stack is not healthy, install the per-user launchd LaunchAgent (the
+   same seam ``install.sh`` uses) and let it boot;
+5. poll ``/healthz/ready`` for up to five minutes, then open the UI.
+
+The process stays in the Dock while it waits, so a slow first boot (initdb plus
+migrations) is visible. On failure a native dialog points at
+``<data dir>/launcher.log`` and the process exits non-zero.
+
+Every side-effecting seam is injectable so the unit tests never sleep, spawn a
+service or open a window.
+"""
+
+from __future__ import annotations
+
+import http.client
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from farna.launcher.env_contract import DATA_DIR_ENV, read_env
+from farna.launcher.state import STATE_FILENAME
+
+__all__ = ["main"]
+
+#: The readiness path served by the bundled API (never the bare ``/healthz``).
+HEALTH_PATH = "/healthz/ready"
+#: How long to wait for a first boot before showing the failure dialog.
+STARTUP_TIMEOUT_SECONDS = 300.0
+#: Poll cadence for the readiness probe.
+POLL_INTERVAL_SECONDS = 1.0
+#: Per-request timeout for one readiness probe.
+PROBE_TIMEOUT_SECONDS = 2.0
+#: Bound for launchctl / the URL opener / the dialog.
+COMMAND_TIMEOUT_SECONDS = 30.0
+#: Operator/test override for the URL opener command.
+OPEN_COMMAND_ENV = "FARNA_CONTROL_OPEN_COMMAND"
+#: The macOS URL opener.
+DEFAULT_OPEN_COMMAND = "/usr/bin/open"
+#: The macOS system launchctl.
+LAUNCHCTL = "/bin/launchctl"
+#: The compiled launcher inside the app bundle.
+BUNDLE_LAUNCHER_RELATIVE_PATH = Path("Contents") / "MacOS" / "FarnaControl"
+
+HealthProbe = Callable[[int], bool]
+UnloadAgent = Callable[[Path], None]
+IsLoaded = Callable[[], bool]
+MovePath = Callable[[Path, Path], None]
+
+
+class LaunchError(RuntimeError):
+    """Raised when the launch cannot proceed (surfaced through the dialog)."""
+
+
+def bundle_root_from_env() -> Path:
+    """Return the app root from the environment the compiled launcher exports.
+
+    The launcher exports ``FARNA_CONTROL_FRONTEND_DIST``
+    (``<app>/Contents/Resources/bundle/frontend-dist``) and
+    ``FARNA_CONTROL_BUNDLED_BIN_DIR`` (``<app>/Contents/Resources/bundle/bin``).
+    Both are three levels below the app root, so ``parents[3]`` is the app.
+    """
+    for name in ("FARNA_CONTROL_FRONTEND_DIST", "FARNA_CONTROL_BUNDLED_BIN_DIR"):
+        value = os.environ.get(name)
+        if not value:
+            continue
+        try:
+            return Path(value).parents[3]
+        except IndexError as exc:
+            raise LaunchError(f"{name}={value} is not inside <app>/Contents/Resources/bundle/...") from exc
+    raise LaunchError(
+        "cannot locate the Farna Control app bundle: neither FARNA_CONTROL_FRONTEND_DIST nor FARNA_CONTROL_BUNDLED_BIN_DIR is set; launch the app from Finder or use the farna-control CLI",
+    )
+
+
+def bundle_launcher(bundle_root: Path) -> Path:
+    """Return the compiled launcher path inside the bundle."""
+    return bundle_root / BUNDLE_LAUNCHER_RELATIVE_PATH
+
+
+def validate_bundle_launcher(bundle_root: Path) -> Path:
+    """Return the bundle launcher, refusing a missing or non-executable one."""
+    launcher = bundle_launcher(bundle_root)
+    if not launcher.is_file() or not os.access(launcher, os.X_OK):
+        raise LaunchError(f"Farna Control bundle is missing its executable launcher: {launcher}")
+    return launcher
+
+
+def ensure_application_location(bundle_root: Path) -> None:
+    """Refuse to install the service from the DMG or an App Translocation path."""
+    text = str(bundle_root)
+    if text.startswith("/Volumes/") or "AppTranslocation" in text:
+        raise LaunchError("Drag Farna Control to Applications before opening it")
+
+
+def default_data_dir() -> Path:
+    """The platform-native launcher data directory (imported lazily)."""
+    from farna.launcher.entry import default_data_dir as resolve
+
+    return resolve()
+
+
+def default_launchd_plist_path() -> Path:
+    """The per-user LaunchAgent location (imported lazily)."""
+    from farna.launcher.service import default_launchd_plist_path as resolve
+
+    return resolve()
+
+
+def resolve_data_dir(data_dir: Path | None) -> tuple[Path, bool]:
+    """Return ``(data_dir, explicit)``.
+
+    An explicit value (the argument seam or ``FARNA_CONTROL_DATA_DIR``) means the
+    pre-rebrand migration must not run: the operator named the location.
+    """
+    if data_dir is not None:
+        return data_dir, True
+    override = read_env(os.environ, DATA_DIR_ENV)
+    if override:
+        return Path(override).expanduser(), True
+    return default_data_dir(), False
+
+
+def legacy_plist_path() -> Path:
+    """The pre-rebrand LaunchAgent plist path (imported lazily)."""
+    from farna.launcher.service import LEGACY_LAUNCHD_PLIST_FILENAME
+
+    return Path.home() / "Library" / "LaunchAgents" / LEGACY_LAUNCHD_PLIST_FILENAME
+
+
+def legacy_data_root() -> Path:
+    """The pre-rebrand macOS data root (the legacy data dir's parent)."""
+    from farna.launcher.platform import legacy_data_dir
+
+    return legacy_data_dir().parent
+
+
+def _run_bounded(argv: list[str]) -> subprocess.CompletedProcess[str] | None:
+    """Run a bounded system command, or return ``None`` when it cannot run."""
+    try:
+        return subprocess.run(argv, check=False, capture_output=True, text=True, timeout=COMMAND_TIMEOUT_SECONDS)  # noqa: S603 - fixed argv, no shell
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def _unload_legacy_agent(plist: Path) -> None:
+    """Best-effort ``launchctl unload -w`` for the pre-rebrand agent."""
+    _run_bounded([LAUNCHCTL, "unload", "-w", str(plist)])
+
+
+def _default_move(src: Path, dst: Path) -> None:
+    """Move a directory tree (``shutil.move`` with a narrow Path signature)."""
+    shutil.move(str(src), str(dst))
+
+
+def _legacy_agent_loaded() -> bool:
+    """Return whether the pre-rebrand LaunchAgent still answers ``launchctl print``.
+
+    A failed or timed-out probe is treated as loaded (fail closed): the launcher
+    must not move a data dir underneath a service it cannot prove is stopped.
+    """
+    from farna.launcher.service import LEGACY_LAUNCHD_LABEL
+
+    result = _run_bounded([LAUNCHCTL, "print", f"gui/{os.getuid()}/{LEGACY_LAUNCHD_LABEL}"])
+    if result is None:
+        return True
+    return result.returncode == 0
+
+
+def migrate_legacy_data_dir(
+    default_dir: Path,
+    *,
+    legacy_root: Path | None = None,
+    plist_path: Path | None = None,
+    unload: UnloadAgent | None = None,
+    is_loaded: IsLoaded | None = None,
+    move: MovePath | None = None,
+) -> None:
+    """One-time migration from the pre-rebrand macOS install/data root.
+
+    * Always unload and remove the legacy LaunchAgent if its plist exists.
+    * Refuse (and move nothing) when the legacy label is still loaded.
+    * Move the legacy root only when the new default root does not exist, so an
+      existing new install is never overwritten.
+    """
+    plist = plist_path if plist_path is not None else legacy_plist_path()
+    legacy = legacy_root if legacy_root is not None else legacy_data_root()
+    unload = unload if unload is not None else _unload_legacy_agent
+    is_loaded = is_loaded if is_loaded is not None else _legacy_agent_loaded
+    move = move if move is not None else _default_move
+
+    if plist.exists():
+        unload(plist)
+        if is_loaded():
+            from farna.launcher.service import LEGACY_LAUNCHD_LABEL
+
+            raise LaunchError(
+                f"the pre-rebrand Farna Control service ({LEGACY_LAUNCHD_LABEL}) is still loaded; stop it before upgrading, then double-click the app again",
+            )
+        plist.unlink(missing_ok=True)
+
+    new_root = default_dir.parent
+    if legacy.exists() and not new_root.exists():
+        move(legacy, new_root)
+
+
+def install_launch_agent(*, executable: Path, unit_path: Path, data_dir: Path) -> None:
+    """Install and load the LaunchAgent, surfacing a failed load as LaunchError."""
+    from farna.launcher.service import install
+
+    result = install(executable=executable, unit_path=unit_path, data_dir=data_dir)
+    if not result.enabled or not result.started:
+        detail = "; ".join(result.warnings) or "launchctl did not load the LaunchAgent"
+        raise LaunchError(f"could not start the Farna Control service: {detail}")
+
+
+def read_api_port(data_dir: Path) -> int | None:
+    """Return the HMAC-verified API port from ``state.json``, or ``None`` if absent."""
+    state_path = data_dir / STATE_FILENAME
+    if not state_path.exists():
+        return None
+    from farna.launcher import secrets_file, state
+
+    try:
+        secrets = secrets_file._load_existing(data_dir / secrets_file.SECRETS_FILENAME)
+        owned_state = state.load_state(state_path, secrets.state_hmac_key)
+    except (OSError, RuntimeError) as exc:
+        raise LaunchError(f"could not read {state_path}: {exc}") from exc
+    return int(owned_state.api_port)
+
+
+def probe_ready(port: int, *, timeout: float = PROBE_TIMEOUT_SECONDS) -> bool:
+    """Return whether the loopback API reports ready on *port*.
+
+    Uses ``http.client`` deliberately: ``urllib`` honours system/environment
+    proxy settings, which can route a loopback request through a proxy and never
+    reach the local service.
+    """
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        connection.request("GET", HEALTH_PATH)
+        response = connection.getresponse()
+        return 200 <= response.status < 300
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        connection.close()
+
+
+def open_url(port: int) -> None:
+    """Open the UI at *port* with the platform opener (override for tests)."""
+    url = f"http://127.0.0.1:{port}/"
+    command = os.environ.get(OPEN_COMMAND_ENV) or DEFAULT_OPEN_COMMAND
+    try:
+        argv = [*shlex.split(command), url]
+    except ValueError as exc:
+        raise LaunchError(f"invalid {OPEN_COMMAND_ENV}: {exc}") from exc
+    try:
+        result = subprocess.run(argv, check=False, timeout=COMMAND_TIMEOUT_SECONDS)  # noqa: S603 - operator-controlled opener
+    except subprocess.TimeoutExpired as exc:
+        raise LaunchError(f"the opener did not finish within {int(COMMAND_TIMEOUT_SECONDS)}s: {exc}") from exc
+    except OSError as exc:
+        raise LaunchError(f"could not open {url}: {exc}") from exc
+    if result.returncode != 0:
+        raise LaunchError(f"the opener exited {result.returncode} for {url}")
+
+
+def _applescript_string(value: str) -> str:
+    """Quote *value* as an AppleScript string literal."""
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def show_failure_dialog(message: str) -> None:
+    """Show a native failure dialog (best effort; the caller still exits non-zero)."""
+    script = f'display dialog {_applescript_string(message)} with title "Farna Control" buttons {{"OK"}} default button "OK"'
+    try:
+        subprocess.run(["/usr/bin/osascript", "-e", script], check=False, capture_output=True, text=True, timeout=COMMAND_TIMEOUT_SECONDS)  # noqa: S603 - fixed system tool
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        sys.stderr.write(f"Farna Control launcher: could not show a dialog ({exc}): {message}\n")
+
+
+def _wait_until_ready(
+    data_dir: Path,
+    *,
+    probe: HealthProbe,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    timeout: float,
+    interval: float,
+) -> int | None:
+    """Poll the state file and readiness endpoint until ready or timed out."""
+    deadline = clock() + timeout
+    while True:
+        try:
+            port = read_api_port(data_dir)
+        except LaunchError:
+            port = None
+        if port is not None and probe(port):
+            return port
+        if clock() >= deadline:
+            return None
+        sleep(interval)
+
+
+def _abort(message: str, data_dir: Path | None, dialog: Callable[[str], None]) -> int:
+    """Surface *message* (naming the launcher log when there is a data dir)."""
+    if data_dir is not None:
+        message = f"{message}. See {data_dir / 'launcher.log'} for details."
+    sys.stderr.write(f"Farna Control launcher: {message}\n")
+    dialog(message)
+    return 1
+
+
+def _resolve_data_dir(data_dir: Path | None) -> tuple[Path, bool]:
+    """Resolve the data dir, mapping resolution failures to LaunchError."""
+    try:
+        return resolve_data_dir(data_dir)
+    except (OSError, RuntimeError) as exc:
+        raise LaunchError(str(exc)) from exc
+
+
+def _prepare_data_dir(
+    resolved_data_dir: Path,
+    explicit_data_dir: bool,
+    migrate: Callable[[Path], None] | None,
+) -> Path:
+    """Migrate the default root (never an explicit one) and create the data dir."""
+    migrate = migrate if migrate is not None else migrate_legacy_data_dir
+    if not explicit_data_dir:
+        try:
+            migrate(resolved_data_dir)
+        except (LaunchError, OSError) as exc:
+            raise LaunchError(str(exc)) from exc
+    try:
+        resolved_data_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise LaunchError(f"could not create {resolved_data_dir}: {exc}") from exc
+    return resolved_data_dir
+
+
+def _resolve_launcher() -> Path:
+    """Resolve and validate the bundle launcher (never from a mounted DMG)."""
+    bundle_root = bundle_root_from_env()
+    ensure_application_location(bundle_root)
+    return validate_bundle_launcher(bundle_root)
+
+
+def _ensure_service(
+    launcher: Path,
+    data_dir: Path,
+    probe: HealthProbe | None,
+    installer: Callable[..., object] | None,
+) -> None:
+    """Start the LaunchAgent when the HMAC-state API is not already healthy."""
+    probe = probe if probe is not None else probe_ready
+    installer = installer if installer is not None else install_launch_agent
+    initial_port = read_api_port(data_dir)
+    if initial_port is not None and probe(initial_port):
+        return
+    try:
+        installer(
+            executable=launcher,
+            unit_path=default_launchd_plist_path(),
+            data_dir=data_dir,
+        )
+    except (LaunchError, OSError, RuntimeError) as exc:
+        raise LaunchError(f"could not start the Farna Control service: {exc}") from exc
+
+
+def _open_when_ready(
+    data_dir: Path,
+    *,
+    probe: HealthProbe | None,
+    sleep: Callable[[float], None] | None,
+    clock: Callable[[], float] | None,
+    timeout: float,
+    interval: float,
+    opener: Callable[[int], None] | None,
+) -> None:
+    """Wait for readiness and open the UI; a timeout or opener error is fatal."""
+    port = _wait_until_ready(
+        data_dir,
+        probe=probe if probe is not None else probe_ready,
+        clock=clock if clock is not None else time.monotonic,
+        sleep=sleep if sleep is not None else time.sleep,
+        timeout=timeout,
+        interval=interval,
+    )
+    if port is None:
+        raise LaunchError("Farna Control did not become ready")
+    opener = opener if opener is not None else open_url
+    try:
+        opener(port)
+    except (LaunchError, OSError) as exc:
+        raise LaunchError(str(exc)) from exc
+
+
+def main(
+    *,
+    data_dir: Path | None = None,
+    probe: HealthProbe | None = None,
+    sleep: Callable[[float], None] | None = None,
+    clock: Callable[[], float] | None = None,
+    installer: Callable[..., object] | None = None,
+    opener: Callable[[int], None] | None = None,
+    dialog: Callable[[str], None] | None = None,
+    migrate: Callable[[Path], None] | None = None,
+    timeout: float = STARTUP_TIMEOUT_SECONDS,
+    interval: float = POLL_INTERVAL_SECONDS,
+) -> int:
+    """Launch the app from a Finder double-click; return the process exit code."""
+    resolved_data_dir: Path | None = None
+    try:
+        # Resolve the data dir first (read-only) so a failure there is reported
+        # with the caller's path, then validate the bundle BEFORE the migration:
+        # a double-click from the mounted DMG or a translocated copy must be
+        # refused without touching the user's legacy data root or LaunchAgent.
+        resolved_data_dir, explicit_data_dir = _resolve_data_dir(data_dir)
+        launcher = _resolve_launcher()
+        _prepare_data_dir(resolved_data_dir, explicit_data_dir, migrate)
+        _ensure_service(launcher, resolved_data_dir, probe, installer)
+        _open_when_ready(
+            resolved_data_dir,
+            probe=probe,
+            sleep=sleep,
+            clock=clock,
+            timeout=timeout,
+            interval=interval,
+            opener=opener,
+        )
+    except LaunchError as exc:
+        active_dialog = dialog if dialog is not None else show_failure_dialog
+        return _abort(str(exc), resolved_data_dir if resolved_data_dir is not None else data_dir, active_dialog)
+    return 0

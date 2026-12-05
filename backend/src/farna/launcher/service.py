@@ -54,6 +54,7 @@ import plistlib
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -66,8 +67,17 @@ from farna.launcher.platform import is_windows
 # The published console-script name (also the unit's ExecStart program).
 CONSOLE_SCRIPT_NAME = "modulo"
 UNIT_FILENAME = "modulo.service"
-LAUNCHD_LABEL = "run.modulo.launcher"
+LAUNCHD_LABEL = "dev.farna.control.launcher"
 LAUNCHD_PLIST_FILENAME = f"{LAUNCHD_LABEL}.plist"
+# The pre-rebrand LaunchAgent retired by the FAR-3021 migration (read-only
+# reference: the migration unloads and removes it, never installs it).
+LEGACY_LAUNCHD_LABEL = "run.modulo.launcher"
+LEGACY_LAUNCHD_PLIST_FILENAME = f"{LEGACY_LAUNCHD_LABEL}.plist"
+# The macOS system launchctl and the bound for every management command.
+LAUNCHCTL = "/bin/launchctl"
+MANAGEMENT_COMMAND_TIMEOUT_SECONDS = 30.0
+LAUNCHCTL_INSTALL_ATTEMPTS = 3
+LAUNCHCTL_RETRY_DELAY_SECONDS = 1.0
 # PID-1 systemd marker; on hosts without it, `systemctl --user` is probed.
 SYSTEMD_MARKER_PATH = Path("/run/systemd/system")
 
@@ -77,6 +87,8 @@ __all__ = [
     "CONSOLE_SCRIPT_NAME",
     "LAUNCHD_LABEL",
     "LAUNCHD_PLIST_FILENAME",
+    "LEGACY_LAUNCHD_LABEL",
+    "LEGACY_LAUNCHD_PLIST_FILENAME",
     "UNIT_FILENAME",
     "ServiceError",
     "ServiceInstallResult",
@@ -124,13 +136,22 @@ class ServiceUninstallResult:
 
 
 def _default_runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
-    """Run one management command (argv-only, no shell) and capture output."""
-    return subprocess.run(  # noqa: S603 — argv built from module constants only
-        argv,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    """Run one bounded management command (argv-only, no shell) and capture output."""
+    try:
+        return subprocess.run(  # noqa: S603 — argv built from module constants only
+            argv,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=MANAGEMENT_COMMAND_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as exc:
+        return subprocess.CompletedProcess(
+            argv,
+            124,
+            "",
+            f"command timed out after {int(MANAGEMENT_COMMAND_TIMEOUT_SECONDS)}s: {exc}",
+        )
 
 
 def assert_linux() -> None:
@@ -327,6 +348,19 @@ def install(
     )
 
 
+def _load_launch_agent(runner: CommandRunner, target: Path) -> subprocess.CompletedProcess[str]:
+    """Unload then ``launchctl load -w`` with a bounded retry; return the last result."""
+    last = runner([LAUNCHCTL, "unload", str(target)])
+    for attempt in range(1, LAUNCHCTL_INSTALL_ATTEMPTS + 1):
+        last = runner([LAUNCHCTL, "load", "-w", str(target)])
+        if last.returncode == 0:
+            return last
+        if attempt < LAUNCHCTL_INSTALL_ATTEMPTS:
+            time.sleep(LAUNCHCTL_RETRY_DELAY_SECONDS)
+            runner([LAUNCHCTL, "unload", str(target)])
+    return last
+
+
 def _install_launchd(
     runner: CommandRunner,
     target: Path,
@@ -340,8 +374,7 @@ def _install_launchd(
         target.chmod(0o644)
 
     warnings: list[str] = []
-    runner(["launchctl", "unload", str(target)])
-    load_result = runner(["launchctl", "load", "-w", str(target)])
+    load_result = _load_launch_agent(runner, target)
     enabled = load_result.returncode == 0
     if not enabled:
         detail = (load_result.stderr or load_result.stdout or "").strip()

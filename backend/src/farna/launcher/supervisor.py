@@ -1265,6 +1265,9 @@ def child_shim_argv(argv: list[str], *, parent_pid: int | None = None) -> list[s
         return list(argv)
     return [
         sys.executable,
+        # -B from the first import: the shim runs inside the signed bundle, and
+        # a child interpreter does not inherit the parent's bytecode flag.
+        "-B",
         "-m",
         "farna.launcher.supervisor",
         "child-shim",

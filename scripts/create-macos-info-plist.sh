@@ -41,10 +41,10 @@ cat > "$OUTPUT_PATH" <<EOF
 <key>CFBundleIdentifier</key><string>dev.farna.control</string>
 <key>CFBundleName</key><string>Farna Control</string>
 <key>CFBundleDisplayName</key><string>Farna Control</string>
-<key>CFBundleExecutable</key><string>modulo</string>
+<key>CFBundleExecutable</key><string>FarnaControl</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleIconFile</key><string>Modulo.icns</string>
-<key>CFBundleIconName</key><string>Modulo</string>
+<key>CFBundleIconFile</key><string>FarnaControl.icns</string>
+<key>CFBundleIconName</key><string>FarnaControl</string>
 <key>CFBundleShortVersionString</key><string>${VERSION}</string>
 <key>CFBundleVersion</key><string>${VERSION}</string>
 </dict></plist>
