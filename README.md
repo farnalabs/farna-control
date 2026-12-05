@@ -28,7 +28,7 @@
 </p>
 
 > [!WARNING]
-> **Alpha software (0.4.0).** Farna Control is in alpha and under active
+> **Alpha software (pre-1.0).** Farna Control is in alpha and under active
 > development. Dependable today: PostgreSQL 16, 17 or 18 as the only supported
 > runtime database, an immutable run snapshot, an append-only hash-chained audit
 > log, and self-hosted with no telemetry by default. Still changing: the HTTP API
