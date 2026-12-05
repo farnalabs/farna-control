@@ -675,27 +675,30 @@ def _helm_violations(script: str) -> list[str]:
 
 
 def _pypi_violations(script: str) -> list[str]:
+    # FAR-3022: the publication-state decision moved into
+    # scripts/pypi_publication_state.py (it queries BOTH the JSON API and the
+    # simple index, so a single 404 is inconclusive). The step must delegate to
+    # that helper and branch on its exit code; the helper's own truth table is
+    # pinned by tests/unit/scripts/test_pypi_publication_state.py.
     problems: list[str] = []
-    if "https://pypi.org/pypi/farna-control/${VERSION}/json" not in script:
-        problems.append("does not query the PyPI JSON API for the version")
-    if "curl " not in script:
-        problems.append("does not use curl for the query")
-    if "--write-out '%{http_code}'" not in script:
-        problems.append("does not capture the HTTP status")
+    if "scripts/pypi_publication_state.py" not in script:
+        problems.append("does not delegate the publication-state decision to the helper")
+    if "--package farna-control" not in script:
+        problems.append("does not query the farna-control package")
+    if '--version "$VERSION"' not in script:
+        problems.append("does not query the version under test")
+    if "--attempts" not in script:
+        problems.append("does not bound its retries against the JSON/simple index lag")
+    if "STATE_RC=$?" not in script:
+        problems.append("does not capture the helper exit code")
     if 'echo "publish=false" >> "$GITHUB_OUTPUT"' not in script:
         problems.append("does not set publish=false when already published")
     if 'echo "publish=true" >> "$GITHUB_OUTPUT"' not in script:
         problems.append("does not set publish=true when unpublished")
-    if "404)" not in script:
-        problems.append("does not treat 404 as unpublished")
-    if "200)" not in script:
-        problems.append("does not handle a 200 response")
     if "different file set" not in script:
         problems.append("does not fail loudly when the published file set differs")
-    if "Unexpected PyPI response" not in script:
-        problems.append("does not fail closed on an unexpected status")
-    if "sha256" in script.lower():
-        problems.append("compares file hashes instead of filenames")
+    if "Could not determine the PyPI publication state" not in script:
+        problems.append("does not fail closed on an UNKNOWN publication state")
     return problems
 
 
@@ -821,33 +824,24 @@ echo "unexpected helm call: $sub $*" >&2
 exit 127
 """
 
-_CURL_STUB = """#!/usr/bin/env bash
-set -uo pipefail
-out=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --output) out="$2"; shift 2 ;;
-    *) shift ;;
-  esac
-done
-case "${PYPI_MODE:-unpublished}" in
-  published)
-    printf '%s' '{"info":{"version":"0.2.0"},"urls":[{"filename":"farna_control-0.2.0-py3-none-any.whl"},{"filename":"farna_control-0.2.0.tar.gz"}]}' > "$out"
-    printf '200'
-    ;;
-  different)
-    printf '%s' '{"info":{"version":"0.2.0"},"urls":[{"filename":"farna_control-0.2.0-py3-none-any.whl"},{"filename":"farna_control-0.2.0.tar.gz"},{"filename":"farna_control-0.2.0-py3-none-macosx_11_0_arm64.whl"}]}' > "$out"
-    printf '200'
-    ;;
-  unpublished)
-    printf '{"message":"Not Found"}' > "$out"
-    printf '404'
-    ;;
-  *)
-    printf '{"message":"boom"}' > "$out"
-    printf '500'
-    ;;
-esac
+# FAR-3022: the real helper (scripts/pypi_publication_state.py) is exercised by
+# its own unit tests; here it is stubbed so the workflow step's own branching
+# (PUBLISHED / ABSENT / UNKNOWN) is what gets tested.
+_PYPI_HELPER_STUB = """\
+import os
+
+mode = os.environ.get("PYPI_MODE", "unpublished")
+if mode == "published":
+    print("farna_control-0.2.0-py3-none-any.whl")
+    print("farna_control-0.2.0.tar.gz")
+    raise SystemExit(0)
+if mode == "different":
+    print("farna_control-0.2.0-py3-none-any.whl")
+    print("farna_control-0.2.0-py3-none-macosx_11_0_arm64.whl")
+    raise SystemExit(0)
+if mode == "error":
+    raise SystemExit(2)
+raise SystemExit(1)
 """
 
 
@@ -906,26 +900,32 @@ def test_helm_fails_closed_on_a_non_not_found_pull_error(tmp_path: Path) -> None
 
 
 def _run_pypi(tmp_path: Path, **scenario: str) -> tuple[subprocess.CompletedProcess[str], str]:
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    _write_executable(bin_dir / "curl", _CURL_STUB)
-    dist = tmp_path / "dist"
-    dist.mkdir()
+    # The step resolves the helper as ../scripts/... from the backend working
+    # directory and writes its state file under $RUNNER_TEMP, so mirror that
+    # layout inside tmp_path.
+    scripts_dir = tmp_path / "scripts"
+    scripts_dir.mkdir()
+    (scripts_dir / "pypi_publication_state.py").write_text(_PYPI_HELPER_STUB, encoding="utf-8")
+    backend_dir = tmp_path / "backend"
+    dist = backend_dir / "dist"
+    dist.mkdir(parents=True)
     (dist / "farna_control-0.2.0-py3-none-any.whl").write_text("wheel", encoding="utf-8")
     (dist / "farna_control-0.2.0.tar.gz").write_text("sdist", encoding="utf-8")
+    runner_temp = tmp_path / "runner_temp"
+    runner_temp.mkdir()
     output = tmp_path / "output"
     env = os.environ.copy()
     env.update(
         {
-            "PATH": f"{bin_dir}:{os.environ['PATH']}",
             "VERSION": VERSION,
             "GITHUB_OUTPUT": str(output),
+            "RUNNER_TEMP": str(runner_temp),
             "PYPI_MODE": "unpublished",
         }
     )
     env.update(scenario)
     script = str(_job_step("publish-pypi", PYPI_STEP)["run"])
-    result = _run_bash(script, cwd=tmp_path, env=env)
+    result = _run_bash(script, cwd=backend_dir, env=env)
     return result, output.read_text(encoding="utf-8") if output.exists() else ""
 
 
@@ -956,5 +956,5 @@ def test_pypi_publishes_an_unpublished_version(tmp_path: Path) -> None:
 def test_pypi_fails_closed_on_an_unexpected_status(tmp_path: Path) -> None:
     result, output = _run_pypi(tmp_path, PYPI_MODE="error")
     assert result.returncode != 0
-    assert "Unexpected PyPI response 500" in result.stdout
+    assert "Could not determine the PyPI publication state" in result.stdout
     assert "publish=" not in output
