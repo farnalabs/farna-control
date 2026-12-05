@@ -39,9 +39,23 @@ permanently incompatible pair cannot stall the queue forever.
 Any eligible PRs beyond the batch are reported as `waiting` (and counted in
 `deferred_count`) so the caller can chain the next run immediately.
 
+Nominated PR set (FAR-3024, OPT-IN)
+====================================
+
+A caller may set ``NOMINATED_PRS`` (comma-separated PR numbers) to nominate the
+exact PRs this run should consider. Empty/absent keeps the auto-selection above
+exactly. Non-empty admits exactly the nominated PRs that are ADMISSIBLE, in the
+nominated order, capped at ``TRAIN_BATCH_SIZE``; the remainder is deferred and
+reported like any other waiting PR. Nomination changes ONLY which approved PRs
+are selected - every authoritative gate (fast-tier green at head, approval covers
+the head, not held, not hotfix) still applies, because only PRs admission already
+marked eligible are selectable. If none of the nominated PRs are admissible the
+run fails LOUD and never silently falls back to auto-selection.
+
 This script never fails the run for one PR: any per-PR error skips that PR with
-a warning. It exits 0 even when nothing is admitted, so the build job can gate on
-whether the manifest admitted a PR.
+a warning. It exits 0 even when nothing is admitted (auto mode), so the build job
+can gate on whether the manifest admitted a PR. The one exception is a nominated
+run with zero admissible PRs, which exits 1 (fail loud).
 """
 
 from __future__ import annotations
@@ -63,6 +77,12 @@ from typing import Any, cast
 FAST_TIER_WORKFLOW = "CI: Fast Validation"
 APPROVER_LOGINS = {"farnalabs", "farna-reviewbot"}
 FAILED_LABEL = "merge-queue-failed"
+
+#: Environment variable carrying an OPT-IN, comma-separated nominated PR set
+#: (FAR-3024). Empty or absent keeps today's behaviour exactly: the oldest
+#: eligible approved PRs up to ``batch_size``. When set, admission selects
+#: exactly the nominated PRs that are admissible, in the nominated order.
+NOMINATED_PRS_ENV = "NOMINATED_PRS"
 
 #: How many eligible PRs one run admits. The single sizing knob: the repository
 #: variable ``TRAIN_BATCH_SIZE`` overrides it (see ``resolve_batch_size``).
@@ -139,6 +159,12 @@ def resolve_batch_size(raw: str | None) -> int:
         print(f"::warning::TRAIN_BATCH_SIZE={value} is not positive; using the default {DEFAULT_BATCH_SIZE}.")
         return DEFAULT_BATCH_SIZE
     return value
+
+
+#: The nomination parser is shared with the eligibility gate so the two can never
+#: drift on what counts as a nomination (FAR-3024). Re-exported under its historic
+#: name so callers/tests that import it from this module keep working.
+parse_nominated_prs = eligibility.parse_nominated_prs
 
 
 def resolve_within(raw_path: str, bases: Sequence[Path]) -> Path:
@@ -459,22 +485,81 @@ def evaluate(repo: str, pr: dict, now: dt.datetime) -> tuple[str, str]:
     return "admit", "approved and fast-tier green at head"
 
 
+def _select_nominated(
+    eligible: list[dict],
+    waiting: list[dict],
+    skipped: list[dict],
+    nominated: list[int],
+    batch_size: int,
+) -> tuple[list[dict], list[dict], list[dict]]:
+    """Select the nominated admissible PRs, in the nominated order.
+
+    Returns ``(admitted, deferred, unmatched)``:
+
+    - ``admitted``: the nominated PRs that admission found admissible (present in
+      ``eligible``), in the operator's order, capped at ``batch_size``.
+    - ``deferred``: nominated-and-admissible PRs beyond the cap; the rest of the
+      nominated set is deferred to the next run (same blast radius as today).
+    - ``unmatched``: nominated numbers that are not open/evaluable PRs. Nominated
+      PRs that ARE open but not admissible are already reported in ``waiting`` /
+      ``skipped`` by the caller, so they are not duplicated here.
+    """
+    admitted_by_number = {int(record["number"]): record for record in eligible}
+    evaluated_numbers = {int(record["number"]) for record in (*waiting, *skipped) if "number" in record}
+    admitted: list[dict] = []
+    deferred: list[dict] = []
+    unmatched: list[dict] = []
+    for number in nominated:
+        record = admitted_by_number.get(number)
+        if record is None:
+            if number not in evaluated_numbers:
+                unmatched.append({"number": number, "title": "", "head_ref": "", "detail": "nominated but not an open PR (or not evaluable)"})
+            continue
+        if len(admitted) < batch_size:
+            admitted.append(record)
+        else:
+            deferred.append({**record, "detail": f"nominated; waiting for the next run (batch of {batch_size}); was: {record.get('detail', '')}"})
+    return admitted, deferred, unmatched
+
+
 def compose_manifest(
     repo: str,
     eligible: list[dict],
     waiting: list[dict],
     skipped: list[dict],
     batch_size: int = DEFAULT_BATCH_SIZE,
+    nominated: list[int] | None = None,
 ) -> dict:
-    """Build the train manifest, admitting the oldest ``batch_size`` eligible PRs.
+    """Build the train manifest.
 
-    ``eligible`` is in creation order (the caller sorts open PRs by
-    ``createdAt``), so ``eligible[:batch_size]`` is the oldest eligible approved
-    batch. Any further eligible PR becomes ``waiting`` with a note that it was
-    deferred to the next run, and is counted in ``deferred_count`` so the caller
-    can chain the next run immediately. A deferred PR's original detail is
-    preserved.
+    With no nomination this admits the oldest ``batch_size`` eligible PRs
+    (today's behaviour, unchanged). ``eligible`` is in creation order (the caller
+    sorts open PRs by ``createdAt``), so ``eligible[:batch_size]`` is the oldest
+    eligible approved batch. Any further eligible PR becomes ``waiting`` with a
+    note that it was deferred to the next run, and is counted in
+    ``deferred_count`` so the caller can chain the next run immediately. A
+    deferred PR's original detail is preserved.
+
+    With a non-empty ``nominated`` list (FAR-3024) it admits exactly the
+    nominated PRs that are admissible, in the nominated order, capped at
+    ``batch_size``; the admissible remainder is deferred and reported the same
+    way. Nomination changes ONLY which approved PRs are selected - every
+    authoritative admission gate (fast-tier green at head, approval covers head,
+    not held, not hotfix) still applies, because only PRs admission already
+    marked eligible are selectable.
     """
+    if nominated:
+        admitted, deferred, unmatched = _select_nominated(eligible, waiting, skipped, nominated, batch_size)
+        return {
+            "repo": repo,
+            "admitted": admitted,
+            "waiting": [*waiting, *deferred],
+            "skipped": [*skipped, *unmatched],
+            "eligible_count": len(eligible),
+            "deferred_count": len(deferred),
+            "batch_size": batch_size,
+            "nominated": nominated,
+        }
     admitted = eligible[:batch_size]
     deferred = [{**record, "detail": f"eligible; waiting for the next run (batch of {batch_size}); was: {record.get('detail', '')}"} for record in eligible[batch_size:]]
     return {
@@ -488,6 +573,40 @@ def compose_manifest(
     }
 
 
+def _collect_records(repo: str, prs: list[dict], now: dt.datetime) -> tuple[list[dict], list[dict], list[dict]]:
+    """Evaluate each open PR, printing its verdict and bucketing the record.
+
+    One PR's evaluation error never fails the whole pass: it is recorded as a
+    skip carrying the error text. Ordering follows ``prs`` (already sorted by
+    ``createdAt``).
+    """
+    eligible: list[dict] = []
+    waiting: list[dict] = []
+    skipped: list[dict] = []
+    for pr in prs:
+        number = int(pr["number"])
+        try:
+            state, detail = evaluate(repo, pr, now)
+        except Exception as exc:  # one PR never fails the pass
+            state, detail = "skip", f"error evaluating PR: {exc}"
+        record = {
+            "number": number,
+            "title": pr.get("title", ""),
+            "head_ref": pr.get("headRefName", ""),
+            "detail": detail,
+        }
+        if state == "admit":
+            eligible.append(record)
+            print(f"  ADMIT  #{number} {record['title']} -- {detail}")
+        elif state == "waiting":
+            waiting.append(record)
+            print(f"  wait   #{number} -- {detail}")
+        else:
+            skipped.append(record)
+            print(f"  skip   #{number} -- {detail}")
+    return eligible, waiting, skipped
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True, help="manifest JSON output path")
@@ -499,6 +618,10 @@ def main() -> int:
         return 1
     repo = validate_repo(args.repo)
     out_path = resolve_within(args.out, (Path.cwd(), Path(tempfile.gettempdir())))
+
+    # Parse the OPT-IN nomination up front so a malformed value fails before any
+    # per-PR reads. Empty/absent means auto-selection (today's behaviour).
+    nominated = parse_nominated_prs(os.environ.get(NOMINATED_PRS_ENV))
 
     now = _utc_now()
 
@@ -522,41 +645,30 @@ def main() -> int:
         prs = []
     prs.sort(key=lambda p: p.get("createdAt") or "")
 
-    eligible: list[dict] = []
-    waiting: list[dict] = []
-    skipped: list[dict] = []
-
-    for pr in prs:
-        number = int(pr["number"])
-        try:
-            state, detail = evaluate(repo, pr, now)
-        except Exception as exc:  # one PR never fails the pass
-            state, detail = "skip", f"error evaluating PR: {exc}"
-        record = {
-            "number": number,
-            "title": pr.get("title", ""),
-            "head_ref": pr.get("headRefName", ""),
-            "detail": detail,
-        }
-        if state == "admit":
-            eligible.append(record)
-            print(f"  ADMIT  #{number} {record['title']} -- {detail}")
-        elif state == "waiting":
-            waiting.append(record)
-            print(f"  wait   #{number} -- {detail}")
-        else:
-            skipped.append(record)
-            print(f"  skip   #{number} -- {detail}")
+    eligible, waiting, skipped = _collect_records(repo, prs, now)
 
     batch_size = resolve_batch_size(os.environ.get("TRAIN_BATCH_SIZE"))
-    manifest = compose_manifest(repo, eligible, waiting, skipped, batch_size)
+    manifest = compose_manifest(repo, eligible, waiting, skipped, batch_size, nominated)
     with out_path.open("w", encoding="utf-8") as fh:
         json.dump(manifest, fh, indent=2)
 
     admitted_numbers = [record["number"] for record in manifest["admitted"]]
+    if nominated and not admitted_numbers:
+        # A nomination is an explicit operator intent: never silently fall back to
+        # auto-selection when none of the nominated PRs are admissible (FAR-3024).
+        listed = ", ".join(f"#{number}" for number in nominated)
+        print(
+            f"::error::none of the nominated PR(s) ({listed}) are admissible to the merge train; refusing to fall back to auto-selection.",
+            file=sys.stderr,
+        )
+        return 1
     if admitted_numbers:
         listed = ", ".join(f"#{number}" for number in admitted_numbers)
-        print(f"Admitted {len(admitted_numbers)} PR(s) ({listed}) of {len(eligible)} eligible (batch size {batch_size}); {manifest['deferred_count']} deferred to the next run, {len(waiting)} waiting, {len(skipped)} skipped.")
+        # The denominator must match the source: in nominated mode it is the
+        # nominated set size, not the total eligible count (FAR-3024).
+        source = "nominated" if nominated else "eligible"
+        total = len(nominated) if nominated else len(eligible)
+        print(f"Admitted {len(admitted_numbers)} PR(s) ({listed}) of {total} {source} (batch size {batch_size}); {manifest['deferred_count']} deferred to the next run, {len(waiting)} waiting, {len(skipped)} skipped.")
     else:
         print(f"Admitted no PR of {len(eligible)} eligible (batch size {batch_size}); {len(waiting)} waiting, {len(skipped)} skipped.")
     return 0
