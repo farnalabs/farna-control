@@ -3101,6 +3101,115 @@ def test_macos_bundle_build_ends_with_the_launcher_identity_checks() -> None:
 
 
 # ---------------------------------------------------------------------------
+# FAR-3030: the bundled PostgreSQL helper must be relocatable. PostgreSQL was
+# configured with an absolute --prefix, so make install baked
+# /Users/runner/work/... into initdb's libpq load command. On a user machine
+# that path does not exist, dyld aborts with SIGABRT and the launcher retries
+# initdb forever. The block relinks the pg Mach-O to @loader_path and fails the
+# build if any absolute non-system path survives.
+# ---------------------------------------------------------------------------
+
+#: The exact absolute install name that shipped in the broken DMG.
+_CI_BUILD_LIBPQ_PATH = "/Users/runner/work/farna-control/farna-control/build/FarnaControl.app/Contents/Resources/bundle/pg/lib/libpq.5.dylib"
+
+
+def _postgres_relink_block() -> str:
+    return _extract_marked_bash(_bundle_build_script(), "postgres_bundle_relink")
+
+
+def _bash_function(script: str, name: str) -> str:
+    """Slice one bash function definition (``name() {`` through its ``}``)."""
+    lines = script.splitlines()
+    start = next(index for index, line in enumerate(lines) if line.strip() == f"{name}() {{")
+    end = next(index for index in range(start + 1, len(lines)) if lines[index].strip() == "}")
+    return "\n".join(lines[start : end + 1])
+
+
+def test_macos_bundle_relinks_postgres_after_install_and_before_redis() -> None:
+    """FAR-3030: the relink runs after make install and before Redis is staged."""
+    script = _bundle_build_script()
+    block = _postgres_relink_block()
+
+    assert script.index("make install") < script.index(block)
+    assert script.index(block) < script.index('tar -xzf "${DOWNLOADS}/redis-')
+
+
+def test_macos_bundle_relink_rewrites_install_names_and_runs_the_tools() -> None:
+    """FAR-3030: every pg Mach-O reference is rewritten to @loader_path and the
+    relinked initdb/psql/pg_dump run as the in-build proof."""
+    block = _postgres_relink_block()
+
+    assert "relink_postgres_bundle() {" in block
+    assert "assert_no_absolute_postgres_refs() {" in block
+    assert 'relink_postgres_bundle "${PG_ROOT}" "${PG_ROOT}"' in block
+    assert 'assert_no_absolute_postgres_refs "${PG_ROOT}"' in block
+    assert 'install_name_tool -change "$dep" "@loader_path/${rel}" "$file"' in block
+    assert 'install_name_tool -id "@loader_path/$(basename "$file")" "$file"' in block
+    assert 'codesign --force --sign - "$file"' in block
+    assert '"${PG_ROOT}/bin/initdb" --version' in block
+    assert '"${PG_ROOT}/bin/psql" --version' in block
+    assert '"${PG_ROOT}/bin/pg_dump" --version' in block
+
+
+#: Stub `otool -L`: a header line then one dependency supplied through
+#: FAKE_OTOOL_DEP, so the shipped gate sees exactly the path under test.
+_FAKE_MACHO_OTOOL = """#!/usr/bin/env bash
+if [[ "$1" == "-L" ]]; then
+  printf '%s:\\n' "$2"
+  printf '\\t%s (compatibility version 1.0.0, current version 1.0.0)\\n' "${FAKE_OTOOL_DEP:-}"
+fi
+"""
+
+_FAKE_MACHO_FILE = """#!/usr/bin/env bash
+printf '%s: Mach-O 64-bit executable arm64\\n' "$2"
+"""
+
+
+def _run_postgres_ref_gate(tmp_path: Path, dependency: str) -> subprocess.CompletedProcess[str]:
+    """Execute the shipped gate against a fake Mach-O tree and a stubbed otool."""
+    block = _postgres_relink_block()
+    gate = _bash_function(block, "assert_no_absolute_postgres_refs")
+    stub_dir = tmp_path / "stub"
+    _write_executable(stub_dir / "file", _FAKE_MACHO_FILE)
+    _write_executable(stub_dir / "otool", _FAKE_MACHO_OTOOL)
+    pg_root = tmp_path / "pg"
+    (pg_root / "lib").mkdir(parents=True)
+    (pg_root / "lib" / "libpq.5.dylib").write_text("binary", encoding="utf-8")
+    driver = tmp_path / "pg_ref_gate_driver.sh"
+    driver.write_text(
+        '#!/usr/bin/env bash\nset -euo pipefail\nPATH="$1:$PATH"\nexport PATH\n' + gate + '\nassert_no_absolute_postgres_refs "$2"\necho REACHED_AFTER_PG_REF_GATE\n',
+        encoding="utf-8",
+    )
+    return _run_bash_file(
+        driver,
+        [stub_dir.as_posix(), pg_root.as_posix()],
+        cwd=tmp_path,
+        env={"FAKE_OTOOL_DEP": dependency},
+    )
+
+
+def test_macos_postgres_ref_gate_rejects_the_shipped_absolute_libpq_path(tmp_path: Path) -> None:
+    """FAR-3030: the gate must fail the build on the exact path the DMG shipped."""
+    result = _run_postgres_ref_gate(tmp_path, _CI_BUILD_LIBPQ_PATH)
+
+    assert result.returncode != 0, result.stdout
+    assert _CI_BUILD_LIBPQ_PATH in result.stderr
+    assert "::error::" in result.stderr
+    assert "REACHED_AFTER_PG_REF_GATE" not in result.stdout
+
+
+def test_macos_postgres_ref_gate_allows_system_and_loader_relative_paths(tmp_path: Path) -> None:
+    """A system library or an @loader_path reference is relocatable and passes."""
+    system = _run_postgres_ref_gate(tmp_path / "system", "/usr/lib/libSystem.B.dylib")
+    loader = _run_postgres_ref_gate(tmp_path / "loader", "@loader_path/lib/libSystem.B.dylib")
+
+    assert system.returncode == 0, system.stderr
+    assert "REACHED_AFTER_PG_REF_GATE" in system.stdout
+    assert loader.returncode == 0, loader.stderr
+    assert "REACHED_AFTER_PG_REF_GATE" in loader.stdout
+
+
+# ---------------------------------------------------------------------------
 # FAR-2629 / FAR-2631: `hdiutil` intermittently fails on the GitHub macOS
 # runners with a transient "Resource busy" (EBUSY). FAR-2629 bounded `hdiutil
 # create`; FAR-2631 found the same verdict at `pre_install_detach` (run

@@ -20,9 +20,11 @@ case "${MACOS_ARCH}" in
 esac
 ROOT_DIR="$(cd -- "$(dirname -- "$0")/../.." && pwd)"
 # The build directory name is deliberately space-free: PostgreSQL is configured
-# with --prefix inside this bundle, and its makefiles do not quote the prefix
-# (its libpq install name also points here). The release workflow stages the
-# signed bundle into the DMG under its display name, "Farna Control.app".
+# with --prefix inside this bundle, and its makefiles do not quote the prefix.
+# The build relinks every bundled pg Mach-O to @loader_path (see the
+# postgres_bundle_relink block below) so make install's absolute install names
+# do not leak into the shipped, relocatable bundle. The release workflow stages
+# the signed bundle into the DMG under its display name, "Farna Control.app".
 APP_NAME="FarnaControl.app"
 APP_ROOT="${BUILD_ROOT}/${APP_NAME}"
 BUNDLE_ROOT="${APP_ROOT}/Contents/Resources/bundle"
@@ -99,6 +101,81 @@ mkdir -p "${BUILD_ROOT}/pg-build" "${BUNDLE_ROOT}/pg"
   make -j"$(sysctl -n hw.ncpu)"
   make install
 )
+
+# BEGIN postgres_bundle_relink
+# FAR-3030: PostgreSQL is configured with --prefix inside the build tree, so
+# make install bakes that absolute path into every bundled binary's
+# LC_ID_DYLIB and every dylib load command. On a user machine the build path
+# does not exist, dyld aborts at initdb with SIGABRT, and the launcher retries
+# initdb forever. Rewrite every in-bundle reference to @loader_path so the app
+# is relocatable, then fail the build if any absolute non-system path remains.
+relink_postgres_bundle() {
+  local pg_root=$1 old_prefix=$2 file id dep target rel
+  while IFS= read -r -d '' file; do
+    if ! grep -q 'Mach-O' < <(file -b "$file"); then
+      continue
+    fi
+    id="$(otool -D "$file" | sed -n '2p')"
+    while IFS= read -r dep; do
+      # The LC_ID_DYLIB line is the file's own install name; -change cannot
+      # rewrite it, and it is handled by -id below.
+      if [[ "$dep" == "$id" ]]; then
+        continue
+      fi
+      if [[ "$dep" == "${old_prefix}/"* ]]; then
+        target="${pg_root}${dep#"${old_prefix}"}"
+        rel="$(python3 - "$file" "$target" <<'PY'
+import os
+import sys
+
+print(os.path.relpath(sys.argv[2], os.path.dirname(sys.argv[1])))
+PY
+)"
+        install_name_tool -change "$dep" "@loader_path/${rel}" "$file"
+      fi
+    done < <(otool -L "$file" | awk 'NR>1 {print $1}')
+    if [[ -n "$id" && "$id" == "${old_prefix}/"* ]]; then
+      install_name_tool -id "@loader_path/$(basename "$file")" "$file"
+    fi
+  done < <(find "$pg_root" -type f -print0)
+}
+
+assert_no_absolute_postgres_refs() {
+  local pg_root=$1 file dep offenders=0
+  while IFS= read -r -d '' file; do
+    if ! grep -q 'Mach-O' < <(file -b "$file"); then
+      continue
+    fi
+    while IFS= read -r dep; do
+      case "$dep" in
+        /usr/lib/* | /System/*) ;;
+        /*)
+          printf '::error::bundled PostgreSQL binary %s references absolute path %s\n' "$file" "$dep" >&2
+          offenders=1
+          ;;
+      esac
+    done < <(otool -L "$file" | awk 'NR>1 {print $1}')
+  done < <(find "$pg_root" -type f -print0)
+  if [[ "$offenders" -ne 0 ]]; then
+    return 1
+  fi
+}
+
+PG_ROOT="${BUNDLE_ROOT}/pg"
+relink_postgres_bundle "${PG_ROOT}" "${PG_ROOT}"
+assert_no_absolute_postgres_refs "${PG_ROOT}"
+# Re-sign ad-hoc so the in-build runnable proof works after install_name_tool
+# invalidates the linker's ad-hoc signature. The workflow re-signs with the
+# Developer ID afterwards.
+while IFS= read -r -d '' file; do
+  if grep -q 'Mach-O' < <(file -b "$file"); then
+    codesign --force --sign - "$file"
+  fi
+done < <(find "${PG_ROOT}" -type f -print0)
+"${PG_ROOT}/bin/initdb" --version
+"${PG_ROOT}/bin/psql" --version
+"${PG_ROOT}/bin/pg_dump" --version
+# END postgres_bundle_relink
 
 tar -xzf "${DOWNLOADS}/redis-${REDIS_VERSION}.tar.gz" -C "${BUILD_ROOT}/src"
 REDIS_SRC="${BUILD_ROOT}/src/redis-${REDIS_VERSION}"
