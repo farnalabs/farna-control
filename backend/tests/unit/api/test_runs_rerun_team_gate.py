@@ -24,6 +24,7 @@ from fastapi.testclient import TestClient
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.api.routes import runs as runs_module
+from farna.api.team_scope import TEAM_BOUNDARY_VIOLATION_CODE
 from farna.auth.dependencies import get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal, create_access_token
 from farna.settings import get_settings
@@ -209,6 +210,38 @@ def test_rerun_by_team_scoped_key_follows_the_pipeline_current_owner(harness: _H
 
     assert response.status_code == 403, response.text
     assert response.json()["detail"] == f"This API key is scoped to team {_TEAM_A} and cannot access resources owned by team {_TEAM_B}"
+    create_run.assert_not_awaited()
+    dispatch.assert_not_awaited()
+
+
+def test_rerun_by_team_scoped_key_on_org_visible_pipeline_of_another_team_is_refused(harness: _Harness) -> None:
+    """A team-bound credential cannot re-run another team's ORG-VISIBLE pipeline.
+
+    The source run is stamped with the credential's own team, so the run-level
+    boundary permits the read; the pipeline it belongs to has since been handed
+    to another team and is now org-visible. ``POST /runs`` bounds a team-scoped
+    credential to the resolved pipeline owner regardless of visibility, and a
+    rerun creates a new run on that same pipeline, so it must apply the same
+    boundary.
+    """
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: TenantPrincipal(
+        username="team-a-key",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="runner",
+        via_api_key=True,
+        team_id=_TEAM_A,
+    )
+
+    response, create_run, dispatch = _rerun(
+        harness,
+        role="runner",
+        pipeline=_pipeline(_TEAM_B, "org"),
+        source_run=_source_run(_TEAM_A),
+    )
+
+    assert response.status_code == 403, response.text
+    assert response.json()["code"] == TEAM_BOUNDARY_VIOLATION_CODE
     create_run.assert_not_awaited()
     dispatch.assert_not_awaited()
 

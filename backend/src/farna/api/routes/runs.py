@@ -1982,6 +1982,13 @@ async def _require_rerun_team_gate(session: AsyncSession, principal: TenantPrinc
     its team dependency, evaluated on the pipeline's CURRENT owner and
     visibility: the rerun is a new run of that pipeline, so the source run's
     stamped owner does not decide who may start it.
+
+    ``evaluate_team_gate`` bounds a team-scoped credential only on a
+    team-private row, so the credential's own team boundary is applied here on
+    the resolved owner as well (FAR-2910) — exactly what ``POST /runs`` does in
+    ``_create_manual_run``. Without it a team-A key could re-run a run it can
+    see on an ORG-VISIBLE pipeline that has since been handed to team B, while
+    the same key is refused a fresh run on that pipeline.
     """
     from farna.api.team_scope import evaluate_team_gate
 
@@ -1995,6 +2002,7 @@ async def _require_rerun_team_gate(session: AsyncSession, principal: TenantPrinc
     )
     if denial is not None:
         raise HTTPException(status_code=denial.status_code, detail=denial.detail)
+    enforce_principal_team_scope(principal, pipeline.owner_team_id)
 
 
 async def _create_rerun_run(session: AsyncSession, principal: TenantPrincipal, source_run: Run) -> Run:
