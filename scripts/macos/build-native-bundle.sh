@@ -269,27 +269,30 @@ int main(int argc, char **argv) {
     char final_pythonpath[12288];
     snprintf(final_pythonpath, sizeof(final_pythonpath), "%s:%s", src, site);
     setenv("PYTHONPATH", final_pythonpath, 1);
-    /* FAR-3021: never let the interpreter write __pycache__ or .pyc files into
-       the signed bundle; that mutates signed bytes on first run and breaks
-       codesign --verify. putenv is deliberate: the SPA env contract gate scans
-       every setenv call whose value is "1", and that shape is reserved for the
-       serving flag. */
+    /* FAR-3021: `-B` disables bytecode writing from the very first import. The
+       stdlib `encodings` cache is written during interpreter startup, BEFORE an
+       environment variable set here can take effect, so `-B` is the startup
+       guarantee. The env var below remains belt-and-braces so child processes
+       inherit the same policy. putenv is deliberate: the SPA env contract gate
+       scans every setenv call whose value is "1", and that shape is reserved
+       for the serving flag. */
     putenv("PYTHONDONTWRITEBYTECODE=1");
-    char **child = calloc((size_t)argc + 3, sizeof(char *));
+    char **child = calloc((size_t)argc + 4, sizeof(char *));
     if (!child) return 70;
     child[0] = python;
-    child[1] = "-c";
+    child[1] = "-B";
+    child[2] = "-c";
     if (argc == 1) {
         /* A Finder double-click passes no arguments: launch the app, not the CLI. */
-        child[2] = "import sys; sys.argv[0] = 'farna-control'; from farna.launcher.app_launch import main; raise SystemExit(main())";
-        child[3] = NULL;
+        child[3] = "import sys; sys.argv[0] = 'farna-control'; from farna.launcher.app_launch import main; raise SystemExit(main())";
+        child[4] = NULL;
         execv(python, child);
         perror("Farna Control launcher execv");
         return 127;
     }
-    child[2] = "import sys; sys.argv[0] = 'farna-control'; from farna.cli.main import cli; cli()";
-    for (int i = 1; i < argc; ++i) child[i + 2] = argv[i];
-    child[argc + 2] = NULL;
+    child[3] = "import sys; sys.argv[0] = 'farna-control'; from farna.cli.main import cli; cli()";
+    for (int i = 1; i < argc; ++i) child[i + 3] = argv[i];
+    child[argc + 3] = NULL;
     execv(python, child);
     perror("Farna Control launcher execv");
     return 127;

@@ -3596,8 +3596,32 @@ def test_macos_launcher_c_has_no_nested_block_comments() -> None:
             in_block = True
 
     assert not offenders, offenders
-    assert "__pycache__ or .pyc files" in source
+    assert "-B` disables bytecode writing from the very first import" in source
     assert "__pycache__/*.pyc" not in source
+
+
+def test_macos_launcher_c_passes_no_bytecode_flag_on_both_paths() -> None:
+    """FAR-3021: `-B` disables bytecode from the very first import on both paths.
+
+    A `putenv` in this process is too late for the stdlib ``encodings`` cache
+    written during interpreter startup, so the flag must be on the argv.
+    """
+    source = _launcher_c_source(_bundle_build_script())
+
+    assert "calloc((size_t)argc + 4, sizeof(char *))" in source
+    assert 'child[1] = "-B";' in source
+    assert 'child[2] = "-c";' in source
+    # GUI (argc == 1): -B, -c, code, NULL.
+    assert 'child[3] = "import sys; sys.argv[0] = ' in source
+    assert "from farna.launcher.app_launch import main; raise SystemExit(main())" in source
+    assert "child[4] = NULL;" in source
+    # CLI (argc > 1): -B, -c, code, argv[1..], NULL.
+    assert "from farna.cli.main import cli; cli()" in source
+    assert "child[i + 3] = argv[i];" in source
+    assert "child[argc + 3] = NULL;" in source
+    # No stale pre--B shift survives.
+    assert "child[i + 2] = argv[i];" not in source
+    assert "child[argc + 2] = NULL;" not in source
 
 
 def test_macos_bundle_seal_is_guarded_before_signing_and_after_first_run() -> None:
