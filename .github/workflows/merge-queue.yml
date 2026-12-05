@@ -32,6 +32,16 @@ on:
     # whole train in seconds when no PR is eligible.
     - cron: '7 */2 * * *'
   workflow_dispatch:
+    inputs:
+      # FAR-3024: OPT-IN nominated PR set. Comma-separated PR numbers; empty keeps
+      # today's auto-selection (oldest approved up to TRAIN_BATCH_SIZE). A
+      # nomination admits exactly the nominated PRs that are admissible, in the
+      # given order, capped at the batch size. Every authoritative gate still runs.
+      nominated_prs:
+        description: "Comma-separated PR numbers to nominate for this train (empty = auto-select the oldest approved)"
+        required: false
+        default: ""
+        type: string
   # Trigger design (FAR-1428; supersedes the FAR-492 event-driven design):
   # the merge train runs ONLY on schedule, workflow_dispatch and the
   # repository_dispatch self-chain below. GitHub's scheduler drops most
@@ -160,6 +170,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          # FAR-3024: a nomination forces the train to run so admission decides,
+          # even if this cheap auto-check finds nothing.
+          NOMINATED_PRS: ${{ github.event.inputs.nominated_prs || github.event.client_payload.nominated_prs }}
         shell: bash
         run: python3 .github/scripts/merge_train_eligibility.py
 
@@ -304,6 +317,9 @@ jobs:
           EVENT_ACTION: ${{ github.event.action }}
           CHAIN_DEPTH: ${{ github.event.client_payload.depth || 0 }}
           CHAIN_READY_AT: ${{ github.event.client_payload.ready_at || 0 }}
+          # FAR-3024: a nomination runs immediately, bypassing the self-chain's
+          # depth cap and pacing (an operator nomination is not a chained pass).
+          NOMINATED_PRS: ${{ github.event.inputs.nominated_prs || github.event.client_payload.nominated_prs }}
         shell: bash
         run: |
           set -euo pipefail
@@ -318,15 +334,31 @@ jobs:
              *) ;;
            esac
 
+          # FAR-3024: a nomination is present only when it yields at least one PR
+          # number. Ignore whitespace AND empty comma-separated tokens, mirroring
+          # parse_nominated_prs (which returns [] for "" / "," / " , "). A
+          # commas-only value must NOT force a run that admission then reads as
+          # auto-selection.
+          NOMINATION_NORMALISED="${NOMINATED_PRS//[[:space:],]/}"
+          NOMINATION_PRESENT=false
+          if [ -n "$NOMINATION_NORMALISED" ]; then
+            NOMINATION_PRESENT=true
+          fi
+
           SHOULD_RUN=false
           case "$EVENT_NAME" in
             schedule|workflow_dispatch)
               SHOULD_RUN=true ;;
             repository_dispatch)
+              # FAR-3024: a nominated dispatch runs now, regardless of the chain
+              # depth cap or the not-before pacing.
+              if [ "$NOMINATION_PRESENT" = "true" ]; then
+                echo "Nominated dispatch present - running immediately (no chain pacing)."
+                SHOULD_RUN=true
               # Self-chaining pass (FAR-492). Depth-capped: after 12 chained
               # passes the loop re-anchors to the two-hourly cron sweep instead of
               # chaining forever.
-              if [ "$EVENT_ACTION" = "merge-queue-chain" ]; then
+              elif [ "$EVENT_ACTION" = "merge-queue-chain" ]; then
                 if [ "$CHAIN_DEPTH" -ge 12 ]; then
                   echo "Self-chain depth cap reached - deferring to the cron sweep."
                 else
@@ -382,6 +414,7 @@ jobs:
     outputs:
       admitted: ${{ steps.collect.outputs.admitted }}
       deferred: ${{ steps.collect.outputs.deferred }}
+      remaining_nominated: ${{ steps.collect.outputs.remaining_nominated }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -393,17 +426,26 @@ jobs:
         id: collect
         # One sizing knob: TRAIN_BATCH_SIZE (repository variable, default 4).
         # Every eligibility rule lives in merge_train_admit.py.
+        # FAR-3024: an optional nominated PR set selects exactly those PRs;
+        # empty/absent keeps the oldest-approved auto-selection.
         env:
           GH_TOKEN: ${{ github.token }}
           TRAIN_BATCH_SIZE: ${{ vars.TRAIN_BATCH_SIZE }}
+          NOMINATED_PRS: ${{ github.event.inputs.nominated_prs || github.event.client_payload.nominated_prs }}
         shell: bash
         run: |
           python3 .github/scripts/merge_train_admit.py --out /tmp/train_manifest.json
           ADMITTED=$(jq '(.admitted // []) | length' /tmp/train_manifest.json 2>/dev/null || echo 0)
           DEFERRED=$(jq '.deferred_count // 0' /tmp/train_manifest.json 2>/dev/null || echo 0)
           BATCH=$(jq '.batch_size // 0' /tmp/train_manifest.json 2>/dev/null || echo 0)
+          # FAR-3024: the nominated PRs NOT admitted this pass, in nominated order.
+          # A nominated run that defers some PRs must carry this set into the
+          # self-chain so the follow-up run continues the nomination instead of
+          # silently falling back to auto-selection. Empty in auto mode.
+          REMAINING_NOMINATED=$(jq -r '((.nominated // []) - ([.admitted[]?.number])) | map(tostring) | join(",")' /tmp/train_manifest.json 2>/dev/null || echo "")
           echo "admitted=$ADMITTED" >> "$GITHUB_OUTPUT"
           echo "deferred=$DEFERRED" >> "$GITHUB_OUTPUT"
+          echo "remaining_nominated=$REMAINING_NOMINATED" >> "$GITHUB_OUTPUT"
           echo "Admitted ${ADMITTED} PR(s) onto the merge train (batch size ${BATCH}; ${DEFERRED} other eligible PR(s) deferred to the next run)."
 
       - name: Upload train manifest
@@ -1753,6 +1795,7 @@ jobs:
           REPO: ${{ github.repository }}
           DEFERRED: ${{ needs.admit.outputs.deferred }}
           CURRENT_DEPTH: ${{ github.event.client_payload.depth || 0 }}
+          REMAINING_NOMINATED: ${{ needs.admit.outputs.remaining_nominated }}
         shell: bash
         run: |
           case "$CURRENT_DEPTH" in
@@ -1761,7 +1804,16 @@ jobs:
           esac
           NEXT_DEPTH=$((CURRENT_DEPTH + 1))
           echo "Another ${DEFERRED} eligible PR(s) are waiting - chaining the next one-PR run (depth ${NEXT_DEPTH})."
-          PAYLOAD="$(jq -n --argjson depth "$NEXT_DEPTH" '{event_type: "merge-queue-chain", client_payload: {depth: $depth, ready_at: 0}}')"
+          # FAR-3024: carry the not-yet-admitted nominated set into the chain so a
+          # nominated run NEVER silently falls back to auto-selection on the next
+          # pass. Empty (auto mode) omits the field, leaving the payload exactly as
+          # before.
+          if [ -n "$REMAINING_NOMINATED" ]; then
+            echo "Carrying ${REMAINING_NOMINATED} nominated PR(s) into the next run."
+            PAYLOAD="$(jq -n --argjson depth "$NEXT_DEPTH" --arg nominated "$REMAINING_NOMINATED" '{event_type: "merge-queue-chain", client_payload: {depth: $depth, ready_at: 0, nominated_prs: $nominated}}')"
+          else
+            PAYLOAD="$(jq -n --argjson depth "$NEXT_DEPTH" '{event_type: "merge-queue-chain", client_payload: {depth: $depth, ready_at: 0}}')"
+          fi
           if gh api -X POST "repos/$REPO/dispatches" --input - <<< "$PAYLOAD" 2>&1; then
             echo "Chained the next merge-queue run."
           else
