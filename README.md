@@ -28,11 +28,12 @@
 </p>
 
 > [!WARNING]
-> **Alpha software.** Farna Control is under active development. Dependable today:
-> PostgreSQL 16, 17 or 18 as the only supported runtime database, an immutable run snapshot,
-> an append-only hash-chained audit log, and self-hosted with no telemetry by
-> default. Still changing: the HTTP API (no stability contract yet), database
-> migrations, configuration keys and deployment procedures. Keep current backups.
+> **Alpha software (pre-1.0).** Farna Control is in alpha and under active
+> development. Dependable today: PostgreSQL 16, 17 or 18 as the only supported
+> runtime database, an immutable run snapshot, an append-only hash-chained audit
+> log, and self-hosted with no telemetry by default. Still changing: the HTTP API
+> (no stability contract yet), database migrations, configuration keys and
+> deployment procedures. Keep current backups.
 
 ## Table of Contents
 - [What it is](#what-it-is)
