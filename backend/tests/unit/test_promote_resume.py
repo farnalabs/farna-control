@@ -676,26 +676,24 @@ def _helm_violations(script: str) -> list[str]:
 
 def _pypi_violations(script: str) -> list[str]:
     problems: list[str] = []
-    if "https://pypi.org/pypi/farna-control/${VERSION}/json" not in script:
-        problems.append("does not query the PyPI JSON API for the version")
-    if "curl " not in script:
-        problems.append("does not use curl for the query")
-    if "--write-out '%{http_code}'" not in script:
-        problems.append("does not capture the HTTP status")
+    if "scripts/pypi_publication_state.py" not in script:
+        problems.append("does not delegate the publication-state check to scripts/pypi_publication_state.py")
+    if "--package farna-control" not in script:
+        problems.append("does not query the farna-control package")
+    if '--version "$VERSION"' not in script:
+        problems.append("does not query the target version")
     if 'echo "publish=false" >> "$GITHUB_OUTPUT"' not in script:
         problems.append("does not set publish=false when already published")
     if 'echo "publish=true" >> "$GITHUB_OUTPUT"' not in script:
         problems.append("does not set publish=true when unpublished")
-    if "404)" not in script:
-        problems.append("does not treat 404 as unpublished")
-    if "200)" not in script:
-        problems.append("does not handle a 200 response")
+    if "0)" not in script:
+        problems.append("does not handle a PUBLISHED (exit 0) result")
+    if "1)" not in script:
+        problems.append("does not treat an ABSENT (exit 1) result as unpublished")
     if "different file set" not in script:
         problems.append("does not fail loudly when the published file set differs")
-    if "Unexpected PyPI response" not in script:
-        problems.append("does not fail closed on an unexpected status")
-    if "sha256" in script.lower():
-        problems.append("compares file hashes instead of filenames")
+    if "Could not determine the PyPI publication state" not in script:
+        problems.append("does not fail closed on an UNKNOWN publication state")
     return problems
 
 
@@ -821,31 +819,25 @@ echo "unexpected helm call: $sub $*" >&2
 exit 127
 """
 
-_CURL_STUB = """#!/usr/bin/env bash
+_PYPI_HELPER_STUB = """#!/usr/bin/env bash
+# Emulates scripts/pypi_publication_state.py for the release workflow step.
+# The real helper prints the published filenames to stdout on PUBLISHED (exit
+# 0), prints nothing on ABSENT (exit 1), and prints nothing on UNKNOWN (exit 2).
 set -uo pipefail
-out=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --output) out="$2"; shift 2 ;;
-    *) shift ;;
-  esac
-done
 case "${PYPI_MODE:-unpublished}" in
   published)
-    printf '%s' '{"info":{"version":"0.2.0"},"urls":[{"filename":"farna_control-0.2.0-py3-none-any.whl"},{"filename":"farna_control-0.2.0.tar.gz"}]}' > "$out"
-    printf '200'
+    printf '%s\\n' 'farna_control-0.2.0-py3-none-any.whl' 'farna_control-0.2.0.tar.gz'
+    exit 0
     ;;
   different)
-    printf '%s' '{"info":{"version":"0.2.0"},"urls":[{"filename":"farna_control-0.2.0-py3-none-any.whl"},{"filename":"farna_control-0.2.0.tar.gz"},{"filename":"farna_control-0.2.0-py3-none-macosx_11_0_arm64.whl"}]}' > "$out"
-    printf '200'
+    printf '%s\\n' 'farna_control-0.2.0-py3-none-any.whl' 'farna_control-0.2.0.tar.gz' 'farna_control-0.2.0-py3-none-macosx_11_0_arm64.whl'
+    exit 0
     ;;
   unpublished)
-    printf '{"message":"Not Found"}' > "$out"
-    printf '404'
+    exit 1
     ;;
   *)
-    printf '{"message":"boom"}' > "$out"
-    printf '500'
+    exit 2
     ;;
 esac
 """
@@ -908,7 +900,7 @@ def test_helm_fails_closed_on_a_non_not_found_pull_error(tmp_path: Path) -> None
 def _run_pypi(tmp_path: Path, **scenario: str) -> tuple[subprocess.CompletedProcess[str], str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    _write_executable(bin_dir / "curl", _CURL_STUB)
+    _write_executable(bin_dir / "python3", _PYPI_HELPER_STUB)
     dist = tmp_path / "dist"
     dist.mkdir()
     (dist / "farna_control-0.2.0-py3-none-any.whl").write_text("wheel", encoding="utf-8")
@@ -920,6 +912,7 @@ def _run_pypi(tmp_path: Path, **scenario: str) -> tuple[subprocess.CompletedProc
             "PATH": f"{bin_dir}:{os.environ['PATH']}",
             "VERSION": VERSION,
             "GITHUB_OUTPUT": str(output),
+            "RUNNER_TEMP": str(tmp_path),
             "PYPI_MODE": "unpublished",
         }
     )
@@ -956,5 +949,5 @@ def test_pypi_publishes_an_unpublished_version(tmp_path: Path) -> None:
 def test_pypi_fails_closed_on_an_unexpected_status(tmp_path: Path) -> None:
     result, output = _run_pypi(tmp_path, PYPI_MODE="error")
     assert result.returncode != 0
-    assert "Unexpected PyPI response 500" in result.stdout
+    assert "Could not determine the PyPI publication state" in result.stdout
     assert "publish=" not in output
