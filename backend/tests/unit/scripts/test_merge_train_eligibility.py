@@ -187,3 +187,54 @@ def test_main_reports_not_eligible(monkeypatch, tmp_path: Path) -> None:
     written = out.read_text(encoding="utf-8")
     assert "eligible=false" in written
     assert "eligible_count=0" in written
+
+
+# --- the OPT-IN nominated PR set (FAR-3024) -----------------------------------
+
+
+def test_main_forces_eligible_when_a_nomination_is_present(monkeypatch, tmp_path: Path) -> None:
+    """A nomination makes the train run even when the auto-check finds nothing."""
+    out = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_REPOSITORY", "farnalabs/farna-control")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.setenv("NOMINATED_PRS", "42")
+    monkeypatch.setattr(eligibility, "_gh_json", lambda *_a: [])
+
+    assert eligibility.main() == 0
+    written = out.read_text(encoding="utf-8")
+    assert "eligible=true" in written
+    assert "nominated=true" in written
+
+
+def test_main_stays_not_eligible_without_a_nomination(monkeypatch, tmp_path: Path) -> None:
+    """Empty nomination is today's behaviour: nothing eligible means the gate skips."""
+    out = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_REPOSITORY", "farnalabs/farna-control")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.delenv("NOMINATED_PRS", raising=False)
+    monkeypatch.setattr(eligibility, "_gh_json", lambda *_a: [])
+
+    assert eligibility.main() == 0
+    written = out.read_text(encoding="utf-8")
+    assert "eligible=false" in written
+    assert "nominated=false" in written
+
+
+@pytest.mark.parametrize("raw", [",", " , ", ",,"], ids=["comma", "spaced-comma", "commas"])
+def test_main_treats_a_commas_only_nomination_as_absent(monkeypatch, tmp_path: Path, raw: str) -> None:
+    """A commas-only value parses to no PRs, so it must NOT force the train to run."""
+    out = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_REPOSITORY", "farnalabs/farna-control")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.setenv("NOMINATED_PRS", raw)
+    monkeypatch.setattr(eligibility, "_gh_json", lambda *_a: [])
+
+    assert eligibility.main() == 0
+    written = out.read_text(encoding="utf-8")
+    assert "eligible=false" in written
+    assert "nominated=false" in written
+
+
+def test_parse_nominated_prs_de_duplicates_preserving_first_order() -> None:
+    """The single parser drops repeats so a PR cannot be admitted twice."""
+    assert eligibility.parse_nominated_prs("10,11,10,12,11") == [10, 11, 12]

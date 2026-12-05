@@ -6,6 +6,7 @@ credential-free payloads, and the non-default high-port allocation.
 """
 
 import json
+import socket
 from pathlib import Path
 from typing import Self
 
@@ -16,12 +17,14 @@ from farna.launcher.state import (
     DEFAULT_POSTGRES_PORT,
     DEFAULT_REDIS_PORT,
     SCHEMA_VERSION,
+    SCHEMA_VERSION_WITH_LAST_BACKUP,
     LauncherState,
     StateIntegrityError,
     StateVersionError,
     find_free_port,
     initial_state,
     load_state,
+    reconcile_ports,
     save_state,
 )
 
@@ -371,3 +374,75 @@ def test_state_round_trip_preserves_schema_version(tmp_path: Path) -> None:
     envelope = json.loads(path.read_text())
     assert envelope["payload"]["schema_version"] == SCHEMA_VERSION
     assert load_state(path, _key()).schema_version == SCHEMA_VERSION
+
+
+# ---------------------------------------------------------------------------
+# reconcile_ports (FAR-3027)
+# ---------------------------------------------------------------------------
+
+
+def test_reconcile_ports_repicks_a_busy_stored_port() -> None:
+    """A stored port a later-boot listener holds moves to the next free port."""
+    busy = find_free_port(DEFAULT_POSTGRES_PORT)
+    holder = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    holder.bind(("127.0.0.1", busy))
+    holder.listen(1)
+    try:
+        stored = LauncherState(
+            postgres_port=busy,
+            redis_port=DEFAULT_REDIS_PORT,
+            api_port=DEFAULT_API_PORT,
+            schema_version=SCHEMA_VERSION_WITH_LAST_BACKUP,
+            last_backup_at="2026-01-01T00:00:00Z",
+        )
+
+        reconciled = reconcile_ports(stored)
+
+        assert reconciled.postgres_port != busy
+        assert reconciled.postgres_port > busy
+        # replace() preserves the metadata exactly.
+        assert reconciled.schema_version == SCHEMA_VERSION_WITH_LAST_BACKUP
+        assert reconciled.last_backup_at == "2026-01-01T00:00:00Z"
+    finally:
+        holder.close()
+
+
+def test_reconcile_ports_is_a_noop_when_every_stored_port_is_free() -> None:
+    """Nothing busy: the SAME object is returned (no spurious state rewrite)."""
+    stored = initial_state()
+
+    assert reconcile_ports(stored) is stored
+
+
+def test_reconcile_ports_keeps_the_three_ports_distinct(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A bumped Postgres landing on Redis' stored port must push Redis on."""
+    import farna.launcher.state as state_module
+
+    class _FakeSocket:
+        def __init__(self, _family: int, _type: int) -> None:
+            pass
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *_exc: object) -> bool:
+            return False
+
+        def bind(self, addr: tuple[str, int]) -> None:
+            if addr[1] == DEFAULT_POSTGRES_PORT:
+                raise OSError("address already in use")
+
+    monkeypatch.setattr(state_module.socket, "socket", _FakeSocket)
+    stored = LauncherState(
+        postgres_port=DEFAULT_POSTGRES_PORT,
+        redis_port=DEFAULT_POSTGRES_PORT + 1,
+        api_port=DEFAULT_API_PORT,
+    )
+
+    reconciled = reconcile_ports(stored)
+
+    # Postgres bumps to Redis' stored port, so Redis must move on (exclusion).
+    assert reconciled.postgres_port == DEFAULT_POSTGRES_PORT + 1
+    assert reconciled.redis_port == DEFAULT_POSTGRES_PORT + 2
+    ports = {reconciled.postgres_port, reconciled.redis_port, reconciled.api_port}
+    assert len(ports) == 3
