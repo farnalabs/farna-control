@@ -45,7 +45,7 @@ DEFAULT_TIMEOUT_SECONDS = 15.0
 #: so a caller's --delay-seconds bounds the whole retry budget rather than an
 #: exponential curve blowing past the workflow's step budget.
 MAX_BACKOFF_MULTIPLIER = 4
-USER_AGENT = "modulo-pypi-publication-state/1.0"
+USER_AGENT = "farna-pypi-publication-state/1.0"
 
 #: The simple index renders one anchor per distribution file. The anchor text is
 #: normally the filename; the href path's basename is a fallback in case the
