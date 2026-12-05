@@ -1937,8 +1937,8 @@ def test_modulo_header_path_unchanged_for_valid_signature(client: TestClient) ->
     assert engine.call_args.kwargs["github_signature_verified"] is False
 
 
-def test_modulo_headers_win_when_both_present_and_github_signature_valid(client: TestClient) -> None:
-    """A bad Modulo signature is never rescued by a valid GitHub signature."""
+def test_farna_control_headers_win_when_both_present_and_github_signature_valid(client: TestClient) -> None:
+    """A bad Farna Control signature is never rescued by a valid GitHub signature."""
     ts = int(time.time())
     resp, engine = _post_with_secret_trigger(
         client,
@@ -1953,7 +1953,7 @@ def test_modulo_headers_win_when_both_present_and_github_signature_valid(client:
     engine.assert_not_called()
 
 
-def test_modulo_timestamp_alone_does_not_fall_back_to_github_signature(client: TestClient) -> None:
+def test_farna_control_timestamp_alone_does_not_fall_back_to_github_signature(client: TestClient) -> None:
     resp, engine = _post_with_secret_trigger(
         client,
         {"X-Farna-Control-Timestamp": str(int(time.time())), "X-Hub-Signature-256": _gh_signature(_GH_BODY)},
