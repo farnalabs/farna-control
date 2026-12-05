@@ -191,6 +191,38 @@ def _backoff_seconds(attempt: int, delay_seconds: float) -> float:
     return delay_seconds * min(attempt, MAX_BACKOFF_MULTIPLIER)
 
 
+def _endpoint_error(result: EndpointResult, label: str) -> str | None:
+    """The message to record for one endpoint observation, or ``None``.
+
+    A recorded transport error takes precedence over an inferred 5xx message,
+    matching the order the caller reports them in.
+    """
+    if result.error is not None:
+        return result.error
+    if result.status is not None and result.status >= 500:
+        return f"{label} returned HTTP {result.status}"
+    return None
+
+
+def _record_endpoint_errors(errors: list[str], last_json: EndpointResult, last_simple: EndpointResult) -> None:
+    """Append any recordable error from each endpoint observation, JSON first."""
+    json_error = _endpoint_error(last_json, "json endpoint")
+    if json_error is not None:
+        errors.append(json_error)
+    simple_error = _endpoint_error(last_simple, "simple index")
+    if simple_error is not None:
+        errors.append(simple_error)
+
+
+def _both_endpoints_report_absent(last_json: EndpointResult, last_simple: EndpointResult) -> bool:
+    """True only when BOTH endpoints cleanly report the version absent.
+
+    JSON 404 with no error and simple 200 with no matching file is the only
+    conclusive absence; anything else (an error, a 5xx, an odd status) is not.
+    """
+    return last_json.status == 404 and last_json.error is None and last_simple.status == 200 and last_simple.error is None and not last_simple.files
+
+
 def determine_state(
     package: str,
     version: str,
@@ -217,21 +249,13 @@ def determine_state(
         last_simple = fetch_simple(package, version, timeout=timeout)
         if last_simple.files:
             return PublicationResult("PUBLISHED", last_simple.files, "simple", attempt, tuple(errors))
-        if last_json.error is not None:
-            errors.append(last_json.error)
-        elif last_json.status is not None and last_json.status >= 500:
-            errors.append(f"json endpoint returned HTTP {last_json.status}")
-        if last_simple.error is not None:
-            errors.append(last_simple.error)
-        elif last_simple.status is not None and last_simple.status >= 500:
-            errors.append(f"simple index returned HTTP {last_simple.status}")
+        _record_endpoint_errors(errors, last_json, last_simple)
         if attempt < attempts:
             sleep(_backoff_seconds(attempt, delay_seconds))
     # Never PUBLISHED. ABSENT needs the FINAL attempt to observe both endpoints
     # cleanly reporting absence: JSON 404 and simple 200 with no matching file.
     # Anything else (an error, a 5xx, an odd status) is UNKNOWN and fails closed.
-    both_absent = last_json.status == 404 and last_json.error is None and last_simple.status == 200 and last_simple.error is None and not last_simple.files
-    if both_absent:
+    if _both_endpoints_report_absent(last_json, last_simple):
         return PublicationResult("ABSENT", (), None, attempts, tuple(errors))
     return PublicationResult("UNKNOWN", (), None, attempts, tuple(errors))
 
