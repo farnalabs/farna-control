@@ -281,6 +281,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         # a real browser starts at most a handful of these per login.
         RateLimitRule(path_prefix="/api/v1/auth/oidc/", max_requests=60, window_s=60),
         RateLimitRule(path_prefix="/api/v1/auth/saml/", max_requests=60, window_s=60),
+        # FAR-3038: first-run setup status is anonymous and reads the account
+        # table on every call. Same 60/min/IP enumeration budget as the login
+        # page's pre-auth reads.
+        RateLimitRule(path_prefix="/api/v1/setup/status", max_requests=60, window_s=60),
     ]
 
     # PRD §7.18: HITL review actions — 20/min per user, AGGREGATE across

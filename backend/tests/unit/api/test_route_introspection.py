@@ -129,6 +129,10 @@ EXEMPT: dict[tuple[str, str], str] = {
     # viewer scoping are the gates; a permission tag would require the session
     # the endpoint exists to create.
     ("POST", "/api/v1/auth/demo"): "demo auto-login (mints the principal)",
+    # FAR-3038: first-run admin creation. No principal exists until it runs;
+    # the handler enforces a loopback-only client, a human-account-count
+    # 409 guard, the shared password policy and the auth rate limiter.
+    ("POST", "/api/v1/setup/admin"): "first-run admin creation (loopback-only, mints the principal)",
     # Composite templates: creation/update/delete/publish routes are now
     # permission-tagged (pipeline.*); only stateless detect-params remains exempt.
     ("POST", "/api/v1/composite-templates/detect-params"): "composite creation-only (ADR 3.6)",
@@ -238,6 +242,9 @@ READ_EXEMPT: dict[tuple[str, str], str] = {
     ("GET", "/api/v1/auth/saml/{provider_id}/login"): "pre-auth SAML login (no principal yet)",
     ("GET", "/api/v1/auth/saml/{provider_id}/metadata"): "pre-auth SAML metadata (no principal yet)",
     ("GET", "/api/v1/auth/sso/providers"): "pre-auth SSO discovery (login page)",
+    # FAR-3038: first-run setup status. Public by design so the SPA can route
+    # to /setup before any account exists; exposes only two booleans.
+    ("GET", "/api/v1/setup/status"): "first-run setup status (no principal yet)",
     # MCP OAuth consent: anonymous display context for a pending consent grant
     # (the caller has not authenticated yet); enforced against the pending
     # consent row's resolved org, never a session.

@@ -35,6 +35,16 @@
         />
       </div>
 
+      <Notice
+        v-if="setupHint"
+        variant="warning"
+        :title="$t('views.LoginView.setup_required_title')"
+        :message="$t('views.LoginView.setup_required_body')"
+        data-testid="login-setup-hint"
+      >
+        <code class="mt-2 block overflow-x-auto rounded bg-background/60 px-2 py-1 font-mono text-xs">farna-control users add you@example.com --admin</code>
+      </Notice>
+
       <div v-if="contextLoading || redirectingToOrg" class="text-center text-muted-foreground" data-testid="login-context-loading">
         {{ $t('common.loading') }}
       </div>
@@ -162,12 +172,14 @@ import { useMutation } from '../composables/useMutation'
 import { useLoginPrefs } from '../composables/useLoginPrefs'
 import { withTimeout } from '../lib/asyncUtils'
 import { setAccessToken } from '../lib/api/client'
+import { getCachedSetupStatus } from '../lib/api/setup'
 import { setMustChangePassword } from '../lib/mustChangePassword'
 import type { components } from '../lib/api/schema'
 import SsoBrandMark from '../components/SsoBrandMark.vue'
 import Input from '../components/ui/Input.vue'
 import LogoMark from '../components/LogoMark.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
+import Notice from '../components/shared/Notice.vue'
 import { normaliseSsoErrorCode, ssoErrorI18nKey } from '../lib/ssoError'
 
 interface SsoProviderInfo {
@@ -186,6 +198,15 @@ type OrgInfo = components['schemas']['OrgInfo']
 // --- Login preferences (last org slug + last-used method) ---
 const loginPrefs = useLoginPrefs()
 const lastUsedMethod = ref<string | null>(loginPrefs.getLastMethod())
+
+// --- First-run setup hint (FAR-3038) ---
+// The router guard has already fetched the status once for this tab and cached
+// it before this component mounted, so the hint is decided synchronously (no
+// extra pre-auth request and no shift of the existing login-context/SSO
+// fetch order). A non-loopback client cannot create the first admin from the
+// browser; it is shown the exact CLI fallback instead.
+const cachedSetup = getCachedSetupStatus()
+const setupHint = ref(cachedSetup?.requires_setup === true && cachedSetup.setup_allowed === false)
 
 // --- SSO callback error (FAR-1791) ---
 // The backend appends `?sso_error=<code>` to the login URL when an SSO

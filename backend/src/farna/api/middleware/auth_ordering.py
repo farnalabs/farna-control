@@ -160,6 +160,11 @@ PRE_AUTH_API_ROUTES: Final[tuple[PreAuthRoute, ...]] = (
     PreAuthRoute("POST", "/api/v1/auth/logout", "logout (httpOnly refresh cookie is the credential; nothing to authorise)"),
     PreAuthRoute("POST", "/api/v1/auth/saml/acs", "SAML assertion consumer service (IdP-authenticated via the assertion)"),
     PreAuthRoute("POST", "/api/v1/auth/saml/acs/{provider_id}", "SAML assertion consumer service (IdP-authenticated via the assertion)"),
+    # -- First-run setup (FAR-3038): no principal exists until the first admin
+    #    is created. The loopback + human-account-count guards are enforced in
+    #    the handlers, and the POST is rate-limited like login.
+    PreAuthRoute("GET", "/api/v1/setup/status", "first-run setup status (no principal yet)"),
+    PreAuthRoute("POST", "/api/v1/setup/admin", "first-run admin creation (no principal yet; loopback-only)"),
     # -- Public, tenant-free reads. Source: READ_EXEMPT + route docstrings.
     PreAuthRoute("GET", "/api/v1/connectors/types", "static connector-type catalogue (no tenant data)"),
     PreAuthRoute("GET", "/api/v1/deployment", "deploy-pipeline build verification (public by design; public-safe build ids only)"),

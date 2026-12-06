@@ -2811,6 +2811,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/setup/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Setup Status
+         * @description Public first-run flag: is an admin missing, and may this client create one?
+         */
+        get: operations["setup_status_api_v1_setup_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/setup/admin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create First Admin
+         * @description Create the first human admin. Loopback-only, rate-limited, one-shot.
+         *
+         *     The loopback check commits the successful response path only: no DB query
+         *     runs before a non-loopback caller is refused. Validation runs before the
+         *     account count so a malformed request never consumes the one-shot slot.
+         */
+        post: operations["create_first_admin_api_v1_setup_admin_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/teams/my": {
         parameters: {
             query?: never;
@@ -22879,6 +22923,37 @@ export interface components {
             /** Locale */
             locale?: string | null;
         };
+        /** SetupAdminRequest */
+        SetupAdminRequest: {
+            /** Email */
+            email: string;
+            /** Password */
+            password: string;
+            /** Display Name */
+            display_name?: string | null;
+        };
+        /** SetupAdminResponse */
+        SetupAdminResponse: {
+            /**
+             * Account Id
+             * Format: uuid
+             */
+            account_id: string;
+            /** Email */
+            email: string;
+            /**
+             * Organisation Id
+             * Format: uuid
+             */
+            organisation_id: string;
+        };
+        /** SetupStatusResponse */
+        SetupStatusResponse: {
+            /** Requires Setup */
+            requires_setup: boolean;
+            /** Setup Allowed */
+            setup_allowed: boolean;
+        };
         /** SkillCreate */
         SkillCreate: {
             /** Name */
@@ -31085,6 +31160,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ServiceAccountKeyResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    setup_status_api_v1_setup_status_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SetupStatusResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    create_first_admin_api_v1_setup_admin_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetupAdminRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SetupAdminResponse"];
                 };
             };
             /** @description Validation Error */

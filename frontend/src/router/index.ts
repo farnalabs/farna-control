@@ -9,6 +9,7 @@ import LoginView from '../views/LoginView.vue'
 import OrgLoginView from '../views/OrgLoginView.vue'
 import AuthCallbackView from '../views/AuthCallbackView.vue'
 import { resolveDemoEntry } from '../lib/api/demo'
+import { fetchSetupStatus } from '../lib/api/setup'
 import {
   decideRoleTierVisibility,
   hiddenSurfaceWarning,
@@ -119,6 +120,7 @@ const SystemMapsView = () => import('../views/SystemMapsView.vue')
 const SystemMapDetailView = () => import('../views/SystemMapDetailView.vue')
 const DeterminationView = () => import('../views/DeterminationView.vue')
 const LockedRouteView = () => import('../views/LockedRouteView.vue')
+const SetupView = () => import('../views/SetupView.vue')
 
 import { documentTitleFor } from './pageMeta'
 export { focusRouteContent } from './pageMeta'
@@ -131,6 +133,16 @@ const router = createRouter({
       path: '/login',
       name: 'login',
       component: LoginView,
+    },
+    {
+      // FAR-3038: first-run admin setup. Public by design — there is no
+      // account yet. The guard sends an anonymous bootstrap here only when
+      // GET /api/v1/setup/status says setup is required AND this client is
+      // loopback; otherwise it lands on /login.
+      path: '/setup',
+      name: 'setup',
+      component: SetupView,
+      meta: { public: true, breadcrumb: 'Set up' },
     },
     {
       // Per-org login (FAR-863): bookmarkable, deep-linkable, refresh-safe.
@@ -1019,6 +1031,20 @@ export function noteNavigationStarted(to: { fullPath: string }): void {
   _chunkRetryTarget = to.fullPath
 }
 
+/**
+ * FAR-3038: where an anonymous browser should go on a fresh install.
+ *
+ * Returns the setup route when no human account exists and this client may
+ * create one (loopback), else null so the caller keeps its normal login
+ * destination. A non-loopback client sees the login page's CLI hint instead.
+ * The status read is cached by `lib/api/setup`, so this costs one request per
+ * tab, not one per navigation.
+ */
+async function setupRedirectForAnonymous(): Promise<GuardDenial | null> {
+  const status = await fetchSetupStatus()
+  return status.requires_setup && status.setup_allowed ? { name: 'setup' } : null
+}
+
 export async function routeTierGuard(to: RouteLocationTarget) {
   noteNavigationStarted(to)
   try {
@@ -1042,10 +1068,31 @@ export async function routeTierGuard(to: RouteLocationTarget) {
     hydrateManifestMeta(to)
 
     const token = getAccessToken()
+    // FAR-3038: first-run setup is public and must be resolved before the
+    // generic public-route pass-through. An already-authenticated visitor goes
+    // to the dashboard; an instance that no longer needs setup (or whose client
+    // is not loopback) goes to the login page.
+    if (to.name === 'setup') {
+      if (token) return { name: 'dashboard' }
+      const status = await fetchSetupStatus()
+      if (!status.requires_setup || !status.setup_allowed) return { name: 'login' }
+      return true
+    }
     if (to.meta?.public) return true
     if ((to.name === 'login' || to.name === 'org-login') && token) return { name: 'dashboard' }
-    if (to.name === 'login' || to.name === 'org-login') return true // login page without token — allowed
-    if (!token) return { name: 'login' }
+    if (to.name === 'login' || to.name === 'org-login') {
+      // A fresh install has no account to sign in with; send the operator to
+      // the setup screen instead of a login form that can only 401. This only
+      // redirects when the server says this client may create the admin.
+      const setupRedirect = await setupRedirectForAnonymous()
+      if (setupRedirect) return setupRedirect
+      return true // login page without token — allowed
+    }
+    if (!token) {
+      const setupRedirect = await setupRedirectForAnonymous()
+      if (setupRedirect) return setupRedirect
+      return { name: 'login' }
+    }
 
     // FAR-2665: the plan/flags payload must resolve before the FIRST
     // authenticated navigation completes when there is no persisted layout to
