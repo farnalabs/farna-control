@@ -34,6 +34,7 @@
             type="email"
             autocomplete="email"
             required
+            :aria-label="$t('views.SetupView.email_label')"
             data-testid="setup-email"
             class="w-full px-3 py-2 border border-input bg-background rounded-lg text-sm"
           />
@@ -50,6 +51,7 @@
             v-model="displayName"
             type="text"
             autocomplete="name"
+            :aria-label="$t('views.SetupView.display_name_label')"
             data-testid="setup-display-name"
             class="w-full px-3 py-2 border border-input bg-background rounded-lg text-sm"
           />
@@ -67,6 +69,7 @@
             type="password"
             autocomplete="new-password"
             required
+            :aria-label="$t('views.SetupView.password_label')"
             data-testid="setup-password"
             class="w-full px-3 py-2 border border-input bg-background rounded-lg text-sm"
           />
@@ -85,6 +88,7 @@
             autocomplete="new-password"
             required
             aria-describedby="setup-requirements"
+            :aria-label="$t('views.SetupView.confirm_label')"
             data-testid="setup-confirm"
             class="w-full px-3 py-2 border border-input bg-background rounded-lg text-sm"
           />
