@@ -13,6 +13,7 @@ import http.client
 import http.server
 import json
 import subprocess
+import sys
 import threading
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,16 @@ from farna.launcher.app_launch import (
     read_api_port,
     show_failure_dialog,
     show_starting_notification,
+)
+
+# The macOS Finder-launch path is POSIX/macOS-specific: it uses ``os.getuid``,
+# POSIX path semantics for ``/Volumes/...`` and the launcher secrets file, which
+# refuses Windows (TODO(P3) ACL seam). Skip the whole module on Windows so a
+# Windows dev box can commit this file; Linux CI still runs every test for real
+# (the same pattern the launcher's other POSIX-only suites use).
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the macOS Finder launch path uses os.getuid, POSIX paths and the POSIX-only secrets file (TODO(P3))",
 )
 
 DATA_DIR_NAME = "Farna Control"
@@ -465,7 +476,7 @@ def test_probe_ready_treats_a_connection_error_as_not_ready(monkeypatch: pytest.
         def close(self) -> None:
             return None
 
-    monkeypatch.setattr(app_launch.http.client, "HTTPConnection", _RefusingConnection)
+    monkeypatch.setattr(http.client, "HTTPConnection", _RefusingConnection)
 
     assert probe_ready(18000) is False
 
@@ -481,7 +492,7 @@ def test_probe_ready_treats_a_protocol_error_as_not_ready(monkeypatch: pytest.Mo
         def close(self) -> None:
             return None
 
-    monkeypatch.setattr(app_launch.http.client, "HTTPConnection", _BadProtocol)
+    monkeypatch.setattr(http.client, "HTTPConnection", _BadProtocol)
 
     assert probe_ready(18000) is False
 
@@ -493,6 +504,7 @@ def test_probe_ready_treats_a_protocol_error_as_not_ready(monkeypatch: pytest.Mo
 
 def test_open_url_uses_the_default_opener(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[list[str]] = []
+    monkeypatch.setattr(sys, "platform", "darwin")  # the macOS Finder default opener
     monkeypatch.delenv("FARNA_CONTROL_OPEN_COMMAND", raising=False)
     monkeypatch.setattr(
         app_launch.subprocess,
@@ -530,6 +542,7 @@ def test_open_url_reports_a_missing_opener(monkeypatch: pytest.MonkeyPatch) -> N
     def refuse(argv: list[str], check: bool, timeout: float) -> subprocess.CompletedProcess[str]:
         raise OSError("no opener")
 
+    monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.delenv("FARNA_CONTROL_OPEN_COMMAND", raising=False)
     monkeypatch.setattr(app_launch.subprocess, "run", refuse)
 
@@ -538,6 +551,7 @@ def test_open_url_reports_a_missing_opener(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_open_url_rejects_a_nonzero_exit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.delenv("FARNA_CONTROL_OPEN_COMMAND", raising=False)
     monkeypatch.setattr(
         app_launch.subprocess,
@@ -553,6 +567,7 @@ def test_open_url_reports_a_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     def slow(argv: list[str], check: bool, timeout: float) -> subprocess.CompletedProcess[str]:
         raise subprocess.TimeoutExpired(cmd=argv, timeout=timeout)
 
+    monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.delenv("FARNA_CONTROL_OPEN_COMMAND", raising=False)
     monkeypatch.setattr(app_launch.subprocess, "run", slow)
 
