@@ -283,6 +283,33 @@ class TestReadiness:
         assert body["status"] == "ok"
         assert body["checks"]["dispatcher_reconcile"]["status"] == "degraded"
 
+    def test_healthz_ready_break_glass_degraded_stays_advisory(self, client: TestClient) -> None:
+        """Break-glass watchdog exposure is ADVISORY: a degraded reading is
+        reported in the body but never contributes to the readiness aggregate,
+        so it cannot flip /healthz/ready to 503 and gate a deploy."""
+        with (
+            patch("farna.api.routes.health._check_database", AsyncMock(return_value=_ok_check("database"))),
+            patch("farna.api.routes.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
+            patch("farna.api.routes.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
+            patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
+            patch("farna.api.routes.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
+            patch("farna.api.routes.health._check_saq_workers", AsyncMock(return_value=_ok_check("saq_workers"))),
+            patch("farna.api.routes.health._check_system_crons", AsyncMock(return_value=_ok_check("system_crons"))),
+            patch(
+                "farna.api.routes.health._check_dispatcher_reconcile",
+                AsyncMock(return_value=_ok_check("dispatcher_reconcile")),
+            ),
+            patch(
+                "farna.api.routes.health._check_break_glass",
+                return_value=_degraded_check("break-glass URL configured without a secret"),
+            ),
+        ):
+            resp = client.get("/healthz/ready")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["status"] == "ok"
+        assert body["checks"]["break_glass"]["status"] == "degraded"
+
 
 class TestHttpTimeout:
     def test_healthz_ready_with_timeout_check(self, client: TestClient) -> None:
