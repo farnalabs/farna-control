@@ -67,9 +67,16 @@ if [[ -n "$EXPECTED_ARCH" && "$HOST_ARCH" != "$EXPECTED_ARCH" ]]; then
 fi
 MOUNT=$(mktemp -d)
 MOUNT_ATTACHED=0
+# The atomic-swap staging/backup paths are set once INSTALL_ROOT is known; the
+# EXIT trap removes a staged copy left behind by any failure before the swap.
+STAGED_TARGET=""
+BACKUP_TARGET=""
 cleanup() {
   local status=$?
   set +e
+  if [[ -n "${STAGED_TARGET:-}" && -e "$STAGED_TARGET" ]]; then
+    rm -rf "$STAGED_TARGET" 2>/dev/null || echo "ERROR: cleanup could not remove the staged app ${STAGED_TARGET}" >&2
+  fi
   if [[ "$MOUNT_ATTACHED" -eq 1 ]]; then
     detach_status=1
     for _attempt in 1 2 3; do
@@ -185,17 +192,39 @@ if [[ "$agent_stopped" -ne 1 ]]; then
   echo "       /bin/launchctl bootout gui/$(id -u)/$LAUNCHD_LABEL" >&2
   exit 1
 fi
-rm -rf "$TARGET"
+# FAR-3040: an atomic in-place binary swap must eventually take a pre-upgrade
+# database snapshot like the Linux installer; that gap is tracked separately and
+# is NOT implemented here.
+#
+# Stage the mounted app beside the install target and prove the copy's seal
+# BEFORE touching the working bundle. A future same-name upgrade must never
+# destroy the only working install when the copy or codesign verify fails.
+STAGED_TARGET="$INSTALL_ROOT/.FarnaControl.app.new.$$"
+BACKUP_TARGET="$INSTALL_ROOT/.FarnaControl.app.previous.$$"
+rm -rf "$STAGED_TARGET" "$BACKUP_TARGET"
 # ditto preserves the signature-relevant metadata (extended attributes,
 # resource forks, timestamps) that `cp -R` can drop, which breaks the seal of a
 # signed app. This is the macOS-recommended way to copy a signed bundle.
-/usr/bin/ditto "$APP" "$TARGET"
-# Prove the copy kept the seal BEFORE launchd can start anything: a broken copy
-# is an install-time failure naming the installed app, not a first-run codesign
-# failure that is hard to attribute.
-if ! codesign --verify --deep --strict "$TARGET"; then
-  echo "ERROR: the installed app failed code-signature verification after copy: $TARGET" >&2
-  echo "       the installer copy is broken; re-run the installer from the DMG" >&2
+/usr/bin/ditto "$APP" "$STAGED_TARGET"
+# Prove the staged copy kept the seal BEFORE launchd can start anything: a
+# broken copy is an install-time failure that leaves the working bundle intact.
+if ! codesign --verify --deep --strict "$STAGED_TARGET"; then
+  echo "ERROR: the staged app failed code-signature verification: $STAGED_TARGET" >&2
+  echo "       the installer copy is broken; the installed app was not touched; re-run from the DMG" >&2
+  exit 1
+fi
+# Swap atomically: move the working bundle aside, move the verified staged copy
+# into place, and restore the old bundle if that move fails.
+had_target=0
+if [[ -e "$TARGET" || -L "$TARGET" ]]; then
+  mv "$TARGET" "$BACKUP_TARGET"
+  had_target=1
+fi
+if ! mv "$STAGED_TARGET" "$TARGET"; then
+  if [[ "$had_target" -eq 1 ]] && ! mv "$BACKUP_TARGET" "$TARGET"; then
+    echo "ERROR: could not restore the previous app from $BACKUP_TARGET" >&2
+  fi
+  echo "ERROR: could not move the verified app into place: $TARGET" >&2
   exit 1
 fi
 # FAR-3037: retire the old display-name bundle ONLY after the new bundle
@@ -315,7 +344,17 @@ for _attempt in 1 2 3; do
   fi
   [[ "$_attempt" -lt 3 ]] && sleep 1
 done
-[[ "$load_ok" -eq 1 ]] || { echo "ERROR: could not load the Farna Control LaunchAgent after 3 attempts" >&2; exit 1; }
+[[ "$load_ok" -eq 1 ]] || {
+  echo "ERROR: could not load the Farna Control LaunchAgent after 3 attempts" >&2
+  if [[ -n "${BACKUP_TARGET:-}" && -e "$BACKUP_TARGET" ]]; then
+    echo "       the previous app is preserved at: $BACKUP_TARGET" >&2
+  fi
+  exit 1
+}
+# The new agent loaded, so the previous bundle is no longer needed.
+if [[ -n "${BACKUP_TARGET:-}" && -e "$BACKUP_TARGET" ]]; then
+  rm -rf "$BACKUP_TARGET"
+fi
 # FAR-3037: open the UI once the service is ready. The 0.4.2 `open` command
 # does NOT wait for readiness, so poll /healthz/ready here with a bounded budget
 # (120s) before invoking it. Opt out with --no-open or FARNA_CONTROL_NO_OPEN=1

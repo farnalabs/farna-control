@@ -27,6 +27,8 @@ service or open a window.
 
 from __future__ import annotations
 
+import http.client
+import json
 import os
 import plistlib
 import shutil
@@ -37,7 +39,14 @@ from collections.abc import Callable
 from pathlib import Path
 
 from farna.launcher.env_contract import DATA_DIR_ENV, read_env
-from farna.launcher.ui import COMMAND_TIMEOUT_SECONDS, LaunchError, open_url, probe_ready, read_api_port
+from farna.launcher.ui import (
+    COMMAND_TIMEOUT_SECONDS,
+    PROBE_TIMEOUT_SECONDS,
+    LaunchError,
+    open_url,
+    probe_ready,
+    read_api_port,
+)
 
 __all__ = ["main"]
 
@@ -51,15 +60,18 @@ LAUNCHCTL = "/bin/launchctl"
 BUNDLE_LAUNCHER_RELATIVE_PATH = Path("Contents") / "MacOS" / "FarnaControl"
 #: Body of the macOS notification shown while the service starts.
 STARTING_NOTIFICATION_MESSAGE = "Starting Farna Control. The first run can take a minute."
+#: Unauthenticated deployment endpoint that reports the RUNNING build version.
+DEPLOYMENT_PATH = "/api/v1/deployment"
 
 HealthProbe = Callable[[int], bool]
 UnloadAgent = Callable[[Path], None]
 IsLoaded = Callable[[], bool]
 MovePath = Callable[[Path, Path], None]
 Notify = Callable[[], None]
-#: Reads an app version from either an app root (current bundle) or a LaunchAgent
-#: plist path (installed bundle); returns ``None`` when it cannot be read.
+#: Reads an app version from an app root; returns ``None`` when it cannot be read.
 VersionReader = Callable[[Path], str | None]
+#: Reads the version the LIVE service reports on *port*; ``None`` when unreadable.
+RunningVersionReader = Callable[[int], str | None]
 
 
 def bundle_root_from_env() -> Path:
@@ -122,29 +134,34 @@ def app_bundle_version(app_root: Path) -> str | None:
     return None
 
 
-def installed_agent_version(plist_path: Path) -> str | None:
-    """Return the app version the installed LaunchAgent runs, or ``None``.
+def running_service_version(port: int, *, timeout: float = PROBE_TIMEOUT_SECONDS) -> str | None:
+    """Return the version the LIVE service reports on *port*, or ``None``.
 
-    Reads ``ProgramArguments[0]`` from the plist, resolves the enclosing app
-    bundle and returns its ``CFBundleShortVersionString``. Any failure returns
-    ``None`` so :func:`_ensure_service` fails closed and reinstalls.
+    FAR-3037: the LaunchAgent plist alone cannot prove which build is running.
+    An in-place same-path replacement rewrites the on-disk ``Info.plist`` while
+    the old supervisor keeps serving, so the only trustworthy answer comes from
+    the running process. Uses ``http.client`` for the same reason as
+    :func:`probe_ready`: ``urllib`` honours proxy settings that can divert a
+    loopback request. Any transport, status, JSON or shape failure returns
+    ``None`` so the caller fails closed and reinstalls.
     """
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
-        with plist_path.open("rb") as handle:
-            payload = plistlib.load(handle)
-    except (OSError, ValueError):
+        connection.request("GET", DEPLOYMENT_PATH)
+        response = connection.getresponse()
+        if not 200 <= response.status < 300:
+            return None
+        payload = json.loads(response.read())
+    except (OSError, http.client.HTTPException, ValueError):
         return None
+    finally:
+        connection.close()
     if not isinstance(payload, dict):
         return None
-    arguments = payload.get("ProgramArguments")
-    if not isinstance(arguments, list) or not arguments:
-        return None
-    try:
-        executable = Path(str(arguments[0]))
-        app_root = app_root_for_launcher(executable)
-    except (IndexError, OSError):
-        return None
-    return app_bundle_version(app_root)
+    version = payload.get("version")
+    if isinstance(version, str) and version:
+        return version
+    return None
 
 
 def ensure_application_location(bundle_root: Path) -> None:
@@ -385,28 +402,29 @@ def _ensure_service(
     probe: HealthProbe | None,
     installer: Callable[..., object] | None,
     notify: Notify | None,
-    installed_version: VersionReader | None = None,
+    running_version: RunningVersionReader | None = None,
     current_version: VersionReader | None = None,
 ) -> None:
     """Start the LaunchAgent unless the CURRENT app version is already healthy.
 
     FAR-3037: a healthy service is not proof the app was upgraded. Dragging a
-    newer bundle into place and opening it used to keep the OLD service (the
-    plist still pointed at the old bundle). When the running service's version
-    differs from this bundle's version — or either version cannot be read — post
+    newer bundle into place and opening it used to keep the OLD service, and an
+    in-place same-path replacement rewrites the on-disk ``Info.plist`` so only
+    the RUNNING process can report which build it serves. When the live version
+    differs from this bundle's version — or either side cannot be read — post
     the starting notification and reinstall the LaunchAgent against the current
     launcher so :func:`_open_when_ready` waits for the new service.
     """
     probe = probe if probe is not None else probe_ready
     installer = installer if installer is not None else install_launch_agent
     notify = notify if notify is not None else show_starting_notification
-    installed_version = installed_version if installed_version is not None else installed_agent_version
+    running_version = running_version if running_version is not None else running_service_version
     current_version = current_version if current_version is not None else app_bundle_version
     initial_port = read_api_port(data_dir)
     if initial_port is not None and probe(initial_port):
-        running_version = installed_version(default_launchd_plist_path())
-        this_version = current_version(app_root_for_launcher(launcher))
-        if running_version is not None and this_version is not None and running_version == this_version:
+        live_version = running_version(initial_port)
+        on_disk_version = current_version(app_root_for_launcher(launcher))
+        if live_version is not None and on_disk_version is not None and live_version == on_disk_version:
             return
     notify()
     try:
@@ -458,7 +476,7 @@ def main(
     opener: Callable[[int], None] | None = None,
     dialog: Callable[[str], None] | None = None,
     migrate: Callable[[Path], None] | None = None,
-    installed_version: VersionReader | None = None,
+    running_version: RunningVersionReader | None = None,
     current_version: VersionReader | None = None,
     timeout: float = STARTUP_TIMEOUT_SECONDS,
     interval: float = POLL_INTERVAL_SECONDS,
@@ -473,7 +491,7 @@ def main(
         resolved_data_dir, explicit_data_dir = _resolve_data_dir(data_dir)
         launcher = _resolve_launcher()
         _prepare_data_dir(resolved_data_dir, explicit_data_dir, migrate)
-        _ensure_service(launcher, resolved_data_dir, probe, installer, notify, installed_version, current_version)
+        _ensure_service(launcher, resolved_data_dir, probe, installer, notify, running_version, current_version)
         _open_when_ready(
             resolved_data_dir,
             probe=probe,

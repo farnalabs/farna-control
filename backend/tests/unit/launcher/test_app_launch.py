@@ -31,12 +31,12 @@ from farna.launcher.app_launch import (
     app_root_for_launcher,
     bundle_launcher,
     bundle_root_from_env,
-    installed_agent_version,
     main,
     migrate_legacy_data_dir,
     open_url,
     probe_ready,
     read_api_port,
+    running_service_version,
     show_failure_dialog,
     show_starting_notification,
 )
@@ -109,6 +109,9 @@ def app_bundle(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
         )
     )
     monkeypatch.setattr(app_launch, "default_launchd_plist_path", lambda: agent)
+    # The default live-version seam would hit the seeded port; the app_bundle
+    # fixture models a healthy service already serving this bundle's version.
+    monkeypatch.setattr(app_launch, "running_service_version", lambda _port: APP_VERSION)
     monkeypatch.setenv("FARNA_CONTROL_FRONTEND_DIST", str(bundle / "frontend-dist"))
     monkeypatch.setenv("FARNA_CONTROL_BUNDLED_BIN_DIR", str(bundle / "bin"))
     return app
@@ -126,16 +129,18 @@ def _successful_install() -> service_module.ServiceInstallResult:
 
 
 class _Server:
-    """A real loopback HTTP server for the readiness probe tests."""
+    """A real loopback HTTP server for the readiness and version tests."""
 
-    def __init__(self, status: int) -> None:
+    def __init__(self, status: int, body: bytes = b"") -> None:
         handler_status = status
+        handler_body = body
 
         class _Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 self.send_response(handler_status)
-                self.send_header("Content-Length", "0")
+                self.send_header("Content-Length", str(len(handler_body)))
                 self.end_headers()
+                self.wfile.write(handler_body)
 
             def log_message(self, *args: object) -> None:
                 return
@@ -481,44 +486,36 @@ def test_app_bundle_version_is_none_for_an_unusable_stamp(tmp_path: Path, payloa
     assert app_bundle_version(app) is None
 
 
-@pytest.mark.parametrize("payload", [plistlib.dumps([]), plistlib.dumps(["a"])])
-def test_installed_agent_version_is_none_for_a_non_dict_plist(tmp_path: Path, payload: bytes) -> None:
-    plist = tmp_path / "agent.plist"
-    plist.write_bytes(payload)
-
-    assert installed_agent_version(plist) is None
-
-
-def test_installed_agent_version_reads_the_program_bundle(app_bundle: Path, tmp_path: Path) -> None:
-    plist = tmp_path / "agent.plist"
-    plist.write_bytes(
-        plistlib.dumps(
-            {"Label": service_module.LAUNCHD_LABEL, "ProgramArguments": [str(bundle_launcher(app_bundle)), "start"]},
-            fmt=plistlib.FMT_XML,
-        )
-    )
-
-    assert installed_agent_version(plist) == APP_VERSION
+def test_running_service_version_reads_the_deployment_endpoint() -> None:
+    body = json.dumps({"version": APP_VERSION, "git_sha": "abc"}).encode("utf-8")
+    server = _Server(200, body)
+    try:
+        assert running_service_version(server.port) == APP_VERSION
+    finally:
+        server.stop()
 
 
 @pytest.mark.parametrize(
-    "payload",
+    ("status", "body"),
     [
-        b"not a plist",
-        plistlib.dumps({"Label": service_module.LAUNCHD_LABEL}),
-        plistlib.dumps({"ProgramArguments": []}),
-        plistlib.dumps({"ProgramArguments": ["FarnaControl"]}),
+        pytest.param(500, json.dumps({"version": APP_VERSION}).encode("utf-8"), id="non-2xx"),
+        pytest.param(200, b"not json", id="invalid-json"),
+        pytest.param(200, b'["not", "a", "dict"]', id="non-dict"),
+        pytest.param(200, b"{}", id="missing-version"),
+        pytest.param(200, b'{"version": ""}', id="empty-version"),
+        pytest.param(200, b'{"version": 42}', id="non-string-version"),
     ],
 )
-def test_installed_agent_version_fails_closed_on_an_unreadable_plist(tmp_path: Path, payload: bytes) -> None:
-    plist = tmp_path / "agent.plist"
-    plist.write_bytes(payload)
+def test_running_service_version_fails_closed(status: int, body: bytes) -> None:
+    server = _Server(status, body)
+    try:
+        assert running_service_version(server.port) is None
+    finally:
+        server.stop()
 
-    assert installed_agent_version(plist) is None
 
-
-def test_installed_agent_version_missing_plist_is_none(tmp_path: Path) -> None:
-    assert installed_agent_version(tmp_path / "absent.plist") is None
+def test_running_service_version_returns_none_on_a_connection_error() -> None:
+    assert running_service_version(1) is None
 
 
 @requires_posix
@@ -527,6 +524,7 @@ def test_ensure_service_same_version_keeps_the_healthy_service(app_bundle: Path,
     _seed_launcher_state(data_dir, 18201)
     installed: list[dict[str, Any]] = []
     notifications: list[str] = []
+    probed_ports: list[int] = []
 
     app_launch._ensure_service(
         bundle_launcher(app_bundle),
@@ -534,16 +532,18 @@ def test_ensure_service_same_version_keeps_the_healthy_service(app_bundle: Path,
         probe=lambda port: True,
         installer=lambda **kwargs: installed.append(kwargs),
         notify=lambda: notifications.append("notify"),
-        installed_version=lambda _plist: APP_VERSION,
+        running_version=lambda port: probed_ports.append(port) or APP_VERSION,
         current_version=lambda _root: APP_VERSION,
     )
 
     assert not installed
     assert not notifications
+    assert probed_ports == [18201]
 
 
 @requires_posix
-def test_ensure_service_different_version_reinstalls(app_bundle: Path, tmp_path: Path) -> None:
+def test_ensure_service_live_version_older_than_the_on_disk_bundle_reinstalls(app_bundle: Path, tmp_path: Path) -> None:
+    """Same-path replacement: the LIVE service is old while the bundle on disk is new."""
     data_dir = tmp_path / "data"
     _seed_launcher_state(data_dir, 18202)
     events: list[str] = []
@@ -554,7 +554,7 @@ def test_ensure_service_different_version_reinstalls(app_bundle: Path, tmp_path:
         probe=lambda port: True,
         installer=lambda **kwargs: events.append(f"install:{kwargs['executable']}"),
         notify=lambda: events.append("notify"),
-        installed_version=lambda _plist: "0.4.1",
+        running_version=lambda _port: "0.4.1",
         current_version=lambda _root: APP_VERSION,
     )
 
@@ -562,7 +562,7 @@ def test_ensure_service_different_version_reinstalls(app_bundle: Path, tmp_path:
 
 
 @requires_posix
-def test_ensure_service_missing_installed_plist_reinstalls(app_bundle: Path, tmp_path: Path) -> None:
+def test_ensure_service_unreadable_live_version_reinstalls(app_bundle: Path, tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     _seed_launcher_state(data_dir, 18203)
     installed: list[dict[str, Any]] = []
@@ -573,7 +573,7 @@ def test_ensure_service_missing_installed_plist_reinstalls(app_bundle: Path, tmp
         probe=lambda port: True,
         installer=lambda **kwargs: installed.append(kwargs),
         notify=lambda: None,
-        installed_version=lambda _plist: None,
+        running_version=lambda _port: None,
         current_version=lambda _root: APP_VERSION,
     )
 
@@ -593,7 +593,7 @@ def test_ensure_service_unknown_current_version_reinstalls(app_bundle: Path, tmp
         probe=lambda port: True,
         installer=lambda **kwargs: installed.append(kwargs),
         notify=lambda: None,
-        installed_version=lambda _plist: APP_VERSION,
+        running_version=lambda _port: APP_VERSION,
         current_version=lambda _root: None,
     )
 
@@ -612,7 +612,7 @@ def test_ensure_service_unhealthy_reinstalls_without_reading_versions(app_bundle
         probe=lambda port: False,
         installer=lambda **kwargs: installed.append(kwargs),
         notify=lambda: None,
-        installed_version=lambda _plist: pytest.fail("must not read the version when unhealthy"),
+        running_version=lambda _port: pytest.fail("must not read the version when unhealthy"),
         current_version=lambda _root: pytest.fail("must not read the version when unhealthy"),
     )
 
@@ -937,7 +937,7 @@ def test_main_upgrades_a_healthy_but_older_service(app_bundle: Path, tmp_path: P
         notify=lambda: None,
         opener=opened.append,
         dialog=lambda message: None,
-        installed_version=lambda _plist: "0.4.1",
+        running_version=lambda _port: "0.4.1",
         current_version=lambda _root: APP_VERSION,
     )
 
