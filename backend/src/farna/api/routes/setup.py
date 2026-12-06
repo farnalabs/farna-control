@@ -11,9 +11,15 @@ Security posture (deliberately narrow):
 * ``GET /status`` is public so the SPA can decide whether to route to the setup
   screen. It exposes only two booleans.
 * ``POST /admin`` is allowed ONLY when the request client is loopback
-  (``127.0.0.0/8`` or ``::1``). Behind a reverse proxy the client is the proxy,
-  so the request is refused with 403 and the operator uses the CLI/seed path.
-  The loopback check fails CLOSED: a non-IP host is not a loopback.
+  (``127.0.0.0/8``, IPv4-mapped loopback, or ``::1``). Behind a reverse proxy
+  the client is the proxy, so the request is refused with 403 and the operator
+  uses the CLI/seed path. The loopback check fails CLOSED: a non-IP host is not
+  a loopback, and any forwarding header routes the request to the proxy path.
+* Because the route is CSRF-exempt, a cross-site browser request is also
+  refused: an ``Origin`` header must name a local http origin
+  (``127.0.0.1``/``localhost``/``[::1]``), and when ``Origin`` is absent a
+  ``Sec-Fetch-Site`` header must be ``same-origin``/``none``. A non-browser
+  caller (curl/CLI) sends neither and still needs the loopback peer.
 * The endpoint reuses the ``farna-control users add`` creation path
   (``ensure_default_organisation`` + ``seed_modulo_user`` from ``db/seed.py``)
   and escalates the membership to ``admin`` exactly like the CLI, so there is
@@ -35,6 +41,7 @@ import logging
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
@@ -50,6 +57,7 @@ from farna.core.audit_coverage import audited_system, bind_audit_org
 from farna.core.rate_limiter import AuthRateLimiter
 from farna.db.models.account import KIND_HUMAN, Account
 from farna.db.models.org_membership import OrgMembership
+from farna.db.rls import set_rls_org
 from farna.db.seed import (
     append_user_grant_audit,
     ensure_default_organisation,
@@ -97,17 +105,21 @@ class SetupAdminResponse(BaseModel):
 def is_loopback_host(host: str | None) -> bool:
     """Whether ``host`` is a loopback address, failing closed on anything else.
 
-    ``ipaddress`` is the single source of truth (``127.0.0.0/8`` and ``::1``).
-    A hostname, a forwarded-for chain, an empty string or ``None`` is not a
-    loopback client: every one answers ``False`` so a misconfigured proxy can
-    never expose first-run account creation.
+    ``ipaddress`` is the single source of truth. IPv4-mapped IPv6 addresses
+    (``::ffff:127.0.0.1``) are unwrapped first: a dual-stack bind reports the
+    genuine local browser that way. A hostname, a forwarded-for chain, an empty
+    string or ``None`` is not a loopback client: every one answers ``False`` so
+    a misconfigured proxy can never expose first-run account creation.
     """
     if not host:
         return False
     try:
-        return ipaddress.ip_address(host).is_loopback
+        address = ipaddress.ip_address(host)
     except ValueError:
         return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return address.is_loopback
 
 
 def _client_ip(request: Request) -> str:
@@ -135,6 +147,31 @@ def _is_direct_loopback_client(request: Request) -> bool:
     return is_loopback_host(_client_ip(request))
 
 
+#: The local-only browser origins the setup screen is served from. http only:
+#: the native install and the dev frontend both use plain http on loopback.
+_LOCAL_BROWSER_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_FIRST_PARTY_FETCH_SITES = frozenset({"same-origin", "none"})
+
+
+def _is_allowed_browser_request(request: Request) -> bool:
+    """Reject a cross-site browser request to the CSRF-exempt setup endpoints.
+
+    A malicious page on the local machine can reach ``127.0.0.1`` and would look
+    like a loopback client. Browser provenance is the discriminator: an
+    ``Origin`` header must name a local http origin, and when there is no
+    ``Origin`` a ``Sec-Fetch-Site`` header must be first-party. A non-browser
+    client sends neither header and is allowed through to the peer check.
+    """
+    origin = request.headers.get("origin")
+    if origin:
+        parsed = urlsplit(origin)
+        return parsed.scheme == "http" and parsed.hostname in _LOCAL_BROWSER_HOSTS and parsed.username is None and parsed.password is None
+    fetch_site = request.headers.get("sec-fetch-site")
+    if fetch_site:
+        return fetch_site.strip().lower() in _FIRST_PARTY_FETCH_SITES
+    return True
+
+
 async def _human_account_count(session: AsyncSession) -> int:
     """Count human principals only — service accounts never suppress setup."""
     result = await session.execute(select(func.count()).select_from(Account).where(Account.kind == KIND_HUMAN))
@@ -144,12 +181,15 @@ async def _human_account_count(session: AsyncSession) -> int:
 def _is_valid_email(email: str) -> bool:
     """A linear, backtracking-free email shape check.
 
-    Exactly one ``@``, a non-empty local part with no whitespace, and a
-    non-empty domain that contains a dot but does not start or end with one.
+    Exactly one ``@``, a non-empty local part with no whitespace or colon, and
+    a non-empty domain that contains a dot but does not start or end with one.
     This is deliberately not RFC-5322: it only rejects unusable input with the
-    endpoint's 400 contract, without a super-linear regex.
+    endpoint's 400 contract, without a super-linear regex. A colon is refused
+    because the shared seeder splits ``email:password`` on the first colon.
     """
     if email.count(_LABEL_AT) != 1 or any(character.isspace() for character in email):
+        return False
+    if ":" in email:
         return False
     local_part, _, domain = email.partition(_LABEL_AT)
     if not local_part or not domain or "." not in domain:
@@ -214,6 +254,12 @@ async def _create_first_admin(
     The caller owns the transaction and the advisory lock.
     """
     org, _created = await ensure_default_organisation(session)
+    # Bind the seeding org before the membership insert/read. This endpoint runs
+    # as the non-BYPASSRLS app role with no request auth context, and
+    # ``org_memberships`` no longer carries a fail-open NULL arm (ADR 070 §2,
+    # migration 0367), so without this the membership INSERT fails RLS WITH
+    # CHECK. Mirrors ``cli/users.py::_add_user`` and the boot seeder.
+    await set_rls_org(session, org.id)
     await seed_modulo_user(session, org, f"{email}:{password}")
 
     account = (await session.execute(select(Account).where(Account.email == email))).scalar_one()
@@ -261,7 +307,7 @@ async def setup_status(
     requires_setup = await _human_account_count(session) == 0
     return SetupStatusResponse(
         requires_setup=requires_setup,
-        setup_allowed=_is_direct_loopback_client(request),
+        setup_allowed=_is_direct_loopback_client(request) and _is_allowed_browser_request(request),
     )
 
 
@@ -284,7 +330,7 @@ async def create_first_admin(
     account count so a malformed request never consumes the one-shot slot.
     """
     ip = _client_ip(request)
-    if not _is_direct_loopback_client(request):
+    if not _is_direct_loopback_client(request) or not _is_allowed_browser_request(request):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_MSG_NOT_SETUP)
 
     limiter = get_auth_rate_limiter(settings)

@@ -25,6 +25,7 @@ from fastapi import FastAPI
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+from starlette.requests import Request as StarletteRequest
 
 from farna.api.dependencies import get_db_session
 from farna.api.routes import setup as setup_routes
@@ -135,11 +136,24 @@ def _admin_payload(email: str = "admin@example.com", **overrides: Any) -> dict[s
 
 
 class TestIsLoopbackHost:
-    @pytest.mark.parametrize("host", ["127.0.0.1", "127.1.2.3", "::1"])
+    @pytest.mark.parametrize("host", ["127.0.0.1", "127.1.2.3", "::1", "::ffff:127.0.0.1"])
     def test_accepts_loopback_addresses(self, host: str) -> None:
         assert is_loopback_host(host) is True
 
-    @pytest.mark.parametrize("host", ["10.0.0.5", "192.168.1.10", "::2", "example.com", "", None, "not-an-ip"])
+    @pytest.mark.parametrize(
+        "host",
+        ["10.0.0.5", "192.168.1.10", "::2", "::ffff:10.0.0.5", "example.com", "", None, "not-an-ip"],
+        ids=[
+            "private-ipv4",
+            "lan-ipv4",
+            "public-ipv6",
+            "mapped-private-ipv4",
+            "hostname",
+            "empty",
+            "none",
+            "not-an-ip",
+        ],
+    )
     def test_fails_closed_on_non_loopback(self, host: str | None) -> None:
         assert is_loopback_host(host) is False
 
@@ -163,6 +177,7 @@ class TestFirstAdminHelpers:
             "local@example",
             "local@.example.com",
             "local@example.com.",
+            "colon:in@example.com",
         ],
         ids=[
             "no-at",
@@ -173,6 +188,7 @@ class TestFirstAdminHelpers:
             "domain-without-dot",
             "domain-leading-dot",
             "domain-trailing-dot",
+            "colon",
         ],
     )
     def test_email_shape_rejects_invalid_addresses(self, email: str) -> None:
@@ -219,8 +235,12 @@ class TestFirstAdminHelpers:
         async def _seed(*_args: object) -> None:
             return None
 
+        async def _bind_org(*_args: object) -> None:
+            return None
+
         monkeypatch.setattr(setup_routes, "ensure_default_organisation", _org)
         monkeypatch.setattr(setup_routes, "seed_modulo_user", _seed)
+        monkeypatch.setattr(setup_routes, "set_rls_org", _bind_org)
 
         with pytest.raises(RuntimeError, match="membership"):
             await setup_routes._create_first_admin(
@@ -229,6 +249,45 @@ class TestFirstAdminHelpers:
                 password=_VALID_PASSWORD,
                 display_name=None,
             )
+
+
+class TestBrowserGuard:
+    @staticmethod
+    def _request(headers: dict[str, str]) -> StarletteRequest:
+        return StarletteRequest(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/api/v1/setup/admin",
+                "headers": [(key.lower().encode(), value.encode()) for key, value in headers.items()],
+            }
+        )
+
+    @pytest.mark.parametrize(
+        "origin",
+        ["http://127.0.0.1", "http://127.0.0.1:5173", "http://localhost:8000", "http://[::1]:8000"],
+    )
+    def test_accepts_local_http_origins(self, origin: str) -> None:
+        assert setup_routes._is_allowed_browser_request(self._request({"Origin": origin})) is True
+
+    @pytest.mark.parametrize(
+        "origin",
+        ["https://127.0.0.1", "http://evil.example", "http://user:pass@127.0.0.1"],
+        ids=["https", "non-local-host", "userinfo"],
+    )
+    def test_rejects_other_origins(self, origin: str) -> None:
+        assert setup_routes._is_allowed_browser_request(self._request({"Origin": origin})) is False
+
+    @pytest.mark.parametrize("fetch_site", ["same-origin", "none"])
+    def test_accepts_first_party_fetch_sites(self, fetch_site: str) -> None:
+        assert setup_routes._is_allowed_browser_request(self._request({"Sec-Fetch-Site": fetch_site})) is True
+
+    @pytest.mark.parametrize("fetch_site", ["cross-site", "same-site"])
+    def test_rejects_other_fetch_sites(self, fetch_site: str) -> None:
+        assert setup_routes._is_allowed_browser_request(self._request({"Sec-Fetch-Site": fetch_site})) is False
+
+    def test_accepts_a_non_browser_request(self) -> None:
+        assert setup_routes._is_allowed_browser_request(self._request({})) is True
 
 
 class TestStatus:
@@ -260,6 +319,38 @@ class TestStatus:
             resp = await client.get("/api/v1/setup/status", headers={"X-Forwarded-For": "203.0.113.5"})
         assert resp.status_code == 200
         assert resp.json()["setup_allowed"] is False
+
+    async def test_cross_site_origin_is_not_allowed(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.get("/api/v1/setup/status", headers={"Origin": "http://evil.example"})
+        assert resp.json()["setup_allowed"] is False
+
+    async def test_cross_site_fetch_site_is_not_allowed(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.get("/api/v1/setup/status", headers={"Sec-Fetch-Site": "cross-site"})
+        assert resp.json()["setup_allowed"] is False
+
+    async def test_loopback_origin_is_allowed(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.get("/api/v1/setup/status", headers={"Origin": "http://127.0.0.1:5173"})
+        assert resp.json()["setup_allowed"] is True
+
+    async def test_non_browser_request_is_allowed_when_the_peer_is_loopback(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.get("/api/v1/setup/status")
+        assert resp.json()["setup_allowed"] is True
 
     async def test_requires_setup_false_once_a_human_exists(
         self,
@@ -425,6 +516,46 @@ class TestCreateFirstAdmin:
         async with maker() as session:
             accounts = (await session.execute(select(Account))).scalars().all()
         assert not accounts
+
+    async def test_cross_site_origin_is_forbidden(
+        self,
+        maker: async_sessionmaker[AsyncSession],
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.post("/api/v1/setup/admin", json=_admin_payload(), headers={"Origin": "http://evil.example"})
+        assert resp.status_code == 403
+        async with maker() as session:
+            accounts = (await session.execute(select(Account))).scalars().all()
+        assert not accounts
+
+    async def test_cross_site_fetch_site_is_forbidden(
+        self,
+        maker: async_sessionmaker[AsyncSession],
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.post(
+                "/api/v1/setup/admin",
+                json=_admin_payload(),
+                headers={"Sec-Fetch-Site": "cross-site"},
+            )
+        assert resp.status_code == 403
+        async with maker() as session:
+            accounts = (await session.execute(select(Account))).scalars().all()
+        assert not accounts
+
+    async def test_loopback_origin_is_accepted(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.post(
+                "/api/v1/setup/admin",
+                json=_admin_payload(),
+                headers={"Origin": "http://127.0.0.1:5173"},
+            )
+        assert resp.status_code == 201, resp.text
 
     @pytest.mark.parametrize(
         ("payload", "detail_fragment"),
