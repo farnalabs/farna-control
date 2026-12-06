@@ -52,20 +52,22 @@ the head, not held, not hotfix) still applies, because only PRs admission alread
 marked eligible are selectable. If none of the nominated PRs are admissible the
 run fails LOUD and never silently falls back to auto-selection.
 
-Nominated escape hatch for held / hotfix PRs (FAR-3032)
-=======================================================
+Nominated escape hatch for held / hotfix PRs and one-hour deferrals (FAR-3032, FAR-3035)
+========================================================================================
 
 A nomination is an explicit operator intent, so it also OVERRIDES the hold and
 hotfix skip for the PRs it names: a nominated PR carrying a hold label
 (``manual-delivery``, or the Branch Fixer escalation label) or ``hotfix`` is
-admitted instead of skipped. The override
-is scoped to exactly the nominated numbers - a held PR nobody nominated is still
-skipped - and it covers ONLY the label gate: the approval, head-coverage,
-cool-down, halve and fast-tier gates all still apply, and the train still runs
-the full validation plus the head-pin and tree-equality gates. Every override is
-audited: the admitted record carries ``nominated_override`` / ``override_labels``,
-a comment is posted on the PR, and the run emits a ``::notice::`` plus a step
-summary line.
+admitted instead of skipped. FAR-3035 extends the same escape hatch to the
+transient one-hour deferrals: a nominated PR that still carries the
+``merge-queue-failed`` cool-down, or a batch-halve deferral, is admitted rather
+than deferred. The override is scoped to exactly the nominated numbers - a
+deferred PR nobody nominated is still deferred the full cool-down - and it
+overrides SELECTION only, never VALIDATION: the approval, head-coverage,
+fast-tier, full-validation, head-pin and tree-equality gates all still apply.
+Every override is audited: the admitted record carries ``nominated_override`` /
+``override_labels`` / ``override_deferrals``, a comment is posted on the PR, and
+the run emits a ``::notice::`` plus a step summary line.
 
 A PR's head SHA is recorded on each admitted record (``head_sha``, the
 ``headRefOid`` read at admission) so the build can detect a head that moved
@@ -445,6 +447,15 @@ def _label_skip_reason(labels: set) -> str | None:
     return None
 
 
+def _nominated(number: int, nominated: Sequence[int] | None) -> bool:
+    """Return True when ``number`` was explicitly named in this run's nomination.
+
+    The single scoping predicate: an override (label gate or one-hour deferral)
+    applies only to the PRs the operator named, never to the whole run.
+    """
+    return bool(nominated) and number in nominated
+
+
 def _nominated_override(number: int, labels: set, nominated: Sequence[int] | None) -> list[str]:
     """Return the skip labels a nomination overrides for this PR, or [].
 
@@ -454,7 +465,7 @@ def _nominated_override(number: int, labels: set, nominated: Sequence[int] | Non
     to pass every other admission gate (approval covers the head, fast tier green
     at the head, cool-down, halve) and the full train validation.
     """
-    if not nominated or number not in nominated:
+    if not _nominated(number, nominated):
         return []
     return sorted(label for label in labels if label in eligibility.SKIP_LABELS)
 
@@ -473,12 +484,26 @@ def _review_skip_reason(detail: dict) -> str | None:
     return None
 
 
-def evaluate(repo: str, pr: dict, now: dt.datetime, nominated: Sequence[int] | None = None) -> tuple[str, str]:
+def evaluate(
+    repo: str,
+    pr: dict,
+    now: dt.datetime,
+    nominated: Sequence[int] | None = None,
+    overrides: list[str] | None = None,
+) -> tuple[str, str]:
     """Return (state, detail) for one PR: state is admit | waiting | skip.
 
     ``nominated`` is the OPT-IN nominated PR set (FAR-3024). Naming a PR
-    overrides the hold/hotfix skip for that PR only (the FAR-3032 escape hatch
-    for a held or hotfix PR); every other gate below still applies.
+    overrides the hold/hotfix skip (the FAR-3032 escape hatch) and the one-hour
+    ``merge-queue-failed`` cool-down / batch-halve deferral (FAR-3035) for that
+    PR only; every other gate below still applies, so a nomination overrides
+    SELECTION, never VALIDATION.
+
+    ``overrides`` is an optional accumulator: when a nomination overrode a
+    one-hour deferral for this PR, a human-readable descriptor is appended so the
+    caller can record it in the audit trail (``override_deferrals``). The label
+    override is derived separately by ``_nominated_override`` and needs no
+    accumulator.
     """
     number = int(pr["number"])
     labels = {lbl.get("name") for lbl in (pr.get("labels") or [])}
@@ -506,13 +531,25 @@ def evaluate(repo: str, pr: dict, now: dt.datetime, nominated: Sequence[int] | N
         print(f"::warning::PR #{number} is NOT admitted to the train - approval check: {guard_note}")
         return "skip", f"approval does not cover the head: {guard_note}"
 
+    # FAR-3035: a nomination also overrides the two transient one-hour deferrals
+    # (the FAILED_LABEL cool-down and the batch-halve deferral) for the PRs it
+    # names. Both are SELECTION deferrals, not validation: a nominated PR that
+    # spent a slot on a failed train still runs the full validation, head-pin and
+    # tree-equality gates below and in the build. A PR nobody nominated is still
+    # deferred the full window.
     dropped, drop_note = dropped_within_hour(repo, number, now)
     if dropped:
-        return "skip", drop_note
+        if not _nominated(number, nominated):
+            return "skip", drop_note
+        if overrides is not None:
+            overrides.append(f"the merge-queue-failed cool-down ({drop_note})")
 
     halved, halve_note = deferred_by_halve(repo, number, now)
     if halved:
-        return "skip", halve_note
+        if not _nominated(number, nominated):
+            return "skip", halve_note
+        if overrides is not None:
+            overrides.append(f"the batch-halve deferral ({halve_note})")
 
     head_sha = detail.get("headRefOid") or ""
     state, ft_detail = fast_tier_state(pr.get("headRefName", ""), head_sha)
@@ -621,8 +658,9 @@ def _collect_records(repo: str, prs: list[dict], now: dt.datetime, nominated: Se
 
     An admitted record carries the head SHA read at admission (``head_sha``) so
     the build can detect a head that moved before composition (FAR-3032), and -
-    when a nomination overrode a hold/hotfix label - ``nominated_override`` /
-    ``override_labels`` so the override is auditable (FAR-3032).
+    when a nomination overrode a hold/hotfix label or a one-hour deferral -
+    ``nominated_override`` / ``override_labels`` / ``override_deferrals`` so the
+    override is auditable (FAR-3032, FAR-3035).
     """
     eligible: list[dict] = []
     waiting: list[dict] = []
@@ -630,8 +668,9 @@ def _collect_records(repo: str, prs: list[dict], now: dt.datetime, nominated: Se
     for pr in prs:
         number = int(pr["number"])
         labels = {lbl.get("name") for lbl in (pr.get("labels") or [])}
+        deferral_overrides: list[str] = []
         try:
-            state, detail = evaluate(repo, pr, now, nominated=nominated)
+            state, detail = evaluate(repo, pr, now, nominated=nominated, overrides=deferral_overrides)
         except Exception as exc:  # one PR never fails the pass
             state, detail = "skip", f"error evaluating PR: {exc}"
         record = {
@@ -640,11 +679,14 @@ def _collect_records(repo: str, prs: list[dict], now: dt.datetime, nominated: Se
             "head_ref": pr.get("headRefName", ""),
             "detail": detail,
         }
-        overridden = _nominated_override(number, labels, nominated)
-        if state == "admit" and overridden:
+        overridden_labels = _nominated_override(number, labels, nominated)
+        if state == "admit" and (overridden_labels or deferral_overrides):
             record["head_sha"] = pr.get("headRefOid") or ""
             record["nominated_override"] = True
-            record["override_labels"] = overridden
+            record["override_labels"] = overridden_labels
+            if deferral_overrides:
+                record["override_deferrals"] = deferral_overrides
+            overridden = [*overridden_labels, *deferral_overrides]
             record["detail"] = f"nominated override of {', '.join(overridden)}; {detail}"
         elif state == "admit":
             record["head_sha"] = pr.get("headRefOid") or ""
@@ -675,15 +717,32 @@ def _run_url() -> str:
     return ""
 
 
+def _override_summary(record: dict) -> str:
+    """Return a human-readable, comma-joined description of the override.
+
+    Covers both classes of nomination override - the hold/hotfix label skip
+    (FAR-3032) and the transient one-hour deferrals (FAR-3035) - so one audit
+    message explains either or both.
+    """
+    reasons: list[str] = []
+    labels = record.get("override_labels") or []
+    if labels:
+        reasons.append(f"it carries `{', '.join(labels)}`")
+    reasons.extend(str(item) for item in (record.get("override_deferrals") or []))
+    return "; ".join(reasons)
+
+
 def post_nominated_override_audit(repo: str, admitted: list[dict]) -> list[int]:
     """Record the nominated-override audit for every PR it admitted.
 
-    FAR-3032: a nominated run may admit a PR the normal gates would skip (a held
-    or hotfix PR), and an override must never be invisible. Each overridden PR
-    gets a durable comment, and the run gets a ``::notice::`` annotation plus a
-    step-summary line (the run note). Best effort: a failed comment is reported
-    loudly and never fails admission, because the override is also recorded in
-    the manifest artifact the workflow uploads.
+    FAR-3032 / FAR-3035: a nominated run may admit a PR the normal gates would
+    skip or defer (a held/hotfix PR, or one within the one-hour
+    ``merge-queue-failed`` cool-down / batch-halve deferral), and an override
+    must never be invisible. Each overridden PR gets a durable comment, and the
+    run gets a ``::notice::`` annotation plus a step-summary line (the run note).
+    Best effort: a failed comment is reported loudly and never fails admission,
+    because the override is also recorded in the manifest artifact the workflow
+    uploads.
     """
     overridden: list[int] = []
     run_url = _run_url()
@@ -691,14 +750,14 @@ def post_nominated_override_audit(repo: str, admitted: list[dict]) -> list[int]:
         if not record.get("nominated_override"):
             continue
         number = int(record["number"])
-        labels = ", ".join(record.get("override_labels") or [])
+        summary = _override_summary(record)
         overridden.append(number)
-        print(f"::notice::PR #{number} admitted to the merge train by a NOMINATED OVERRIDE of: {labels}. Full validation and the head-pin/tree-equality gates still apply.")
+        print(f"::notice::PR #{number} admitted to the merge train by a NOMINATED OVERRIDE: {summary}. Full validation and the head-pin/tree-equality gates still apply.")
         lines = [
             NOMINATED_OVERRIDE_MARKER,
             "**Merge train: admitted by a nominated override**",
             "",
-            f"This PR carries `{labels}`, which normally keeps it out of the merge train. It was nominated explicitly for this run, so the hold/hotfix skip was overridden.",
+            f"This PR would normally be kept out of the merge train: {summary}. It was nominated explicitly for this run, so that SELECTION skip/deferral was overridden.",
             "",
             "It still runs the full train validation, and the head-pin and pre-merge tree-equality gates still apply.",
         ]
@@ -713,7 +772,7 @@ def post_nominated_override_audit(repo: str, admitted: list[dict]) -> list[int]:
         listed = ", ".join(f"#{number}" for number in overridden)
         with Path(summary_path).open("a", encoding="utf-8") as fh:
             fh.write("## Merge train: nominated override\n\n")
-            fh.write(f"This run was nominated, so the hold/hotfix skip was overridden for {listed}.\n\n")
+            fh.write(f"This run was nominated, so the selection skip/deferral was overridden for {listed}.\n\n")
             fh.write("Each PR still runs the full train validation, and the head-pin and pre-merge tree-equality gates still apply.\n")
     return overridden
 
@@ -763,9 +822,9 @@ def main() -> int:
     with out_path.open("w", encoding="utf-8") as fh:
         json.dump(manifest, fh, indent=2)
 
-    # FAR-3032: a nominated override of a hold/hotfix label is audited on the PR
-    # and in the run. Runs for the admitted set only, so an empty nomination
-    # (auto-selection) posts nothing.
+    # FAR-3032 / FAR-3035: a nominated override of a hold/hotfix label or a
+    # one-hour deferral is audited on the PR and in the run. Runs for the admitted
+    # set only, so an empty nomination (auto-selection) posts nothing.
     post_nominated_override_audit(repo, manifest["admitted"])
 
     admitted_numbers = [record["number"] for record in manifest["admitted"]]
