@@ -453,9 +453,10 @@ tracked as known residuals: the Helm frontend configmap
       the legacy `modulo` script, and only then raises the loud not-found error.
       (`backend/src/farna/launcher/service.py`;
       `test_service.py::test_resolve_executable_uses_the_install_root_launcher_when_argv0_is_dash_c`,
-      `::test_resolve_executable_falls_through_a_missing_install_root_launcher_to_path`,
+      `::test_resolve_executable_skips_a_missing_install_root_launcher`,
+      `::test_resolve_executable_skips_a_non_executable_install_root_launcher`,
       `::test_resolve_executable_falls_back_to_the_farna_control_shim`).
-      <!-- behaviour: native-single-install-23 | tests: backend/tests/unit/launcher/test_service.py::test_resolve_executable_uses_the_install_root_launcher_when_argv0_is_dash_c, backend/tests/unit/launcher/test_service.py::test_resolve_executable_falls_through_a_missing_install_root_launcher_to_path, backend/tests/unit/launcher/test_service.py::test_resolve_executable_falls_back_to_the_farna_control_shim -->
+      <!-- behaviour: native-single-install-23 | tests: backend/tests/unit/launcher/test_service.py::test_resolve_executable_uses_the_install_root_launcher_when_argv0_is_dash_c, backend/tests/unit/launcher/test_service.py::test_resolve_executable_skips_a_missing_install_root_launcher, backend/tests/unit/launcher/test_service.py::test_resolve_executable_skips_a_non_executable_install_root_launcher, backend/tests/unit/launcher/test_service.py::test_resolve_executable_falls_back_to_the_farna_control_shim -->
 - [x] `farna-control start` tells the operator where the UI is: a foreground
       start prints `Farna Control is running at http://127.0.0.1:<port>/` from
       the API's one-shot ready signal, and a `--detach` start prints the same

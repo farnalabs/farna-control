@@ -717,13 +717,13 @@ def test_open_command_opener_failure_warns_but_exits_zero(monkeypatch: pytest.Mo
 
 
 class _RecordingContext(click.Context):
-    """A click context whose ``exit`` records the code instead of raising.
+    """A click context that records the exit code and then raises, like the real one.
 
-    A real ``Context.exit`` raises ``Exit`` (``NoReturn``), so the ``return``
-    statements after each ``ctx.exit(1)`` in ``open_command`` are unreachable
-    through a normal click invocation. Recording the code lets those returns
-    execute and pins that the command stops after signalling the exit - it
-    never falls through to opening a browser.
+    ``Context.exit`` raises ``Exit`` (``NoReturn``), so the real command stops
+    dead at the signal. Recording the code first lets these tests assert that
+    each failure path signals exit 1 BEFORE it could open a browser, while still
+    modelling the real control flow (the fake must not invent a non-raising
+    exit the production code never sees).
     """
 
     def __init__(self, command: click.Command) -> None:
@@ -732,6 +732,7 @@ class _RecordingContext(click.Context):
 
     def exit(self, code: int = 0) -> None:  # type: ignore[override]
         self.exited.append(code)
+        raise click.exceptions.Exit(code)
 
 
 def _invoke_open_callback(
@@ -747,8 +748,11 @@ def _invoke_open_callback(
     opened: list[int] = []
     monkeypatch.setattr("farna.launcher.ui.open_url", lambda port: opened.append(port))
     ctx = _RecordingContext(cli_main.open_command)
-    with ctx.scope():
-        cli_main.open_command.callback(data_dir)  # type: ignore[misc]
+    try:
+        with ctx.scope():
+            cli_main.open_command.callback(data_dir)  # type: ignore[misc]
+    except click.exceptions.Exit:
+        pass
     return ctx.exited, opened
 
 
