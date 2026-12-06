@@ -484,6 +484,31 @@ def _review_skip_reason(detail: dict) -> str | None:
     return None
 
 
+def _deferral_override(
+    number: int,
+    nominated: Sequence[int] | None,
+    overrides: list[str] | None,
+    active: bool,
+    note: str,
+    description: str,
+) -> tuple[str, str] | None:
+    """Apply the one-hour deferral gate under the nomination escape hatch.
+
+    Returns a ``("skip", note)`` tuple when ``active`` and the PR was not
+    nominated (it stays deferred the full window), else ``None`` so evaluation
+    continues. A nomination overrides the deferral: the human-readable
+    ``description`` is appended to ``overrides`` (when an accumulator was
+    supplied) for the audit trail, and ``None`` is returned.
+    """
+    if not active:
+        return None
+    if not _nominated(number, nominated):
+        return "skip", note
+    if overrides is not None:
+        overrides.append(f"{description} ({note})")
+    return None
+
+
 def evaluate(
     repo: str,
     pr: dict,
@@ -538,18 +563,14 @@ def evaluate(
     # tree-equality gates below and in the build. A PR nobody nominated is still
     # deferred the full window.
     dropped, drop_note = dropped_within_hour(repo, number, now)
-    if dropped:
-        if not _nominated(number, nominated):
-            return "skip", drop_note
-        if overrides is not None:
-            overrides.append(f"the merge-queue-failed cool-down ({drop_note})")
+    deferral_skip = _deferral_override(number, nominated, overrides, dropped, drop_note, "the merge-queue-failed cool-down")
+    if deferral_skip is not None:
+        return deferral_skip
 
     halved, halve_note = deferred_by_halve(repo, number, now)
-    if halved:
-        if not _nominated(number, nominated):
-            return "skip", halve_note
-        if overrides is not None:
-            overrides.append(f"the batch-halve deferral ({halve_note})")
+    deferral_skip = _deferral_override(number, nominated, overrides, halved, halve_note, "the batch-halve deferral")
+    if deferral_skip is not None:
+        return deferral_skip
 
     head_sha = detail.get("headRefOid") or ""
     state, ft_detail = fast_tier_state(pr.get("headRefName", ""), head_sha)
@@ -649,12 +670,8 @@ def compose_manifest(
     }
 
 
-def _collect_records(repo: str, prs: list[dict], now: dt.datetime, nominated: Sequence[int] | None = None) -> tuple[list[dict], list[dict], list[dict]]:
-    """Evaluate each open PR, printing its verdict and bucketing the record.
-
-    One PR's evaluation error never fails the whole pass: it is recorded as a
-    skip carrying the error text. Ordering follows ``prs`` (already sorted by
-    ``createdAt``).
+def _record_for_pr(repo: str, pr: dict, now: dt.datetime, nominated: Sequence[int] | None) -> tuple[str, dict]:
+    """Evaluate one PR and return its ``(state, record)`` with audit fields attached.
 
     An admitted record carries the head SHA read at admission (``head_sha``) so
     the build can detect a head that moved before composition (FAR-3032), and -
@@ -662,43 +679,55 @@ def _collect_records(repo: str, prs: list[dict], now: dt.datetime, nominated: Se
     ``nominated_override`` / ``override_labels`` / ``override_deferrals`` so the
     override is auditable (FAR-3032, FAR-3035).
     """
+    number = int(pr["number"])
+    labels = {lbl.get("name") for lbl in (pr.get("labels") or [])}
+    deferral_overrides: list[str] = []
+    try:
+        state, detail = evaluate(repo, pr, now, nominated=nominated, overrides=deferral_overrides)
+    except Exception as exc:  # one PR never fails the pass
+        state, detail = "skip", f"error evaluating PR: {exc}"
+    record = {
+        "number": number,
+        "title": pr.get("title", ""),
+        "head_ref": pr.get("headRefName", ""),
+        "detail": detail,
+    }
+    if state != "admit":
+        return state, record
+    record["head_sha"] = pr.get("headRefOid") or ""
+    overridden_labels = _nominated_override(number, labels, nominated)
+    if not (overridden_labels or deferral_overrides):
+        return state, record
+    record["nominated_override"] = True
+    record["override_labels"] = overridden_labels
+    if deferral_overrides:
+        record["override_deferrals"] = deferral_overrides
+    overridden = [*overridden_labels, *deferral_overrides]
+    record["detail"] = f"nominated override of {', '.join(overridden)}; {detail}"
+    return state, record
+
+
+def _collect_records(repo: str, prs: list[dict], now: dt.datetime, nominated: Sequence[int] | None = None) -> tuple[list[dict], list[dict], list[dict]]:
+    """Evaluate each open PR, printing its verdict and bucketing the record.
+
+    One PR's evaluation error never fails the whole pass: it is recorded as a
+    skip carrying the error text. Ordering follows ``prs`` (already sorted by
+    ``createdAt``).
+    """
     eligible: list[dict] = []
     waiting: list[dict] = []
     skipped: list[dict] = []
     for pr in prs:
-        number = int(pr["number"])
-        labels = {lbl.get("name") for lbl in (pr.get("labels") or [])}
-        deferral_overrides: list[str] = []
-        try:
-            state, detail = evaluate(repo, pr, now, nominated=nominated, overrides=deferral_overrides)
-        except Exception as exc:  # one PR never fails the pass
-            state, detail = "skip", f"error evaluating PR: {exc}"
-        record = {
-            "number": number,
-            "title": pr.get("title", ""),
-            "head_ref": pr.get("headRefName", ""),
-            "detail": detail,
-        }
-        overridden_labels = _nominated_override(number, labels, nominated)
-        if state == "admit" and (overridden_labels or deferral_overrides):
-            record["head_sha"] = pr.get("headRefOid") or ""
-            record["nominated_override"] = True
-            record["override_labels"] = overridden_labels
-            if deferral_overrides:
-                record["override_deferrals"] = deferral_overrides
-            overridden = [*overridden_labels, *deferral_overrides]
-            record["detail"] = f"nominated override of {', '.join(overridden)}; {detail}"
-        elif state == "admit":
-            record["head_sha"] = pr.get("headRefOid") or ""
+        state, record = _record_for_pr(repo, pr, now, nominated)
         if state == "admit":
             eligible.append(record)
-            print(f"  ADMIT  #{number} {record['title']} -- {record['detail']}")
+            print(f"  ADMIT  #{record['number']} {record['title']} -- {record['detail']}")
         elif state == "waiting":
             waiting.append(record)
-            print(f"  wait   #{number} -- {detail}")
+            print(f"  wait   #{record['number']} -- {record['detail']}")
         else:
             skipped.append(record)
-            print(f"  skip   #{number} -- {detail}")
+            print(f"  skip   #{record['number']} -- {record['detail']}")
     return eligible, waiting, skipped
 
 
