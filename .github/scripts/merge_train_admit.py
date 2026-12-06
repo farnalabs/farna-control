@@ -461,9 +461,12 @@ def _nominated_override(number: int, labels: set, nominated: Sequence[int] | Non
 
     FAR-3032: a nomination is the operator's explicit escape hatch for a held or
     hotfix PR, so it overrides the hold/hotfix skip for the PRs it NAMES and no
-    others. The override is limited to the label gate - a nominated PR still has
-    to pass every other admission gate (approval covers the head, fast tier green
-    at the head, cool-down, halve) and the full train validation.
+    others. This helper covers ONLY the label gate; a nominated PR still has to
+    pass every other admission gate (approval covers the head, fast tier green at
+    the head) and the full train validation. ``evaluate`` separately overrides
+    the transient one-hour deferrals (the merge-queue-failed cool-down and the
+    batch-halve deferral) for a nominated PR via ``_deferral_override`` - see
+    there for that override, not here.
     """
     if not _nominated(number, nominated):
         return []
@@ -747,7 +750,7 @@ def _run_url() -> str:
 
 
 def _override_summary(record: dict) -> str:
-    """Return a human-readable, comma-joined description of the override.
+    """Return a human-readable, semicolon-joined description of the override.
 
     Covers both classes of nomination override - the hold/hotfix label skip
     (FAR-3032) and the transient one-hour deferrals (FAR-3035) - so one audit
