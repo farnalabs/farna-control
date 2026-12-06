@@ -16,9 +16,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from farna.core.crypto import verify as _ed25519_verify
-from farna.core.evidence_pack.canonical import canonical_json_bytes
-from farna.core.evidence_pack.signing import key_fingerprint
+from farna.core.evidence_pack.verify import check_authorship, check_embedded_key
 from farna.core.release_evidence.model import RELEASE_MANIFEST_KIND, RELEASE_MANIFEST_VERSION
 
 __all__ = ["ReleaseManifestVerification", "verify_release_manifest"]
@@ -71,41 +69,6 @@ def _structure_errors(manifest: Mapping[str, Any]) -> list[str]:
     return errors
 
 
-def _check_authorship(manifest: Mapping[str, Any], signature: Mapping[str, Any], public_key_pem: str, errors: list[str]) -> bool:
-    if signature.get("algorithm") != "ed25519":
-        errors.append("signature block does not declare the ed25519 algorithm")
-        return False
-    value = signature.get("value")
-    if not isinstance(value, str) or not value:
-        errors.append("signature block carries no signature value")
-        return False
-    try:
-        payload = canonical_json_bytes(manifest)
-    except (TypeError, ValueError) as exc:
-        errors.append(f"manifest cannot be canonicalised for verification: {exc}")
-        return False
-    if not _ed25519_verify(public_key_pem, payload, value):
-        errors.append("manifest signature did not verify under the supplied public key")
-        return False
-    return True
-
-
-def _check_embedded_key(envelope: Mapping[str, Any], public_key_pem: str, errors: list[str]) -> None:
-    embedded = envelope.get("verification_key")
-    if not isinstance(embedded, Mapping):
-        return
-    embedded_pem = embedded.get("public_key_pem")
-    if not isinstance(embedded_pem, str) or not embedded_pem:
-        return
-    try:
-        same = key_fingerprint(embedded_pem) == key_fingerprint(public_key_pem)
-    except (TypeError, ValueError) as exc:
-        errors.append(f"embedded verification key is not a usable PEM public key: {exc}")
-        return
-    if not same:
-        errors.append("the artefact's embedded verification key is not the key supplied for verification")
-
-
 def verify_release_manifest(envelope: Mapping[str, Any], *, public_key_pem: str) -> ReleaseManifestVerification:
     """Verify a release-evidence envelope against a pre-published public key.
 
@@ -126,8 +89,8 @@ def verify_release_manifest(envelope: Mapping[str, Any], *, public_key_pem: str)
     structure_errors = _structure_errors(manifest)
     errors.extend(structure_errors)
     structure_ok = not structure_errors
-    authorship_ok = _check_authorship(manifest, signature, public_key_pem, errors)
-    _check_embedded_key(envelope, public_key_pem, errors)
+    authorship_ok = check_authorship(manifest, signature, public_key_pem, errors)
+    check_embedded_key(envelope, public_key_pem, errors)
 
     valid = structure_ok and authorship_ok and not errors
     return ReleaseManifestVerification(

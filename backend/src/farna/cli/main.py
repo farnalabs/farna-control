@@ -163,7 +163,7 @@ def _init_once_register_release_evidence_command() -> None:
 
     existing = cli.commands.get("release-evidence")
     if existing is not None and existing is not release_evidence_command:
-        raise RuntimeError("command 'release-evidence' is already registered on the modulo group")
+        raise RuntimeError("command 'release-evidence' is already registered on the Farna Control command group")
     cli.add_command(release_evidence_command, name="release-evidence")
 
 
