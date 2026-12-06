@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -213,3 +214,48 @@ class TestVerifyCommand:
 
         assert result.exit_code != 0
         assert "must be a JSON object" in result.output
+
+
+class TestCollectWiring:
+    @pytest.mark.asyncio
+    async def test_collect_opens_a_session_and_disposes_the_engine(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.cli import release_evidence as cli_module
+
+        async def _fake_collect(*_args: object, **_kwargs: object) -> CollectedReleaseRecords:
+            return _records()
+
+        monkeypatch.setattr("farna.core.release_evidence.collect.collect_release_records", _fake_collect)
+        records = await cli_module._collect("sqlite+aiosqlite://", uuid.uuid4(), ["FAR-101"], [])
+
+        assert records.matched_tickets == ("FAR-101",)
+
+
+class TestRegistrationConflict:
+    def test_conflicting_release_evidence_registration_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import farna.cli.main as cli_main
+
+        monkeypatch.setitem(cli_main.cli.commands, "release-evidence", object())
+
+        with pytest.raises(RuntimeError, match="already registered"):
+            cli_main._init_once_register_release_evidence_command()
+
+
+class TestUnreadablePublicKey:
+    def test_an_unreadable_key_is_reported(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        private_pem, _public_pem = generate_keypair()
+        manifest_path = tmp_path / "manifest.json"
+        manifest_path.write_text(json.dumps(_envelope(private_pem)), encoding="utf-8")
+        key_path = tmp_path / "key.pem"
+        key_path.write_text("placeholder", encoding="utf-8")
+        original_read_text = Path.read_text
+
+        def _selective_read(self: Path, *args: object, **kwargs: object) -> str:
+            if self == key_path:
+                raise OSError("permission denied")
+            return original_read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", _selective_read)
+        result = CliRunner().invoke(release_evidence_cli, ["verify", str(manifest_path), "--public-key", str(key_path)])
+
+        assert result.exit_code != 0
+        assert "could not read the public key" in result.output

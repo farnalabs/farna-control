@@ -274,3 +274,60 @@ class TestBuildManifestDirect:
 
         assert [run["run_id"] for run in manifest["runs"]] == ["run-1", "run-2"]
         assert manifest["negative_evidence"]["evaluations"]["results"][0]["eval_id"] == "eval-1"
+
+
+class TestVerifyStructureBranches:
+    def test_every_structural_mismatch_is_reported(self) -> None:
+        private_pem, public_pem = generate_keypair()
+        envelope = _envelope(private_pem)
+        manifest = envelope["manifest"]
+        assert isinstance(manifest, dict)
+        manifest["manifest_version"] = "0"
+        manifest["release"] = "not-an-object"
+        manifest["runs"] = {"not": "a list"}
+        manifest["negative_evidence"] = ["not", "an", "object"]
+        manifest["signoff"] = 0
+
+        result = verify_release_manifest(envelope, public_key_pem=public_pem)
+
+        assert result.structure_ok is False
+        assert result.valid is False
+        assert any("manifest_version" in error for error in result.errors)
+        assert any("'release' must be an object" in error for error in result.errors)
+        assert any("'runs' must be a list" in error for error in result.errors)
+        assert any("'negative_evidence' must be an object" in error for error in result.errors)
+        assert any("'signoff' must be an object" in error for error in result.errors)
+
+    def test_a_signature_without_a_value_is_reported(self) -> None:
+        private_pem, public_pem = generate_keypair()
+        envelope = _envelope(private_pem)
+        envelope["signature"] = {"algorithm": "ed25519"}
+
+        result = verify_release_manifest(envelope, public_key_pem=public_pem)
+
+        assert result.authorship_ok is False
+        assert any("no signature value" in error for error in result.errors)
+
+    def test_an_envelope_without_an_embedded_key_still_verifies(self) -> None:
+        private_pem, public_pem = generate_keypair()
+        envelope = _envelope(private_pem)
+        del envelope["verification_key"]
+
+        assert verify_release_manifest(envelope, public_key_pem=public_pem).valid is True
+
+    def test_an_empty_embedded_key_is_ignored(self) -> None:
+        private_pem, public_pem = generate_keypair()
+        envelope = _envelope(private_pem)
+        envelope["verification_key"] = {"algorithm": "ed25519", "public_key_pem": ""}
+
+        assert verify_release_manifest(envelope, public_key_pem=public_pem).valid is True
+
+    def test_an_unusable_embedded_key_is_reported(self) -> None:
+        private_pem, public_pem = generate_keypair()
+        envelope = _envelope(private_pem)
+        envelope["verification_key"] = {"algorithm": "ed25519", "public_key_pem": "not-a-pem-key"}
+
+        result = verify_release_manifest(envelope, public_key_pem=public_pem)
+
+        assert result.valid is False
+        assert any("not a usable PEM public key" in error for error in result.errors)

@@ -113,3 +113,37 @@ class TestRangeJson:
 
         assert payload["tickets"] == ["FAR-1"]
         assert payload["commits"][0]["far_ids"] == ["FAR-1"]
+
+
+class TestCollectGitRangeErrors:
+    def test_a_spawn_error_fails_closed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _raise(*_args: object, **_kwargs: object) -> None:
+            raise OSError("git is not runnable")
+
+        monkeypatch.setattr("farna.core.release_evidence.range.subprocess.run", _raise)
+        with pytest.raises(ReleaseRangeError, match="could not read git range"):
+            collect_git_range(Path(), "a", "b")
+
+    def test_a_malformed_record_fails_closed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        completed = subprocess.CompletedProcess(args=[], returncode=0, stdout=b"no-field-separators", stderr=b"")
+        monkeypatch.setattr("farna.core.release_evidence.range.subprocess.run", lambda *_args, **_kwargs: completed)
+        with pytest.raises(ReleaseRangeError, match="could not parse a git log record"):
+            collect_git_range(Path(), "a", "b")
+
+    def test_an_empty_stdout_yields_no_records(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        completed = subprocess.CompletedProcess(args=[], returncode=0, stdout=b"", stderr=b"")
+        monkeypatch.setattr("farna.core.release_evidence.range.subprocess.run", lambda *_args, **_kwargs: completed)
+
+        assert not collect_git_range(Path(), "a", "b")
+
+
+class TestRefParsing:
+    def test_refs_of_handles_a_non_list_value(self) -> None:
+        from farna.core.release_evidence.collect import _refs_of
+
+        assert not _refs_of(None)
+
+    def test_refs_of_keeps_only_non_empty_string_refs(self) -> None:
+        from farna.core.release_evidence.collect import _refs_of
+
+        assert _refs_of([{"ref": 5}, "not-a-mapping", {"ref": ""}, {"ref": "FAR-1"}]) == ["FAR-1"]
