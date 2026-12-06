@@ -631,6 +631,25 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "put",
         "operation_id": "set_user_context_source_api_v1_me_assistant_context_sources__source_key__put",
     },
+    {
+        # FAR-3038 added the first-run setup status read. It is DB-backed (the
+        # answer depends on whether a human account exists), so a live call is
+        # not deterministic in a shared integration database. Its success wire
+        # shape is pinned deterministically here.
+        "path": "/api/v1/setup/status",
+        "method": "get",
+        "operation_id": "setup_status_api_v1_setup_status_get",
+    },
+    {
+        # FAR-3038 added first-admin creation. It is a one-shot route: a live
+        # call would consume the install's setup slot, so it is deliberately
+        # not called live. Its 201 response body is pinned deterministically
+        # here. (This is not a REFUSAL sample: the route does declare a 201
+        # success body, which that allowlist requires routes not to have.)
+        "path": "/api/v1/setup/admin",
+        "method": "post",
+        "operation_id": "create_first_admin_api_v1_setup_admin_post",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -672,6 +691,14 @@ ALL_SAMPLED_ROUTES: tuple[dict[str, str], ...] = SAMPLED_ROUTES + CONTRACT_SAMPL
 #: OpenAPI check and the generated-frontend-type check so both contracts are
 #: exercised with the same deterministic shape (no database needed).
 SAMPLE_PAYLOADS: dict[str, Any] = {
+    # FAR-3038 first-run setup: the status read's two booleans, and the 201
+    # body first-admin creation returns (both deterministic-only samples).
+    "/api/v1/setup/status": {"requires_setup": True, "setup_allowed": True},
+    "/api/v1/setup/admin": {
+        "account_id": "00000000-0000-0000-0000-000000000041",
+        "email": "admin@example.com",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+    },
     # CONTRACT-ONLY samples for the FAR-2888 changed handlers. Payloads carry
     # every required wire key; a created pipeline has no graph yet and the two
     # node conversions return the graph they just rewrote, so empty lists are

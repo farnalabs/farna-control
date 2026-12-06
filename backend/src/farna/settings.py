@@ -1199,7 +1199,10 @@ class Settings(BaseSettings):
     # which authenticates via the Stripe-Signature header (signed payload) —
     # cookie-independent, so a CSRF cookie check would 403 it for the same
     # reason the /api/v1/triggers HMAC webhooks are exempt.
-    csrf_exempt_paths: str = Field("/api/v1/health,/api/v1/triggers,/api/v1/auth,/api/v1/webhooks", validation_alias="FARNA_CONTROL_CSRF_EXEMPT_PATHS")
+    csrf_exempt_paths: str = Field(
+        "/api/v1/health,/api/v1/triggers,/api/v1/auth,/api/v1/setup,/api/v1/webhooks",
+        validation_alias="FARNA_CONTROL_CSRF_EXEMPT_PATHS",
+    )
 
     # Space-separated list of additional CSP source expressions for connect-src.
     # Used for custom Grafana Faro collectors, self-hosted Sentry instances, etc.
