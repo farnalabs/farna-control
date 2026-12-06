@@ -31,7 +31,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from farna.api.routes import audit as audit_route
 from farna.auth.jwt import TenantPrincipal
-from farna.core.evidence_pack import RUN_RECORD_FILE, configured_public_key_pem
+from farna.core.evidence_pack import configured_public_key_pem
+from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
 from farna.db.models.account import Account
 from farna.db.models.audit_event import AuditEvent
 from farna.db.models.organisation import Organisation

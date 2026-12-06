@@ -42,13 +42,13 @@ from farna.core.audit_logger import (
     verify_chain,
 )
 from farna.core.evidence_pack import (
-    RUN_RECORD_FILE,
     EvidenceSigningError,
     build_evidence_pack,
     configured_public_key_pem,
-    encode_run_record,
     key_fingerprint,
 )
+from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
+from farna.core.evidence_pack.run_record import encode_run_record
 from farna.db.models.run import Run
 from farna.db.rls import set_rls_org
 from farna.settings import Settings, get_settings

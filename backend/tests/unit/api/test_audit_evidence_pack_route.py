@@ -26,11 +26,11 @@ from farna.auth.jwt import TenantPrincipal
 from farna.core.crypto import generate_keypair
 from farna.core.evidence_pack import (
     AUDIT_EVENTS_FILE,
-    RUN_RECORD_FILE,
     EvidenceSigningError,
     decode_ndjson,
     verify_evidence_pack,
 )
+from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
 
 _ORG = uuid.UUID("00000000-0000-0000-0000-0000000000b1")
 _ACCOUNT = uuid.UUID("00000000-0000-0000-0000-0000000000b2")

@@ -18,7 +18,7 @@ import pytest
 from fastapi import HTTPException
 
 from farna.api.routes import audit as audit_route
-from farna.core.evidence_pack import RUN_RECORD_FILE
+from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
 
 ORG = uuid.UUID("00000000-0000-0000-0000-0000000000aa")
 RUN_ID = uuid.UUID("00000000-0000-0000-0000-0000000000c1")

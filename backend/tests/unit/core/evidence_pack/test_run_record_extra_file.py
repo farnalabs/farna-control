@@ -21,13 +21,12 @@ from unittest.mock import MagicMock
 from farna.core.crypto import generate_keypair
 from farna.core.evidence_pack import (
     AUDIT_EVENTS_FILE,
-    RUN_RECORD_FILE,
     build_evidence_pack,
-    build_run_record,
-    encode_run_record,
     sign_manifest,
     verify_evidence_pack,
 )
+from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
+from farna.core.evidence_pack.run_record import build_run_record, encode_run_record
 
 ORG = "00000000-0000-0000-0000-0000000000aa"
 RUN_ID = uuid.UUID("00000000-0000-0000-0000-0000000000c1")
