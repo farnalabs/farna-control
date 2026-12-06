@@ -4,8 +4,8 @@ description: >-
   Vendor-neutral Helm chart for the Farna Control stack — backend API, SAQ
   workers, frontend SPA, and Redis. Postgres is external/optional.
 type: application
-version: 0.4.2
-appVersion: "0.4.2"
+version: 0.4.3
+appVersion: "0.4.3"
 keywords:
   - farna-control
   - agent-governance
