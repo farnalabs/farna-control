@@ -46,6 +46,7 @@ from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import get_db_session
 from farna.api.middleware.rate_limiter import get_auth_rate_limiter
 from farna.auth.passwords import validate_password_strength
+from farna.core.audit_coverage import audited_system, bind_audit_org
 from farna.core.rate_limiter import AuthRateLimiter
 from farna.db.models.account import KIND_HUMAN, Account
 from farna.db.models.org_membership import OrgMembership
@@ -250,14 +251,6 @@ async def _create_first_admin(
     return account, org.id
 
 
-async def _setup_status(session: AsyncSession, request: Request) -> SetupStatusResponse:
-    requires_setup = await _human_account_count(session) == 0
-    return SetupStatusResponse(
-        requires_setup=requires_setup,
-        setup_allowed=_is_direct_loopback_client(request),
-    )
-
-
 @router.get("/status")
 @handle_db_errors("setup.status")
 async def setup_status(
@@ -265,10 +258,18 @@ async def setup_status(
     session: AsyncSession = Depends(get_db_session),
 ) -> SetupStatusResponse:
     """Public first-run flag: is an admin missing, and may this client create one?"""
-    return await _setup_status(session, request)
+    requires_setup = await _human_account_count(session) == 0
+    return SetupStatusResponse(
+        requires_setup=requires_setup,
+        setup_allowed=_is_direct_loopback_client(request),
+    )
 
 
-@router.post("/admin", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/admin",
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(audited_system("setup_first_admin_created", "account", actor_source="pre_auth"))],
+)
 @handle_db_errors("setup.create_admin")
 async def create_first_admin(
     req: SetupAdminRequest,
@@ -305,6 +306,9 @@ async def create_first_admin(
                 password=req.password,
                 display_name=display_name,
             )
+            # The audited_system dependency runs at teardown; publish the org it
+            # should attribute the first-admin event to before the transaction ends.
+            bind_audit_org(request, org_id)
     except HTTPException:
         await _record_failure(limiter, ip)
         raise

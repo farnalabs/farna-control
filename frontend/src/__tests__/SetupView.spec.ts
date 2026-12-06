@@ -80,6 +80,8 @@ describe('FAR-3038: SetupView', () => {
       expect(wrapper.find(`input#${id}`).exists()).toBe(true)
       expect(wrapper.find(`label[for="${id}"]`).exists()).toBe(true)
     }
+    const ids = wrapper.findAll('[id]').map((element) => element.attributes('id'))
+    expect(new Set(ids).size).toBe(ids.length)
   })
 
   it('redirects to login when setup is not required', async () => {

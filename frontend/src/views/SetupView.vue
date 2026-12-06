@@ -23,12 +23,13 @@
 
       <form v-else class="space-y-4 rounded-xl border bg-card p-6 shadow-sm" novalidate @submit.prevent="submit">
         <Field
+          v-slot="{ id: fieldId }"
           id="setup-email"
           :label="$t('views.SetupView.email_label')"
           label-class="block text-sm font-medium mb-1"
         >
           <Input
-            id="setup-email"
+            :id="fieldId"
             v-model="email"
             type="email"
             autocomplete="email"
@@ -39,12 +40,13 @@
         </Field>
 
         <Field
+          v-slot="{ id: fieldId }"
           id="setup-display-name"
           :label="$t('views.SetupView.display_name_label')"
           label-class="block text-sm font-medium mb-1"
         >
           <Input
-            id="setup-display-name"
+            :id="fieldId"
             v-model="displayName"
             type="text"
             autocomplete="name"
@@ -54,12 +56,13 @@
         </Field>
 
         <Field
+          v-slot="{ id: fieldId }"
           id="setup-password"
           :label="$t('views.SetupView.password_label')"
           label-class="block text-sm font-medium mb-1"
         >
           <Input
-            id="setup-password"
+            :id="fieldId"
             v-model="password"
             type="password"
             autocomplete="new-password"
@@ -70,12 +73,13 @@
         </Field>
 
         <Field
+          v-slot="{ id: fieldId }"
           id="setup-confirm"
           :label="$t('views.SetupView.confirm_label')"
           label-class="block text-sm font-medium mb-1"
         >
           <Input
-            id="setup-confirm"
+            :id="fieldId"
             v-model="confirmPassword"
             type="password"
             autocomplete="new-password"

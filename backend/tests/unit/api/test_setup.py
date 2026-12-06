@@ -30,6 +30,7 @@ from farna.api.dependencies import get_db_session
 from farna.api.routes import setup as setup_routes
 from farna.api.routes.setup import is_loopback_host
 from farna.api.routes.setup import router as setup_router
+from farna.core.audit_coverage import audit_session
 from farna.db.models import Base
 from farna.db.models.account import KIND_HUMAN, KIND_SERVICE, Account
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
@@ -107,7 +108,14 @@ def make_app(
             async with maker() as session:
                 yield session
 
+        async def _audit_session() -> AsyncIterator[AsyncSession]:
+            # The audited_system teardown normally opens its own process-wide
+            # session; point it at the test database instead.
+            async with maker() as session:
+                yield session
+
         app.dependency_overrides[get_db_session] = _session
+        app.dependency_overrides[audit_session] = _audit_session
         app.dependency_overrides[get_settings] = _settings
         monkeypatch.setattr(setup_routes, "get_auth_rate_limiter", lambda _settings: limiter)
         return app
@@ -318,6 +326,7 @@ class TestCreateFirstAdmin:
         assert membership.role == "admin"
         assert "user_seeded" in events
         assert "user_admin_escalated" in events
+        assert "setup_first_admin_created" in events
         assert limiter.successes == 1
 
     async def test_second_creation_is_conflict(

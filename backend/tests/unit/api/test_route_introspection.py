@@ -243,8 +243,9 @@ READ_EXEMPT: dict[tuple[str, str], str] = {
     ("GET", "/api/v1/auth/saml/{provider_id}/metadata"): "pre-auth SAML metadata (no principal yet)",
     ("GET", "/api/v1/auth/sso/providers"): "pre-auth SSO discovery (login page)",
     # FAR-3038: first-run setup status. Public by design so the SPA can route
-    # to /setup before any account exists; exposes only two booleans.
-    ("GET", "/api/v1/setup/status"): "first-run setup status (no principal yet)",
+    # to /setup before any account exists; the loopback-only client check is
+    # inline in the endpoint and exposes only two booleans.
+    ("GET", "/api/v1/setup/status"): "first-run setup status (loopback-only client check, no principal yet)",
     # MCP OAuth consent: anonymous display context for a pending consent grant
     # (the caller has not authenticated yet); enforced against the pending
     # consent row's resolved org, never a session.
