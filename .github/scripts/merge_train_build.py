@@ -16,6 +16,24 @@ This is the workflow's ONLY merge path: the legacy `queue` job was deleted, so t
 migration-heads / lock logic here is the single implementation (it no longer
 duplicates an inline copy).
 
+Head pinning and the pre-merge tree gate (FAR-3032)
+===================================================
+
+A train validates exactly one commit per PR, and it must merge exactly that
+commit. Two things make that true:
+
+* **Head pinning.** For every accepted PR the build records the head SHA it
+  actually composed (`validated_heads` in the state JSON). It also refuses a PR
+  whose head moved between admission and composition (the manifest carries the
+  head read at admission), so the train never validates one commit and merges
+  another. The merge job re-reads each PR's head and refuses to merge any PR
+  whose head differs from the recorded validated one.
+* **Pre-merge tree equality.** `--verify-composed-tree` recomposes the base plus
+  the recorded validated heads on a scratch branch and requires the result to be
+  byte-for-byte the validated train tree BEFORE anything merges. The merge job
+  runs it as a gate, so a composition that no longer reproduces the validated
+  tree aborts the merge instead of being discovered after it.
+
 Exit code: 0 when the branch is ready to validate, 1 when the build failed. The
 state file is written on BOTH the success and the failure path so the merge job
 can triage a failed build.
@@ -37,6 +55,8 @@ MIG_DIR = "backend/src/farna/db/migrations/versions"
 MAX_DROP_ROUNDS = 3
 #: The base ref the train branch is built from and diffed against.
 ORIGIN_MAIN = "origin/main"
+#: Scratch branch the pre-merge tree gate recomposes on (never pushed).
+COMPOSE_CHECK_BRANCH = "merge-train-compose-check"
 
 
 def resolve_within(raw_path: str, bases: Sequence[Path]) -> Path:
@@ -448,9 +468,23 @@ def _admit_prs(
     accepted_order: list[int] = []
     for pr in admitted:
         num = int(pr["number"])
-        git("fetch", "origin", f"+refs/pull/{num}/head:refs/heads/pr-{num}", cwd=repo_root)
-        if git("rev-parse", "--verify", "-q", f"pr-{num}", cwd=repo_root).returncode != 0:
+        head_sha = _fetch_pr_head(repo_root, num)
+        if not head_sha:
             state["excluded_prs"].append({"number": num, "reason": "PR head unavailable"})
+            continue
+
+        # FAR-3032: pin the commit this train validates. The manifest records the
+        # head read at admission; if it is no longer the head the train would
+        # compose, the PR is a different (unapproved) commit now - refuse it
+        # instead of validating one commit and merging another.
+        admitted_head = str(pr.get("head_sha") or "")
+        if admitted_head and admitted_head != head_sha:
+            state["excluded_prs"].append(
+                {
+                    "number": num,
+                    "reason": f"head moved between admission and build (admitted {admitted_head}, now {head_sha})",
+                }
+            )
             continue
 
         collides, detail, claim, release = premerge_collision(repo_root, num, prefix_holder, main_head)
@@ -483,11 +517,94 @@ def _admit_prs(
             continue
         commit_squash(f"squash! Merge PR #{num}", repo_root)
         # Accepted: commit this PR's staged migration claims/releases so a later
-        # PR in the train is judged against what the batch holds.
+        # PR in the train is judged against what the batch holds, and record the
+        # exact head SHA this train validated (FAR-3032).
         apply_staged(prefix_holder, claim, release)
+        state.setdefault("_fetched_heads", {})[num] = head_sha
         accepted_order.append(num)
-        print(f"PR #{num}: squash-merged into the train branch.")
+        print(f"PR #{num}: squash-merged into the train branch (validated head {head_sha[:12]}).")
     return accepted_order
+
+
+def _fetch_pr_head(repo_root: str, num: int) -> str:
+    """Fetch ``refs/pull/<num>/head`` and return its SHA, or "" when unavailable."""
+    git("fetch", "origin", f"+refs/pull/{num}/head:refs/heads/pr-{num}", cwd=repo_root)
+    if git("rev-parse", "--verify", "-q", f"pr-{num}", cwd=repo_root).returncode != 0:
+        return ""
+    return git("rev-parse", f"pr-{num}", cwd=repo_root).stdout.strip()
+
+
+def _record_validated_heads(repo_root: str, state: dict, accepted_order: list[int]) -> None:
+    """Re-read each accepted PR's head ref so the pin matches the built branch.
+
+    The ``pr-<num>`` refs are exactly what the train branch was composed from,
+    including after a multi-head rebuild (which re-fetches them). Recording them
+    here keeps the pin truthful: if a head moved while the train was being built,
+    the pin follows what was actually composed, and the merge-time approve-guard
+    then has to cover that head before anything lands (FAR-3032).
+    """
+    heads: dict[int, str] = {}
+    for num in accepted_order:
+        sha = git("rev-parse", f"pr-{num}", cwd=repo_root).stdout.strip()
+        if sha:
+            heads[num] = sha
+    state["_fetched_heads"] = heads
+
+
+def verify_composed_tree(repo_root: str, state: dict, branch: str) -> tuple[bool, str]:
+    """Prove the validated train tree is reproducible from the pinned PR heads.
+
+    FAR-3032's pre-merge gate. The train branch is `base + the validated PR
+    heads`, squash-merged. This recomposes exactly that on a scratch branch and
+    requires the resulting tree to be byte-for-byte the validated train tree, so
+    the merge job can refuse to merge a composition that no longer reproduces
+    what was validated - before anything lands, not after.
+
+    Every failure is a fail-closed refusal: a missing base/head pin, a moved
+    origin/main, a PR head that moved since validation, a PR that no longer
+    composes, or a tree difference. Returns ``(ok, message)``.
+    """
+    merged = [int(num) for num in (state.get("merged_prs") or [])]
+    heads = state.get("validated_heads") or {}
+    base_sha = str(state.get("base_sha") or "")
+    if not merged:
+        return False, "train-state records no merged PRs - nothing to prove"
+    if not base_sha:
+        return False, "train-state records no base_sha - cannot prove the composition base"
+    missing = [num for num in merged if not heads.get(str(num))]
+    if missing:
+        return False, f"train-state records no validated head for PR(s) {missing} - cannot pin the composition"
+
+    git("fetch", "origin", "main", cwd=repo_root)
+    live_sha = git("rev-parse", ORIGIN_MAIN, cwd=repo_root).stdout.strip()
+    if live_sha != base_sha:
+        return False, f"origin/main moved since the train was built (recorded base {base_sha}, now {live_sha})"
+
+    git("fetch", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}", cwd=repo_root)
+    train_tree = git("rev-parse", f"origin/{branch}^{{tree}}", cwd=repo_root).stdout.strip()
+    if not train_tree:
+        return False, f"could not resolve the validated tree of {branch}"
+
+    git("checkout", "-B", COMPOSE_CHECK_BRANCH, base_sha, cwd=repo_root, check=True)
+    for num in merged:
+        expected = str(heads[str(num)])
+        fetched = _fetch_pr_head(repo_root, num)
+        if not fetched:
+            return False, f"PR #{num} head is unavailable - cannot reproduce the validated composition"
+        if fetched != expected:
+            return False, f"PR #{num} head moved since the train validated it (validated {expected}, now {fetched})"
+        if git("merge", "--squash", f"pr-{num}", cwd=repo_root).returncode != 0:
+            git("merge", "--abort", cwd=repo_root)
+            return False, f"PR #{num} no longer composes onto the train base - the validated composition is not reproducible"
+        if git("diff", "--cached", "--quiet", cwd=repo_root).returncode != 0:
+            commit_squash(f"squash! Merge PR #{num}", repo_root)
+
+    composed_tree = git("rev-parse", "HEAD^{tree}", cwd=repo_root).stdout.strip()
+    if composed_tree != train_tree:
+        return False, f"composed tree {composed_tree} differs from the validated train tree {train_tree}"
+    git("checkout", "--detach", ORIGIN_MAIN, cwd=repo_root)
+    git("branch", "-D", COMPOSE_CHECK_BRANCH, cwd=repo_root)
+    return True, f"composed tree {composed_tree} equals the validated train tree"
 
 
 def _prs_touching_file(repo_root: str, accepted_order: list[int], head_file: str) -> list[int]:
@@ -603,14 +720,26 @@ def _resolve_multi_heads(
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--manifest", required=True)
-    parser.add_argument("--out", required=True)
+    parser.add_argument("--manifest", default="")
+    parser.add_argument("--out", default="")
     parser.add_argument("--branch", required=True)
     parser.add_argument("--repo-root", default=".")
+    parser.add_argument(
+        "--verify-composed-tree",
+        action="store_true",
+        help="recompose base + validated heads and require the validated train tree (the pre-merge gate)",
+    )
+    parser.add_argument("--state", default="", help="train state path for --verify-composed-tree (defaults to --out)")
     args = parser.parse_args()
 
     repo_root = str(Path(args.repo_root).resolve())
     bases = (Path(repo_root), Path(tempfile.gettempdir()))
+
+    if args.verify_composed_tree:
+        return _verify_composed_tree_mode(args, repo_root, bases)
+
+    if not args.manifest or not args.out:
+        parser.error("--manifest and --out are required unless --verify-composed-tree is given")
     manifest_path = resolve_within(args.manifest, bases)
     out_path = resolve_within(args.out, bases)
     with manifest_path.open(encoding="utf-8") as fh:
@@ -626,6 +755,7 @@ def main() -> int:
         "excluded_prs": [],
         "no_changes_prs": [],
         "admitted_prs": [int(p["number"]) for p in admitted],
+        "validated_heads": {},
         "failure_description": "",
         "migration_collision_details": "",
     }
@@ -662,6 +792,10 @@ def main() -> int:
             state["failure_description"] = heads_failure
             return _finish(state, out_path, migration_details, accepted_order)
 
+        # FAR-3032: pin the heads the finished branch was composed from (a
+        # multi-head rebuild re-fetches them, so re-read rather than trust the
+        # values captured at admission).
+        _record_validated_heads(repo_root, state, accepted_order)
         state["merged_prs"] = accepted_order
         state["success"] = True
         return _finish(state, out_path, migration_details, accepted_order)
@@ -692,12 +826,46 @@ def _finish(
     migration_details: list[str],
     merged: list[int],
 ) -> int:
+    fetched_heads = state.pop("_fetched_heads", {}) or {}
     state["merged_prs"] = merged
+    # FAR-3032: the pin the merge job enforces - the exact head SHA this train
+    # composed for each PR that is actually being landed.
+    state["validated_heads"] = {str(num): fetched_heads[num] for num in merged if num in fetched_heads}
     state["migration_collision_details"] = "\n".join(migration_details)
     with out_path.open("w", encoding="utf-8") as fh:
         json.dump(state, fh, indent=2, default=str)
     ok = bool(state.get("success"))
     print(f"Train state written: success={ok}, merged={merged}, excluded={[e.get('number') for e in state.get('excluded_prs', [])]}")
+    return 0 if ok else 1
+
+
+def _verify_composed_tree_mode(args: argparse.Namespace, repo_root: str, bases: Sequence[Path]) -> int:
+    """Run the pre-merge tree-equality gate from the CLI (FAR-3032).
+
+    Reads the train state the build wrote, recomposes the base plus the pinned
+    PR heads, and compares the result to the validated train tree. Any failure is
+    a fail-closed refusal: exit 1 with an ``::error::`` so the merge job aborts
+    without merging.
+    """
+    raw_state = args.state or args.out
+    if not raw_state:
+        print("::error::--verify-composed-tree needs --state (or --out) pointing at the train state", file=sys.stderr)
+        return 1
+    state_path = resolve_within(raw_state, bases)
+    try:
+        with state_path.open(encoding="utf-8") as fh:
+            state = json.load(fh)
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"::error::cannot read the train state at {state_path}: {exc}", file=sys.stderr)
+        return 1
+    try:
+        ok, message = verify_composed_tree(repo_root, state, args.branch)
+    except (OSError, subprocess.SubprocessError) as exc:
+        # A git call that could not run (e.g. the checkout failed) is a refusal,
+        # never a pass: the gate must fail closed.
+        print(f"::error::the pre-merge tree gate could not run: {exc}", file=sys.stderr)
+        return 1
+    print(("::notice::" if ok else "::error::") + message)
     return 0 if ok else 1
 
 

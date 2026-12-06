@@ -6,6 +6,26 @@ name: "Merge: Queue"
 # and squash-merges the PRs only when `origin/main^{tree}` is byte-for-byte the
 # validated tree.
 #
+# The train validates exactly the commits it merges (FAR-3032):
+#   * the build records each accepted PR's VALIDATED HEAD SHA in train-state and
+#     refuses a PR whose head moved between admission and composition;
+#   * the merge job re-reads each PR's head and refuses to merge a PR whose head
+#     differs from that recorded validated head;
+#   * before any merge, a pre-merge gate recomposes the base plus the recorded
+#     validated heads and refuses to merge unless the result is byte-for-byte the
+#     validated train tree (the post-merge tree proof remains as a backstop);
+#   * the `merge-gate/verified` status is posted against the RECORDED VALIDATED
+#     commit, never a freshly resolved one.
+# The merge executes only in this workflow's `merge` job, inside the workflow
+# level `merge-queue` concurrency lock, so the base-SHA check-to-merge window is
+# closed and no second merge path exists.
+#
+# A nominated run (workflow_dispatch `nominated_prs` / repository_dispatch
+# `client_payload.nominated_prs`, FAR-3024) may also override the hold/hotfix
+# skip for the PRs it names (FAR-3032): the escape hatch for a held or hotfix PR.
+# The override is audited on the PR and in the run, and the full validation plus
+# the head-pin and tree-equality gates still apply.
+#
 # A failed batch is REPAIRED, not re-selected: the failure triage dispatches the
 # Branch Fixer at the same batch and the implicated PRs (the admitted PRs whose
 # changed files intersect the paths named in the failing log), all with no hold
@@ -408,7 +428,10 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      pull-requests: read
+      # pull-requests: write posts the nominated-override audit comment when a
+      # nomination admits a held/hotfix PR (FAR-3032). Admission never merges or
+      # labels; the comment is the durable record of the override.
+      pull-requests: write
       actions: read
       issues: read
     outputs:
@@ -605,6 +628,18 @@ jobs:
     # the same group on the job would queue it behind its own run's
     # workflow-level lock and it would never start — GitHub shares one
     # concurrency namespace across workflow runs and jobs.
+    #
+    # THE SINGLE LOCKED MERGE PATH (FAR-3032). This job is the ONLY place in the
+    # repository that runs `gh pr merge`, and it runs entirely inside the
+    # workflow-level `merge-queue` lock (admit -> build -> validate -> merge all
+    # hold it). That is what closes the base-SHA check-to-merge window: the
+    # "Refuse to merge a stale train" check, the freeze re-check, the pre-merge
+    # tree-equality gate and the merge itself are one uninterrupted critical
+    # section, so no other train can land a PR between the check and the merge.
+    # Do NOT add a second `gh pr merge` path (a job, a workflow or a script that
+    # merges) and do NOT move a merge outside this lock: either would reopen the
+    # window for a stale or unvalidated tree. test_workflow_structure.py pins
+    # this (exactly one merge job, no job-level concurrency).
     permissions:
       contents: write
       pull-requests: write
@@ -1255,12 +1290,70 @@ jobs:
               echo "aborted=true" >> "$GITHUB_OUTPUT" ;;
           esac
 
+      # --- PRE-MERGE GATE: the composed tree must BE the validated tree -------
+      # FAR-3032. The post-merge tree proof below is a backstop; this is the
+      # gate. Before anything merges, recompose the recorded base plus each PR's
+      # RECORDED VALIDATED HEAD on a scratch branch and require the result to be
+      # byte-for-byte the validated train tree. The same call re-reads every PR
+      # head and refuses a head that moved since validation, so the commit that
+      # lands is the commit that was validated.
+      #
+      # Fail CLOSED: a refusal exits non-zero, which both skips the merge step
+      # (its `if:` requires success()) and fails the run. Every admitted PR is
+      # told it stays open and is not at fault; no hold label is applied, so the
+      # next run re-validates it.
+      - name: Verify the composed tree matches the validated train tree (pre-merge gate)
+        id: tree_gate
+        if: >-
+          success() && needs.build.result == 'success' && needs.validate.result == 'success'
+          && steps.stale_train.outputs.stale != 'true'
+          && steps.toctou.outputs.aborted != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          if [ ! -f /tmp/train_state.json ]; then
+            echo "::error::train-state artifact is missing but build+validate succeeded - cannot prove the composed tree, refusing to merge (fail CLOSED)."
+            echo "equal=false" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          set +e
+          python3 .github/scripts/merge_train_build.py \
+            --verify-composed-tree \
+            --state /tmp/train_state.json \
+            --branch "${{ needs.build.outputs.branch_ref }}" \
+            --repo-root .
+          RC=$?
+          set -e
+          if [ "$RC" -eq 0 ]; then
+            echo "equal=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "equal=false" >> "$GITHUB_OUTPUT"
+          ADMITTED=$(jq -r '(.merged_prs // []) | join(" ")' /tmp/train_state.json 2>/dev/null || echo "")
+          for NUM in $ADMITTED; do
+            BODY=$(printf '%s\n' \
+              "The merge train **refused to merge this PR** because the composition it would land no longer reproduces the validated train tree (a PR head moved after validation, or the base/composition changed)." \
+              "" \
+              "**Nothing was merged.** This PR stays **open** and is **not** at fault — the next train re-validates it; no action is needed." \
+              "" \
+              "Train run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}")
+            if gh pr comment "$NUM" --body "$BODY" > /dev/null 2>&1; then
+              echo "  PR #$NUM: posted the pre-merge tree-gate notice."
+            else
+              echo "::warning::PR #$NUM: could not post the pre-merge tree-gate notice."
+            fi
+          done
+          echo "::error::Pre-merge tree equality FAILED - the composed tree is not the validated train tree. Refusing to merge (fail CLOSED); all admitted PRs stay open."
+          exit 1
+
       - name: Merge source PRs via gh pr merge
         id: ghmerge
         if: >-
           success() && needs.build.result == 'success' && needs.validate.result == 'success'
           && steps.stale_train.outputs.stale != 'true'
           && steps.toctou.outputs.aborted != 'true'
+          && steps.tree_gate.outputs.equal == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           # Workflows-capable credential, selected per-PR (GITHUB_TOKEN has no
@@ -1322,7 +1415,23 @@ jobs:
               SKIPPED="$SKIPPED $NUM"
               continue
             fi
-            # SHA-pin guard (FAR-455): the approval must cover the current head.
+            # HEAD PIN (FAR-3032): the train validated exactly one commit per PR
+            # and must merge exactly that commit. Re-read the PR's head and refuse
+            # THIS PR (comment, leave open) when it no longer equals the head the
+            # train recorded at build time - a moved head is a different, and
+            # therefore unvalidated (and possibly unapproved) commit.
+            VALIDATED_HEAD=$(jq -r --arg n "$NUM" '.validated_heads[$n] // ""' /tmp/train_state.json 2>/dev/null || echo "")
+            if [ -z "$VALIDATED_HEAD" ]; then
+              echo "::error::PR #$NUM has no recorded validated head in train-state -- skipping merge (fail closed)"
+              if gh pr comment "$NUM" --body "The merge train validated this PR, but train-state recorded no validated head SHA for it, so it was left open without a hold label (fail closed). The next run re-validates it." > /dev/null 2>&1; then
+                echo "  PR #$NUM: posted the missing-head-pin notice."
+              else
+                echo "::warning::PR #$NUM: could not post the missing-head-pin notice."
+              fi
+              SKIPPED="$SKIPPED $NUM"
+              continue
+            fi
+            # SHA-pin guard (FAR-455): the approval must cover the validated head.
             HEAD_OID=$(gh pr view "$NUM" --json headRefOid --jq '.headRefOid' 2>/dev/null || echo "")
             if [ -z "$HEAD_OID" ]; then
               echo "  PR #$NUM could not resolve head oid -- skipping merge (fail closed)"
@@ -1334,11 +1443,21 @@ jobs:
               SKIPPED="$SKIPPED $NUM"
               continue
             fi
+            if [ "$HEAD_OID" != "$VALIDATED_HEAD" ]; then
+              echo "::warning::PR #$NUM head moved since the train validated it (validated $VALIDATED_HEAD, now $HEAD_OID) -- skipping merge (stays open)"
+              if gh pr comment "$NUM" --body "The merge train validated head \`$VALIDATED_HEAD\`, but the PR head is now \`$HEAD_OID\`, so this PR was left open without a hold label (a moved head is a different, unvalidated commit). The next run re-validates the new head." > /dev/null 2>&1; then
+                echo "  PR #$NUM: posted the moved-head notice."
+              else
+                echo "::warning::PR #$NUM: could not post the moved-head notice."
+              fi
+              SKIPPED="$SKIPPED $NUM"
+              continue
+            fi
             REVIEWS_FILE=$(mktemp)
             COMMITS_FILE=$(mktemp)
             gh api --paginate "repos/${{ github.repository }}/pulls/$NUM/reviews?per_page=100" > "$REVIEWS_FILE" 2>/dev/null || true
             gh api --paginate "repos/${{ github.repository }}/pulls/$NUM/commits?per_page=100" > "$COMMITS_FILE" 2>/dev/null || true
-            GUARD_OUT=$(python3 .github/scripts/merge-queue-approve-guard.py "$REVIEWS_FILE" "$COMMITS_FILE" "$HEAD_OID" 2>/dev/null) || true
+            GUARD_OUT=$(python3 .github/scripts/merge-queue-approve-guard.py "$REVIEWS_FILE" "$COMMITS_FILE" "$VALIDATED_HEAD" 2>/dev/null) || true
             rm -f "$REVIEWS_FILE" "$COMMITS_FILE"
             if [ -z "$GUARD_OUT" ]; then
               GUARD_OUT="stale|guard script produced no output - fail closed"
@@ -1375,19 +1494,21 @@ jobs:
             # is a REQUIRED status check on main, so the merge train is a landing
             # path only when it certifies the PR here. Posted ONLY after this
             # step's `if:` has proven build+validate succeeded, after the
-            # review-decision re-check, the same-repo author gate and the SHA-pin
-            # guard, and immediately before the merge. Pinned to $HEAD_OID (the
-            # head the guards approved), never to main or a merge commit. Fail
+            # review-decision re-check, the same-repo author gate, the head-pin
+            # and the SHA-pin guard, and immediately before the merge. Pinned to
+            # $VALIDATED_HEAD - the RECORDED VALIDATED commit, which the checks
+            # above have just proven is still the PR's head - never to a freshly
+            # resolved value, to main or to a merge commit (FAR-3032). Fail
             # CLOSED: if the status cannot be posted, do not merge.
             if ! GH_TOKEN="${{ github.token }}" gh api \
-              --method POST "repos/${{ github.repository }}/statuses/${HEAD_OID}" \
+              --method POST "repos/${{ github.repository }}/statuses/${VALIDATED_HEAD}" \
               -f state=success \
               -f context=merge-gate/verified \
               -f description="Merge queue verified PR #${NUM}" > /dev/null; then
-              echo "::error::PR #${NUM}: failed to post the required merge-gate/verified status on head ${HEAD_OID} - refusing to merge (the status is the gate; fail closed)."
+              echo "::error::PR #${NUM}: failed to post the required merge-gate/verified status on validated head ${VALIDATED_HEAD} - refusing to merge (the status is the gate; fail closed)."
               exit 1
             fi
-            echo "  PR #${NUM}: posted merge-gate/verified on ${HEAD_OID}"
+            echo "  PR #${NUM}: posted merge-gate/verified on ${VALIDATED_HEAD}"
 
             # GitHub recomputes a PR's mergeability asynchronously, so a status
             # posted immediately before the merge can be invisible to the very
@@ -1454,6 +1575,13 @@ jobs:
 
       - name: Verify the landed tree matches the validated train tree
         id: tree_proof
+        # FAR-3032: this is now the REDUNDANT BACKSTOP, not the gate. The
+        # pre-merge gate above refuses to merge unless the composed tree is the
+        # validated tree; this step re-proves it on the landed tree and certifies
+        # main with merge-train/validated. It stays because a squash merge can
+        # still resolve differently from the local composition, and the
+        # certification (and the deploy dispatch gated on it) must never be
+        # claimed for a landing the train did not prove.
         if: >-
           success() && needs.build.result == 'success' && needs.validate.result == 'success'
           && steps.stale_train.outputs.stale != 'true'
