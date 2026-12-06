@@ -138,6 +138,7 @@ def _evaluate_approved_pr(
     nominated: list[int] | None = None,
     fast_tier: tuple[str, str] = ("green", ""),
     dropped: tuple[bool, str] = (False, ""),
+    halved: tuple[bool, str] = (False, ""),
 ) -> tuple[str, str]:
     """Run ``evaluate`` for an approved PR whose head was committed at ``commit_date``."""
     reviews = [{"state": "APPROVED", "submitted_at": "2026-11-28T07:51:11Z", "commit_id": "abc123"}]
@@ -153,7 +154,7 @@ def _evaluate_approved_pr(
     monkeypatch.setattr(admit, "_gh_json", lambda _args: detail)
     monkeypatch.setattr(admit, "same_repo_ok", lambda _repo, _number: (True, ""))
     monkeypatch.setattr(admit, "dropped_within_hour", lambda _repo, _number, _now: dropped)
-    monkeypatch.setattr(admit, "deferred_by_halve", lambda _repo, _number, _now: (False, ""))
+    monkeypatch.setattr(admit, "deferred_by_halve", lambda _repo, _number, _now: halved)
     monkeypatch.setattr(admit, "fast_tier_state", lambda _branch, _sha: fast_tier)
     pr = {"number": 3648, "baseRefName": "main", "labels": labels or []}
     return admit.evaluate("owner/name", pr, admit._utc_now(), nominated=nominated)
@@ -649,21 +650,136 @@ def test_nominated_hotfix_pr_still_requires_a_green_fast_tier(monkeypatch) -> No
     assert "fast tier" in detail
 
 
-def test_nominated_held_pr_still_honours_the_drop_cooldown(monkeypatch) -> None:
-    """Only the hold/hotfix label gate is overridden, never the failure cool-down."""
+def test_nominated_pr_bypasses_the_merge_queue_failed_cooldown(monkeypatch) -> None:
+    """FAR-3035: a nominated PR inside the 1h cool-down is admitted, not skipped.
+
+    This replaces the earlier FAR-3032 expectation that a nomination covered only
+    the hold/hotfix label gate; the cool-down is a transient SELECTION deferral,
+    so the same escape hatch now overrides it - while every validation gate below
+    still applies.
+    """
     state, detail = _evaluate_approved_pr(
+        monkeypatch,
+        commit_date="2026-11-28T07:00:00Z",
+        nominated=[3648],
+        dropped=(True, "dropped from a train 5m ago (within the 1h cooldown)"),
+    )
+    assert state == "admit"
+    assert detail == "approved and fast-tier green at head"
+
+
+def test_nominated_pr_bypasses_the_cooldown_even_when_it_is_also_held(monkeypatch) -> None:
+    """The two overrides compose: held + in cool-down, nominated, still admitted."""
+    state, _detail = _evaluate_approved_pr(
         monkeypatch,
         commit_date="2026-11-28T07:00:00Z",
         labels=[{"name": "manual-delivery"}],
         nominated=[3648],
         dropped=(True, "dropped from a train 5m ago (within the 1h cooldown)"),
     )
+    assert state == "admit"
+
+
+def test_non_nominated_pr_is_still_deferred_by_the_cooldown(monkeypatch) -> None:
+    """Default with no nomination is unchanged: the full cool-down still defers."""
+    state, detail = _evaluate_approved_pr(
+        monkeypatch,
+        commit_date="2026-11-28T07:00:00Z",
+        dropped=(True, "dropped from a train 5m ago (within the 1h cooldown)"),
+    )
     assert state == "skip"
     assert "cooldown" in detail
 
 
-def _collect_one(monkeypatch, *, labels: list[dict], nominated: list[int] | None) -> dict:
-    monkeypatch.setattr(admit, "evaluate", lambda *_args, **_kwargs: ("admit", "approved and fast-tier green at head"))
+def test_pr_nominated_under_another_number_is_still_deferred_by_the_cooldown(monkeypatch) -> None:
+    """The cool-down override is scoped to the named PR, never the whole run."""
+    state, detail = _evaluate_approved_pr(
+        monkeypatch,
+        commit_date="2026-11-28T07:00:00Z",
+        nominated=[999],
+        dropped=(True, "dropped from a train 5m ago (within the 1h cooldown)"),
+    )
+    assert state == "skip"
+    assert "cooldown" in detail
+
+
+def test_nominated_pr_bypasses_the_batch_halve_deferral(monkeypatch) -> None:
+    """FAR-3035: the halve deferral is the same transient class and is overridden too."""
+    state, detail = _evaluate_approved_pr(
+        monkeypatch,
+        commit_date="2026-11-28T07:00:00Z",
+        nominated=[3648],
+        halved=(True, "deferred by the previous batch halve 5m ago (within the 1h window)"),
+    )
+    assert state == "admit"
+    assert detail == "approved and fast-tier green at head"
+
+
+def test_non_nominated_pr_is_still_deferred_by_the_batch_halve(monkeypatch) -> None:
+    state, detail = _evaluate_approved_pr(
+        monkeypatch,
+        commit_date="2026-11-28T07:00:00Z",
+        halved=(True, "deferred by the previous batch halve 5m ago (within the 1h window)"),
+    )
+    assert state == "skip"
+    assert "batch halve" in detail
+
+
+def test_nominated_pr_bypassing_the_cooldown_still_requires_a_green_fast_tier(monkeypatch) -> None:
+    """Nomination overrides SELECTION, never VALIDATION: a red fast tier still skips."""
+    state, detail = _evaluate_approved_pr(
+        monkeypatch,
+        commit_date="2026-11-28T07:00:00Z",
+        nominated=[3648],
+        dropped=(True, "dropped from a train 5m ago (within the 1h cooldown)"),
+        fast_tier=("failed", "fast tier conclusion failure"),
+    )
+    assert state == "skip"
+    assert "fast tier" in detail
+
+
+def test_nominated_cooled_down_pr_still_requires_a_covering_approval(monkeypatch) -> None:
+    """The cool-down override does not relax the head-covering approval gate."""
+    state, detail = _evaluate_approved_pr(
+        monkeypatch,
+        commit_date="2026-11-28T09:11:43Z",
+        nominated=[3648],
+        dropped=(True, "dropped from a train 5m ago (within the 1h cooldown)"),
+    )
+    assert state == "skip"
+    assert "approval stale" in detail
+
+
+def test_nominated_cooldown_override_is_recorded_for_audit(monkeypatch) -> None:
+    """A cool-down override must be visible: the accumulator names the deferral."""
+    overrides: list[str] = []
+    reviews = [{"state": "APPROVED", "submitted_at": "2026-11-28T07:51:11Z", "commit_id": "abc123"}]
+    commits = [{"sha": "abc123", "parents": [{"sha": "p"}], "commit": {"committer": {"date": "2026-11-28T07:00:00Z"}}}]
+
+    def fake_run(argv, **_kwargs):
+        return json.dumps(reviews if "/reviews?" in argv[-1] else commits)
+
+    detail_json = {"reviewDecision": "APPROVED", "headRefOid": "abc123", "reviews": [{"state": "APPROVED", "author": {"login": "farna-reviewbot"}}]}
+    monkeypatch.setattr(admit, "_run", fake_run)
+    monkeypatch.setattr(admit, "_gh_json", lambda _args: detail_json)
+    monkeypatch.setattr(admit, "same_repo_ok", lambda _repo, _number: (True, ""))
+    monkeypatch.setattr(admit, "dropped_within_hour", lambda _repo, _number, _now: (True, "dropped from a train 5m ago (within the 1h cooldown)"))
+    monkeypatch.setattr(admit, "deferred_by_halve", lambda _repo, _number, _now: (False, ""))
+    monkeypatch.setattr(admit, "fast_tier_state", lambda _branch, _sha: ("green", ""))
+    pr = {"number": 3648, "baseRefName": "main", "labels": []}
+    state, _detail = admit.evaluate("owner/name", pr, admit._utc_now(), nominated=[3648], overrides=overrides)
+    assert state == "admit"
+    assert len(overrides) == 1
+    assert "merge-queue-failed cool-down" in overrides[0]
+
+
+def _collect_one(monkeypatch, *, labels: list[dict], nominated: list[int] | None, deferral_override: str | None = None) -> dict:
+    def _fake_evaluate(_repo, _pr, _now, *, nominated=None, overrides=None):
+        if deferral_override is not None and overrides is not None:
+            overrides.append(deferral_override)
+        return "admit", "approved and fast-tier green at head"
+
+    monkeypatch.setattr(admit, "evaluate", _fake_evaluate)
     prs = [
         {
             "number": 12,
@@ -684,6 +800,21 @@ def test_collect_records_marks_a_nominated_override_and_its_labels(monkeypatch) 
     assert record["override_labels"] == ["manual-delivery"]
     assert record["head_sha"] == "head12"
     assert record["detail"].startswith("nominated override of manual-delivery")
+
+
+def test_collect_records_records_a_deferral_override_for_audit(monkeypatch) -> None:
+    """A cool-down override with no label override still marks the record."""
+    record = _collect_one(
+        monkeypatch,
+        labels=[],
+        nominated=[12],
+        deferral_override="the merge-queue-failed cool-down (dropped from a train 5m ago)",
+    )
+    assert record["nominated_override"] is True
+    assert not record["override_labels"]
+    assert record["override_deferrals"] == ["the merge-queue-failed cool-down (dropped from a train 5m ago)"]
+    assert record["detail"].startswith("nominated override of the merge-queue-failed cool-down")
+    assert record["head_sha"] == "head12"
 
 
 def test_collect_records_does_not_mark_an_ordinary_admission(monkeypatch) -> None:
@@ -723,6 +854,34 @@ def test_post_nominated_override_audit_comments_and_writes_the_run_note(monkeypa
     written = summary.read_text(encoding="utf-8")
     assert "nominated override" in written
     assert "#12" in written
+
+
+def test_post_nominated_override_audit_names_a_deferral_override(monkeypatch) -> None:
+    """FAR-3035: a cool-down override with no labels is still called out by name."""
+    calls: list[list[str]] = []
+
+    def _fake_run(argv, **_kwargs):
+        calls.append(argv)
+        return ""
+
+    monkeypatch.setattr(admit, "_run", _fake_run)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    admitted = [
+        {
+            "number": 12,
+            "nominated_override": True,
+            "override_labels": [],
+            "override_deferrals": ["the merge-queue-failed cool-down (dropped from a train 5m ago)"],
+        }
+    ]
+
+    overridden = admit.post_nominated_override_audit("owner/name", admitted)
+
+    assert overridden == [12]
+    body = calls[0][calls[0].index("--body") + 1]
+    assert admit.NOMINATED_OVERRIDE_MARKER in body
+    assert "merge-queue-failed cool-down" in body
+    assert "dropped from a train 5m ago" in body
 
 
 def test_post_nominated_override_audit_is_silent_without_an_override(monkeypatch, tmp_path: Path) -> None:
