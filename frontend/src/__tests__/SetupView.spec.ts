@@ -71,6 +71,17 @@ describe('FAR-3038: SetupView', () => {
     expect(wrapper.text()).toContain('Create the first administrator')
   })
 
+  it('associates every input with its Field label id', async () => {
+    const wrapper = mountView()
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="setup-submit"]').exists()).toBe(true)
+    })
+    for (const id of ['setup-email', 'setup-display-name', 'setup-password', 'setup-confirm']) {
+      expect(wrapper.find(`input#${id}`).exists()).toBe(true)
+      expect(wrapper.find(`label[for="${id}"]`).exists()).toBe(true)
+    }
+  })
+
   it('redirects to login when setup is not required', async () => {
     fetchSetupStatus.mockResolvedValue({ requires_setup: false, setup_allowed: true })
     mountView()

@@ -137,6 +137,39 @@ class TestIsLoopbackHost:
 
 
 class TestFirstAdminHelpers:
+    @pytest.mark.parametrize(
+        "email",
+        ["admin@example.com", "a@b.co", "first.last+tag@sub.example.org"],
+    )
+    def test_email_shape_accepts_valid_addresses(self, email: str) -> None:
+        assert setup_routes._is_valid_email(email) is True
+
+    @pytest.mark.parametrize(
+        "email",
+        [
+            "not-an-email",
+            "two@@example.com",
+            "local@",
+            "@example.com",
+            "has space@example.com",
+            "local@example",
+            "local@.example.com",
+            "local@example.com.",
+        ],
+        ids=[
+            "no-at",
+            "double-at",
+            "missing-domain",
+            "missing-local",
+            "whitespace",
+            "domain-without-dot",
+            "domain-leading-dot",
+            "domain-trailing-dot",
+        ],
+    )
+    def test_email_shape_rejects_invalid_addresses(self, email: str) -> None:
+        assert setup_routes._is_valid_email(email) is False
+
     async def test_postgres_takes_the_transaction_advisory_lock(self) -> None:
         begin = MagicMock()
         begin.__aenter__ = AsyncMock(return_value=None)

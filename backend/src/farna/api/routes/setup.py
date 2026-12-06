@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import ipaddress
 import logging
-import re
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -70,7 +69,7 @@ _BCRYPT_PREFIX = "$2"
 #: Deliberately simple shape check. Full RFC-5322 validation belongs in an
 #: email library; this only rejects obviously unusable input with the
 #: contract's 400 instead of a 422 from Pydantic's EmailStr.
-_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_LABEL_AT = "@"
 
 _MSG_NOT_SETUP = "Setup is not available from this client"  # nosec B105 — error message, not a credential
 _MSG_ALREADY_SET_UP = "An account already exists; setup is complete"  # nosec B105 — error message, not a credential
@@ -141,6 +140,22 @@ async def _human_account_count(session: AsyncSession) -> int:
     return int(result.scalar_one())
 
 
+def _is_valid_email(email: str) -> bool:
+    """A linear, backtracking-free email shape check.
+
+    Exactly one ``@``, a non-empty local part with no whitespace, and a
+    non-empty domain that contains a dot but does not start or end with one.
+    This is deliberately not RFC-5322: it only rejects unusable input with the
+    endpoint's 400 contract, without a super-linear regex.
+    """
+    if email.count(_LABEL_AT) != 1 or any(character.isspace() for character in email):
+        return False
+    local_part, _, domain = email.partition(_LABEL_AT)
+    if not local_part or not domain or "." not in domain:
+        return False
+    return not domain.startswith(".") and not domain.endswith(".")
+
+
 def _validate_admin_request(req: SetupAdminRequest) -> tuple[str, str | None]:
     """Return ``(normalised_email, display_name_or_None)`` or raise 400.
 
@@ -148,7 +163,7 @@ def _validate_admin_request(req: SetupAdminRequest) -> tuple[str, str | None]:
     the ``users add`` CLI enforce, and the CLI's ``$2`` refusal.
     """
     email = req.email.strip()
-    if not _EMAIL_RE.fullmatch(email):
+    if not _is_valid_email(email):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="A valid email address is required")
     if req.password.startswith(_BCRYPT_PREFIX):
         raise HTTPException(
@@ -243,7 +258,7 @@ async def _setup_status(session: AsyncSession, request: Request) -> SetupStatusR
     )
 
 
-@router.get("/status", response_model=SetupStatusResponse)
+@router.get("/status")
 @handle_db_errors("setup.status")
 async def setup_status(
     request: Request,
@@ -253,7 +268,7 @@ async def setup_status(
     return await _setup_status(session, request)
 
 
-@router.post("/admin", status_code=status.HTTP_201_CREATED, response_model=SetupAdminResponse)
+@router.post("/admin", status_code=status.HTTP_201_CREATED)
 @handle_db_errors("setup.create_admin")
 async def create_first_admin(
     req: SetupAdminRequest,

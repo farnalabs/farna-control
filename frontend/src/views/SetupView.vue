@@ -28,6 +28,7 @@
           label-class="block text-sm font-medium mb-1"
         >
           <Input
+            id="setup-email"
             v-model="email"
             type="email"
             autocomplete="email"
@@ -43,6 +44,7 @@
           label-class="block text-sm font-medium mb-1"
         >
           <Input
+            id="setup-display-name"
             v-model="displayName"
             type="text"
             autocomplete="name"
@@ -57,6 +59,7 @@
           label-class="block text-sm font-medium mb-1"
         >
           <Input
+            id="setup-password"
             v-model="password"
             type="password"
             autocomplete="new-password"
@@ -72,6 +75,7 @@
           label-class="block text-sm font-medium mb-1"
         >
           <Input
+            id="setup-confirm"
             v-model="confirmPassword"
             type="password"
             autocomplete="new-password"
