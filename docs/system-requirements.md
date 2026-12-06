@@ -103,10 +103,10 @@ supported native-install targets.
 ### Installing with apt (.deb, Ubuntu 22.04 / 24.04)
 
 The same linux-amd64 bundle also ships as a Debian package,
-`farna-control_<version>_amd64.deb`, built and validated on Ubuntu 22.04 and
-24.04 by `.github/workflows/linux-deb.yml` on every release (and rehearsed on
-every dry-run). The release `SHA256SUMS`, the signed `RELEASE_MANIFEST.json`
-and the build-provenance attestation all cover it.
+`farna-control_<version>_amd64.deb`, built and validated on Ubuntu 22.04,
+Ubuntu 24.04 and Debian 12 by `.github/workflows/linux-deb.yml` on every
+release (and rehearsed on every dry-run). The release `SHA256SUMS`, the signed
+`RELEASE_MANIFEST.json` and the build-provenance attestation all cover it.
 
 The recommended way to install it is the signed apt repository at
 `https://apt.farna.dev`, so `apt upgrade` picks up new releases:

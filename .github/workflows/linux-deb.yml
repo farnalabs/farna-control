@@ -1,7 +1,8 @@
 name: "Linux: .deb package (FAR-2579)"
 
 # FAR-2579 phase 1: package the signed linux-amd64 native bundle as
-# farna-control_<version>_amd64.deb and prove it on Ubuntu 22.04 + 24.04.
+# farna-control_<version>_amd64.deb and prove it on Ubuntu 22.04, Ubuntu 24.04
+# and Debian 12.
 #
 # Two entry points:
 #   * workflow_call (release-unified.yml): the caller has already built the
@@ -18,9 +19,11 @@ name: "Linux: .deb package (FAR-2579)"
 # Packaging runs in an ubuntu:22.04 container (the bundle's glibc baseline) so
 # the computed Depends resolve against the oldest supported release. The
 # validation matrix runs scripts/linux/validate-deb.sh — the same script used
-# for local Docker validation — inside fresh ubuntu:22.04 / ubuntu:24.04
-# containers: apt install, non-root start, /healthz + SPA + both SAQ workers,
-# stop, remove (user data kept), purge (user data STILL kept).
+# for local Docker validation — inside fresh ubuntu:22.04 / ubuntu:24.04 /
+# debian:12 containers: apt install, non-root start, /healthz + SPA + both SAQ
+# workers, a 180s stability hold and an admin login (the long-run checks are on
+# by default since FAR-2581 landed), stop, remove (user data kept), purge (user
+# data STILL kept).
 
 on:
   workflow_call:
@@ -34,6 +37,11 @@ on:
         type: string
         required: false
         default: bundle-artefacts-amd64
+      full_check:
+        description: "Also require the stack to stay up 180s and an admin login to succeed (on by default; FAR-2581 is Done)"
+        type: boolean
+        required: false
+        default: true
     outputs:
       deb_artifact:
         description: "Workflow artefact holding farna-control_<version>_amd64.deb and its .sha256"
@@ -59,10 +67,10 @@ on:
         required: false
         default: ""
       full_check:
-        description: "Also require the stack to stay up 180s and an admin login to succeed (enable once FAR-2581 lands)"
+        description: "Also require the stack to stay up 180s and an admin login to succeed (on by default; FAR-2581 is Done)"
         type: boolean
         required: false
-        default: false
+        default: true
 
 concurrency:
   group: linux-deb-${{ github.workflow }}-${{ inputs.version || inputs.release_tag || inputs.ref }}
@@ -249,10 +257,11 @@ jobs:
         image:
           - ubuntu:22.04
           - ubuntu:24.04
+          - debian:12
     steps:
       - name: Install checkout prerequisites
-        # actions/checkout shells out to git, which the stock ubuntu base
-        # images do not ship; install it before checkout runs.
+        # actions/checkout shells out to git, which the stock ubuntu/debian
+        # base images do not ship; install it before checkout runs.
         run: |
           set -euo pipefail
           export DEBIAN_FRONTEND=noninteractive
@@ -278,8 +287,8 @@ jobs:
       - name: Install, boot as a non-root user, stop, remove, purge
         env:
           VERSION: ${{ needs.resolve.outputs.version }}
-          # The long-run checks (stable for 180s + admin login) are opt-in until
-          # FAR-2581 fixes the saq-system crash loop that tears the native stack
-          # down a few minutes after start. Flip the default once it lands.
+          # The long-run checks (stable for 180s + admin login) are ON by
+          # default now that FAR-2581 (the saq-system crash loop) is Done. Set
+          # full_check=false on a dispatch to run only the fast boot checks.
           FARNA_DEB_FULL_CHECK: ${{ inputs.full_check && '1' || '0' }}
         run: bash scripts/linux/validate-deb.sh "dist/farna-control_${VERSION}_amd64.deb"

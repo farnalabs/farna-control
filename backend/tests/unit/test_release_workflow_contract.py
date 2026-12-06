@@ -1335,7 +1335,11 @@ def test_release_builds_the_deb_from_the_release_bundle() -> None:
     condition = " ".join(str(job["if"]).split())
     assert "inputs.mode == 'cut' || inputs.mode == 'recut'" in condition
     assert "needs.bundle.result == 'success'" in condition
-    assert job["with"] == {"version": "${{ inputs.version }}", "bundle_artifact": "bundle-artefacts-amd64"}
+    assert job["with"] == {
+        "version": "${{ inputs.version }}",
+        "bundle_artifact": "bundle-artefacts-amd64",
+        "full_check": True,
+    }
 
 
 def test_dry_run_rehearses_the_deb_without_publishing() -> None:

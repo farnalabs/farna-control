@@ -23,11 +23,11 @@
 # FARNA_DEB_FULL_CHECK=1 adds the long-run assertions: the stack must stay up
 # (healthz 200 + both SAQ workers alive) for FARNA_DEB_STABILITY_SECONDS
 # (default 180) after boot, and an admin created with `farna-control users add`
-# must be able to log in. It is OFF by default until FAR-2581 lands: on the
-# current bundle the saq-system worker crash-loops ("SAQ_AUTH_PASSWORD must be
-# set") and the launcher tears the stack down a few minutes after start, which
-# is a launcher defect, not a packaging one. Turn it on once FAR-2581 ships.
-# The default checks run inside the first ~60s after boot for that reason.
+# must be able to log in. It is ON by default in CI now that FAR-2581 is Done
+# (the saq-system crash loop that used to tear the stack down is fixed); the
+# default here stays 0 so a bare local run remains fast. Set
+# FARNA_DEB_FULL_CHECK=1 (CI does) to run the long-run checks. The fast
+# default checks run inside the first ~60s after boot.
 
 set -euo pipefail
 

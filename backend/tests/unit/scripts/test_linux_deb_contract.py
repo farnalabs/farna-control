@@ -2,8 +2,9 @@
 
 ``scripts/linux/build-deb.sh`` packages the native bundle; the real proof is
 the end-to-end Docker/CI run (``scripts/linux/validate-deb.sh`` driven by
-``.github/workflows/linux-deb.yml`` on Ubuntu 22.04 and 24.04). These tests pin
-the contract that run depends on, so a refactor cannot silently:
+``.github/workflows/linux-deb.yml`` on Ubuntu 22.04, Ubuntu 24.04 and Debian
+12). These tests pin the contract that run depends on, so a refactor cannot
+silently:
 
 * move the wrapper off ``/usr/bin/farna-control`` or the bundle off
   ``/opt/farna-control/versions/<version>`` + ``current``;
@@ -12,7 +13,8 @@ the contract that run depends on, so a refactor cannot silently:
 * drop the declared base dependencies;
 * let the wrapper inherit the tarball install's ``FARNA_CONTROL_INSTALL_ROOT``
   or run the in-app upgrader against apt-owned files;
-* stop validating on both supported Ubuntu releases.
+* stop validating on every supported distro (Ubuntu 22.04, Ubuntu 24.04,
+  Debian 12).
 
 The maintainer scripts and the wrapper are extracted from the builder's
 heredocs and EXECUTED (POSIX ``sh``) where that is the stronger check.
@@ -262,14 +264,21 @@ def _workflow() -> dict:
 
 def test_workflow_is_reusable_and_dispatchable() -> None:
     triggers = _workflow()[True]  # PyYAML parses the bare `on:` key as True
-    assert set(triggers["workflow_call"]["inputs"]) == {"version", "bundle_artifact"}
+    assert set(triggers["workflow_call"]["inputs"]) == {"version", "bundle_artifact", "full_check"}
     assert "deb_artifact" in triggers["workflow_call"]["outputs"]
     assert set(triggers["workflow_dispatch"]["inputs"]) == {"ref", "version", "release_tag", "full_check"}
 
 
-def test_workflow_validates_on_both_supported_ubuntu_releases() -> None:
+def test_long_run_checks_are_on_by_default() -> None:
+    """FAR-2581 is Done, so the 180s stability + admin-login checks run by default."""
+    triggers = _workflow()[True]
+    assert triggers["workflow_call"]["inputs"]["full_check"]["default"] is True
+    assert triggers["workflow_dispatch"]["inputs"]["full_check"]["default"] is True
+
+
+def test_workflow_validates_on_every_supported_distro() -> None:
     validate = _workflow()["jobs"]["validate"]
-    assert validate["strategy"]["matrix"]["image"] == ["ubuntu:22.04", "ubuntu:24.04"]
+    assert validate["strategy"]["matrix"]["image"] == ["ubuntu:22.04", "ubuntu:24.04", "debian:12"]
     assert validate["container"] == "${{ matrix.image }}"
     runs = "\n".join(step.get("run", "") for step in validate["steps"])
     assert "scripts/linux/validate-deb.sh" in runs
