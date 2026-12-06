@@ -141,7 +141,7 @@ re-enabling. See FAR-547 (error forwarders) and FAR-543 (browser monitoring)._
 - [x] Alerting + notification rules: a critical error fires an alert, a cooldown
       prevents alert storms, a condition window counts only recent events (with a
       lifetime-count fallback at window 0), and notification rules are
-      configurable up to 10 per org on every plan — there is no
+      configurable up to 10 per org on every plan; there is no
       licence-differentiated cap. `error_tracking` is a Community behaviour flag
       (FAR-2665), so it governs availability only: switching it off returns 402
       and never lowers the cap, and webhook rules are available on every plan

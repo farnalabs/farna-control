@@ -202,12 +202,14 @@ pre-published public key can verify authorship and re-derive the embedded
 audit chain without contacting Farna Control. See
 [`docs/offline-verifiable-evidence.md`](./offline-verifiable-evidence.md).
 Signing is disabled by default and fails closed: an instance that has not
-configured a signing key cannot emit signed evidence.
+configured a signing key cannot emit signed evidence. A key can be supplied
+inline or as a file path; the inline key wins when both are set.
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `FARNA_CONTROL_EVIDENCE_SIGNING_KEY` | For signed evidence | – | PEM-encoded Ed25519 private key that signs the evidence manifest. Set it to enable signing; the matching public key is derived and published automatically via the admin verification-key endpoint. Empty disables signed evidence. |
-| `FARNA_CONTROL_EVIDENCE_EXPORTER_IDENTITY` | No | `""` (falls back to `modulo` at stamp time) | Human-readable identity stamped into the signed manifest as the exporter. Never a credential. |
+| `FARNA_CONTROL_EVIDENCE_SIGNING_KEY` | One key source | – | PEM-encoded Ed25519 private key that signs the evidence manifest. Set it to enable signing; the matching public key is derived and published automatically via the admin verification-key endpoint. Takes precedence over `FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE` when both are set. Empty leaves signing disabled unless a key file supplies the key. |
+| `FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE` | One key source | `""` | Path to a PEM-encoded Ed25519 private key file. Used when `FARNA_CONTROL_EVIDENCE_SIGNING_KEY` is unset; the native launcher mints a key on first boot and points this at it, so a default install needs no manual key handling. Only the path is stored, never key material. Empty means no key file is configured. |
+| `FARNA_CONTROL_EVIDENCE_EXPORTER_IDENTITY` | No | `""` (falls back to `farna-control` at stamp time) | Human-readable identity stamped into the signed manifest as the exporter. Never a credential. |
 
 ---
 
@@ -233,7 +235,7 @@ Which invoices issue a license is decided by the invoice's `billing_reason`:
   event is acknowledged and the operator is asked to check it.
 - Any other value, or none: a first purchase with a 12-month term. A chosen
   `starts_at` is judged on UTC against a window of one day before to 91 days
-  after the payment date — a one-day tolerance at each end so a buyer in any
+  after the payment date, with a one-day tolerance at each end so a buyer in any
   time zone can pick the dates the checkout offered (422 outside the window).
   A full date-time is judged by its UTC date. A chosen start at or before the
   payment instant (including an invoice paid days after the chosen start) is
