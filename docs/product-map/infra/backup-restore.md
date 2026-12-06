@@ -76,7 +76,7 @@ operator-facing contract lives in `docs/operations/backup.md`.
       <!-- behaviour: backup-restore-03 | tests: backend/tests/unit/cli/test_backup_restore_semantics.py::test_backup_default_archive_carries_no_credentials -->
 - [x] A backup against a launcher data directory takes the data-dir lock and
       records `last_backup_at` in the HMAC'd `state.json`; it may run ALONGSIDE
-      a live serving launcher (the native flow — the bundled PostgreSQL only
+      a live serving launcher (the native flow: the bundled PostgreSQL only
       runs while the launcher does, and the archive is a logical pg_dump, never
       a copy of live `pgdata`), while a MUTATING holder refuses it with the
       holder PID and the lock is released in a `finally`. Backup artifacts are

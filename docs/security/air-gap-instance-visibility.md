@@ -21,7 +21,7 @@ Visibility is per class, and the difference is deliberate:
   listings. The mode filters only the creation catalogues, so a stored record
   still lists and still resolves; only its use is refused.
 - **Environment profiles** are retained and undeleted but are **omitted from
-  `GET /api/v1/environment-profiles` while the mode is ON** — that listing
+  `GET /api/v1/environment-profiles` while the mode is ON**: that listing
   offers an execution substrate, and an off-perimeter substrate cannot be
   offered under the mode. A filtered-out profile reappears unchanged when the
   mode is OFF.

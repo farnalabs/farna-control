@@ -445,7 +445,7 @@ can match on it. The shipped value is `Farna-Control-Notifier/1.0`; the former
 - Admin retry and test delivery: `backend/src/farna/api/routes/admin_notifications.py:640`
   and `:1086`.
 - Product map: `frontend/src/manifest.yaml` states the header value verbatim.
-- Public docs: no page under `Repos/modulo-website/src/docs` mentions the header
+- Public docs: no page under `Repos/farna-website/src/docs` mentions the header
   or the user agent.
 
 ### Storage and readers

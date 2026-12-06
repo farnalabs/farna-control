@@ -132,7 +132,7 @@ not checked; raise the cap to cover them. `--self-test` exercises the checker's
 own detection rules without scanning the repository.
 
 The check does not verify prose accuracy, markdown anchors, backticked paths that
-do not begin with one of those prefixes, or the docs in `Repos/modulo-website`;
+do not begin with one of those prefixes, or the docs in `Repos/farna-website`;
 review those by hand.
 
 ## Running the containerised stack, and live editing

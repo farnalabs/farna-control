@@ -29,7 +29,7 @@ org/`days` to keep the landing page fast.
 ## Behaviors
 
 - [x] `GET /api/v1/dashboard/summary` returns `total_runs` (each run counted once:
-      the lifecycle's non-executing queued/parked runs — `pending` / `hitl_parked` —
+      the lifecycle's non-executing queued/parked runs (`pending` / `hitl_parked`)
       are folded into `idle`, while the in-flight `claimed` status counts as itself),
       `active_pipelines`, `run_counts_by_status`, per-team metrics, `eval_pass_rate`,
       `trend` (7-day), `recent_runs`, `config_warnings`, and an optional `period` block
