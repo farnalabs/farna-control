@@ -1087,7 +1087,7 @@ Hosted Ubicloud runners (ubicloud-standard-2). Workflows:
 
 ### Observability
 
-OpenTelemetry-native. Default exporter: stdout JSON. Configurable OTLP endpoint (gRPC or HTTP) for Jaeger, Grafana Tempo, or any OTel-compatible backend. Optional LangSmith exporter. Pre-built Grafana dashboards for pipeline performance, HITL review, and cost tracking.
+OpenTelemetry-native. Default exporter: stdout JSON. Configurable OTLP/**HTTP** endpoint (HTTP/protobuf, port 4318) for Jaeger, Grafana Tempo, or any OTel-compatible backend; a gRPC endpoint on 4317 is not used by the shipped exporters. Optional LangSmith exporter. Pre-built Grafana dashboards for pipeline performance, HITL review, and cost tracking.
 
 ### Supporting Resources
 

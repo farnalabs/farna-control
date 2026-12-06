@@ -359,7 +359,7 @@ the test-only `FARNA_CONTROL_ALLOW_SQLITE=1` opt-in is set alongside a SQLite
 | LLM API endpoints | 443 | HTTPS | Model backend calls (Anthropic, OpenAI, etc.) |
 | Connector API endpoints | 443 | HTTPS | GitHub, GitLab, Linear, etc. |
 | OIDC/SAML provider | 443 | HTTPS | SSO authentication |
-| OTel collector | 4317 | gRPC | Telemetry export (when enabled) |
+| OTel collector | 4318 | HTTP | Telemetry export (when enabled; the shipped exporters are OTLP/HTTP, port 4318) |
 | E2B API | 443 | HTTPS | Sandboxed agent runtime |
 
 ### Inbound

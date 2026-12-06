@@ -100,7 +100,7 @@ Caught at HTTP request deserialization – blocks the API call with a 422 respon
 
 | Code | Severity | Rule |
 |---|---|---|
-| `node_type` validation | Error | `node_type` must be one of: `agent`, `manual`, `composite`, `sandbox_agent`, `router`, `hitl`, `join`, `dispatch`, `connector` |
+| `node_type` validation | Error | `node_type` must be one of: `agent`, `manual`, `composite`, `sandbox_agent`, `router`, `hitl`, `join`, `dispatch`, `connector`, `licence_gate` |
 | `agent_commands` / `agent_prompt` / `script_command` | Error | Sandbox agent nodes are `mode`-driven (`mode` is `"llm"` or `"script"`). In `script` mode a non-empty `script_command` is required; in the default `llm` mode both a non-empty `agent_commands` list and a non-empty `agent_prompt` are required. Setting `agent_commands` and `script_command` together is rejected as mutually exclusive. Note the graph node field is `agent_commands` (a list, joined at run time); `agent_command` is not a node field |
 | `template_id` | Error | Sandbox agent nodes require a `template_id` (e.g. `"opencode"`) |
 | `timeout_seconds` | Error | Per-node timeout must be between 60 and 604800 seconds if set |
@@ -111,6 +111,7 @@ Caught at HTTP request deserialization – blocks the API call with a 422 respon
 | `await_completion` / `wait_timeout` | Error | Dispatch-only fields: `await_completion=True` and any `wait_timeout` on a non-`dispatch` node are rejected. `await_completion=True` additionally requires `dispatch_action='trigger_run'`; `wait_timeout` (> 0, <= 3600) requires `await_completion=True` |
 | `connector_binding` (connector) | Error | Connector nodes (`node_type: connector`, FAR-2089) are a query/write node whose whole job is its `connector_binding`: a missing binding is rejected (without one the engine would fall through to the LLM node factory and run the node as an agent), and an `agent_id` is rejected (the node has no LLM step, so the reference would be dead configuration) |
 | `resource` (connector) | Error | A `connector` node whose binding operation is not `dispatch` requires a non-empty `connector_binding.resource`; without one the connector is called with an empty resource and fails at run time |
+| `licence_gate` node (FAR-2935) | Error | A `licence_gate` node is the deterministic, model-free licence/dependency gate: it cannot reference an `agent_id` or carry a `connector_binding`. `manifest_input_key` (default `dependency_manifests`) and `licence_inventory_input_key` (default `licence_inventory`) name the run-input keys it reads; the manifest map is required at run time and the inventory map is optional |
 | sandbox-only fields | Error | `agent_commands`, `commands_concatenation_string` (any value other than the default `" && "`), `model_class`, `read_only`, `git_credentials`, `single_pr_per_run`, `egress_policy` and `egress_allowlist` are sandbox-only: setting them on any other node type is rejected rather than stored as a declared-but-unread field (FAR-212 / FAR-1273 / FAR-1743 / FAR-1846) |
 | graph size | Error | A graph may hold at most 500 nodes and 1000 edges |
 | duplicate IDs / edge paths | Error | Node IDs must be unique, edge IDs must be unique, and two edges may not share the same `(source_node_id, target_node_id, edge_type)` path |
