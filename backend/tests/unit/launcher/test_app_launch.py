@@ -13,6 +13,7 @@ import http.client
 import http.server
 import json
 import subprocess
+import sys
 import threading
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,18 @@ from farna.launcher.app_launch import (
     read_api_port,
     show_failure_dialog,
     show_starting_notification,
+)
+
+# The macOS Finder-launch path is POSIX/macOS-specific in places: ``os.getuid``,
+# macOS ``/Volumes/...`` path semantics, and the launcher secrets file, which
+# refuses Windows (TODO(P3) ACL seam). Only those tests are skipped on Windows:
+# the platform-agnostic helpers (bundle resolution, the bounded command helpers,
+# the HMAC state reader's missing-state case, the readiness probe, the opener,
+# the dialogs and the LaunchAgent-install seam) still run there, and Linux CI
+# runs every test for real.
+requires_posix = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="needs POSIX/macOS semantics: os.getuid, macOS /Volumes paths, or the POSIX-only launcher secrets file (TODO(P3))",
 )
 
 DATA_DIR_NAME = "Farna Control"
@@ -150,7 +163,10 @@ def test_validate_bundle_launcher_rejects_a_missing_executable(tmp_path: Path) -
 
 @pytest.mark.parametrize(
     "path",
-    ["/Volumes/Farna Control/Farna Control.app", "/private/var/folders/x/AppTranslocation/ABC/d/Farna Control.app"],
+    [
+        pytest.param("/Volumes/Farna Control/Farna Control.app", marks=requires_posix),
+        "/private/var/folders/x/AppTranslocation/ABC/d/Farna Control.app",
+    ],
 )
 def test_ensure_application_location_rejects_dmg_and_translocation(path: str) -> None:
     with pytest.raises(LaunchError, match="Drag Farna Control to Applications"):
@@ -373,6 +389,7 @@ def test_default_move_moves_a_real_directory(tmp_path: Path) -> None:
     assert not source.exists()
 
 
+@requires_posix
 @pytest.mark.parametrize(("returncode", "expected"), [(0, True), (1, False)])
 def test_legacy_agent_loaded_reads_launchctl(monkeypatch: pytest.MonkeyPatch, returncode: int, expected: bool) -> None:
     calls: list[list[str]] = []
@@ -387,6 +404,7 @@ def test_legacy_agent_loaded_reads_launchctl(monkeypatch: pytest.MonkeyPatch, re
     assert calls[0][2].endswith(f"/{service_module.LEGACY_LAUNCHD_LABEL}")
 
 
+@requires_posix
 def test_legacy_agent_loaded_fails_closed_when_the_probe_cannot_run(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(app_launch, "_run_bounded", lambda argv: None)
 
@@ -398,6 +416,7 @@ def test_legacy_agent_loaded_fails_closed_when_the_probe_cannot_run(monkeypatch:
 # ---------------------------------------------------------------------------
 
 
+@requires_posix
 def test_read_api_port_returns_the_payload_port(tmp_path: Path) -> None:
     _seed_launcher_state(tmp_path, 18000)
 
@@ -408,6 +427,7 @@ def test_read_api_port_missing_state_is_not_an_error(tmp_path: Path) -> None:
     assert read_api_port(tmp_path) is None
 
 
+@requires_posix
 @pytest.mark.parametrize("port", ["not-a-port", True, 0, 70000, None])
 def test_read_api_port_rejects_an_invalid_port(tmp_path: Path, port: object) -> None:
     _seed_launcher_state(tmp_path, port)
@@ -416,6 +436,7 @@ def test_read_api_port_rejects_an_invalid_port(tmp_path: Path, port: object) -> 
         read_api_port(tmp_path)
 
 
+@requires_posix
 def test_read_api_port_rejects_a_tampered_mac(tmp_path: Path) -> None:
     state_path = _seed_launcher_state(tmp_path, 18000)
     envelope = json.loads(state_path.read_text(encoding="utf-8"))
@@ -426,6 +447,7 @@ def test_read_api_port_rejects_a_tampered_mac(tmp_path: Path) -> None:
         read_api_port(tmp_path)
 
 
+@requires_posix
 def test_read_api_port_rejects_a_missing_secrets_file(tmp_path: Path) -> None:
     (tmp_path / state_module.STATE_FILENAME).write_text("{}", encoding="utf-8")
 
@@ -465,7 +487,7 @@ def test_probe_ready_treats_a_connection_error_as_not_ready(monkeypatch: pytest.
         def close(self) -> None:
             return None
 
-    monkeypatch.setattr(app_launch.http.client, "HTTPConnection", _RefusingConnection)
+    monkeypatch.setattr(http.client, "HTTPConnection", _RefusingConnection)
 
     assert probe_ready(18000) is False
 
@@ -481,7 +503,7 @@ def test_probe_ready_treats_a_protocol_error_as_not_ready(monkeypatch: pytest.Mo
         def close(self) -> None:
             return None
 
-    monkeypatch.setattr(app_launch.http.client, "HTTPConnection", _BadProtocol)
+    monkeypatch.setattr(http.client, "HTTPConnection", _BadProtocol)
 
     assert probe_ready(18000) is False
 
@@ -493,6 +515,7 @@ def test_probe_ready_treats_a_protocol_error_as_not_ready(monkeypatch: pytest.Mo
 
 def test_open_url_uses_the_default_opener(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[list[str]] = []
+    monkeypatch.setattr(sys, "platform", "darwin")  # the macOS Finder default opener
     monkeypatch.delenv("FARNA_CONTROL_OPEN_COMMAND", raising=False)
     monkeypatch.setattr(
         app_launch.subprocess,
@@ -530,6 +553,7 @@ def test_open_url_reports_a_missing_opener(monkeypatch: pytest.MonkeyPatch) -> N
     def refuse(argv: list[str], check: bool, timeout: float) -> subprocess.CompletedProcess[str]:
         raise OSError("no opener")
 
+    monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.delenv("FARNA_CONTROL_OPEN_COMMAND", raising=False)
     monkeypatch.setattr(app_launch.subprocess, "run", refuse)
 
@@ -538,6 +562,7 @@ def test_open_url_reports_a_missing_opener(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_open_url_rejects_a_nonzero_exit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.delenv("FARNA_CONTROL_OPEN_COMMAND", raising=False)
     monkeypatch.setattr(
         app_launch.subprocess,
@@ -553,6 +578,7 @@ def test_open_url_reports_a_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     def slow(argv: list[str], check: bool, timeout: float) -> subprocess.CompletedProcess[str]:
         raise subprocess.TimeoutExpired(cmd=argv, timeout=timeout)
 
+    monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.delenv("FARNA_CONTROL_OPEN_COMMAND", raising=False)
     monkeypatch.setattr(app_launch.subprocess, "run", slow)
 
@@ -668,6 +694,7 @@ def test_install_launch_agent_surfaces_a_failed_load(monkeypatch: pytest.MonkeyP
 # ---------------------------------------------------------------------------
 
 
+@requires_posix
 def test_main_healthy_service_opens_without_installing(app_bundle: Path, tmp_path: Path) -> None:
     data_dir = tmp_path / DATA_DIR_NAME / "data"
     _seed_launcher_state(data_dir, 18123)
@@ -687,6 +714,7 @@ def test_main_healthy_service_opens_without_installing(app_bundle: Path, tmp_pat
     assert opened == [18123]
 
 
+@requires_posix
 def test_main_first_launch_without_state_installs_then_opens(app_bundle: Path, tmp_path: Path) -> None:
     data_dir = tmp_path / "fresh-data"
     data_dir.mkdir()
@@ -711,6 +739,7 @@ def test_main_first_launch_without_state_installs_then_opens(app_bundle: Path, t
     assert opened == [18122]
 
 
+@requires_posix
 def test_main_unhealthy_service_installs_then_opens(app_bundle: Path, tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     _seed_launcher_state(data_dir, 18124)
@@ -734,6 +763,7 @@ def test_main_unhealthy_service_installs_then_opens(app_bundle: Path, tmp_path: 
     assert opened == [18124]
 
 
+@requires_posix
 def test_main_notifies_before_starting_the_service(app_bundle: Path, tmp_path: Path) -> None:
     """FAR-3027: the starting notification fires on the unhealthy path, before install."""
     data_dir = tmp_path / "data"
@@ -754,6 +784,7 @@ def test_main_notifies_before_starting_the_service(app_bundle: Path, tmp_path: P
     assert events == ["notify", "install"]
 
 
+@requires_posix
 def test_main_already_healthy_does_not_notify(app_bundle: Path, tmp_path: Path) -> None:
     """FAR-3027: a launch that finds the service healthy stays silent."""
     data_dir = tmp_path / "data"
@@ -772,6 +803,7 @@ def test_main_already_healthy_does_not_notify(app_bundle: Path, tmp_path: Path) 
     assert not notifications
 
 
+@requires_posix
 def test_main_notification_failure_does_not_change_the_exit_code(monkeypatch: pytest.MonkeyPatch, app_bundle: Path, tmp_path: Path) -> None:
     """FAR-3027: a failing default notification must not fail the launch."""
     data_dir = tmp_path / "data"
@@ -794,6 +826,7 @@ def test_main_notification_failure_does_not_change_the_exit_code(monkeypatch: py
     assert code == 0
 
 
+@requires_posix
 def test_main_start_failure_shows_the_dialog_and_returns_nonzero(app_bundle: Path, tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     _seed_launcher_state(data_dir, 18125)
@@ -815,6 +848,7 @@ def test_main_start_failure_shows_the_dialog_and_returns_nonzero(app_bundle: Pat
     assert str(data_dir / "launcher.log") in dialogs[0]
 
 
+@requires_posix
 def test_main_rejects_an_invalid_state_before_installing(app_bundle: Path, tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     _seed_launcher_state(data_dir, "bad-port")
@@ -834,6 +868,7 @@ def test_main_rejects_an_invalid_state_before_installing(app_bundle: Path, tmp_p
     assert len(dialogs) == 1
 
 
+@requires_posix
 def test_main_reports_a_missing_bundle_export(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv("FARNA_CONTROL_FRONTEND_DIST", raising=False)
     monkeypatch.delenv("FARNA_CONTROL_BUNDLED_BIN_DIR", raising=False)
@@ -848,6 +883,7 @@ def test_main_reports_a_missing_bundle_export(monkeypatch: pytest.MonkeyPatch, t
     assert "cannot locate" in dialogs[0]
 
 
+@requires_posix
 def test_main_validates_the_launcher_even_when_the_service_is_healthy(app_bundle: Path, tmp_path: Path) -> None:
     launcher = app_bundle / "Contents" / "MacOS" / "FarnaControl"
     launcher.unlink()
@@ -863,6 +899,7 @@ def test_main_validates_the_launcher_even_when_the_service_is_healthy(app_bundle
     assert str(data_dir / "launcher.log") in dialogs[0]
 
 
+@requires_posix
 def test_main_refuses_a_dmg_or_translocated_bundle(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv(
         "FARNA_CONTROL_FRONTEND_DIST",
@@ -881,7 +918,7 @@ def test_main_refuses_a_dmg_or_translocated_bundle(monkeypatch: pytest.MonkeyPat
 @pytest.mark.parametrize(
     "bundle_root",
     [
-        "/Volumes/Farna Control/Farna Control.app",
+        pytest.param("/Volumes/Farna Control/Farna Control.app", marks=requires_posix),
         "/private/var/folders/x/AppTranslocation/ABC/d/Farna Control.app",
     ],
 )
@@ -931,6 +968,7 @@ def test_main_reports_a_data_dir_create_failure(app_bundle: Path, tmp_path: Path
     assert "could not create" in dialogs[0]
 
 
+@requires_posix
 def test_main_reports_an_installer_failure(app_bundle: Path, tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     _seed_launcher_state(data_dir, 18127)
@@ -954,6 +992,7 @@ def test_main_reports_an_installer_failure(app_bundle: Path, tmp_path: Path) -> 
     assert "launchctl load failed" in dialogs[0]
 
 
+@requires_posix
 def test_main_reports_an_opener_failure(app_bundle: Path, tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     _seed_launcher_state(data_dir, 18128)
@@ -974,6 +1013,7 @@ def test_main_reports_an_opener_failure(app_bundle: Path, tmp_path: Path) -> Non
     assert "opener missing" in dialogs[0]
 
 
+@requires_posix
 def test_main_without_a_data_dir_uses_the_default(monkeypatch: pytest.MonkeyPatch, app_bundle: Path, tmp_path: Path) -> None:
     data_dir = tmp_path / "default-data"
     monkeypatch.setattr(app_launch, "default_data_dir", lambda: data_dir)
@@ -994,6 +1034,7 @@ def test_main_without_a_data_dir_uses_the_default(monkeypatch: pytest.MonkeyPatc
     assert migrated == [data_dir]
 
 
+@requires_posix
 def test_main_honours_the_data_dir_env(monkeypatch: pytest.MonkeyPatch, app_bundle: Path, tmp_path: Path) -> None:
     env_dir = tmp_path / "env-data"
     _seed_launcher_state(env_dir, 18131)
@@ -1007,6 +1048,7 @@ def test_main_honours_the_data_dir_env(monkeypatch: pytest.MonkeyPatch, app_bund
     assert opened == [18131]
 
 
+@requires_posix
 def test_main_runs_migration_for_the_default_data_dir(monkeypatch: pytest.MonkeyPatch, app_bundle: Path, tmp_path: Path) -> None:
     data_dir = tmp_path / "default-data"
     _seed_launcher_state(data_dir, 18132)
@@ -1025,6 +1067,7 @@ def test_main_runs_migration_for_the_default_data_dir(monkeypatch: pytest.Monkey
     assert migrated == [data_dir]
 
 
+@requires_posix
 def test_main_skips_migration_for_an_explicit_data_dir(app_bundle: Path, tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     _seed_launcher_state(data_dir, 18133)

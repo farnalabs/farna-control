@@ -165,6 +165,40 @@ def test_postrm_purge_leaves_a_data_dir_untouched(tmp_path: Path) -> None:
     assert (data_dir / "state.json").is_file()
 
 
+def test_postinst_prints_next_steps_and_touches_no_user_data(tmp_path: Path) -> None:
+    """FAR-3029: postinst starts nothing and never references a user data dir."""
+    body = _heredoc("/DEBIAN/postinst")
+    code = "\n".join(line for line in body.splitlines() if not line.lstrip().startswith("#"))
+    leaked = [marker for marker in _USER_DATA_MARKERS if marker in code]
+    assert not leaked, f"postinst references user-data locations: {leaked}"
+    for command in (
+        "farna-control start --detach",
+        "farna-control users add you@example.com --admin",
+        "farna-control service install",
+    ):
+        assert command in body, f"postinst does not name the next step: {command}"
+
+    script = tmp_path / "postinst"
+    script.write_text(body + "\n", encoding="utf-8", newline="\n")
+    result = _run_sh(script, "configure", env=dict(os.environ))
+    assert result.returncode == 0, result.stderr
+    assert "Nothing was started and no user data was touched" in result.stdout
+
+
+def test_man_page_lists_service_and_open() -> None:
+    """FAR-3029: the packaged man page names the `service` and `open` commands."""
+    text = _builder_text()
+    assert "Common commands: start" in text
+    assert "open, service" in text
+
+
+def test_control_description_says_no_root_service() -> None:
+    """FAR-3029: the package no longer claims it offers no service at all."""
+    text = _builder_text()
+    assert "starts no root service" in text
+    assert "farna-control service install" in text
+
+
 @pytest.mark.parametrize("script", _MAINTAINER_SCRIPTS)
 def test_maintainer_script_rejects_unknown_action(script: str, tmp_path: Path) -> None:
     path = tmp_path / "maint"

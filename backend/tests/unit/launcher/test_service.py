@@ -206,22 +206,101 @@ def test_resolve_executable_uses_argv0(tmp_path: Path) -> None:
 
 
 def test_resolve_executable_falls_back_to_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("FARNA_CONTROL_INSTALL_ROOT", raising=False)
     fake_bin = tmp_path / "fakebin"
     fake_bin.mkdir()
+    # PATH holds ONLY the fake dir, so the legacy binary-name fallback is
+    # deterministic (no host `farna-control` shim can shadow it).
     name = "modulo.exe" if sys.platform == "win32" else "modulo"
     fake = fake_bin / name
     fake.write_text("#!/bin/sh\n", encoding="utf-8")
     fake.chmod(0o755)
-    monkeypatch.setenv("PATH", os.pathsep.join([str(fake_bin), os.environ.get("PATH", "")]))
+    monkeypatch.setenv("PATH", str(fake_bin))
     assert resolve_executable(str(tmp_path / "missing")) == fake.resolve()
 
 
 def test_resolve_executable_without_any_candidate_raises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     empty_bin = tmp_path / "empty"
     empty_bin.mkdir()
+    monkeypatch.delenv("FARNA_CONTROL_INSTALL_ROOT", raising=False)
     monkeypatch.setenv("PATH", str(empty_bin))
     with pytest.raises(ServiceError, match="could not resolve"):
         resolve_executable(str(tmp_path / "missing"))
+
+
+def test_resolve_executable_uses_the_install_root_launcher_when_argv0_is_dash_c(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """FAR-3029: the bundle launcher runs ``python3 -c`` so argv[0] is ``-c``.
+
+    The native tarball/deb wrappers export FARNA_CONTROL_INSTALL_ROOT; the
+    executable there is the real launcher, not a file called ``-c``.
+    """
+    root = tmp_path / "install-root"
+    launcher = root / "current" / "launcher"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+    launcher.chmod(0o755)
+    # PATH must not matter: the install-root launcher resolves before it.
+    empty_bin = tmp_path / "empty"
+    empty_bin.mkdir()
+    monkeypatch.setenv("PATH", str(empty_bin))
+    monkeypatch.setenv("FARNA_CONTROL_INSTALL_ROOT", str(root))
+
+    assert resolve_executable("-c") == launcher.resolve()
+
+
+def test_resolve_executable_falls_back_to_the_farna_control_shim(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """FAR-3029: the tar/deb install a ``farna-control`` shim, not the retired name."""
+    monkeypatch.delenv("FARNA_CONTROL_INSTALL_ROOT", raising=False)
+    fake_bin = tmp_path / "fakebin"
+    fake_bin.mkdir()
+    name = "farna-control.exe" if sys.platform == "win32" else "farna-control"
+    shim = fake_bin / name
+    shim.write_text("#!/bin/sh\n", encoding="utf-8")
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", str(fake_bin))
+
+    assert resolve_executable("-c") == shim.resolve()
+
+
+def _farna_control_shim(tmp_path: Path) -> Path:
+    fake_bin = tmp_path / "fakebin"
+    fake_bin.mkdir()
+    name = "farna-control.exe" if sys.platform == "win32" else "farna-control"
+    shim = fake_bin / name
+    shim.write_text("#!/bin/sh\n", encoding="utf-8")
+    shim.chmod(0o755)
+    return shim
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX execute-bit semantics: os.access(X_OK) is true for any existing file on Windows, so a 0644 file cannot model a non-executable launcher",
+)
+def test_resolve_executable_skips_a_non_executable_install_root_launcher(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """FAR-3029: an install-root launcher that exists but is NOT executable is
+    skipped (the ``and`` second operand is False) and PATH wins."""
+    root = tmp_path / "install-root"
+    launcher = root / "current" / "launcher"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+    launcher.chmod(0o644)
+    shim = _farna_control_shim(tmp_path)
+    monkeypatch.setenv("PATH", str(shim.parent))
+    monkeypatch.setenv("FARNA_CONTROL_INSTALL_ROOT", str(root))
+
+    assert resolve_executable("-c") == shim.resolve()
+
+
+def test_resolve_executable_skips_a_missing_install_root_launcher(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """FAR-3029: an install root whose ``current/launcher`` is absent short-circuits
+    the ``is_file`` check and falls back to PATH."""
+    root = tmp_path / "install-root"
+    root.mkdir()
+    shim = _farna_control_shim(tmp_path)
+    monkeypatch.setenv("PATH", str(shim.parent))
+    monkeypatch.setenv("FARNA_CONTROL_INSTALL_ROOT", str(root))
+
+    assert resolve_executable("-c") == shim.resolve()
 
 
 # ---------------------------------------------------------------------------
