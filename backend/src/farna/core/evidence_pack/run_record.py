@@ -15,6 +15,11 @@ fails verification exactly like a tampered ``audit-events.ndjson``.
 The builder is duck-typed on the ORM row (only ``getattr`` on simple columns) so
 it can be unit-tested without a database and never triggers a lazy relationship
 load inside the async export path.
+
+Provenance is not hand-written here: the record composes ``run_provenance_fields``
+(the single run-provenance serializer, FAR-1565 / ADR-042), so a dispatched run is
+typed as ``reported`` in the signed record exactly as on every other run surface
+and cannot re-introduce the ``isinstance(str)`` coercion FAR-1566 removed.
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ from typing import Any
 
 from farna.core.evidence_pack.canonical import canonical_json_bytes
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
+from farna.core.run_provenance import run_provenance_fields
 
 __all__ = [
     "RUN_RECORD_FILE",
@@ -93,15 +99,17 @@ def _json_or_none(value: Any) -> Mapping[str, Any] | list[Any] | None:
     return None
 
 
-def build_run_record(run: Any, *, pipeline_name: str | None = None) -> dict[str, Any]:
+def build_run_record(run: Any) -> dict[str, Any]:
     """Build the run/delivery record payload from a run row.
 
     The fields are the run's identity, outcome, timing, cost, error and — the
     delivery record proper — ``run_classification`` (the FAR-189 determination:
     ``value``, ``reason``, ``delivered_pr_urls``, ``delivery_confidence``,
     ``work_intact`` and the provenance fields written at terminalization).
-    Raw node outputs/telemetry are deliberately excluded: they are large,
-    potentially sensitive, and already represented in the run's audit events.
+    ``execution_origin``/``provenance`` come from the shared run-provenance
+    serializer (FAR-1565 / ADR-042), never hand-written. Raw node
+    outputs/telemetry are deliberately excluded: they are large, potentially
+    sensitive, and already represented in the run's audit events.
     """
     return {
         "record_version": RUN_RECORD_VERSION,
@@ -109,10 +117,9 @@ def build_run_record(run: Any, *, pipeline_name: str | None = None) -> dict[str,
         "organisation_id": _id_or_none(getattr(run, "organisation_id", None)),
         "run_number": _int_or_none(getattr(run, "run_number", None)),
         "pipeline_id": _id_or_none(getattr(run, "pipeline_id", None)),
-        "pipeline_name": pipeline_name,
         "snapshot_id": _id_or_none(getattr(run, "snapshot_id", None)),
         "trigger_type": _str_or_none(getattr(run, "trigger_type", None)),
-        "execution_origin": _str_or_none(getattr(run, "execution_origin", None)),
+        **run_provenance_fields(run),
         "status": _str_or_none(getattr(run, "status", None)),
         "created_at": _iso_or_none(getattr(run, "created_at", None)),
         "started_at": _iso_or_none(getattr(run, "started_at", None)),
@@ -127,11 +134,11 @@ def build_run_record(run: Any, *, pipeline_name: str | None = None) -> dict[str,
     }
 
 
-def encode_run_record(run: Any, *, pipeline_name: str | None = None) -> bytes:
+def encode_run_record(run: Any) -> bytes:
     """Serialise the run/delivery record to canonical JSON bytes.
 
     Canonical JSON (sorted keys, compact separators, UTF-8) makes the file
     deterministic for a given row, so the same run always hashes to the same
     manifest digest.
     """
-    return canonical_json_bytes(build_run_record(run, pipeline_name=pipeline_name))
+    return canonical_json_bytes(build_run_record(run))

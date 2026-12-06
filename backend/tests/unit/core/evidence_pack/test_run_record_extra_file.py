@@ -80,14 +80,16 @@ def _build_pack(private_pem: str, extra_files: dict[str, bytes] | None = None) -
 
 class TestBuildRunRecord:
     def test_record_carries_identity_outcome_and_delivery_determination(self) -> None:
-        record = build_run_record(_fake_run(), pipeline_name="Release pipeline")
+        record = build_run_record(_fake_run())
 
         assert record["run_id"] == str(RUN_ID)
         assert record["organisation_id"] == ORG
         assert record["run_number"] == 7
-        assert record["pipeline_name"] == "Release pipeline"
         assert record["status"] == "complete"
         assert record["execution_origin"] == "dispatched"
+        # Provenance is engine-derived from execution_origin via the shared
+        # serializer (FAR-1565 / ADR-042): a dispatched run is ``reported``.
+        assert record["provenance"] == "reported"
         assert record["work_intact"] is True
         # Decimals are rendered as strings so the canonical encoder is lossless.
         assert record["total_cost_usd"] == "0.012345"
@@ -105,11 +107,21 @@ class TestBuildRunRecord:
         assert b'"organisation_id":"' + ORG.encode() + b'"' in encoded
 
     def test_non_orm_values_degrade_to_null_not_crash(self) -> None:
-        """A test double's MagicMock attributes must not break serialisation."""
-        record = build_run_record(MagicMock())
+        """A test double's MagicMock attributes must not break serialisation.
+
+        ``execution_origin``/``provenance`` are owned by the shared run-provenance
+        serializer (FAR-1565 / ADR-042), which deliberately does not coerce a
+        non-string value (FAR-1566) — so the double declares a real ``None``
+        origin and the remaining non-ORM fields degrade to null.
+        """
+        double = MagicMock()
+        double.execution_origin = None
+        record = build_run_record(double)
 
         assert record["run_id"] is None
         assert record["run_classification"] is None
+        assert record["execution_origin"] is None
+        assert record["provenance"] is None
         json.dumps(record)  # must be JSON-serialisable
 
     def test_alternate_column_types_serialise_correctly(self) -> None:

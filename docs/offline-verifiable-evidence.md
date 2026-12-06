@@ -498,12 +498,12 @@ manifest.run_ids: ["00a31812-947e-46d4-b3f2-20d19c51cb7f"]
 manifest.run_record_file: "run-record.json"
 manifest.files: [
   {"path": "audit-events.ndjson", "sha256": "92eba49f1f287648cf26ed4a2d576e1b69ac45bcf8773be2ae23f618a9f12836", "size": 584},
-  {"path": "run-record.json",    "sha256": "98f5b1505f80a12e3a221162da201828622cd9fb7f722e7316488844db526c47", "size": 802}
+  {"path": "run-record.json",    "sha256": "2466151469917e3edda2ce373dc0514fc350e26858adc744078b0461d4896237", "size": 799}
 ]
 manifest.audit_chain: {"event_count": 2, "head_hash": "32ce0f0a9cda88c413b2934c5c6637d86bd659cd271b06a91fcdeff328aa826a", "valid": true, "scope": "run", "gaps": 1, "truncated": false}
 
 == run-record.json (the signed delivery record) ==
-{"completed_at":"2026-12-05T09:04:00+00:00","created_at":"2026-12-05T09:00:00+00:00","error_code":null,"error_detail":null,"execution_origin":null,"organisation_id":"c74c7680-8358-4776-a8aa-791c53d727f8","owner_team_id":null,"pipeline_id":"47717632-2913-49cb-ae6a-0409676bdbf6","pipeline_name":null,"record_version":"1","run_classification":{"delivered_pr_urls":["https://github.com/farnalabs/farna-control/pull/4029"],"delivery_confidence":"agent_reported","reason":"pr_url observed in node output","value":"delivered","work_intact":true},"run_id":"00a31812-947e-46d4-b3f2-20d19c51cb7f","run_number":3,"snapshot_id":"1180b6b4-b727-4936-baa3-99661a92125e","started_at":"2026-12-05T09:00:05+00:00","status":"complete","total_cost_usd":null,"total_tokens":4321,"trigger_type":"manual","work_intact":true}
+{"completed_at":"2026-12-05T09:04:00+00:00","created_at":"2026-12-05T09:00:00+00:00","error_code":null,"error_detail":null,"execution_origin":null,"organisation_id":"c74c7680-8358-4776-a8aa-791c53d727f8","owner_team_id":null,"pipeline_id":"47717632-2913-49cb-ae6a-0409676bdbf6","provenance":null,"record_version":"1","run_classification":{"delivered_pr_urls":["https://github.com/farnalabs/farna-control/pull/4029"],"delivery_confidence":"agent_reported","reason":"pr_url observed in node output","value":"delivered","work_intact":true},"run_id":"00a31812-947e-46d4-b3f2-20d19c51cb7f","run_number":3,"snapshot_id":"1180b6b4-b727-4936-baa3-99661a92125e","started_at":"2026-12-05T09:00:05+00:00","status":"complete","total_cost_usd":null,"total_tokens":4321,"trigger_type":"manual","work_intact":true}
 
 == offline verification (pack + published key only, no Farna service) ==
 VALID
@@ -512,7 +512,7 @@ VALID
   audit chain: ok
   manifest:    ok
 
-== after tampering one byte of run-record.json inside the pack ==
+== after tampering run-record.json inside the pack ==
 $ farna-control evidence verify tampered-pack.json --public-key verification-key.pem
 INVALID
   authorship:  ok
