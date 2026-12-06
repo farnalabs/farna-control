@@ -113,6 +113,42 @@ class TestBuildRunRecord:
         assert record["run_classification"] is None
         json.dumps(record)  # must be JSON-serialisable
 
+    def test_alternate_column_types_serialise_correctly(self) -> None:
+        """Cover the alternate branches: string ids, a list determination, ints."""
+        run = SimpleNamespace(
+            id="string-run-id",
+            organisation_id="string-org-id",
+            run_number=True,
+            pipeline_id=None,
+            snapshot_id="string-snapshot-id",
+            trigger_type=None,
+            execution_origin=None,
+            status=None,
+            created_at=None,
+            started_at=None,
+            completed_at=None,
+            error_code=None,
+            error_detail=None,
+            work_intact=None,
+            total_cost_usd=7,
+            total_tokens=True,
+            owner_team_id="string-team-id",
+            run_classification=["delivered"],
+        )
+
+        record = build_run_record(run)
+
+        assert record["run_id"] == "string-run-id"
+        assert record["run_number"] is None  # a bool is never a run number
+        assert record["total_cost_usd"] == "7"
+        assert record["total_tokens"] is None
+        assert record["run_classification"] == ["delivered"]
+
+    def test_boolean_cost_degrades_to_null(self) -> None:
+        run = SimpleNamespace(total_cost_usd=True)
+
+        assert build_run_record(run)["total_cost_usd"] is None
+
 
 class TestPackCarriesSignedRunRecord:
     def test_manifest_names_the_record_and_offline_verification_passes(self) -> None:
@@ -189,3 +225,17 @@ class TestPackCarriesSignedRunRecord:
         assert result.authorship_ok is True
         assert result.manifest_ok is False
         assert any("run record file" in error for error in result.errors)
+
+    def test_pointer_with_a_non_string_value_is_a_manifest_error(self) -> None:
+        private_pem, public_pem = generate_keypair()
+        pack = _build_pack(private_pem, {RUN_RECORD_FILE: encode_run_record(_fake_run())})
+
+        manifest = dict(pack["manifest"])
+        manifest["run_record_file"] = 123
+        pack["manifest"] = manifest
+        pack["signature"] = sign_manifest(manifest, private_pem)
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+        assert result.authorship_ok is True
+        assert result.manifest_ok is False
+        assert any("must be a string" in error for error in result.errors)
