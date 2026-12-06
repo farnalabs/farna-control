@@ -2,7 +2,12 @@
 # Install a signed, notarized Farna Control native .dmg for the current macOS user.
 # The app bundle owns the service contract; this script only verifies/copies it.
 #
-# Usage: install.sh DMG_PATH [--no-telemetry-prompt]
+# Usage: install.sh DMG_PATH [--no-telemetry-prompt] [--no-open]
+#
+# FAR-3037: the installer stops the running LaunchAgent before replacing the
+# app, installs to the canonical space-free ``FarnaControl.app``, retires a
+# legacy ``Farna Control.app`` once the new bundle verifies, and (unless
+# ``--no-open`` / ``FARNA_CONTROL_NO_OPEN=1``) opens the UI after readiness.
 #
 # Product analytics (FAR-2741): the first-run install asks ONCE whether to send
 # anonymous aggregate analytics, defaulting to OFF. Accepting writes the three
@@ -18,21 +23,27 @@ export PYTHONDONTWRITEBYTECODE=1
 
 DMG=""
 NO_TELEMETRY_PROMPT=0
+NO_OPEN=0
 PRODUCT_ANALYTICS_ENDPOINT_URL="https://telemetry.farna.dev"
 for argument in "$@"; do
   case "$argument" in
     --no-telemetry-prompt) NO_TELEMETRY_PROMPT=1 ;;
+    --no-open) NO_OPEN=1 ;;
     -*) printf 'install.sh: unknown option: %s\n' "$argument" >&2; exit 1 ;;
     *)
       if [[ -n "$DMG" ]]; then
-        printf 'usage: install.sh DMG_PATH [--no-telemetry-prompt]\n' >&2
+        printf 'usage: install.sh DMG_PATH [--no-telemetry-prompt] [--no-open]\n' >&2
         exit 1
       fi
       DMG="$argument"
       ;;
   esac
 done
-[[ -n "$DMG" ]] || { printf 'usage: install.sh DMG_PATH [--no-telemetry-prompt]\n' >&2; exit 1; }
+[[ -n "$DMG" ]] || { printf 'usage: install.sh DMG_PATH [--no-telemetry-prompt] [--no-open]\n' >&2; exit 1; }
+# CI and headless installs must never launch a browser.
+if [[ "${FARNA_CONTROL_NO_OPEN:-}" == '1' ]]; then
+  NO_OPEN=1
+fi
 # Defensive: normalize path by stripping any duplicate .dmg extension (guard against .dmg.dmg bug)
 while [[ "$DMG" == *.dmg.dmg ]]; do
   DMG="${DMG%.dmg}"
@@ -145,10 +156,35 @@ if [[ -z "${FARNA_CONTROL_DATA_DIR:-}" ]]; then
 fi
 INSTALL_ROOT="${FARNA_CONTROL_INSTALL_ROOT:-$DEFAULT_INSTALL_ROOT}"
 mkdir -p "$INSTALL_ROOT"
-TARGET="$INSTALL_ROOT/$(basename "$APP")"
+# FAR-3037: install under the canonical space-free bundle name. The space in
+# the display-name directory ("Farna Control.app") can wedge stale
+# LaunchServices/TCC/AMFI state after a partial replacement; the user-facing
+# name comes from CFBundleDisplayName/CFBundleName inside the bundle.
+TARGET="$INSTALL_ROOT/FarnaControl.app"
 # The installed launcher mirrors the mounted one; derive it from LAUNCHER so the
 # retired product name stays out of this file (brand-consistency gate).
 INSTALLED_LAUNCHER="$TARGET${LAUNCHER#"$APP"}"
+PLIST="$HOME/Library/LaunchAgents/dev.farna.control.launcher.plist"
+LAUNCHD_LABEL="dev.farna.control.launcher"
+# Replacing a RUNNING bundle with ditto fails ("Operation not permitted") and
+# can leave a half-written, unsigned bundle while the old process keeps
+# running. Boot the LaunchAgent out FIRST, then wait (bounded to 30s) until
+# launchd reports the service absent; fail closed rather than copy over it.
+/bin/launchctl bootout "gui/$(id -u)/$LAUNCHD_LABEL" >/dev/null 2>&1 \
+  || /bin/launchctl unload -w "$PLIST" >/dev/null 2>&1 || true
+agent_stopped=0
+for ((_stop_attempt = 0; _stop_attempt < 30; _stop_attempt++)); do
+  if ! /bin/launchctl print "gui/$(id -u)/$LAUNCHD_LABEL" >/dev/null 2>&1; then
+    agent_stopped=1
+    break
+  fi
+  sleep 1
+done
+if [[ "$agent_stopped" -ne 1 ]]; then
+  echo "ERROR: the Farna Control LaunchAgent ($LAUNCHD_LABEL) is still loaded; stop it before upgrading:" >&2
+  echo "       /bin/launchctl bootout gui/$(id -u)/$LAUNCHD_LABEL" >&2
+  exit 1
+fi
 rm -rf "$TARGET"
 # ditto preserves the signature-relevant metadata (extended attributes,
 # resource forks, timestamps) that `cp -R` can drop, which breaks the seal of a
@@ -162,13 +198,27 @@ if ! codesign --verify --deep --strict "$TARGET"; then
   echo "       the installer copy is broken; re-run the installer from the DMG" >&2
   exit 1
 fi
+# FAR-3037: retire the old display-name bundle ONLY after the new bundle
+# verifies, so a failed upgrade never destroys the working install. Never
+# follow a symlink; move the legacy tree to the Trash (best effort, logged).
+LEGACY_TARGET="$INSTALL_ROOT/Farna Control.app"
+if [[ -L "$LEGACY_TARGET" ]]; then
+  printf 'install.sh: leaving the legacy symlink in place (not following it): %s\n' "$LEGACY_TARGET" >&2
+elif [[ -d "$LEGACY_TARGET" ]]; then
+  mkdir -p "$HOME/.Trash"
+  legacy_trash="$HOME/.Trash/Farna Control.app.old-$(date +%Y%m%d%H%M%S)"
+  if mv "$LEGACY_TARGET" "$legacy_trash"; then
+    printf 'install.sh: moved the legacy app aside: %s\n' "$legacy_trash"
+  else
+    printf 'warning: could not move the legacy app aside; remove it by hand after stopping Farna Control: %s\n' "$LEGACY_TARGET" >&2
+  fi
+fi
 # Verify the copied, relocatable app—not the mounted source bundle—can import
 # the supervisor with the same clean environment used by launchd children.
 env -u PYTHONPATH -u PYTHONHOME \
   "$TARGET/Contents/Resources/bundle/runtime/bin/python3" -B \
   -c 'import farna.launcher.supervisor'
 mkdir -p "$HOME/Library/LaunchAgents"
-PLIST="$HOME/Library/LaunchAgents/dev.farna.control.launcher.plist"
 DATA_DIR="${FARNA_CONTROL_DATA_DIR:-$DEFAULT_INSTALL_ROOT/data}"
 
 configure_product_analytics() {
@@ -266,11 +316,52 @@ for _attempt in 1 2 3; do
   [[ "$_attempt" -lt 3 ]] && sleep 1
 done
 [[ "$load_ok" -eq 1 ]] || { echo "ERROR: could not load the Farna Control LaunchAgent after 3 attempts" >&2; exit 1; }
+# FAR-3037: open the UI once the service is ready. The 0.4.2 `open` command
+# does NOT wait for readiness, so poll /healthz/ready here with a bounded budget
+# (120s) before invoking it. Opt out with --no-open or FARNA_CONTROL_NO_OPEN=1
+# so CI and headless installs never launch a browser. The open is best effort:
+# a browser failure is a warning, never an install failure.
+if [[ "$NO_OPEN" -eq 1 ]]; then
+  printf 'install.sh: skipping the browser launch (--no-open / FARNA_CONTROL_NO_OPEN=1)\n'
+else
+  ready=0
+  if PYTHONPATH="$TARGET/Contents/Resources/bundle/backend/src:$TARGET/Contents/Resources/bundle/backend/.venv/lib/python3.12/site-packages" \
+    "$TARGET/Contents/Resources/bundle/runtime/bin/python3" -B - "$DATA_DIR" <<'PY'
+import sys
+import time
+from pathlib import Path
+from farna.launcher.ui import probe_ready, read_api_port
+
+data_dir = Path(sys.argv[1])
+deadline = time.monotonic() + 120.0
+while True:
+    try:
+        port = read_api_port(data_dir)
+    except Exception:
+        port = None
+    if port is not None and probe_ready(port):
+        raise SystemExit(0)
+    if time.monotonic() >= deadline:
+        raise SystemExit(1)
+    time.sleep(1.0)
+PY
+  then
+    ready=1
+  fi
+  if [[ "$ready" -eq 1 ]]; then
+    if ! "$INSTALLED_LAUNCHER" open --data-dir "$DATA_DIR"; then
+      printf 'warning: could not open a browser; open the Farna Control UI with: "%s" open --data-dir "%s"\n' "$INSTALLED_LAUNCHER" "$DATA_DIR" >&2
+    fi
+  else
+    printf 'warning: the Farna Control service did not report ready within 120s; open the UI with: "%s" open --data-dir "%s"\n' "$INSTALLED_LAUNCHER" "$DATA_DIR" >&2
+  fi
+fi
 printf 'Farna Control installed at %s\n' "$TARGET"
 printf '\n'
 printf 'The install creates no login account. The app starts now through its LaunchAgent\n'
-printf 'and bootstraps the database on that first start. Once it reports active, create\n'
-printf 'the first admin with the launcher inside the app bundle, then sign in with that email:\n'
+printf 'and bootstraps the database on that first start. Once the app is ready, open it in\n'
+printf 'your browser and create the first admin there. If this build does not yet show the\n'
+printf 'in-browser setup screen, use the launcher inside the app bundle as a fallback:\n'
 printf '  "%s" status --data-dir "%s"\n' "$INSTALLED_LAUNCHER" "$DATA_DIR"
 printf '  "%s" users add you@example.com --admin --data-dir "%s"\n' "$INSTALLED_LAUNCHER" "$DATA_DIR"
 printf 'That launcher is the farna-control CLI; there is no farna-control on PATH.\n'
