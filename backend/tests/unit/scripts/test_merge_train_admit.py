@@ -129,8 +129,17 @@ def test_fast_tier_state_waits_when_no_runs_object(monkeypatch) -> None:
     assert state == "waiting"
 
 
-def _evaluate_approved_pr(monkeypatch, *, commit_date: str, api_error: bool = False) -> tuple[str, str]:
-    """Run ``evaluate`` for an approved, green PR whose head was committed at ``commit_date``."""
+def _evaluate_approved_pr(
+    monkeypatch,
+    *,
+    commit_date: str,
+    api_error: bool = False,
+    labels: list[dict] | None = None,
+    nominated: list[int] | None = None,
+    fast_tier: tuple[str, str] = ("green", ""),
+    dropped: tuple[bool, str] = (False, ""),
+) -> tuple[str, str]:
+    """Run ``evaluate`` for an approved PR whose head was committed at ``commit_date``."""
     reviews = [{"state": "APPROVED", "submitted_at": "2026-11-28T07:51:11Z", "commit_id": "abc123"}]
     commits = [{"sha": "abc123", "parents": [{"sha": "p"}], "commit": {"committer": {"date": commit_date}}}]
 
@@ -143,10 +152,11 @@ def _evaluate_approved_pr(monkeypatch, *, commit_date: str, api_error: bool = Fa
     monkeypatch.setattr(admit, "_run", fake_run)
     monkeypatch.setattr(admit, "_gh_json", lambda _args: detail)
     monkeypatch.setattr(admit, "same_repo_ok", lambda _repo, _number: (True, ""))
-    monkeypatch.setattr(admit, "dropped_within_hour", lambda _repo, _number, _now: (False, ""))
+    monkeypatch.setattr(admit, "dropped_within_hour", lambda _repo, _number, _now: dropped)
     monkeypatch.setattr(admit, "deferred_by_halve", lambda _repo, _number, _now: (False, ""))
-    monkeypatch.setattr(admit, "fast_tier_state", lambda _branch, _sha: ("green", ""))
-    return admit.evaluate("owner/name", {"number": 3648, "baseRefName": "main", "labels": []}, admit._utc_now())
+    monkeypatch.setattr(admit, "fast_tier_state", lambda _branch, _sha: fast_tier)
+    pr = {"number": 3648, "baseRefName": "main", "labels": labels or []}
+    return admit.evaluate("owner/name", pr, admit._utc_now(), nominated=nominated)
 
 
 def test_evaluate_admits_a_covering_approval(monkeypatch) -> None:
@@ -543,3 +553,196 @@ def test_main_reports_the_nominated_count_not_the_eligible_count(monkeypatch, tm
     printed = capsys.readouterr().out
     assert "of 2 nominated" in printed
     assert "of 3 eligible" not in printed
+
+
+# --- FAR-3032: the nominated escape hatch for held / hotfix PRs ---------------
+
+
+def test_nominated_override_returns_the_skip_labels_for_a_nominated_pr() -> None:
+    labels = {"manual-delivery", "hotfix", "changelog: none"}
+    assert admit._nominated_override(12, labels, [12]) == ["hotfix", "manual-delivery"]
+
+
+def test_nominated_override_is_empty_for_an_unnominated_pr() -> None:
+    assert not admit._nominated_override(12, {"hotfix"}, [99])
+    assert not admit._nominated_override(12, {"hotfix"}, None)
+
+
+def test_evaluate_admits_a_nominated_manual_delivery_pr(monkeypatch) -> None:
+    """The escape hatch: a nominated held PR is admitted instead of skipped."""
+    state, detail = _evaluate_approved_pr(
+        monkeypatch,
+        commit_date="2026-11-28T07:00:00Z",
+        labels=[{"name": "manual-delivery"}],
+        nominated=[3648],
+    )
+    assert state == "admit"
+    assert detail == "approved and fast-tier green at head"
+
+
+def test_evaluate_admits_a_nominated_hotfix_pr(monkeypatch) -> None:
+    state, _detail = _evaluate_approved_pr(
+        monkeypatch,
+        commit_date="2026-11-28T07:00:00Z",
+        labels=[{"name": "hotfix"}],
+        nominated=[3648],
+    )
+    assert state == "admit"
+
+
+@pytest.mark.parametrize("held_label", sorted(admit.eligibility.HELD_LABELS))
+def test_evaluate_admits_a_nominated_held_pr(monkeypatch, held_label: str) -> None:
+    """Every hold label is overridden by a nomination (the escape hatch)."""
+    state, _detail = _evaluate_approved_pr(
+        monkeypatch,
+        commit_date="2026-11-28T07:00:00Z",
+        labels=[{"name": held_label}],
+        nominated=[3648],
+    )
+    assert state == "admit"
+
+
+def test_evaluate_skips_a_held_pr_whose_number_was_not_nominated(monkeypatch) -> None:
+    """The override is scoped to the named PRs, not the whole run."""
+    state, detail = _evaluate_approved_pr(
+        monkeypatch,
+        commit_date="2026-11-28T07:00:00Z",
+        labels=[{"name": "manual-delivery"}],
+        nominated=[999],
+    )
+    assert state == "skip"
+    assert "hold label" in detail
+
+
+def test_evaluate_skips_a_hotfix_pr_when_nothing_is_nominated(monkeypatch) -> None:
+    """Regression: the default (no nomination) still skips a hotfix PR."""
+    state, detail = _evaluate_approved_pr(
+        monkeypatch,
+        commit_date="2026-11-28T07:00:00Z",
+        labels=[{"name": "hotfix"}],
+    )
+    assert state == "skip"
+    assert "hotfix label" in detail
+
+
+def test_nominated_held_pr_still_requires_a_covering_approval(monkeypatch) -> None:
+    """The override covers the label gate only - the train still fully validates."""
+    state, detail = _evaluate_approved_pr(
+        monkeypatch,
+        commit_date="2026-11-28T09:11:43Z",
+        labels=[{"name": "manual-delivery"}],
+        nominated=[3648],
+    )
+    assert state == "skip"
+    assert "approval stale" in detail
+
+
+def test_nominated_hotfix_pr_still_requires_a_green_fast_tier(monkeypatch) -> None:
+    state, detail = _evaluate_approved_pr(
+        monkeypatch,
+        commit_date="2026-11-28T07:00:00Z",
+        labels=[{"name": "hotfix"}],
+        nominated=[3648],
+        fast_tier=("failed", "fast tier conclusion failure"),
+    )
+    assert state == "skip"
+    assert "fast tier" in detail
+
+
+def test_nominated_held_pr_still_honours_the_drop_cooldown(monkeypatch) -> None:
+    """Only the hold/hotfix label gate is overridden, never the failure cool-down."""
+    state, detail = _evaluate_approved_pr(
+        monkeypatch,
+        commit_date="2026-11-28T07:00:00Z",
+        labels=[{"name": "manual-delivery"}],
+        nominated=[3648],
+        dropped=(True, "dropped from a train 5m ago (within the 1h cooldown)"),
+    )
+    assert state == "skip"
+    assert "cooldown" in detail
+
+
+def _collect_one(monkeypatch, *, labels: list[dict], nominated: list[int] | None) -> dict:
+    monkeypatch.setattr(admit, "evaluate", lambda *_args, **_kwargs: ("admit", "approved and fast-tier green at head"))
+    prs = [
+        {
+            "number": 12,
+            "title": "PR 12",
+            "headRefName": "branch-12",
+            "headRefOid": "head12",
+            "baseRefName": "main",
+            "labels": labels,
+        }
+    ]
+    eligible, _waiting, _skipped = admit._collect_records("owner/name", prs, _NOW, nominated)
+    return eligible[0]
+
+
+def test_collect_records_marks_a_nominated_override_and_its_labels(monkeypatch) -> None:
+    record = _collect_one(monkeypatch, labels=[{"name": "manual-delivery"}], nominated=[12])
+    assert record["nominated_override"] is True
+    assert record["override_labels"] == ["manual-delivery"]
+    assert record["head_sha"] == "head12"
+    assert record["detail"].startswith("nominated override of manual-delivery")
+
+
+def test_collect_records_does_not_mark_an_ordinary_admission(monkeypatch) -> None:
+    record = _collect_one(monkeypatch, labels=[], nominated=None)
+    assert "nominated_override" not in record
+    assert record["head_sha"] == "head12"
+
+
+def test_post_nominated_override_audit_comments_and_writes_the_run_note(monkeypatch, tmp_path: Path) -> None:
+    """The override is auditable on the PR and in the run, never silent."""
+    calls: list[list[str]] = []
+
+    def _fake_run(argv, **_kwargs):
+        calls.append(argv)
+        return ""
+
+    summary = tmp_path / "summary.md"
+    monkeypatch.setattr(admit, "_run", _fake_run)
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.com")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/name")
+    monkeypatch.setenv("GITHUB_RUN_ID", "1234")
+    admitted = [
+        {"number": 12, "nominated_override": True, "override_labels": ["hotfix"]},
+        {"number": 13},
+    ]
+
+    overridden = admit.post_nominated_override_audit("owner/name", admitted)
+
+    assert overridden == [12]
+    assert len(calls) == 1
+    assert calls[0][:4] == ["gh", "pr", "comment", "12"]
+    body = calls[0][calls[0].index("--body") + 1]
+    assert admit.NOMINATED_OVERRIDE_MARKER in body
+    assert "hotfix" in body
+    assert "/actions/runs/1234" in body
+    written = summary.read_text(encoding="utf-8")
+    assert "nominated override" in written
+    assert "#12" in written
+
+
+def test_post_nominated_override_audit_is_silent_without_an_override(monkeypatch, tmp_path: Path) -> None:
+    def _unexpected(_argv, **_kwargs):
+        raise AssertionError("no comment must be posted when nothing was overridden")
+
+    monkeypatch.setattr(admit, "_run", _unexpected)
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))
+    assert not admit.post_nominated_override_audit("owner/name", [{"number": 13}])
+    assert not (tmp_path / "summary.md").exists()
+
+
+def test_post_nominated_override_audit_never_fails_on_a_comment_error(monkeypatch, capsys) -> None:
+    """A comment API blip is loud, but it must not fail admission."""
+
+    def _boom(_argv, **_kwargs):
+        raise RuntimeError("HTTP 502")
+
+    monkeypatch.setattr(admit, "_run", _boom)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    overridden = admit.post_nominated_override_audit("owner/name", [{"number": 12, "nominated_override": True, "override_labels": ["hotfix"]}])
+    assert overridden == [12]
+    assert "could not post the nominated-override audit comment" in capsys.readouterr().out

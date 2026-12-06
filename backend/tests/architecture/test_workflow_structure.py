@@ -80,6 +80,7 @@ MERGE_QUEUE_YML = WORKFLOWS / "merge-queue.yml"
 PR_CONFLICT_YML = WORKFLOWS / "pr-conflict-reconcile.yml"
 MERGE_TRAIN_ADMIT_PY = REPO / ".github" / "scripts" / "merge_train_admit.py"
 MERGE_TRAIN_ELIGIBILITY_PY = REPO / ".github" / "scripts" / "merge_train_eligibility.py"
+MERGE_TRAIN_BUILD_PY = REPO / ".github" / "scripts" / "merge_train_build.py"
 
 #: The product-CI workflow's display name — the only workflow the merge
 #: queue's per-branch CI gate may consult.
@@ -590,8 +591,10 @@ def test_merge_queue_serialises_the_whole_train_at_workflow_level() -> None:
 #: The status context name a repository required check will match.
 MERGE_GATE_STATUS_CONTEXT = "merge-gate/verified"
 
-#: The status must be pinned to the guarded PR head SHA (``$HEAD_OID``).
-MERGE_GATE_STATUS_URL_FRAGMENT = "/statuses/${HEAD_OID}"
+#: The status must be pinned to the RECORDED validated head (``$VALIDATED_HEAD``)
+#: - the commit the train composed, which the head-pin check has just proven is
+#: still the PR's head (FAR-3032). Never a freshly resolved SHA.
+MERGE_GATE_STATUS_URL_FRAGMENT = "/statuses/${VALIDATED_HEAD}"
 
 #: The only landing path this workflow owns: the merge train's `merge` job.
 REQUIRED_LANDING_JOBS = frozenset({"merge"})
@@ -1078,6 +1081,155 @@ def test_merge_queue_accepts_a_nominated_pr_set() -> None:
             violations.append(f"  merge-queue.yml: {chain.get('name')!r} does not pass the remaining nominated set into the chained payload")
 
     assert not violations, "merge-queue.yml lost the nominated-PR-set surface (FAR-3024):\n" + "\n".join(violations)
+
+
+# --- FAR-3032: head pinning, pre-merge tree equality, one locked merge path ---
+#
+# The merge train is becoming the SOLE full-suite validator of the exact
+# composed tree, so three invariants are pinned here:
+#   * HEAD PINNING - the build records the head it validated, and the merge job
+#     refuses a PR whose head moved and posts `merge-gate/verified` on the
+#     RECORDED validated commit, never a freshly resolved one.
+#   * PRE-MERGE TREE EQUALITY - a gate before `gh pr merge` recomposes base +
+#     validated heads and refuses to merge unless the result is the validated
+#     train tree. The post-merge proof remains as a redundant backstop.
+#   * ONE LOCKED MERGE PATH - exactly one job runs `gh pr merge`, and it does so
+#     inside the workflow-level `merge-queue` lock, so the base-SHA
+#     check-to-merge window is closed.
+
+PRE_MERGE_TREE_GATE_STEP_NAME = "Verify the composed tree matches the validated train tree (pre-merge gate)"
+
+
+def test_merge_train_has_a_single_locked_merge_path() -> None:
+    """Exactly one job merges, and it runs under the workflow-level lock (FAR-3032).
+
+    A second `gh pr merge` path (another job, or a merge outside the lock) would
+    reopen the window between the base-SHA check and the merge, letting a stale
+    or unvalidated tree land. The workflow-level group is the only lock; a job
+    that re-declares it queues behind its own run and never starts.
+    """
+    workflow = _load_yaml(MERGE_QUEUE_YML)
+    landing = _landing_steps(workflow)
+    landing_jobs = sorted({job_id for job_id, _name, _step in landing})
+    assert landing_jobs == ["merge"], f"merge-queue.yml: `gh pr merge` runs in {landing_jobs}, expected only the 'merge' job - the single locked merge path (FAR-3032) was duplicated"
+
+    concurrency = workflow.get("concurrency") or {}
+    assert isinstance(concurrency, dict), "merge-queue.yml: no workflow-level concurrency block"
+    assert concurrency.get("group") == "merge-queue"
+    assert concurrency.get("cancel-in-progress") is False
+
+    jobs = workflow.get("jobs") or {}
+    assert "concurrency" not in (jobs.get("merge") or {}), "merge-queue.yml: the merge job re-declares concurrency - it would queue behind its own run's workflow-level lock"
+
+
+def test_merge_train_pins_the_validated_head_at_merge_time() -> None:
+    """A moved head is refused, and the verdict is pinned to the validated head.
+
+    FAR-3032: the build records each accepted PR's validated head SHA. At merge
+    time the job re-reads the PR's head and refuses THIS PR when it differs (a
+    comment, the PR left open, no hold label), and posts `merge-gate/verified`
+    against the recorded validated commit rather than a freshly resolved one.
+    """
+    steps = _merge_job_steps()
+    run = _code(_merge_step_named(steps, MERGE_STEP_NAME).get("run") or "")
+    violations: list[str] = []
+    if ".validated_heads" not in run:
+        violations.append(f"  {MERGE_STEP_NAME!r}: does not read the recorded validated heads from train-state")
+    if "--json headRefOid" not in run:
+        violations.append(f"  {MERGE_STEP_NAME!r}: does not re-read the PR's current head")
+    if '"$HEAD_OID" != "$VALIDATED_HEAD"' not in run:
+        violations.append(f"  {MERGE_STEP_NAME!r}: does not refuse a PR whose head moved since the train validated it")
+    moved_arm = run.split('"$HEAD_OID" != "$VALIDATED_HEAD"', 1)[1] if '"$HEAD_OID" != "$VALIDATED_HEAD"' in run else ""
+    if 'gh pr comment "$NUM"' not in moved_arm:
+        violations.append(f"  {MERGE_STEP_NAME!r}: the moved-head arm does not comment on the PR")
+    if "merge-queue-failed" in moved_arm:
+        violations.append(f"  {MERGE_STEP_NAME!r}: the moved-head arm applies the hold label - the PR is not at fault and must not be skipped for an hour")
+    if "continue" not in moved_arm:
+        violations.append(f"  {MERGE_STEP_NAME!r}: the moved-head arm does not skip THIS PR (continue) and leave it open")
+    if "statuses/${VALIDATED_HEAD}" not in run:
+        violations.append(f"  {MERGE_STEP_NAME!r}: posts the verdict against a freshly resolved head instead of the recorded validated head")
+    if "statuses/${HEAD_OID}" in run:
+        violations.append(f"  {MERGE_STEP_NAME!r}: still posts a status against the freshly resolved head")
+    assert not violations, "merge-queue.yml no longer pins the merge to the validated head (FAR-3032):\n" + "\n".join(violations)
+
+
+def test_premerge_tree_equality_gate_precedes_the_merge() -> None:
+    """The composed tree is proven equal to the validated tree BEFORE the merge.
+
+    FAR-3032: the pre-merge gate recomposes base + recorded validated heads and
+    refuses to merge when the result differs from the validated train tree. It
+    fails closed (non-zero exit, so the merge step's `success()` gate skips it),
+    comments on every admitted PR, and applies no hold label.
+    """
+    steps = _merge_job_steps()
+    gate = _merge_step_named(steps, PRE_MERGE_TREE_GATE_STEP_NAME)
+    gate_index = _merge_step_index(steps, PRE_MERGE_TREE_GATE_STEP_NAME)
+    merge_index = _merge_step_index(steps, MERGE_STEP_NAME)
+    assert gate_index < merge_index, "merge-queue.yml: the pre-merge tree gate runs after the merge - it would be a postcondition alarm, not a gate"
+
+    run = _code(gate.get("run") or "")
+    condition = gate.get("if") or ""
+    merge_condition = _merge_step_named(steps, MERGE_STEP_NAME).get("if") or ""
+    violations: list[str] = []
+    if gate.get("id") != "tree_gate":
+        violations.append(f"  {PRE_MERGE_TREE_GATE_STEP_NAME!r}: id is {gate.get('id')!r}, expected 'tree_gate'")
+    if "steps.stale_train.outputs.stale != 'true'" not in condition:
+        violations.append(f"  {PRE_MERGE_TREE_GATE_STEP_NAME!r}: `if:` is not gated on the stale-train guard ({condition!r})")
+    if "--verify-composed-tree" not in run:
+        violations.append(f"  {PRE_MERGE_TREE_GATE_STEP_NAME!r}: does not run the composition verifier")
+    if "equal=true" not in run or "equal=false" not in run:
+        violations.append(f"  {PRE_MERGE_TREE_GATE_STEP_NAME!r}: does not emit equal=true/false")
+    if "exit 1" not in run:
+        violations.append(f"  {PRE_MERGE_TREE_GATE_STEP_NAME!r}: does not fail closed on a tree mismatch")
+    if 'gh pr comment "$NUM"' not in run:
+        violations.append(f"  {PRE_MERGE_TREE_GATE_STEP_NAME!r}: does not tell the admitted PRs why the merge was refused")
+    if "merge-queue-failed" in run:
+        violations.append(f"  {PRE_MERGE_TREE_GATE_STEP_NAME!r}: applies the hold label - the PRs are not at fault and must not be skipped for an hour")
+    if "steps.tree_gate.outputs.equal == 'true'" not in merge_condition:
+        violations.append(f"  {MERGE_STEP_NAME!r}: `if:` is not gated on steps.tree_gate.outputs.equal == 'true' ({merge_condition!r})")
+    assert not violations, "merge-queue.yml can merge a tree it never proved was the validated one (FAR-3032):\n" + "\n".join(violations)
+
+
+def test_merge_train_build_records_the_validated_head_and_offers_the_compose_gate() -> None:
+    """The build is the source of the pin, and it can run the compose gate.
+
+    FAR-3032: `merge_train_build.py` records the head it actually composed for
+    each accepted PR (`validated_heads` in train-state), refuses a PR whose head
+    moved between admission and composition, and exposes `--verify-composed-tree`
+    so the workflow's pre-merge gate reuses the same composition logic instead of
+    a second implementation.
+    """
+    source = _code(MERGE_TRAIN_BUILD_PY.read_text(encoding="utf-8"))
+    violations: list[str] = []
+    if "validated_heads" not in source:
+        violations.append("  merge_train_build.py: does not record validated_heads in the train state")
+    if "head moved between admission and build" not in source:
+        violations.append("  merge_train_build.py: does not refuse a head that moved between admission and composition")
+    if "--verify-composed-tree" not in source:
+        violations.append("  merge_train_build.py: has no --verify-composed-tree gate")
+    if "def verify_composed_tree" not in source:
+        violations.append("  merge_train_build.py: the composition verifier is missing")
+    assert not violations, "merge_train_build.py lost the head pin / compose gate (FAR-3032):\n" + "\n".join(violations)
+
+
+def test_merge_train_admission_records_the_head_and_audits_a_nominated_override() -> None:
+    """Admission records the head at admission and audits a nominated override.
+
+    FAR-3032: an admitted record carries the head SHA read at admission so the
+    build can detect a moved head, and a nomination that admits a held/hotfix PR
+    is audited (a PR comment plus a run notice) instead of being silent.
+    """
+    source = _code(MERGE_TRAIN_ADMIT_PY.read_text(encoding="utf-8"))
+    violations: list[str] = []
+    if "head_sha" not in source:
+        violations.append("  merge_train_admit.py: does not record the head SHA on an admitted record")
+    if "_nominated_override" not in source:
+        violations.append("  merge_train_admit.py: has no nominated-override helper")
+    if "post_nominated_override_audit" not in source:
+        violations.append("  merge_train_admit.py: does not post the nominated-override audit")
+    if "::notice::" not in source:
+        violations.append("  merge_train_admit.py: the override has no run note")
+    assert not violations, "merge_train_admit.py lost the head record / override audit (FAR-3032):\n" + "\n".join(violations)
 
 
 def test_failed_train_triage_repairs_the_batch_instead_of_reselecting() -> None:

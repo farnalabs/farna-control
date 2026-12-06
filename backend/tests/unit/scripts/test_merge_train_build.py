@@ -201,6 +201,10 @@ def test_admit_prs_records_a_no_diff_squash_as_no_changes(monkeypatch) -> None:
         # Default: success with empty output. `git diff --cached --quiet`
         # returning 0 is the "no diff" signal; `git diff --name-status` (the
         # migration pre-merge check) returns nothing, so there is no collision.
+        # `rev-parse pr-42` resolves the pinned head (FAR-3032): a real ref that
+        # passed `rev-parse --verify` always has a SHA, so the double must too.
+        if args[:2] == ("rev-parse", "pr-42"):
+            return subprocess.CompletedProcess(args=list(args), returncode=0, stdout="head42\n")
         return subprocess.CompletedProcess(args=list(args), returncode=0, stdout="")
 
     monkeypatch.setattr(build, "git", _fake_git)
@@ -288,3 +292,176 @@ def test_main_rejects_an_out_path_outside_the_allowed_bases(monkeypatch, tmp_pat
     )
     with pytest.raises(SystemExit):
         build.main()
+
+
+# --- FAR-3032: head pinning and the pre-merge tree-equality gate -------------
+
+
+def _git_double(responses: dict[tuple[str, ...], tuple[int, str]]):
+    """A ``git`` double answering the plumbing commands the verifier runs.
+
+    Keys are command prefixes (matched longest-first by insertion order); any
+    command not listed succeeds with empty output, which is right for the
+    mutating calls (fetch/checkout/commit) whose result the verifier only checks
+    via a later read.
+    """
+
+    def _fake(*args: str, **_kwargs):
+        for prefix, (returncode, stdout) in responses.items():
+            if args[: len(prefix)] == prefix:
+                return subprocess.CompletedProcess(args=list(args), returncode=returncode, stdout=stdout)
+        return subprocess.CompletedProcess(args=list(args), returncode=0, stdout="")
+
+    return _fake
+
+
+def _verified_state() -> dict:
+    return {
+        "merged_prs": [10],
+        "validated_heads": {"10": "head10"},
+        "base_sha": "base1",
+    }
+
+
+def _verify_responses() -> dict[tuple[str, ...], tuple[int, str]]:
+    return {
+        ("rev-parse", "origin/main"): (0, "base1\n"),
+        ("rev-parse", "origin/train-1^{tree}"): (0, "treetrain\n"),
+        ("rev-parse", "--verify", "-q", "pr-10"): (0, ""),
+        ("rev-parse", "pr-10"): (0, "head10\n"),
+        ("rev-parse", "HEAD^{tree}"): (0, "treetrain\n"),
+        ("diff", "--cached", "--quiet"): (1, ""),
+    }
+
+
+def test_verify_composed_tree_passes_when_the_composition_reproduces_the_train(monkeypatch) -> None:
+    monkeypatch.setattr(build, "git", _git_double(_verify_responses()))
+    ok, message = build.verify_composed_tree("/repo", _verified_state(), "train-1")
+    assert ok is True
+    assert "equals the validated train tree" in message
+
+
+def test_verify_composed_tree_refuses_a_head_that_moved_after_validation(monkeypatch) -> None:
+    """The synthesised head change between build and merge is a hard refusal."""
+    responses = _verify_responses()
+    responses[("rev-parse", "pr-10")] = (0, "head10-moved\n")
+    monkeypatch.setattr(build, "git", _git_double(responses))
+    ok, message = build.verify_composed_tree("/repo", _verified_state(), "train-1")
+    assert ok is False
+    assert "head moved since the train validated it" in message
+    assert "head10" in message
+
+
+def test_verify_composed_tree_aborts_when_the_composed_tree_differs(monkeypatch) -> None:
+    responses = _verify_responses()
+    responses[("rev-parse", "HEAD^{tree}")] = (0, "treeother\n")
+    monkeypatch.setattr(build, "git", _git_double(responses))
+    ok, message = build.verify_composed_tree("/repo", _verified_state(), "train-1")
+    assert ok is False
+    assert "differs from the validated train tree" in message
+
+
+def test_verify_composed_tree_refuses_a_missing_validated_head(monkeypatch) -> None:
+    monkeypatch.setattr(build, "git", _git_double({}))
+    state = {"merged_prs": [10], "validated_heads": {}, "base_sha": "base1"}
+    ok, message = build.verify_composed_tree("/repo", state, "train-1")
+    assert ok is False
+    assert "no validated head" in message
+
+
+def test_verify_composed_tree_refuses_a_moved_base(monkeypatch) -> None:
+    responses = _verify_responses()
+    responses[("rev-parse", "origin/main")] = (0, "base2\n")
+    monkeypatch.setattr(build, "git", _git_double(responses))
+    ok, message = build.verify_composed_tree("/repo", _verified_state(), "train-1")
+    assert ok is False
+    assert "origin/main moved" in message
+
+
+def test_verify_composed_tree_refuses_when_nothing_was_merged(monkeypatch) -> None:
+    monkeypatch.setattr(build, "git", _git_double({}))
+    ok, message = build.verify_composed_tree("/repo", {"merged_prs": []}, "train-1")
+    assert ok is False
+    assert "no merged PRs" in message
+
+
+def test_verify_composed_tree_mode_exits_non_zero_when_the_state_is_missing(monkeypatch, tmp_path: Path) -> None:
+    """The gate is fail-closed: an unreadable state aborts instead of passing."""
+    repo = (tmp_path / "repo").resolve()
+    repo.mkdir()
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "merge_train_build.py",
+            "--verify-composed-tree",
+            "--state",
+            str(tmp_path / "missing_state.json"),
+            "--branch",
+            "train-1",
+            "--repo-root",
+            str(repo),
+        ],
+    )
+    assert build.main() == 1
+
+
+def test_finish_emits_only_the_heads_of_the_merged_prs(tmp_path: Path) -> None:
+    """A PR dropped after composition must not leave a validated-head pin behind."""
+    out = tmp_path / "state.json"
+    state = {"success": True, "excluded_prs": [], "_fetched_heads": {1: "sha1", 2: "sha2"}}
+    rc = build._finish(state, out, [], [2])
+    assert rc == 0
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["validated_heads"] == {"2": "sha2"}
+    assert "_fetched_heads" not in data
+
+
+def test_admit_prs_refuses_a_head_that_moved_between_admission_and_build(monkeypatch) -> None:
+    """The manifest's admission head is the pin the build cross-checks."""
+    responses = {
+        ("rev-parse", "--verify", "-q", "pr-5"): (0, ""),
+        ("rev-parse", "pr-5"): (0, "newhead\n"),
+    }
+    monkeypatch.setattr(build, "git", _git_double(responses))
+    state: dict = {"merged_prs": [], "excluded_prs": [], "no_changes_prs": []}
+
+    accepted = build._admit_prs("/repo", [{"number": 5, "head_sha": "oldhead"}], None, {}, state, [])
+
+    assert not accepted
+    assert state["excluded_prs"][0]["number"] == 5
+    assert "head moved between admission and build" in state["excluded_prs"][0]["reason"]
+
+
+def test_admit_prs_records_the_validated_head_for_an_accepted_pr(monkeypatch) -> None:
+    responses = {
+        ("rev-parse", "--verify", "-q", "pr-7"): (0, ""),
+        ("rev-parse", "pr-7"): (0, "sha7\n"),
+        ("diff", "--cached", "--quiet"): (1, ""),
+    }
+    monkeypatch.setattr(build, "git", _git_double(responses))
+    state: dict = {"merged_prs": [], "excluded_prs": [], "no_changes_prs": []}
+
+    accepted = build._admit_prs("/repo", [{"number": 7, "head_sha": "sha7"}], None, {}, state, [])
+
+    assert accepted == [7]
+    assert state["_fetched_heads"] == {7: "sha7"}
+
+
+def test_record_validated_heads_rereads_the_composed_refs(monkeypatch) -> None:
+    """The pin follows what the finished branch was composed from (FAR-3032).
+
+    A multi-head rebuild re-fetches the PR refs, so the recorded head must be
+    re-read rather than taken from admission - otherwise the pin could name a
+    commit the train branch does not contain.
+    """
+    responses = {
+        ("rev-parse", "pr-4"): (0, "sha4-final\n"),
+        ("rev-parse", "pr-6"): (0, "sha6\n"),
+    }
+    monkeypatch.setattr(build, "git", _git_double(responses))
+    state: dict = {"_fetched_heads": {4: "sha4-stale"}}
+
+    build._record_validated_heads("/repo", state, [4, 6])
+
+    assert state["_fetched_heads"] == {4: "sha4-final", 6: "sha6"}
