@@ -528,3 +528,15 @@ untouched) but the record's SHA-256 no longer matched the signed file list, so
 the pack was rejected. That is the property the ticket asked for: the
 run/delivery record is verified from the pack and the published key alone, and a
 tampered record fails.
+
+## Release evidence
+
+Run-level packs compose into a **release evidence** manifest: a signed statement
+over an explicit git range (a tag pair or commit range) that aggregates the run
+packs the release covers — each referenced by the SHA-256 of the
+`run-record.json` inside its pack — plus the tickets in the range, the eval
+outcomes, the skipped guardrail seams, every licence-gate waiver with its owner
+and expiry, and a release sign-off recording whether the signer authored a
+change in the window. It is signed with the same Ed25519 key and verified
+offline with only the manifest and the published key; a tampered manifest fails.
+See [release-evidence.md](release-evidence.md).

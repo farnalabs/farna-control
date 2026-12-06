@@ -1,0 +1,323 @@
+"""End-to-end: a real release range produces a manifest that verifies offline (FAR-2936).
+
+This is the composed-system proof. It runs against a real Docker Postgres
+(testcontainers, the existing integration harness), seeds the product records a
+release covers (runs with work-item refs, eval results, seam-scoped guardrail
+coverage, and a licence-gate waiver), creates a real git repository with a tag
+pair, and drives the REAL ``farna-control release-evidence build`` command in a
+separate process so the manifest is assembled from the real rows and signed with
+a real Ed25519 key.
+
+It then proves the offline boundary the hard way: the exported manifest and its
+published public key are handed to a *separate process* running
+``farna-control release-evidence verify`` with a scrubbed environment (no
+``DATABASE_URL``, no ``SECRET_KEY``, no signing-key variable, no Farna service
+running). That process exits 0 and prints ``VALID``. Finally the manifest is
+tampered and the same offline command must reject it.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import uuid
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
+
+from farna.core.crypto import generate_keypair
+from farna.core.evidence_pack.manifest import sha256_hex
+from farna.core.evidence_pack.run_record import encode_run_record
+from farna.core.evidence_pack.signing import public_key_pem_from_private
+from farna.core.release_evidence.verify import verify_release_manifest
+from farna.db.models.account import Account
+from farna.db.models.collection_install import CollectionInstall
+from farna.db.models.eval import Eval
+from farna.db.models.eval_result import EvalResult
+from farna.db.models.library_primitive import LibraryPrimitive
+from farna.db.models.licence_gate import LicenceGateWaiver
+from farna.db.models.organisation import Organisation
+from farna.db.models.pipeline import Pipeline
+from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.run import Run
+
+pytestmark = pytest.mark.integration
+
+_BASE_TIME = datetime(2026, 12, 5, 9, 0, 0, tzinfo=UTC)
+_ENFORCED = {"seam": "ingestion_edge", "state": "enforced", "provenance": "attested", "reason": "1 ingestion-edge guardrail evaluated"}
+_DEGRADED = {"seam": "node_output_edge", "state": "degraded", "provenance": "derived", "reason": "1 node-output guardrail bound but none evaluated"}
+_NOT_APPLICABLE = {"seam": "runtime_loop", "state": "not_applicable", "provenance": "derived", "reason": "runtime does not expose a tool-event contract"}
+
+
+async def _seed(db_engine: AsyncEngine) -> dict[str, uuid.UUID]:
+    org_id = uuid.uuid4()
+    account_id = uuid.uuid4()
+    pipeline_id = uuid.uuid4()
+    snapshot_id = uuid.uuid4()
+    run_1 = uuid.uuid4()
+    run_2 = uuid.uuid4()
+    eval_id = uuid.uuid4()
+    install_id = uuid.uuid4()
+    collection_id = uuid.uuid4()
+
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    async with factory() as session, session.begin():
+        session.add(Organisation(id=org_id, name="Release Evidence Org", slug=f"release-{org_id.hex[:8]}"))
+        session.add(Account(id=account_id, email=f"release-{account_id.hex[:8]}@example.com", display_name="Release Signer", kind="human", auth_provider="local", active=True))
+        await session.flush()
+        session.add(Pipeline(id=pipeline_id, organisation_id=org_id, name="Release Pipeline", account_id=account_id))
+        await session.flush()
+        session.add(
+            PipelineSnapshot(
+                id=snapshot_id,
+                organisation_id=org_id,
+                pipeline_id=pipeline_id,
+                snapshot_version=1,
+                graph_json={"nodes": []},
+                connector_bindings_json=[],
+                schema_pins_json=[],
+                prompt_pins_json=[],
+                model_backend_pins_json=[],
+                config_json={},
+                run_context_defaults={},
+            )
+        )
+        await session.flush()
+        session.add_all(
+            [
+                Run(
+                    id=run_1,
+                    organisation_id=org_id,
+                    pipeline_id=pipeline_id,
+                    snapshot_id=snapshot_id,
+                    trigger_type="manual",
+                    status="complete",
+                    run_number=1,
+                    input_hash="b" * 64,
+                    langgraph_thread_id=str(uuid.uuid4()),
+                    created_at=_BASE_TIME,
+                    started_at=_BASE_TIME + timedelta(seconds=5),
+                    completed_at=_BASE_TIME + timedelta(minutes=4),
+                    work_intact=True,
+                    work_item_refs=[{"kind": "linear", "ref": "FAR-101", "source": "caller"}],
+                    seam_coverage_json=[_ENFORCED, _DEGRADED, _NOT_APPLICABLE],
+                    run_classification={"value": "delivered", "delivered_pr_urls": ["https://github.com/farnalabs/farna-control/pull/1"]},
+                ),
+                Run(
+                    id=run_2,
+                    organisation_id=org_id,
+                    pipeline_id=pipeline_id,
+                    snapshot_id=snapshot_id,
+                    trigger_type="manual",
+                    status="failed",
+                    run_number=2,
+                    input_hash="c" * 64,
+                    langgraph_thread_id=str(uuid.uuid4()),
+                    created_at=_BASE_TIME + timedelta(hours=1),
+                    started_at=_BASE_TIME + timedelta(hours=1),
+                    completed_at=_BASE_TIME + timedelta(hours=1, minutes=2),
+                    work_item_refs=[{"kind": "linear", "ref": "FAR-102", "source": "caller"}],
+                    seam_coverage_json=None,
+                ),
+            ]
+        )
+        session.add(Eval(id=eval_id, organisation_id=org_id, pipeline_id=pipeline_id, account_id=account_id, eval_type="regex", config_json={}, version=1))
+        await session.flush()
+        session.add_all(
+            [
+                EvalResult(id=uuid.uuid4(), organisation_id=org_id, run_id=run_1, eval_id=eval_id, passed=True, outcome="pass", score=1.0),
+                EvalResult(id=uuid.uuid4(), organisation_id=org_id, run_id=run_2, eval_id=eval_id, passed=False, outcome="fail", score=0.0),
+            ]
+        )
+        session.add(
+            LibraryPrimitive(
+                id=collection_id,
+                organisation_id=org_id,
+                source="local",
+                primitive_type="library_collection",
+                name="Release Collection",
+                slug=f"release-collection-{collection_id.hex[:8]}",
+                author="integration-suite",
+                version="1.0",
+                tags=[],
+                content_json={},
+            )
+        )
+        await session.flush()
+        session.add(
+            CollectionInstall(
+                install_id=install_id,
+                collection_id=collection_id,
+                collection_version="1.0",
+                organisation_id=org_id,
+                status="installed",
+                created_by=account_id,
+            )
+        )
+        await session.flush()
+        session.add(
+            LicenceGateWaiver(
+                id=uuid.uuid4(),
+                baseline_id=None,
+                collection_install_id=install_id,
+                kind="waiver",
+                finding_key="pkg:AGPL-3.0",
+                package_name="pkg",
+                licence="AGPL-3.0",
+                severity="high",
+                rule="copyleft",
+                owner_account_id=account_id,
+                owner_identity="release-signer@example.com",
+                reason="reviewed at release",
+                expires_at=_BASE_TIME + timedelta(days=30),
+            )
+        )
+
+    return {"org_id": org_id, "run_1": run_1, "run_2": run_2}
+
+
+def _make_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args: str, email: str = "release-signer@example.com") -> subprocess.CompletedProcess[str]:
+        env = {
+            **os.environ,
+            "GIT_AUTHOR_NAME": "Release Signer",
+            "GIT_AUTHOR_EMAIL": email,
+            "GIT_COMMITTER_NAME": "Release Signer",
+            "GIT_COMMITTER_EMAIL": email,
+        }
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, timeout=60, env=env)  # noqa: S603, S607 - fixed argv
+
+    git("init")
+    git("commit", "--allow-empty", "-m", "chore: baseline")
+    git("tag", "v1.0.0")
+    git("commit", "--allow-empty", "-m", "feat(FAR-101): add release evidence")
+    git("commit", "--allow-empty", "-m", "fix(FAR-102): follow up", email="other@example.com")
+    git("tag", "v1.1.0")
+    return repo
+
+
+def _service_env(db_url: str, private_pem: str) -> dict[str, str]:
+    return {
+        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "HOME": os.environ.get("HOME", "/tmp"),
+        "LANG": "C.UTF-8",
+        "DATABASE_URL": db_url,
+        "SECRET_KEY": "a" * 32,
+        "FERNET_KEY": "a" * 32,
+        "FARNA_CONTROL_EVIDENCE_SIGNING_KEY": private_pem,
+        "FARNA_CONTROL_EVIDENCE_EXPORTER_IDENTITY": "integration-suite",
+    }
+
+
+def _offline_env(tmp_dir: Path) -> dict[str, str]:
+    return {
+        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "HOME": str(tmp_dir),
+        "LANG": "C.UTF-8",
+    }
+
+
+def _cli() -> Path:
+    cli = Path(sys.executable).parent / "farna-control"
+    assert cli.exists()
+    return cli
+
+
+def _run_cli(args: list[str], *, env: dict[str, str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([str(_cli()), *args], check=False, capture_output=True, text=True, env=env, cwd=str(cwd), timeout=180)  # noqa: S603 - trusted venv console script
+
+
+@pytest.mark.asyncio
+async def test_real_release_range_produces_a_manifest_that_verifies_offline(
+    db_url: str,
+    db_engine: AsyncEngine,
+    tmp_path: Path,
+) -> None:
+    seeded = await _seed(db_engine)
+    repo = _make_repo(tmp_path)
+    private_pem, _public_pem = generate_keypair()
+    output = tmp_path / "release-evidence.json"
+
+    built = _run_cli(
+        [
+            "release-evidence",
+            "build",
+            "--repo",
+            str(repo),
+            "--from-ref",
+            "v1.0.0",
+            "--to-ref",
+            "v1.1.0",
+            "--organisation-id",
+            str(seeded["org_id"]),
+            "--signer",
+            "Release Signer",
+            "--signer-email",
+            "release-signer@example.com",
+            "--created-at",
+            _BASE_TIME.isoformat(),
+            "--output",
+            str(output),
+        ],
+        env=_service_env(db_url, private_pem),
+        cwd=tmp_path,
+    )
+    assert built.returncode == 0, built.stdout + built.stderr
+    envelope = json.loads(output.read_text(encoding="utf-8"))
+    manifest = envelope["manifest"]
+
+    # The real range and tickets.
+    assert manifest["release"]["tickets"] == ["FAR-101", "FAR-102"]
+    assert manifest["release"]["commit_count"] == 2
+    # The real runs, referenced by the digest of the record inside their signed pack.
+    run_ids = {run["run_id"] for run in manifest["runs"]}
+    assert run_ids == {str(seeded["run_1"]), str(seeded["run_2"])}
+    session_factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    async with session_factory() as session:
+        run_1 = await session.get(Run, seeded["run_1"])
+        assert run_1 is not None
+        expected_digest = sha256_hex(encode_run_record(run_1))
+    run_1_ref = next(run for run in manifest["runs"] if run["run_id"] == str(seeded["run_1"]))
+    assert run_1_ref["record_sha256"] == expected_digest
+    # Negative evidence: real eval outcomes, a skipped check and the waiver.
+    evaluations = manifest["negative_evidence"]["evaluations"]
+    assert evaluations["ran"] == 2
+    assert evaluations["passed"] == 1
+    assert evaluations["failed"] == 1
+    skipped_names = {check["name"] for check in manifest["negative_evidence"]["skipped_checks"]}
+    assert "node_output_edge" in skipped_names
+    waivers = manifest["negative_evidence"]["waivers"]
+    assert waivers[0]["owner_identity"] == "release-signer@example.com"
+    assert waivers[0]["expired"] is False
+    # The sign-off records authorship.
+    assert manifest["signoff"]["authored_in_window"] is True
+    assert manifest["signoff"]["authored_refs"]
+
+    # 2. Verify offline: manifest + published key only, no Farna service running.
+    key_path = tmp_path / "verification-key.pem"
+    key_path.write_text(public_key_pem_from_private(private_pem), encoding="utf-8")
+    verified = _run_cli(["release-evidence", "verify", str(output), "--public-key", str(key_path)], env=_offline_env(tmp_path), cwd=tmp_path)
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+    assert verified.stdout.splitlines()[0] == "VALID"
+
+    # 3. Tamper the manifest — the offline verifier must fail.
+    tampered = json.loads(output.read_text(encoding="utf-8"))
+    tampered["manifest"]["release"]["tickets"] = ["FAR-999"]
+    tampered_path = tmp_path / "tampered-release-evidence.json"
+    tampered_path.write_text(json.dumps(tampered), encoding="utf-8")
+    rejected = _run_cli(["release-evidence", "verify", str(tampered_path), "--public-key", str(key_path)], env=_offline_env(tmp_path), cwd=tmp_path)
+    assert rejected.returncode == 1
+    assert rejected.stdout.splitlines()[0] == "INVALID"
+
+
+def test_verify_release_manifest_never_needs_a_settings_instance() -> None:
+    """The pure verifier is importable and callable with no service configuration."""
+    result = verify_release_manifest({"manifest": {"kind": "release-evidence", "manifest_version": "1"}, "signature": {}}, public_key_pem="not-a-key")
+    assert result.valid is False
