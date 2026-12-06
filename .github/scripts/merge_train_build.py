@@ -551,6 +551,47 @@ def _record_validated_heads(repo_root: str, state: dict, accepted_order: list[in
     state["_fetched_heads"] = heads
 
 
+def _composition_pin_problem(state: dict) -> str:
+    """Return why the train state cannot be recomposed, or "" when it can.
+
+    Every missing piece is a fail-closed refusal: without a base, a merged set
+    and a validated head per merged PR, the validated tree cannot be reproduced
+    at all, so nothing may merge.
+    """
+    merged = state.get("merged_prs") or []
+    if not merged:
+        return "train-state records no merged PRs - nothing to prove"
+    if not str(state.get("base_sha") or ""):
+        return "train-state records no base_sha - cannot prove the composition base"
+    heads = state.get("validated_heads") or {}
+    missing = [int(num) for num in merged if not heads.get(str(num))]
+    if missing:
+        return f"train-state records no validated head for PR(s) {missing} - cannot pin the composition"
+    return ""
+
+
+def _recompose_pinned_heads(repo_root: str, merged: list[int], heads: dict) -> str:
+    """Squash-merge each PINNED PR head onto the current checkout.
+
+    Returns a problem description (a moved/unavailable head, or a PR that no
+    longer composes) or "" on success. A moved head is the FAR-3032 refusal: the
+    commit that would land is not the commit the train validated.
+    """
+    for num in merged:
+        expected = str(heads[str(num)])
+        fetched = _fetch_pr_head(repo_root, num)
+        if not fetched:
+            return f"PR #{num} head is unavailable - cannot reproduce the validated composition"
+        if fetched != expected:
+            return f"PR #{num} head moved since the train validated it (validated {expected}, now {fetched})"
+        if git("merge", "--squash", f"pr-{num}", cwd=repo_root).returncode != 0:
+            git("merge", "--abort", cwd=repo_root)
+            return f"PR #{num} no longer composes onto the train base - the validated composition is not reproducible"
+        if git("diff", "--cached", "--quiet", cwd=repo_root).returncode != 0:
+            commit_squash(f"squash! Merge PR #{num}", repo_root)
+    return ""
+
+
 def verify_composed_tree(repo_root: str, state: dict, branch: str) -> tuple[bool, str]:
     """Prove the validated train tree is reproducible from the pinned PR heads.
 
@@ -564,16 +605,12 @@ def verify_composed_tree(repo_root: str, state: dict, branch: str) -> tuple[bool
     origin/main, a PR head that moved since validation, a PR that no longer
     composes, or a tree difference. Returns ``(ok, message)``.
     """
-    merged = [int(num) for num in (state.get("merged_prs") or [])]
+    pin_problem = _composition_pin_problem(state)
+    if pin_problem:
+        return False, pin_problem
+    merged = [int(num) for num in state["merged_prs"]]
     heads = state.get("validated_heads") or {}
-    base_sha = str(state.get("base_sha") or "")
-    if not merged:
-        return False, "train-state records no merged PRs - nothing to prove"
-    if not base_sha:
-        return False, "train-state records no base_sha - cannot prove the composition base"
-    missing = [num for num in merged if not heads.get(str(num))]
-    if missing:
-        return False, f"train-state records no validated head for PR(s) {missing} - cannot pin the composition"
+    base_sha = str(state["base_sha"])
 
     git("fetch", "origin", "main", cwd=repo_root)
     live_sha = git("rev-parse", ORIGIN_MAIN, cwd=repo_root).stdout.strip()
@@ -586,18 +623,9 @@ def verify_composed_tree(repo_root: str, state: dict, branch: str) -> tuple[bool
         return False, f"could not resolve the validated tree of {branch}"
 
     git("checkout", "-B", COMPOSE_CHECK_BRANCH, base_sha, cwd=repo_root, check=True)
-    for num in merged:
-        expected = str(heads[str(num)])
-        fetched = _fetch_pr_head(repo_root, num)
-        if not fetched:
-            return False, f"PR #{num} head is unavailable - cannot reproduce the validated composition"
-        if fetched != expected:
-            return False, f"PR #{num} head moved since the train validated it (validated {expected}, now {fetched})"
-        if git("merge", "--squash", f"pr-{num}", cwd=repo_root).returncode != 0:
-            git("merge", "--abort", cwd=repo_root)
-            return False, f"PR #{num} no longer composes onto the train base - the validated composition is not reproducible"
-        if git("diff", "--cached", "--quiet", cwd=repo_root).returncode != 0:
-            commit_squash(f"squash! Merge PR #{num}", repo_root)
+    compose_problem = _recompose_pinned_heads(repo_root, merged, heads)
+    if compose_problem:
+        return False, compose_problem
 
     composed_tree = git("rev-parse", "HEAD^{tree}", cwd=repo_root).stdout.strip()
     if composed_tree != train_tree:
