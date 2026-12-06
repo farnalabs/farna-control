@@ -3117,14 +3117,6 @@ def _postgres_relink_block() -> str:
     return _extract_marked_bash(_bundle_build_script(), "postgres_bundle_relink")
 
 
-def _bash_function(script: str, name: str) -> str:
-    """Slice one bash function definition (``name() {`` through its ``}``)."""
-    lines = script.splitlines()
-    start = next(index for index, line in enumerate(lines) if line.strip() == f"{name}() {{")
-    end = next(index for index in range(start + 1, len(lines)) if lines[index].strip() == "}")
-    return "\n".join(lines[start : end + 1])
-
-
 def test_macos_bundle_relinks_postgres_after_install_and_before_redis() -> None:
     """FAR-3030: the relink runs after make install and before Redis is staged."""
     script = _bundle_build_script()
@@ -3168,7 +3160,7 @@ printf '%s: Mach-O 64-bit executable arm64\\n' "$2"
 def _run_postgres_ref_gate(tmp_path: Path, dependency: str) -> subprocess.CompletedProcess[str]:
     """Execute the shipped gate against a fake Mach-O tree and a stubbed otool."""
     block = _postgres_relink_block()
-    gate = _bash_function(block, "assert_no_absolute_postgres_refs")
+    gate = _workflow_bash_function(block, "assert_no_absolute_postgres_refs")
     stub_dir = tmp_path / "stub"
     _write_executable(stub_dir / "file", _FAKE_MACHO_FILE)
     _write_executable(stub_dir / "otool", _FAKE_MACHO_OTOOL)
