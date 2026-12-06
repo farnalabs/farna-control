@@ -1141,66 +1141,6 @@
       "entry": "docs/product-map/triggers/trigger-engine.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "trigger-engine-03": {
-      "entry": "docs/product-map/triggers/trigger-engine.md",
-      "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
-    },
-    "trigger-engine-06": {
-      "entry": "docs/product-map/triggers/trigger-engine.md",
-      "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
-    },
-    "trigger-engine-07": {
-      "entry": "docs/product-map/triggers/trigger-engine.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "trigger-engine-08": {
-      "entry": "docs/product-map/triggers/trigger-engine.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "trigger-engine-09": {
-      "entry": "docs/product-map/triggers/trigger-engine.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "trigger-engine-10": {
-      "entry": "docs/product-map/triggers/trigger-engine.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "trigger-engine-11": {
-      "entry": "docs/product-map/triggers/trigger-engine.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "trigger-engine-12": {
-      "entry": "docs/product-map/triggers/trigger-engine.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "trigger-engine-13": {
-      "entry": "docs/product-map/triggers/trigger-engine.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "trigger-engine-14": {
-      "entry": "docs/product-map/triggers/trigger-engine.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "trigger-engine-15": {
-      "entry": "docs/product-map/triggers/trigger-engine.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "trigger-engine-16": {
-      "entry": "docs/product-map/triggers/trigger-engine.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "trigger-engine-17": {
-      "entry": "docs/product-map/triggers/trigger-engine.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "trigger-engine-18": {
-      "entry": "docs/product-map/triggers/trigger-engine.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "trigger-engine-19": {
-      "entry": "docs/product-map/triggers/trigger-engine.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "trigger-engine-23": {
       "entry": "docs/product-map/triggers/trigger-engine.md",
       "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
