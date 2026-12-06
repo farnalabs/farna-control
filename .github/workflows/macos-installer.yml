@@ -1786,7 +1786,7 @@ jobs:
           # shellcheck disable=SC2016
           run_assertion "install_sh" \
             ${INSTALL_ENV[@]+"${INSTALL_ENV[@]}"} \
-            bash -c 'FARNA_CONTROL_INSTALL_ROOT="$1" FARNA_CONTROL_DATA_DIR="$2" scripts/macos/install.sh "$3"' \
+            bash -c 'FARNA_CONTROL_INSTALL_ROOT="$1" FARNA_CONTROL_DATA_DIR="$2" scripts/macos/install.sh --no-open "$3"' \
             bash "$INSTALL_ROOT" "$DATA" "$DMG_WITH_SPACES" || exit 1
           # END install_sh_assertion
 
@@ -1939,7 +1939,7 @@ jobs:
            # the opener overridden to a recorder it must resolve the bundle and
            # open the READY URL. FARNA_CONTROL_DATA_DIR points it at the smoke
            # data dir the LaunchAgent was installed with.
-           INSTALLED_APP="$INSTALL_ROOT/Farna Control.app"
+           INSTALLED_APP="$INSTALL_ROOT/FarnaControl.app"
            NOARG_OPENER="$DATA/finder-noarg-opener.sh"
            NOARG_OPEN_RECORD="$DATA/finder-noarg-open.txt"
            rm -f "$NOARG_OPEN_RECORD"

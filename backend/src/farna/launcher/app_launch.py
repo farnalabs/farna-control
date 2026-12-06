@@ -12,8 +12,9 @@ This module turns a no-argument launch into the real app launch:
 2. resolve the app bundle root from the environment the compiled launcher
    exports and prove the launcher is a real executable;
 3. read the API port from the HMAC-verified ``state.json``;
-4. if the stack is not healthy, install the per-user launchd LaunchAgent (the
-   same seam ``install.sh`` uses) and let it boot;
+4. if the stack is not healthy, OR the running LaunchAgent serves a different
+   app version than this bundle, install the per-user launchd LaunchAgent (the
+   same seam ``install.sh`` uses) and let it boot the current bundle;
 5. poll ``/healthz/ready`` for up to five minutes, then open the UI.
 
 The process stays in the Dock while it waits, so a slow first boot (initdb plus
@@ -26,7 +27,10 @@ service or open a window.
 
 from __future__ import annotations
 
+import http.client
+import json
 import os
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -35,7 +39,14 @@ from collections.abc import Callable
 from pathlib import Path
 
 from farna.launcher.env_contract import DATA_DIR_ENV, read_env
-from farna.launcher.ui import COMMAND_TIMEOUT_SECONDS, LaunchError, open_url, probe_ready, read_api_port
+from farna.launcher.ui import (
+    COMMAND_TIMEOUT_SECONDS,
+    PROBE_TIMEOUT_SECONDS,
+    LaunchError,
+    open_url,
+    probe_ready,
+    read_api_port,
+)
 
 __all__ = ["main"]
 
@@ -49,12 +60,18 @@ LAUNCHCTL = "/bin/launchctl"
 BUNDLE_LAUNCHER_RELATIVE_PATH = Path("Contents") / "MacOS" / "FarnaControl"
 #: Body of the macOS notification shown while the service starts.
 STARTING_NOTIFICATION_MESSAGE = "Starting Farna Control. The first run can take a minute."
+#: Unauthenticated deployment endpoint that reports the RUNNING build version.
+DEPLOYMENT_PATH = "/api/v1/deployment"
 
 HealthProbe = Callable[[int], bool]
 UnloadAgent = Callable[[Path], None]
 IsLoaded = Callable[[], bool]
 MovePath = Callable[[Path, Path], None]
 Notify = Callable[[], None]
+#: Reads an app version from an app root; returns ``None`` when it cannot be read.
+VersionReader = Callable[[Path], str | None]
+#: Reads the version the LIVE service reports on *port*; ``None`` when unreadable.
+RunningVersionReader = Callable[[int], str | None]
 
 
 def bundle_root_from_env() -> Path:
@@ -89,6 +106,62 @@ def validate_bundle_launcher(bundle_root: Path) -> Path:
     if not launcher.is_file() or not os.access(launcher, os.X_OK):
         raise LaunchError(f"Farna Control bundle is missing its executable launcher: {launcher}")
     return launcher
+
+
+def app_root_for_launcher(launcher: Path) -> Path:
+    """Return the .app root for ``<app>/Contents/MacOS/FarnaControl``."""
+    return launcher.parents[2]
+
+
+def app_bundle_version(app_root: Path) -> str | None:
+    """Return ``CFBundleShortVersionString`` from an app bundle, or ``None``.
+
+    FAR-3037: used to tell a stale running service from the bundle just opened.
+    An unreadable or malformed ``Info.plist`` returns ``None`` so the caller
+    fails closed (reinstalls) instead of trusting an unknown version.
+    """
+    info_plist = app_root / "Contents" / "Info.plist"
+    try:
+        with info_plist.open("rb") as handle:
+            payload = plistlib.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    version = payload.get("CFBundleShortVersionString")
+    if isinstance(version, str) and version:
+        return version
+    return None
+
+
+def running_service_version(port: int, *, timeout: float = PROBE_TIMEOUT_SECONDS) -> str | None:
+    """Return the version the LIVE service reports on *port*, or ``None``.
+
+    FAR-3037: the LaunchAgent plist alone cannot prove which build is running.
+    An in-place same-path replacement rewrites the on-disk ``Info.plist`` while
+    the old supervisor keeps serving, so the only trustworthy answer comes from
+    the running process. Uses ``http.client`` for the same reason as
+    :func:`probe_ready`: ``urllib`` honours proxy settings that can divert a
+    loopback request. Any transport, status, JSON or shape failure returns
+    ``None`` so the caller fails closed and reinstalls.
+    """
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        connection.request("GET", DEPLOYMENT_PATH)
+        response = connection.getresponse()
+        if not 200 <= response.status < 300:
+            return None
+        payload = json.loads(response.read())
+    except (OSError, http.client.HTTPException, ValueError):
+        return None
+    finally:
+        connection.close()
+    if not isinstance(payload, dict):
+        return None
+    version = payload.get("version")
+    if isinstance(version, str) and version:
+        return version
+    return None
 
 
 def ensure_application_location(bundle_root: Path) -> None:
@@ -329,19 +402,30 @@ def _ensure_service(
     probe: HealthProbe | None,
     installer: Callable[..., object] | None,
     notify: Notify | None,
+    running_version: RunningVersionReader | None = None,
+    current_version: VersionReader | None = None,
 ) -> None:
-    """Start the LaunchAgent when the HMAC-state API is not already healthy.
+    """Start the LaunchAgent unless the CURRENT app version is already healthy.
 
-    The starting notification is posted only on this unhealthy branch, right
-    before the install, so a launch that finds the service already healthy stays
-    silent (FAR-3027).
+    FAR-3037: a healthy service is not proof the app was upgraded. Dragging a
+    newer bundle into place and opening it used to keep the OLD service, and an
+    in-place same-path replacement rewrites the on-disk ``Info.plist`` so only
+    the RUNNING process can report which build it serves. When the live version
+    differs from this bundle's version — or either side cannot be read — post
+    the starting notification and reinstall the LaunchAgent against the current
+    launcher so :func:`_open_when_ready` waits for the new service.
     """
     probe = probe if probe is not None else probe_ready
     installer = installer if installer is not None else install_launch_agent
     notify = notify if notify is not None else show_starting_notification
+    running_version = running_version if running_version is not None else running_service_version
+    current_version = current_version if current_version is not None else app_bundle_version
     initial_port = read_api_port(data_dir)
     if initial_port is not None and probe(initial_port):
-        return
+        live_version = running_version(initial_port)
+        on_disk_version = current_version(app_root_for_launcher(launcher))
+        if live_version is not None and on_disk_version is not None and live_version == on_disk_version:
+            return
     notify()
     try:
         installer(
@@ -392,6 +476,8 @@ def main(
     opener: Callable[[int], None] | None = None,
     dialog: Callable[[str], None] | None = None,
     migrate: Callable[[Path], None] | None = None,
+    running_version: RunningVersionReader | None = None,
+    current_version: VersionReader | None = None,
     timeout: float = STARTUP_TIMEOUT_SECONDS,
     interval: float = POLL_INTERVAL_SECONDS,
 ) -> int:
@@ -405,7 +491,7 @@ def main(
         resolved_data_dir, explicit_data_dir = _resolve_data_dir(data_dir)
         launcher = _resolve_launcher()
         _prepare_data_dir(resolved_data_dir, explicit_data_dir, migrate)
-        _ensure_service(launcher, resolved_data_dir, probe, installer, notify)
+        _ensure_service(launcher, resolved_data_dir, probe, installer, notify, running_version, current_version)
         _open_when_ready(
             resolved_data_dir,
             probe=probe,
