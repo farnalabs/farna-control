@@ -26,9 +26,7 @@ service or open a window.
 
 from __future__ import annotations
 
-import http.client
 import os
-import shlex
 import shutil
 import subprocess
 import sys
@@ -37,24 +35,14 @@ from collections.abc import Callable
 from pathlib import Path
 
 from farna.launcher.env_contract import DATA_DIR_ENV, read_env
-from farna.launcher.state import STATE_FILENAME
+from farna.launcher.ui import COMMAND_TIMEOUT_SECONDS, LaunchError, open_url, probe_ready, read_api_port
 
 __all__ = ["main"]
 
-#: The readiness path served by the bundled API (never the bare ``/healthz``).
-HEALTH_PATH = "/healthz/ready"
 #: How long to wait for a first boot before showing the failure dialog.
 STARTUP_TIMEOUT_SECONDS = 300.0
 #: Poll cadence for the readiness probe.
 POLL_INTERVAL_SECONDS = 1.0
-#: Per-request timeout for one readiness probe.
-PROBE_TIMEOUT_SECONDS = 2.0
-#: Bound for launchctl / the URL opener / the dialog.
-COMMAND_TIMEOUT_SECONDS = 30.0
-#: Operator/test override for the URL opener command.
-OPEN_COMMAND_ENV = "FARNA_CONTROL_OPEN_COMMAND"
-#: The macOS URL opener.
-DEFAULT_OPEN_COMMAND = "/usr/bin/open"
 #: The macOS system launchctl.
 LAUNCHCTL = "/bin/launchctl"
 #: The compiled launcher inside the app bundle.
@@ -67,10 +55,6 @@ UnloadAgent = Callable[[Path], None]
 IsLoaded = Callable[[], bool]
 MovePath = Callable[[Path, Path], None]
 Notify = Callable[[], None]
-
-
-class LaunchError(RuntimeError):
-    """Raised when the launch cannot proceed (surfaced through the dialog)."""
 
 
 def bundle_root_from_env() -> Path:
@@ -233,57 +217,6 @@ def install_launch_agent(*, executable: Path, unit_path: Path, data_dir: Path) -
     if not result.enabled or not result.started:
         detail = "; ".join(result.warnings) or "launchctl did not load the LaunchAgent"
         raise LaunchError(f"could not start the Farna Control service: {detail}")
-
-
-def read_api_port(data_dir: Path) -> int | None:
-    """Return the HMAC-verified API port from ``state.json``, or ``None`` if absent."""
-    state_path = data_dir / STATE_FILENAME
-    if not state_path.exists():
-        return None
-    from farna.launcher import secrets_file, state
-
-    try:
-        secrets = secrets_file._load_existing(data_dir / secrets_file.SECRETS_FILENAME)
-        owned_state = state.load_state(state_path, secrets.state_hmac_key)
-    except (OSError, RuntimeError) as exc:
-        raise LaunchError(f"could not read {state_path}: {exc}") from exc
-    return int(owned_state.api_port)
-
-
-def probe_ready(port: int, *, timeout: float = PROBE_TIMEOUT_SECONDS) -> bool:
-    """Return whether the loopback API reports ready on *port*.
-
-    Uses ``http.client`` deliberately: ``urllib`` honours system/environment
-    proxy settings, which can route a loopback request through a proxy and never
-    reach the local service.
-    """
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
-    try:
-        connection.request("GET", HEALTH_PATH)
-        response = connection.getresponse()
-        return 200 <= response.status < 300
-    except (OSError, http.client.HTTPException):
-        return False
-    finally:
-        connection.close()
-
-
-def open_url(port: int) -> None:
-    """Open the UI at *port* with the platform opener (override for tests)."""
-    url = f"http://127.0.0.1:{port}/"
-    command = os.environ.get(OPEN_COMMAND_ENV) or DEFAULT_OPEN_COMMAND
-    try:
-        argv = [*shlex.split(command), url]
-    except ValueError as exc:
-        raise LaunchError(f"invalid {OPEN_COMMAND_ENV}: {exc}") from exc
-    try:
-        result = subprocess.run(argv, check=False, timeout=COMMAND_TIMEOUT_SECONDS)  # noqa: S603 - operator-controlled opener
-    except subprocess.TimeoutExpired as exc:
-        raise LaunchError(f"the opener did not finish within {int(COMMAND_TIMEOUT_SECONDS)}s: {exc}") from exc
-    except OSError as exc:
-        raise LaunchError(f"could not open {url}: {exc}") from exc
-    if result.returncode != 0:
-        raise LaunchError(f"the opener exited {result.returncode} for {url}")
 
 
 def _applescript_string(value: str) -> str:

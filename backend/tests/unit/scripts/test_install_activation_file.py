@@ -129,7 +129,12 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _signed_release(tmp_path: Path, *, trust_key: Ed25519PrivateKey) -> _Release:
+def _signed_release(
+    tmp_path: Path,
+    *,
+    trust_key: Ed25519PrivateKey,
+    launcher_script: str = "#!/bin/sh\nexit 0\n",
+) -> _Release:
     """Lay out ``--from-bundle``'s contract: bundle dir + adjacent signed tarball.
 
     ``install.sh`` requires the extracted bundle directory to be named after the
@@ -147,7 +152,7 @@ def _signed_release(tmp_path: Path, *, trust_key: Ed25519PrivateKey) -> _Release
     bundle_dir.mkdir()
     (bundle_dir / "VERSION").write_text(f"{_RELEASE_TAG}\n", encoding="utf-8")
     launcher = bundle_dir / "launcher"
-    launcher.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    launcher.write_text(launcher_script, encoding="utf-8")
     launcher.chmod(0o755)
     # The bundle's internal manifest lists every shipped file with a "./" prefix.
     sums = "".join(f"{_sha256(bundle_dir / name)}  ./{name}\n" for name in ("VERSION", "launcher"))
@@ -220,9 +225,15 @@ def _default_bin_dir(env: dict[str, str]) -> Path:
     return Path(env["HOME"]) / ".local" / "bin"
 
 
-def _run_install(script: Path, release: _Release, env: dict[str, str], tmp_path: Path) -> subprocess.CompletedProcess[str]:
+def _run_install(
+    script: Path,
+    release: _Release,
+    env: dict[str, str],
+    tmp_path: Path,
+    *extra_args: str,
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(  # noqa: S603 - resolved bash and test-owned paths
-        [_bash(), str(script), "--from-bundle", str(release.bundle_dir)],
+        [_bash(), str(script), "--from-bundle", str(release.bundle_dir), *extra_args],
         cwd=tmp_path,
         capture_output=True,
         text=True,
@@ -423,3 +434,38 @@ def test_two_install_roots_is_refused_rather_than_guessed(tmp_path: Path) -> Non
     assert result.returncode != 0, f"the installer guessed between two install roots:\n{_diagnose(result)}"
     assert "found BOTH a pre-rebrand install" in combined
     assert legacy_root.is_dir(), "the ambiguous pre-rename root was mutated"
+
+
+def test_start_flag_runs_the_installed_launcher_once(tmp_path: Path) -> None:
+    """FAR-3029: ``--start`` runs the freshly installed shim as ``start --detach``."""
+    _require_openssl_3()
+    trust_key = Ed25519PrivateKey.generate()
+    marker = tmp_path / "start-marker.txt"
+    launcher_script = f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{marker.as_posix()}"\n'
+    release = _signed_release(tmp_path, trust_key=trust_key, launcher_script=launcher_script)
+    script = _installer_with_test_trust_key(tmp_path, trust_key=trust_key)
+    env = _install_env(tmp_path)
+
+    result = _run_install(script, release, env, tmp_path, "--start")
+
+    assert result.returncode == 0, f"the installer failed with --start:\n{_diagnose(result)}"
+    assert marker.is_file(), f"--start did not run the installed launcher:\n{_diagnose(result)}"
+    # The shim execs the launcher with the caller's argv unchanged.
+    assert marker.read_text(encoding="utf-8").splitlines()[-1] == "start --detach"
+    assert "Farna Control started; the URL above is the UI." in (result.stdout + result.stderr)
+
+
+def test_start_flag_failure_warns_but_still_exits_zero(tmp_path: Path) -> None:
+    """FAR-3029: the install succeeded, so a failed --start must not fail it."""
+    _require_openssl_3()
+    trust_key = Ed25519PrivateKey.generate()
+    release = _signed_release(tmp_path, trust_key=trust_key, launcher_script="#!/bin/sh\nexit 7\n")
+    script = _installer_with_test_trust_key(tmp_path, trust_key=trust_key)
+    env = _install_env(tmp_path)
+
+    result = _run_install(script, release, env, tmp_path, "--start")
+    combined = result.stdout + result.stderr
+
+    assert result.returncode == 0, f"a --start failure failed the install:\n{_diagnose(result)}"
+    assert "exited 7" in combined
+    assert "the install itself succeeded" in combined
