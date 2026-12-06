@@ -49,6 +49,7 @@ from farna.core.evidence_pack import (
 )
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
 from farna.core.evidence_pack.run_record import encode_run_record
+from farna.db.background import apply_background_grant
 from farna.db.models.run import Run
 from farna.db.rls import set_rls_org
 from farna.settings import Settings, get_settings
@@ -453,12 +454,15 @@ async def _build_run_record_extra_files(settings: Settings, org_id: _UUID, run_i
     The pack is scoped to one run, so the run's own status/timing/cost/error and
     delivery determination travel with the audit chain: an offline auditor sees
     the outcome the events describe, covered by the same manifest signature. The
-    record is read from the run row under the org's RLS context; a run that does
-    not exist in this organisation is a 404, never a pack with a silent gap.
+    record is read from the run row under the ADR 070 background grant (org scope,
+    then the execution-context arm): the dedicated audit session carries no
+    end-user identity, so an org-only grant would read the team-scoped run row
+    team-blind and return zero rows. A run that does not exist in this
+    organisation is a 404, never a pack with a silent gap.
     """
     factory = _audit_session_factory(settings)
     async with factory() as session, session.begin():
-        await set_rls_org(session, org_id)
+        await apply_background_grant(session, org_id)
         run = await session.get(Run, run_id)
         if run is None or run.organisation_id != org_id:
             raise HTTPException(

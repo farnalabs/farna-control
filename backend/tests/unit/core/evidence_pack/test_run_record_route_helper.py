@@ -83,7 +83,7 @@ def _run(*, organisation_id: uuid.UUID = ORG) -> SimpleNamespace:
 async def _call(run: Any) -> dict[str, bytes]:
     with (
         patch.object(audit_route, "_audit_session_factory", return_value=_FakeFactory(run)),
-        patch.object(audit_route, "set_rls_org", new=AsyncMock()),
+        patch.object(audit_route, "apply_background_grant", new=AsyncMock()),
     ):
         return await audit_route._build_run_record_extra_files(MagicMock(), ORG, RUN_ID)
 
