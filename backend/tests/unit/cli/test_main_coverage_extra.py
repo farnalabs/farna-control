@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
+import click
 import pytest
 from click.testing import CliRunner
 
@@ -713,6 +714,68 @@ def test_open_command_opener_failure_warns_but_exits_zero(monkeypatch: pytest.Mo
     assert result.exit_code == 0
     assert "http://127.0.0.1:18000/" in result.output
     assert "warning: could not open a browser" in result.output
+
+
+class _RecordingContext(click.Context):
+    """A click context whose ``exit`` records the code instead of raising.
+
+    A real ``Context.exit`` raises ``Exit`` (``NoReturn``), so the ``return``
+    statements after each ``ctx.exit(1)`` in ``open_command`` are unreachable
+    through a normal click invocation. Recording the code lets those returns
+    execute and pins that the command stops after signalling the exit - it
+    never falls through to opening a browser.
+    """
+
+    def __init__(self, command: click.Command) -> None:
+        super().__init__(command)
+        self.exited: list[int] = []
+
+    def exit(self, code: int = 0) -> None:  # type: ignore[override]
+        self.exited.append(code)
+
+
+def _invoke_open_callback(
+    monkeypatch: pytest.MonkeyPatch,
+    data_dir: Path,
+    *,
+    read_api_port: object,
+    probe_ready: object,
+) -> tuple[list[int], list[int]]:
+    monkeypatch.setattr(cli_main, "_scrub_for_launcher_command", lambda: None)
+    monkeypatch.setattr("farna.launcher.ui.read_api_port", read_api_port)
+    monkeypatch.setattr("farna.launcher.ui.probe_ready", probe_ready)
+    opened: list[int] = []
+    monkeypatch.setattr("farna.launcher.ui.open_url", lambda port: opened.append(port))
+    ctx = _RecordingContext(cli_main.open_command)
+    with ctx.scope():
+        cli_main.open_command.callback(data_dir)  # type: ignore[misc]
+    return ctx.exited, opened
+
+
+def test_open_command_callback_returns_after_exit_on_state_read_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    from farna.launcher.ui import LaunchError
+
+    def _boom(_data_dir: Path) -> int:
+        raise LaunchError("tampered state.json")
+
+    exited, opened = _invoke_open_callback(monkeypatch, tmp_path, read_api_port=_boom, probe_ready=lambda _port: True)
+
+    assert exited == [1]
+    assert opened == []
+
+
+def test_open_command_callback_returns_after_exit_when_port_is_none(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    exited, opened = _invoke_open_callback(monkeypatch, tmp_path, read_api_port=lambda _data_dir: None, probe_ready=lambda _port: True)
+
+    assert exited == [1]
+    assert opened == []
+
+
+def test_open_command_callback_returns_after_exit_when_not_ready(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    exited, opened = _invoke_open_callback(monkeypatch, tmp_path, read_api_port=lambda _data_dir: 18000, probe_ready=lambda _port: False)
+
+    assert exited == [1]
+    assert opened == []
 
 
 def test_status_shows_the_url_when_the_api_is_alive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
