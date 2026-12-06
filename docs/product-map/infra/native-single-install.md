@@ -450,7 +450,7 @@ tracked as known residuals: the Helm frontend configmap
       launcher runs `python3 -c`, so `sys.argv[0]` is `-c` - resolve
       `$FARNA_CONTROL_INSTALL_ROOT/current/launcher`. A stale install root whose
       launcher is gone falls through to the `farna-control` shim on PATH, then
-      the legacy `modulo` script, and only then raises the loud not-found error.
+      the legacy console script, and only then raises the loud not-found error.
       (`backend/src/farna/launcher/service.py`;
       `test_service.py::test_resolve_executable_uses_the_install_root_launcher_when_argv0_is_dash_c`,
       `::test_resolve_executable_skips_a_missing_install_root_launcher`,

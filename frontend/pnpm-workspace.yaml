@@ -451,6 +451,7 @@ minimumReleaseAgeExclude:
   - '@lucide/vue@1.85.0'
   - '@lucide/vue@1.86.0'
   - '@lucide/vue@1.87.0'
+  - '@lucide/vue@1.88.0'
   - '@grafana/faro-core@2.16.0'
   - '@grafana/faro-web-sdk@2.16.0'
   - '@vitejs/plugin-vue@6.1.0'
@@ -483,3 +484,5 @@ minimumReleaseAgeExclude:
   - '@rollup/rollup-win32-ia32-msvc@4.70.0'
   - '@rollup/rollup-win32-x64-gnu@4.70.0'
   - '@rollup/rollup-win32-x64-msvc@4.70.0'
+  - 'vue-tsc@3.4.0'
+  - '@vue/language-core@3.4.0'
