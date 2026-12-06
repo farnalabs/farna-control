@@ -69,6 +69,8 @@ unit-tests:
   - backend/tests/unit/launcher/test_app_launch.py
   - backend/tests/unit/launcher/test_ui.py
   - backend/tests/unit/scripts/test_install_start_flag.py
+  - backend/tests/unit/scripts/test_linux_deb_contract.py
+  - backend/tests/unit/cli/test_main_coverage_extra.py
 bdd:
 depends-on: []
 status: partial
@@ -442,6 +444,75 @@ tracked as known residuals: the Helm frontend configmap
       `test_entry.py::test_load_or_init_state_reconciles_a_port_taken_after_first_boot`,
       `::test_load_or_init_state_existing`).
       <!-- behaviour: native-single-install-22 | tests: backend/tests/unit/launcher/test_state.py::test_reconcile_ports_repicks_a_busy_stored_port, backend/tests/unit/launcher/test_state.py::test_reconcile_ports_is_a_noop_when_every_stored_port_is_free, backend/tests/unit/launcher/test_state.py::test_reconcile_ports_keeps_the_three_ports_distinct, backend/tests/unit/launcher/test_entry.py::test_load_or_init_state_reconciles_a_port_taken_after_first_boot, backend/tests/unit/launcher/test_entry.py::test_load_or_init_state_existing -->
+- [x] `farna-control service install` runs the INSTALLED launcher, not a temp or
+      dev path: a wheel/venv install resolves the executing console script from
+      `sys.argv[0]`, while the native Linux tarball and `.deb` - whose bundle
+      launcher runs `python3 -c`, so `sys.argv[0]` is `-c` - resolve
+      `$FARNA_CONTROL_INSTALL_ROOT/current/launcher`. A stale install root whose
+      launcher is gone falls through to the `farna-control` shim on PATH, then
+      the legacy `modulo` script, and only then raises the loud not-found error.
+      (`backend/src/farna/launcher/service.py`;
+      `test_service.py::test_resolve_executable_uses_the_install_root_launcher_when_argv0_is_dash_c`,
+      `::test_resolve_executable_falls_through_a_missing_install_root_launcher_to_path`,
+      `::test_resolve_executable_falls_back_to_the_farna_control_shim`).
+      <!-- behaviour: native-single-install-23 | tests: backend/tests/unit/launcher/test_service.py::test_resolve_executable_uses_the_install_root_launcher_when_argv0_is_dash_c, backend/tests/unit/launcher/test_service.py::test_resolve_executable_falls_through_a_missing_install_root_launcher_to_path, backend/tests/unit/launcher/test_service.py::test_resolve_executable_falls_back_to_the_farna_control_shim -->
+- [x] `farna-control start` tells the operator where the UI is: a foreground
+      start prints `Farna Control is running at http://127.0.0.1:<port>/` from
+      the API's one-shot ready signal, and a `--detach` start prints the same
+      line from the waiting parent once the grandchild reports ready. A detached
+      boot failure appends the ABSOLUTE `<data dir>/launcher.log` path (even for
+      a relative `--data-dir`) and the `farna-control logs` hint to the error.
+      The announcement is best-effort: an unreadable `state.json` or a raising
+      ready callback never fails the boot.
+      (`backend/src/farna/launcher/entry.py`;
+      `test_entry.py::test_announce_url_prints_the_ready_url`,
+      `::test_detached_failure_hint_names_the_absolute_log_and_logs_command`,
+      `::test_detached_failure_hint_uses_an_absolute_log_path_with_a_relative_data_dir`,
+      `::test_serve_api_runs_the_ready_callback_in_foreground`,
+      `::test_detach_intermediate_parent_announces_ready_and_exits_zero`).
+      <!-- behaviour: native-single-install-24 | tests: backend/tests/unit/launcher/test_entry.py::test_announce_url_prints_the_ready_url, backend/tests/unit/launcher/test_entry.py::test_detached_failure_hint_names_the_absolute_log_and_logs_command, backend/tests/unit/launcher/test_entry.py::test_detached_failure_hint_uses_an_absolute_log_path_with_a_relative_data_dir, backend/tests/unit/launcher/test_entry.py::test_serve_api_runs_the_ready_callback_in_foreground, backend/tests/unit/launcher/test_entry.py::test_detach_intermediate_parent_announces_ready_and_exits_zero -->
+- [x] `farna-control open` opens the running UI in the platform browser: it
+      reads the HMAC-verified API port from `state.json`, prints the URL, probes
+      `/healthz/ready`, and opens it with `/usr/bin/open` on macOS or
+      `xdg-open`/`sensible-browser` on Linux (overridable with
+      `FARNA_CONTROL_OPEN_COMMAND`). A missing state file or a stopped/unready
+      stack exits 1 with the `start --detach` hint; a printed URL whose opener
+      fails only warns, so the operator can open it by hand.
+      (`backend/src/farna/cli/main.py`, `backend/src/farna/launcher/ui.py`;
+      `test_main_coverage_extra.py::test_open_command_prints_the_url_and_opens_it`,
+      `::test_open_command_not_ready_exits_one`,
+      `::test_open_command_opener_failure_warns_but_exits_zero`).
+      <!-- behaviour: native-single-install-25 | tests: backend/tests/unit/cli/test_main_coverage_extra.py::test_open_command_prints_the_url_and_opens_it, backend/tests/unit/cli/test_main_coverage_extra.py::test_open_command_not_ready_exits_one, backend/tests/unit/cli/test_main_coverage_extra.py::test_open_command_opener_failure_warns_but_exits_zero -->
+- [x] `farna-control status` shows the UI URL for the running API (marked
+      `(not running)` when the API component is dead) and, before the first
+      boot, a first-run hint pointing at `farna-control start --detach`. The
+      `--json` payload is unchanged.
+      (`backend/src/farna/cli/main.py`;
+      `test_main_coverage_extra.py::test_status_shows_the_url_when_the_api_is_alive`,
+      `::test_status_marks_the_url_not_running_when_the_api_is_dead`,
+      `::test_status_hints_when_not_initialized`,
+      `::test_status_json_is_unchanged_by_the_url_hint`).
+      <!-- behaviour: native-single-install-26 | tests: backend/tests/unit/cli/test_main_coverage_extra.py::test_status_shows_the_url_when_the_api_is_alive, backend/tests/unit/cli/test_main_coverage_extra.py::test_status_marks_the_url_not_running_when_the_api_is_dead, backend/tests/unit/cli/test_main_coverage_extra.py::test_status_hints_when_not_initialized, backend/tests/unit/cli/test_main_coverage_extra.py::test_status_json_is_unchanged_by_the_url_hint -->
+- [x] `scripts/install.sh --start` optionally starts the installed stack after a
+      successful install by running the new shim's `start --detach` once, so the
+      UI URL is printed. The start is never automatic, a start failure warns and
+      leaves the install's exit code 0, and the closing summary always names
+      `farna-control service install`.
+      (`scripts/install.sh`;
+      `test_install_start_flag.py::test_start_flag_sets_the_opt_in_variable`,
+      `::test_start_runs_the_installed_shim_with_detach`,
+      `::test_a_start_failure_warns_but_does_not_fail_the_install`,
+      `::test_usage_documents_the_start_flag`).
+      <!-- behaviour: native-single-install-27 | tests: backend/tests/unit/scripts/test_install_start_flag.py::test_start_flag_sets_the_opt_in_variable, backend/tests/unit/scripts/test_install_start_flag.py::test_start_runs_the_installed_shim_with_detach, backend/tests/unit/scripts/test_install_start_flag.py::test_a_start_failure_warns_but_does_not_fail_the_install, backend/tests/unit/scripts/test_install_start_flag.py::test_usage_documents_the_start_flag -->
+- [x] The `.deb` `postinst` starts no service and touches no user data: it
+      prints the normal-user next steps (start, the first admin account, and
+      `service install`), and the package description and man page name `open`
+      and `service`.
+      (`scripts/linux/build-deb.sh`;
+      `test_linux_deb_contract.py::test_postinst_prints_next_steps_and_touches_no_user_data`,
+      `::test_man_page_lists_service_and_open`,
+      `::test_control_description_says_no_root_service`).
+      <!-- behaviour: native-single-install-28 | tests: backend/tests/unit/scripts/test_linux_deb_contract.py::test_postinst_prints_next_steps_and_touches_no_user_data, backend/tests/unit/scripts/test_linux_deb_contract.py::test_man_page_lists_service_and_open, backend/tests/unit/scripts/test_linux_deb_contract.py::test_control_description_says_no_root_service -->
 
 ## Known Gaps
 
@@ -469,6 +540,15 @@ tracked as known residuals: the Helm frontend configmap
 
 ## QA History
 
+- 2026-12-06: FAR-3029 closed the Linux post-install quality gaps and recorded
+  them here: `service install` now resolves the tarball/.deb launcher (with a
+  PATH fall-through for a stale install root), `start` announces the UI URL in
+  both foreground and detached mode and names an absolute `launcher.log` on a
+  detached failure, `farna-control open` opens the running UI, `status` shows the
+  URL and a first-run hint, `install.sh --start` optionally starts the stack, and
+  the `.deb` `postinst` prints next steps without touching user data. Bound each
+  behaviour to its proving test. The `test_app_launch.py` Windows skip was
+  narrowed from whole-module to the tests that genuinely need POSIX/macOS.
 - 2026-12-05: FAR-3027 added visible progress and a port-conflict recovery to
   the macOS Finder launch. The launcher now posts a best-effort starting
   notification only when it has to install the LaunchAgent, and a stored

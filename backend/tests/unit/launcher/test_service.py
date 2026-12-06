@@ -248,6 +248,27 @@ def test_resolve_executable_uses_the_install_root_launcher_when_argv0_is_dash_c(
     assert resolve_executable("-c") == launcher.resolve()
 
 
+def test_resolve_executable_falls_through_a_missing_install_root_launcher_to_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """FAR-3029: an install root with no usable ``current/launcher`` falls through to PATH.
+
+    A stale ``FARNA_CONTROL_INSTALL_ROOT`` (the launcher was removed, or the
+    ``current`` symlink dangles) must not be returned as ExecStart: the resolver
+    rejects the install-root candidate and keeps looking on PATH.
+    """
+    root = tmp_path / "install-root"
+    (root / "current").mkdir(parents=True)
+    fake_bin = tmp_path / "fakebin"
+    fake_bin.mkdir()
+    name = "farna-control.exe" if sys.platform == "win32" else "farna-control"
+    shim = fake_bin / name
+    shim.write_text("#!/bin/sh\n", encoding="utf-8")
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", str(fake_bin))
+    monkeypatch.setenv("FARNA_CONTROL_INSTALL_ROOT", str(root))
+
+    assert resolve_executable("-c") == shim.resolve()
+
+
 def test_resolve_executable_falls_back_to_the_farna_control_shim(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """FAR-3029: the tar/deb install a ``farna-control`` shim, not the retired name."""
     monkeypatch.delenv("FARNA_CONTROL_INSTALL_ROOT", raising=False)

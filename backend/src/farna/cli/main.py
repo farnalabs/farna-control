@@ -347,15 +347,12 @@ def open_command(ctx: click.Context, data_dir: Path | None) -> None:
     except ui.LaunchError as exc:
         click.echo(f"error: {exc}", err=True)
         ctx.exit(1)
-        return
     if port is None:
         click.echo("Farna Control is not running; run `farna-control start --detach`")
         ctx.exit(1)
-        return
     if not ui.probe_ready(port):
         click.echo("Farna Control is not running; run `farna-control start --detach`")
         ctx.exit(1)
-        return
     url = ui.url_for_port(port)
     click.echo(url)
     try:
