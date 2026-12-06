@@ -358,6 +358,8 @@ backend/tests/integration/test_library_collection_lifecycle.py	1
 backend/tests/integration/test_notification_prefs_rls.py	1
 backend/tests/integration/test_pipeline_snapshot_lock_release.py	1
 backend/tests/integration/test_rls_isolation.py	1
+# FAR-3038: the test names the frozen internal seed_modulo_user helper.
+backend/tests/integration/test_setup_first_admin_rls.py	1
 backend/tests/integration/test_sso_licence_degradation.py	1
 backend/tests/integration/test_system_maps_authoring_flag.py	1
 backend/tests/integration/test_tier1b_connectors_heavy.py	3
