@@ -142,12 +142,13 @@ tracked here rather than in the manifest `features:` registry.
       `::test_release_publishers_dispatch_the_refresh`).
       <!-- behaviour: apt-distribution-12 | tests: backend/tests/unit/scripts/test_apt_repo_contract.py::test_workflow_triggers_on_release_and_dispatch -->
 - [x] A post-deploy check installs the repository exactly as documented on
-      fresh `ubuntu:22.04` and `ubuntu:24.04`: it waits for the new index, adds
-      the keyring and `signed-by` source, fails on any apt signature warning,
-      installs the expected version, asserts `farna-control --version` reports
-      it, then boots the stack as a non-root user and exercises remove/purge
-      (`apt-repo.yml`; `test_apt_repo_contract.py::test_post_deploy_check_installs_the_documented_way_on_both_releases`).
-      <!-- behaviour: apt-distribution-13 | tests: backend/tests/unit/scripts/test_apt_repo_contract.py::test_post_deploy_check_installs_the_documented_way_on_both_releases -->
+      fresh `ubuntu:22.04`, `ubuntu:24.04` and `debian:12`: it waits for the new
+      index, adds the keyring and `signed-by` source, fails on any apt signature
+      warning, installs the expected version, asserts `farna-control --version`
+      reports it, then boots the stack as a non-root user and exercises
+      remove/purge
+      (`apt-repo.yml`; `test_apt_repo_contract.py::test_post_deploy_check_installs_the_documented_way_on_every_distro`).
+      <!-- behaviour: apt-distribution-13 | tests: backend/tests/unit/scripts/test_apt_repo_contract.py::test_post_deploy_check_installs_the_documented_way_on_every_distro -->
 - [x] The repository workflow keeps the supply-chain guards: actions are pinned
       by commit SHA, permissions are read-only, signing material comes from
       secrets rather than literals, and `wrangler` is pinned to an exact version
@@ -170,11 +171,6 @@ tracked here rather than in the manifest `features:` registry.
 
 - Only `amd64` is packaged. There is no `arm64` `.deb` or arm64 apt index, so
   arm64 hosts stay on the tarball/DMG paths.
-- The default CI validation covers install, boot, health and remove/purge within
-  about a minute. The longer assertions (the stack stays healthy for 180
-  seconds and an admin login succeeds) are opt-in through the workflow's
-  `full_check` input, so a regression that only appears after the first minute
-  is not gated by the default run.
 - The repository publishes a single `stable` suite/component. There is no
   separate prerelease or LTS channel, and no in-product download or package
   status surface.
