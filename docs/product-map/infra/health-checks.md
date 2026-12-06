@@ -23,7 +23,7 @@ bdd:
   - backend/tests/bdd/features/infra/health.feature
   - backend/tests/bdd/features/infra/test_health_steps.py
 depends-on: []
-status: partial
+status: covered
 ---
 
 # Health Checks
@@ -56,7 +56,7 @@ unavailable. The AI agent can also be redirected to this infra-health surface vi
 - [x] `GET /healthz/ready` checks database connectivity (SELECT 1)
       <!-- behaviour: health-checks-02 | tests: backend/tests/unit/api/test_health.py::test_database_check_ok_reports_latency, backend/tests/unit/api/test_health.py::test_database_check_times_out -->
 - [x] Redis connectivity check (degraded when not configured)
-      <!-- behaviour: health-checks-03 | tests: none -->
+      <!-- behaviour: health-checks-03 | tests: backend/tests/unit/api/test_secret_hygiene.py::test_redis_check_preserves_degraded_semantics, backend/tests/integration/test_far1128_cap_infra_health.py::test_unreachable_redis_dependency_reports_degraded -->
 - [x] Checkpointer schema accessibility check (degraded on failure)
       <!-- behaviour: health-checks-04 | tests: backend/tests/unit/api/test_health.py::test_checkpointer_check_times_out, backend/tests/unit/api/test_health.py::test_checkpointer_check_uses_engine_pool_not_fresh_connection -->
 - [x] Alembic migration status check (degraded when migrations are pending)
@@ -110,7 +110,7 @@ unavailable. The AI agent can also be redirected to this infra-health surface vi
 - [x] Fleet worker / fleet system-cron aggregation (worker process-group health, ADR 021)
       <!-- behaviour: health-checks-13 | tests: backend/tests/unit/api/test_health.py::test_any_live_worker_on_each_queue_ok, backend/tests/unit/api/test_health.py::test_fresh_heartbeat_on_any_machine_ok, backend/tests/unit/api/test_health.py::test_fleet_outage_unavailable_on_any_process_group, backend/tests/unit/api/test_health.py::test_fleet_wide_cron_death_unavailable_on_any_process_group -->
 - [x] Break-glass watchdog exposure is advisory and never contributes to readiness
-      <!-- behaviour: health-checks-14 | tests: none -->
+      <!-- behaviour: health-checks-14 | tests: backend/tests/unit/api/test_health.py::test_healthz_ready_break_glass_degraded_stays_advisory -->
 - [x] Per-check timeout limits, configurable via `modulo_health_*_timeout_seconds` settings
       <!-- behaviour: health-checks-15 | tests: backend/tests/unit/api/test_health.py::test_settings_defaults_apply, backend/tests/unit/api/test_health.py::test_per_check_timeout_falls_back_to_global, backend/tests/unit/api/test_health.py::test_per_check_timeout_override_wins, backend/tests/unit/api/test_health.py::test_database_check_times_out -->
 - [x] Overall status: `unavailable` if any gate is `unavailable`, `degraded` if any gate
@@ -128,9 +128,9 @@ unavailable. The AI agent can also be redirected to this infra-health surface vi
 - [x] Latency tracked per check
       <!-- behaviour: health-checks-18 | tests: backend/tests/unit/api/test_health.py::test_database_check_ok_reports_latency, backend/tests/unit/api/test_health.py::test_healthz_ready_check_keys_present, backend/tests/bdd/features/infra/health.feature -->
 - [x] Fly.io deployment wiring – `fly.toml` `[[http_service.checks]]` probes `/healthz/ready`
-      <!-- behaviour: health-checks-19 | tests: none -->
+      <!-- behaviour: health-checks-19 | tests: backend/tests/architecture/test_health_probe_deployment_wiring.py::test_fly_http_service_check_probes_readiness -->
 - [x] Worker process-group health check via top-level `[checks]` (ADR 021)
-      <!-- behaviour: health-checks-20 | tests: none -->
+      <!-- behaviour: health-checks-20 | tests: backend/tests/architecture/test_health_probe_deployment_wiring.py::test_fly_worker_process_group_has_a_toplevel_health_check -->
 - [x] External uptime monitoring is GONE – `.github/workflows/uptime-monitor.yml`
       (the 10-minute off-platform probe of `control.farna.dev/healthz/ready` that failed
       and opened a Linear ticket on outage or on a degraded sub-check, FAR-400 /
@@ -139,7 +139,7 @@ unavailable. The AI agent can also be redirected to this infra-health surface vi
       (FAR-1512). Its alerting role is taken by the in-app legs below; the
       ADVISORY / dead-sweep class only the workflow covered is now covered by the
       FAR-1571 real-failure advisory classification (see below)
-      <!-- behaviour: health-checks-21 | tests: none -->
+      <!-- behaviour: health-checks-21 | tests: backend/tests/architecture/test_health_probe_deployment_wiring.py::test_external_uptime_monitor_workflow_is_removed -->
 - [x] Readiness-degradation email alert (FAR-1446): the `health_readiness_alert`
       system cron runs every 5 minutes and emails `ALERT_EMAIL_TO` when readiness
       CONFIRMEDLY transitions into `degraded`/`unavailable` (edge-triggered with a
@@ -256,6 +256,18 @@ unavailable. The AI agent can also be redirected to this infra-health surface vi
   liveness/readiness.
 
 ## QA History
+
+- 2026-12-06: **Improve Architecture product-map walk** – closed the remaining
+  five unbound behaviours and derived `status: covered`. Bound the Redis-degraded
+  probe (03) to the existing unit and integration cases; added
+  `test_healthz_ready_break_glass_degraded_stays_advisory` for the break-glass
+  advisory (14); and added
+  `backend/tests/architecture/test_health_probe_deployment_wiring.py` to pin the
+  deployment wiring with no unit-test home: the Fly `[[http_service.checks]]`
+  `/healthz/ready` probe (19), the top-level `[checks.worker_health]` worker
+  probe (20), and the removal of the external `uptime-monitor` workflow (21).
+  No product code changed; the shrink-only baseline drops from 657 to 662 bound
+  behaviours.
 
 - 2026-11-26: **Improve Architecture product-map walk** – bound sixteen ticked but
   previously unbound behaviours (01, 02, 04-13, 15-18) to their existing, running
