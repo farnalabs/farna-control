@@ -152,6 +152,9 @@ FORCE=0
 FROM_FILE=""
 FROM_BUNDLE=""
 SKIP_BACKUP=0
+# Opt-in post-install start (FAR-3029): never automatic; only when --start is
+# passed. A start failure must NOT fail an otherwise-successful install.
+START_AFTER_INSTALL=0
 # Product-analytics opt-in (FAR-2741). The prompt is shown ONCE, during
 # first-run setup, on an interactive terminal; it defaults to OFF and never
 # blocks an unattended install. Declining writes nothing at all, so "no
@@ -198,6 +201,10 @@ Options:
                            take the default (OFF). Use this for scripted or
                            unattended installs. The prompt is also skipped
                            automatically when stdin is not a terminal.
+  --start                  After a successful install, run `farna-control start
+                           --detach` once so the UI URL is printed. Never
+                           automatic; a start failure warns but does not fail
+                           the install.
   --help                   Show this help.
 
 Environment overrides:
@@ -786,6 +793,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --no-telemetry-prompt)
       NO_TELEMETRY_PROMPT=1
+      shift
+      ;;
+    --start)
+      START_AFTER_INSTALL=1
       shift
       ;;
     --help | -h)
@@ -1469,6 +1480,7 @@ elif [[ "${bin_on_path}" -eq 0 ]]; then
 fi
 info ""
 info "The bundle includes the native launcher; 'farna-control --help' is ready to run."
+info "For a persistent service that starts on login: farna-control service install"
 # The install creates no account and writes no FARNA_CONTROL_USERS, so a fresh
 # install ends here with nothing to sign in as. Name the command rather than
 # creating a user: the database does not exist until `start` has run once, and
@@ -1482,3 +1494,18 @@ info "  farna-control start --detach"
 info "  farna-control users add you@example.com --admin"
 info "If this install has already been started, 'farna-control users list' shows"
 info "its accounts."
+
+# Opt-in post-install start (FAR-3029). Only when --start was passed; a start
+# failure WARNS and continues - the install itself already succeeded, so its
+# exit code must stay 0. `start --detach` prints the UI URL once ready.
+if [[ "${START_AFTER_INSTALL}" -eq 1 ]]; then
+  info ""
+  info "Starting Farna Control (--start)..."
+  if "${shim}" start --detach; then
+    info "Farna Control started; the URL above is the UI."
+  else
+    start_rc=$?
+    info "WARNING: 'farna-control start --detach' exited ${start_rc}; the install itself succeeded."
+    info "Start it later with: farna-control start --detach"
+  fi
+fi

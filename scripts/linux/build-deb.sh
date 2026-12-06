@@ -290,8 +290,8 @@ farna-control \- self-hosted agent governance platform (native launcher CLI)
 .SH DESCRIPTION
 Runs the bundled Farna Control stack (API, workers, PostgreSQL and Redis) for
 the calling user. Data lives in ~/.local/share/modulo/data.
-Common commands: start, start \-\-detach, status, stop, doctor, logs, backup,
-restore. Run
+Common commands: start, start \-\-detach, status, stop, open, service, doctor,
+logs, backup, restore. Run
 .B farna-control \-\-help
 for the full list.
 .SH NOTES
@@ -392,7 +392,25 @@ case "$1" in
 esac
 exit 0
 EOF
-chmod 0755 "${PKGROOT}/DEBIAN/prerm" "${PKGROOT}/DEBIAN/postrm"
+
+# postinst (FAR-3029): the package starts NO root service and touches NO user
+# data. It only prints the normal-user next steps; every action is the user's to
+# take as themselves. Nothing here runs as (or switches to) another user.
+cat > "${PKGROOT}/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+set -e
+# Farna Control is installed. This maintainer script starts nothing and does not
+# touch any user's data dir; it only prints the next steps for a normal user.
+echo "Farna Control is installed. Nothing was started and no user data was touched."
+echo "Start it as your normal (non-root) user:"
+echo "  farna-control start --detach"
+echo "Create your first admin account once it is running:"
+echo "  farna-control users add you@example.com --admin"
+echo "For a persistent service that starts on login:"
+echo "  farna-control service install"
+exit 0
+EOF
+chmod 0755 "${PKGROOT}/DEBIAN/prerm" "${PKGROOT}/DEBIAN/postrm" "${PKGROOT}/DEBIAN/postinst"
 
 INSTALLED_SIZE="$(du -sk --exclude=DEBIAN "${PKGROOT}" | awk '{print $1}')"
 cat > "${PKGROOT}/DEBIAN/control" <<EOF
@@ -412,8 +430,10 @@ Description: self-hosted agent governance platform for agentic SDLC pipelines
  .
  This package ships the self-contained native bundle (Python runtime,
  PostgreSQL, Redis and the web UI) under /opt/farna-control and the
- farna-control command. It starts no system service: each user runs
- 'farna-control start' and keeps their own data in their home directory.
+ farna-control command. It starts no root service: each user runs
+ 'farna-control start' (or installs a systemd user unit with
+ 'farna-control service install') and keeps their own data in their
+ home directory.
 EOF
 
 # Root-owned, world-readable package tree regardless of the build umask.
