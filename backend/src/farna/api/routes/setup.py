@@ -1,0 +1,396 @@
+"""First-run admin setup (FAR-3038).
+
+A fresh install has no human account, so the login page can never let the
+operator in and ``POST /api/v1/auth/login`` answers 401. The only bootstrap was
+``farna-control users add <email> --admin``, which the operator has no way to
+discover from the UI. These two public endpoints let a browser on the local
+machine create the first admin.
+
+Security posture (deliberately narrow):
+
+* ``GET /status`` is public so the SPA can decide whether to route to the setup
+  screen. It exposes only two booleans.
+* ``POST /admin`` is allowed ONLY when the request client is loopback
+  (``127.0.0.0/8``, IPv4-mapped loopback, or ``::1``). Behind a reverse proxy
+  the client is the proxy, so the request is refused with 403 and the operator
+  uses the CLI/seed path. The loopback check fails CLOSED: a non-IP host is not
+  a loopback, and any forwarding header routes the request to the proxy path.
+* Because the route is CSRF-exempt, a cross-site browser request is also
+  refused: an ``Origin`` header must name a local http origin
+  (``127.0.0.1``/``localhost``/``[::1]``), and when ``Origin`` is absent a
+  ``Sec-Fetch-Site`` header must be ``same-origin``/``none``. A non-browser
+  caller (curl/CLI) sends neither and still needs the loopback peer.
+* The endpoint reuses the ``farna-control users add`` creation path
+  (``ensure_default_organisation`` + ``seed_modulo_user`` from ``db/seed.py``)
+  and escalates the membership to ``admin`` exactly like the CLI, so there is
+  no second bootstrap semantics. The credential and grant audit events come
+  from the shared helpers.
+* Concurrent first-admin creations are serialised by a Postgres transaction
+  advisory lock, then the human-account count is re-checked INSIDE the lock.
+  The loser of the race sees the winner's account and answers 409.
+
+The route is CSRF-exempt the same way the login route is: the default
+``csrf_exempt_paths`` includes a prefix for it (see ``Settings``), because a
+pre-session browser cannot hold a CSRF cookie yet.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import logging
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from farna.api.db_error_handling import handle_db_errors
+from farna.api.dependencies import get_db_session
+from farna.api.middleware.rate_limiter import get_auth_rate_limiter
+from farna.auth.passwords import validate_password_strength
+from farna.core.audit_coverage import audited_system, bind_audit_org
+from farna.core.rate_limiter import AuthRateLimiter
+from farna.db.models.account import KIND_HUMAN, Account
+from farna.db.models.org_membership import OrgMembership
+from farna.db.rls import set_rls_org
+from farna.db.seed import (
+    append_user_grant_audit,
+    ensure_default_organisation,
+    seed_modulo_user,
+)
+from farna.settings import Settings, get_settings
+
+router = APIRouter(prefix="/api/v1/setup", tags=["setup"])
+
+_log = logging.getLogger(__name__)
+
+#: Transaction-scoped Postgres advisory lock key. Arbitrary but stable: it
+#: serialises first-admin creation across every API worker for the deployment.
+_FIRST_ADMIN_LOCK_KEY = 3038_0001
+#: The CLI refuses a ``$2``-prefixed password because the seeder stores it
+#: verbatim as a pre-computed bcrypt hash (an account that could never log in).
+_BCRYPT_PREFIX = "$2"
+#: Deliberately simple shape check. Full RFC-5322 validation belongs in an
+#: email library; this only rejects obviously unusable input with the
+#: contract's 400 instead of a 422 from Pydantic's EmailStr.
+_LABEL_AT = "@"
+
+_MSG_NOT_SETUP = "Setup is not available from this client"  # nosec B105 — error message, not a credential
+_MSG_ALREADY_SET_UP = "An account already exists; setup is complete"  # nosec B105 — error message, not a credential
+_MSG_RATE_LIMITED = "Too many setup attempts. Try again later."
+
+
+class SetupStatusResponse(BaseModel):
+    requires_setup: bool
+    setup_allowed: bool
+
+
+class SetupAdminRequest(BaseModel):
+    email: str = Field(min_length=1)
+    password: str = Field(min_length=1)
+    display_name: str | None = None
+
+
+class SetupAdminResponse(BaseModel):
+    account_id: uuid.UUID
+    email: str
+    organisation_id: uuid.UUID
+
+
+def is_loopback_host(host: str | None) -> bool:
+    """Whether ``host`` is a loopback address, failing closed on anything else.
+
+    ``ipaddress`` is the single source of truth. IPv4-mapped IPv6 addresses
+    (``::ffff:127.0.0.1``) are unwrapped first: a dual-stack bind reports the
+    genuine local browser that way. A hostname, a forwarded-for chain, an empty
+    string or ``None`` is not a loopback client: every one answers ``False`` so
+    a misconfigured proxy can never expose first-run account creation.
+    """
+    if not host:
+        return False
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return address.is_loopback
+
+
+def _client_ip(request: Request) -> str:
+    """The TCP peer address, never a forwarded header.
+
+    ``X-Forwarded-For`` is attacker-controlled unless a trusted proxy strips it,
+    and this endpoint's whole security model is "the client is the local
+    machine". ``request.client.host`` is the address the ASGI server accepted
+    the connection from.
+    """
+    return request.client.host if request.client is not None else ""
+
+
+#: A reverse proxy that forwards from the same host connects over loopback, so
+#: the peer address alone would let a remote browser through it. The presence of
+#: any forwarding header means the request came through a proxy; setup is
+#: refused and the operator uses the CLI/seed path (fail closed).
+_FORWARDING_HEADERS = ("x-forwarded-for", "x-real-ip", "forwarded")
+
+
+def _is_direct_loopback_client(request: Request) -> bool:
+    """True only for an unproxied request whose TCP peer is loopback."""
+    if any(request.headers.get(header) for header in _FORWARDING_HEADERS):
+        return False
+    return is_loopback_host(_client_ip(request))
+
+
+#: The local-only browser origins the setup screen is served from. http only:
+#: the native install and the dev frontend both use plain http on loopback.
+_LOCAL_BROWSER_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_FIRST_PARTY_FETCH_SITES = frozenset({"same-origin", "none"})
+
+
+def _is_allowed_browser_request(request: Request) -> bool:
+    """Reject a cross-site browser request to the CSRF-exempt setup endpoints.
+
+    A malicious page on the local machine can reach ``127.0.0.1`` and would look
+    like a loopback client. Browser provenance is the discriminator: an
+    ``Origin`` header must name a local http origin, and when there is no
+    ``Origin`` a ``Sec-Fetch-Site`` header must be first-party. A non-browser
+    client sends neither header and is allowed through to the peer check.
+    """
+    origin = request.headers.get("origin")
+    if origin:
+        parsed = urlsplit(origin)
+        return parsed.scheme == "http" and parsed.hostname in _LOCAL_BROWSER_HOSTS and parsed.username is None and parsed.password is None
+    fetch_site = request.headers.get("sec-fetch-site")
+    if fetch_site:
+        return fetch_site.strip().lower() in _FIRST_PARTY_FETCH_SITES
+    return True
+
+
+async def _human_account_count(session: AsyncSession) -> int:
+    """Count human principals only — service accounts never suppress setup."""
+    result = await session.execute(select(func.count()).select_from(Account).where(Account.kind == KIND_HUMAN))
+    return int(result.scalar_one())
+
+
+def _is_valid_email(email: str) -> bool:
+    """A linear, backtracking-free email shape check.
+
+    Exactly one ``@``, a non-empty local part with no whitespace or colon, and
+    a non-empty domain that contains a dot but does not start or end with one.
+    This is deliberately not RFC-5322: it only rejects unusable input with the
+    endpoint's 400 contract, without a super-linear regex. A colon is refused
+    because the shared seeder splits ``email:password`` on the first colon.
+    """
+    if email.count(_LABEL_AT) != 1 or any(character.isspace() for character in email):
+        return False
+    if ":" in email:
+        return False
+    local_part, _, domain = email.partition(_LABEL_AT)
+    if not local_part or not domain or "." not in domain:
+        return False
+    return not domain.startswith(".") and not domain.endswith(".")
+
+
+def _validate_admin_request(req: SetupAdminRequest) -> tuple[str, str | None]:
+    """Return ``(normalised_email, display_name_or_None)`` or raise 400.
+
+    Reuses the same password policy the login/change-password/invite paths and
+    the ``users add`` CLI enforce, and the CLI's ``$2`` refusal.
+    """
+    email = req.email.strip()
+    if not _is_valid_email(email):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="A valid email address is required")
+    if req.password.startswith(_BCRYPT_PREFIX):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="password must not start with '$2' — it would be stored as a pre-computed bcrypt hash and could never log in",
+        )
+    try:
+        validate_password_strength(req.password)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
+    display_name = (req.display_name or "").strip() or None
+    return email, display_name
+
+
+@asynccontextmanager
+async def _first_admin_lock(session: AsyncSession) -> AsyncIterator[None]:
+    """Own the transaction that serialises first-admin creation.
+
+    Postgres takes a transaction-scoped advisory lock inside the same
+    transaction as the count re-check and the inserts, so two concurrent first
+    requests cannot both see "zero human accounts": the loser blocks until the
+    winner commits, then its own re-check answers 409. SQLite is test-only and
+    has no advisory lock; tests replace this context manager with an
+    ``asyncio.Lock`` around the same transaction to prove the guarded re-check.
+    """
+    async with session.begin():
+        bind = session.get_bind()
+        dialect = getattr(getattr(bind, "dialect", None), "name", "")
+        if dialect == "postgresql":
+            await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _FIRST_ADMIN_LOCK_KEY})
+        yield
+
+
+async def _create_first_admin(
+    session: AsyncSession,
+    *,
+    email: str,
+    password: str,
+    display_name: str | None,
+) -> tuple[Account, uuid.UUID]:
+    """Create the first admin through the shared default-org + seeder path.
+
+    Mirrors ``farna-control users add <email> --admin``: the tenant org is
+    resolved/created by ``ensure_default_organisation``, the credential and
+    initial membership come from ``seed_modulo_user``, and the membership is
+    escalated to ``admin`` with the same audited grant helper the CLI uses.
+    The caller owns the transaction and the advisory lock.
+    """
+    org, _created = await ensure_default_organisation(session)
+    # Bind the seeding org before the membership insert/read. This endpoint runs
+    # as the non-BYPASSRLS app role with no request auth context, and
+    # ``org_memberships`` no longer carries a fail-open NULL arm (ADR 070 §2,
+    # migration 0367), so without this the membership INSERT fails RLS WITH
+    # CHECK. Mirrors ``cli/users.py::_add_user`` and the boot seeder.
+    await set_rls_org(session, org.id)
+    await seed_modulo_user(session, org, f"{email}:{password}")
+
+    account = (await session.execute(select(Account).where(Account.email == email))).scalar_one()
+    membership = (
+        await session.execute(
+            select(OrgMembership).where(
+                OrgMembership.account_id == account.id,
+                OrgMembership.organisation_id == org.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if membership is None:
+        raise RuntimeError(f"membership for {email} missing after first-admin creation")
+
+    if display_name:
+        account.display_name = display_name
+
+    if membership.role != "admin":
+        previous_role = membership.role
+        membership.role = "admin"
+        await append_user_grant_audit(
+            session,
+            org_id=org.id,
+            event_type="user_admin_escalated",
+            account_id=account.id,
+            actor_source="first_run_setup",
+            log_key="setup.first_admin_audit_failed",
+            payload={
+                "summary": f"User {email} escalated from {previous_role} to admin by the first-run setup screen",
+                "email": email,
+                "role": "admin",
+                "previous_role": previous_role,
+            },
+        )
+    return account, org.id
+
+
+@router.get("/status")
+@handle_db_errors("setup.status")
+async def setup_status(
+    request: Request,
+    session: AsyncSession = Depends(get_db_session),
+) -> SetupStatusResponse:
+    """Public first-run flag: is an admin missing, and may this client create one?"""
+    requires_setup = await _human_account_count(session) == 0
+    return SetupStatusResponse(
+        requires_setup=requires_setup,
+        setup_allowed=_is_direct_loopback_client(request) and _is_allowed_browser_request(request),
+    )
+
+
+@router.post(
+    "/admin",
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(audited_system("setup_first_admin_created", "account", actor_source="pre_auth"))],
+)
+@handle_db_errors("setup.create_admin")
+async def create_first_admin(
+    req: SetupAdminRequest,
+    request: Request,
+    settings: Settings = Depends(get_settings),
+    session: AsyncSession = Depends(get_db_session),
+) -> SetupAdminResponse:
+    """Create the first human admin. Loopback-only, rate-limited, one-shot.
+
+    The loopback check commits the successful response path only: no DB query
+    runs before a non-loopback caller is refused. Validation runs before the
+    account count so a malformed request never consumes the one-shot slot.
+    """
+    ip = _client_ip(request)
+    if not _is_direct_loopback_client(request) or not _is_allowed_browser_request(request):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_MSG_NOT_SETUP)
+
+    limiter = get_auth_rate_limiter(settings)
+    await _check_rate_limit(limiter, ip)
+
+    try:
+        email, display_name = _validate_admin_request(req)
+    except HTTPException:
+        await _record_failure(limiter, ip)
+        raise
+
+    try:
+        async with _first_admin_lock(session):
+            if await _human_account_count(session) > 0:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_MSG_ALREADY_SET_UP)
+            account, org_id = await _create_first_admin(
+                session,
+                email=email,
+                password=req.password,
+                display_name=display_name,
+            )
+            # The audited_system dependency runs at teardown; publish the org it
+            # should attribute the first-admin event to before the transaction ends.
+            bind_audit_org(request, org_id)
+    except HTTPException:
+        await _record_failure(limiter, ip)
+        raise
+    except IntegrityError:
+        # A concurrent first-admin landed between our count and our insert.
+        # The advisory lock makes this unreachable on Postgres, but the
+        # email-unique constraint is the final backstop.
+        _log.warning("setup.first_admin_integrity_error")
+        await _record_failure(limiter, ip)
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_MSG_ALREADY_SET_UP) from None
+
+    await _record_success(limiter, ip)
+    _log.info(
+        "setup.first_admin_created",
+        extra={"account_id": str(account.id), "organisation_id": str(org_id)},
+    )
+    return SetupAdminResponse(account_id=account.id, email=account.email, organisation_id=org_id)
+
+
+async def _check_rate_limit(limiter: AuthRateLimiter | None, ip: str) -> None:
+    if limiter is None:
+        return
+    allowed, retry_after = await limiter.check_login(ip)
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=_MSG_RATE_LIMITED,
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
+async def _record_failure(limiter: AuthRateLimiter | None, ip: str) -> None:
+    if limiter is not None:
+        await limiter.record_failure(ip)
+
+
+async def _record_success(limiter: AuthRateLimiter | None, ip: str) -> None:
+    if limiter is not None:
+        await limiter.record_success(ip)
