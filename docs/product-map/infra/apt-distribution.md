@@ -78,10 +78,11 @@ tracked here rather than in the manifest `features:` registry.
       published `bundle-vX.Y.Z` after verifying it against the release
       `SHA256SUMS`). Packaging runs in an `ubuntu:22.04` container so the
       computed `Depends` resolve against the oldest supported release, and the
-      result is validated in fresh `ubuntu:22.04` and `ubuntu:24.04` containers
+      result is validated in fresh `ubuntu:22.04`, `ubuntu:24.04` and
+      `debian:12` containers
       (`test_linux_deb_contract.py::test_workflow_is_reusable_and_dispatchable`,
       `::test_workflow_packages_on_the_glibc_baseline`,
-      `::test_workflow_validates_on_both_supported_ubuntu_releases`).
+      `::test_workflow_validates_on_every_supported_distro`).
       <!-- behaviour: apt-distribution-06 | tests: backend/tests/unit/scripts/test_linux_deb_contract.py::test_workflow_is_reusable_and_dispatchable -->
 - [x] Validation installs the package, starts the stack as a NON-root user,
       checks `/healthz`, the SPA index and both SAQ workers, stops the stack,

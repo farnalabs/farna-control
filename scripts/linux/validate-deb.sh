@@ -213,7 +213,7 @@ if [[ "${FULL_CHECK}" = "1" ]]; then
   [[ "${login_code}" = "200" ]] || fail "admin login returned ${login_code:-none}"
   echo "admin login -> 200"
 else
-  echo "(FARNA_DEB_FULL_CHECK=0: skipping the ${STABILITY_SECONDS}s stability window and login until FAR-2581 lands)"
+  echo "(FARNA_DEB_FULL_CHECK=0: skipping the ${STABILITY_SECONDS}s stability window and admin login)"
 fi
 
 step "farna-control stop"

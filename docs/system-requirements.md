@@ -100,7 +100,7 @@ currently-supported Ubuntu LTS releases (22.04 and 24.04) and Debian 12 or
 newer. Ubuntu 20.04 (glibc 2.31) and older are below the floor and are not
 supported native-install targets.
 
-### Installing with apt (.deb, Ubuntu 22.04 / 24.04)
+### Installing with apt (.deb, Ubuntu 22.04 / 24.04 / Debian 12)
 
 The same linux-amd64 bundle also ships as a Debian package,
 `farna-control_<version>_amd64.deb`, built and validated on Ubuntu 22.04,
