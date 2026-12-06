@@ -225,6 +225,7 @@ class TestSingleRunEvidenceIsFree:
         }
         with (
             patch("farna.api.routes.audit._collect_pack_events", new=AsyncMock(return_value=([], False))),
+            patch("farna.api.routes.audit._build_run_record_extra_files", new=AsyncMock(return_value={})),
             patch("farna.api.routes.audit.build_evidence_pack", return_value=pack),
         ):
             resp = client_no_audit.get("/api/v1/admin/audit/evidence-pack", params={"run_id": str(_EVENT_ID)})
