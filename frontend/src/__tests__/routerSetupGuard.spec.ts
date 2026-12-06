@@ -13,10 +13,10 @@ const { fetchSetupStatus } = vi.hoisted(() => ({ fetchSetupStatus: vi.fn() }))
 vi.mock('../lib/api/setup', () => ({ fetchSetupStatus }))
 
 import { routeTierGuard } from '../router'
-import { clearAccessToken } from '../lib/api/auth'
+import { clearAccessToken, setAccessToken } from '../lib/api/auth'
 
-function makeRoute(name: string): never {
-  return { name, meta: {}, matched: [] } as never
+function makeRoute(name: string, meta: Record<string, unknown> = {}): never {
+  return { name, meta, matched: [] } as never
 }
 
 beforeEach(() => {
@@ -60,5 +60,22 @@ describe('FAR-3038: first-run setup navigation guard', () => {
   it('admits /setup when setup is required and allowed', async () => {
     fetchSetupStatus.mockResolvedValue({ requires_setup: true, setup_allowed: true })
     await expect(routeTierGuard(makeRoute('setup'))).resolves.toBe(true)
+  })
+
+  it('sends an authenticated visitor to the dashboard from /setup', async () => {
+    setAccessToken('session-token')
+    await expect(routeTierGuard(makeRoute('setup'))).resolves.toEqual({ name: 'dashboard' })
+    expect(fetchSetupStatus).not.toHaveBeenCalled()
+  })
+
+  it('admits a public non-setup route without a token', async () => {
+    await expect(routeTierGuard(makeRoute('some-public-route', { public: true }))).resolves.toBe(true)
+    expect(fetchSetupStatus).not.toHaveBeenCalled()
+  })
+
+  it('sends an authenticated visitor from /login to the dashboard', async () => {
+    setAccessToken('session-token')
+    await expect(routeTierGuard(makeRoute('login'))).resolves.toEqual({ name: 'dashboard' })
+    expect(fetchSetupStatus).not.toHaveBeenCalled()
   })
 })

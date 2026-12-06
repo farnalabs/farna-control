@@ -84,6 +84,21 @@ describe('FAR-3038: SetupView', () => {
     expect(new Set(ids).size).toBe(ids.length)
   })
 
+  it('passes an optional display name to the create call', async () => {
+    createFirstAdmin.mockResolvedValue({ account_id: 'a', email: 'admin@example.com', organisation_id: 'o' })
+    const wrapper = mountView()
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="setup-submit"]').exists()).toBe(true)
+    })
+    await wrapper.find('[data-testid="setup-display-name"]').setValue('First Admin')
+    await fillValid(wrapper)
+    await wrapper.find('form').trigger('submit.prevent')
+
+    await vi.waitFor(() => {
+      expect(createFirstAdmin).toHaveBeenCalledWith(expect.objectContaining({ display_name: 'First Admin' }))
+    })
+  })
+
   it('redirects to login when setup is not required', async () => {
     fetchSetupStatus.mockResolvedValue({ requires_setup: false, setup_allowed: true })
     mountView()
@@ -173,6 +188,81 @@ describe('FAR-3038: SetupView', () => {
 
     await vi.waitFor(() => {
       expect(wrapper.find('[data-testid="setup-error"]').text()).toContain('Password is too weak')
+    })
+  })
+
+  it('shows the generic failure when the thrown value is not an Error', async () => {
+    createFirstAdmin.mockRejectedValue('boom')
+    const wrapper = mountView()
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="setup-submit"]').exists()).toBe(true)
+    })
+    await fillValid(wrapper)
+    await wrapper.find('form').trigger('submit.prevent')
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="setup-error"]').text()).toContain('Setup failed. Please try again.')
+    })
+  })
+
+  it('shows the generic failure when the Error has no message', async () => {
+    createFirstAdmin.mockRejectedValue(new Error(''))
+    const wrapper = mountView()
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="setup-submit"]').exists()).toBe(true)
+    })
+    await fillValid(wrapper)
+    await wrapper.find('form').trigger('submit.prevent')
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="setup-error"]').text()).toContain('Setup failed. Please try again.')
+    })
+  })
+
+  it('surfaces the login error detail when sign-in is refused', async () => {
+    createFirstAdmin.mockResolvedValue({ account_id: 'a', email: 'admin@example.com', organisation_id: 'o' })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 401,
+        json: () => Promise.resolve({ detail: 'Incorrect email or password' }),
+      } as Response),
+    )
+    const wrapper = mountView()
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="setup-submit"]').exists()).toBe(true)
+    })
+    await fillValid(wrapper)
+    await wrapper.find('form').trigger('submit.prevent')
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="setup-error"]').text()).toContain('Incorrect email or password')
+    })
+    expect(setAccessToken).not.toHaveBeenCalled()
+  })
+
+  it('falls back to the sign-in failure text when the login error body is not JSON', async () => {
+    createFirstAdmin.mockResolvedValue({ account_id: 'a', email: 'admin@example.com', organisation_id: 'o' })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 502,
+        json: () => Promise.reject(new Error('not json')),
+      } as Response),
+    )
+    const wrapper = mountView()
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="setup-submit"]').exists()).toBe(true)
+    })
+    await fillValid(wrapper)
+    await wrapper.find('form').trigger('submit.prevent')
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="setup-error"]').text()).toContain(
+        'The account was created, but signing in failed',
+      )
     })
   })
 })
