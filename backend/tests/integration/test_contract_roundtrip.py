@@ -157,7 +157,11 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "path": "/api/v1/admin/audit/evidence-pack",
         "method": "get",
         "operation_id": "evidence_pack_endpoint_api_v1_admin_audit_evidence_pack_get",
+        # The pack is scoped to one run. The sample seeds a REAL run (below) and
+        # injects its id into params["run_id"]; the placeholder only documents
+        # the shape.
         "params": {"run_id": "00000000-0000-0000-0000-0000000000b3"},
+        "seed_params_run": True,
     },
     {
         "path": "/api/v1/admin/audit/verification-key",
@@ -3096,6 +3100,14 @@ async def test_live_response_matches_openapi_and_generated_type(
         url = await _seed_webhook_trigger(url, db_engine, org_id, account_id)
     elif "seed" in sample:
         url = await _seed_run_start(sample["seed"], url, integration_client, db_engine, org_id, account_id, headers)
+    params = sample.get("params")
+    if sample.get("seed_params_run"):
+        # The sample names the row it targets in a QUERY parameter (the evidence
+        # pack is scoped to one run). Seed a real run and inject its id into a
+        # COPY of the params - the shared ``SAMPLED_ROUTES`` dict is reused
+        # across parametrised items, so it must never be mutated.
+        seeded_run_id = await _seed_run_start("run", "{run_id}", integration_client, db_engine, org_id, account_id, headers)
+        params = {**(params or {}), "run_id": seeded_run_id}
     if sample.get("sign_webhook"):
         # The delivery must be HMAC-signed over the exact raw bytes. Background
         # dispatch is stubbed so no Redis/SAQ is needed.
@@ -3115,7 +3127,7 @@ async def test_live_response_matches_openapi_and_generated_type(
                 },
             )
     elif sample["method"] == "get":
-        response = await integration_client.get(url, headers=headers, params=sample.get("params"))
+        response = await integration_client.get(url, headers=headers, params=params)
     else:
         # A sample that declares no request body (``no_request_body``) or carries
         # no ``request_json`` sends no body; everything else sends its payload.
@@ -3152,6 +3164,13 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert body["resolved_manifest"]["tier_backend_mapping"] == expected_mapping
         assert body["runnable"] is True
         assert body["readiness"] == {"runnable": True, "unmet": []}
+
+    if sample["path"] == "/api/v1/admin/audit/evidence-pack":
+        # A real run now backs the sample, so the pack must carry that run's
+        # signed delivery record as an extra file (FAR-2814) - a SEMANTIC claim
+        # the wire/OpenAPI checks cannot assert.
+        assert body["manifest"]["run_record_file"] == "run-record.json"
+        assert "run-record.json" in body["files"]
 
 
 async def test_verification_key_not_configured_is_a_rendered_problem_detail(

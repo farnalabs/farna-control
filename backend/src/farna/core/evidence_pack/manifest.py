@@ -16,6 +16,7 @@ from typing import Any
 __all__ = [
     "AUDIT_EVENTS_FILE",
     "EVIDENCE_PACK_VERSION",
+    "RUN_RECORD_FILE",
     "EvidenceFile",
     "build_manifest",
     "sha256_hex",
@@ -28,6 +29,11 @@ EVIDENCE_PACK_VERSION = "1"
 #: event per line). Its digest is in the manifest's file list like any other
 #: file, and the offline verifier reads the chain back out of it.
 AUDIT_EVENTS_FILE = "audit-events.ndjson"
+
+#: The bundle file that carries the run/delivery record (FAR-2814). When present
+#: it is listed in ``files`` like any other bundle file; the manifest also names
+#: it in ``run_record_file`` so an offline reader can locate it without probing.
+RUN_RECORD_FILE = "run-record.json"
 
 
 @dataclass(frozen=True)
@@ -60,8 +66,12 @@ def build_manifest(
 
     ``files`` is sorted by path and ``run_ids`` de-duplicated + sorted so the
     same logical pack always canonicalises to the same bytes.
+
+    ``run_record_file`` is added only when the pack actually carries the run
+    record (FAR-2814), so a pack without one keeps its historical manifest shape
+    byte-for-byte.
     """
-    return {
+    manifest: dict[str, Any] = {
         "pack_version": EVIDENCE_PACK_VERSION,
         "organisation_id": organisation_id,
         "exporter_identity": exporter_identity,
@@ -71,3 +81,6 @@ def build_manifest(
         "files": [entry.to_json() for entry in sorted(files, key=lambda entry: entry.path)],
         "audit_chain": audit_chain,
     }
+    if any(entry.path == RUN_RECORD_FILE for entry in files):
+        manifest["run_record_file"] = RUN_RECORD_FILE
+    return manifest

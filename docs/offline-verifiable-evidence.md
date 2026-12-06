@@ -47,26 +47,52 @@ pack:
 
 1. The audit events in scope are written into the bundle file
    `audit-events.ndjson` (one canonical JSON event per line).
-2. The chain is re-derived from those events, producing the chain summary
+2. Additional signed files (the run/delivery record — see below) are written into
+   the bundle as `extra_files`; each one's SHA-256 and size join the manifest's
+   file list like `audit-events.ndjson`.
+3. The chain is re-derived from those events, producing the chain summary
    (`valid`, `event_count`, `head_hash`, `first_gap_index`, `first_tampered_id`,
    `truncated`, `scope`, `gaps`).
-3. A **canonical manifest** is built: pack version, organization id, exporter
+4. A **canonical manifest** is built: pack version, organization id, exporter
    identity, creation time, run ids, the file list with per-file SHA-256 + size,
-   and the chain summary.
-4. The manifest is serialized canonically (compact JSON, sorted keys,
+   and the chain summary. When the pack carries a run record, the manifest also
+   sets `run_record_file` to its bundle path.
+5. The manifest is serialized canonically (compact JSON, sorted keys,
    `ensure_ascii=False`, UTF-8) and signed with the instance's Ed25519 key.
-5. The pack is returned as a self-contained object: `pack_version`, `manifest`,
+6. The pack is returned as a self-contained object: `pack_version`, `manifest`,
    `signature`, `verification_key` and the file bytes.
+
+### The run/delivery record
+
+A single-run pack carries the run's own **delivery record** as a signed file,
+`run-record.json`, in addition to the audit chain. The record is the run's
+outcome as Farna Control recorded it: `run_id`, `run_number`, `organisation_id`,
+`pipeline_id`, `snapshot_id`, `trigger_type`, `execution_origin`, `status`,
+`created_at`/`started_at`/`completed_at`, `error_code`/`error_detail`,
+`work_intact`, `total_cost_usd`, `total_tokens`, and **`run_classification`** — the
+delivery determination (`value`, `reason`, `delivered_pr_urls`,
+`delivery_confidence` and the provenance fields written at terminalization).
+Raw node outputs and telemetry are deliberately excluded: they are large,
+potentially sensitive, and already represented in the run's audit events.
+
+Because the record travels as an entry in the signed file list, the offline
+verifier checks it exactly like `audit-events.ndjson`: a mutated record fails the
+SHA-256 comparison against the signed manifest, a missing record is a missing
+file, and a record smuggled into the bundle without being listed is rejected as
+an unlisted file. Export remains gated - the pack is produced only when the
+instance has a signing key configured (otherwise the export fails closed) and the
+endpoint keeps the `audit.manage` permission described below.
 
 The `GET /api/v1/admin/audit/evidence-pack` endpoint produces a pack scoped to
 **one run**: `run_id` is required and the pack contains only that run's audit
-events (the chain summary is marked `scope: "run"`). A single run's own pack is
-**run-level truth and is available on every tier, including Community**
-(FAR-2903); it is gated by the existing `audit.manage` permission (an org
-admin). A run's events are a *subsequence* of the organization's hash chain, so
-the run-scoped chain re-anchors across interleaved events and records them as
-`gaps` - it proves the exported run events were authored and not mutated, not
-that no other event was omitted (that completeness is the estate's guarantee).
+events and its run/delivery record (the chain summary is marked `scope: "run"`).
+A single run's own pack is **run-level truth and is available on every tier,
+including Community** (FAR-2903); it is gated by the existing `audit.manage`
+permission (an org admin). A run's events are a *subsequence* of the
+organization's hash chain, so the run-scoped chain re-anchors across interleaved
+events and records them as `gaps` - it proves the exported run events were
+authored and not mutated, not that no other event was omitted (that completeness
+is the estate's guarantee).
 
 The multi-run evidence **estate** - the whole-org chain (`/export`, `/scan`),
 the compliance evidence index, long-term retention, cross-run chaining and
@@ -107,6 +133,12 @@ The command exits 0 when the pack is valid and 1 otherwise. `--json` emits the
 per-check breakdown. The command imports no database, Redis or settings - it is
 genuinely offline. Other than fetching the pack and the key, an auditor needs no
 network access, no Farna Control service and no login.
+
+Verification re-derives **every** file in the manifest's signed file list, which
+now includes the run/delivery record (`run-record.json`) as well as
+`audit-events.ndjson`. A record edited after signing fails the `files` check; the
+capture below shows a tampered record rejected with
+`file 'run-record.json' digest does not match the signed manifest`.
 
 The same check is available programmatically via `verify_evidence_pack`, which
 returns an `OfflineVerificationResult` broken out by check.
@@ -447,3 +479,52 @@ pack sha256 (after):  e3f2079519f885ae4bfc96ce98b252eebdfcc96ff06c6e22bb1f7c4633
 
 RESULT: valid, unmodified, and verified with no network.
 ```
+
+### Captured transcript - run/delivery record (2026-12-06)
+
+This capture is the local end-to-end proof for the run/delivery record
+(FAR-2814). It ran on a Linux host with Docker, driving the real export handler
+(`evidence_pack_endpoint`) against a real Postgres (testcontainers, the
+repository's integration harness) with a real run row and a real Ed25519 key. The
+pack and its published key were then handed to a separate
+`farna-control evidence verify` process with a scrubbed environment (no
+`DATABASE_URL`, no `REDIS_URL`, no signing-key variable, no Farna service
+running). The integration test that produced it is
+`backend/tests/integration/test_evidence_pack_run_record_e2e.py`.
+
+```
+== the signed manifest now covers the run/delivery record ==
+manifest.run_ids: ["00a31812-947e-46d4-b3f2-20d19c51cb7f"]
+manifest.run_record_file: "run-record.json"
+manifest.files: [
+  {"path": "audit-events.ndjson", "sha256": "92eba49f1f287648cf26ed4a2d576e1b69ac45bcf8773be2ae23f618a9f12836", "size": 584},
+  {"path": "run-record.json",    "sha256": "2466151469917e3edda2ce373dc0514fc350e26858adc744078b0461d4896237", "size": 799}
+]
+manifest.audit_chain: {"event_count": 2, "head_hash": "32ce0f0a9cda88c413b2934c5c6637d86bd659cd271b06a91fcdeff328aa826a", "valid": true, "scope": "run", "gaps": 1, "truncated": false}
+
+== run-record.json (the signed delivery record) ==
+{"completed_at":"2026-12-05T09:04:00+00:00","created_at":"2026-12-05T09:00:00+00:00","error_code":null,"error_detail":null,"execution_origin":null,"organisation_id":"c74c7680-8358-4776-a8aa-791c53d727f8","owner_team_id":null,"pipeline_id":"47717632-2913-49cb-ae6a-0409676bdbf6","provenance":null,"record_version":"1","run_classification":{"delivered_pr_urls":["https://github.com/farnalabs/farna-control/pull/4029"],"delivery_confidence":"agent_reported","reason":"pr_url observed in node output","value":"delivered","work_intact":true},"run_id":"00a31812-947e-46d4-b3f2-20d19c51cb7f","run_number":3,"snapshot_id":"1180b6b4-b727-4936-baa3-99661a92125e","started_at":"2026-12-05T09:00:05+00:00","status":"complete","total_cost_usd":null,"total_tokens":4321,"trigger_type":"manual","work_intact":true}
+
+== offline verification (pack + published key only, no Farna service) ==
+VALID
+  authorship:  ok
+  files:       ok
+  audit chain: ok
+  manifest:    ok
+
+== after tampering run-record.json inside the pack ==
+$ farna-control evidence verify tampered-pack.json --public-key verification-key.pem
+INVALID
+  authorship:  ok
+  files:       FAILED
+  audit chain: ok
+  manifest:    ok
+  error: file 'run-record.json' digest does not match the signed manifest
+```
+
+The tamper attempt rewrote the run record's `run_classification.value` from
+`delivered` to `not_delivered`; authorship still verified (the manifest was
+untouched) but the record's SHA-256 no longer matched the signed file list, so
+the pack was rejected. That is the property the ticket asked for: the
+run/delivery record is verified from the pack and the published key alone, and a
+tampered record fails.
