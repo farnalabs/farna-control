@@ -294,6 +294,10 @@ def start(ctx: click.Context, data_dir: Path | None, detach: bool, clear_degrade
             if repaired:
                 click.echo(f"repaired the dangling `current` symlink (-> versions/{repaired})")
 
+    # One progress line on stderr BEFORE the (possibly slow) first boot; the
+    # ready URL is printed once the stack is usable (foreground) or once the
+    # detached boot completes (FAR-3029). Never the admin-creation reminder.
+    click.echo("Starting Farna Control. First boot can take a minute.", err=True)
     try:
         code = run_start(data_dir, detach=detach, bin_dir=bin_dir, clear_degraded=clear_degraded)
     except KeyboardInterrupt:
@@ -324,6 +328,69 @@ def stop(ctx: click.Context, data_dir: Path | None) -> None:
     ctx.exit(code)
 
 
+@cli.command("open")
+@click.option(
+    "--data-dir",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="Data dir override (default: the per-OS launcher root).",
+)
+@click.pass_context
+def open_command(ctx: click.Context, data_dir: Path | None) -> None:
+    """Open the running Farna Control UI in your browser."""
+    _scrub_for_launcher_command()
+    from farna.launcher import ui
+
+    resolved = _resolve_data_dir(data_dir)
+    try:
+        port = ui.read_api_port(resolved)
+    except ui.LaunchError as exc:
+        click.echo(f"error: {exc}", err=True)
+        ctx.exit(1)
+        return
+    if port is None:
+        click.echo("Farna Control is not running; run `farna-control start --detach`")
+        ctx.exit(1)
+        return
+    if not ui.probe_ready(port):
+        click.echo("Farna Control is not running; run `farna-control start --detach`")
+        ctx.exit(1)
+        return
+    url = ui.url_for_port(port)
+    click.echo(url)
+    try:
+        ui.open_url(port)
+    except ui.LaunchError as exc:
+        # The URL was printed, so a missing/failing opener is a warning, not a
+        # failure: the operator can open it by hand.
+        click.echo(f"warning: could not open a browser ({exc}); open {url} manually", err=True)
+
+
+def _echo_status_url(payload: dict[str, Any]) -> None:
+    """Print the UI URL line for the human ``status`` readout (FAR-3029).
+
+    ``--json`` is deliberately unchanged: this affects only the table output.
+    """
+    from farna.launcher import ui
+
+    if not payload.get("initialized", False):
+        click.echo("not initialized; run `farna-control start --detach`")
+        return
+    components = payload.get("components")
+    component_map = components if isinstance(components, dict) else {}
+    api_component = component_map.get("api")
+    api_port = payload.get("api_port")
+    if api_port is None and isinstance(api_component, dict):
+        api_port = api_component.get("port")
+    if api_port is None:
+        return
+    url = ui.url_for_port(int(api_port))
+    if isinstance(api_component, dict) and api_component.get("alive"):
+        click.echo(f"url: {url}")
+    else:
+        click.echo(f"url: {url} (not running)")
+
+
 @cli.command("status")
 @click.option(
     "--data-dir",
@@ -349,6 +416,7 @@ def status(data_dir: Path | None, as_json: bool) -> None:
         click.echo(f"DEGRADED: {degraded.get('reason')}")
         click.echo("resume with: farna-control start --clear-degraded")
     click.echo(f"initialized: {payload.get('initialized', False)}")
+    _echo_status_url(payload)
     launcher = payload.get("launcher")
     if isinstance(launcher, dict):
         click.echo(f"launcher: pid={launcher.get('pid')} mode={launcher.get('mode')} alive={str(launcher.get('alive')).lower()}")

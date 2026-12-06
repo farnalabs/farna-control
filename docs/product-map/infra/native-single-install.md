@@ -9,6 +9,7 @@ code:
   - backend/src/farna/launcher/entry.py
   - backend/src/farna/launcher/state.py
   - backend/src/farna/launcher/app_launch.py
+  - backend/src/farna/launcher/ui.py
   - backend/src/farna/launcher/service.py
   - backend/src/farna/launcher/supervisor.py
   - backend/src/farna/launcher/initdb.py
@@ -66,6 +67,8 @@ unit-tests:
   - backend/tests/unit/launcher/test_entry.py
   - backend/tests/unit/launcher/test_state.py
   - backend/tests/unit/launcher/test_app_launch.py
+  - backend/tests/unit/launcher/test_ui.py
+  - backend/tests/unit/scripts/test_install_start_flag.py
 bdd:
 depends-on: []
 status: partial
