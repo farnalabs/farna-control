@@ -515,6 +515,19 @@ tracked as known residuals: the Helm frontend configmap
       `::test_control_description_says_no_root_service`).
       <!-- behaviour: native-single-install-28 | tests: backend/tests/unit/scripts/test_linux_deb_contract.py::test_postinst_prints_next_steps_and_touches_no_user_data, backend/tests/unit/scripts/test_linux_deb_contract.py::test_man_page_lists_service_and_open, backend/tests/unit/scripts/test_linux_deb_contract.py::test_control_description_says_no_root_service -->
 
+## First-run administrator
+
+A fresh native install has no human account, so the login page cannot sign
+anyone in. When the launcher opens the UI on the machine itself
+(`http://127.0.0.1:<port>/`, including `farna-control open`), an unauthenticated
+bootstrap asks `GET /api/v1/setup/status` and routes to `/setup`, where the
+operator creates the first administrator and is signed in to the dashboard. The
+setup POST is loopback-only on the server: behind a reverse proxy the client is
+the proxy, so setup answers 403 and the login page names the CLI fallback
+(`farna-control users add <email> --admin`). `FARNA_CONTROL_USERS` and the CLI
+remain the supported bootstrap for proxied or headless deployments. The
+installer copy that points at this screen is owned by FAR-3037.
+
 ## Known Gaps
 
 - The Linux installer requires `python3` (to read the signed manifest), OpenSSL

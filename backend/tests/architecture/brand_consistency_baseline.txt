@@ -89,6 +89,9 @@ backend/src/farna/api/routes/oauth_metadata.py	1
 backend/src/farna/api/routes/observability.py	4
 backend/src/farna/api/routes/plugins.py	1
 backend/src/farna/api/routes/runs.py	5
+# FAR-3038: seed_modulo_user and the legacy admin@modulo.run seed email are
+# frozen internal identifiers, not brand copy.
+backend/src/farna/api/routes/setup.py	4
 backend/src/farna/api/routes/slack.py	1
 backend/src/farna/api/routes/sso.py	4
 backend/src/farna/api/routes/stripe_webhook.py	1
@@ -355,6 +358,8 @@ backend/tests/integration/test_library_collection_lifecycle.py	1
 backend/tests/integration/test_notification_prefs_rls.py	1
 backend/tests/integration/test_pipeline_snapshot_lock_release.py	1
 backend/tests/integration/test_rls_isolation.py	1
+# FAR-3038: the test names the frozen internal seed_modulo_user helper.
+backend/tests/integration/test_setup_first_admin_rls.py	1
 backend/tests/integration/test_sso_licence_degradation.py	1
 backend/tests/integration/test_system_maps_authoring_flag.py	1
 backend/tests/integration/test_tier1b_connectors_heavy.py	3
@@ -411,6 +416,8 @@ backend/tests/unit/api/test_runs_endpoint.py	8
 backend/tests/unit/api/test_runs_list_query_deferral.py	1
 backend/tests/unit/api/test_schema_infer_endpoint.py	1
 backend/tests/unit/api/test_secret_hygiene.py	9
+# FAR-3038: the test exercises seed_modulo_user and the legacy seed email.
+backend/tests/unit/api/test_setup.py	2
 backend/tests/unit/api/test_slack_trigger_endpoint.py	1
 backend/tests/unit/api/test_sso_gating.py	2
 backend/tests/unit/api/test_system_maps_routes.py	1

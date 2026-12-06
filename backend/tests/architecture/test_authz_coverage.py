@@ -138,6 +138,8 @@ def _exemption_has_live_evidence(route: APIRoute, reason: str) -> bool:
 
     if "inline _require_admin" in reason or "inline _require_org_admin" in reason or "inline admin check" in reason:
         return "_require_admin" in calls or "_admin_journey_write" in calls or "_run_admin_rls_txn" in calls or _has_org_role_comparison(tree, {"admin"})
+    if "loopback-only" in reason:
+        return "_is_direct_loopback_client" in calls or "is_loopback_host" in calls
     if "org_role==admin" in reason:
         return "_run_admin_rls_txn" in calls or "_require_admin" in calls or _has_org_role_comparison(tree, {"admin"})
     if "admin/operator" in reason:
