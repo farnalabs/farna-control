@@ -6258,8 +6258,9 @@ export interface paths {
          *     The response is a self-contained artefact (signed manifest + Ed25519
          *     signature + published verification key + file bytes) that a third party can
          *     verify with nothing but this body and the pre-published public key. The pack
-         *     contains only the named run's audit events; the wider org chain stays behind
-         *     the ``audit_evidence`` entitlement on the list/export/scan routes.
+         *     contains only the named run's audit events plus that run's own delivery
+         *     record (``run-record.json``); the wider org chain stays behind the
+         *     ``audit_evidence`` entitlement on the list/export/scan routes.
          */
         get: operations["evidence_pack_endpoint_api_v1_admin_audit_evidence_pack_get"];
         put?: never;
