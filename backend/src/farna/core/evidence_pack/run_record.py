@@ -1,0 +1,137 @@
+"""The signed run/delivery record embedded in a single-run evidence pack (FAR-2814).
+
+A single-run pack names its ``run_id`` in the manifest and carries the run's
+audit events, but an auditor also needs the run's own outcome/delivery record -
+status, timing, cost, error and the delivery determination - verifiable from the
+same signed artefact. This module serialises that record to canonical JSON so it
+can travel as a manifest-covered ``extra_files`` entry (``run-record.json``).
+
+The record is ``extra_files`` rather than a bespoke section precisely so the
+existing offline verifier already covers it: ``verify_evidence_pack`` re-derives
+the SHA-256 and size of every path in the signed manifest's ``files`` list and
+rejects both a mutated file and an unlisted one. A tampered run record therefore
+fails verification exactly like a tampered ``audit-events.ndjson``.
+
+The builder is duck-typed on the ORM row (only ``getattr`` on simple columns) so
+it can be unit-tested without a database and never triggers a lazy relationship
+load inside the async export path.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Mapping
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+
+from farna.core.evidence_pack.canonical import canonical_json_bytes
+from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
+
+__all__ = [
+    "RUN_RECORD_FILE",
+    "RUN_RECORD_VERSION",
+    "build_run_record",
+    "encode_run_record",
+]
+
+#: Schema version of the run-record payload (independent of the pack version).
+RUN_RECORD_VERSION = "1"
+
+
+def _id_or_none(value: Any) -> str | None:
+    """A UUID/str identifier rendered as a string, else ``None``."""
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    if isinstance(value, str):
+        return value
+    return None
+
+
+def _str_or_none(value: Any) -> str | None:
+    """The value when it is a string, else ``None`` (defensive for test doubles)."""
+    return value if isinstance(value, str) else None
+
+
+def _int_or_none(value: Any) -> int | None:
+    """The value when it is an ``int`` (never a ``bool``), else ``None``."""
+    if isinstance(value, bool):
+        return None
+    return value if isinstance(value, int) else None
+
+
+def _bool_or_none(value: Any) -> bool | None:
+    """The value when it is a ``bool``, else ``None``."""
+    return value if isinstance(value, bool) else None
+
+
+def _iso_or_none(value: Any) -> str | None:
+    """ISO-8601 for a datetime column value, else ``None``."""
+    return value.isoformat() if isinstance(value, datetime) else None
+
+
+def _decimal_or_none(value: Any) -> str | None:
+    """A ``Decimal``/number rendered as a string (lossless), else ``None``."""
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    return None
+
+
+def _json_or_none(value: Any) -> Mapping[str, Any] | list[Any] | None:
+    """A JSON-origin column value (``dict``/``list``), else ``None``.
+
+    Anything else (a test double's ``MagicMock``, a stray non-JSON value) is
+    dropped rather than serialised, so the record can never carry a value the
+    canonical encoder cannot render.
+    """
+    if isinstance(value, Mapping):
+        return dict(value)
+    if isinstance(value, list):
+        return list(value)
+    return None
+
+
+def build_run_record(run: Any, *, pipeline_name: str | None = None) -> dict[str, Any]:
+    """Build the run/delivery record payload from a run row.
+
+    The fields are the run's identity, outcome, timing, cost, error and — the
+    delivery record proper — ``run_classification`` (the FAR-189 determination:
+    ``value``, ``reason``, ``delivered_pr_urls``, ``delivery_confidence``,
+    ``work_intact`` and the provenance fields written at terminalization).
+    Raw node outputs/telemetry are deliberately excluded: they are large,
+    potentially sensitive, and already represented in the run's audit events.
+    """
+    return {
+        "record_version": RUN_RECORD_VERSION,
+        "run_id": _id_or_none(getattr(run, "id", None)),
+        "organisation_id": _id_or_none(getattr(run, "organisation_id", None)),
+        "run_number": _int_or_none(getattr(run, "run_number", None)),
+        "pipeline_id": _id_or_none(getattr(run, "pipeline_id", None)),
+        "pipeline_name": pipeline_name,
+        "snapshot_id": _id_or_none(getattr(run, "snapshot_id", None)),
+        "trigger_type": _str_or_none(getattr(run, "trigger_type", None)),
+        "execution_origin": _str_or_none(getattr(run, "execution_origin", None)),
+        "status": _str_or_none(getattr(run, "status", None)),
+        "created_at": _iso_or_none(getattr(run, "created_at", None)),
+        "started_at": _iso_or_none(getattr(run, "started_at", None)),
+        "completed_at": _iso_or_none(getattr(run, "completed_at", None)),
+        "error_code": _str_or_none(getattr(run, "error_code", None)),
+        "error_detail": _str_or_none(getattr(run, "error_detail", None)),
+        "work_intact": _bool_or_none(getattr(run, "work_intact", None)),
+        "total_cost_usd": _decimal_or_none(getattr(run, "total_cost_usd", None)),
+        "total_tokens": _int_or_none(getattr(run, "total_tokens", None)),
+        "owner_team_id": _id_or_none(getattr(run, "owner_team_id", None)),
+        "run_classification": _json_or_none(getattr(run, "run_classification", None)),
+    }
+
+
+def encode_run_record(run: Any, *, pipeline_name: str | None = None) -> bytes:
+    """Serialise the run/delivery record to canonical JSON bytes.
+
+    Canonical JSON (sorted keys, compact separators, UTF-8) makes the file
+    deterministic for a given row, so the same run always hashes to the same
+    manifest digest.
+    """
+    return canonical_json_bytes(build_run_record(run, pipeline_name=pipeline_name))

@@ -42,11 +42,14 @@ from farna.core.audit_logger import (
     verify_chain,
 )
 from farna.core.evidence_pack import (
+    RUN_RECORD_FILE,
     EvidenceSigningError,
     build_evidence_pack,
     configured_public_key_pem,
+    encode_run_record,
     key_fingerprint,
 )
+from farna.db.models.run import Run
 from farna.db.rls import set_rls_org
 from farna.settings import Settings, get_settings
 
@@ -444,6 +447,27 @@ async def _collect_pack_events(settings: Settings, org_id: _UUID, run_id: _UUID)
     return events, truncated
 
 
+async def _build_run_record_extra_files(settings: Settings, org_id: _UUID, run_id: _UUID) -> dict[str, bytes]:
+    """Load the run's delivery record as a signed ``extra_files`` entry (FAR-2814).
+
+    The pack is scoped to one run, so the run's own status/timing/cost/error and
+    delivery determination travel with the audit chain: an offline auditor sees
+    the outcome the events describe, covered by the same manifest signature. The
+    record is read from the run row under the org's RLS context; a run that does
+    not exist in this organisation is a 404, never a pack with a silent gap.
+    """
+    factory = _audit_session_factory(settings)
+    async with factory() as session, session.begin():
+        await set_rls_org(session, org_id)
+        run = await session.get(Run, run_id)
+        if run is None or run.organisation_id != org_id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Run {run_id} was not found in this organisation.",
+            )
+        return {RUN_RECORD_FILE: encode_run_record(run)}
+
+
 # FAR-2903: a single run's signed, offline-verifiable pack is run-level truth and
 # is therefore available on EVERY tier, Community included. It keeps the existing
 # ``audit.manage`` permission (the same audit read gate the rest of this router
@@ -466,15 +490,18 @@ async def evidence_pack_endpoint(
     The response is a self-contained artefact (signed manifest + Ed25519
     signature + published verification key + file bytes) that a third party can
     verify with nothing but this body and the pre-published public key. The pack
-    contains only the named run's audit events; the wider org chain stays behind
-    the ``audit_evidence`` entitlement on the list/export/scan routes.
+    contains only the named run's audit events plus that run's own delivery
+    record (``run-record.json``); the wider org chain stays behind the
+    ``audit_evidence`` entitlement on the list/export/scan routes.
     """
     run_uuid = _parse_run_id(run_id)
     try:
+        extra_files = await _build_run_record_extra_files(settings, principal.organisation_id, run_uuid)
         events, truncated = await _collect_pack_events(settings, principal.organisation_id, run_uuid)
         pack = build_evidence_pack(
             organisation_id=str(principal.organisation_id),
             events=events,
+            extra_files=extra_files,
             run_ids=[str(run_uuid)],
             truncated=truncated,
             scope="run",

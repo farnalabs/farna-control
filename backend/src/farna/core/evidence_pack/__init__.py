@@ -19,9 +19,15 @@ from farna.core.evidence_pack.chain import recompute_chain
 from farna.core.evidence_pack.manifest import (
     AUDIT_EVENTS_FILE,
     EVIDENCE_PACK_VERSION,
+    RUN_RECORD_FILE,
     EvidenceFile,
     build_manifest,
     sha256_hex,
+)
+from farna.core.evidence_pack.run_record import (
+    RUN_RECORD_VERSION,
+    build_run_record,
+    encode_run_record,
 )
 from farna.core.evidence_pack.signing import (
     EvidenceSigningError,
@@ -36,15 +42,19 @@ from farna.core.evidence_pack.verify import OfflineVerificationResult, verify_ev
 __all__ = [
     "AUDIT_EVENTS_FILE",
     "EVIDENCE_PACK_VERSION",
+    "RUN_RECORD_FILE",
+    "RUN_RECORD_VERSION",
     "EvidenceFile",
     "EvidenceSigningError",
     "OfflineVerificationResult",
     "build_evidence_pack",
     "build_manifest",
+    "build_run_record",
     "canonical_json_bytes",
     "configured_public_key_pem",
     "decode_ndjson",
     "encode_ndjson",
+    "encode_run_record",
     "key_fingerprint",
     "public_key_pem_from_private",
     "recompute_chain",
