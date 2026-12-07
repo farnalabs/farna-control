@@ -522,6 +522,10 @@ def _run_foreground(
                 return alignment_exit
             settings = _build_settings()
             _add_saq_children(supervisor, settings, composed)
+            # FAR-3050: a native install owns its Docker engine, so it must own
+            # the runner workspace network too (compose declares it in the
+            # overlay). Best-effort and idempotent — see the helper.
+            _ensure_runner_workspace_network()
             # Foreground: announce the URL once the API lifespan reports ready.
             # Detached: the grandchild's stdout is the launcher log, so the
             # waiting parent prints instead (see ``_start_detached``).
@@ -582,6 +586,26 @@ def _degraded_callback(run_state: _RunState) -> Callable[[str], None]:
         run_state.serve_stop.set()
 
     return _on_degraded
+
+
+def _ensure_runner_workspace_network() -> None:
+    """Ensure the Bundled Runner workspace bridge network exists (FAR-3050).
+
+    Compose installs declare ``modulo-runner-workspace`` in
+    ``deploy/compose/runner.yml``; a NATIVE launcher install owns the engine
+    directly and nothing created it, so the first ``sandbox_agent`` run against
+    the seeded Bundled Runner profile failed at container create with
+    ``network modulo-runner-workspace not found``.
+
+    Idempotent and best-effort by design: the ensure is a no-op when the
+    network already exists (which is what a compose-adjacent install and every
+    later boot see) and it NEVER raises, so a missing or stopped Docker engine
+    cannot stop the launcher booting Postgres, Redis and the API. The outcome is
+    logged here and reported per-check by ``farna-control doctor``.
+    """
+    from farna.core.bundled_runner.workspace_network import ensure_workspace_network_at_boot
+
+    ensure_workspace_network_at_boot()
 
 
 # ---------------------------------------------------------------------------

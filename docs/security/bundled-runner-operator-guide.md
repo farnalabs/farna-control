@@ -215,6 +215,19 @@ reported as drift.
 - Backend + SAQ + proxy: the compose default network.
 - Workspaces: the `modulo-runner-workspace` bridge ONLY – they cannot reach
   the proxy or backend services (verified + docker-marked-asserted).
+- **Who creates that bridge.** It is not implicit, and the two install shapes
+  differ. The compose overlay declares and references it (§2). A
+  desktop/native launcher install owns its Docker engine directly, so the
+  launcher ensures the bridge at boot (FAR-3050): it inspects the engine and
+  creates `modulo-runner-workspace` only when genuinely absent, and is a no-op
+  when it already exists. On a fresh native install before that fix the bridge
+  did not exist at all, and the first `sandbox_agent` run failed at container
+  create with `network modulo-runner-workspace not found` (recorded as an
+  opaque `harness.unknown` run failure); `docker network create
+  modulo-runner-workspace` by hand fixed it. The ensure never fails the
+  launcher boot, so `farna-control doctor`'s `runner-network` check is the
+  operator-facing verdict: a reachable engine with a missing bridge FAILS that
+  check, and a stopped/absent engine is reported as a warning naming why.
 - Egress default: permitted – by design (the tier's purpose is an agent
   with network access). Per-profile opt-out: `network_policy: none` →
   `--network=none` (loopback only).
@@ -294,6 +307,11 @@ A system cron sweeps labelled workspace containers every 5 min:
 4. Docker-marked acceptance suite (requires a live engine):
    `uv run pytest tests/docker -m docker -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings` from `backend/`
    (`FARNA_CONTROL_RUNNER_DIND_TESTS=1` adds the dind engine-kill strip, ~560 MB).
+5. Native installs: `farna-control doctor` includes a `runner-network` check
+   reporting whether `modulo-runner-workspace` exists on the engine it is
+   configured against. A reachable engine with the bridge missing FAILS the
+   check (the state in which every run dies at container create); a stopped or
+   absent engine is a warning naming the reason.
 
 ### Air-gapped verification checklist
 

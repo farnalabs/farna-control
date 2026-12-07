@@ -1,0 +1,204 @@
+"""Doctor check: the Bundled Runner workspace network exists (FAR-3050).
+
+The check is the operator-facing verdict for the same fact the launcher's boot
+ensure acts on. These tests pin that it is never a silent pass: a reachable
+engine with no such network FAILS, an engine that cannot be inspected or is
+not configured WARNs with the reason, and only an unwired probe skips.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from farna.launcher import doctor as doctor_module
+from farna.launcher.doctor import (
+    DoctorProbes,
+    check_runner_workspace_network,
+    run_doctor,
+)
+from farna.launcher.state import LauncherState
+from tests.unit.launcher.test_launcher_shared import all_pass_probes
+
+
+def _report(state: str, detail: str = "detail text") -> Any:
+    from farna.core.bundled_runner.workspace_network import WorkspaceNetworkReport
+
+    return WorkspaceNetworkReport(network="modulo-runner-workspace", state=state, detail=detail)
+
+
+def _probes(**overrides: Any) -> DoctorProbes:
+    return all_pass_probes(**overrides)
+
+
+def test_present_network_passes(tmp_path: Path) -> None:
+    probes = _probes(runner_workspace_network=lambda: _report("present", "network 'modulo-runner-workspace' present on the Docker engine"))
+
+    result = check_runner_workspace_network(tmp_path, LauncherState(postgres_port=1, redis_port=2, api_port=3), probes)
+
+    assert result.ok is True
+    assert result.warning is False
+    assert result.name == "runner-network"
+    assert "present" in result.detail
+
+
+def test_missing_network_fails_with_an_actionable_detail(tmp_path: Path) -> None:
+    """The exact state in which every sandbox_agent run dies at container create."""
+    probes = _probes(runner_workspace_network=lambda: _report("missing", "network 'modulo-runner-workspace' is MISSING on the Docker engine"))
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is False
+    assert result.name == "runner-network"
+    assert "MISSING" in result.detail
+
+
+def test_not_applicable_warns_rather_than_passing_silently(tmp_path: Path) -> None:
+    probes = _probes(runner_workspace_network=lambda: _report("not_applicable", "no Docker endpoint configured"))
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is True
+    assert result.warning is True
+    assert "no Docker engine configured" in result.detail
+
+
+def test_unreachable_engine_warns_with_the_reason(tmp_path: Path) -> None:
+    probes = _probes(runner_workspace_network=lambda: _report("unreachable", "could not inspect the Docker engine: DockerError"))
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is True
+    assert result.warning is True
+    assert "could not verify" in result.detail
+    assert "DockerError" in result.detail
+
+
+def test_failed_create_report_fails(tmp_path: Path) -> None:
+    probes = _probes(runner_workspace_network=lambda: _report("failed", "could not create network 'modulo-runner-workspace': DockerError"))
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is False
+
+
+def test_created_report_passes(tmp_path: Path) -> None:
+    probes = _probes(runner_workspace_network=lambda: _report("created", "created network 'modulo-runner-workspace'"))
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is True
+    assert result.name == "runner-network"
+
+
+def test_unwired_probe_reports_an_honest_skip(tmp_path: Path) -> None:
+    result = check_runner_workspace_network(tmp_path, None, _probes())
+
+    assert result.ok is True
+    assert "not wired" in result.detail
+
+
+def test_probe_crash_fails_with_the_exception_type_only(tmp_path: Path) -> None:
+    def _explode() -> Any:
+        raise RuntimeError("engine blew up with tcp://user:pass@host")
+
+    result = check_runner_workspace_network(tmp_path, None, _probes(runner_workspace_network=_explode))
+
+    assert result.ok is False
+    assert "RuntimeError" in result.detail
+    # The exception text can carry endpoint credentials; only the type is echoed.
+    assert "user:pass" not in result.detail
+
+
+def test_check_is_registered_and_has_a_crash_name() -> None:
+    """A crash in this check must be reported under its own row name."""
+    assert check_runner_workspace_network in doctor_module._CHECKS
+    assert doctor_module._CRASH_NAMES["check_runner_workspace_network"] == "runner-network"
+
+
+def test_default_probes_wires_the_inspect_probe(tmp_path: Path) -> None:
+    probes = doctor_module.default_probes(tmp_path, LauncherState(postgres_port=1, redis_port=2, api_port=3))
+
+    assert probes.runner_workspace_network is not None
+
+
+def test_run_doctor_reports_a_missing_network_as_unhealthy(tmp_path: Path) -> None:
+    """End to end through run_doctor: the row appears and drives the exit code."""
+    _write_state_secrets(tmp_path)
+    emitted: list[str] = []
+    probes = _probes(runner_workspace_network=lambda: _report("missing", "network 'modulo-runner-workspace' is MISSING"))
+
+    code = run_doctor(tmp_path, probes=probes, sink=emitted.append)
+
+    assert code == 1
+    assert any("runner-network" in line and "FAIL" in line for line in emitted)
+
+
+def _write_state_secrets(tmp_path: Path) -> None:
+    """A readable, initialized data dir so the doctor's exit code is about the check."""
+    from farna.launcher.secrets_file import LauncherSecrets
+    from farna.launcher.state import save_state
+
+    secrets = LauncherSecrets(postgres_password="pg-pw", redis_password="redis-pw", state_hmac_key=bytes(range(32)))
+    (tmp_path / "secrets.json").write_text(
+        f'{{"postgres_password": "pg-pw", "redis_password": "redis-pw", "state_hmac_key": "{secrets.state_hmac_key_hex}"}}',
+        encoding="utf-8",
+    )
+    save_state(LauncherState(postgres_port=15432, redis_port=16379, api_port=18000), tmp_path / "state.json", secrets.state_hmac_key)
+
+
+def test_probe_maps_an_unwired_state_to_the_skip_detail(tmp_path: Path) -> None:
+    """Belt-and-braces: the check never raises for a None probe."""
+    probes = DoctorProbes(
+        disk_free_bytes=lambda _root: 40 * 1024 * 1024 * 1024,
+        assert_writable=lambda _root: None,
+        listening_on=lambda _port: ["127.0.0.1"],
+        probe_postgres=lambda: None,
+        role_violations=list,
+        probe_redis=lambda: None,
+        migrations_at_head=lambda: True,
+        effective_uid=lambda: 1000,
+        username_of_uid=lambda _uid: "operator",
+        file_owner=lambda _path: "operator",
+    )
+
+    assert probes.runner_workspace_network is None
+    assert check_runner_workspace_network(tmp_path, None, probes).ok is True
+
+
+@pytest.mark.parametrize("state", ["present", "missing", "not_applicable", "unreachable", "failed", "created"])
+def test_every_state_maps_to_a_defined_result(state: str) -> None:
+    """No report state falls through to an undefined result."""
+    result = doctor_module._runner_network_result(_report(state))
+
+    assert result.name == "runner-network"
+    if state in {"missing", "failed"}:
+        assert result.ok is False
+
+
+def test_probe_runs_the_read_only_inspect_never_the_ensure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A doctor run must never mutate the engine: the probe drives ``inspect``."""
+    from farna.core.bundled_runner import workspace_network as workspace_network_module
+
+    driven: list[str] = []
+
+    async def _inspect(network: str = "x", *, boundary: Any = None) -> Any:
+        return _report("present")
+
+    async def _ensure(network: str = "x", *, boundary: Any = None) -> Any:
+        raise AssertionError("the doctor must never create the network")
+
+    def _fake_run(action: Any, network: str = "x", *, boundary: Any = None) -> Any:
+        driven.append(action.__name__)
+        return _report("present")
+
+    monkeypatch.setattr(workspace_network_module, "inspect_workspace_network", _inspect)
+    monkeypatch.setattr(workspace_network_module, "ensure_workspace_network", _ensure)
+    monkeypatch.setattr(workspace_network_module, "run_workspace_network", _fake_run)
+
+    report = doctor_module._runner_workspace_network_probe()
+
+    assert report.state == "present"
+    assert driven == ["_inspect"]

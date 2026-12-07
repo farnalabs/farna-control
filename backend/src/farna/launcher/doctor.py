@@ -130,6 +130,7 @@ from farna.util import callable_label, sanitise_log_value
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from farna.core.bundled_runner.workspace_network import WorkspaceNetworkReport
     from farna.core.secrets_backend import SecretsBackend
     from farna.model_backends.base import ModelBackendBase
 
@@ -293,6 +294,11 @@ class DoctorProbes:
     env_file_pinned: Callable[[], bool] = field(default=lambda: False)
     # True when the per-data-dir launcher process is alive.
     launcher_running: Callable[[], bool] = field(default=lambda: False)
+    # READ-ONLY inspect of the Bundled Runner workspace bridge network
+    # (FAR-3050), or None when the probe is not wired (the check then reports
+    # an honest skip — test doubles and a not-yet-bootstrapped launcher have
+    # no Docker engine to ask).
+    runner_workspace_network: Callable[[], "WorkspaceNetworkReport"] | None = field(default=None)
 
 
 # ---------------------------------------------------------------------------
@@ -970,6 +976,71 @@ def _summarise_provider_results(results: list[dict[str, Any]]) -> CheckResult:
     return CheckResult("provider-reachability", True, detail, warning=any_warning)
 
 
+def check_runner_workspace_network(_data_dir: Path, _state: Any, probes: DoctorProbes) -> CheckResult:
+    """Check 23 (FAR-3050) — the Bundled Runner workspace bridge network exists.
+
+    Every workspace container is attached at create-time to the dedicated
+    ``modulo-runner-workspace`` bridge. Compose installs declare it in
+    ``deploy/compose/runner.yml``; a NATIVE launcher install owns its Docker
+    engine directly, and the launcher now ensures the network at boot
+    (``farna.core.bundled_runner.workspace_network``). This check is the
+    operator-facing verdict on the same fact, and it is READ-ONLY — a doctor
+    run never creates the network.
+
+    Never a silent pass: a reachable engine that has no such network FAILS the
+    check (that is precisely the state where every ``sandbox_agent`` run dies
+    at container create with ``network ... not found``); an engine that cannot
+    be inspected, or one that is not configured at all, is an explicit WARNING
+    naming the reason instead of a green row. Only an unwired probe (test
+    doubles, a not-yet-bootstrapped launcher) reports an honest skip.
+    """
+    if probes.runner_workspace_network is None:
+        return CheckResult("runner-network", True, "runner workspace-network probe not wired — check skipped")
+    try:
+        report = probes.runner_workspace_network()
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        _log.warning("runner_workspace_network probe failed", exc_info=True)
+        # Never a silent pass. Only the exception type is safe to echo: the
+        # engine URL can carry credentials (the health probe scrubs them for
+        # the same reason).
+        return CheckResult("runner-network", False, f"runner workspace-network probe failed: {type(exc).__name__}")
+    return _runner_network_result(report)
+
+
+def _runner_network_result(report: "WorkspaceNetworkReport") -> CheckResult:
+    """Map one workspace-network report onto a doctor check result (pure)."""
+    if report.state in ("present", "created"):
+        # The doctor only ever inspects; an `created` report can only come from
+        # a caller that reused the mapping on an ensure result.
+        return CheckResult("runner-network", True, report.detail)
+    if report.state == "missing":
+        return CheckResult("runner-network", False, report.detail)
+    if report.state == "not_applicable":
+        return CheckResult(
+            "runner-network",
+            True,
+            f"no Docker engine configured — the Bundled Runner tier is unavailable and there is no workspace network to verify ({report.detail})",
+            warning=True,
+        )
+    if report.state == "unreachable":
+        return CheckResult("runner-network", True, f"could not verify the runner workspace network — {report.detail}", warning=True)
+    return CheckResult("runner-network", False, report.detail)
+
+
+def _runner_workspace_network_probe() -> "WorkspaceNetworkReport":
+    """Synchronous default probe: read-only inspect in a temporary loop.
+
+    Never raises for an engine problem: the inspect reports
+    ``not_applicable``/``unreachable`` itself, so a stopped Docker Desktop is
+    a reported state rather than a crashed check.
+    """
+    from farna.core.bundled_runner.workspace_network import inspect_workspace_network, run_workspace_network
+
+    return run_workspace_network(inspect_workspace_network)
+
+
 def _provider_reachability_probe(data_dir: Path, state: Any) -> list[dict[str, Any]]:
     """Synchronous default probe: run the async DB read in a temporary loop."""
     return asyncio.run(_probe_provider_reachability(data_dir, state))
@@ -1179,6 +1250,7 @@ _CHECKS: tuple[Callable[[Path, Any, DoctorProbes], CheckResult], ...] = (
     check_tls_expiry,
     check_stale_backup,
     check_provider_reachability,
+    check_runner_workspace_network,
 )
 
 # crash-time check names must match the names the checks themselves emit.
@@ -1204,6 +1276,7 @@ _CRASH_NAMES: dict[str, str] = {
     "check_tls_expiry": "tls",
     "check_stale_backup": "stale-backup",
     "check_provider_reachability": "provider-reachability",
+    "check_runner_workspace_network": "runner-network",
 }
 
 _KIND_CHECK_NAME = "state-integrity"
@@ -1758,6 +1831,7 @@ def default_probes(data_dir: Path, state: Any) -> DoctorProbes:
         cwd_env_file=_cwd_env_file(),
         env_file_pinned=_probe_env_file_pinned,
         launcher_running=partial(_probe_launcher_running, data_dir),
+        runner_workspace_network=_runner_workspace_network_probe,
     )
 
 
