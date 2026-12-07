@@ -5943,9 +5943,10 @@ jobs:
           # When the pre-dispatch baseline is KNOWN we can tell our own run
           # from pre-existing ones, so a failed response is resolved by waiting
           # for a new run id instead of guessing. When it is NOT known the run
-          # list proves nothing, so we FAIL CLOSED: an unconfirmable dispatch
-          # is reported as a failure (the alert step runs) rather than assumed
-          # to have succeeded.
+          # list proves nothing, so we FAIL CLOSED without retrying: an
+          # unconfirmable dispatch is reported as a failure (the alert step
+          # runs) instead of being assumed to have succeeded, and a blind retry
+          # is never issued for a POST that may already have been accepted.
           dispatched=false
           if [ "$baseline_known" = "true" ]; then
             for attempt in 1 2 3; do
@@ -5968,17 +5969,17 @@ jobs:
               done
             done
           else
-            for attempt in 1 2 3; do
-              if dispatch_once; then
-                echo "Dispatched farnalabs/devtools release-instance.yml action=recreate release=$VERSION (attempt ${attempt})."
-                dispatched=true
-                break
-              fi
-              echo "::warning::recreate dispatch attempt ${attempt} failed (baseline unknown: not inferring acceptance from an unverified run list)"
-              if [ "$attempt" != "3" ]; then
-                sleep 15
-              fi
-            done
+            # Baseline unknown: a non-zero exit cannot be told apart from an
+            # accepted-but-unconfirmed POST, so re-dispatching could queue a
+            # SECOND recreate behind an accepted one (a duplicate destroy and
+            # re-buy). Dispatch EXACTLY once and fail closed: the alert step
+            # reports an unconfirmable dispatch instead of guessing.
+            if dispatch_once; then
+              echo "Dispatched farnalabs/devtools release-instance.yml action=recreate release=$VERSION (baseline unknown: single attempt, run id unavailable)."
+              dispatched=true
+            else
+              echo "::warning::recreate dispatch failed with an unknown baseline; not retrying, because a lost response could already have queued a recreate and a blind retry would re-buy the server twice."
+            fi
           fi
 
           # Surface the run URL so the rebuild can be followed from here. The

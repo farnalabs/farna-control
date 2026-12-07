@@ -3819,7 +3819,7 @@ def test_recreate_release_instance_unknown_baseline_fails_closed(tmp_path: Path)
     # run` is rejected, and a later `gh run list` returns an OLD run id. The old
     # code accepted that as a successful dispatch - leaving the run green and
     # the review instance un-recreated, silently.
-    outputs, stdout, _ = _run_recreate_dispatch(
+    outputs, stdout, calls = _run_recreate_dispatch(
         tmp_path,
         baseline_exit=1,
         baseline_ids="",
@@ -3831,6 +3831,29 @@ def test_recreate_release_instance_unknown_baseline_fails_closed(tmp_path: Path)
     assert outputs["run_url"] == ""
     assert "treating the dispatch as accepted" not in stdout
     # The dispatch step stays non-gating: the alert step, not this one, alerts.
+    assert "::error::" not in stdout
+    # With an unknown baseline a non-zero exit cannot be told apart from an
+    # accepted-but-unconfirmed POST, so the step must dispatch EXACTLY once and
+    # fail closed - a blind retry could queue a duplicate destroy/re-buy.
+    attempts = [line for line in calls.splitlines() if line.strip()]
+    assert len(attempts) == 1, f"unknown baseline must not retry the dispatch, got {attempts!r}"
+
+
+def test_recreate_release_instance_unknown_baseline_single_dispatch_is_reported_without_url(tmp_path: Path) -> None:
+    # Baseline unknown but the one dispatch is accepted: report success, but do
+    # NOT resolve a run url from an unverified run list (an old id could be
+    # mistaken for the new run).
+    outputs, stdout, calls = _run_recreate_dispatch(
+        tmp_path,
+        baseline_exit=1,
+        baseline_ids="",
+        dispatch_exits=(0,),
+        later_ids="999",
+    )
+
+    assert outputs["dispatched"] == "true"
+    assert outputs["run_url"] == ""
+    assert len([line for line in calls.splitlines() if line.strip()]) == 1
     assert "::error::" not in stdout
 
 
