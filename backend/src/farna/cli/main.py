@@ -385,6 +385,23 @@ def open_command(ctx: click.Context, data_dir: Path | None) -> None:
     if port is None:
         click.echo("Farna Control is not running; run `farna-control start --detach`")
         ctx.exit(1)
+    # `stop` leaves the last API port in state.json, so a stored port is not
+    # evidence the app is starting. A fast TCP liveness check distinguishes a
+    # stopped app ("not running", immediately) from a booting one before the
+    # long UI-root poll below (FAR-3042).
+    if not ui.port_open(port):
+        # A port absent NOW is not proof the app is stopped: the launcher takes
+        # the data-dir lock and writes `api_port` before uvicorn binds the
+        # socket, so a concurrent `open` during boot (or right after
+        # `start --detach` / `service install` starts the unit asynchronously)
+        # sees a live holder with no listening port. Only report "not running"
+        # when no launcher holds the lock; otherwise it is still starting up
+        # (FAR-3046).
+        if ui.launcher_running(resolved):
+            click.echo("Farna Control is starting up; give it a few seconds and re-run `farna-control open`.")
+            ctx.exit(1)
+        click.echo("Farna Control is not running; run `farna-control start --detach`")
+        ctx.exit(1)
     # `/healthz/ready` stays 503 for several seconds after boot while the UI root
     # is already serving, so ask the UI root (FAR-3042): a starting app is not a
     # stopped one.
@@ -395,11 +412,15 @@ def open_command(ctx: click.Context, data_dir: Path | None) -> None:
     click.echo(url)
     try:
         ui.open_url(port)
-    except ui.LaunchError:
-        # The URL is already on stdout; the opener's own failure (no desktop
-        # browser, or a helper that exits nonzero) must stay one quiet line and
-        # must not fail the command (FAR-3042).
+    except ui.OpenCommandNotFoundError:
+        # The URL is already on stdout; a missing opener is the one case that
+        # reads "no desktop browser was found" (FAR-3042).
         click.echo(f"Farna Control is running at {url} - open that URL in your browser (no desktop browser was found).", err=True)
+    except ui.LaunchError as exc:
+        # A helper that ran and failed (its exit code), timed out, or a
+        # malformed override keeps its own specific cause in one quiet line,
+        # and still exits 0 because the URL is already on stdout (FAR-3042).
+        click.echo(f"Farna Control is running at {url} - open that URL in your browser ({exc}).", err=True)
 
 
 def _echo_status_url(payload: dict[str, Any]) -> None:
@@ -583,7 +604,7 @@ def _launcher_data_dir_or_none(data_dir: Path | None) -> Path | None:
     type=click.Path(path_type=Path),
     default=None,
     metavar="PATH",
-    help="Bundle zip path (default: ./modulo-support-<ref>.zip).",
+    help="Bundle zip path (default: ./farna-control-support-<ref>.zip).",
 )
 @click.option(
     "--data-dir",
@@ -610,7 +631,7 @@ def support(ctx: click.Context, out_path: Path | None, data_dir: Path | None, as
     # Mint the per-run reference FIRST so the default output filename carries
     # the same token that is stamped inside the archive.
     ref = generate_ref()
-    resolved_out = out_path if out_path is not None else Path.cwd() / f"modulo-support-{ref}.zip"
+    resolved_out = out_path if out_path is not None else Path.cwd() / f"farna-control-support-{ref}.zip"
     try:
         result = asyncio.run(
             build_bundle_async(
@@ -698,7 +719,7 @@ def logs(
 
     resolved = _resolve_data_dir(data_dir)
     path = log_paths(resolved)[component]
-    click.echo(f"# modulo {_package_version()} — {component} log: {path}")
+    click.echo(f"# farna-control {_package_version()} — {component} log: {path}")
     if rotate:
         _rotate_log_or_exit(resolved, path, component)
         return
@@ -780,7 +801,7 @@ def service() -> None:
 
 
 def _service_install_callback() -> None:
-    """Install, enable + start the modulo.service user unit (and linger)."""
+    """Install, enable + start the farna-control.service user unit (and linger)."""
     _scrub_for_launcher_command()
     from farna.launcher import service as service_module
 
@@ -796,7 +817,7 @@ def _service_install_callback() -> None:
 
 
 def _service_uninstall_callback() -> None:
-    """Stop, disable and remove the modulo.service user unit (best-effort)."""
+    """Stop, disable and remove the farna-control.service user unit (best-effort)."""
     _scrub_for_launcher_command()
     from farna.launcher import service as service_module
 
@@ -804,7 +825,7 @@ def _service_uninstall_callback() -> None:
         result = service_module.uninstall()
     except RuntimeError as exc:
         raise click.ClickException(str(exc)) from exc
-    click.echo(f"uninstalled modulo.service (removed: {str(result.unit_removed).lower()}, stopped: {str(result.stopped).lower()}, disabled: {str(result.disabled).lower()}, linger disabled: {str(result.linger_disabled).lower()})")
+    click.echo(f"uninstalled farna-control.service (removed: {str(result.unit_removed).lower()}, stopped: {str(result.stopped).lower()}, disabled: {str(result.disabled).lower()}, linger disabled: {str(result.linger_disabled).lower()})")
     for warning in result.warnings:
         click.echo(f"warning: {warning}")
 
@@ -833,6 +854,9 @@ def service_status(data_dir: Path | None) -> None:
     except RuntimeError as exc:
         raise click.ClickException(str(exc)) from exc
     click.echo(f"unit: {payload.get('unit')} ({payload.get('unit_path')})")
+    legacy_unit = payload.get("legacy_unit")
+    if legacy_unit:
+        click.echo(f"legacy unit: {legacy_unit} (migrated by the next `farna-control service install`)")
     click.echo(f"enabled: {payload.get('enabled')}")
     click.echo(f"active: {payload.get('active')}")
     click.echo(f"linger: {payload.get('linger')}")

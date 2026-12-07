@@ -488,7 +488,7 @@ def test_cli_json_prints_one_object(tmp_path: Path, capsys: pytest.CaptureFixtur
     payload = json.loads(capsys.readouterr().out)
     assert code == 0
     assert payload["bundle_format_version"] == BUNDLE_FORMAT_VERSION
-    assert payload["reference"] == "modulo-support-bundle-v1"
+    assert payload["reference"] == "farna-control-support-bundle-v1"
     assert payload["bundle_path"] == str(out)
     assert isinstance(payload["members"], list)
     assert isinstance(payload["redaction"], dict)

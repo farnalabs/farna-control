@@ -24,7 +24,8 @@
 #
 # The package installs NO daemon and runs nothing as root. Every user runs the
 # CLI for themselves exactly as with the tarball install; the per-user data dir
-# (~/.local/share/modulo/data) and its runtime keys are created by the launcher
+# (~/.local/share/farna-control/data; an existing ~/.local/share/modulo/data is
+# kept for a pre-rename install) and its runtime keys are created by the launcher
 # on that user's first `farna-control start`. The maintainer scripts never
 # touch a user data dir: remove and purge leave every user's data intact.
 
@@ -289,7 +290,8 @@ farna-control \- self-hosted agent governance platform (native launcher CLI)
 .RI [ options ]
 .SH DESCRIPTION
 Runs the bundled Farna Control stack (API, workers, PostgreSQL and Redis) for
-the calling user. Data lives in ~/.local/share/modulo/data.
+the calling user. Data lives in ~/.local/share/farna-control/data
+(an existing ~/.local/share/modulo/data is kept for a pre-rename install).
 Common commands: start, start \-\-detach, status, stop, open, service, doctor,
 logs, backup, restore. Run
 .B farna-control \-\-help
@@ -343,8 +345,9 @@ EOF
 # --- maintainer scripts -----------------------------------------------------
 #
 # HARD RULE: none of these may reference a per-user data dir. Remove and purge
-# leave every user's ~/.local/share/modulo/data untouched; the only paths they
-# act on are the package's own tree under /opt/farna-control.
+# leave every user's ~/.local/share/farna-control/data (or their kept legacy
+# ~/.local/share/modulo/data) untouched; the only paths they act on are the
+# package's own tree under /opt/farna-control.
 
 cat > "${PKGROOT}/DEBIAN/prerm" <<'EOF'
 #!/bin/sh
@@ -376,8 +379,8 @@ case "$1" in
   remove|purge)
     # Only the package's own tree: bytecode a root-run CLI may have cached
     # outside the shipped files would otherwise keep /opt/farna-control alive.
-    # User data dirs (~/.local/share/modulo/data) are NEVER touched, on remove
-    # or on purge.
+    # User data dirs (~/.local/share/farna-control/data, or a kept legacy
+    # ~/.local/share/modulo/data) are NEVER touched, on remove or on purge.
     if [ -d /opt/farna-control ]; then
       find /opt/farna-control -depth -type d -name __pycache__ -empty -delete 2>/dev/null || true
       rmdir --ignore-fail-on-non-empty /opt/farna-control/versions /opt/farna-control 2>/dev/null || true
