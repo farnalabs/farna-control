@@ -359,6 +359,9 @@
         <JsonViewer :data="lastNodeOutput" :show-toolbar="false" :max-height="'30rem'" />
       </DataCard>
 
+      <!-- Configuration provenance (read-only, reported by the run) -->
+      <RunConfigurationProvenance :output="lastNodeOutput" />
+
       <!-- Capacity-blocked pending run (queued on sandbox concurrency limit) -->
       <Notice v-if="run.status === 'pending' && (run.error_code === 'capacity.org' || run.error_code === 'capacity.pipeline')" variant="warning" :icon="false" class="mb-4" data-testid="run-detail-waiting-for-capacity">
         <h3 class="text-sm font-semibold text-warning-text mb-1">{{ $t('views.RunDetailView.waiting_for_capacity') }}</h3>
@@ -1083,6 +1086,7 @@ import AnalyzeRunButton from '../components/runs/AnalyzeRunButton.vue'
 import RunPipelineVersionLink from '../components/runs/RunPipelineVersionLink.vue'
 import RunTraceLink from '../components/runs/RunTraceLink.vue'
 import RunAttemptHistory from '../components/runs/RunAttemptHistory.vue'
+import RunConfigurationProvenance from '../components/runs/RunConfigurationProvenance.vue'
 import { isAnalyzableFailure, type AnalyzeRunInfo } from '../components/runs/analyzeRun'
 import Dialog from 'primevue/dialog'
 import Button from '../components/ui/Button.vue'
