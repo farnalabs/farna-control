@@ -475,10 +475,14 @@ tracked as known residuals: the Helm frontend configmap
 - [x] `farna-control open` opens the running UI in the platform browser: it
       reads the HMAC-verified API port from `state.json`, then runs a fast TCP
       liveness check (`ui.port_open`) before the UI-root poll. A port that is not
-      accepting connections is reported as "not running" immediately (exit 1)
-      with the `start --detach` hint; a listening port whose UI root is not
-      serving yet is polled (`ui.probe_ui`, retrying for up to 15s) and then
-      reported as "starting up" (exit 1). A serving UI prints the URL and opens
+      accepting connections is reported as "not running" (exit 1) with the
+      `start --detach` hint only when no live launcher holds the data-dir lock;
+      the launcher takes the lock and writes `api_port` before uvicorn binds the
+      socket, so while a live launcher holds the lock (a booting stack with no
+      listening port yet) it is reported as "starting up" (exit 1). A listening
+      port whose UI root is not serving yet is polled (`ui.probe_ui`, retrying
+      for up to 15s) and then also reported as "starting up" (exit 1). A serving
+      UI prints the URL and opens
       it with `/usr/bin/open` on macOS or `xdg-open`/`sensible-browser` on Linux
       (overridable with `FARNA_CONTROL_OPEN_COMMAND`). An opener failure prints
       one line naming the specific cause - a missing opener reads as "no desktop
@@ -487,10 +491,11 @@ tracked as known residuals: the Helm frontend configmap
       (`backend/src/farna/cli/main.py`, `backend/src/farna/launcher/ui.py`;
       `test_main_coverage_extra.py::test_open_command_prints_the_url_and_opens_it`,
       `::test_open_command_a_closed_port_reports_not_running`,
+      `::test_open_command_a_live_launcher_with_no_port_yet_is_starting_up`,
       `::test_open_command_starting_up_exits_one`,
       `::test_open_command_opener_failure_prints_one_quiet_line_and_exits_zero`,
       `::test_open_command_opener_failure_reports_the_specific_cause`).
-      <!-- behaviour: native-single-install-25 | tests: backend/tests/unit/cli/test_main_coverage_extra.py::test_open_command_prints_the_url_and_opens_it, backend/tests/unit/cli/test_main_coverage_extra.py::test_open_command_a_closed_port_reports_not_running, backend/tests/unit/cli/test_main_coverage_extra.py::test_open_command_starting_up_exits_one, backend/tests/unit/cli/test_main_coverage_extra.py::test_open_command_opener_failure_prints_one_quiet_line_and_exits_zero, backend/tests/unit/cli/test_main_coverage_extra.py::test_open_command_opener_failure_reports_the_specific_cause -->
+      <!-- behaviour: native-single-install-25 | tests: backend/tests/unit/cli/test_main_coverage_extra.py::test_open_command_prints_the_url_and_opens_it, backend/tests/unit/cli/test_main_coverage_extra.py::test_open_command_a_closed_port_reports_not_running, backend/tests/unit/cli/test_main_coverage_extra.py::test_open_command_a_live_launcher_with_no_port_yet_is_starting_up, backend/tests/unit/cli/test_main_coverage_extra.py::test_open_command_starting_up_exits_one, backend/tests/unit/cli/test_main_coverage_extra.py::test_open_command_opener_failure_prints_one_quiet_line_and_exits_zero, backend/tests/unit/cli/test_main_coverage_extra.py::test_open_command_opener_failure_reports_the_specific_cause -->
 - [x] `farna-control status` shows the UI URL for the running API (marked
       `(not running)` when the API component is dead) and, before the first
       boot, a first-run hint pointing at `farna-control start --detach`. The
