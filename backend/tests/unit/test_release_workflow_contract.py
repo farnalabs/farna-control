@@ -10,6 +10,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
@@ -3645,3 +3646,228 @@ def test_staple_retry_has_a_version_bearing_run_name() -> None:
     text = (REPO_ROOT / ".github" / "workflows" / "macos-staple-retry.yml").read_text(encoding="utf-8")
     assert "run-name:" in text
     assert "${{ inputs.version }}" in text
+
+
+# ---------------------------------------------------------------------------
+# FAR-3049: recreate the ephemeral review instance after a GA promotion.
+#
+# `recreate-release-instance` dispatches a real Hetzner destroy/re-buy behind
+# `confirm=BUY`, so it must never report success it cannot verify. Sibling
+# dispatch jobs have a structural pin; these add the YAML contract AND an
+# execution test for the embedded shell's failure path, where a review found an
+# unknown pre-dispatch baseline was inferred as a successful dispatch (no
+# ::error::, no email) even when every dispatch was rejected.
+# ---------------------------------------------------------------------------
+
+_RECREATE_JOB_ID = "recreate-release-instance"
+_RECREATE_DISPATCH_STEP = "Dispatch the devtools recreate"
+_RECREATE_ALERT_STEP = "Alert the operator when the recreate could not be dispatched"
+
+
+def _recreate_job() -> dict[str, Any]:
+    return _release_workflow()["jobs"][_RECREATE_JOB_ID]
+
+
+def test_recreate_release_instance_is_promote_gated_and_never_continue_on_error() -> None:
+    job = _recreate_job()
+
+    assert job["needs"] == ["release", "promote-compose", "publish-pypi"]
+    condition = " ".join(str(job["if"]).split())
+    assert "!cancelled()" in condition
+    assert "inputs.mode == 'promote'" in condition
+    for need in ("release", "promote-compose", "publish-pypi"):
+        assert f"needs.{need}.result == 'success'" in condition
+
+    # `continue-on-error` would hide a failed dispatch (and is banned by
+    # .semgrep/continue-on-error-in-ci.yaml); the alert step owns the failure.
+    assert not job.get("continue-on-error")
+    for step in job["steps"]:
+        assert not step.get("continue-on-error")
+
+
+def test_recreate_release_instance_dispatch_and_alert_contract() -> None:
+    workflow = _release_workflow()
+    dispatch = _step(workflow, _RECREATE_JOB_ID, _RECREATE_DISPATCH_STEP)
+    script = dispatch["run"]
+
+    # The dispatch argv is exactly the devtools release-instance.yml contract.
+    assert "gh workflow run release-instance.yml" in script
+    assert "--repo farnalabs/devtools" in script
+    assert "-f action=recreate" in script
+    assert "release_version=$VERSION" in script
+    assert "instance_name=$INSTANCE_NAME" in script
+    assert "INSTANCE_NAME=release-control" in script
+    assert "-f confirm=BUY" in script
+    # The dispatch input is mapped through `env`, never interpolated into `run`.
+    assert dispatch["env"]["RELEASE_VERSION"] == "${{ inputs.version }}"
+
+    # The alert step is the failure path: it must run for ANY non-dispatched
+    # outcome, including when the dispatch step itself failed.
+    alert = _step(workflow, _RECREATE_JOB_ID, _RECREATE_ALERT_STEP)
+    alert_condition = " ".join(str(alert["if"]).split())
+    assert alert_condition == "always() && steps.dispatch.outputs.dispatched != 'true'"
+    assert "::error::" in alert["run"]
+    # The embedded alert Python must compile so a broken edit fails the suite.
+    compile(_python_heredoc(alert["run"], "PY"), str(RELEASE_WORKFLOW), "exec")
+
+
+def _run_recreate_dispatch(
+    tmp_path: Path,
+    *,
+    baseline_exit: int,
+    baseline_ids: str,
+    dispatch_exits: tuple[int, ...],
+    later_ids: str,
+    version: str = "0.4.5",
+    token: str | None = "dummy-token",
+) -> tuple[dict[str, str], str, str]:
+    """Execute the dispatch step's embedded shell with a stub ``gh``.
+
+    Returns ``(outputs, stdout, dispatch_calls)`` where ``outputs`` is the
+    parsed ``$GITHUB_OUTPUT`` and ``dispatch_calls`` is the concatenated argv of
+    every ``gh workflow run`` the script executed. ``baseline_exit`` controls
+    the FIRST ``gh run list`` (the pre-dispatch baseline); ``later_ids`` is what
+    every subsequent ``gh run list`` returns; ``dispatch_exits`` is the exit code
+    per ``gh workflow run`` attempt (the last value repeats).
+    """
+    if os.name == "nt":
+        pytest.skip("the stub-gh harness needs a POSIX shell")
+
+    work = Path(tempfile.mkdtemp(dir=tmp_path))
+    bin_dir = work / "bin"
+    bin_dir.mkdir()
+    state = work / "state"
+    state.mkdir()
+    (state / "baseline_exit").write_text(str(baseline_exit), encoding="utf-8")
+    (state / "baseline").write_text(baseline_ids, encoding="utf-8")
+    (state / "later").write_text(later_ids, encoding="utf-8")
+    (state / "dispatch_exits").write_text("\n".join(str(code) for code in dispatch_exits) + "\n", encoding="utf-8")
+
+    stub_gh = bin_dir / "gh"
+    stub_gh.write_text(
+        "#!/usr/bin/env bash\n"
+        'sd="$(dirname "$0")/../state"\n'
+        'case "$1 $2" in\n'
+        '  "run list")\n'
+        '    n=$(cat "$sd/count" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$sd/count"\n'
+        '    if [ "$n" -eq 1 ]; then\n'
+        '      rc=$(cat "$sd/baseline_exit")\n'
+        '      if [ "$rc" != "0" ]; then exit "$rc"; fi\n'
+        '      cat "$sd/baseline"\n'
+        "    else\n"
+        '      cat "$sd/later"\n'
+        "    fi\n"
+        "    ;;\n"
+        '  "workflow run")\n'
+        '    printf "%s\\n" "$*" >> "$sd/dispatch_calls"\n'
+        '    n=$(cat "$sd/dispatch_count" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$sd/dispatch_count"\n'
+        '    code=$(sed -n "${n}p" "$sd/dispatch_exits")\n'
+        '    [ -n "$code" ] || code=$(tail -n 1 "$sd/dispatch_exits")\n'
+        '    exit "$code"\n'
+        "    ;;\n"
+        "esac\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    stub_gh.chmod(0o755)
+    stub_sleep = bin_dir / "sleep"
+    stub_sleep.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8", newline="\n")
+    stub_sleep.chmod(0o755)
+
+    script_path = work / "dispatch.sh"
+    script_path.write_text(
+        _step(_release_workflow(), _RECREATE_JOB_ID, _RECREATE_DISPATCH_STEP)["run"],
+        encoding="utf-8",
+        newline="\n",
+    )
+    output_path = work / "github_output"
+    output_path.write_text("", encoding="utf-8")
+
+    env = {
+        **os.environ,
+        "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
+        "GITHUB_OUTPUT": str(output_path),
+        "GITHUB_STEP_SUMMARY": str(work / "summary"),
+        "RELEASE_VERSION": version,
+    }
+    if token is None:
+        env.pop("DEVTOOLS_DISPATCH_TOKEN", None)
+    else:
+        env["DEVTOOLS_DISPATCH_TOKEN"] = token
+
+    completed = subprocess.run(  # noqa: S603 - fixed interpreter running repository-owned workflow text
+        [_bash_executable(), str(script_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+        env=env,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+
+    outputs: dict[str, str] = {}
+    for line in output_path.read_text(encoding="utf-8").splitlines():
+        if "=" in line:
+            key, _, value = line.partition("=")
+            outputs[key] = value
+    calls = state / "dispatch_calls"
+    return outputs, completed.stdout, calls.read_text(encoding="utf-8") if calls.exists() else ""
+
+
+def test_recreate_release_instance_unknown_baseline_fails_closed(tmp_path: Path) -> None:
+    # Review repro: the pre-dispatch `gh run list` fails, every `gh workflow
+    # run` is rejected, and a later `gh run list` returns an OLD run id. The old
+    # code accepted that as a successful dispatch - leaving the run green and
+    # the review instance un-recreated, silently.
+    outputs, stdout, _ = _run_recreate_dispatch(
+        tmp_path,
+        baseline_exit=1,
+        baseline_ids="",
+        dispatch_exits=(1, 1, 1),
+        later_ids="999",
+    )
+
+    assert outputs["dispatched"] == "false", "an unverifiable dispatch must never be reported as success"
+    assert outputs["run_url"] == ""
+    assert "treating the dispatch as accepted" not in stdout
+    # The dispatch step stays non-gating: the alert step, not this one, alerts.
+    assert "::error::" not in stdout
+
+
+def test_recreate_release_instance_success_reports_the_new_run(tmp_path: Path) -> None:
+    outputs, _, calls = _run_recreate_dispatch(
+        tmp_path,
+        baseline_exit=0,
+        baseline_ids="100 101",
+        dispatch_exits=(0,),
+        later_ids="100 101 205",
+    )
+
+    assert outputs["dispatched"] == "true"
+    assert outputs["run_url"] == "https://github.com/farnalabs/devtools/actions/runs/205"
+    argv = calls.strip()
+    for expected in ("action=recreate", "release_version=0.4.5", "instance_name=release-control", "confirm=BUY"):
+        assert expected in argv
+
+
+def test_recreate_release_instance_lost_response_with_known_baseline_is_accepted(tmp_path: Path) -> None:
+    outputs, stdout, _ = _run_recreate_dispatch(
+        tmp_path,
+        baseline_exit=0,
+        baseline_ids="100",
+        dispatch_exits=(1,),
+        later_ids="100 300",
+    )
+
+    assert outputs["dispatched"] == "true"
+    assert outputs["run_url"].endswith("/300")
+    assert "treating the dispatch as accepted" in stdout
+
+
+def test_recreate_release_instance_bad_inputs_report_dispatched_false(tmp_path: Path) -> None:
+    bad_version, _, _ = _run_recreate_dispatch(tmp_path, baseline_exit=0, baseline_ids="", dispatch_exits=(0,), later_ids="", version="1.2")
+    assert bad_version == {"dispatched": "false", "reason": "bad_version"}
+
+    missing_token, _, calls = _run_recreate_dispatch(tmp_path, baseline_exit=0, baseline_ids="", dispatch_exits=(0,), later_ids="", token=None)
+    assert missing_token == {"dispatched": "false", "reason": "missing_token"}
+    assert "workflow run" not in calls

@@ -5891,15 +5891,19 @@ jobs:
           export GH_TOKEN="$DEVTOOLS_DISPATCH_TOKEN"
 
           # Runs of the devtools workflow that already exist BEFORE this step
-          # dispatches. The rebuild is identified by "a run id that is not in
+          # dispatches. A rebuild is identified by "a run id that is not in
           # this set", which survives both a listing lag and a lost dispatch
-          # response; the newest-run URL alone would report an earlier up/down
-          # run of the same workflow.
+          # response and avoids reporting an earlier run of the same workflow.
+          # `baseline_known` records whether this snapshot could be taken at
+          # all: with an empty, unverified baseline every existing run looks
+          # new, so the lost-response heuristic MUST NOT be trusted then.
+          baseline_known=true
           before_ids=""
           if ! before_ids="$(gh run list --repo farnalabs/devtools \
             --workflow release-instance.yml --limit 10 \
             --json databaseId --jq '.[].databaseId' 2>/dev/null | tr '\n' ' ')"; then
-            echo "::warning::Could not list existing release-instance runs; the run link may point at an earlier run."
+            echo "::warning::Could not list existing release-instance runs; a failed dispatch will be reported as a failure rather than inferred from an unverified run list."
+            baseline_known=false
             before_ids=""
           fi
 
@@ -5917,6 +5921,16 @@ jobs:
             return 1
           }
 
+          dispatch_once() {
+            gh workflow run release-instance.yml \
+              --repo farnalabs/devtools \
+              --ref main \
+              -f action=recreate \
+              -f "release_version=$VERSION" \
+              -f "instance_name=$INSTANCE_NAME" \
+              -f confirm=BUY
+          }
+
           # Retry, then report the outcome explicitly. The dispatch step never
           # fails the promotion; the alert step below owns the failure path.
           #
@@ -5924,35 +5938,57 @@ jobs:
           # can be lost after the API accepted the POST. Re-dispatching blind
           # would queue a SECOND recreate behind the first (the devtools
           # workflow serialises per instance name), destroying and re-buying a
-          # real server twice - so every retry first checks for a new run.
+          # real server twice.
+          #
+          # When the pre-dispatch baseline is KNOWN we can tell our own run
+          # from pre-existing ones, so a failed response is resolved by waiting
+          # for a new run id instead of guessing. When it is NOT known the run
+          # list proves nothing, so we FAIL CLOSED: an unconfirmable dispatch
+          # is reported as a failure (the alert step runs) rather than assumed
+          # to have succeeded.
           dispatched=false
-          for attempt in 1 2 3; do
-            if gh workflow run release-instance.yml \
-              --repo farnalabs/devtools \
-              --ref main \
-              -f action=recreate \
-              -f "release_version=$VERSION" \
-              -f "instance_name=$INSTANCE_NAME" \
-              -f confirm=BUY; then
-              echo "Dispatched farnalabs/devtools release-instance.yml action=recreate release=$VERSION (attempt ${attempt})."
-              dispatched=true
-              break
-            fi
-            echo "::warning::recreate dispatch attempt ${attempt} failed"
-            sleep 5
-            if new_run_id >/dev/null; then
-              echo "A new release-instance run appeared despite the failed response; treating the dispatch as accepted."
-              dispatched=true
-              break
-            fi
-          done
+          if [ "$baseline_known" = "true" ]; then
+            for attempt in 1 2 3; do
+              if dispatch_once; then
+                echo "Dispatched farnalabs/devtools release-instance.yml action=recreate release=$VERSION (attempt ${attempt})."
+                dispatched=true
+                break
+              fi
+              echo "::warning::recreate dispatch attempt ${attempt} failed"
+              # A POST accepted but not yet listed is possible; poll before
+              # deciding to re-dispatch, so a duplicate destroy/re-buy is never
+              # queued behind an accepted one.
+              for _ in 1 2 3 4 5 6; do
+                sleep 5
+                if new_run_id >/dev/null; then
+                  echo "A new release-instance run appeared despite the failed response; treating the dispatch as accepted."
+                  dispatched=true
+                  break 2
+                fi
+              done
+            done
+          else
+            for attempt in 1 2 3; do
+              if dispatch_once; then
+                echo "Dispatched farnalabs/devtools release-instance.yml action=recreate release=$VERSION (attempt ${attempt})."
+                dispatched=true
+                break
+              fi
+              echo "::warning::recreate dispatch attempt ${attempt} failed (baseline unknown: not inferring acceptance from an unverified run list)"
+              if [ "$attempt" != "3" ]; then
+                sleep 15
+              fi
+            done
+          fi
 
           # Surface the run URL so the rebuild can be followed from here. The
-          # run id is resolved from the pre-dispatch set, so a concurrent manual
-          # dispatch cannot make the link point at the wrong run.
+          # run id is resolved from the pre-dispatch set, so an EARLIER run of
+          # the workflow is never reported. A concurrent manual dispatch inside
+          # the window can still be indistinguishable from ours, so the id is
+          # only resolved when the pre-dispatch baseline was actually captured.
           run_url=""
           run_id=""
-          if [ "$dispatched" = "true" ]; then
+          if [ "$dispatched" = "true" ] && [ "$baseline_known" = "true" ]; then
             for attempt in 1 2 3 4 5 6; do
               run_id="$(new_run_id || true)"
               if [ -n "$run_id" ]; then
