@@ -267,7 +267,7 @@ def test_prepush_runs_the_unit_suite_and_defers_the_docker_suite(tmp_path, monke
     assert "needs Docker/testcontainers" in err
 
 
-def test_prepush_defers_bdd_e2e_docker_and_load_suites_with_a_reason(tmp_path, monkeypatch, capsys):
+def test_prepush_defers_infrastructure_dependent_suites_with_a_reason(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     grouped = {
         "unit": ["backend/tests/unit/test_a.py"],
@@ -275,6 +275,7 @@ def test_prepush_defers_bdd_e2e_docker_and_load_suites_with_a_reason(tmp_path, m
         "e2e": ["backend/tests/e2e/test_c.py"],
         "docker": ["backend/tests/docker/test_d.py"],
         "load": ["backend/tests/load/test_e.py"],
+        "conformance": ["backend/tests/conformance/runtime_provider/test_k8s.py"],
     }
     monkeypatch.setattr(mod, "_collect_changed_files", lambda base: ["backend/src/api/me.py"])
     monkeypatch.setattr(mod, "_select_test_files", lambda changed: [p for paths in grouped.values() for p in paths])
@@ -285,7 +286,7 @@ def test_prepush_defers_bdd_e2e_docker_and_load_suites_with_a_reason(tmp_path, m
     assert mod.main(["--prepush"]) == 0
 
     err = capsys.readouterr().err
-    for suite in ("bdd", "e2e", "docker", "load"):
+    for suite in ("bdd", "e2e", "docker", "load", "conformance"):
         assert f"deferred to CI: suite [{suite}]" in err
 
 
@@ -312,6 +313,7 @@ def test_prepush_defers_the_live_cluster_conformance_suite_with_a_reason(tmp_pat
     assert "deferred to CI: suite [conformance]" in err
     assert "live Kubernetes cluster" in err
     assert not any(call[0].startswith("tests/conformance") for call in run_calls)
+    assert run_calls == [["tests/unit/core/runtime_provider/test_k8s.py"]]
 
 
 def test_prepush_caps_the_selection_and_says_so(tmp_path, monkeypatch, capsys):
