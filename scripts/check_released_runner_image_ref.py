@@ -97,6 +97,17 @@ def _safe_input_path(raw: str | Path, label: str) -> Path:
     return resolved
 
 
+def safe_input_path(raw: str | Path, label: str = "template path") -> Path:
+    """Public entry point for callers that read/write a bundled template path.
+
+    Native-bundle builders reuse this exact check rather than reading a
+    caller-supplied path directly. A path outside the repo root and the system
+    temp dir (including a symlink that resolves there) is rejected before any
+    read or write.
+    """
+    return _safe_input_path(raw, label)
+
+
 def extract_image_ref(source: str) -> str:
     """Return the ``BUNDLED_RUNNER_IMAGE_REF`` string literal from ``source``.
 
@@ -120,6 +131,25 @@ def released_runner_image_ref_error(image_ref: str) -> str | None:
     if repository != RUNNER_OPENCODE_REPOSITORY:
         return f"BUNDLED_RUNNER_IMAGE_REF does not name the runner-opencode repository ({RUNNER_OPENCODE_REPOSITORY}): {image_ref!r}"
     return None
+
+
+def inject_image_ref(source: str, image_ref: str) -> str:
+    """Return ``source`` with ``BUNDLED_RUNNER_IMAGE_REF`` set to ``image_ref``.
+
+    ``image_ref`` is validated with the same rules as the release gate, so a
+    build can never inject the placeholder, a mutable tag or a wrong-repository
+    reference. The assignment must appear exactly once; a renamed or duplicated
+    constant fails loudly instead of silently rewriting nothing (or the wrong
+    line). ``release-unified.yml``'s bake step and the native bundle builders
+    both call this function so the injected value and the gate cannot diverge.
+    """
+    error = released_runner_image_ref_error(image_ref)
+    if error is not None:
+        raise ValueError(error)
+    new_source, count = _IMAGE_REF_ASSIGNMENT.subn(f'BUNDLED_RUNNER_IMAGE_REF = "{image_ref}"', source)
+    if count != 1:
+        raise ValueError(f"expected exactly one BUNDLED_RUNNER_IMAGE_REF assignment, found {count}")
+    return new_source
 
 
 def read_shipped_image_ref(template_path: Path) -> str:

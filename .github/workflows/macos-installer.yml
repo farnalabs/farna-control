@@ -18,6 +18,16 @@ on:
       architecture:
         type: string
         default: arm64
+      runner_image_ref:
+        description: "Pinned ghcr.io/farnalabs/farna-control/runner-opencode@sha256:<64 hex> to bake into the bundled runner template. Required for a real native build; the build fails closed on the all-zero placeholder."
+        type: string
+        required: false
+        default: ""
+      require_runner_image_pin:
+        description: "Fail the native build when the bundled runner image reference is still the all-zero placeholder. Release calls keep this true; a manual rehearsal with no published runner image may opt out."
+        type: boolean
+        required: false
+        default: true
     secrets:
       MACOS_DEVELOPER_ID_CERTIFICATE_P12:
         required: false
@@ -75,6 +85,16 @@ on:
         description: "Run the real native build/signing/smoke rehearsal (dry-run only)"
         type: boolean
         required: true
+        default: false
+      runner_image_ref:
+        description: "Pinned ghcr.io/farnalabs/farna-control/runner-opencode@sha256:<64 hex> to bake into the bundled runner template. Baked in when supplied. A manual rehearsal without it does not fail closed on the placeholder unless require_runner_image_pin is true."
+        type: string
+        required: false
+        default: ""
+      require_runner_image_pin:
+        description: "Fail the manual native build when the bundled runner image reference is still the all-zero placeholder. Defaults to false because a rehearsal publishes no runner image; set true when supplying a real runner_image_ref."
+        type: boolean
+        required: false
         default: false
 
 # A manual dispatch is an independent rehearsal, so it gets its own group
@@ -196,6 +216,8 @@ jobs:
       RC_TAG: ${{ needs.normalize-inputs.outputs.rc_tag }}
       MACOS_ARCH: ${{ needs.normalize-inputs.outputs.architecture }}
       RUN_NATIVE_BUILD: ${{ needs.normalize-inputs.outputs.run_native_build }}
+      RUNNER_IMAGE_REF: ${{ inputs.runner_image_ref }}
+      REQUIRE_RUNNER_IMAGE_PIN: ${{ inputs.require_runner_image_pin }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -337,9 +359,18 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf build
-           scripts/macos/build-native-bundle.sh "$VERSION_NUM" "$PWD/build" "$MACOS_ARCH"
+           scripts/macos/build-native-bundle.sh "$VERSION_NUM" "$PWD/build" "$MACOS_ARCH" "$RUNNER_IMAGE_REF" "$REQUIRE_RUNNER_IMAGE_PIN"
           APP="build/FarnaControl.app"
           test -x "$APP/Contents/MacOS/FarnaControl"
+          # FAR-3045: the packaged copy - not the build checkout - is what a
+          # user installs. Fail closed if it still carries the placeholder
+          # runner image, whatever the injection step did. A manual rehearsal
+          # may opt out when it published no runner image.
+          if [[ "$REQUIRE_RUNNER_IMAGE_PIN" == "true" ]]; then
+            python3 scripts/inject_bundled_runner_image_ref.py \
+              --template "$APP/Contents/Resources/bundle/backend/src/farna/db/bundled_runner_template.py" \
+              --check
+          fi
           file "$APP/Contents/MacOS/FarnaControl" | grep -E "Mach-O 64-bit executable $MACOS_ARCH"
           otool -L "$APP/Contents/MacOS/FarnaControl"
           RUNTIME="$APP/Contents/Resources/bundle/runtime/bin/python3"
