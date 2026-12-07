@@ -97,6 +97,17 @@ def _safe_input_path(raw: str | Path, label: str) -> Path:
     return resolved
 
 
+def safe_input_path(raw: str | Path, label: str = "template path") -> Path:
+    """Public entry point for callers that read/write a bundled template path.
+
+    Native-bundle builders reuse this exact check rather than reading a
+    caller-supplied path directly. A path outside the repo root and the system
+    temp dir (including a symlink that resolves there) is rejected before any
+    read or write.
+    """
+    return _safe_input_path(raw, label)
+
+
 def extract_image_ref(source: str) -> str:
     """Return the ``BUNDLED_RUNNER_IMAGE_REF`` string literal from ``source``.
 

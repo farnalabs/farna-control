@@ -15,7 +15,9 @@ Usage:
 
 ``--image-ref`` validates then rewrites the assignment. ``--check`` validates the
 value already present (the fail-closed gate on a built artifact) and never
-writes. Both exits are non-zero on a malformed, placeholder or wrong-repository
+writes. The template path is resolved through the sibling gate's permitted-root
+check before any read or write, so a traversal or symlink escape is rejected.
+Both exits are non-zero on a malformed, placeholder or wrong-repository
 reference, and the offending value is named in the failure message.
 """
 
@@ -35,12 +37,14 @@ from scripts.check_released_runner_image_ref import (
     extract_image_ref,
     inject_image_ref,
     released_runner_image_ref_error,
+    safe_input_path,
 )
 
 
 def check_bundled_template(template_path: Path) -> str:
     """Return the bundled template's reference, or raise ``ValueError``."""
-    image_ref = extract_image_ref(template_path.read_text(encoding="utf-8"))
+    safe_path = safe_input_path(template_path)
+    image_ref = extract_image_ref(safe_path.read_text(encoding="utf-8"))
     error = released_runner_image_ref_error(image_ref)
     if error is not None:
         raise ValueError(error)
@@ -49,8 +53,9 @@ def check_bundled_template(template_path: Path) -> str:
 
 def inject_bundled_template(template_path: Path, image_ref: str) -> str:
     """Rewrite the bundled template's reference and return the value written."""
-    source = template_path.read_text(encoding="utf-8")
-    template_path.write_text(inject_image_ref(source, image_ref), encoding="utf-8")
+    safe_path = safe_input_path(template_path)
+    source = safe_path.read_text(encoding="utf-8")
+    safe_path.write_text(inject_image_ref(source, image_ref), encoding="utf-8")
     return image_ref
 
 

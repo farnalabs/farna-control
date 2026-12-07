@@ -30,6 +30,10 @@ assert _module is not None, "could not build the inject_bundled_runner_image_ref
 sys.modules[_loader.name] = _module
 _loader.exec_module(_module)
 
+# The helper imports the sibling gate, so the tests can scope its permitted
+# roots without a second copy of the path-traversal logic.
+_check_module = sys.modules["scripts.check_released_runner_image_ref"]
+
 _REAL_REF = "ghcr.io/farnalabs/farna-control/runner-opencode@sha256:" + "a" * 64
 _PLACEHOLDER_REF = "ghcr.io/farnalabs/farna-control/runner-opencode@sha256:" + "0" * 64
 
@@ -105,3 +109,66 @@ def test_cli_check_fails_the_placeholder_and_names_it(tmp_path: Path, capsys: py
 
 def test_cli_fails_when_the_template_is_missing(tmp_path: Path) -> None:
     assert _module._main(["--template", str(tmp_path / "absent.py"), "--check"]) == 1
+
+
+def _scope_allowed_roots(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
+    """Restrict the shared guard to ``root`` so an outside file is provably outside."""
+    monkeypatch.setattr(_check_module, "_allowed_input_roots", lambda: (root.resolve(),))
+
+
+def test_valid_path_inside_permitted_root_still_injects_and_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    template = _write_template(allowed, _PLACEHOLDER_REF)
+    _scope_allowed_roots(monkeypatch, allowed)
+
+    assert _module._main(["--template", str(template), "--image-ref", _REAL_REF]) == 0
+    assert f'BUNDLED_RUNNER_IMAGE_REF = "{_REAL_REF}"' in template.read_text(encoding="utf-8")
+    assert _module._main(["--template", str(template), "--check"]) == 0
+
+
+def test_absolute_escape_is_rejected_before_reading_or_writing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    # A VALID real pin: without the guard this would be read (and accepted).
+    template = _write_template(outside, _REAL_REF)
+    original = template.read_text(encoding="utf-8")
+    _scope_allowed_roots(monkeypatch, allowed)
+
+    assert _module._main(["--template", str(template), "--check"]) == 1
+    assert "permitted roots" in capsys.readouterr().err
+    assert _module._main(["--template", str(template), "--image-ref", _REAL_REF]) == 1
+    assert template.read_text(encoding="utf-8") == original
+
+
+def test_dotdot_traversal_is_rejected_before_reading_or_writing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    template = _write_template(outside, _REAL_REF)
+    original = template.read_text(encoding="utf-8")
+    _scope_allowed_roots(monkeypatch, allowed)
+    escaping = allowed / ".." / "outside" / "bundled_runner_template.py"
+
+    assert _module._main(["--template", str(escaping), "--check"]) == 1
+    assert "permitted roots" in capsys.readouterr().err
+    assert _module._main(["--template", str(escaping), "--image-ref", _REAL_REF]) == 1
+    assert template.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="creating symlinks needs elevated privileges on Windows")
+def test_symlink_escape_is_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = _write_template(outside, _REAL_REF)
+    link = allowed / "bundled_runner_template.py"
+    link.symlink_to(target)
+    _scope_allowed_roots(monkeypatch, allowed)
+
+    assert _module._main(["--template", str(link), "--check"]) == 1
+    assert "permitted roots" in capsys.readouterr().err
