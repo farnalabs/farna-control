@@ -8,6 +8,7 @@ not configured WARNs with the reason, and only an unwired probe skips.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -202,3 +203,13 @@ def test_probe_runs_the_read_only_inspect_never_the_ensure(monkeypatch: pytest.M
 
     assert report.state == "present"
     assert driven == ["_inspect"]
+
+
+def test_probe_cancellation_propagates(tmp_path: Path) -> None:
+    """A cancelled probe is re-raised, never turned into a check result."""
+
+    def _cancel() -> Any:
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        check_runner_workspace_network(tmp_path, None, _probes(runner_workspace_network=_cancel))

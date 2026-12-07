@@ -481,3 +481,36 @@ def test_engine_client_construction_failure_is_unreachable_not_a_create(monkeypa
 
     assert report.state == "unreachable"
     assert "Missing valid docker_host" in report.detail
+
+
+async def test_owned_boundary_without_a_close_is_skipped_quietly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An owned engine double with no ``close`` is not an error (nothing to close)."""
+    engine = _NoCloseEngine()
+    monkeypatch.setattr(workspace_network_module, "_EngineNetworkBoundary", lambda _host: engine)
+
+    report = await ensure_workspace_network()
+
+    assert report.state == "created"
+
+
+async def test_inspect_construction_failure_is_unreachable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No client at all is 'cannot tell', never 'missing'."""
+
+    def _explode(_host: str | None) -> Any:
+        raise RuntimeError("Missing valid docker_host")
+
+    monkeypatch.setattr(workspace_network_module, "_EngineNetworkBoundary", _explode)
+
+    report = await inspect_workspace_network()
+
+    assert report.state == "unreachable"
+    assert "Missing valid docker_host" in report.detail
+
+
+async def test_real_boundary_close_without_a_client_is_a_noop() -> None:
+    """Closing a boundary that never built a client must not raise."""
+    boundary = _EngineNetworkBoundary(None)
+
+    await boundary.close()
+
+    assert boundary._client is None
