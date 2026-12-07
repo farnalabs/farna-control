@@ -315,3 +315,17 @@ def test_validation_boots_as_non_root_and_keeps_data_through_purge() -> None:
         assert marker in text
     purge = text.index("apt-get purge -y farna-control")
     assert '[[ -d "${DATA_DIR}" ]] || fail "user data dir ${DATA_DIR} was deleted by purge"' in text[purge:]
+
+
+def test_manual_ref_build_opts_out_of_the_release_runner_pin_gate() -> None:
+    """FAR-3045: this documented manual path publishes no runner image.
+
+    Release cuts pass the cut's real ``runner_image_ref`` and keep the
+    fail-closed pin gate. The manual ``ref`` dispatch builds a throwaway bundle
+    from the committed placeholder, so it must opt out or it always fails at
+    "Stage backend into the bundle".
+    """
+    build_bundle = _workflow()["jobs"]["build-bundle"]
+    assert build_bundle["uses"] == "./.github/workflows/bundle-release.yml"
+    assert build_bundle["with"]["require_runner_image_pin"] is False
+    assert "runner_image_ref" not in build_bundle["with"]

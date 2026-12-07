@@ -3972,9 +3972,11 @@ def test_macos_bundle_injects_and_gates_the_runner_image_pin() -> None:
     script = _bundle_build_script()
 
     assert "RUNNER_IMAGE_REF=${4:-}" in script
+    assert "REQUIRE_RUNNER_IMAGE_PIN=${5:-true}" in script
     block = _extract_marked_bash(script, "bundled_runner_image_ref_gate")
     assert "inject_bundled_runner_image_ref.py" in block
     assert "--image-ref" in block
+    assert 'if [[ "${REQUIRE_RUNNER_IMAGE_PIN}" == "true" ]]; then' in block
     inject_index = block.index("--image-ref")
     check_index = block.index("--check")
     assert inject_index < check_index
@@ -3990,8 +3992,28 @@ def test_macos_workflow_declares_and_passes_the_runner_image_ref() -> None:
 
     build = workflow["jobs"]["build"]
     assert build["env"]["RUNNER_IMAGE_REF"] == "${{ inputs.runner_image_ref }}"
+    assert build["env"]["REQUIRE_RUNNER_IMAGE_PIN"] == "${{ inputs.require_runner_image_pin }}"
     step = next(step for step in build["steps"] if step.get("name") == "Build genuine native bundle")
     run = step["run"]
-    assert 'scripts/macos/build-native-bundle.sh "$VERSION_NUM" "$PWD/build" "$MACOS_ARCH" "$RUNNER_IMAGE_REF"' in run
+    assert 'scripts/macos/build-native-bundle.sh "$VERSION_NUM" "$PWD/build" "$MACOS_ARCH" "$RUNNER_IMAGE_REF" "$REQUIRE_RUNNER_IMAGE_PIN"' in run
     assert "inject_bundled_runner_image_ref.py" in run
     assert "Contents/Resources/bundle/backend/src/farna/db/bundled_runner_template.py" in run
+
+
+def test_macos_direct_dispatch_does_not_hit_the_placeholder_gate_by_default() -> None:
+    """FAR-3045: a manual rehearsal publishes no runner image, so it opts out.
+
+    Release callers keep the fail-closed default; only the documented manual
+    dispatch defaults to no pin gate. Supplying a real ``runner_image_ref`` on a
+    dispatch still injects it (the injection itself is unconditional on the
+    argument being present).
+    """
+    workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "macos-installer.yml").read_text(encoding="utf-8"))
+    triggers = workflow.get("on", workflow.get(True))
+
+    assert triggers["workflow_call"]["inputs"]["require_runner_image_pin"]["default"] is True
+    assert triggers["workflow_dispatch"]["inputs"]["require_runner_image_pin"]["default"] is False
+
+    build_run = next(step for step in workflow["jobs"]["build"]["steps"] if step.get("name") == "Build genuine native bundle")["run"]
+    assert 'if [[ "$REQUIRE_RUNNER_IMAGE_PIN" == "true" ]]; then' in build_run
+    assert build_run.index('if [[ "$REQUIRE_RUNNER_IMAGE_PIN" == "true" ]]; then') < build_run.index("--check")

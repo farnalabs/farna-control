@@ -17,6 +17,9 @@ MACOS_ARCH=${3:-arm64}
 # template before packaging. Empty is allowed here so a direct/manual build can
 # run the fail-closed check below against the committed value instead.
 RUNNER_IMAGE_REF=${4:-}
+# FAR-3045: release builds keep this true. A manual rehearsal that publishes no
+# runner image passes false so the committed placeholder does not fail it.
+REQUIRE_RUNNER_IMAGE_PIN=${5:-true}
 case "${MACOS_ARCH}" in
   arm64) PBS_ARCH=aarch64; PBS_MACHO_ARCH=arm64 ;;
   x86_64) PBS_ARCH=x86_64; PBS_MACHO_ARCH=x86_64 ;;
@@ -239,9 +242,11 @@ if [[ -n "${RUNNER_IMAGE_REF}" ]]; then
     --template "${BUNDLED_RUNNER_TEMPLATE}" \
     --image-ref "${RUNNER_IMAGE_REF}"
 fi
-python3 "${ROOT_DIR}/scripts/inject_bundled_runner_image_ref.py" \
-  --template "${BUNDLED_RUNNER_TEMPLATE}" \
-  --check
+if [[ "${REQUIRE_RUNNER_IMAGE_PIN}" == "true" ]]; then
+  python3 "${ROOT_DIR}/scripts/inject_bundled_runner_image_ref.py" \
+    --template "${BUNDLED_RUNNER_TEMPLATE}" \
+    --check
+fi
 # END bundled_runner_image_ref_gate
 # Keep Alembic's config beside the bundled backend source. The app starts from
 # launchd's data directory, so the relative script_location in alembic.ini must
