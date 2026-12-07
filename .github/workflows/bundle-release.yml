@@ -22,6 +22,16 @@ on:
         description: "Git ref to build from (the RC tag for cut/recut; main for a dry-run)"
         type: string
         required: true
+      runner_image_ref:
+        description: "Pinned ghcr.io/farnalabs/farna-control/runner-opencode@sha256:<64 hex> to bake into the bundled runner template."
+        type: string
+        required: false
+        default: ""
+      require_runner_image_pin:
+        description: "Fail the bundle build when the bundled runner image reference is still the all-zero placeholder. Release builds keep this true; a dry-run rehearsal may opt out."
+        type: boolean
+        required: false
+        default: true
     secrets:
       BUNDLE_MANIFEST_SIGNING_KEY:
         required: true
@@ -602,6 +612,9 @@ jobs:
 
       - name: Stage backend into the bundle
         working-directory: backend
+        env:
+          RUNNER_IMAGE_REF: ${{ inputs.runner_image_ref }}
+          REQUIRE_RUNNER_IMAGE_PIN: ${{ inputs.require_runner_image_pin }}
         run: |
           set -euo pipefail
           # Keep the global --no-build supply-chain boundary. These three IBM
@@ -614,7 +627,10 @@ jobs:
           setuptools==84.2.1 --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
           EOF
 
-          uv sync --frozen --no-dev --no-build \
+          # FAR-3045: `docker` is an optional extra. Without it the bundled app
+          # cannot import aiodocker and a native install with Docker reachable
+          # degrades runner_workspace_reconcile with "No module named 'aiodocker'".
+          uv sync --frozen --no-dev --no-build --extra docker \
             --no-install-package ibm-cos-sdk \
             --no-install-package ibm-cos-sdk-core \
             --no-install-package ibm-cos-sdk-s3transfer
@@ -631,6 +647,30 @@ jobs:
           cp -a src "$BUNDLE/backend/src"
           cp pyproject.toml uv.lock alembic.ini "$BUNDLE/backend/"
           cp -a .venv "$BUNDLE/backend/.venv"
+
+          # FAR-3045: the bundle is built from a tag/ref, so it does not carry
+          # the release-unified.yml in-checkout rewrite. Inject the release's
+          # pinned runner-opencode digest into the PACKAGED copy, then fail
+          # closed if it is still the all-zero placeholder. A rehearsal may set
+          # require_runner_image_pin=false, but a release build never does.
+          BUNDLED_RUNNER_TEMPLATE="$BUNDLE/backend/src/farna/db/bundled_runner_template.py"
+          if [ -n "${RUNNER_IMAGE_REF:-}" ]; then
+            python3 ../scripts/inject_bundled_runner_image_ref.py \
+              --template "$BUNDLED_RUNNER_TEMPLATE" \
+              --image-ref "$RUNNER_IMAGE_REF"
+          fi
+          if [ "${REQUIRE_RUNNER_IMAGE_PIN:-true}" = "true" ]; then
+            python3 ../scripts/inject_bundled_runner_image_ref.py \
+              --template "$BUNDLED_RUNNER_TEMPLATE" \
+              --check
+          fi
+
+          # FAR-3045: prove the optional Docker client is importable from the
+          # bundled runtime. Use the bundle's own interpreter plus the venv
+          # site-packages so the check does not depend on the venv's build-time
+          # pyvenv.cfg after relocation.
+          PYTHONPATH="$BUNDLE/backend/.venv/lib/python3.12/site-packages" \
+            "$BUNDLE/runtime/bin/python3" -B -c 'import aiodocker'
 
           # FAR-3008: a uv venv's bin/python is an ABSOLUTE symlink into
           # UV_PYTHON_INSTALL_DIR on the build runner (for example

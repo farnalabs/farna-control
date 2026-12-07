@@ -1,0 +1,67 @@
+"""FAR-3045: the cut hands the real pinned runner image to every native bundle.
+
+The native bundles are built from a tag/ref, so the release job's in-checkout
+rewrite of ``BUNDLED_RUNNER_IMAGE_REF`` never reaches them. These contract tests
+pin the wiring that closes that gap: the cut resolves and exports the full
+``ghcr.io/...@sha256:<digest>`` reference, both native bundle call sites receive
+it, and the dry-run rehearsal (which publishes no runner image) explicitly opts
+out of the fail-closed pin gate.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release-unified.yml"
+_RESUME_IMAGES_STEP = "Reuse the existing RC images after proving them (resume only)"
+
+
+def _release_workflow() -> dict[str, Any]:
+    parsed = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    assert isinstance(parsed, dict)
+    return parsed
+
+
+def _step(workflow: dict[str, Any], job_name: str, step_name: str) -> dict[str, Any]:
+    steps = workflow["jobs"][job_name]["steps"]
+    matches = [step for step in steps if step.get("name") == step_name]
+    assert len(matches) == 1, f"expected exactly one {step_name!r} step in {job_name}"
+    return dict(matches[0])
+
+
+def test_release_exports_the_full_runner_image_ref_for_native_bundles() -> None:
+    workflow = _release_workflow()
+    release = workflow["jobs"]["release"]
+    assert release["outputs"]["runner_image_ref"] == ("${{ steps.publish_runner_image.outputs.runner_image_ref || steps.resume_images.outputs.runner_image_ref || steps.retag_images.outputs.runner_image_ref }}")
+
+    publish_runner = _step(workflow, "release", "Publish runner image and bake its digest")
+    assert 'echo "runner_image_ref=$SHIPPED_REF" >> "$GITHUB_OUTPUT"' in publish_runner["run"]
+    assert "scripts/inject_bundled_runner_image_ref.py" in publish_runner["run"]
+    assert "scripts/check_released_runner_image_ref.py" in publish_runner["run"]
+
+    # A resume never rebuilds the runner image, so it must export the ref it
+    # proved instead.
+    reuse = _step(workflow, "release", _RESUME_IMAGES_STEP)
+    assert 'echo "runner_image_ref=ghcr.io/$image_name@$digest" >> "$GITHUB_OUTPUT"' in reuse["run"]
+
+
+def test_native_bundle_callers_pass_the_pinned_runner_image_ref() -> None:
+    workflow = _release_workflow()
+
+    bundle = workflow["jobs"]["bundle"]
+    assert bundle["with"]["runner_image_ref"] == "${{ needs.release.outputs.runner_image_ref }}"
+    # The release path keeps the fail-closed pin gate (the default true).
+
+    macos = workflow["jobs"]["macos-installer"]
+    assert macos["with"]["runner_image_ref"] == "${{ needs.release.outputs.runner_image_ref }}"
+
+
+def test_dry_run_bundle_explicitly_opts_out_of_the_runner_pin_gate() -> None:
+    workflow = _release_workflow()
+    job = workflow["jobs"]["dry-run-bundle"]
+    assert job["with"]["require_runner_image_pin"] is False
+    assert "runner_image_ref" not in job["with"]

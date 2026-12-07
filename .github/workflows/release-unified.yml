@@ -1077,6 +1077,11 @@ jobs:
       # resolved target (a pin or origin/main).
       rc_tag: v${{ inputs.version }}-dry-run
       ref: ${{ needs.resolve-target.outputs.target_sha }}
+      # A rehearsal builds from main, where the committed template is still the
+      # placeholder and no runner image is published. It is not a release
+      # artifact, so it explicitly opts out of the pin gate; the cut/recut
+      # callers below always pass the real pinned reference.
+      require_runner_image_pin: false
     secrets:
       BUNDLE_MANIFEST_SIGNING_KEY: ${{ secrets.BUNDLE_MANIFEST_SIGNING_KEY }}
       GH_TOKEN: ${{ github.token }}
@@ -1136,6 +1141,10 @@ jobs:
       # FAR-2853 publishes the runner separately before the remaining images;
       # resume reuses its proven digest and promote resolves the GA digest.
       runner_opencode_digest: ${{ steps.publish_runner_image.outputs.runner_opencode_digest || steps.resume_images.outputs.runner_opencode_digest || steps.retag_images.outputs.runner_opencode_digest }}
+      # FAR-3045: the full pinned reference the native bundles bake into their
+      # packaged Bundled Runner template. Empty on a dry-run (no release job),
+      # which is why the rehearsal caller opts out of the pin gate.
+      runner_image_ref: ${{ steps.publish_runner_image.outputs.runner_image_ref || steps.resume_images.outputs.runner_image_ref || steps.retag_images.outputs.runner_image_ref }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -2987,24 +2996,15 @@ jobs:
 
           # Build-time injection into THIS checkout only. The released image
           # bakes the real pinned digest; origin/main keeps the placeholder
-          # default (nothing is committed or pushed back).
+          # default (nothing is committed or pushed back). The helper owns the
+          # same regex/validation as the release gate below, so a native bundle
+          # built later from a tag can reuse it without drifting.
           TEMPLATE_FILE="backend/src/farna/db/bundled_runner_template.py"
           SHIPPED_REF="ghcr.io/$RUNNER_IMAGE_NAME@$RUNNER_DIGEST"
-          python3 - "$TEMPLATE_FILE" "$SHIPPED_REF" <<'PY'
-          import pathlib
-          import re
-          import sys
-
-          path = pathlib.Path(sys.argv[1])
-          shipped = sys.argv[2]
-          source = path.read_text(encoding="utf-8")
-          pattern = re.compile(r'(?m)^BUNDLED_RUNNER_IMAGE_REF\s*=\s*"[^"]*"')
-          new_source, count = pattern.subn(f'BUNDLED_RUNNER_IMAGE_REF = "{shipped}"', source)
-          if count != 1:
-              raise SystemExit(f"FAR-2853: expected exactly one BUNDLED_RUNNER_IMAGE_REF assignment in {path}, found {count}")
-          path.write_text(new_source, encoding="utf-8")
-          print(f"Injected BUNDLED_RUNNER_IMAGE_REF={shipped}")
-          PY
+          python3 scripts/inject_bundled_runner_image_ref.py \
+            --template "$TEMPLATE_FILE" \
+            --image-ref "$SHIPPED_REF"
+          echo "runner_image_ref=$SHIPPED_REF" >> "$GITHUB_OUTPUT"
 
           # Release gate: refuse to build/publish the all-in-one and backend
           # images if the shipped reference is still the placeholder, is not a
@@ -3199,6 +3199,9 @@ jobs:
               exit 1
             fi
             echo "${output_name}=${digest}" >> "$GITHUB_OUTPUT"
+            if [ "$img" = "runner-opencode" ]; then
+              echo "runner_image_ref=ghcr.io/$image_name@$digest" >> "$GITHUB_OUTPUT"
+            fi
             echo "Reused $img: ${subject} (attestation verified)"
           done
 
@@ -3331,6 +3334,9 @@ jobs:
               exit 1
             fi
             echo "${output_name}=${digest}" >> "$GITHUB_OUTPUT"
+            if [ "$img" = "runner-opencode" ]; then
+              echo "runner_image_ref=ghcr.io/$image_name@$digest" >> "$GITHUB_OUTPUT"
+            fi
             echo "$img=ghcr.io/$image_name@$digest"
           done
 
@@ -3922,6 +3928,7 @@ jobs:
       version: ${{ inputs.version }}
       rc_tag: ${{ needs.release.outputs.rc_tag }}
       ref: ${{ needs.release.outputs.rc_tag }}
+      runner_image_ref: ${{ needs.release.outputs.runner_image_ref }}
     secrets:
       BUNDLE_MANIFEST_SIGNING_KEY: ${{ secrets.BUNDLE_MANIFEST_SIGNING_KEY }}
       GH_TOKEN: ${{ github.token }}
@@ -4029,6 +4036,7 @@ jobs:
       ref: ${{ needs.release.outputs.rc_tag }}
       mode: ${{ inputs.mode }}
       architecture: ${{ matrix.architecture }}
+      runner_image_ref: ${{ needs.release.outputs.runner_image_ref }}
     secrets: inherit
 
 

@@ -13,6 +13,10 @@ export PYTHONDONTWRITEBYTECODE=1
 VERSION=${1:?version required}
 BUILD_ROOT=${2:?build root required}
 MACOS_ARCH=${3:-arm64}
+# FAR-3045: the release's pinned runner-opencode digest, baked into the bundled
+# template before packaging. Empty is allowed here so a direct/manual build can
+# run the fail-closed check below against the committed value instead.
+RUNNER_IMAGE_REF=${4:-}
 case "${MACOS_ARCH}" in
   arm64) PBS_ARCH=aarch64; PBS_MACHO_ARCH=arm64 ;;
   x86_64) PBS_ARCH=x86_64; PBS_MACHO_ARCH=x86_64 ;;
@@ -222,6 +226,23 @@ cp -a "${ROOT_DIR}/backend/src" "${BUNDLE_ROOT}/backend/src"
 cp "${ROOT_DIR}/backend/alembic.ini" "${ROOT_DIR}/backend/pyproject.toml" "${ROOT_DIR}/backend/uv.lock" "${BUNDLE_ROOT}/backend/"
 [[ -f "${BUNDLE_ROOT}/backend/alembic.ini" ]]
 [[ -d "${BUNDLE_ROOT}/backend/src/farna/db/migrations" ]]
+# BEGIN bundled_runner_image_ref_gate
+# FAR-3045: the native bundle is built from a tag, so it does not carry the
+# release-unified.yml in-checkout rewrite. Inject the release's pinned
+# runner-opencode digest here (validated with the release gate's rules), then
+# fail CLOSED if the packaged copy still carries the all-zero placeholder. This
+# is the same failure a real 0.4.4 macOS install hit: a working Docker engine
+# with a placeholder image_ref cannot dispatch the Bundled Runner.
+BUNDLED_RUNNER_TEMPLATE="${BUNDLE_ROOT}/backend/src/farna/db/bundled_runner_template.py"
+if [[ -n "${RUNNER_IMAGE_REF}" ]]; then
+  python3 "${ROOT_DIR}/scripts/inject_bundled_runner_image_ref.py" \
+    --template "${BUNDLED_RUNNER_TEMPLATE}" \
+    --image-ref "${RUNNER_IMAGE_REF}"
+fi
+python3 "${ROOT_DIR}/scripts/inject_bundled_runner_image_ref.py" \
+  --template "${BUNDLED_RUNNER_TEMPLATE}" \
+  --check
+# END bundled_runner_image_ref_gate
 # Keep Alembic's config beside the bundled backend source. The app starts from
 # launchd's data directory, so the relative script_location in alembic.ini must
 # be resolved from this installed bundle rather than the build checkout.
@@ -229,7 +250,18 @@ cp "${ROOT_DIR}/backend/alembic.ini" "${ROOT_DIR}/backend/pyproject.toml" "${ROO
 # the developer venv. This keeps the signed app relocatable: venv entry points
 # and interpreter links resolve inside the app instead of to build-time paths.
 "${BUNDLE_ROOT}/runtime/bin/python3.12" -B -m venv --copies "${BUNDLE_ROOT}/backend/.venv"
-uv sync --frozen --no-dev --no-install-project --project "${BUNDLE_ROOT}/backend" --python "${BUNDLE_ROOT}/backend/.venv/bin/python"
+uv sync --frozen --no-dev --extra docker --no-install-project --project "${BUNDLE_ROOT}/backend" --python "${BUNDLE_ROOT}/backend/.venv/bin/python"
+# FAR-3045: prove the optional Docker client is actually importable from the
+# bundled runtime, not merely present in the lockfile. `docker` is an optional
+# extra; without it a native install with Docker reachable degrades
+# runner_workspace_reconcile with "No module named 'aiodocker'". Run the
+# bundle's own interpreter with the venv site-packages so this does not depend
+# on the venv's build-time pyvenv.cfg after the app is relocated.
+if ! PYTHONPATH="${BUNDLE_ROOT}/backend/.venv/lib/python3.12/site-packages" \
+  "${BUNDLE_ROOT}/runtime/bin/python3" -B -c 'import aiodocker'; then
+  echo "::error::the bundled runtime cannot import aiodocker; the 'docker' extra was not installed, so a native install with Docker running would report runner_workspace_reconcile degraded" >&2
+  exit 1
+fi
 # The native launcher starts the bundled interpreter directly. Its child
 # supervisor processes deliberately receive an allowlisted environment that
 # excludes PYTHONPATH, so make the application source importable without an

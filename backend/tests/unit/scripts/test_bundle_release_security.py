@@ -654,3 +654,30 @@ def test_bundle_ibm_install_is_executable_and_provenance_verified() -> None:
             "for name in packages)"
         )
         _run_python_probe(python, present_code, site_packages, project, deadline, env)
+
+
+def test_bundle_ships_the_optional_docker_client() -> None:
+    """FAR-3045: the Linux bundle venv must include and verify ``aiodocker``.
+
+    A native install with Docker running degraded runner_workspace_reconcile
+    with "No module named 'aiodocker'" because the bundle sync omitted the
+    optional ``docker`` extra.
+    """
+    text = _workflow_text()
+    sync_blocks = _workflow_sync_blocks(text)
+    assert len(sync_blocks) == 1
+    assert "--extra docker" in sync_blocks[0]
+    assert "import aiodocker" in text
+    assert "inject_bundled_runner_image_ref.py" in text
+
+
+def test_bundle_declares_the_runner_image_pin_inputs() -> None:
+    """FAR-3045: the reusable bundle workflow accepts and gates a real pin."""
+    workflow = yaml.safe_load(_workflow_text())
+    inputs = workflow[True]["workflow_call"]["inputs"]
+    assert inputs["runner_image_ref"]["required"] is False
+    assert not inputs["runner_image_ref"]["default"]
+    assert inputs["require_runner_image_pin"]["default"] is True
+    step = next(step for step in workflow["jobs"]["bundle"]["steps"] if step.get("name") == "Stage backend into the bundle")
+    assert step["env"]["RUNNER_IMAGE_REF"] == "${{ inputs.runner_image_ref }}"
+    assert step["env"]["REQUIRE_RUNNER_IMAGE_PIN"] == "${{ inputs.require_runner_image_pin }}"

@@ -18,6 +18,11 @@ on:
       architecture:
         type: string
         default: arm64
+      runner_image_ref:
+        description: "Pinned ghcr.io/farnalabs/farna-control/runner-opencode@sha256:<64 hex> to bake into the bundled runner template. Required for a real native build; the build fails closed on the all-zero placeholder."
+        type: string
+        required: false
+        default: ""
     secrets:
       MACOS_DEVELOPER_ID_CERTIFICATE_P12:
         required: false
@@ -76,6 +81,11 @@ on:
         type: boolean
         required: true
         default: false
+      runner_image_ref:
+        description: "Pinned ghcr.io/farnalabs/farna-control/runner-opencode@sha256:<64 hex> to bake into the bundled runner template. Required when build_native is true; the build fails closed on the all-zero placeholder."
+        type: string
+        required: false
+        default: ""
 
 # A manual dispatch is an independent rehearsal, so it gets its own group
 # (run id). Release callers keep the per-version group so a cut/recut for the
@@ -196,6 +206,7 @@ jobs:
       RC_TAG: ${{ needs.normalize-inputs.outputs.rc_tag }}
       MACOS_ARCH: ${{ needs.normalize-inputs.outputs.architecture }}
       RUN_NATIVE_BUILD: ${{ needs.normalize-inputs.outputs.run_native_build }}
+      RUNNER_IMAGE_REF: ${{ inputs.runner_image_ref }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -337,9 +348,15 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf build
-           scripts/macos/build-native-bundle.sh "$VERSION_NUM" "$PWD/build" "$MACOS_ARCH"
+           scripts/macos/build-native-bundle.sh "$VERSION_NUM" "$PWD/build" "$MACOS_ARCH" "$RUNNER_IMAGE_REF"
           APP="build/FarnaControl.app"
           test -x "$APP/Contents/MacOS/FarnaControl"
+          # FAR-3045: the packaged copy - not the build checkout - is what a
+          # user installs. Fail closed if it still carries the placeholder
+          # runner image, whatever the injection step did.
+          python3 scripts/inject_bundled_runner_image_ref.py \
+            --template "$APP/Contents/Resources/bundle/backend/src/farna/db/bundled_runner_template.py" \
+            --check
           file "$APP/Contents/MacOS/FarnaControl" | grep -E "Mach-O 64-bit executable $MACOS_ARCH"
           otool -L "$APP/Contents/MacOS/FarnaControl"
           RUNTIME="$APP/Contents/Resources/bundle/runtime/bin/python3"
