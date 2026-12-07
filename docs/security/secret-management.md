@@ -6,11 +6,11 @@ Farna Control supports three backends for secret storage, configured via the `FA
 
 | Backend | Env Value | Description |
 |---------|-----------|-------------|
-| Fernet (default) | `fernet` | Encrypted at rest in the database using `FERNET_KEY`. Fernet symmetric encryption (AES-128-CBC + HMAC-SHA256). The key must be a URL-safe base64 string that decodes to exactly 32 bytes (a 44-character value), as produced by `Fernet.generate_key()`. |
+| Fernet (default) | `fernet` | Encrypted at rest in the database using `FERNET_KEY`. Fernet symmetric encryption (AES-128-CBC + HMAC-SHA256). The key must be base64 that decodes to exactly 32 bytes; a standard-alphabet value (`openssl rand -base64 32`, containing `+` or `/`) is canonicalised to urlsafe base64 at every Fernet-construction seam, so it is accepted alongside a `Fernet.generate_key()` value. |
 | HashiCorp Vault | `vault` | KV v2 secrets engine via `hvac`. Configured via `VAULT_ADDR`, `VAULT_TOKEN` or `VAULT_ROLE_ID`+`VAULT_SECRET_ID`. |
 | AWS Secrets Manager | `aws` | Managed via `boto3`. IAM role or access key determines access. |
 
-At startup, Farna Control reads `SECRET_KEY` (for JWT signing, minimum 32 bytes) and `FERNET_KEY` (for Fernet encryption, at least 32 bytes). The application refuses to start if either is absent or insufficient. Note that the startup check only enforces a minimum length; Fernet itself additionally requires the key to decode to exactly 32 bytes, so always generate `FERNET_KEY` with `Fernet.generate_key()` rather than supplying an arbitrary string.
+At startup, Farna Control reads `SECRET_KEY` (for JWT signing, minimum 32 bytes) and `FERNET_KEY` (for Fernet encryption, at least 32 bytes). The application refuses to start if either is absent or insufficient. The startup check enforces a minimum length; a `FERNET_KEY` that base64-decodes to exactly 32 bytes is canonicalised to urlsafe base64 before it reaches `Fernet`, so either `Fernet.generate_key()` or `openssl rand -base64 32` works. A value that does not decode to 32 bytes (for example a hex key) is left untouched and fails later at `Fernet()`.
 
 Connector credentials and webhook secrets are decrypted once per run into a run-scoped context object. Decrypted values **never** enter:
 

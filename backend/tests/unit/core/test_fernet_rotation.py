@@ -9,6 +9,7 @@ re_encrypt_str), every table-specific rotator, and the end-to-end
 rotate_all_encrypted_data orchestration.
 """
 
+import base64
 import json
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import ExitStack
@@ -767,6 +768,35 @@ class TestRotateAllEncryptedData:
         plaintext = b"roundtrip"
         ct = captured["old_fernet"][0].encrypt(plaintext)
         assert Fernet(old_key.encode()).decrypt(ct) == plaintext
+
+    @pytest.mark.asyncio
+    async def test_standard_base64_keys_are_canonicalised(self) -> None:
+        """A standard-base64 key (openssl rand -base64 32) decrypts existing data.
+
+        ``cryptography>=51`` rejects standard base64 at ``Fernet()``. The rotation
+        must canonicalise both keys to the equivalent urlsafe form; the decoded
+        bytes are unchanged, so a token encrypted with the urlsafe key decrypts.
+        """
+        raw = b"\xfb\xff\xbf" * 10 + b"\x01\x02"
+        standard = base64.b64encode(raw).decode("ascii")
+        urlsafe = base64.urlsafe_b64encode(raw).decode("ascii")
+        assert "+" in standard or "/" in standard
+        captured: dict[str, Fernet] = {}
+
+        def _make_rotator() -> Callable[[Any, Fernet, Fernet | None], Awaitable[int]]:
+            async def rotator(_session: Any, new_fernet: Fernet, _old_fernet: Fernet | None, **_kwargs: Any) -> int:
+                captured["new_fernet"] = new_fernet
+                return 0
+
+            return rotator
+
+        rotators = {table: _make_rotator() for table in self._TABLES}
+        with ExitStack() as stack:
+            self._enter_rotator_patches(stack, rotators)
+            await rotate_all_encrypted_data(_make_session(), standard, old_key=standard)
+
+        ct = Fernet(urlsafe.encode()).encrypt(b"roundtrip")
+        assert captured["new_fernet"].decrypt(ct) == b"roundtrip"
 
     @pytest.mark.asyncio
     async def test_invalid_new_key_raises_before_any_rotator(self) -> None:

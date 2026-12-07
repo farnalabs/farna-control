@@ -1,5 +1,3 @@
-import base64
-import binascii
 import logging
 import os
 import socket
@@ -14,40 +12,13 @@ from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, InitSettingsSource, PydanticBaseSettingsSource
 
 from farna.db.url_utils import fix_database_url
+from farna.fernet_key import canonicalise_fernet_key
 
 _log = logging.getLogger(__name__)
 
 _MIN_KEY_LEN = 32
 _POSTGRES_ASYNC_PREFIX = "postgresql+asyncpg://"
 _SQLITE_SCHEME_PREFIX = "sqlite"
-
-
-def _canonicalise_fernet_key(value: str) -> str:
-    """Return a Fernet key in canonical urlsafe base64, or ``value`` unchanged.
-
-    A Fernet key must base64-decode to exactly 32 bytes, but the encoding of
-    those bytes is not unique. ``openssl rand -base64 32`` (the command our docs
-    recommend) emits STANDARD base64, whose ``+`` and ``/`` characters are not in
-    the urlsafe alphabet; a key can also carry non-canonical padding. Older
-    ``cryptography`` releases accepted all of these because they decoded
-    leniently, while ``cryptography>=51`` validates the key strictly as urlsafe
-    base64 and rejects them — a key that worked for years would fail at
-    ``Fernet()`` after a dependency bump.
-
-    Re-encode any value that decodes to 32 bytes into the canonical urlsafe form
-    so every dialect of a valid key is accepted identically on every
-    ``cryptography`` version. The decoded bytes are unchanged, so already-encrypted
-    ciphertext still decrypts. A value that is not 32 base64-decoded bytes is
-    returned untouched (it is not a key this normalisation understands; the
-    downstream consumer surfaces its own error, exactly as before).
-    """
-    try:
-        raw = base64.b64decode(value, altchars=b"-_", validate=False)
-    except (binascii.Error, ValueError):
-        return value
-    if len(raw) != 32:
-        return value
-    return base64.urlsafe_b64encode(raw).decode("ascii")
 
 
 def _dsn_backend(url: str, *, setting: str) -> str:
@@ -1369,14 +1340,14 @@ class Settings(BaseSettings):
     def _fernet_key_is_strong(cls, v: str) -> str:
         if len(v.encode()) < _MIN_KEY_LEN:
             raise ValueError(f"FERNET_KEY must be at least {_MIN_KEY_LEN} bytes; got {len(v.encode())}")
-        return _canonicalise_fernet_key(v)
+        return canonicalise_fernet_key(v)
 
     @field_validator("fernet_key_old")
     @classmethod
     def _fernet_key_old_is_strong_if_set(cls, v: str) -> str:
         if v and len(v.encode()) < _MIN_KEY_LEN:
             raise ValueError(f"FERNET_KEY_OLD must be at least {_MIN_KEY_LEN} bytes; got {len(v.encode())}")
-        return _canonicalise_fernet_key(v) if v else v
+        return canonicalise_fernet_key(v) if v else v
 
     @field_validator("cors_origins")
     @classmethod

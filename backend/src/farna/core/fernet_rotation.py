@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.auth.secret_storage import _is_complete_fernet_token, is_encrypted_secret
 from farna.core.secret_patterns import TRIGGER_CONFIG_SECRET_KEYS
+from farna.fernet_key import canonicalise_fernet_key
 
 _log = logging.getLogger(__name__)
 
@@ -396,8 +397,8 @@ async def rotate_all_encrypted_data(
         A ``RotationResult`` with per-table counts.
 
     """
-    new_fernet = Fernet(new_key.encode())
-    old_fernet = Fernet(old_key.encode()) if old_key else None
+    new_fernet = Fernet(canonicalise_fernet_key(new_key).encode())
+    old_fernet = Fernet(canonicalise_fernet_key(old_key).encode()) if old_key else None
 
     # Ordered: secrets first (most critical), then connectors/backends,
     # then notifications, then triggers, then observability, then checkpoints.
