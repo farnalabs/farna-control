@@ -196,10 +196,13 @@ class TestSelectRuns:
     async def test_explicit_run_ids_override_ref_selection(self, engine: AsyncEngine) -> None:
         await _seed(engine)
         async with AsyncSession(engine, expire_on_commit=False) as session:
-            records = await collect_release_records(session, org_id=_ORG_ID, tickets=[], explicit_run_ids=[_RUN_2], now=_NOW)
+            records = await collect_release_records(session, org_id=_ORG_ID, tickets=["FAR-101", "FAR-102"], explicit_run_ids=[_RUN_2], now=_NOW)
 
         assert [run.run_id for run in records.runs] == [str(_RUN_2)]
         assert not records.matched_tickets
+        assert not records.unmatched_tickets
+        assert any(gap.signal == "run_id_override" for gap in records.gaps)
+        assert not any(gap.signal == "unlinked_tickets" for gap in records.gaps)
 
     async def test_an_unmatched_ticket_is_recorded_as_a_gap(self, engine: AsyncEngine) -> None:
         await _seed(engine)
@@ -209,6 +212,17 @@ class TestSelectRuns:
         assert records.unmatched_tickets == ("FAR-500",)
         assert any(gap.signal == "unlinked_tickets" for gap in records.gaps)
         assert any(gap.signal == "release_runs" for gap in records.gaps)
+
+    async def test_explicit_override_replaces_the_unlinked_ticket_gap(self, engine: AsyncEngine) -> None:
+        await _seed(engine)
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            normal = await collect_release_records(session, org_id=_ORG_ID, tickets=["FAR-500"], now=_NOW)
+            explicit = await collect_release_records(session, org_id=_ORG_ID, tickets=["FAR-500"], explicit_run_ids=[_RUN_2], now=_NOW)
+
+        assert any(gap.signal == "unlinked_tickets" for gap in normal.gaps)
+        assert not any(gap.signal == "unlinked_tickets" for gap in explicit.gaps)
+        assert any(gap.signal == "run_id_override" for gap in explicit.gaps)
+        assert not explicit.unmatched_tickets
 
 
 class TestEvalOutcomes:

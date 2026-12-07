@@ -38,9 +38,12 @@ farna-control release-evidence build \
 
 - **Runs** — the runs whose `work_item_refs` name a ticket extracted from the
   commits in the range. `--run-id` (repeatable) overrides ref-based selection for
-  the rare run whose refs predate work-item tracking. Each run is referenced by
-  `run_id`, `run_number`, `status` and `record_sha256` (the digest of its
-  `run-record.json` bytes), plus the refs that tied it to the release.
+  the rare run whose refs predate work-item tracking; because that is an explicit
+  caller choice, it bypasses ticket-to-run linking and the manifest records a
+  single `run_id_override` note saying so (not an `unlinked_tickets` gap). Each
+  run is referenced by `run_id`, `run_number`, `status` and `record_sha256` (the
+  digest of its `run-record.json` bytes), plus the refs that tied it to the
+  release.
 - **Evaluations** — the `eval_results` recorded against those runs, with their
   outcome (`pass` / `fail` / `error`).
 - **Skipped checks** — every seam-scoped guardrail coverage statement on each run
@@ -65,6 +68,12 @@ or the key file the native launcher mints
 2. A run is in scope when one of its `work_item_refs` names one of those
    tickets. A ticket with no matching run is recorded as a gap
    (`unlinked_tickets`), never dropped silently.
+
+An explicit `--run-id` selection is the one exception: the caller chose the
+runs, so the range tickets are not expected to be linked to a run. The manifest
+records one `run_id_override` note explaining that linking was bypassed, rather
+than reporting every range ticket as unlinked. Without `--run-id`, the normal
+ref-based selection and its `unlinked_tickets` gaps are unchanged.
 
 Because the manifest names the exact commit SHAs it covers, the same range
 always yields the same ticket and run set.
@@ -99,6 +108,7 @@ might expect is genuinely **not recorded**, the manifest says so in
 | Code-host CI check results or skipped tests | **No** — they live in the code host, not Farna Control. Reported as `ci_checks`. |
 | Seam coverage on a legacy run (column NULL) | **No** — reported per run as a `seam_coverage` gap. |
 | Signer authorship when no signer email is supplied | **No** — reported as `signer_authorship`. |
+| Ticket-to-run linking when `--run-id` is used | **Bypassed by the explicit selection** — reported as one `run_id_override` note, not as unlinked tickets. |
 
 The manifest proves authorship and integrity of the recorded release statement
 and its link to the signed run records. It does not prove the recorded facts are

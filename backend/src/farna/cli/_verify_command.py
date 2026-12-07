@@ -11,20 +11,11 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
 import click
 
-__all__ = ["VerificationResult", "run_verify_command"]
-
-
-class VerificationResult(Protocol):
-    """The interface both offline verification results share."""
-
-    @property
-    def valid(self) -> bool: ...
-
-    def to_dict(self) -> dict[str, Any]: ...
+__all__ = ["run_verify_command"]
 
 
 def _read_json_object(path: Path, label: str) -> dict[str, Any]:
@@ -51,7 +42,7 @@ def run_verify_command(
     public_key_path: Path,
     as_json: bool,
     artefact_label: str,
-    verifier: Callable[[dict[str, Any], str], VerificationResult],
+    verifier: Callable[[dict[str, Any], str], Any],
     formatter: Callable[[Any], str],
 ) -> None:
     """Read, verify and report one offline artefact; exit 0 when valid, 1 otherwise."""

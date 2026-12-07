@@ -93,7 +93,7 @@ def release_evidence() -> None:
 @click.option("--to-ref", required=True, help="Range end (tag or commit, inclusive).")
 @click.option("--organisation-id", required=True, help="Organisation whose records the manifest covers.")
 @click.option("--database-url", default=None, help="Database URL (default: the configured instance database).")
-@click.option("--run-id", "run_ids", multiple=True, help="Explicit run id to include (repeatable); overrides ref-based selection.")
+@click.option("--run-id", "run_ids", multiple=True, help="Explicit run id to include (repeatable); overrides ref-based selection and bypasses ticket-to-run linking (recorded as a run_id_override note).")
 @click.option("--signer", required=True, help="Identity of the person signing the release.")
 @click.option("--signer-email", "signer_emails", multiple=True, help="Signer email(s) used to record whether they authored a change in the window.")
 @click.option("--created-at", default=None, help="ISO-8601 creation timestamp (default: now).")

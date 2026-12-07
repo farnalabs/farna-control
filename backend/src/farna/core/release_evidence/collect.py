@@ -194,6 +194,31 @@ def _skipped_checks_and_gaps(runs: Sequence[Run]) -> tuple[list[SkippedCheck], l
     return skipped, gaps
 
 
+def _record_ticket_linkage(gaps: list[EvidenceGap], *, ticket_set: set[str], matched: set[str], explicit_override: bool) -> list[str]:
+    """Record the ticket-to-run linkage honestly; return the unmatched tickets.
+
+    Range-based selection links tickets to runs through ``work_item_refs``, so a
+    ticket no run carries is a real :class:`EvidenceGap`. An explicit
+    ``--run-id`` selection is a deliberate caller choice that BYPASSES that
+    linkage; reporting every range ticket as "unlinked" in that case would
+    misdescribe the selection. Emit one explicit ``run_id_override`` note
+    instead, so the manifest states what happened rather than implying runs are
+    missing.
+    """
+    if explicit_override:
+        gaps.append(
+            EvidenceGap(
+                "run_id_override",
+                "ticket-to-run linking is bypassed: the caller selected runs explicitly, so range tickets are not expected to be carried by a run's work-item refs.",
+            )
+        )
+        return []
+    unmatched = sorted(ticket_set - matched)
+    if unmatched:
+        gaps.append(EvidenceGap("unlinked_tickets", "no run carries a work-item ref for: " + ", ".join(unmatched)))
+    return unmatched
+
+
 async def collect_release_records(
     session: AsyncSession,
     *,
@@ -225,9 +250,7 @@ async def collect_release_records(
     eval_outcomes = await _load_eval_outcomes(session, org_id=org_id, run_ids=run_ids)
     skipped_checks, gaps = _skipped_checks_and_gaps([run for run, _refs in run_rows])
     gaps.extend([_GAP_EVAL_COVERAGE, _GAP_CI_CHECKS])
-    unmatched = sorted(ticket_set - matched)
-    if unmatched:
-        gaps.append(EvidenceGap("unlinked_tickets", "no run carries a work-item ref for: " + ", ".join(unmatched)))
+    unmatched = _record_ticket_linkage(gaps, ticket_set=ticket_set, matched=matched, explicit_override=bool(explicit_run_ids))
     if not runs:
         gaps.append(EvidenceGap("release_runs", "no run in the organisation matched the release range's tickets"))
     waivers = await _load_waivers(session, org_id=org_id, now=resolved_now)
