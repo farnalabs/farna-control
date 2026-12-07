@@ -147,14 +147,12 @@ def launcher_running(data_dir: Path) -> bool:
     uvicorn binds the socket (lifespan startup runs before ``create_server``), so
     a booting stack has no listening port but a LIVE lock holder. A port absent
     *now* is therefore only "not running" when no live launcher holds the lock
-    (FAR-3046). Mirrors ``doctor._probe_launcher_running``: the lock sibling of
-    the data dir names the holder.
+    (FAR-3046). Delegates to ``supervisor.launcher_is_running``: the lock
+    sibling of the data dir names the holder.
     """
-    from farna.launcher.supervisor import LOCK_SUFFIX, _pid_alive, _read_lock_holder
+    from farna.launcher.supervisor import launcher_is_running
 
-    lock_path = data_dir.parent / (data_dir.name + LOCK_SUFFIX)
-    holder = _read_lock_holder(lock_path)
-    return holder is not None and _pid_alive(holder.pid)
+    return launcher_is_running(data_dir)
 
 
 def _open_loopback(url: str, *, timeout: float) -> Any:

@@ -1645,12 +1645,9 @@ def _probe_listening_on(port: int) -> list[str]:
 
 
 def _probe_launcher_running(data_dir: Path) -> bool:
-    from farna.launcher.supervisor import LOCK_SUFFIX, _pid_alive, _read_lock_holder
+    from farna.launcher.supervisor import launcher_is_running
 
-    # Mirrors collect_status: the lock sibling of the data dir names the holder.
-    lock_path = data_dir.parent / (data_dir.name + LOCK_SUFFIX)
-    holder = _read_lock_holder(lock_path)
-    return holder is not None and _pid_alive(holder.pid)
+    return launcher_is_running(data_dir)
 
 
 def _probe_env_file_pinned() -> bool:

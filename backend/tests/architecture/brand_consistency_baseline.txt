@@ -556,7 +556,9 @@ backend/tests/unit/launcher/test_native_shim_env_contract.py	3
 # FAR-3046: the fixtures exercise the literal legacy `~/.local/share/modulo/data` path.
 backend/tests/unit/launcher/test_platform.py	4
 backend/tests/unit/launcher/test_runtime_config.py	3
-backend/tests/unit/launcher/test_service.py	30
+# FAR-3046: the legacy-unit migration tests reference the literal pre-rename
+# `modulo.service` systemd unit the installer retires — a real unit name, not brand copy.
+backend/tests/unit/launcher/test_service.py	31
 backend/tests/unit/launcher/test_supervisor.py	2
 backend/tests/unit/launcher/test_supervisor_platform.py	4
 backend/tests/unit/launcher/test_upgrade.py	18
@@ -625,6 +627,9 @@ backend/tests/unit/scripts/test_dispatch_with_retry_sh.py	1
 backend/tests/unit/scripts/test_fast_lane_classify.py	50
 backend/tests/unit/scripts/test_generate_sbom.py	4
 backend/tests/unit/scripts/test_install_activation_file.py	12
+# FAR-3046: the fixtures exercise the literal legacy `~/.local/share/modulo/data`
+# directory and the `legacy=True` branch that keeps it, for backward compatibility.
+backend/tests/unit/scripts/test_install_data_dir_far3046.py	6
 backend/tests/unit/scripts/test_install_manifest_verification.py	7
 backend/tests/unit/scripts/test_install_support_block.py	1
 backend/tests/unit/scripts/test_install_unreadable_cwd.py	6
