@@ -591,14 +591,14 @@ OpenTelemetry is disabled by default (`FARNA_CONTROL_TELEMETRY_ENABLED=false`). 
 enabled, configure the exporter:
 
 ```env
-OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
+OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
 FARNA_CONTROL_TELEMETRY_ENABLED=true
 ```
 
 **Security considerations:**
 - Do not send secrets or PII in span attributes. The backend explicitly
   excludes decrypted credentials and user tokens from span data.
-- If the OTel collector is on a different network, use gRPC with TLS.
+- If the OTel collector is on a different network, put an HTTPS reverse proxy in front of its HTTP receiver (4318). The shipped exporters are HTTP/protobuf; the collector's gRPC receiver on 4317 is not used by them.
 - See `docs/operations/network-egress.md` for telemetry egress details.
 
 ### 6.3 Log Retention
