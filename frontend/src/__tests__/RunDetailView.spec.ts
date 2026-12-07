@@ -687,6 +687,46 @@ describe('RunDetailView', () => {
     return wrapper
   }
 
+  it('does not render the configuration provenance block when the run output carries the bootstrapper fields', async () => {
+    const { api } = await import('../lib/api/client')
+    ;(api.GET as any).mockImplementation((url: string) => {
+      if (url === '/api/v1/runs/{run_id}') {
+        return Promise.resolve({ data: baseDetail(), error: undefined })
+      }
+      if (url === '/api/v1/runs/{run_id}/io') {
+        return Promise.resolve({
+          data: {
+            outputs_json: {
+              'docs-node': {
+                profile_tree_sha: 'a'.repeat(64),
+                presence_probe: { status: 'passed', method: 'http', elapsed_seconds: 2.5 },
+              },
+            },
+          },
+          error: undefined,
+        })
+      }
+      return Promise.resolve({ data: null, error: undefined })
+    })
+    router.push('/runs/test-run-id')
+    await router.isReady()
+    const wrapper = createWrapper()
+    await nextTick()
+    await flushPromises()
+    await nextTick()
+
+    // The bootstrapper fields are exposed through the run output JSON/API, not
+    // a dedicated Control UI block, so no provenance testid may render.
+    expect(wrapper.find('[data-testid="run-detail-configuration-provenance"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="run-detail-configuration-provenance-sha"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="run-detail-configuration-provenance-probe"]').exists()).toBe(false)
+    // The rest of the run detail still renders, and the bootstrapper node output
+    // is still read (the final output card is present for it).
+    expect(wrapper.find('[data-testid="run-detail-breadcrumb-runs"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="run-detail-copy-output"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('shows aggregate cost line when child runs exist', async () => {
     const wrapper = await mountWithDetail({
       ...baseDetail(),
