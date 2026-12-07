@@ -66,7 +66,7 @@ The local Docker Compose file includes an optional observability stack behind th
 
 | Service | Image | Port | Purpose |
 |---|---|---|---|
-| `otel-collector` | `otel/opentelemetry-collector-contrib` | 4317 (gRPC) | Receives OTLP metrics, exports to Prometheus + file + console |
+| `otel-collector` | `otel/opentelemetry-collector-contrib` | 4318 (HTTP), 4317 (gRPC) | Receives OTLP metrics, exports to Prometheus + file + console |
 | `prometheus` | `prom/prometheus` | 9090 | Metrics store with 7-day retention |
 | `grafana` | `grafana/grafana` | 3000 | Pre-provisioned dashboards + Prometheus datasource |
 
@@ -109,14 +109,18 @@ Pre-built Grafana dashboards are loaded automatically from `configs/grafana/dash
 To send metrics from your application, configure its OTLP exporter to point at:
 
 ```
-http://localhost:4317
+http://localhost:4318
 ```
 
 Set the `OTEL_EXPORTER_OTLP_ENDPOINT` environment variable:
 
 ```env
-OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
 ```
+
+The shipped exporters are HTTP/protobuf, so they POST to 4318 (`/v1/traces`,
+`/v1/metrics`). The collector also exposes a gRPC receiver on 4317 for gRPC-only
+clients; a 4317 endpoint is not valid for these settings.
 
 ---
 
@@ -405,7 +409,7 @@ For the production launch checklist, see [`docs/public-launch-checklist.md`](./p
 | `CORS_MAX_AGE` | No | `600` | Preflight cache max-age in seconds |
 | `FARNA_CONTROL_SECRETS_BACKEND` | No | `fernet` | Secrets backend: `fernet`, `vault`, or `aws` |
 | `FARNA_CONTROL_OIDC_PROVIDERS` | No | `[]` | JSON array of OIDC provider configs. **Deprecated**; use the admin SSO providers UI. |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | – | OTel gRPC/HTTP exporter endpoint |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | – | OTLP/HTTP exporter endpoint (port 4318). The shipped exporters are HTTP/protobuf, so a gRPC endpoint on 4317 cannot be used |
 | `FARNA_CONTROL_E2B_API_KEY` | For E2B | – | E2B sandbox API key for runtime provider |
 | `FARNA_CONTROL_ADMIN_SECRET` | No | – | Shared secret for `farna-control migrate` CLI auth |
 
