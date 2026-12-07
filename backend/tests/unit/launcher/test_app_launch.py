@@ -168,6 +168,7 @@ class _FakeSplash:
         self.ready_target: str | None = None
         self.error: str | None = None
         self.polls = True
+        self.redirect_timeout: float | None = None
 
     def start(self) -> str:
         self.started = True
@@ -181,6 +182,7 @@ class _FakeSplash:
         self.error = message
 
     def wait_for_redirect(self, timeout: float) -> bool:
+        self.redirect_timeout = timeout
         return self.polls
 
     def stop(self) -> None:
@@ -192,6 +194,20 @@ class _RaisingSplash(_FakeSplash):
 
     def start(self) -> str:
         raise OSError("cannot bind loopback")
+
+
+def _use_splash(monkeypatch: pytest.MonkeyPatch, splash: _FakeSplash) -> None:
+    """Make the launcher build *splash* through the module-level factory seam."""
+    monkeypatch.setattr(app_launch, "SPLASH_FACTORY", lambda: splash)
+
+
+def _refuse_splash(monkeypatch: pytest.MonkeyPatch, message: str) -> None:
+    """Make building a splash fail the test."""
+
+    def refuse() -> _FakeSplash:
+        pytest.fail(message)
+
+    monkeypatch.setattr(app_launch, "SPLASH_FACTORY", refuse)
 
 
 # ---------------------------------------------------------------------------
@@ -961,13 +977,14 @@ def test_main_healthy_service_opens_without_installing(app_bundle: Path, tmp_pat
 
 
 @requires_posix
-def test_main_upgrades_a_healthy_but_older_service(app_bundle: Path, tmp_path: Path) -> None:
+def test_main_upgrades_a_healthy_but_older_service(monkeypatch: pytest.MonkeyPatch, app_bundle: Path, tmp_path: Path) -> None:
     """FAR-3037: a healthy OLD service must be reinstalled against this bundle."""
     data_dir = tmp_path / "data"
     _seed_launcher_state(data_dir, 18151)
     installed: list[dict[str, Any]] = []
     opened: list[int] = []
     splash = _FakeSplash()
+    _use_splash(monkeypatch, splash)
 
     code = main(
         data_dir=data_dir,
@@ -978,7 +995,6 @@ def test_main_upgrades_a_healthy_but_older_service(app_bundle: Path, tmp_path: P
         dialog=lambda message: None,
         running_version=lambda _port: "0.4.1",
         current_version=lambda _root: APP_VERSION,
-        splash_factory=lambda: splash,
     )
 
     assert code == 0
@@ -991,13 +1007,14 @@ def test_main_upgrades_a_healthy_but_older_service(app_bundle: Path, tmp_path: P
 
 
 @requires_posix
-def test_main_first_launch_without_state_installs_then_opens(app_bundle: Path, tmp_path: Path) -> None:
+def test_main_first_launch_without_state_installs_then_opens(monkeypatch: pytest.MonkeyPatch, app_bundle: Path, tmp_path: Path) -> None:
     data_dir = tmp_path / "fresh-data"
     data_dir.mkdir()
     installed: list[dict[str, Any]] = []
     opened: list[int] = []
     splash = _FakeSplash()
     splash.polls = False
+    _use_splash(monkeypatch, splash)
 
     def booting_installer(**kwargs: object) -> None:
         installed.append(kwargs)
@@ -1010,7 +1027,6 @@ def test_main_first_launch_without_state_installs_then_opens(app_bundle: Path, t
         notify=lambda: None,
         opener=opened.append,
         dialog=lambda message: None,
-        splash_factory=lambda: splash,
     )
 
     assert code == 0
@@ -1022,7 +1038,7 @@ def test_main_first_launch_without_state_installs_then_opens(app_bundle: Path, t
 
 
 @requires_posix
-def test_main_unhealthy_service_installs_then_opens(app_bundle: Path, tmp_path: Path) -> None:
+def test_main_unhealthy_service_installs_then_opens(monkeypatch: pytest.MonkeyPatch, app_bundle: Path, tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     _seed_launcher_state(data_dir, 18124)
     answers = iter([False, True])
@@ -1030,6 +1046,7 @@ def test_main_unhealthy_service_installs_then_opens(app_bundle: Path, tmp_path: 
     opened: list[int] = []
     splash = _FakeSplash()
     splash.polls = False
+    _use_splash(monkeypatch, splash)
 
     code = main(
         data_dir=data_dir,
@@ -1038,7 +1055,6 @@ def test_main_unhealthy_service_installs_then_opens(app_bundle: Path, tmp_path: 
         notify=lambda: None,
         opener=opened.append,
         dialog=lambda message: None,
-        splash_factory=lambda: splash,
     )
 
     assert code == 0
@@ -1050,13 +1066,14 @@ def test_main_unhealthy_service_installs_then_opens(app_bundle: Path, tmp_path: 
 
 
 @requires_posix
-def test_main_notifies_before_starting_the_service(app_bundle: Path, tmp_path: Path) -> None:
+def test_main_notifies_before_starting_the_service(monkeypatch: pytest.MonkeyPatch, app_bundle: Path, tmp_path: Path) -> None:
     """FAR-3027: the starting notification fires on the unhealthy path, before install."""
     data_dir = tmp_path / "data"
     _seed_launcher_state(data_dir, 18141)
     answers = iter([False, True])
     events: list[str] = []
     splash = _FakeSplash()
+    _use_splash(monkeypatch, splash)
 
     code = main(
         data_dir=data_dir,
@@ -1065,7 +1082,6 @@ def test_main_notifies_before_starting_the_service(app_bundle: Path, tmp_path: P
         notify=lambda: events.append("notify"),
         opener=lambda port: None,
         dialog=lambda message: None,
-        splash_factory=lambda: splash,
     )
 
     assert code == 0
@@ -1105,6 +1121,7 @@ def test_main_notification_failure_does_not_change_the_exit_code(monkeypatch: py
     monkeypatch.setattr(app_launch.subprocess, "run", refuse)
     splash = _FakeSplash()
     splash.polls = False
+    _use_splash(monkeypatch, splash)
 
     code = main(
         data_dir=data_dir,
@@ -1112,7 +1129,6 @@ def test_main_notification_failure_does_not_change_the_exit_code(monkeypatch: py
         installer=lambda **kwargs: None,
         opener=lambda port: None,
         dialog=lambda message: None,
-        splash_factory=lambda: splash,
     )
 
     assert code == 0
@@ -1120,12 +1136,13 @@ def test_main_notification_failure_does_not_change_the_exit_code(monkeypatch: py
 
 
 @requires_posix
-def test_main_start_failure_shows_the_dialog_and_returns_nonzero(app_bundle: Path, tmp_path: Path) -> None:
+def test_main_start_failure_shows_the_dialog_and_returns_nonzero(monkeypatch: pytest.MonkeyPatch, app_bundle: Path, tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     _seed_launcher_state(data_dir, 18125)
     dialogs: list[str] = []
     observed: dict[str, object] = {}
     splash = _FakeSplash()
+    _use_splash(monkeypatch, splash)
 
     def dialog(message: str) -> None:
         observed["stopped"] = splash.stopped
@@ -1140,7 +1157,6 @@ def test_main_start_failure_shows_the_dialog_and_returns_nonzero(app_bundle: Pat
         opener=lambda port: None,
         dialog=dialog,
         timeout=0.0,
-        splash_factory=lambda: splash,
     )
 
     assert code == 1
@@ -1272,11 +1288,12 @@ def test_main_reports_a_data_dir_create_failure(app_bundle: Path, tmp_path: Path
 
 
 @requires_posix
-def test_main_reports_an_installer_failure(app_bundle: Path, tmp_path: Path) -> None:
+def test_main_reports_an_installer_failure(monkeypatch: pytest.MonkeyPatch, app_bundle: Path, tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     _seed_launcher_state(data_dir, 18127)
     dialogs: list[str] = []
     splash = _FakeSplash()
+    _use_splash(monkeypatch, splash)
 
     def failing_installer(**kwargs: object) -> None:
         raise RuntimeError("launchctl load failed")
@@ -1288,7 +1305,6 @@ def test_main_reports_an_installer_failure(app_bundle: Path, tmp_path: Path) -> 
         notify=lambda: None,
         opener=lambda port: None,
         dialog=dialogs.append,
-        splash_factory=lambda: splash,
     )
 
     assert code == 1
@@ -1406,17 +1422,17 @@ def test_main_reports_a_default_data_dir_failure(monkeypatch: pytest.MonkeyPatch
 
 
 @requires_posix
-def test_main_already_ready_skips_the_splash(app_bundle: Path, tmp_path: Path) -> None:
+def test_main_already_ready_skips_the_splash(monkeypatch: pytest.MonkeyPatch, app_bundle: Path, tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     _seed_launcher_state(data_dir, 18159)
     opened: list[int] = []
+    _refuse_splash(monkeypatch, "the splash must not start when the service is ready")
 
     code = main(
         data_dir=data_dir,
         probe=lambda port: True,
         opener=opened.append,
         dialog=lambda message: None,
-        splash_factory=lambda: pytest.fail("the splash must not start when the service is ready"),
     )
 
     assert code == 0
@@ -1424,12 +1440,14 @@ def test_main_already_ready_skips_the_splash(app_bundle: Path, tmp_path: Path) -
 
 
 @requires_posix
-def test_main_not_ready_opens_the_splash_before_installing_and_redirects(app_bundle: Path, tmp_path: Path) -> None:
+def test_main_not_ready_opens_the_splash_before_installing_and_redirects(monkeypatch: pytest.MonkeyPatch, app_bundle: Path, tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     _seed_launcher_state(data_dir, 18160)
     answers = iter([False, True])
     events: list[str] = []
     splash = _FakeSplash(events)
+    _use_splash(monkeypatch, splash)
+    monkeypatch.setattr(app_launch, "SPLASH_REDIRECT_TIMEOUT_SECONDS", 0.25)
 
     code = main(
         data_dir=data_dir,
@@ -1438,25 +1456,26 @@ def test_main_not_ready_opens_the_splash_before_installing_and_redirects(app_bun
         notify=lambda: None,
         opener=lambda port: events.append(f"open:{port}"),
         dialog=lambda message: None,
-        splash_factory=lambda: splash,
     )
 
     assert code == 0
     assert splash.started
     assert splash.ready_target == "http://127.0.0.1:18160/"
+    assert splash.redirect_timeout == 0.25
     assert splash.stopped
     assert events.index("splash-start") < events.index(f"open:{_FakeSplash.port}")
     assert events.index(f"open:{_FakeSplash.port}") < events.index("install")
 
 
 @requires_posix
-def test_main_splash_falls_back_to_opening_the_target(app_bundle: Path, tmp_path: Path) -> None:
+def test_main_splash_falls_back_to_opening_the_target(monkeypatch: pytest.MonkeyPatch, app_bundle: Path, tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     _seed_launcher_state(data_dir, 18161)
     answers = iter([False, True])
     opened: list[int] = []
     splash = _FakeSplash()
     splash.polls = False
+    _use_splash(monkeypatch, splash)
 
     code = main(
         data_dir=data_dir,
@@ -1465,7 +1484,6 @@ def test_main_splash_falls_back_to_opening_the_target(app_bundle: Path, tmp_path
         notify=lambda: None,
         opener=opened.append,
         dialog=lambda message: None,
-        splash_factory=lambda: splash,
     )
 
     assert code == 0
@@ -1475,6 +1493,7 @@ def test_main_splash_falls_back_to_opening_the_target(app_bundle: Path, tmp_path
 
 @requires_posix
 def test_main_splash_start_failure_continues_without_it(
+    monkeypatch: pytest.MonkeyPatch,
     app_bundle: Path,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -1483,6 +1502,7 @@ def test_main_splash_start_failure_continues_without_it(
     _seed_launcher_state(data_dir, 18162)
     answers = iter([False, True])
     opened: list[int] = []
+    monkeypatch.setattr(app_launch, "SPLASH_FACTORY", _RaisingSplash)
 
     code = main(
         data_dir=data_dir,
@@ -1491,7 +1511,6 @@ def test_main_splash_start_failure_continues_without_it(
         notify=lambda: None,
         opener=opened.append,
         dialog=lambda message: None,
-        splash_factory=lambda: _RaisingSplash(),
     )
 
     assert code == 0
@@ -1501,6 +1520,7 @@ def test_main_splash_start_failure_continues_without_it(
 
 @requires_posix
 def test_main_splash_start_failure_on_a_version_restart_continues_without_it(
+    monkeypatch: pytest.MonkeyPatch,
     app_bundle: Path,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -1508,6 +1528,7 @@ def test_main_splash_start_failure_on_a_version_restart_continues_without_it(
     data_dir = tmp_path / "data"
     _seed_launcher_state(data_dir, 18168)
     opened: list[int] = []
+    monkeypatch.setattr(app_launch, "SPLASH_FACTORY", _RaisingSplash)
 
     code = main(
         data_dir=data_dir,
@@ -1518,7 +1539,6 @@ def test_main_splash_start_failure_on_a_version_restart_continues_without_it(
         dialog=lambda message: None,
         running_version=lambda _port: "0.4.1",
         current_version=lambda _root: APP_VERSION,
-        splash_factory=lambda: _RaisingSplash(),
     )
 
     assert code == 0
@@ -1528,6 +1548,7 @@ def test_main_splash_start_failure_on_a_version_restart_continues_without_it(
 
 @requires_posix
 def test_main_splash_open_failure_continues_to_the_redirect(
+    monkeypatch: pytest.MonkeyPatch,
     app_bundle: Path,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -1537,6 +1558,7 @@ def test_main_splash_open_failure_continues_to_the_redirect(
     answers = iter([False, True])
     opened: list[int] = []
     splash = _FakeSplash()
+    _use_splash(monkeypatch, splash)
 
     def opener(port: int) -> None:
         if port == _FakeSplash.port:
@@ -1550,7 +1572,6 @@ def test_main_splash_open_failure_continues_to_the_redirect(
         notify=lambda: None,
         opener=opener,
         dialog=lambda message: None,
-        splash_factory=lambda: splash,
     )
 
     assert code == 0
@@ -1565,6 +1586,7 @@ def test_main_no_open_env_skips_the_splash_and_browser(monkeypatch: pytest.Monke
     data_dir = tmp_path / "data"
     _seed_launcher_state(data_dir, 18164)
     monkeypatch.setenv("FARNA_CONTROL_NO_OPEN", "1")
+    _refuse_splash(monkeypatch, "must not start the splash")
 
     code = main(
         data_dir=data_dir,
@@ -1572,29 +1594,27 @@ def test_main_no_open_env_skips_the_splash_and_browser(monkeypatch: pytest.Monke
         installer=lambda **kwargs: pytest.fail("must not install a healthy service"),
         opener=lambda port: pytest.fail("must not open a browser"),
         dialog=lambda message: None,
-        splash_factory=lambda: pytest.fail("must not start the splash"),
     )
 
     assert code == 0
 
 
 @requires_posix
-def test_main_no_open_argument_skips_the_splash_and_browser(monkeypatch: pytest.MonkeyPatch, app_bundle: Path, tmp_path: Path) -> None:
+def test_main_no_open_env_value_other_than_one_keeps_the_ui(monkeypatch: pytest.MonkeyPatch, app_bundle: Path, tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     _seed_launcher_state(data_dir, 18165)
-    monkeypatch.delenv("FARNA_CONTROL_NO_OPEN", raising=False)
+    monkeypatch.setenv("FARNA_CONTROL_NO_OPEN", "0")
+    opened: list[int] = []
 
     code = main(
         data_dir=data_dir,
         probe=lambda port: True,
-        installer=lambda **kwargs: pytest.fail("must not install a healthy service"),
-        opener=lambda port: pytest.fail("must not open a browser"),
+        opener=opened.append,
         dialog=lambda message: None,
-        splash_factory=lambda: pytest.fail("must not start the splash"),
-        no_open=True,
     )
 
     assert code == 0
+    assert opened == [18165]
 
 
 @requires_posix
@@ -1603,6 +1623,7 @@ def test_main_no_open_argv_flag_skips_the_splash_and_browser(monkeypatch: pytest
     _seed_launcher_state(data_dir, 18166)
     monkeypatch.delenv("FARNA_CONTROL_NO_OPEN", raising=False)
     monkeypatch.setattr(sys, "argv", ["farna-control", "--no-open"])
+    _refuse_splash(monkeypatch, "must not start the splash")
 
     code = main(
         data_dir=data_dir,
@@ -1610,16 +1631,17 @@ def test_main_no_open_argv_flag_skips_the_splash_and_browser(monkeypatch: pytest
         installer=lambda **kwargs: pytest.fail("must not install a healthy service"),
         opener=lambda port: pytest.fail("must not open a browser"),
         dialog=lambda message: None,
-        splash_factory=lambda: pytest.fail("must not start the splash"),
     )
 
     assert code == 0
 
 
 @requires_posix
-def test_main_no_open_still_starts_the_service(app_bundle: Path, tmp_path: Path) -> None:
+def test_main_no_open_still_starts_the_service(monkeypatch: pytest.MonkeyPatch, app_bundle: Path, tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     _seed_launcher_state(data_dir, 18167)
+    monkeypatch.setenv("FARNA_CONTROL_NO_OPEN", "1")
+    _refuse_splash(monkeypatch, "must not start the splash")
     installed: list[dict[str, Any]] = []
 
     code = main(
@@ -1629,8 +1651,6 @@ def test_main_no_open_still_starts_the_service(app_bundle: Path, tmp_path: Path)
         notify=lambda: None,
         opener=lambda port: pytest.fail("must not open a browser"),
         dialog=lambda message: None,
-        splash_factory=lambda: pytest.fail("must not start the splash"),
-        no_open=True,
     )
 
     assert code == 0
