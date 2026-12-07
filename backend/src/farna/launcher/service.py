@@ -276,27 +276,20 @@ def _retire_legacy_unit(runner: CommandRunner, target: Path, warnings: list[str]
     A pre-rename install keeps its user unit under the OLD name; installing or
     uninstalling the new unit must not leave it enabled and running alongside
     (FAR-3046). A missing legacy unit is not an error; every failure is warned,
-    never raised, and the actual unit file is removed only when it exists.
+    never raised, and the actual unit file is removed only when it exists and
+    was stopped (a unit kept because the stop failed is left for a retry).
     """
     legacy = _legacy_unit_path_for(target)
     if legacy == target or not legacy.exists():
         return
-    stop = _systemctl(runner, ["stop", LEGACY_UNIT_FILENAME])
-    if stop.returncode != 0:
-        detail = (stop.stderr or stop.stdout or "").strip()
-        warnings.append(f"`systemctl --user stop {LEGACY_UNIT_FILENAME}` failed while retiring the legacy unit; leaving {legacy} in place so a still-running legacy service is not left without a unit file: {detail or stop.returncode}")
+    stopped, _disabled = _stop_and_disable(runner, warnings, unit_filename=LEGACY_UNIT_FILENAME)
+    if not stopped:
         # Do not unlink a unit we could not stop: removing it now would leave a
         # running legacy service with no unit file, or one running alongside the
         # new unit with no way to stop it via systemd (FAR-3046 review).
+        warnings.append(f"leaving the legacy unit {legacy} in place because it could not be stopped")
         return
-    disable = _systemctl(runner, ["disable", LEGACY_UNIT_FILENAME])
-    if disable.returncode != 0:
-        detail = (disable.stderr or disable.stdout or "").strip()
-        warnings.append(f"`systemctl --user disable {LEGACY_UNIT_FILENAME}` failed while retiring the legacy unit (may already be gone): {detail or disable.returncode}")
-    try:
-        legacy.unlink(missing_ok=True)
-    except OSError as exc:
-        warnings.append(f"could not remove the legacy unit {legacy}: {exc}")
+    _remove_target(legacy, warnings)
 
 
 def render_launchd_plist(executable: Path, *, data_dir: Path | None = None) -> str:
@@ -552,14 +545,19 @@ def _uninstall_systemd(
     )
 
 
-def _stop_and_disable(runner: CommandRunner, warnings: list[str]) -> tuple[bool, bool]:
-    """Stop + disable the user unit, warning on either failure."""
-    stop_result = _systemctl(runner, ["stop", UNIT_FILENAME])
-    disable_result = _systemctl(runner, ["disable", UNIT_FILENAME])
+def _stop_and_disable(
+    runner: CommandRunner,
+    warnings: list[str],
+    *,
+    unit_filename: str = UNIT_FILENAME,
+) -> tuple[bool, bool]:
+    """Stop + disable *unit_filename*, warning on either failure."""
+    stop_result = _systemctl(runner, ["stop", unit_filename])
+    disable_result = _systemctl(runner, ["disable", unit_filename])
     for name, result in (("stop", stop_result), ("disable", disable_result)):
         if result.returncode != 0:
             detail = (result.stderr or result.stdout or "").strip()
-            warnings.append(f"`systemctl --user {name}` failed (unit may already be gone): {detail}")
+            warnings.append(f"`systemctl --user {name} {unit_filename}` failed (unit may already be gone): {detail or result.returncode}")
     return stop_result.returncode == 0, disable_result.returncode == 0
 
 

@@ -806,7 +806,9 @@ def test_install_warns_when_the_legacy_unit_cannot_be_stopped(linux_only: None, 
     assert any("stop modulo.service" in warning for warning in result.warnings)
     assert legacy.exists()
     argv = [list(call) for call in runner.calls]
-    assert ["systemctl", "--user", "disable", "modulo.service"] not in argv
+    # `_stop_and_disable` is reused for the legacy unit, so `disable` is still
+    # attempted; the file is kept because the stop failed.
+    assert ["systemctl", "--user", "disable", "modulo.service"] in argv
 
 
 def test_install_warns_when_the_legacy_unit_cannot_be_disabled(linux_only: None, tmp_path: Path) -> None:
@@ -863,4 +865,4 @@ def test_install_warns_when_the_legacy_unit_cannot_be_removed(linux_only: None, 
         linger_argv_builder=lambda user: ["pkexec", "loginctl", "enable-linger", user],
     )
 
-    assert any("could not remove the legacy unit" in warning for warning in result.warnings)
+    assert any("could not remove" in warning and "modulo.service" in warning for warning in result.warnings)
