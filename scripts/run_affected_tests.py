@@ -58,6 +58,12 @@ _PREPUSH_DEFERRED_SUITES: dict[str, str] = {
     "e2e": "needs Playwright browsers and a running app",
     "bdd": "browser/live-app scenarios; CI runs the self-contained subset",
     "load": "load suite, not a correctness gate",
+    # The k8s conformance suite needs a live cluster and its tests are
+    # deselected by the default ``-m 'not runtime_provider_conformance'``
+    # addopts; running the file without that marker collects zero tests and
+    # exits 5. It IS exercised by the dedicated K8s conformance workflow, so it
+    # is deferred here like the other infrastructure-dependent suites.
+    "conformance": "needs a live Kubernetes cluster; the K8s conformance workflow selects it explicitly",
 }
 _PREPUSH_MAX_FILES = 40
 _PREPUSH_TIME_BUDGET_SECONDS = 600
