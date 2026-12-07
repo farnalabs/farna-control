@@ -43,6 +43,13 @@ def default_data_dir() -> Path:
     required rather than guessed: a launcher started with a damaged Windows
     environment must fail closed instead of writing into an unexpected user
     directory.
+
+    On Linux the data dir is the ``farna-control`` root (FAR-3046). An existing
+    install that still lives under the pre-rename ``modulo`` root keeps using
+    it: when the new root's data dir is absent AND the legacy one exists, the
+    legacy path is returned so no data is moved, renamed or rewritten. A fresh
+    install (neither exists) uses the new path. This is the single resolver the
+    launcher and ``status`` both go through.
     """
     if is_windows():
         program_data = os.environ.get("PROGRAMDATA")
@@ -55,7 +62,13 @@ def default_data_dir() -> Path:
             return Path(xdg).expanduser() / "farna-control" / "data"
         return Path.home() / "Library" / "Application Support" / "Farna Control" / "data"
     root = Path(xdg).expanduser() if xdg else Path.home() / ".local" / "share"
-    return root / "modulo" / "data"
+    new_data_dir = root / "farna-control" / "data"
+    legacy_linux_data_dir = root / "modulo" / "data"
+    # A pre-rename Linux install keeps its data where it is; only a new root
+    # with no data dir of its own falls back to a populated legacy one.
+    if not new_data_dir.exists() and legacy_linux_data_dir.exists():
+        return legacy_linux_data_dir
+    return new_data_dir
 
 
 def legacy_data_dir() -> Path:

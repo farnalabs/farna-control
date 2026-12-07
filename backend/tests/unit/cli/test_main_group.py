@@ -633,7 +633,7 @@ def test_logs_command_prints_app_log(tmp_path: Path) -> None:
     assert result.exit_code == 0
     assert "2026-09-10 reboot ok" in result.output
     assert "boom" in result.output
-    assert "# modulo " in result.output  # version-stamped log header
+    assert "# farna-control " in result.output  # version-stamped log header
 
 
 def test_logs_command_child_component(tmp_path: Path) -> None:
@@ -698,8 +698,8 @@ def test_service_install_renders_result_and_warnings(monkeypatch: pytest.MonkeyP
 
     def fake_install() -> service_module.ServiceInstallResult:
         return service_module.ServiceInstallResult(
-            unit_path=tmp_path / "modulo.service",
-            executable=tmp_path / "bin" / "modulo",
+            unit_path=tmp_path / "farna-control.service",
+            executable=tmp_path / "bin" / "farna-control",
             enabled=True,
             started=True,
             linger_enabled=False,
@@ -717,11 +717,12 @@ def test_service_status_renders_state(monkeypatch: pytest.MonkeyPatch, tmp_path:
     import farna.launcher.service as service_module
 
     payload = {
-        "unit": "modulo.service",
-        "unit_path": str(tmp_path / "modulo.service"),
+        "unit": "farna-control.service",
+        "unit_path": str(tmp_path / "farna-control.service"),
         "enabled": "enabled",
         "active": "inactive",
         "linger": "disabled/unknown",
+        "legacy_unit": str(tmp_path / "modulo.service"),
         "launcher": {"error": "data dir is not initialized (no secrets file)"},
     }
     monkeypatch.setattr(service_module, "status", lambda data_dir: payload)
@@ -730,6 +731,8 @@ def test_service_status_renders_state(monkeypatch: pytest.MonkeyPatch, tmp_path:
     assert "enabled: enabled" in result.output
     assert "active: inactive" in result.output
     assert "linger: disabled/unknown" in result.output
+    assert "legacy unit:" in result.output
+    assert "modulo.service" in result.output
 
 
 def test_clear_degraded_removes_the_persisted_record(tmp_path: Path) -> None:

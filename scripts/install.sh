@@ -211,7 +211,8 @@ Environment overrides:
   VERSION=<tag>            Install a specific bundle tag (default: latest release).
   FARNA_CONTROL_INSTALL_ROOT  Install root (default: ~/.local/opt/farna-control).
   FARNA_CONTROL_BIN_DIR       Shim directory (default: ~/.local/bin).
-  FARNA_CONTROL_DATA_DIR      Bundled data dir (default: ~/.local/share/modulo/data).
+  FARNA_CONTROL_DATA_DIR      Bundled data dir (default: ~/.local/share/farna-control/data;
+                              an existing ~/.local/share/modulo/data is kept).
 
 When running the downloaded script, pass options like:  bash farna-control-install.sh --force
 EOF
@@ -615,7 +616,15 @@ if [[ -n "${FARNA_CONTROL_DATA_DIR:-}" ]]; then
 elif [[ "$(uname -s)" = "Darwin" && -z "${XDG_DATA_HOME:-}" ]]; then
   DATA_DIR="${HOME}/Library/Application Support/Modulo/data"
 else
-  DATA_DIR="$(absolute_from_invocation "${XDG_DATA_HOME:-${HOME}/.local/share}")/modulo/data"
+  # Mirror the launcher's single data-dir resolver (farna.launcher.platform):
+  # a pre-rename install keeps its data under the legacy root; a fresh install
+  # uses the farna-control root. Nothing is moved, renamed or deleted (FAR-3046).
+  _data_root="$(absolute_from_invocation "${XDG_DATA_HOME:-${HOME}/.local/share}")"
+  if [[ -d "${_data_root}/farna-control/data" || ! -d "${_data_root}/modulo/data" ]]; then
+    DATA_DIR="${_data_root}/farna-control/data"
+  else
+    DATA_DIR="${_data_root}/modulo/data"
+  fi
 fi
 LOCK_FILE="${DATA_DIR}.lock"
 
@@ -1296,7 +1305,14 @@ configure_product_analytics_optin() {
   if command -v openssl >/dev/null 2>&1; then
     instance_secret="$(openssl rand -hex 32)" || instance_secret=""
   fi
-  [[ -n "${instance_secret}" ]] || die "could not generate the product-analytics instance secret with openssl (at least 32 random bytes are required)"
+  # The user already consented and the install has succeeded by now
+  # (apply_product_analytics_optin runs after the installed summary): a missing
+  # or failing openssl must WARN and leave analytics off, never abort the
+  # install post-consent (FAR-3042).
+  if [[ -z "${instance_secret}" ]]; then
+    info "WARNING: product analytics could not be enabled: openssl is unavailable or failed to generate the instance secret (at least 32 random bytes are required). The install continues with product analytics OFF."
+    return 0
+  fi
   printf -v product_analytics_block 'FARNA_CONTROL_PRODUCT_ANALYTICS_ENDPOINT_URL=%s\nFARNA_CONTROL_PRODUCT_ANALYTICS_INSTANCE_SECRET=%s\nFARNA_CONTROL_PRODUCT_ANALYTICS_ENABLED=true' \
     "${PRODUCT_ANALYTICS_ENDPOINT_URL}" "${instance_secret}"
   info "product analytics: on (you can change this later in the app)"
