@@ -473,17 +473,19 @@ tracked as known residuals: the Helm frontend configmap
       `::test_detach_intermediate_parent_announces_ready_and_exits_zero`).
       <!-- behaviour: native-single-install-24 | tests: backend/tests/unit/launcher/test_entry.py::test_announce_url_prints_the_ready_url, backend/tests/unit/launcher/test_entry.py::test_detached_failure_hint_names_the_absolute_log_and_logs_command, backend/tests/unit/launcher/test_entry.py::test_detached_failure_hint_uses_an_absolute_log_path_with_a_relative_data_dir, backend/tests/unit/launcher/test_entry.py::test_serve_api_runs_the_ready_callback_in_foreground, backend/tests/unit/launcher/test_entry.py::test_detach_intermediate_parent_announces_ready_and_exits_zero -->
 - [x] `farna-control open` opens the running UI in the platform browser: it
-      reads the HMAC-verified API port from `state.json`, prints the URL, probes
-      `/healthz/ready`, and opens it with `/usr/bin/open` on macOS or
-      `xdg-open`/`sensible-browser` on Linux (overridable with
-      `FARNA_CONTROL_OPEN_COMMAND`). A missing state file or a stopped/unready
-      stack exits 1 with the `start --detach` hint; a printed URL whose opener
-      fails only warns, so the operator can open it by hand.
+      reads the HMAC-verified API port from `state.json`, probes the UI root
+      (`ui.probe_ui`, retrying for up to 15s), prints the URL, and opens it with
+      `/usr/bin/open` on macOS or `xdg-open`/`sensible-browser` on Linux
+      (overridable with `FARNA_CONTROL_OPEN_COMMAND`). A missing state file or a
+      stack that is not running exits 1 with the `start --detach` hint; a port
+      that exists but is not serving yet is reported as "starting up" (exit 1)
+      rather than "not running". When no desktop opener is available the printed
+      URL stands and one quiet line names it (exit 0).
       (`backend/src/farna/cli/main.py`, `backend/src/farna/launcher/ui.py`;
       `test_main_coverage_extra.py::test_open_command_prints_the_url_and_opens_it`,
-      `::test_open_command_not_ready_exits_one`,
-      `::test_open_command_opener_failure_warns_but_exits_zero`).
-      <!-- behaviour: native-single-install-25 | tests: backend/tests/unit/cli/test_main_coverage_extra.py::test_open_command_prints_the_url_and_opens_it, backend/tests/unit/cli/test_main_coverage_extra.py::test_open_command_not_ready_exits_one, backend/tests/unit/cli/test_main_coverage_extra.py::test_open_command_opener_failure_warns_but_exits_zero -->
+      `::test_open_command_starting_up_exits_one`,
+      `::test_open_command_opener_failure_prints_one_quiet_line_and_exits_zero`).
+      <!-- behaviour: native-single-install-25 | tests: backend/tests/unit/cli/test_main_coverage_extra.py::test_open_command_prints_the_url_and_opens_it, backend/tests/unit/cli/test_main_coverage_extra.py::test_open_command_starting_up_exits_one, backend/tests/unit/cli/test_main_coverage_extra.py::test_open_command_opener_failure_prints_one_quiet_line_and_exits_zero -->
 - [x] `farna-control status` shows the UI URL for the running API (marked
       `(not running)` when the API component is dead) and, before the first
       boot, a first-run hint pointing at `farna-control start --detach`. The
