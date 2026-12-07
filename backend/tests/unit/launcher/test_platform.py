@@ -24,15 +24,15 @@ def test_linux_data_dir_preserves_xdg_contract(monkeypatch: pytest.MonkeyPatch, 
 def test_linux_data_dir_falls_back_to_the_legacy_root_when_only_it_exists(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """FAR-3046: a pre-rename install keeps its data where it is (never moved)."""
     root = tmp_path / "xdg"
-    (root / "modulo" / "data").mkdir(parents=True)
+    (root / platform_module.LEGACY_LINUX_DATA_DIR_NAME / "data").mkdir(parents=True)
     _linux_data_root(monkeypatch, root)
 
-    assert platform_module.default_data_dir() == root / "modulo" / "data"
+    assert platform_module.default_data_dir() == root / platform_module.LEGACY_LINUX_DATA_DIR_NAME / "data"
 
 
 def test_linux_data_dir_prefers_the_new_root_when_it_exists(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     root = tmp_path / "xdg"
-    (root / "modulo" / "data").mkdir(parents=True)
+    (root / platform_module.LEGACY_LINUX_DATA_DIR_NAME / "data").mkdir(parents=True)
     (root / "farna-control" / "data").mkdir(parents=True)
     _linux_data_root(monkeypatch, root)
 
