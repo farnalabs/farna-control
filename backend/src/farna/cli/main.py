@@ -429,6 +429,16 @@ def _echo_status_url(payload: dict[str, Any]) -> None:
         click.echo(f"url: {url} (not running)")
 
 
+def _echo_degraded(payload: dict[str, Any], *, with_resume_hint: bool = False) -> None:
+    """Print the ``DEGRADED`` line (and optionally the resume hint) for the human readout."""
+    degraded = payload.get("degraded")
+    if not isinstance(degraded, dict):
+        return
+    click.echo(f"DEGRADED: {degraded.get('reason')}")
+    if with_resume_hint:
+        click.echo("resume with: farna-control start --clear-degraded")
+
+
 @cli.command("status")
 @click.option(
     "--data-dir",
@@ -451,16 +461,11 @@ def status(data_dir: Path | None, as_json: bool) -> None:
         # Nothing is set up yet: one clear line, no error text about a missing
         # secrets file and no empty component table with a dangling header.
         _echo_status_url(payload)
-        degraded = payload.get("degraded")
-        if isinstance(degraded, dict):
-            click.echo(f"DEGRADED: {degraded.get('reason')}")
+        _echo_degraded(payload)
         return
     if payload.get("error"):
         click.echo(f"error: {payload['error']}")
-    degraded = payload.get("degraded")
-    if isinstance(degraded, dict):
-        click.echo(f"DEGRADED: {degraded.get('reason')}")
-        click.echo("resume with: farna-control start --clear-degraded")
+    _echo_degraded(payload, with_resume_hint=True)
     click.echo(f"initialized: {payload.get('initialized', False)}")
     _echo_status_url(payload)
     launcher = payload.get("launcher")
@@ -480,9 +485,7 @@ def status(data_dir: Path | None, as_json: bool) -> None:
         remediation = component.get("remediation")
         if remediation:
             click.echo(f"  hint ({name}): {remediation}")
-    degraded = payload.get("degraded")
-    if isinstance(degraded, dict):
-        click.echo(f"DEGRADED: {degraded.get('reason')}")
+    _echo_degraded(payload)
 
 
 @cli.command("version")
