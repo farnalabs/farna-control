@@ -1515,7 +1515,7 @@ info ""
 info "Farna Control bundle ${VERSION_NUM} installed."
 info "  Bundle:  ${INSTALL_ROOT}/current"
 info "  Command: ${shim}"
-info "  Shell activation: ${activation_file}  (source it to activate this install now)"
+info "  Shell activation: source ${activation_file}"
 if [[ -n "${UPGRADE_SNAPSHOT_PATH}" ]]; then
   info "  Pre-upgrade snapshot: ${UPGRADE_SNAPSHOT_PATH}"
 fi
