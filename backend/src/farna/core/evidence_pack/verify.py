@@ -130,7 +130,25 @@ def _validate_manifest(manifest: Mapping[str, Any]) -> list[str]:
     entries = manifest.get("files")
     if isinstance(entries, list):
         errors.extend(_file_entry_errors(entries))
+        errors.extend(_run_record_pointer_errors(manifest.get("run_record_file"), entries))
     return errors
+
+
+def _run_record_pointer_errors(run_record_file: Any, entries: list[Any]) -> list[str]:
+    """Validate the optional ``run_record_file`` pointer (FAR-2814).
+
+    Absent is valid (a pack may carry only the audit chain). When present it
+    must be a string AND name a path in the signed file list — otherwise the
+    pointer would claim a record the manifest does not actually cover.
+    """
+    if run_record_file is None:
+        return []
+    if not isinstance(run_record_file, str):
+        return ["manifest 'run_record_file' must be a string"]
+    listed = {entry.get("path") for entry in entries if isinstance(entry, Mapping)}
+    if run_record_file not in listed:
+        return ["manifest names a run record file that is not in the file list"]
+    return []
 
 
 def _file_entry_errors(entries: list[Any]) -> list[str]:

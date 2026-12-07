@@ -31,6 +31,8 @@ ANONYMOUS_GET_RULES: dict[str, tuple[str, str]] = {
     "saml-login": ("/api/v1/auth/saml/login", "/api/v1/auth/saml/"),
     "saml-metadata": ("/api/v1/auth/saml/acme/metadata", "/api/v1/auth/saml/"),
     "saml-provider-login": ("/api/v1/auth/saml/acme/login", "/api/v1/auth/saml/"),
+    # FAR-3038: first-run setup status is anonymous and reads the account table.
+    "setup-status": ("/api/v1/setup/status", "/api/v1/setup/status"),
 }
 
 

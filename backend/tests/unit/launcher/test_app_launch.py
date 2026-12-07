@@ -12,6 +12,7 @@ from __future__ import annotations
 import http.client
 import http.server
 import json
+import plistlib
 import subprocess
 import sys
 import threading
@@ -26,6 +27,8 @@ from farna.launcher import service as service_module
 from farna.launcher import state as state_module
 from farna.launcher.app_launch import (
     LaunchError,
+    app_bundle_version,
+    app_root_for_launcher,
     bundle_launcher,
     bundle_root_from_env,
     main,
@@ -33,6 +36,7 @@ from farna.launcher.app_launch import (
     open_url,
     probe_ready,
     read_api_port,
+    running_service_version,
     show_failure_dialog,
     show_starting_notification,
 )
@@ -50,6 +54,7 @@ requires_posix = pytest.mark.skipif(
 )
 
 DATA_DIR_NAME = "Farna Control"
+APP_VERSION = "0.4.2"
 _LEGACY_KEYS = {"postgres_port": 15432, "redis_port": 16379}
 
 
@@ -68,15 +73,45 @@ def _seed_launcher_state(data_dir: Path, port: object) -> Path:
 
 @pytest.fixture
 def app_bundle(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    """Create the real installed layout: <app>/Contents/Resources/bundle/{bin,frontend-dist}."""
+    """Create the real installed layout: <app>/Contents/Resources/bundle/{bin,frontend-dist}.
+
+    Also writes the bundle's ``Info.plist`` and a matching installed LaunchAgent
+    (FAR-3037): the healthy-launch tests need the running service's version to
+    equal this bundle's version, or the launcher correctly reinstalls it.
+    """
     app = tmp_path / "Farna Control.app"
     bundle = app / "Contents" / "Resources" / "bundle"
     (bundle / "frontend-dist").mkdir(parents=True)
     (bundle / "bin").mkdir(parents=True)
+    (app / "Contents" / "Info.plist").write_bytes(
+        plistlib.dumps(
+            {
+                "CFBundleDisplayName": "Farna Control",
+                "CFBundleName": "Farna Control",
+                "CFBundleShortVersionString": APP_VERSION,
+            },
+            fmt=plistlib.FMT_XML,
+        )
+    )
     launcher = app / "Contents" / "MacOS" / "FarnaControl"
     launcher.parent.mkdir(parents=True)
     launcher.write_text("#!/bin/sh\n", encoding="utf-8")
     launcher.chmod(0o755)
+    agent = tmp_path / "LaunchAgents" / service_module.LAUNCHD_PLIST_FILENAME
+    agent.parent.mkdir(parents=True)
+    agent.write_bytes(
+        plistlib.dumps(
+            {
+                "Label": service_module.LAUNCHD_LABEL,
+                "ProgramArguments": [str(launcher), "start"],
+            },
+            fmt=plistlib.FMT_XML,
+        )
+    )
+    monkeypatch.setattr(app_launch, "default_launchd_plist_path", lambda: agent)
+    # The default live-version seam would hit the seeded port; the app_bundle
+    # fixture models a healthy service already serving this bundle's version.
+    monkeypatch.setattr(app_launch, "running_service_version", lambda _port: APP_VERSION)
     monkeypatch.setenv("FARNA_CONTROL_FRONTEND_DIST", str(bundle / "frontend-dist"))
     monkeypatch.setenv("FARNA_CONTROL_BUNDLED_BIN_DIR", str(bundle / "bin"))
     return app
@@ -94,16 +129,18 @@ def _successful_install() -> service_module.ServiceInstallResult:
 
 
 class _Server:
-    """A real loopback HTTP server for the readiness probe tests."""
+    """A real loopback HTTP server for the readiness and version tests."""
 
-    def __init__(self, status: int) -> None:
+    def __init__(self, status: int, body: bytes = b"") -> None:
         handler_status = status
+        handler_body = body
 
         class _Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 self.send_response(handler_status)
-                self.send_header("Content-Length", "0")
+                self.send_header("Content-Length", str(len(handler_body)))
                 self.end_headers()
+                self.wfile.write(handler_body)
 
             def log_message(self, *args: object) -> None:
                 return
@@ -412,6 +449,177 @@ def test_legacy_agent_loaded_fails_closed_when_the_probe_cannot_run(monkeypatch:
 
 
 # ---------------------------------------------------------------------------
+# Version-aware upgrade (FAR-3037)
+# ---------------------------------------------------------------------------
+
+
+def test_app_root_for_launcher_resolves_the_bundle(app_bundle: Path) -> None:
+    assert app_root_for_launcher(bundle_launcher(app_bundle)) == app_bundle
+
+
+def test_app_bundle_version_reads_the_bundle_stamp(app_bundle: Path) -> None:
+    assert app_bundle_version(app_bundle) == APP_VERSION
+
+
+def test_app_bundle_version_is_none_when_unreadable(tmp_path: Path) -> None:
+    assert app_bundle_version(tmp_path / "missing.app") is None
+    broken = tmp_path / "Broken.app" / "Contents"
+    broken.mkdir(parents=True)
+    (broken / "Info.plist").write_bytes(b"not a plist")
+    assert app_bundle_version(tmp_path / "Broken.app") is None
+
+
+def test_app_bundle_version_is_none_without_the_key(tmp_path: Path) -> None:
+    app = tmp_path / "NoVersion.app"
+    contents = app / "Contents"
+    contents.mkdir(parents=True)
+    (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleName": "Farna Control"}))
+    assert app_bundle_version(app) is None
+
+
+@pytest.mark.parametrize("payload", [["not", "a", "dict"], {"CFBundleShortVersionString": ""}])
+def test_app_bundle_version_is_none_for_an_unusable_stamp(tmp_path: Path, payload: object) -> None:
+    app = tmp_path / "Odd.app"
+    contents = app / "Contents"
+    contents.mkdir(parents=True)
+    (contents / "Info.plist").write_bytes(plistlib.dumps(payload))
+    assert app_bundle_version(app) is None
+
+
+def test_running_service_version_reads_the_deployment_endpoint() -> None:
+    body = json.dumps({"version": APP_VERSION, "git_sha": "abc"}).encode("utf-8")
+    server = _Server(200, body)
+    try:
+        assert running_service_version(server.port) == APP_VERSION
+    finally:
+        server.stop()
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        pytest.param(500, json.dumps({"version": APP_VERSION}).encode("utf-8"), id="non-2xx"),
+        pytest.param(200, b"not json", id="invalid-json"),
+        pytest.param(200, b'["not", "a", "dict"]', id="non-dict"),
+        pytest.param(200, b"{}", id="missing-version"),
+        pytest.param(200, b'{"version": ""}', id="empty-version"),
+        pytest.param(200, b'{"version": 42}', id="non-string-version"),
+    ],
+)
+def test_running_service_version_fails_closed(status: int, body: bytes) -> None:
+    server = _Server(status, body)
+    try:
+        assert running_service_version(server.port) is None
+    finally:
+        server.stop()
+
+
+def test_running_service_version_returns_none_on_a_connection_error() -> None:
+    assert running_service_version(1) is None
+
+
+@requires_posix
+def test_ensure_service_same_version_keeps_the_healthy_service(app_bundle: Path, tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    _seed_launcher_state(data_dir, 18201)
+    installed: list[dict[str, Any]] = []
+    notifications: list[str] = []
+    probed_ports: list[int] = []
+
+    app_launch._ensure_service(
+        bundle_launcher(app_bundle),
+        data_dir,
+        probe=lambda port: True,
+        installer=lambda **kwargs: installed.append(kwargs),
+        notify=lambda: notifications.append("notify"),
+        running_version=lambda port: probed_ports.append(port) or APP_VERSION,
+        current_version=lambda _root: APP_VERSION,
+    )
+
+    assert not installed
+    assert not notifications
+    assert probed_ports == [18201]
+
+
+@requires_posix
+def test_ensure_service_live_version_older_than_the_on_disk_bundle_reinstalls(app_bundle: Path, tmp_path: Path) -> None:
+    """Same-path replacement: the LIVE service is old while the bundle on disk is new."""
+    data_dir = tmp_path / "data"
+    _seed_launcher_state(data_dir, 18202)
+    events: list[str] = []
+
+    app_launch._ensure_service(
+        bundle_launcher(app_bundle),
+        data_dir,
+        probe=lambda port: True,
+        installer=lambda **kwargs: events.append(f"install:{kwargs['executable']}"),
+        notify=lambda: events.append("notify"),
+        running_version=lambda _port: "0.4.1",
+        current_version=lambda _root: APP_VERSION,
+    )
+
+    assert events == ["notify", f"install:{bundle_launcher(app_bundle)}"]
+
+
+@requires_posix
+def test_ensure_service_unreadable_live_version_reinstalls(app_bundle: Path, tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    _seed_launcher_state(data_dir, 18203)
+    installed: list[dict[str, Any]] = []
+
+    app_launch._ensure_service(
+        bundle_launcher(app_bundle),
+        data_dir,
+        probe=lambda port: True,
+        installer=lambda **kwargs: installed.append(kwargs),
+        notify=lambda: None,
+        running_version=lambda _port: None,
+        current_version=lambda _root: APP_VERSION,
+    )
+
+    assert len(installed) == 1
+
+
+@requires_posix
+def test_ensure_service_unknown_current_version_reinstalls(app_bundle: Path, tmp_path: Path) -> None:
+    """Fail closed: an unreadable current bundle version must reinstall, not keep the service."""
+    data_dir = tmp_path / "data"
+    _seed_launcher_state(data_dir, 18204)
+    installed: list[dict[str, Any]] = []
+
+    app_launch._ensure_service(
+        bundle_launcher(app_bundle),
+        data_dir,
+        probe=lambda port: True,
+        installer=lambda **kwargs: installed.append(kwargs),
+        notify=lambda: None,
+        running_version=lambda _port: APP_VERSION,
+        current_version=lambda _root: None,
+    )
+
+    assert len(installed) == 1
+
+
+@requires_posix
+def test_ensure_service_unhealthy_reinstalls_without_reading_versions(app_bundle: Path, tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    _seed_launcher_state(data_dir, 18205)
+    installed: list[dict[str, Any]] = []
+
+    app_launch._ensure_service(
+        bundle_launcher(app_bundle),
+        data_dir,
+        probe=lambda port: False,
+        installer=lambda **kwargs: installed.append(kwargs),
+        notify=lambda: None,
+        running_version=lambda _port: pytest.fail("must not read the version when unhealthy"),
+        current_version=lambda _root: pytest.fail("must not read the version when unhealthy"),
+    )
+
+    assert len(installed) == 1
+
+
+# ---------------------------------------------------------------------------
 # state.json parsing
 # ---------------------------------------------------------------------------
 
@@ -712,6 +920,31 @@ def test_main_healthy_service_opens_without_installing(app_bundle: Path, tmp_pat
     assert code == 0
     assert not installed
     assert opened == [18123]
+
+
+@requires_posix
+def test_main_upgrades_a_healthy_but_older_service(app_bundle: Path, tmp_path: Path) -> None:
+    """FAR-3037: a healthy OLD service must be reinstalled against this bundle."""
+    data_dir = tmp_path / "data"
+    _seed_launcher_state(data_dir, 18151)
+    installed: list[dict[str, Any]] = []
+    opened: list[int] = []
+
+    code = main(
+        data_dir=data_dir,
+        probe=lambda port: True,
+        installer=lambda **kwargs: installed.append(kwargs),
+        notify=lambda: None,
+        opener=opened.append,
+        dialog=lambda message: None,
+        running_version=lambda _port: "0.4.1",
+        current_version=lambda _root: APP_VERSION,
+    )
+
+    assert code == 0
+    assert len(installed) == 1
+    assert installed[0]["executable"] == bundle_launcher(app_bundle)
+    assert opened == [18151]
 
 
 @requires_posix

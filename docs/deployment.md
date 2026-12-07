@@ -400,7 +400,7 @@ For the production launch checklist, see [`docs/public-launch-checklist.md`](./p
 | `DATABASE_URL` | **Yes** | – | `postgresql+asyncpg://user:pass@host:port/db` |
 | `SECRET_KEY` | **Yes** | – | 32+ byte random string for JWT signing |
 | `FERNET_KEY` | **Yes** | – | 44-char base64 Fernet key for credential encryption |
-| `FARNA_CONTROL_USERS` | No (but needed for a first login) | – | Comma-separated `email:password` pairs for initial user seed (plaintext is bcrypt-hashed at seed time; `admin` gets the admin role). Without it - and without `farna-control users add` - no account exists and login returns `401`; see *Docker Compose* step 1 |
+| `FARNA_CONTROL_USERS` | No | – | Comma-separated `email:password` pairs for initial user seed (plaintext is bcrypt-hashed at seed time; `admin` gets the admin role). A fresh direct/loopback install can instead create the first admin in the browser at `/setup`; behind a reverse proxy that screen is refused (403), so seed this or use `farna-control users add`. Without either, no account exists and login returns `401`; see *Docker Compose* step 1 |
 | `FARNA_CONTROL_DB` | No | `postgres` | Supported: `postgres` only. `sqlite` is refused unless the test-only `FARNA_CONTROL_ALLOW_SQLITE=1` opt-in is also set (never an operator option, never a deployment backend). `mariadb` and `mysql` are rejected at startup. |
 | `FARNA_CONTROL_ALLOW_SQLITE` | No | `false` | **TEST-ONLY escape hatch, not an operator option.** Permits `FARNA_CONTROL_DB=sqlite` for the automated test suite, and only together with a SQLite `DATABASE_URL`. Never set it in a deployment. |
 | `REDIS_URL` | **Yes** | `redis://localhost:6379/0` | Redis URL for the SAQ broker, scheduling, event coordination, and rate limiting. The API refuses to boot when this is explicitly empty. |
@@ -472,7 +472,14 @@ cp .env.prod.example deploy/compose/.env
 
 Those five start the stack, but **none of them creates a login**: with no user
 in the database, `POST /api/v1/auth/login` answers **401** and a perfectly
-healthy deployment looks broken. Create the first account with one of:
+healthy deployment looks broken.
+
+On a fresh install whose UI is opened directly on the host (`127.0.0.1`), the
+browser sends the operator to `/setup` to create the first administrator. That
+browser path is deliberately loopback-only, so it does not apply when the
+browser reaches the API through a reverse proxy (the compose/nginx path): the
+setup endpoint answers **403** there and the login page names the CLI fallback.
+For a proxied deployment, create the first account with one of:
 
 - **Seed it at boot (simplest).** Add `FARNA_CONTROL_USERS=admin:<password>`
   to the compose env file you created in step 1, **before** step 2. The boot

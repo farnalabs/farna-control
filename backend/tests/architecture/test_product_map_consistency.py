@@ -67,7 +67,7 @@ _nav_shared_loader.exec_module(_nav_shared)
 # of the product map (no breadcrumb or sidebar surface a user navigates to).
 # ``locked-route`` is the FAR-2664 refusal surface a below-tier deep link lands
 # on: it renders, but it is not a capability of its own.
-NON_PRODUCT_ROUTES = frozenset({"login", "org-login", "auth-callback", "not-found", "dev-metrics", "demo", "locked-route"})
+NON_PRODUCT_ROUTES = frozenset({"login", "org-login", "auth-callback", "not-found", "dev-metrics", "demo", "locked-route", "setup"})
 
 #: The frontend router file defines every route at a ``path:`` key indented at
 #: least six spaces (top-level records sit at six, NESTED children — e.g. the

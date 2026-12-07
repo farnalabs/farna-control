@@ -3951,6 +3951,7 @@ jobs:
     with:
       version: ${{ inputs.version }}
       bundle_artifact: bundle-artefacts-amd64
+      full_check: true
 
   # ---------------------------------------------------------------------------
   # Build the native Windows payload used by the installer (cut and recut).

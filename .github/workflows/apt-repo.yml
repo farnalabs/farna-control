@@ -241,6 +241,7 @@ jobs:
         image:
           - ubuntu:22.04
           - ubuntu:24.04
+          - debian:12
     env:
       NEWEST: ${{ needs.build.outputs.newest_version }}
       VERIFY_URL_INPUT: ${{ inputs.verify_url }}
@@ -313,4 +314,8 @@ jobs:
           esac
 
       - name: Boot as a non-root user, stop, remove, purge
+        env:
+          # The apt-installed path also runs the long-run checks (180s
+          # stability + admin login); FAR-2581 is Done, so they are on.
+          FARNA_DEB_FULL_CHECK: "1"
         run: bash scripts/linux/validate-deb.sh --installed

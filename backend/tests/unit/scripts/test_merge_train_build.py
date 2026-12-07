@@ -352,13 +352,37 @@ def test_verify_composed_tree_refuses_a_head_that_moved_after_validation(monkeyp
     assert "head10" in message
 
 
-def test_verify_composed_tree_aborts_when_the_composed_tree_differs(monkeypatch) -> None:
+def test_verify_composed_tree_tree_mismatch_is_advisory(monkeypatch) -> None:
+    """FAR-3041: a composed-vs-validated tree mismatch is advisory - it proceeds."""
     responses = _verify_responses()
     responses[("rev-parse", "HEAD^{tree}")] = (0, "treeother\n")
     monkeypatch.setattr(build, "git", _git_double(responses))
     ok, message = build.verify_composed_tree("/repo", _verified_state(), "train-1")
-    assert ok is False
+    assert ok is True
     assert "differs from the validated train tree" in message
+    assert "advisory; FAR-3041" in message
+
+
+def test_verify_composed_tree_recompose_failure_is_advisory(monkeypatch) -> None:
+    """FAR-3041: a PR that no longer composes is advisory - the merge proceeds."""
+    responses = _verify_responses()
+    responses[("merge", "--squash", "pr-10")] = (1, "")
+    monkeypatch.setattr(build, "git", _git_double(responses))
+    ok, message = build.verify_composed_tree("/repo", _verified_state(), "train-1")
+    assert ok is True
+    assert "no longer composes onto the train base" in message
+    assert "advisory; FAR-3041" in message
+
+
+def test_is_advisory_gate_failure_is_pinned_to_the_two_advisory_classes() -> None:
+    """FAR-3041: only the recompose/tree-mismatch classes are advisory."""
+    assert build._is_advisory_gate_failure("PR #4034 no longer composes onto the train base - the validated composition is not reproducible")
+    assert build._is_advisory_gate_failure("composed tree aaaa differs from the validated train tree bbbb")
+    # The pin/head/base refusals must NOT be treated as advisory.
+    assert not build._is_advisory_gate_failure("PR #10 head moved since the train validated it (validated a, now b)")
+    assert not build._is_advisory_gate_failure("PR #10 head is unavailable - cannot reproduce the validated composition")
+    assert not build._is_advisory_gate_failure("origin/main moved since the train was built (recorded base a, now b)")
+    assert not build._is_advisory_gate_failure("train-state records no validated head for PR(s) [10] - cannot pin the composition")
 
 
 def test_verify_composed_tree_refuses_a_missing_validated_head(monkeypatch) -> None:
@@ -404,6 +428,44 @@ def test_verify_composed_tree_mode_exits_non_zero_when_the_state_is_missing(monk
         ],
     )
     assert build.main() == 1
+
+
+def _run_verify_mode(repo: Path, state_path: Path) -> int:
+    sys.argv = [
+        "merge_train_build.py",
+        "--verify-composed-tree",
+        "--state",
+        str(state_path),
+        "--branch",
+        "train-1",
+        "--repo-root",
+        str(repo),
+    ]
+    return build.main()
+
+
+def test_verify_composed_tree_mode_exits_zero_when_the_tree_mismatch_is_advisory(monkeypatch, tmp_path: Path) -> None:
+    """FAR-3041: the CLI returns 0 (merge proceeds) on the advisory tree mismatch."""
+    repo = (tmp_path / "repo").resolve()
+    repo.mkdir()
+    state_path = tmp_path / "train_state.json"
+    state_path.write_text(json.dumps(_verified_state()), encoding="utf-8")
+    responses = _verify_responses()
+    responses[("rev-parse", "HEAD^{tree}")] = (0, "treeother\n")
+    monkeypatch.setattr(build, "git", _git_double(responses))
+    assert _run_verify_mode(repo, state_path) == 0
+
+
+def test_verify_composed_tree_mode_still_blocks_a_moved_base(monkeypatch, tmp_path: Path) -> None:
+    """FAR-3041: a moved origin/main stays fail-closed - the CLI returns 1."""
+    repo = (tmp_path / "repo").resolve()
+    repo.mkdir()
+    state_path = tmp_path / "train_state.json"
+    state_path.write_text(json.dumps(_verified_state()), encoding="utf-8")
+    responses = _verify_responses()
+    responses[("rev-parse", "origin/main")] = (0, "base2\n")
+    monkeypatch.setattr(build, "git", _git_double(responses))
+    assert _run_verify_mode(repo, state_path) == 1
 
 
 def test_finish_emits_only_the_heads_of_the_merged_prs(tmp_path: Path) -> None:

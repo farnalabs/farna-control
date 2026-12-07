@@ -955,7 +955,24 @@ export default {
       "saml": "SAML",
       "sign_in_to_org": "Sign in to {orgName}",
       "sign_in_with": "Sign in with {provider}",
-      "used_last_time": "Used last time"
+      "used_last_time": "Used last time",
+      "setup_required_title": "No account exists yet",
+      "setup_required_body": "Create the first administrator from a browser on the server itself, or run this on the server:"
+    },
+    "SetupView": {
+      "title": "Set up Farna Control",
+      "subtitle": "Create the first administrator account for this installation.",
+      "email_label": "Email",
+      "display_name_label": "Display name (optional)",
+      "password_label": "Password",
+      "confirm_label": "Confirm password",
+      "requirement_length": "At least 8 characters",
+      "requirement_mixed": "Upper and lower case letters and at least one digit",
+      "mismatch_error": "Passwords do not match",
+      "submit_button": "Create administrator",
+      "submitting_button": "Creating administrator...",
+      "failed": "Setup failed. Please try again.",
+      "sign_in_failed": "The account was created, but signing in failed. Go to the login page and sign in with the password you chose."
     },
     "OrgLoginView": {
       "sign_in_to_your_organisation": "Sign in to your organization",

@@ -2459,6 +2459,14 @@ def test_macos_install_sh_assertion_passes_the_deferral_env_when_the_ticket_is_u
     assert argv[4] == "bash"
 
 
+def test_macos_install_sh_assertion_disables_auto_open_for_ci() -> None:
+    """FAR-3037: the macOS CI install must never try to launch a browser."""
+    _step, build_run = _native_installer_step()
+    block = _extract_marked_bash(build_run, "install_sh_assertion")
+
+    assert 'scripts/macos/install.sh --no-open "$3"' in block
+
+
 def test_macos_install_sh_harness_detects_the_unguarded_expansion_under_bash32() -> None:
     """Negative control: the pre-FAR-2588 unguarded expansion really is fatal
     under bash 3.2, so the harness above would have caught run 44680480922."""
@@ -3809,7 +3817,7 @@ def test_macos_installer_never_writes_bytecode_and_bounds_launchctl() -> None:
     installer = (REPO_ROOT / "scripts" / "macos" / "install.sh").read_text(encoding="utf-8")
 
     assert "export PYTHONDONTWRITEBYTECODE=1" in installer
-    assert installer.count('runtime/bin/python3" -B') == 2
+    assert installer.count('runtime/bin/python3" -B') == 3
     assert 'if [[ -z "${FARNA_CONTROL_DATA_DIR:-}" ]]; then' in installer
     assert 'FARNA_CONTROL_INSTALL_ROOT:-}" && -z "${FARNA_CONTROL_DATA_DIR' not in installer
     assert '/bin/launchctl unload -w "$LEGACY_PLIST"' in installer
@@ -3820,18 +3828,116 @@ def test_macos_installer_never_writes_bytecode_and_bounds_launchctl() -> None:
     assert '/bin/launchctl load -w "$PLIST"' in installer
 
 
-def test_macos_installer_copies_the_signed_app_with_ditto_and_verifies_it() -> None:
-    """FAR-3021: `ditto` preserves the seal; a post-copy codesign gate proves it."""
+def test_macos_installer_stops_the_agent_before_replacing_the_app() -> None:
+    """FAR-3037: copying over a RUNNING app fails; stop it and fail closed."""
     installer = (REPO_ROOT / "scripts" / "macos" / "install.sh").read_text(encoding="utf-8")
 
-    assert 'rm -rf "$TARGET"' in installer
-    assert '/usr/bin/ditto "$APP" "$TARGET"' in installer
-    assert 'cp -R "$APP" "$TARGET"' not in installer
-    assert 'if ! codesign --verify --deep --strict "$TARGET"; then' in installer
-    assert "failed code-signature verification after copy: $TARGET" in installer
-    copy_index = installer.index('/usr/bin/ditto "$APP" "$TARGET"')
-    verify_index = installer.index('codesign --verify --deep --strict "$TARGET"')
-    assert copy_index < verify_index
+    assert 'PLIST="$HOME/Library/LaunchAgents/dev.farna.control.launcher.plist"' in installer
+    assert 'LAUNCHD_LABEL="dev.farna.control.launcher"' in installer
+    assert '/bin/launchctl bootout "gui/$(id -u)/$LAUNCHD_LABEL"' in installer
+    assert '/bin/launchctl unload -w "$PLIST"' in installer
+    assert '/bin/launchctl print "gui/$(id -u)/$LAUNCHD_LABEL"' in installer
+    assert "for ((_stop_attempt = 0; _stop_attempt < 30; _stop_attempt++)); do" in installer
+    assert "the Farna Control LaunchAgent ($LAUNCHD_LABEL) is still loaded" in installer
+    stop_index = installer.index('/bin/launchctl bootout "gui/$(id -u)/$LAUNCHD_LABEL"')
+    stage_index = installer.index('STAGED_TARGET="$INSTALL_ROOT/.FarnaControl.app.new.$$"')
+    copy_index = installer.index('/usr/bin/ditto "$APP" "$STAGED_TARGET"')
+    swap_index = installer.index('mv "$STAGED_TARGET" "$TARGET"')
+    assert stop_index < stage_index < copy_index < swap_index
+
+
+def test_macos_installer_uses_the_canonical_space_free_bundle_name() -> None:
+    """FAR-3037: install to FarnaControl.app, not the space-bearing display name."""
+    installer = (REPO_ROOT / "scripts" / "macos" / "install.sh").read_text(encoding="utf-8")
+
+    assert 'TARGET="$INSTALL_ROOT/FarnaControl.app"' in installer
+    assert 'TARGET="$INSTALL_ROOT/$(basename "$APP")"' not in installer
+    # Every printed program path derives from TARGET, so it names the canonical bundle.
+    assert "printf 'Farna Control installed at %s\\n' \"$TARGET\"" in installer
+
+
+def test_macos_installer_retires_the_legacy_display_name_bundle_after_verify() -> None:
+    """FAR-3037: move the old space-bearing app aside only after the new seal verifies."""
+    installer = (REPO_ROOT / "scripts" / "macos" / "install.sh").read_text(encoding="utf-8")
+
+    assert 'LEGACY_TARGET="$INSTALL_ROOT/Farna Control.app"' in installer
+    assert 'legacy_trash="$HOME/.Trash/Farna Control.app.old-$(date +%Y%m%d%H%M%S)"' in installer
+    assert 'mkdir -p "$HOME/.Trash"' in installer
+    assert 'if [[ -L "$LEGACY_TARGET" ]]; then' in installer
+    assert 'mv "$LEGACY_TARGET" "$legacy_trash"' in installer
+    verify_index = installer.index('codesign --verify --deep --strict "$STAGED_TARGET"')
+    swap_index = installer.index('mv "$STAGED_TARGET" "$TARGET"')
+    legacy_index = installer.index('LEGACY_TARGET="$INSTALL_ROOT/Farna Control.app"')
+    assert verify_index < swap_index < legacy_index
+
+
+def test_macos_installer_opens_the_ui_after_readiness_and_can_opt_out() -> None:
+    """FAR-3037: bounded readiness wait, best-effort open, and --no-open opt-out."""
+    installer = (REPO_ROOT / "scripts" / "macos" / "install.sh").read_text(encoding="utf-8")
+
+    assert "--no-open) NO_OPEN=1 ;;" in installer
+    assert "FARNA_CONTROL_NO_OPEN:-}\" == '1'" in installer
+    assert 'if [[ "$NO_OPEN" -eq 1 ]]; then' in installer
+    assert "deadline = time.monotonic() + 120.0" in installer
+    assert "from farna.launcher.ui import probe_ready, read_api_port" in installer
+    assert 'if ! "$INSTALLED_LAUNCHER" open --data-dir "$DATA_DIR"; then' in installer
+    assert "warning: could not open a browser; open the Farna Control UI with:" in installer
+    load_index = installer.index('/bin/launchctl load -w "$PLIST"')
+    open_index = installer.index('if ! "$INSTALLED_LAUNCHER" open --data-dir "$DATA_DIR"; then')
+    assert load_index < open_index
+
+
+def test_macos_installer_tells_the_operator_to_create_the_first_admin_in_the_browser() -> None:
+    """FAR-3037/FAR-3038: browser first-admin, CLI users add kept as the fallback."""
+    installer = (REPO_ROOT / "scripts" / "macos" / "install.sh").read_text(encoding="utf-8")
+
+    assert "create the first admin there" in installer
+    assert '"%s" users add you@example.com --admin --data-dir "%s"' in installer
+
+
+def test_macos_installer_copies_the_signed_app_with_ditto_and_verifies_it() -> None:
+    """FAR-3021/FAR-3037: ditto the seal, verify the STAGED copy, then swap."""
+    installer = (REPO_ROOT / "scripts" / "macos" / "install.sh").read_text(encoding="utf-8")
+
+    assert 'STAGED_TARGET="$INSTALL_ROOT/.FarnaControl.app.new.$$"' in installer
+    assert 'BACKUP_TARGET="$INSTALL_ROOT/.FarnaControl.app.previous.$$"' in installer
+    assert 'rm -rf "$STAGED_TARGET" "$BACKUP_TARGET"' in installer
+    assert '/usr/bin/ditto "$APP" "$STAGED_TARGET"' in installer
+    assert 'cp -R "$APP" "$STAGED_TARGET"' not in installer
+    assert 'if ! codesign --verify --deep --strict "$STAGED_TARGET"; then' in installer
+    assert "the staged app failed code-signature verification: $STAGED_TARGET" in installer
+    copy_index = installer.index('/usr/bin/ditto "$APP" "$STAGED_TARGET"')
+    verify_index = installer.index('codesign --verify --deep --strict "$STAGED_TARGET"')
+    swap_index = installer.index('mv "$STAGED_TARGET" "$TARGET"')
+    assert copy_index < verify_index < swap_index
+    # The working bundle is NOT removed before the staged copy verifies.
+    assert 'rm -rf "$TARGET"' not in installer
+
+
+def test_macos_installer_swaps_atomically_and_restores_on_failure() -> None:
+    """FAR-3037: move the old bundle aside, install the staged one, restore on failure."""
+    installer = (REPO_ROOT / "scripts" / "macos" / "install.sh").read_text(encoding="utf-8")
+
+    assert 'mv "$TARGET" "$BACKUP_TARGET"' in installer
+    assert 'if ! mv "$STAGED_TARGET" "$TARGET"; then' in installer
+    assert 'mv "$BACKUP_TARGET" "$TARGET"' in installer
+    assert "could not restore the previous app from $BACKUP_TARGET" in installer
+    assert "could not move the verified app into place: $TARGET" in installer
+    # The EXIT trap removes a staged copy left behind by a pre-swap failure.
+    assert 'rm -rf "$STAGED_TARGET" 2>/dev/null || echo "ERROR: cleanup could not remove the staged app ${STAGED_TARGET}"' in installer
+    load_index = installer.index('/bin/launchctl load -w "$PLIST"')
+    backup_cleanup = installer.index('rm -rf "$BACKUP_TARGET"\nfi')
+    assert load_index < backup_cleanup
+    assert "the previous app is preserved at: $BACKUP_TARGET" in installer
+
+
+def test_macos_installer_records_the_snapshot_gap() -> None:
+    """FAR-3037/FAR-3040: the atomic binary swap does not take a DB snapshot yet."""
+    installer = (REPO_ROOT / "scripts" / "macos" / "install.sh").read_text(encoding="utf-8")
+
+    assert "FAR-3040" in installer
+    assert "pre-upgrade" in installer
+    assert "database snapshot" in installer
 
 
 def test_macos_signature_diagnostics_skips_the_renamed_launcher() -> None:

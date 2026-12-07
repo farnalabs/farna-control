@@ -2,9 +2,9 @@
 
 ``scripts/linux/build-apt-repo.sh`` builds the signed static site and
 ``.github/workflows/apt-repo.yml`` publishes it to Cloudflare Pages, then
-installs from it on Ubuntu 22.04 and 24.04. The real proof is that run (and
-the local Docker harness used to develop it); these tests pin the contract it
-depends on, so a refactor cannot silently:
+installs from it on Ubuntu 22.04, Ubuntu 24.04 and Debian 12. The real proof
+is that run (and the local Docker harness used to develop it); these tests pin
+the contract it depends on, so a refactor cannot silently:
 
 * change the keyring path the docs tell users to trust via ``signed-by``;
 * stop signing the Release file (InRelease clearsigned + detached Release.gpg);
@@ -214,15 +214,22 @@ def test_workflow_verifies_every_deb_against_release_sha256sums() -> None:
     assert 'sha256sum --check --strict -) \\\n              || { echo "::error::${tag}/${deb} does not match' in text
 
 
-def test_post_deploy_check_installs_the_documented_way_on_both_releases() -> None:
+def test_post_deploy_check_installs_the_documented_way_on_every_distro() -> None:
     verify = _workflow()["jobs"]["verify"]
-    assert verify["strategy"]["matrix"]["image"] == ["ubuntu:22.04", "ubuntu:24.04"]
+    assert verify["strategy"]["matrix"]["image"] == ["ubuntu:22.04", "ubuntu:24.04", "debian:12"]
     script = "\n".join(step.get("run", "") for step in verify["steps"])
     assert f'echo "deb [signed-by={KEYRING_PATH}] ${{REPO_URL}} stable main"' in script
     assert f"tee {KEYRING_PATH} >/dev/null" in script
     assert "apt-get install -y farna-control" in script
     assert "farna-control --version" in script
     assert "bash scripts/linux/validate-deb.sh --installed" in script
+
+
+def test_apt_installed_validation_runs_the_long_run_checks() -> None:
+    """FAR-2581 is Done, so the apt path also holds the stack up for 180s."""
+    verify = _workflow()["jobs"]["verify"]
+    step = next(step for step in verify["steps"] if "validate-deb.sh --installed" in str(step.get("run", "")))
+    assert step["env"]["FARNA_DEB_FULL_CHECK"] == "1"
 
 
 def test_public_url_is_a_single_setting_with_a_pages_fallback() -> None:

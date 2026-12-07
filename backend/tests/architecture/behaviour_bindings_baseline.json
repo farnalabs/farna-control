@@ -409,26 +409,6 @@
       "entry": "docs/product-map/configure/guardrails.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "health-checks-03": {
-      "entry": "docs/product-map/infra/health-checks.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "health-checks-14": {
-      "entry": "docs/product-map/infra/health-checks.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "health-checks-19": {
-      "entry": "docs/product-map/infra/health-checks.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "health-checks-20": {
-      "entry": "docs/product-map/infra/health-checks.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "health-checks-21": {
-      "entry": "docs/product-map/infra/health-checks.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "hitl-gates-20": {
       "entry": "docs/product-map/hitl/hitl-gates.md",
       "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
@@ -1441,14 +1421,14 @@
     "apt-distribution-03": "8b9dfd0d699e0a89",
     "apt-distribution-04": "75cb81f6a557531c",
     "apt-distribution-05": "f2db3bc416176621",
-    "apt-distribution-06": "2e09bde972040e2e",
+    "apt-distribution-06": "8f7749e2d6cdf88d",
     "apt-distribution-07": "fbc4c01420e1ce2c",
     "apt-distribution-08": "a89e9f4c85ce4acb",
     "apt-distribution-09": "19a33c9daef193c5",
     "apt-distribution-10": "b558e9fae7df455e",
     "apt-distribution-11": "30ea61d2a50110b7",
     "apt-distribution-12": "531a775549043572",
-    "apt-distribution-13": "383d2a8f4b55c6a4",
+    "apt-distribution-13": "fafdebcbea8e9425",
     "apt-distribution-14": "9cb918ad3a563141",
     "apt-distribution-15": "e434e065b918e80e",
     "assistant-01": "8f36389cae8b916f",

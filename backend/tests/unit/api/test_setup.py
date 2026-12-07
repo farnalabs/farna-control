@@ -1,0 +1,619 @@
+"""First-run admin setup API (FAR-3038).
+
+Real SQLite (aiosqlite) tables, not a mock session: the endpoint's whole job is
+to reuse the ``farna-control users add`` bootstrap path, so the test must
+execute that path (default-org resolution, the FARNA_CONTROL_USERS seeder, the
+admin escalation audit) and then assert the rows it produced.
+
+The real Postgres advisory lock is replaced by an ``asyncio.Lock`` in the
+concurrency test; that is the same guarded re-check the Postgres transaction
+lock protects (the lock is held across the count and the commit).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+from starlette.requests import Request as StarletteRequest
+
+from farna.api.dependencies import get_db_session
+from farna.api.routes import setup as setup_routes
+from farna.api.routes.setup import is_loopback_host
+from farna.api.routes.setup import router as setup_router
+from farna.core.audit_coverage import audit_session
+from farna.db.models import Base
+from farna.db.models.account import KIND_HUMAN, KIND_SERVICE, Account
+from farna.db.models.audit_event import AuditChainHead, AuditEvent
+from farna.db.models.environment_profile import EnvironmentProfile
+from farna.db.models.org_membership import OrgMembership
+from farna.db.models.organisation import Organisation
+from farna.db.models.team import Team
+from farna.settings import Settings, get_settings
+
+_VALID_PASSWORD = "C0rr3ct-Horse-Battery"
+_TABLES = [
+    Organisation.__table__,
+    Account.__table__,
+    OrgMembership.__table__,
+    Team.__table__,
+    EnvironmentProfile.__table__,
+    AuditEvent.__table__,
+    AuditChainHead.__table__,
+]
+
+
+class FakeLimiter:
+    """Minimal AuthRateLimiter double: records verdicts without Redis."""
+
+    def __init__(self, *, allowed: bool = True, retry_after: int = 0) -> None:
+        self.allowed = allowed
+        self.retry_after = retry_after
+        self.failures = 0
+        self.successes = 0
+
+    async def check_login(self, _ip: str) -> tuple[bool, int]:
+        return self.allowed, self.retry_after
+
+    async def record_failure(self, _ip: str) -> None:
+        self.failures += 1
+
+    async def record_success(self, _ip: str) -> None:
+        self.successes += 1
+
+
+def _settings() -> Settings:
+    return Settings(
+        database_url="postgresql+asyncpg://localhost/test",
+        secret_key="a" * 32,
+        fernet_key="a" * 32,
+        admin_password="testpass",
+    )
+
+
+@pytest.fixture
+async def engine(tmp_path: Any) -> AsyncIterator[AsyncEngine]:
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'setup.db'}"
+    eng = create_async_engine(db_url)
+    async with eng.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all, tables=_TABLES)
+    yield eng
+    await eng.dispose()
+
+
+@pytest.fixture
+def maker(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
+    return async_sessionmaker(engine, expire_on_commit=False)
+
+
+@pytest.fixture
+def make_app(
+    maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> Callable[[FakeLimiter | None], FastAPI]:
+    def _make(limiter: FakeLimiter | None) -> FastAPI:
+        app = FastAPI()
+        app.include_router(setup_router)
+
+        async def _session() -> AsyncIterator[AsyncSession]:
+            async with maker() as session:
+                yield session
+
+        async def _audit_session() -> AsyncIterator[AsyncSession]:
+            # The audited_system teardown normally opens its own process-wide
+            # session; point it at the test database instead.
+            async with maker() as session:
+                yield session
+
+        app.dependency_overrides[get_db_session] = _session
+        app.dependency_overrides[audit_session] = _audit_session
+        app.dependency_overrides[get_settings] = _settings
+        monkeypatch.setattr(setup_routes, "get_auth_rate_limiter", lambda _settings: limiter)
+        return app
+
+    return _make
+
+
+def _client(app: FastAPI, host: str = "127.0.0.1") -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=(host, 40000)),
+        base_url="http://test",
+    )
+
+
+def _admin_payload(email: str = "admin@example.com", **overrides: Any) -> dict[str, Any]:
+    return {"email": email, "password": _VALID_PASSWORD, "display_name": "First Admin", **overrides}
+
+
+class TestIsLoopbackHost:
+    @pytest.mark.parametrize("host", ["127.0.0.1", "127.1.2.3", "::1", "::ffff:127.0.0.1"])
+    def test_accepts_loopback_addresses(self, host: str) -> None:
+        assert is_loopback_host(host) is True
+
+    @pytest.mark.parametrize(
+        "host",
+        ["10.0.0.5", "192.168.1.10", "::2", "::ffff:10.0.0.5", "example.com", "", None, "not-an-ip"],
+        ids=[
+            "private-ipv4",
+            "lan-ipv4",
+            "public-ipv6",
+            "mapped-private-ipv4",
+            "hostname",
+            "empty",
+            "none",
+            "not-an-ip",
+        ],
+    )
+    def test_fails_closed_on_non_loopback(self, host: str | None) -> None:
+        assert is_loopback_host(host) is False
+
+
+class TestFirstAdminHelpers:
+    @pytest.mark.parametrize(
+        "email",
+        ["admin@example.com", "a@b.co", "first.last+tag@sub.example.org"],
+    )
+    def test_email_shape_accepts_valid_addresses(self, email: str) -> None:
+        assert setup_routes._is_valid_email(email) is True
+
+    @pytest.mark.parametrize(
+        "email",
+        [
+            "not-an-email",
+            "two@@example.com",
+            "local@",
+            "@example.com",
+            "has space@example.com",
+            "local@example",
+            "local@.example.com",
+            "local@example.com.",
+            "colon:in@example.com",
+        ],
+        ids=[
+            "no-at",
+            "double-at",
+            "missing-domain",
+            "missing-local",
+            "whitespace",
+            "domain-without-dot",
+            "domain-leading-dot",
+            "domain-trailing-dot",
+            "colon",
+        ],
+    )
+    def test_email_shape_rejects_invalid_addresses(self, email: str) -> None:
+        assert setup_routes._is_valid_email(email) is False
+
+    async def test_postgres_takes_the_transaction_advisory_lock(self) -> None:
+        begin = MagicMock()
+        begin.__aenter__ = AsyncMock(return_value=None)
+        begin.__aexit__ = AsyncMock(return_value=False)
+        bind = MagicMock()
+        bind.dialect.name = "postgresql"
+        session = MagicMock()
+        session.begin = MagicMock(return_value=begin)
+        session.get_bind = MagicMock(return_value=bind)
+        session.execute = AsyncMock()
+
+        async with setup_routes._first_admin_lock(session):
+            pass
+
+        session.execute.assert_awaited_once()
+        statement = str(session.execute.await_args.args[0])
+        assert "pg_advisory_xact_lock" in statement
+
+    async def test_missing_membership_is_a_loud_error(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        account = MagicMock()
+        account.id = uuid.uuid4()
+        account.email = "x@example.com"
+        account_result = MagicMock()
+        account_result.scalar_one.return_value = account
+        missing_membership_result = MagicMock()
+        missing_membership_result.scalar_one_or_none.return_value = None
+
+        session = AsyncMock()
+        session.execute = AsyncMock(side_effect=[account_result, missing_membership_result])
+        org = MagicMock()
+        org.id = uuid.uuid4()
+
+        async def _org(_session: AsyncSession) -> tuple[MagicMock, bool]:
+            return org, False
+
+        async def _seed(*_args: object) -> None:
+            return None
+
+        async def _bind_org(*_args: object) -> None:
+            return None
+
+        monkeypatch.setattr(setup_routes, "ensure_default_organisation", _org)
+        monkeypatch.setattr(setup_routes, "seed_modulo_user", _seed)
+        monkeypatch.setattr(setup_routes, "set_rls_org", _bind_org)
+
+        with pytest.raises(RuntimeError, match="membership"):
+            await setup_routes._create_first_admin(
+                session,
+                email="x@example.com",
+                password=_VALID_PASSWORD,
+                display_name=None,
+            )
+
+
+class TestBrowserGuard:
+    @staticmethod
+    def _request(headers: dict[str, str]) -> StarletteRequest:
+        return StarletteRequest(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/api/v1/setup/admin",
+                "headers": [(key.lower().encode(), value.encode()) for key, value in headers.items()],
+            }
+        )
+
+    @pytest.mark.parametrize(
+        "origin",
+        ["http://127.0.0.1", "http://127.0.0.1:5173", "http://localhost:8000", "http://[::1]:8000"],
+    )
+    def test_accepts_local_http_origins(self, origin: str) -> None:
+        assert setup_routes._is_allowed_browser_request(self._request({"Origin": origin})) is True
+
+    @pytest.mark.parametrize(
+        "origin",
+        ["https://127.0.0.1", "http://evil.example", "http://user:pass@127.0.0.1"],
+        ids=["https", "non-local-host", "userinfo"],
+    )
+    def test_rejects_other_origins(self, origin: str) -> None:
+        assert setup_routes._is_allowed_browser_request(self._request({"Origin": origin})) is False
+
+    @pytest.mark.parametrize("fetch_site", ["same-origin", "none"])
+    def test_accepts_first_party_fetch_sites(self, fetch_site: str) -> None:
+        assert setup_routes._is_allowed_browser_request(self._request({"Sec-Fetch-Site": fetch_site})) is True
+
+    @pytest.mark.parametrize("fetch_site", ["cross-site", "same-site"])
+    def test_rejects_other_fetch_sites(self, fetch_site: str) -> None:
+        assert setup_routes._is_allowed_browser_request(self._request({"Sec-Fetch-Site": fetch_site})) is False
+
+    def test_accepts_a_non_browser_request(self) -> None:
+        assert setup_routes._is_allowed_browser_request(self._request({})) is True
+
+
+class TestStatus:
+    async def test_requires_setup_when_no_human_account(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.get("/api/v1/setup/status")
+        assert resp.status_code == 200
+        assert resp.json() == {"requires_setup": True, "setup_allowed": True}
+
+    async def test_setup_not_allowed_from_non_loopback(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter()), host="10.0.0.5") as client:
+            resp = await client.get("/api/v1/setup/status")
+        assert resp.status_code == 200
+        assert resp.json() == {"requires_setup": True, "setup_allowed": False}
+
+    async def test_forwarding_header_is_treated_as_a_proxy(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        # A reverse proxy on the same host connects over loopback. The
+        # forwarding header is what distinguishes it from the local browser.
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.get("/api/v1/setup/status", headers={"X-Forwarded-For": "203.0.113.5"})
+        assert resp.status_code == 200
+        assert resp.json()["setup_allowed"] is False
+
+    async def test_cross_site_origin_is_not_allowed(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.get("/api/v1/setup/status", headers={"Origin": "http://evil.example"})
+        assert resp.json()["setup_allowed"] is False
+
+    async def test_cross_site_fetch_site_is_not_allowed(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.get("/api/v1/setup/status", headers={"Sec-Fetch-Site": "cross-site"})
+        assert resp.json()["setup_allowed"] is False
+
+    async def test_loopback_origin_is_allowed(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.get("/api/v1/setup/status", headers={"Origin": "http://127.0.0.1:5173"})
+        assert resp.json()["setup_allowed"] is True
+
+    async def test_non_browser_request_is_allowed_when_the_peer_is_loopback(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.get("/api/v1/setup/status")
+        assert resp.json()["setup_allowed"] is True
+
+    async def test_requires_setup_false_once_a_human_exists(
+        self,
+        maker: async_sessionmaker[AsyncSession],
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with maker() as session, session.begin():
+            session.add(Account(email="someone@example.com", display_name="Someone", kind=KIND_HUMAN, password_hash="x"))
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.get("/api/v1/setup/status")
+        assert resp.json()["requires_setup"] is False
+
+    async def test_service_accounts_do_not_suppress_setup(
+        self,
+        maker: async_sessionmaker[AsyncSession],
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with maker() as session, session.begin():
+            session.add(
+                Account(
+                    email=None,
+                    display_name="service principal",
+                    kind=KIND_SERVICE,
+                    password_hash=None,
+                    auth_provider=None,
+                )
+            )
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.get("/api/v1/setup/status")
+        assert resp.json()["requires_setup"] is True
+
+
+class TestCreateFirstAdmin:
+    async def test_creates_default_org_admin(
+        self,
+        maker: async_sessionmaker[AsyncSession],
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        limiter = FakeLimiter()
+        async with _client(make_app(limiter)) as client:
+            resp = await client.post("/api/v1/setup/admin", json=_admin_payload())
+        assert resp.status_code == 201, resp.text
+        body = resp.json()
+        assert body["email"] == "admin@example.com"
+
+        async with maker() as session:
+            org = (await session.execute(select(Organisation))).scalar_one()
+            account = (await session.execute(select(Account).where(Account.email == "admin@example.com"))).scalar_one()
+            membership = (
+                await session.execute(
+                    select(OrgMembership).where(
+                        OrgMembership.account_id == account.id,
+                        OrgMembership.organisation_id == org.id,
+                    )
+                )
+            ).scalar_one()
+            events = (await session.execute(select(AuditEvent.event_type))).scalars().all()
+
+        assert str(org.id) == body["organisation_id"]
+        assert str(account.id) == body["account_id"]
+        assert org.slug == "default"
+        assert account.kind == KIND_HUMAN
+        assert account.display_name == "First Admin"
+        assert membership.role == "admin"
+        assert "user_seeded" in events
+        assert "user_admin_escalated" in events
+        assert "setup_first_admin_created" in events
+        assert limiter.successes == 1
+
+    async def test_second_creation_is_conflict(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter())) as client:
+            first = await client.post("/api/v1/setup/admin", json=_admin_payload())
+            second = await client.post("/api/v1/setup/admin", json=_admin_payload(email="other@example.com"))
+        assert first.status_code == 201, first.text
+        assert second.status_code == 409
+
+    async def test_display_name_is_optional(
+        self,
+        maker: async_sessionmaker[AsyncSession],
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.post("/api/v1/setup/admin", json={"email": "nodisplay@example.com", "password": _VALID_PASSWORD})
+        assert resp.status_code == 201, resp.text
+        async with maker() as session:
+            account = (await session.execute(select(Account).where(Account.email == "nodisplay@example.com"))).scalar_one()
+        assert account.display_name == "nodisplay"
+
+    async def test_admin_email_keeps_its_seeded_admin_role_without_a_second_grant(
+        self,
+        maker: async_sessionmaker[AsyncSession],
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.post("/api/v1/setup/admin", json=_admin_payload(email="admin@modulo.run"))
+        assert resp.status_code == 201, resp.text
+        async with maker() as session:
+            membership = (await session.execute(select(OrgMembership))).scalar_one()
+            events = (await session.execute(select(AuditEvent.event_type))).scalars().all()
+        assert membership.role == "admin"
+        assert "user_seeded" in events
+        assert "user_admin_escalated" not in events
+
+    async def test_integrity_error_on_insert_is_a_conflict(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        limiter = FakeLimiter()
+
+        async def _conflict(*_args: object, **_kwargs: object) -> None:
+            raise IntegrityError("duplicate email", {}, Exception("unique violation"))
+
+        monkeypatch.setattr(setup_routes, "_create_first_admin", _conflict)
+        async with _client(make_app(limiter)) as client:
+            resp = await client.post("/api/v1/setup/admin", json=_admin_payload())
+        assert resp.status_code == 409
+        assert limiter.failures == 1
+
+    async def test_succeeds_without_a_rate_limiter(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(None)) as client:
+            resp = await client.post("/api/v1/setup/admin", json=_admin_payload())
+        assert resp.status_code == 201, resp.text
+
+    async def test_validation_without_a_rate_limiter_still_refuses(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(None)) as client:
+            resp = await client.post("/api/v1/setup/admin", json=_admin_payload(password="short"))
+        assert resp.status_code == 400
+
+    async def test_non_loopback_is_forbidden(
+        self,
+        maker: async_sessionmaker[AsyncSession],
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter()), host="10.0.0.5") as client:
+            resp = await client.post("/api/v1/setup/admin", json=_admin_payload())
+        assert resp.status_code == 403
+        async with maker() as session:
+            accounts = (await session.execute(select(Account))).scalars().all()
+        assert not accounts
+
+    async def test_proxied_loopback_request_is_forbidden(
+        self,
+        maker: async_sessionmaker[AsyncSession],
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.post(
+                "/api/v1/setup/admin",
+                json=_admin_payload(),
+                headers={"X-Forwarded-For": "203.0.113.5"},
+            )
+        assert resp.status_code == 403
+        async with maker() as session:
+            accounts = (await session.execute(select(Account))).scalars().all()
+        assert not accounts
+
+    async def test_cross_site_origin_is_forbidden(
+        self,
+        maker: async_sessionmaker[AsyncSession],
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.post("/api/v1/setup/admin", json=_admin_payload(), headers={"Origin": "http://evil.example"})
+        assert resp.status_code == 403
+        async with maker() as session:
+            accounts = (await session.execute(select(Account))).scalars().all()
+        assert not accounts
+
+    async def test_cross_site_fetch_site_is_forbidden(
+        self,
+        maker: async_sessionmaker[AsyncSession],
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.post(
+                "/api/v1/setup/admin",
+                json=_admin_payload(),
+                headers={"Sec-Fetch-Site": "cross-site"},
+            )
+        assert resp.status_code == 403
+        async with maker() as session:
+            accounts = (await session.execute(select(Account))).scalars().all()
+        assert not accounts
+
+    async def test_loopback_origin_is_accepted(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.post(
+                "/api/v1/setup/admin",
+                json=_admin_payload(),
+                headers={"Origin": "http://127.0.0.1:5173"},
+            )
+        assert resp.status_code == 201, resp.text
+
+    @pytest.mark.parametrize(
+        ("payload", "detail_fragment"),
+        [
+            (_admin_payload(password="short"), "at least 8"),
+            (_admin_payload(password="$2b$12$not-a-real-hash"), "$2"),
+            ({"email": "not-an-email", "password": _VALID_PASSWORD, "display_name": None}, "valid email"),
+        ],
+    )
+    async def test_validation_is_a_400(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+        payload: dict[str, Any],
+        detail_fragment: str,
+    ) -> None:
+        limiter = FakeLimiter()
+        async with _client(make_app(limiter)) as client:
+            resp = await client.post("/api/v1/setup/admin", json=payload)
+        assert resp.status_code == 400
+        assert detail_fragment in resp.json()["detail"]
+        assert limiter.failures >= 1
+
+    async def test_rate_limited(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        limiter = FakeLimiter(allowed=False, retry_after=42)
+        async with _client(make_app(limiter)) as client:
+            resp = await client.post("/api/v1/setup/admin", json=_admin_payload())
+        assert resp.status_code == 429
+        assert resp.headers["Retry-After"] == "42"
+
+    async def test_concurrent_creations_yield_one_success_and_one_conflict(
+        self,
+        maker: async_sessionmaker[AsyncSession],
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        serial = asyncio.Lock()
+
+        @asynccontextmanager
+        async def _locked(session: AsyncSession) -> AsyncIterator[None]:
+            # Models the Postgres xact advisory lock: held across the count
+            # re-check AND the commit, so the loser sees the winner's row.
+            async with serial, session.begin():
+                yield
+
+        monkeypatch.setattr(setup_routes, "_first_admin_lock", _locked)
+
+        app = make_app(FakeLimiter())
+        transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 40000))
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            first, second = await asyncio.gather(
+                client.post("/api/v1/setup/admin", json=_admin_payload(email="one@example.com")),
+                client.post("/api/v1/setup/admin", json=_admin_payload(email="two@example.com")),
+            )
+
+        assert sorted([first.status_code, second.status_code]) == [201, 409]
+        async with maker() as session:
+            humans = (await session.execute(select(Account).where(Account.kind == KIND_HUMAN))).scalars().all()
+        assert len(humans) == 1

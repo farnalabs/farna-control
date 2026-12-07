@@ -13,7 +13,7 @@ import uuid
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
@@ -30,10 +30,16 @@ from farna.core.evidence_pack import (
     decode_ndjson,
     verify_evidence_pack,
 )
+from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
 
 _ORG = uuid.UUID("00000000-0000-0000-0000-0000000000b1")
 _ACCOUNT = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
 _RUN_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b3")
+
+#: A stand-in for the run/delivery record the route builds from the run row. The
+#: route's DB read is stubbed so this test stays hermetic; the record is a real
+#: signed extra file and the pack is verified offline at the end of a call.
+_RUN_RECORD_BYTES = b'{"record_version":"1","run_id":"00000000-0000-0000-0000-0000000000b3","status":"complete"}\n'
 
 
 def _principal() -> TenantPrincipal:
@@ -77,6 +83,7 @@ async def _call_pack(
     streamer = stream if stream is not None else (lambda **_: _stream(_event()))
     with (
         patch.object(route, "_audit_session_factory", return_value=MagicMock()),
+        patch.object(route, "_build_run_record_extra_files", new=AsyncMock(return_value={RUN_RECORD_FILE: _RUN_RECORD_BYTES})),
         patch.object(route, "stream_export_chain", side_effect=streamer),
         patch.object(evidence_signing, "get_settings", lambda: _settings_namespace(key_pem)),
         patch.object(evidence_build, "get_settings", lambda: _settings_namespace(key_pem)),
@@ -93,6 +100,12 @@ class TestEvidencePackRoute:
         assert pack["manifest"]["organisation_id"] == str(_ORG)
         assert pack["manifest"]["run_ids"] == [str(_RUN_ID)]
         assert pack["manifest"]["audit_chain"]["scope"] == "run"
+        # FAR-2814: the run/delivery record travels as a signed extra file and
+        # the manifest names it (both in the file list and the dedicated pointer).
+        assert pack["manifest"]["run_record_file"] == RUN_RECORD_FILE
+        listed_paths = {entry["path"] for entry in pack["manifest"]["files"]}
+        assert RUN_RECORD_FILE in listed_paths
+        assert base64.b64decode(pack["files"][RUN_RECORD_FILE]["content_b64"]) == _RUN_RECORD_BYTES
         result = verify_evidence_pack(pack, public_key_pem=public_pem)
         assert result.valid is True
         assert not result.errors

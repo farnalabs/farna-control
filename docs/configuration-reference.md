@@ -753,7 +753,7 @@ An in-process asyncio task running in the web-process FastAPI lifespan that read
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `FARNA_CONTROL_CSRF_ENABLED` | No | `true` | Enable CSRF protection middleware |
-| `FARNA_CONTROL_CSRF_EXEMPT_PATHS` | No | `/api/v1/health,/api/v1/triggers,/api/v1/auth,/api/v1/webhooks` | Comma-separated paths exempt from CSRF |
+| `FARNA_CONTROL_CSRF_EXEMPT_PATHS` | No | `/api/v1/health,/api/v1/triggers,/api/v1/auth,/api/v1/setup,/api/v1/webhooks` | Comma-separated paths exempt from CSRF |
 
 ---
 

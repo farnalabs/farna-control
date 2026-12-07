@@ -10,7 +10,7 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 657 of 944 ticked behaviours (266 node, 149 feature, 242 module strength).
+Bound today: 662 of 944 ticked behaviours (271 node, 149 feature, 242 module strength).
 Weak bindings (module-only): 242. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/product-analytics.md
@@ -498,21 +498,6 @@ Derived status: `partial`
 - `deployment-drain-11` - The production deploy composes the control: it enters the drain before
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
-## docs/product-map/infra/health-checks.md
-
-Derived status: `partial`
-
-- `health-checks-03` - Redis connectivity check (degraded when not configured)
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `health-checks-14` - Break-glass watchdog exposure is advisory and never contributes to readiness
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `health-checks-19` - Fly.io deployment wiring – `fly.toml` `[[http_service.checks]]` probes `/healthz/ready`
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `health-checks-20` - Worker process-group health check via top-level `[checks]` (ADR 021)
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `health-checks-21` - External uptime monitoring is GONE – `.github/workflows/uptime-monitor.yml`
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
 ## docs/product-map/infra/native-single-install.md
 
 Derived status: `partial`
@@ -800,7 +785,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 266  Feature: 149  Module (weak): 242
+Node: 271  Feature: 149  Module (weak): 242
 
 ### Weak (module-only) bindings
 

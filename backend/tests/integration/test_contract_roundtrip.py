@@ -157,7 +157,11 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "path": "/api/v1/admin/audit/evidence-pack",
         "method": "get",
         "operation_id": "evidence_pack_endpoint_api_v1_admin_audit_evidence_pack_get",
+        # The pack is scoped to one run. The sample seeds a REAL run (below) and
+        # injects its id into params["run_id"]; the placeholder only documents
+        # the shape.
         "params": {"run_id": "00000000-0000-0000-0000-0000000000b3"},
+        "seed_params_run": True,
     },
     {
         "path": "/api/v1/admin/audit/verification-key",
@@ -631,6 +635,25 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "put",
         "operation_id": "set_user_context_source_api_v1_me_assistant_context_sources__source_key__put",
     },
+    {
+        # FAR-3038 added the first-run setup status read. It is DB-backed (the
+        # answer depends on whether a human account exists), so a live call is
+        # not deterministic in a shared integration database. Its success wire
+        # shape is pinned deterministically here.
+        "path": "/api/v1/setup/status",
+        "method": "get",
+        "operation_id": "setup_status_api_v1_setup_status_get",
+    },
+    {
+        # FAR-3038 added first-admin creation. It is a one-shot route: a live
+        # call would consume the install's setup slot, so it is deliberately
+        # not called live. Its 201 response body is pinned deterministically
+        # here. (This is not a REFUSAL sample: the route does declare a 201
+        # success body, which that allowlist requires routes not to have.)
+        "path": "/api/v1/setup/admin",
+        "method": "post",
+        "operation_id": "create_first_admin_api_v1_setup_admin_post",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -672,6 +695,14 @@ ALL_SAMPLED_ROUTES: tuple[dict[str, str], ...] = SAMPLED_ROUTES + CONTRACT_SAMPL
 #: OpenAPI check and the generated-frontend-type check so both contracts are
 #: exercised with the same deterministic shape (no database needed).
 SAMPLE_PAYLOADS: dict[str, Any] = {
+    # FAR-3038 first-run setup: the status read's two booleans, and the 201
+    # body first-admin creation returns (both deterministic-only samples).
+    "/api/v1/setup/status": {"requires_setup": True, "setup_allowed": True},
+    "/api/v1/setup/admin": {
+        "account_id": "00000000-0000-0000-0000-000000000041",
+        "email": "admin@example.com",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+    },
     # CONTRACT-ONLY samples for the FAR-2888 changed handlers. Payloads carry
     # every required wire key; a created pipeline has no graph yet and the two
     # node conversions return the graph they just rewrote, so empty lists are
@@ -3096,6 +3127,14 @@ async def test_live_response_matches_openapi_and_generated_type(
         url = await _seed_webhook_trigger(url, db_engine, org_id, account_id)
     elif "seed" in sample:
         url = await _seed_run_start(sample["seed"], url, integration_client, db_engine, org_id, account_id, headers)
+    params = sample.get("params")
+    if sample.get("seed_params_run"):
+        # The sample names the row it targets in a QUERY parameter (the evidence
+        # pack is scoped to one run). Seed a real run and inject its id into a
+        # COPY of the params - the shared ``SAMPLED_ROUTES`` dict is reused
+        # across parametrised items, so it must never be mutated.
+        seeded_run_id = await _seed_run_start("run", "{run_id}", integration_client, db_engine, org_id, account_id, headers)
+        params = {**(params or {}), "run_id": seeded_run_id}
     if sample.get("sign_webhook"):
         # The delivery must be HMAC-signed over the exact raw bytes. Background
         # dispatch is stubbed so no Redis/SAQ is needed.
@@ -3115,7 +3154,7 @@ async def test_live_response_matches_openapi_and_generated_type(
                 },
             )
     elif sample["method"] == "get":
-        response = await integration_client.get(url, headers=headers, params=sample.get("params"))
+        response = await integration_client.get(url, headers=headers, params=params)
     else:
         # A sample that declares no request body (``no_request_body``) or carries
         # no ``request_json`` sends no body; everything else sends its payload.
@@ -3152,6 +3191,13 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert body["resolved_manifest"]["tier_backend_mapping"] == expected_mapping
         assert body["runnable"] is True
         assert body["readiness"] == {"runnable": True, "unmet": []}
+
+    if sample["path"] == "/api/v1/admin/audit/evidence-pack":
+        # A real run now backs the sample, so the pack must carry that run's
+        # signed delivery record as an extra file (FAR-2814) - a SEMANTIC claim
+        # the wire/OpenAPI checks cannot assert.
+        assert body["manifest"]["run_record_file"] == "run-record.json"
+        assert "run-record.json" in body["files"]
 
 
 async def test_verification_key_not_configured_is_a_rendered_problem_detail(
