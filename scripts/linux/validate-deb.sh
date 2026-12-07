@@ -123,7 +123,7 @@ printf 'current -> %s\n' "$(readlink /opt/farna-control/current)"
 step "create non-root user ${VALIDATION_USER}"
 id "${VALIDATION_USER}" >/dev/null 2>&1 || useradd --create-home --shell /bin/bash "${VALIDATION_USER}"
 USER_HOME="$(getent passwd "${VALIDATION_USER}" | cut -d: -f6)"
-DATA_DIR="${USER_HOME}/.local/share/modulo/data"
+DATA_DIR="${USER_HOME}/.local/share/farna-control/data"
 [[ "$(as_user sh -c 'command -v farna-control')" = "/usr/bin/farna-control" ]] || fail "farna-control does not resolve to /usr/bin/farna-control for the user"
 as_user farna-control --version
 
