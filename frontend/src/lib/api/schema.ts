@@ -13132,7 +13132,10 @@ export interface components {
         };
         /** Body_upload_zip_and_analyse_endpoint_api_v1_libraries_import_upload_zip_post */
         Body_upload_zip_and_analyse_endpoint_api_v1_libraries_import_upload_zip_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** BulkReassignResponse */
