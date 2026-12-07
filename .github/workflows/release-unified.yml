@@ -5824,6 +5824,194 @@ jobs:
           echo "::notice::Verified farna-control ${VERSION} on PyPI with the expected file set."
 
   # ---------------------------------------------------------------------------
+  # Recreate the ephemeral release instance on the promoted GA version (FAR-3049)
+  #
+  # release-control.farna.dev is the review instance an invited reviewer uses,
+  # so a successful promotion rebuilds it from the release that was just
+  # published. The lifecycle itself lives in farnalabs/devtools
+  # (.github/workflows/release-instance.yml, action=recreate) together with the
+  # provider credentials, so this repository needs only a dispatch token
+  # (DEVTOOLS_DISPATCH_TOKEN: a PAT that can dispatch a workflow there).
+  #
+  # Deliberately NON-GATING. Every GA artefact is already published by the time
+  # this runs, so a review instance that fails to boot must not fail the
+  # promotion. It must never be silent either: `continue-on-error` is banned by
+  # .semgrep/continue-on-error-in-ci.yaml and would hide the failure anyway, so
+  # the failure path is explicit - an ::error:: annotation, the run URL and an
+  # email to the operator - and the job then reports success.
+  # ---------------------------------------------------------------------------
+  recreate-release-instance:
+    name: Recreate the release instance on the GA version
+    needs: [release, promote-compose, publish-pypi]
+    if: >-
+      always() &&
+      inputs.mode == 'promote' &&
+      needs.release.result == 'success' &&
+      needs.promote-compose.result == 'success' &&
+      needs.publish-pypi.result == 'success'
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Dispatch the devtools recreate
+        id: dispatch
+        env:
+          DEVTOOLS_DISPATCH_TOKEN: ${{ secrets.DEVTOOLS_DISPATCH_TOKEN }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # The dispatch inputs are fixed by the promotion contract: the review
+          # instance is named release-control and a recreate is always
+          # confirmed. Only the version varies.
+          INSTANCE_NAME=release-control
+
+          VERSION="${RELEASE_VERSION#v}"
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::release_version '$RELEASE_VERSION' is not X.Y.Z; refusing to dispatch a recreate."
+            echo "dispatched=false" >> "$GITHUB_OUTPUT"
+            echo "reason=bad_version" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ -z "${DEVTOOLS_DISPATCH_TOKEN:-}" ]; then
+            echo "::error::DEVTOOLS_DISPATCH_TOKEN is not set, so the release-instance recreate cannot be dispatched to farnalabs/devtools."
+            echo "dispatched=false" >> "$GITHUB_OUTPUT"
+            echo "reason=missing_token" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          export GH_TOKEN="$DEVTOOLS_DISPATCH_TOKEN"
+
+          # Retry, then report the outcome explicitly. The dispatch step never
+          # fails the promotion; the alert step below owns the failure path.
+          dispatched=false
+          for attempt in 1 2 3; do
+            if gh workflow run release-instance.yml \
+              --repo farnalabs/devtools \
+              --ref main \
+              -f action=recreate \
+              -f "release_version=$VERSION" \
+              -f "instance_name=$INSTANCE_NAME" \
+              -f confirm=BUY; then
+              echo "Dispatched farnalabs/devtools release-instance.yml action=recreate release=$VERSION (attempt ${attempt})."
+              dispatched=true
+              break
+            fi
+            echo "::warning::recreate dispatch attempt ${attempt} failed"
+            if [ "$attempt" -lt 3 ]; then
+              sleep 15
+            fi
+          done
+
+          # Surface the run URL so the rebuild can be followed from here. The
+          # listing can only see the newest run of that workflow; a concurrent
+          # manual dispatch would make the link point at that run instead.
+          run_url=""
+          if [ "$dispatched" = "true" ]; then
+            for attempt in 1 2 3 4 5 6; do
+              run_url="$(gh run list --repo farnalabs/devtools \
+                --workflow release-instance.yml --limit 1 \
+                --json url --jq '.[0].url' 2>/dev/null || true)"
+              if [ -n "$run_url" ]; then
+                break
+              fi
+              sleep 5
+            done
+          fi
+
+          echo "dispatched=$dispatched" >> "$GITHUB_OUTPUT"
+          echo "run_url=$run_url" >> "$GITHUB_OUTPUT"
+
+          if [ "$dispatched" = "true" ]; then
+            link="${run_url:-https://github.com/farnalabs/devtools/actions/workflows/release-instance.yml}"
+            echo "::notice::Release instance recreate dispatched for $VERSION: $link"
+            # A summary file is optional under `set -u`; never fail the step on
+            # an environment the runner did not provide.
+            {
+              echo "### Release instance recreate"
+              echo ""
+              echo "Dispatched \`release-instance.yml\` (action=recreate) in farnalabs/devtools for $VERSION."
+              echo ""
+              echo "Run: $link"
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          fi
+          exit 0
+
+      - name: Alert the operator when the recreate could not be dispatched
+        if: steps.dispatch.outputs.dispatched != 'true'
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REASON: ${{ steps.dispatch.outputs.reason }}
+          ZOHO_SMTP_USER: ${{ secrets.ZOHO_SMTP_USER }}
+          ZOHO_SMTP_PASS: ${{ secrets.ZOHO_SMTP_PASS }}
+          ISSUE_NOTIFY_EMAIL: ${{ secrets.ISSUE_NOTIFY_EMAIL }}
+          ISSUE_NOTIFY_FROM: ${{ secrets.ISSUE_NOTIFY_FROM }}
+        run: |
+          set -euo pipefail
+          echo "::error::The release instance was NOT recreated on ${RELEASE_VERSION} (reason: ${REASON:-dispatch_failed}). The promotion itself is unaffected. Recreate it by hand: gh workflow run release-instance.yml --repo farnalabs/devtools -f action=recreate -f release_version=${RELEASE_VERSION} -f instance_name=release-control -f confirm=BUY"
+          {
+            echo "### Release instance recreate FAILED to dispatch"
+            echo ""
+            echo "The promotion is unaffected, but release-control was not rebuilt on ${RELEASE_VERSION}."
+            echo ""
+            echo "Reason: \`${REASON:-dispatch_failed}\`"
+            echo ""
+            echo "Promotion run: $RUN_URL"
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+          # Email the operator through the same Zoho SMTP path issue-notify.yml
+          # and the deploy-health alerts use. Best effort: a missing
+          # configuration is reported, never fatal, because this job must not
+          # fail the promotion.
+          python3 - <<'PY'
+          import os
+          import smtplib
+          from email.message import EmailMessage
+
+          user = os.environ.get("ZOHO_SMTP_USER", "")
+          password = os.environ.get("ZOHO_SMTP_PASS", "")
+          to_addr = os.environ.get("ISSUE_NOTIFY_EMAIL", "")
+          from_addr = os.environ.get("ISSUE_NOTIFY_FROM", "") or user
+          if not (user and password and to_addr and from_addr):
+              print("SMTP is not configured (ZOHO_SMTP_USER/ZOHO_SMTP_PASS/ISSUE_NOTIFY_EMAIL); the annotation and the job summary are the alert.")
+              raise SystemExit(0)
+
+          version = os.environ.get("RELEASE_VERSION", "")
+          reason = os.environ.get("REASON", "") or "dispatch_failed"
+          run_url = os.environ.get("RUN_URL", "")
+
+          msg = EmailMessage()
+          msg["Subject"] = f"[Farna Control] release-control was not recreated on {version}"
+          msg["From"] = from_addr
+          msg["To"] = to_addr
+          msg.set_content(
+              "The RC-to-GA promotion of Farna Control "
+              f"{version} published its artefacts, but the automatic recreate of\n"
+              "release-control.farna.dev did not dispatch.\n\n"
+              f"Reason: {reason}\n"
+              f"Promotion run: {run_url}\n\n"
+              "The promotion itself is unaffected. Recreate the review instance by hand:\n\n"
+              "  gh workflow run release-instance.yml --repo farnalabs/devtools \\\n"
+              f"    -f action=recreate -f release_version={version} \\\n"
+              "    -f instance_name=release-control -f confirm=BUY\n"
+          )
+
+          try:
+              with smtplib.SMTP_SSL("smtp.zoho.com", 465, timeout=30) as smtp:
+                  smtp.login(user, password)
+                  smtp.send_message(msg)
+              print("Alert email sent.")
+          except Exception as exc:  # noqa: BLE001 - a failed alert must not fail the job
+              print(f"::warning::Could not send the recreate alert email: {type(exc).__name__}")
+          PY
+          exit 0
+
+  # ---------------------------------------------------------------------------
   # SBOM production (runs for ALL modes)
   # ---------------------------------------------------------------------------
   produce-sbom:
