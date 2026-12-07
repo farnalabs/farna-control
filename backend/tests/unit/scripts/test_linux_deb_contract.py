@@ -9,7 +9,8 @@ silently:
 * move the wrapper off ``/usr/bin/farna-control`` or the bundle off
   ``/opt/farna-control/versions/<version>`` + ``current``;
 * let a maintainer script reach a per-user data dir (remove/purge must keep
-  every user's ``~/.local/share/modulo/data``);
+  every user's ``~/.local/share/farna-control/data``, or a kept legacy
+  ``~/.local/share/modulo/data``);
 * drop the declared base dependencies;
 * let the wrapper inherit the tarball install's ``FARNA_CONTROL_INSTALL_ROOT``
   or run the in-app upgrader against apt-owned files;
@@ -129,7 +130,7 @@ def test_unresolvable_system_libraries_fail_the_build() -> None:
 # --- maintainer scripts never touch user data -------------------------------
 
 _MAINTAINER_SCRIPTS = ("/DEBIAN/prerm", "/DEBIAN/postrm")
-_USER_DATA_MARKERS = ("$HOME", "${HOME}", "/home", "/root", ".local/share", "modulo/data", "getent", "/etc/passwd")
+_USER_DATA_MARKERS = ("$HOME", "${HOME}", "/home", "/root", ".local/share", "modulo/data", "farna-control/data", "getent", "/etc/passwd")
 
 
 @pytest.mark.parametrize("script", _MAINTAINER_SCRIPTS)
@@ -153,11 +154,12 @@ def test_maintainer_script_deletions_stay_inside_opt(script: str) -> None:
         assert not outside, f"{script} deletes outside /opt/farna-control: {stripped}"
 
 
-def test_postrm_purge_leaves_a_data_dir_untouched(tmp_path: Path) -> None:
+@pytest.mark.parametrize("root_name", ["modulo", "farna-control"])
+def test_postrm_purge_leaves_a_data_dir_untouched(tmp_path: Path, root_name: str) -> None:
     script = tmp_path / "postrm"
     script.write_text(_heredoc("/DEBIAN/postrm") + "\n", encoding="utf-8", newline="\n")
     home = tmp_path / "home"
-    data_dir = home / ".local" / "share" / "modulo" / "data"
+    data_dir = home / ".local" / "share" / root_name / "data"
     data_dir.mkdir(parents=True)
     (data_dir / "state.json").write_text("{}", encoding="utf-8")
     env = {**os.environ, "HOME": str(home), "XDG_DATA_HOME": str(home / ".local" / "share")}

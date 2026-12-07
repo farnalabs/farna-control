@@ -262,8 +262,9 @@ farna-control logs app         # launcher/supervisor log (pass -f to follow; pos
 
 Where things live: install root `~/.local/opt/farna-control/` (versions under
 `versions/<version>/`, the `current` symlink), data dir
-`~/.local/share/modulo/data/` (state.json, secrets.json at 0600, pgdata,
-logs). Bundled servers bind NON-default high ports (write their ports
+`~/.local/share/farna-control/data/` (state.json, secrets.json at 0600, pgdata,
+logs; a pre-rename install keeps its existing `~/.local/share/modulo/data/`).
+Bundled servers bind NON-default high ports (write their ports
 down from `farna-control status --json` before firewall changes).
 
 ### Service removal when the binary was deleted
@@ -273,9 +274,9 @@ systemd USER unit is installed, `farna-control service uninstall` cannot run
 (it needs the launcher). Remove the unit manually:
 
 ```bash
-systemctl --user stop modulo.service || true
-systemctl --user disable modulo.service || true
-rm -f ~/.config/systemd/user/modulo.service
+systemctl --user stop farna-control.service || true
+systemctl --user disable farna-control.service || true
+rm -f ~/.config/systemd/user/farna-control.service
 systemctl --user daemon-reload
 loginctl disable-linger "$(id -un)" || true  # disabled linger so the unit cannot restart on login
 ```

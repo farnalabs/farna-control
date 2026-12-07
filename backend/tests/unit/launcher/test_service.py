@@ -20,6 +20,7 @@ from farna.launcher import policy as policy_module
 from farna.launcher.service import (
     LAUNCHD_LABEL,
     LAUNCHD_PLIST_FILENAME,
+    LEGACY_UNIT_FILENAME,
     ServiceError,
     assert_linux,
     assert_not_elevated,
@@ -322,7 +323,7 @@ def test_resolve_executable_skips_a_missing_install_root_launcher(monkeypatch: p
 
 def test_install_round_trip_writes_enables_and_enables_linger(linux_only: None, tmp_path: Path) -> None:
     executable = _executable(tmp_path)
-    unit_path = tmp_path / "systemd" / "user" / "modulo.service"
+    unit_path = tmp_path / "systemd" / "user" / "farna-control.service"
     runner = FakeRunner()
     linger_seen: list[list[str]] = []
 
@@ -345,7 +346,7 @@ def test_install_round_trip_writes_enables_and_enables_linger(linux_only: None, 
     assert f"ExecStart={executable} start" in content
     reloaded = [argv for argv in runner.calls if argv[:3] == ["systemctl", "--user", "daemon-reload"]]
     assert reloaded
-    assert ["systemctl", "--user", "enable", "--now", "modulo.service"] in [list(argv) for argv in runner.calls]
+    assert ["systemctl", "--user", "enable", "--now", "farna-control.service"] in [list(argv) for argv in runner.calls]
     assert linger_seen[0][3] == resolve_username()
 
 
@@ -354,7 +355,7 @@ def test_install_linger_pkexec_failure_prints_sudo_fallback(linux_only: None, tm
     runner = FakeRunner({("pkexec", "loginctl"): (1, "not authorized")})
     result = install(
         runner=runner,
-        unit_path=tmp_path / "u" / "modulo.service",
+        unit_path=tmp_path / "u" / "farna-control.service",
         executable=executable,
     )
     assert result.linger_enabled is False
@@ -367,14 +368,14 @@ def test_install_daemon_reload_failure_is_warned(linux_only: None, tmp_path: Pat
     runner = FakeRunner({("systemctl", "--user", "daemon-reload"): (5, "")})
     result = install(
         runner=runner,
-        unit_path=tmp_path / "u" / "modulo.service",
+        unit_path=tmp_path / "u" / "farna-control.service",
         executable=executable,
     )
     assert any("daemon-reload" in warning for warning in result.warnings)
 
 
 def test_uninstall_round_trip_stops_disables_and_disables_linger(linux_only: None, tmp_path: Path) -> None:
-    unit_path = tmp_path / "systemd" / "user" / "modulo.service"
+    unit_path = tmp_path / "systemd" / "user" / "farna-control.service"
     unit_path.parent.mkdir(parents=True)
     unit_path.write_text(render_unit(tmp_path / "modulo"), encoding="utf-8")
     runner = FakeRunner()
@@ -389,8 +390,8 @@ def test_uninstall_round_trip_stops_disables_and_disables_linger(linux_only: Non
     assert result.unit_removed is True
     assert result.linger_disabled is True
     assert not unit_path.exists()
-    assert runner.calls[0] == ["systemctl", "--user", "stop", "modulo.service"]
-    assert runner.calls[1] == ["systemctl", "--user", "disable", "modulo.service"]
+    assert runner.calls[0] == ["systemctl", "--user", "stop", "farna-control.service"]
+    assert runner.calls[1] == ["systemctl", "--user", "disable", "farna-control.service"]
     assert linger_users == [resolve_username()]
 
 
@@ -398,7 +399,7 @@ def test_uninstall_tolerates_a_missing_unit(linux_only: None, tmp_path: Path) ->
     runner = FakeRunner({("systemctl", "--user", "stop"): (1, "not loaded")})
     result = uninstall(
         runner=runner,
-        unit_path=tmp_path / "gone" / "modulo.service",
+        unit_path=tmp_path / "gone" / "farna-control.service",
         linger_argv_builder=lambda user: ["pkexec", "loginctl", "disable-linger", user],
     )
     assert result.unit_removed is True  # unlink(missing_ok=True)
@@ -428,7 +429,7 @@ def test_status_surfaces_enabled_active_linger_and_launcher_health(linux_only: N
         monkeypatch.undo()
     assert payload["enabled"] == "enabled"
     assert payload["linger"] == "enabled"
-    assert payload["unit"] == "modulo.service"
+    assert payload["unit"] == "farna-control.service"
     assert collected == [tmp_path / "data"]
 
 
@@ -459,14 +460,14 @@ def test_install_against_a_fake_systemd_bin_dir(monkeypatch: pytest.MonkeyPatch,
     monkeypatch.setenv("PATH", os.pathsep.join([str(fake_bin), os.environ.get("PATH", "")]))
 
     executable = _executable(tmp_path)
-    unit_path = tmp_path / "systemd" / "user" / "modulo.service"
+    unit_path = tmp_path / "systemd" / "user" / "farna-control.service"
     import farna.launcher.service as service_module
 
     result = service_module.install(unit_path=unit_path, executable=executable)
     assert result.enabled is True
     assert result.linger_enabled is True
     calls = log.read_text(encoding="utf-8").splitlines()
-    assert "--user enable --now modulo.service" in calls
+    assert "--user enable --now farna-control.service" in calls
     assert any(call == "loginctl enable-linger " + resolve_username() for call in calls)
     assert unit_path.exists()
 
@@ -659,7 +660,7 @@ def test_install_enable_failure_is_warned(linux_only: None, tmp_path: Path) -> N
     runner = FakeRunner({("systemctl", "--user", "enable"): (1, "unit is masked")})
     result = install(
         runner=runner,
-        unit_path=tmp_path / "u" / "modulo.service",
+        unit_path=tmp_path / "u" / "farna-control.service",
         executable=executable,
     )
     assert result.enabled is False
@@ -677,7 +678,7 @@ def test_uninstall_linger_oserror_is_warned(linux_only: None, tmp_path: Path) ->
             raise OSError("pkexec not found")
         return subprocess.CompletedProcess(argv, 0, "", "")
 
-    result = uninstall(runner=runner, unit_path=tmp_path / "u" / "modulo.service")
+    result = uninstall(runner=runner, unit_path=tmp_path / "u" / "farna-control.service")
     assert result.linger_disabled is False
     assert any("sudo loginctl disable-linger" in warning for warning in result.warnings)
 
@@ -685,7 +686,7 @@ def test_uninstall_linger_oserror_is_warned(linux_only: None, tmp_path: Path) ->
 def test_uninstall_warns_when_linger_disable_fails_without_other_warnings(linux_only: None, tmp_path: Path) -> None:
     """A silent linger failure still earns the documented sudo fallback warning."""
     runner = FakeRunner({("pkexec", "loginctl", "disable-linger"): (1, "Access denied")})
-    result = uninstall(runner=runner, unit_path=tmp_path / "u" / "modulo.service")
+    result = uninstall(runner=runner, unit_path=tmp_path / "u" / "farna-control.service")
     assert result.stopped is True
     assert result.disabled is True
     assert result.unit_removed is True
@@ -695,7 +696,7 @@ def test_uninstall_warns_when_linger_disable_fails_without_other_warnings(linux_
 
 def test_uninstall_warns_when_the_unit_cannot_be_removed(linux_only: None, tmp_path: Path) -> None:
     """A unit path that cannot be unlinked is warned and reported unremoved, never raised."""
-    unit_path = tmp_path / "u" / "modulo.service"
+    unit_path = tmp_path / "u" / "farna-control.service"
     unit_path.mkdir(parents=True)
     result = uninstall(runner=FakeRunner(), unit_path=unit_path)
     assert result.unit_removed is False
@@ -712,3 +713,157 @@ def test_status_reports_error_when_no_default_data_dir(linux_only: None, monkeyp
     monkeypatch.setattr(entry_module, "default_data_dir", refuse)
     payload = status(runner=FakeRunner())
     assert payload["launcher"] == {"error": "no usable default data dir on this platform"}
+
+
+# ---------------------------------------------------------------------------
+# FAR-3046: the pre-rename legacy unit is migrated
+# ---------------------------------------------------------------------------
+
+
+def _unit_dir_with_legacy(tmp_path: Path) -> tuple[Path, Path, Path]:
+    unit_dir = tmp_path / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    new_unit = unit_dir / "farna-control.service"
+    legacy = unit_dir / LEGACY_UNIT_FILENAME
+    legacy.write_text("[Unit]\nDescription=legacy unit\n", encoding="utf-8")
+    return unit_dir, new_unit, legacy
+
+
+def test_install_retires_a_legacy_unit_before_writing_the_new_one(linux_only: None, tmp_path: Path) -> None:
+    executable = _executable(tmp_path)
+    _unit_dir, new_unit, legacy = _unit_dir_with_legacy(tmp_path)
+    runner = FakeRunner()
+
+    install(
+        runner=runner,
+        unit_path=new_unit,
+        executable=executable,
+        linger_argv_builder=lambda user: ["pkexec", "loginctl", "enable-linger", user],
+    )
+
+    assert not legacy.exists()
+    assert new_unit.exists()
+    argv = [list(call) for call in runner.calls]
+    stop = ["systemctl", "--user", "stop", LEGACY_UNIT_FILENAME]
+    disable = ["systemctl", "--user", "disable", LEGACY_UNIT_FILENAME]
+    enable = ["systemctl", "--user", "enable", "--now", "farna-control.service"]
+    assert stop in argv
+    assert disable in argv
+    assert argv.index(stop) < argv.index(enable)
+
+
+def test_uninstall_removes_both_the_new_and_legacy_units(linux_only: None, tmp_path: Path) -> None:
+    _unit_dir, new_unit, legacy = _unit_dir_with_legacy(tmp_path)
+    new_unit.write_text(render_unit(tmp_path / "modulo"), encoding="utf-8")
+    runner = FakeRunner()
+
+    result = uninstall(
+        runner=runner,
+        unit_path=new_unit,
+        linger_argv_builder=lambda user: ["pkexec", "loginctl", "disable-linger", user],
+    )
+
+    assert result.unit_removed is True
+    assert not new_unit.exists()
+    assert not legacy.exists()
+    argv = [list(call) for call in runner.calls]
+    assert ["systemctl", "--user", "stop", LEGACY_UNIT_FILENAME] in argv
+    assert ["systemctl", "--user", "disable", LEGACY_UNIT_FILENAME] in argv
+
+
+def test_status_notes_a_legacy_unit(linux_only: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import farna.launcher.service as service_module
+    import farna.launcher.supervisor as supervisor_module
+
+    _unit_dir, new_unit, legacy = _unit_dir_with_legacy(tmp_path)
+    new_unit.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(service_module, "default_unit_path", lambda: new_unit)
+    monkeypatch.setattr(supervisor_module, "collect_status", lambda _data_dir: {"initialized": False})
+
+    payload = status(runner=FakeRunner(), data_dir=tmp_path / "data")
+
+    assert payload["unit"] == "farna-control.service"
+    assert payload["legacy_unit"] == str(legacy)
+
+
+def test_install_warns_when_the_legacy_unit_cannot_be_stopped(linux_only: None, tmp_path: Path) -> None:
+    """A legacy unit that could not be stopped is KEPT, not unlinked (FAR-3046 review).
+
+    Unlinking the unit file while the old service may still be running would
+    leave it running with no unit file, or running alongside the new unit with
+    no way to stop it via systemd, so the file stays for a retry.
+    """
+    executable = _executable(tmp_path)
+    _unit_dir, new_unit, legacy = _unit_dir_with_legacy(tmp_path)
+    runner = FakeRunner({("systemctl", "--user", "stop"): (1, "no such unit")})
+
+    result = install(
+        runner=runner,
+        unit_path=new_unit,
+        executable=executable,
+        linger_argv_builder=lambda user: ["pkexec", "loginctl", "enable-linger", user],
+    )
+
+    assert any(f"stop {LEGACY_UNIT_FILENAME}" in warning for warning in result.warnings)
+    assert legacy.exists()
+    argv = [list(call) for call in runner.calls]
+    # `_stop_and_disable` is reused for the legacy unit, so `disable` is still
+    # attempted; the file is kept because the stop failed.
+    assert ["systemctl", "--user", "disable", LEGACY_UNIT_FILENAME] in argv
+
+
+def test_install_warns_when_the_legacy_unit_cannot_be_disabled(linux_only: None, tmp_path: Path) -> None:
+    """A failed disable is warned; the file is still removed after a clean stop."""
+    executable = _executable(tmp_path)
+    _unit_dir, new_unit, legacy = _unit_dir_with_legacy(tmp_path)
+    runner = FakeRunner({("systemctl", "--user", "disable"): (1, "no such unit")})
+
+    result = install(
+        runner=runner,
+        unit_path=new_unit,
+        executable=executable,
+        linger_argv_builder=lambda user: ["pkexec", "loginctl", "enable-linger", user],
+    )
+
+    assert any(f"disable {LEGACY_UNIT_FILENAME}" in warning for warning in result.warnings)
+    assert not legacy.exists()
+
+
+def test_install_does_not_retire_the_target_when_it_is_named_like_the_legacy_unit(linux_only: None, tmp_path: Path) -> None:
+    executable = _executable(tmp_path)
+    target = tmp_path / "systemd" / "user" / LEGACY_UNIT_FILENAME
+    target.parent.mkdir(parents=True)
+    target.write_text("old", encoding="utf-8")
+    runner = FakeRunner()
+
+    install(
+        runner=runner,
+        unit_path=target,
+        executable=executable,
+        linger_argv_builder=lambda user: ["pkexec", "loginctl", "enable-linger", user],
+    )
+
+    argv = [list(call) for call in runner.calls]
+    assert ["systemctl", "--user", "stop", LEGACY_UNIT_FILENAME] not in argv
+    assert target.exists()
+
+
+def test_install_warns_when_the_legacy_unit_cannot_be_removed(linux_only: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    executable = _executable(tmp_path)
+    _unit_dir, new_unit, legacy = _unit_dir_with_legacy(tmp_path)
+    real_unlink = Path.unlink
+
+    def fake_unlink(self: Path, *args: object, **kwargs: object) -> None:
+        if self == legacy:
+            raise OSError("locked")
+        real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fake_unlink)
+    result = install(
+        runner=FakeRunner(),
+        unit_path=new_unit,
+        executable=executable,
+        linger_argv_builder=lambda user: ["pkexec", "loginctl", "enable-linger", user],
+    )
+
+    assert any("could not remove" in warning and LEGACY_UNIT_FILENAME in warning for warning in result.warnings)

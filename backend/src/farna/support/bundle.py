@@ -302,7 +302,7 @@ def bundle_reference(version: int = BUNDLE_FORMAT_VERSION) -> str:
     Not to be confused with :func:`generate_ref`, the per-run token that is
     also usable to match the produced file to its run.
     """
-    return f"modulo-support-bundle-v{version}"
+    return f"farna-control-support-bundle-v{version}"
 
 
 def generate_ref(version: int = BUNDLE_FORMAT_VERSION) -> str:
