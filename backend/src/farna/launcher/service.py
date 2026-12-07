@@ -281,11 +281,18 @@ def _retire_legacy_unit(runner: CommandRunner, target: Path, warnings: list[str]
     legacy = _legacy_unit_path_for(target)
     if legacy == target or not legacy.exists():
         return
-    for verb in ("stop", "disable"):
-        result = _systemctl(runner, [verb, LEGACY_UNIT_FILENAME])
-        if result.returncode != 0:
-            detail = (result.stderr or result.stdout or "").strip()
-            warnings.append(f"`systemctl --user {verb} {LEGACY_UNIT_FILENAME}` failed while retiring the legacy unit (may already be gone): {detail or result.returncode}")
+    stop = _systemctl(runner, ["stop", LEGACY_UNIT_FILENAME])
+    if stop.returncode != 0:
+        detail = (stop.stderr or stop.stdout or "").strip()
+        warnings.append(f"`systemctl --user stop {LEGACY_UNIT_FILENAME}` failed while retiring the legacy unit; leaving {legacy} in place so a still-running legacy service is not left without a unit file: {detail or stop.returncode}")
+        # Do not unlink a unit we could not stop: removing it now would leave a
+        # running legacy service with no unit file, or one running alongside the
+        # new unit with no way to stop it via systemd (FAR-3046 review).
+        return
+    disable = _systemctl(runner, ["disable", LEGACY_UNIT_FILENAME])
+    if disable.returncode != 0:
+        detail = (disable.stderr or disable.stdout or "").strip()
+        warnings.append(f"`systemctl --user disable {LEGACY_UNIT_FILENAME}` failed while retiring the legacy unit (may already be gone): {detail or disable.returncode}")
     try:
         legacy.unlink(missing_ok=True)
     except OSError as exc:

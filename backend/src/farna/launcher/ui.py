@@ -63,6 +63,7 @@ __all__ = [
     "LaunchError",
     "OpenCommandNotFoundError",
     "default_open_command",
+    "launcher_running",
     "open_url",
     "port_open",
     "probe_ready",
@@ -136,6 +137,24 @@ def port_open(port: int, *, timeout: float = PORT_OPEN_TIMEOUT_SECONDS) -> bool:
             return True
     except OSError:
         return False
+
+
+def launcher_running(data_dir: Path) -> bool:
+    """Return whether a live launcher currently holds *data_dir*'s lock.
+
+    ``port_open`` answers only "is something listening yet". The launcher writes
+    ``api_port`` to ``state.json`` and takes the data-dir lock long before
+    uvicorn binds the socket (lifespan startup runs before ``create_server``), so
+    a booting stack has no listening port but a LIVE lock holder. A port absent
+    *now* is therefore only "not running" when no live launcher holds the lock
+    (FAR-3046). Mirrors ``doctor._probe_launcher_running``: the lock sibling of
+    the data dir names the holder.
+    """
+    from farna.launcher.supervisor import LOCK_SUFFIX, _pid_alive, _read_lock_holder
+
+    lock_path = data_dir.parent / (data_dir.name + LOCK_SUFFIX)
+    holder = _read_lock_holder(lock_path)
+    return holder is not None and _pid_alive(holder.pid)
 
 
 def _open_loopback(url: str, *, timeout: float) -> Any:

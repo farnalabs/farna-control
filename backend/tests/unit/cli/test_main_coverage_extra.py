@@ -677,6 +677,7 @@ def test_open_command_a_closed_port_reports_not_running(monkeypatch: pytest.Monk
     probed: list[int] = []
     monkeypatch.setattr("farna.launcher.ui.read_api_port", lambda _data_dir: 18000)
     monkeypatch.setattr("farna.launcher.ui.port_open", lambda port: False)
+    monkeypatch.setattr("farna.launcher.ui.launcher_running", lambda _data_dir: False)
     monkeypatch.setattr("farna.launcher.ui.probe_ui", lambda port: probed.append(port) or True)
 
     result = CliRunner().invoke(cli_main.cli, ["open", "--data-dir", str(tmp_path)])
@@ -685,6 +686,28 @@ def test_open_command_a_closed_port_reports_not_running(monkeypatch: pytest.Monk
     assert "Farna Control is not running; run `farna-control start --detach`" in result.output
     assert "starting up" not in result.output
     # The fast liveness check must short-circuit BEFORE the 15s-long poll.
+    assert probed == []
+
+
+def test_open_command_a_live_launcher_with_no_port_yet_is_starting_up(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """FAR-3046 residual 1: a booting launcher holds the lock before uvicorn binds.
+
+    The launcher writes `api_port` and takes the data-dir lock before the socket
+    is listening, so a closed port with a LIVE lock holder is a booting stack,
+    not a stopped one; reporting "not running" made a concurrent `open` during
+    boot exit 1.
+    """
+    probed: list[int] = []
+    monkeypatch.setattr("farna.launcher.ui.read_api_port", lambda _data_dir: 18000)
+    monkeypatch.setattr("farna.launcher.ui.port_open", lambda port: False)
+    monkeypatch.setattr("farna.launcher.ui.launcher_running", lambda _data_dir: True)
+    monkeypatch.setattr("farna.launcher.ui.probe_ui", lambda port: probed.append(port) or True)
+
+    result = CliRunner().invoke(cli_main.cli, ["open", "--data-dir", str(tmp_path)])
+
+    assert result.exit_code == 1
+    assert "Farna Control is starting up; give it a few seconds and re-run `farna-control open`." in result.output
+    assert "is not running" not in result.output
     assert probed == []
 
 

@@ -390,6 +390,16 @@ def open_command(ctx: click.Context, data_dir: Path | None) -> None:
     # stopped app ("not running", immediately) from a booting one before the
     # long UI-root poll below (FAR-3042).
     if not ui.port_open(port):
+        # A port absent NOW is not proof the app is stopped: the launcher takes
+        # the data-dir lock and writes `api_port` before uvicorn binds the
+        # socket, so a concurrent `open` during boot (or right after
+        # `start --detach` / `service install` starts the unit asynchronously)
+        # sees a live holder with no listening port. Only report "not running"
+        # when no launcher holds the lock; otherwise it is still starting up
+        # (FAR-3046).
+        if ui.launcher_running(resolved):
+            click.echo("Farna Control is starting up; give it a few seconds and re-run `farna-control open`.")
+            ctx.exit(1)
         click.echo("Farna Control is not running; run `farna-control start --detach`")
         ctx.exit(1)
     # `/healthz/ready` stays 503 for several seconds after boot while the UI root

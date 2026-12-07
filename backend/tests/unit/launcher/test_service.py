@@ -786,6 +786,12 @@ def test_status_notes_a_legacy_modulo_unit(linux_only: None, monkeypatch: pytest
 
 
 def test_install_warns_when_the_legacy_unit_cannot_be_stopped(linux_only: None, tmp_path: Path) -> None:
+    """A legacy unit that could not be stopped is KEPT, not unlinked (FAR-3046 review).
+
+    Unlinking the unit file while the old service may still be running would
+    leave it running with no unit file, or running alongside the new unit with
+    no way to stop it via systemd, so the file stays for a retry.
+    """
     executable = _executable(tmp_path)
     _unit_dir, new_unit, legacy = _unit_dir_with_legacy(tmp_path)
     runner = FakeRunner({("systemctl", "--user", "stop"): (1, "no such unit")})
@@ -798,6 +804,25 @@ def test_install_warns_when_the_legacy_unit_cannot_be_stopped(linux_only: None, 
     )
 
     assert any("stop modulo.service" in warning for warning in result.warnings)
+    assert legacy.exists()
+    argv = [list(call) for call in runner.calls]
+    assert ["systemctl", "--user", "disable", "modulo.service"] not in argv
+
+
+def test_install_warns_when_the_legacy_unit_cannot_be_disabled(linux_only: None, tmp_path: Path) -> None:
+    """A failed disable is warned; the file is still removed after a clean stop."""
+    executable = _executable(tmp_path)
+    _unit_dir, new_unit, legacy = _unit_dir_with_legacy(tmp_path)
+    runner = FakeRunner({("systemctl", "--user", "disable"): (1, "no such unit")})
+
+    result = install(
+        runner=runner,
+        unit_path=new_unit,
+        executable=executable,
+        linger_argv_builder=lambda user: ["pkexec", "loginctl", "enable-linger", user],
+    )
+
+    assert any("disable modulo.service" in warning for warning in result.warnings)
     assert not legacy.exists()
 
 

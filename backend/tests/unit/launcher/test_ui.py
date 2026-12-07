@@ -13,6 +13,7 @@ from __future__ import annotations
 import http.client
 import http.server
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -139,11 +140,6 @@ def test_read_api_port_rejects_a_missing_secrets_file(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# readiness probe
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
 # TCP liveness check (FAR-3042)
 # ---------------------------------------------------------------------------
 
@@ -162,6 +158,44 @@ def test_port_open_false_when_the_connection_is_refused(monkeypatch: pytest.Monk
 
     monkeypatch.setattr(ui.socket, "create_connection", refuse)
     assert port_open(18000) is False
+
+
+# ---------------------------------------------------------------------------
+# launcher liveness (FAR-3046)
+# ---------------------------------------------------------------------------
+
+
+def _seed_lock(data_dir: Path, pid: int) -> Path:
+    """Write the launcher lock sibling named for *data_dir* with a holder PID."""
+    lock_path = data_dir.parent / (data_dir.name + ".lock")
+    lock_path.write_text(json.dumps({"pid": pid, "mode": "serve", "acquired_at": 1.0}), encoding="utf-8")
+    return lock_path
+
+
+def test_launcher_running_true_for_a_live_lock_holder(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    _seed_lock(data_dir, os.getpid())
+
+    assert ui.launcher_running(data_dir) is True
+
+
+def test_launcher_running_false_when_the_holder_pid_is_gone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    _seed_lock(data_dir, os.getpid())
+    monkeypatch.setattr("farna.launcher.supervisor._pid_alive", lambda _pid: False)
+
+    assert ui.launcher_running(data_dir) is False
+
+
+def test_launcher_running_false_without_a_lock_file(tmp_path: Path) -> None:
+    assert ui.launcher_running(tmp_path / "data") is False
+
+
+# ---------------------------------------------------------------------------
+# readiness probe
+# ---------------------------------------------------------------------------
 
 
 def test_probe_ready_accepts_a_success_status() -> None:
