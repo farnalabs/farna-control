@@ -97,16 +97,34 @@ def maker(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
 
 
 @pytest.fixture
+def autobegin_disabled_maker(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
+    """The real DI session shape: ``autobegin=False`` (FAR-3043).
+
+    ``dependencies.get_or_create_session_factory`` builds the API session with
+    ``autobegin=False`` and leaves transaction management to the caller. The
+    default ``maker`` lets SQLAlchemy autobegin on the first statement, which
+    masked a route querying outside a transaction; this factory reproduces what
+    the app actually serves.
+    """
+    return async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
+
+
+@pytest.fixture
 def make_app(
     maker: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
-) -> Callable[[FakeLimiter | None], FastAPI]:
-    def _make(limiter: FakeLimiter | None) -> FastAPI:
+) -> Callable[..., FastAPI]:
+    def _make(
+        limiter: FakeLimiter | None,
+        *,
+        session_factory: async_sessionmaker[AsyncSession] | None = None,
+    ) -> FastAPI:
+        factory = session_factory if session_factory is not None else maker
         app = FastAPI()
         app.include_router(setup_router)
 
         async def _session() -> AsyncIterator[AsyncSession]:
-            async with maker() as session:
+            async with factory() as session:
                 yield session
 
         async def _audit_session() -> AsyncIterator[AsyncSession]:
@@ -291,6 +309,21 @@ class TestBrowserGuard:
 
 
 class TestStatus:
+    async def test_status_runs_inside_a_transaction_on_the_apps_autobegin_disabled_session(
+        self,
+        autobegin_disabled_maker: async_sessionmaker[AsyncSession],
+        make_app: Callable[..., FastAPI],
+    ) -> None:
+        # FAR-3043: the DI session is ``autobegin=False``. A count issued outside
+        # ``session.begin()`` raises ``InvalidRequestError``, which the route's
+        # ``handle_db_errors`` turned into a 500 that the SPA read as "no setup
+        # required" — a fresh install showed the login page instead of setup.
+        app = make_app(FakeLimiter(), session_factory=autobegin_disabled_maker)
+        async with _client(app) as client:
+            resp = await client.get("/api/v1/setup/status")
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == {"requires_setup": True, "setup_allowed": True}
+
     async def test_requires_setup_when_no_human_account(
         self,
         make_app: Callable[[FakeLimiter | None], FastAPI],

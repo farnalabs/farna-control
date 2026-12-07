@@ -304,7 +304,12 @@ async def setup_status(
     session: AsyncSession = Depends(get_db_session),
 ) -> SetupStatusResponse:
     """Public first-run flag: is an admin missing, and may this client create one?"""
-    requires_setup = await _human_account_count(session) == 0
+    # The DI session is built ``autobegin=False`` (transaction management is
+    # left to the caller), so the count MUST run inside an explicit transaction
+    # or SQLAlchemy raises "Autobegin is disabled on this Session" — the 500 that
+    # made a fresh install fall back to the login page instead of setup (FAR-3043).
+    async with session.begin():
+        requires_setup = await _human_account_count(session) == 0
     return SetupStatusResponse(
         requires_setup=requires_setup,
         setup_allowed=_is_direct_loopback_client(request) and _is_allowed_browser_request(request),
