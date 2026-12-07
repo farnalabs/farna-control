@@ -159,21 +159,33 @@ def test_windows_is_refused_loudly(monkeypatch: pytest.MonkeyPatch) -> None:
         assert_linux()
 
 
-def test_non_systemd_host_refuses_and_names_the_manager(tmp_path: Path) -> None:
+def test_non_systemd_host_refuses_with_the_remedy_first(tmp_path: Path) -> None:
+    """FAR-3042: the message leads with the remedy, not the missing marker."""
     missing_marker = tmp_path / "no-systemd-here"
     runner = FakeRunner({("systemctl", "--user", "is-system-running"): (1, "off")})
-    with pytest.raises(ServiceError, match="systemd was not detected"):
+    with pytest.raises(ServiceError, match="This machine has no systemd") as raised:
         assert_systemd_available(runner, marker_path=missing_marker)
+    message = str(raised.value)
+    assert "`farna-control service install` cannot run" in message
+    assert "farna-control start --detach" in message
+    assert "systemctl" not in message
+    assert "/run/systemd/system" not in message
+    assert "USER unit" not in message
 
 
-def test_systemd_probe_oserror_names_the_missing_manager(tmp_path: Path) -> None:
+def test_systemd_probe_oserror_uses_the_same_remedy_first_message(tmp_path: Path) -> None:
+    """FAR-3042: a missing `systemctl` binary reads exactly like a non-systemd host."""
     missing_marker = tmp_path / "no-systemd-here"
 
     def _raising(_argv: list[str]) -> subprocess.CompletedProcess[str]:
         raise OSError("systemctl not found")
 
-    with pytest.raises(ServiceError, match=r"probing `systemctl --user` failed"):
+    with pytest.raises(ServiceError, match="This machine has no systemd") as raised:
         assert_systemd_available(_raising, marker_path=missing_marker)
+    message = str(raised.value)
+    assert "farna-control start --detach" in message
+    assert "[Errno 2]" not in message
+    assert "self-supervising" not in message
 
 
 def test_systemd_marker_present_short_circuits(tmp_path: Path) -> None:

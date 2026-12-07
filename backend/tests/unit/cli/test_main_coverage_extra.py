@@ -6,6 +6,7 @@ missing-file paths.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -119,6 +120,7 @@ def test_status_branches(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     assert result.exit_code == 0
     assert "some error" in result.output
     assert "DEGRADED: test degraded" in result.output
+    assert result.output.count("DEGRADED:") == 1
     assert "resume with: farna-control start --clear-degraded" in result.output
     assert "initialized: True" in result.output
     assert "launcher: pid=123" in result.output
@@ -656,25 +658,29 @@ def test_start_prints_one_progress_line(monkeypatch: pytest.MonkeyPatch, tmp_pat
 
 def test_open_command_prints_the_url_and_opens_it(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     opened: list[int] = []
+    probed: list[int] = []
     monkeypatch.setattr("farna.launcher.ui.read_api_port", lambda _data_dir: 18000)
-    monkeypatch.setattr("farna.launcher.ui.probe_ready", lambda port: True)
+    monkeypatch.setattr("farna.launcher.ui.probe_ui", lambda port: probed.append(port) or True)
     monkeypatch.setattr("farna.launcher.ui.open_url", lambda port: opened.append(port))
 
     result = CliRunner().invoke(cli_main.cli, ["open", "--data-dir", str(tmp_path)])
 
     assert result.exit_code == 0
     assert "http://127.0.0.1:18000/" in result.output
+    assert probed == [18000]
     assert opened == [18000]
 
 
-def test_open_command_not_ready_exits_one(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+def test_open_command_starting_up_exits_one(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """FAR-3042: a port that exists but is not serving yet is a starting app, not a stopped one."""
     monkeypatch.setattr("farna.launcher.ui.read_api_port", lambda _data_dir: 18000)
-    monkeypatch.setattr("farna.launcher.ui.probe_ready", lambda port: False)
+    monkeypatch.setattr("farna.launcher.ui.probe_ui", lambda port: False)
 
     result = CliRunner().invoke(cli_main.cli, ["open", "--data-dir", str(tmp_path)])
 
     assert result.exit_code == 1
-    assert "Farna Control is not running; run `farna-control start --detach`" in result.output
+    assert "Farna Control is starting up; give it a few seconds and re-run `farna-control open`." in result.output
+    assert "is not running" not in result.output
 
 
 def test_open_command_without_state_exits_one(tmp_path: Path):
@@ -699,21 +705,24 @@ def test_open_command_state_read_error_exits_one(monkeypatch: pytest.MonkeyPatch
     assert "tampered state.json" in result.output
 
 
-def test_open_command_opener_failure_warns_but_exits_zero(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+def test_open_command_opener_failure_prints_one_quiet_line_and_exits_zero(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """FAR-3042: no opener is one line on stderr, no env-var/`manually` noise, exit 0."""
     from farna.launcher.ui import LaunchError
 
     def _refuse(port: int) -> None:
-        raise LaunchError("no xdg-open")
+        raise LaunchError("no URL opener found; open http://127.0.0.1:18000/ manually or set FARNA_CONTROL_OPEN_COMMAND")
 
     monkeypatch.setattr("farna.launcher.ui.read_api_port", lambda _data_dir: 18000)
-    monkeypatch.setattr("farna.launcher.ui.probe_ready", lambda port: True)
+    monkeypatch.setattr("farna.launcher.ui.probe_ui", lambda port: True)
     monkeypatch.setattr("farna.launcher.ui.open_url", _refuse)
 
     result = CliRunner().invoke(cli_main.cli, ["open", "--data-dir", str(tmp_path)])
 
     assert result.exit_code == 0
     assert "http://127.0.0.1:18000/" in result.output
-    assert "warning: could not open a browser" in result.output
+    assert "Farna Control is running at http://127.0.0.1:18000/ - open that URL in your browser (no desktop browser was found)." in result.output
+    assert "FARNA_CONTROL_OPEN_COMMAND" not in result.output
+    assert "manually" not in result.output
 
 
 class _RecordingContext(click.Context):
@@ -740,11 +749,11 @@ def _invoke_open_callback(
     data_dir: Path,
     *,
     read_api_port: object,
-    probe_ready: object,
+    probe_ui: object,
 ) -> tuple[list[int], list[int]]:
     monkeypatch.setattr(cli_main, "_scrub_for_launcher_command", lambda: None)
     monkeypatch.setattr("farna.launcher.ui.read_api_port", read_api_port)
-    monkeypatch.setattr("farna.launcher.ui.probe_ready", probe_ready)
+    monkeypatch.setattr("farna.launcher.ui.probe_ui", probe_ui)
     opened: list[int] = []
     monkeypatch.setattr("farna.launcher.ui.open_url", lambda port: opened.append(port))
     ctx = _RecordingContext(cli_main.open_command)
@@ -762,21 +771,21 @@ def test_open_command_callback_returns_after_exit_on_state_read_error(monkeypatc
     def _boom(_data_dir: Path) -> int:
         raise LaunchError("tampered state.json")
 
-    exited, opened = _invoke_open_callback(monkeypatch, tmp_path, read_api_port=_boom, probe_ready=lambda _port: True)
+    exited, opened = _invoke_open_callback(monkeypatch, tmp_path, read_api_port=_boom, probe_ui=lambda _port: True)
 
     assert exited == [1]
     assert opened == []
 
 
 def test_open_command_callback_returns_after_exit_when_port_is_none(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    exited, opened = _invoke_open_callback(monkeypatch, tmp_path, read_api_port=lambda _data_dir: None, probe_ready=lambda _port: True)
+    exited, opened = _invoke_open_callback(monkeypatch, tmp_path, read_api_port=lambda _data_dir: None, probe_ui=lambda _port: True)
 
     assert exited == [1]
     assert opened == []
 
 
-def test_open_command_callback_returns_after_exit_when_not_ready(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    exited, opened = _invoke_open_callback(monkeypatch, tmp_path, read_api_port=lambda _data_dir: 18000, probe_ready=lambda _port: False)
+def test_open_command_callback_returns_after_exit_when_the_ui_is_not_up_yet(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    exited, opened = _invoke_open_callback(monkeypatch, tmp_path, read_api_port=lambda _data_dir: 18000, probe_ui=lambda _port: False)
 
     assert exited == [1]
     assert opened == []
@@ -813,13 +822,29 @@ def test_status_marks_the_url_not_running_when_the_api_is_dead(monkeypatch: pyte
 
 
 def test_status_hints_when_not_initialized(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    payload = {"data_dir": str(tmp_path), "initialized": False, "components": {}}
+    """FAR-3042: one clear line, no `error:` line and no empty component table."""
+    payload = {"data_dir": str(tmp_path), "initialized": False, "error": "data dir is not initialized (no secrets file)", "components": {}}
     monkeypatch.setattr("farna.launcher.supervisor.collect_status", lambda _data_dir: payload)
 
     result = CliRunner().invoke(cli_main.cli, ["status", "--data-dir", str(tmp_path)])
 
     assert result.exit_code == 0
-    assert "not initialized; run `farna-control start --detach`" in result.output
+    assert "Farna Control is not set up yet. Start it once to initialise:" in result.output
+    assert "  farna-control start --detach" in result.output
+    assert "error: data dir is not initialized" not in result.output
+    assert "component" not in result.output
+    assert "initialized:" not in result.output
+
+
+def test_status_shows_degraded_state_even_before_setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    payload = {"data_dir": str(tmp_path), "initialized": False, "components": {}, "degraded": {"reason": "crash loop before setup"}}
+    monkeypatch.setattr("farna.launcher.supervisor.collect_status", lambda _data_dir: payload)
+
+    result = CliRunner().invoke(cli_main.cli, ["status", "--data-dir", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "Farna Control is not set up yet." in result.output
+    assert "DEGRADED: crash loop before setup" in result.output
 
 
 def test_status_json_is_unchanged_by_the_url_hint(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
@@ -832,3 +857,47 @@ def test_status_json_is_unchanged_by_the_url_hint(monkeypatch: pytest.MonkeyPatc
     parsed = json.loads(result.output)
     assert parsed == payload
     assert "not initialized; run" not in result.output
+
+
+# ---------------------------------------------------------------------------
+# FAR-3042: bundle argv0, and a confirmation line from `stop`
+# ---------------------------------------------------------------------------
+
+
+def test_normalise_argv0_renames_the_python_c_invocation(monkeypatch: pytest.MonkeyPatch):
+    """The bundle launcher runs `python3 -c`, which Click would render as `Usage: -c`."""
+    monkeypatch.setattr(sys, "argv", ["-c"])
+
+    cli_main._normalise_argv0()
+
+    assert sys.argv[0] == "farna-control"
+
+
+def test_normalise_argv0_leaves_a_real_program_name_alone(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(sys, "argv", ["/usr/bin/farna-control", "status"])
+
+    cli_main._normalise_argv0()
+
+    assert sys.argv == ["/usr/bin/farna-control", "status"]
+
+
+def test_stop_confirms_a_completed_stop(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    import farna.launcher.supervisor as supervisor_module
+
+    monkeypatch.setattr(supervisor_module, "request_stop", lambda _data_dir, **_kwargs: 0)
+
+    result = CliRunner().invoke(cli_main.cli, ["stop", "--data-dir", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "Farna Control stopped." in result.output
+
+
+def test_stop_stays_silent_when_it_could_not_confirm_a_stop(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    import farna.launcher.supervisor as supervisor_module
+
+    monkeypatch.setattr(supervisor_module, "request_stop", lambda _data_dir, **_kwargs: 1)
+
+    result = CliRunner().invoke(cli_main.cli, ["stop", "--data-dir", str(tmp_path)])
+
+    assert result.exit_code == 1
+    assert "Farna Control stopped." not in result.output

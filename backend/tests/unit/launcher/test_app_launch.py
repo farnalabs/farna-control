@@ -782,7 +782,7 @@ def test_open_url_uses_the_default_opener(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(
         app_launch.subprocess,
         "run",
-        lambda argv, check, timeout: calls.append(argv) or subprocess.CompletedProcess(argv, 0, "", ""),
+        lambda argv, check, timeout, **kwargs: calls.append(argv) or subprocess.CompletedProcess(argv, 0, "", ""),
     )
 
     open_url(18000)
@@ -796,7 +796,7 @@ def test_open_url_honours_the_override(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         app_launch.subprocess,
         "run",
-        lambda argv, check, timeout: calls.append(argv) or subprocess.CompletedProcess(argv, 0, "", ""),
+        lambda argv, check, timeout, **kwargs: calls.append(argv) or subprocess.CompletedProcess(argv, 0, "", ""),
     )
 
     open_url(19000)
@@ -812,7 +812,7 @@ def test_open_url_rejects_a_malformed_override(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_open_url_reports_a_missing_opener(monkeypatch: pytest.MonkeyPatch) -> None:
-    def refuse(argv: list[str], check: bool, timeout: float) -> subprocess.CompletedProcess[str]:
+    def refuse(argv: list[str], check: bool, timeout: float, **_kwargs: object) -> subprocess.CompletedProcess[str]:
         raise OSError("no opener")
 
     monkeypatch.setattr(sys, "platform", "darwin")
@@ -829,7 +829,7 @@ def test_open_url_rejects_a_nonzero_exit(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(
         app_launch.subprocess,
         "run",
-        lambda argv, check, timeout: subprocess.CompletedProcess(argv, 2, "", "no browser"),
+        lambda argv, check, timeout, **kwargs: subprocess.CompletedProcess(argv, 2, "", "no browser"),
     )
 
     with pytest.raises(LaunchError, match="opener exited 2"):
@@ -837,7 +837,7 @@ def test_open_url_rejects_a_nonzero_exit(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_open_url_reports_a_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    def slow(argv: list[str], check: bool, timeout: float) -> subprocess.CompletedProcess[str]:
+    def slow(argv: list[str], check: bool, timeout: float, **_kwargs: object) -> subprocess.CompletedProcess[str]:
         raise subprocess.TimeoutExpired(cmd=argv, timeout=timeout)
 
     monkeypatch.setattr(sys, "platform", "darwin")
