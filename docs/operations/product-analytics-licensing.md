@@ -29,7 +29,7 @@ required. The reader is
 
 ## Minting a key that carries it
 
-The admin issue route (`POST /admin/license/issue`) and Stripe fulfilment both
+The admin issue route (`POST /api/v1/admin/license/issue`) and Stripe fulfilment both
 call `license_signing.generate_team_license`, and neither `generate_team_license`
 nor `build_team_payload` accepts a way to set `product_analytics_required`. A
 key minted through either path therefore **cannot** carry the claim.
@@ -125,7 +125,7 @@ contract, which is a conversation, not something the product enforces.
 Both production mint paths call `generate_team_license`, whose payload builder
 has no `product_analytics_required` input:
 
-- `POST /admin/license/issue` (`api/routes/admin_license.py`)
+- `POST /api/v1/admin/license/issue` (`api/routes/admin_license.py`)
 - Stripe fulfilment (`core/stripe_fulfilment.py`)
 
 A key minted through either will not carry the claim. Only the hand-built
