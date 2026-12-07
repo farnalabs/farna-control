@@ -157,6 +157,19 @@ def _init_once_register_evidence_command() -> None:
 _init_once_register_evidence_command()
 
 
+def _init_once_register_release_evidence_command() -> None:
+    """Register the FAR-2936 ``release-evidence`` command group (lazy module import)."""
+    from farna.cli.release_evidence import release_evidence as release_evidence_command
+
+    existing = cli.commands.get("release-evidence")
+    if existing is not None and existing is not release_evidence_command:
+        raise RuntimeError("command 'release-evidence' is already registered on the Farna Control command group")
+    cli.add_command(release_evidence_command, name="release-evidence")
+
+
+_init_once_register_release_evidence_command()
+
+
 def _init_once_register_backfill_base_url_command() -> None:
     """Register the FAR-2067 legacy endpoint backfill (lazy module import)."""
     from farna.cli.backfill_model_backend_base_url import backfill_model_backend_base_url

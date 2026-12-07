@@ -27,7 +27,7 @@ from farna.core.evidence_pack.chain import recompute_chain
 from farna.core.evidence_pack.manifest import sha256_hex
 from farna.core.evidence_pack.signing import key_fingerprint
 
-__all__ = ["OfflineVerificationResult", "verify_evidence_pack"]
+__all__ = ["OfflineVerificationResult", "check_authorship", "check_embedded_key", "verify_evidence_pack"]
 
 _CHAIN_FIELDS = (
     "organisation_id",
@@ -89,10 +89,10 @@ def verify_evidence_pack(pack: Mapping[str, Any], *, public_key_pem: str) -> Off
     errors.extend(manifest_errors)
     manifest_ok = not manifest_errors
 
-    authorship_ok = _check_authorship(manifest, signature, public_key_pem, errors)
+    authorship_ok = check_authorship(manifest, signature, public_key_pem, errors)
     files_ok = _check_files(manifest, files, errors)
     chain_ok = _check_chain(manifest, files, errors)
-    _check_embedded_key(pack, public_key_pem, errors)
+    check_embedded_key(pack, public_key_pem, errors)
 
     valid = manifest_ok and authorship_ok and files_ok and chain_ok and not errors
     return OfflineVerificationResult(
@@ -165,12 +165,18 @@ def _file_entry_errors(entries: list[Any]) -> list[str]:
     return errors
 
 
-def _check_authorship(
+def check_authorship(
     manifest: Mapping[str, Any],
     signature: Mapping[str, Any],
     public_key_pem: str,
     errors: list[str],
 ) -> bool:
+    """Verify the Ed25519 signature over the canonical *manifest* (shared helper).
+
+    Public because the release-evidence manifest verifies authorship with the
+    same rule; it imports this rather than carrying a second copy that can drift
+    (FAR-2936).
+    """
     if signature.get("algorithm") != "ed25519":
         errors.append("signature block does not declare the ed25519 algorithm")
         return False
@@ -247,7 +253,12 @@ def _check_chain(manifest: Mapping[str, Any], files: Mapping[str, Any], errors: 
     return True
 
 
-def _check_embedded_key(pack: Mapping[str, Any], public_key_pem: str, errors: list[str]) -> None:
+def check_embedded_key(pack: Mapping[str, Any], public_key_pem: str, errors: list[str]) -> None:
+    """Cross-check the artefact's embedded key against the supplied key (shared helper).
+
+    Public for the same reason as :func:`check_authorship`: the release-evidence
+    verifier reuses this exact rule.
+    """
     """Cross-check the artefact's embedded key against the supplied key.
 
     Records an error when they differ, so a pack cannot be silently re-keyed.

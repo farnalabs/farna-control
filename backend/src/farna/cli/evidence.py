@@ -165,25 +165,18 @@ def evidence() -> None:
 @click.pass_context
 def verify(ctx: click.Context, pack: Path, public_key_path: Path, as_json: bool) -> None:
     """Verify PACK against the pre-published public key (artefact + key only)."""
+    from farna.cli._verify_command import run_verify_command
     from farna.core.evidence_pack import verify_evidence_pack
 
-    try:
-        document = json.loads(pack.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise click.ClickException(f"could not read the evidence pack {pack}: {exc}") from exc
-    if not isinstance(document, dict):
-        raise click.ClickException("the evidence pack root must be a JSON object")
-    try:
-        public_key_pem = public_key_path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise click.ClickException(f"could not read the public key {public_key_path}: {exc}") from exc
-
-    result = verify_evidence_pack(document, public_key_pem=public_key_pem)
-    if as_json:
-        click.echo(json.dumps(result.to_dict(), indent=2, sort_keys=True))
-    else:
-        click.echo(_format_result(result))
-    ctx.exit(0 if result.valid else 1)
+    run_verify_command(
+        context=ctx,
+        artefact=pack,
+        public_key_path=public_key_path,
+        as_json=as_json,
+        artefact_label="evidence pack",
+        verifier=lambda document, key: verify_evidence_pack(document, public_key_pem=key),
+        formatter=_format_result,
+    )
 
 
 @evidence.command("public-key")
