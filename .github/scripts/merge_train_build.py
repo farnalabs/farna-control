@@ -31,10 +31,13 @@ commit. Two things make that true:
 * **Pre-merge tree equality.** `--verify-composed-tree` recomposes the base plus
   the recorded validated heads on a scratch branch and requires the result to be
   byte-for-byte the validated train tree BEFORE anything merges. The merge job
-  runs it as a gate. FAR-3041: the recompose failure and the composed-vs-
-  validated tree mismatch are ADVISORY for now (a warning; the merge proceeds)
-  while the recompose is fixed; the pin/head/base refusals stay fail-closed. A
-  follow-up fixes the recompose, then re-enables the gate fail-closed.
+  runs it as a gate, and it is FAIL-CLOSED: a recompose failure, a composed-vs-
+  validated tree mismatch, and the pin/head/base refusals all refuse the merge.
+  FAR-3048 makes the recompose deterministic by resetting and cleaning the
+  merge job's workspace first, so a leftover/untracked/modified file cannot make
+  a `git merge --squash` refuse and be misreported as "PR #N no longer composes
+  onto the train base" (FAR-3041 had downgraded those two cases to advisory
+  only to unblock that deadlock; this re-enables them now the cause is fixed).
 
 Exit code: 0 when the branch is ready to validate, 1 when the build failed. The
 state file is written on BOTH the success and the failure path so the merge job
@@ -59,14 +62,6 @@ MAX_DROP_ROUNDS = 3
 ORIGIN_MAIN = "origin/main"
 #: Scratch branch the pre-merge tree gate recomposes on (never pushed).
 COMPOSE_CHECK_BRANCH = "merge-train-compose-check"
-# FAR-3041: advisory until the recompose is fixed; re-enable fail-closed after FAR-3041 follow-up.
-# The recompose failure and the composed-vs-validated tree mismatch are downgraded
-# to ADVISORY (a warning, the merge proceeds). The pin problems, a moved origin/main
-# and a moved/unavailable PR head stay FAIL-CLOSED and are NOT in this set.
-_ADVISORY_GATE_MARKERS = (
-    "no longer composes onto the train base",
-    "differs from the validated train tree",
-)
 
 
 def resolve_within(raw_path: str, bases: Sequence[Path]) -> Path:
@@ -594,22 +589,16 @@ def _recompose_pinned_heads(repo_root: str, merged: list[int], heads: dict) -> s
             return f"PR #{num} head is unavailable - cannot reproduce the validated composition"
         if fetched != expected:
             return f"PR #{num} head moved since the train validated it (validated {expected}, now {fetched})"
+        # Mirror the build's composition exactly: reset the index/worktree to the
+        # committed tree before each squash so an earlier attempt cannot leave
+        # staged state that a later merge trips over.
+        git("reset", "--hard", "HEAD", cwd=repo_root)
         if git("merge", "--squash", f"pr-{num}", cwd=repo_root).returncode != 0:
             git("merge", "--abort", cwd=repo_root)
             return f"PR #{num} no longer composes onto the train base - the validated composition is not reproducible"
         if git("diff", "--cached", "--quiet", cwd=repo_root).returncode != 0:
             commit_squash(f"squash! Merge PR #{num}", repo_root)
     return ""
-
-
-def _is_advisory_gate_failure(message: str) -> bool:
-    """True for the gate failures FAR-3041 downgraded to ADVISORY (never blocking).
-
-    Only the recompose failure and the composed-vs-validated tree mismatch are
-    advisory. A missing pin, a moved origin/main and a moved/unavailable PR head
-    are not in ``_ADVISORY_GATE_MARKERS`` and stay fail-closed.
-    """
-    return any(marker in message for marker in _ADVISORY_GATE_MARKERS)
 
 
 def _restore_after_compose(repo_root: str) -> None:
@@ -627,11 +616,19 @@ def verify_composed_tree(repo_root: str, state: dict, branch: str) -> tuple[bool
     the merge job can refuse to merge a composition that no longer reproduces
     what was validated - before anything lands, not after.
 
-    FAR-3041: the recompose failure and the composed-vs-validated tree mismatch
-    are ADVISORY (``ok=True`` with a warning message; the merge proceeds). The
-    pin problems, a moved origin/main and a moved/unavailable PR head stay
-    fail-closed (``ok=False``). A follow-up fixes the recompose, then the gate is
-    re-enabled fail-closed. Returns ``(ok, message)``.
+    The gate is FAIL-CLOSED for every refusal: a pin problem, a moved origin/main,
+    a moved/unavailable PR head, a PR that no longer composes, and a composed-vs-
+    validated tree mismatch all return ``(False, message)``.
+
+    FAR-3048: the recompose first resets and cleans the workspace. The merge job's
+    checkout can carry leftover/untracked/modified files, and such a file at a
+    path a PR touches makes ``git merge --squash`` refuse with "would be
+    overwritten by merge" - which previously surfaced as a spurious "PR #N no
+    longer composes onto the train base" even though the build composed it fine.
+    Cleaning makes the recompose independent of the merge job's workspace state,
+    so it reproduces exactly what the clean build checkout produced.
+
+    Returns ``(ok, message)``.
     """
     pin_problem = _composition_pin_problem(state)
     if pin_problem:
@@ -650,21 +647,24 @@ def verify_composed_tree(repo_root: str, state: dict, branch: str) -> tuple[bool
     if not train_tree:
         return False, f"could not resolve the validated tree of {branch}"
 
+    # FAR-3048: make the workspace pristine before recomposing. Drop tracked
+    # changes (reset) and untracked/ignored leftovers (clean) so a stale file
+    # cannot make `git merge --squash` refuse; then the checkout starts from the
+    # exact tree the build composed from.
+    git("reset", "--hard", "HEAD", cwd=repo_root)
+    git("clean", "-fdx", cwd=repo_root)
     git("checkout", "-B", COMPOSE_CHECK_BRANCH, base_sha, cwd=repo_root, check=True)
     compose_problem = _recompose_pinned_heads(repo_root, merged, heads)
     if compose_problem:
-        if _is_advisory_gate_failure(compose_problem):
-            # FAR-3041: advisory until the recompose is fixed; re-enable fail-closed after FAR-3041 follow-up.
-            _restore_after_compose(repo_root)
-            return True, f"{compose_problem} (advisory; FAR-3041)"
-        # A moved/unavailable head or another pin problem stays a hard refusal.
+        # Fail closed: the composition that would land is not the validated one.
+        _restore_after_compose(repo_root)
         return False, compose_problem
 
     composed_tree = git("rev-parse", "HEAD^{tree}", cwd=repo_root).stdout.strip()
     if composed_tree != train_tree:
-        # FAR-3041: advisory until the recompose is fixed; re-enable fail-closed after FAR-3041 follow-up.
+        # Fail closed: the recomposed tree is not the validated train tree.
         _restore_after_compose(repo_root)
-        return True, f"composed tree {composed_tree} differs from the validated train tree {train_tree} (advisory; FAR-3041)"
+        return False, f"composed tree {composed_tree} differs from the validated train tree {train_tree}"
     _restore_after_compose(repo_root)
     return True, f"composed tree {composed_tree} equals the validated train tree"
 
@@ -905,10 +905,10 @@ def _verify_composed_tree_mode(args: argparse.Namespace, repo_root: str, bases: 
     """Run the pre-merge tree-equality gate from the CLI (FAR-3032).
 
     Reads the train state the build wrote, recomposes the base plus the pinned
-    PR heads, and compares the result to the validated train tree. A pin/head/base
-    refusal is a fail-closed refusal: exit 1 with an ``::error::`` so the merge
-    job aborts without merging. FAR-3041: a recompose failure or tree mismatch is
-    ADVISORY - printed as an ``::warning::`` and exit 0, so the merge proceeds.
+    PR heads, and compares the result to the validated train tree. The gate is
+    FAIL-CLOSED: any refusal (a pin problem, a moved base, a moved/unavailable
+    head, a PR that no longer composes, or a composed-vs-validated tree mismatch)
+    exits 1 with an ``::error::`` so the merge job aborts without merging.
     """
     raw_state = args.state or args.out
     if not raw_state:
@@ -928,12 +928,7 @@ def _verify_composed_tree_mode(args: argparse.Namespace, repo_root: str, bases: 
         # never a pass: the gate must fail closed.
         print(f"::error::the pre-merge tree gate could not run: {exc}", file=sys.stderr)
         return 1
-    if ok and _is_advisory_gate_failure(message):
-        # FAR-3041: advisory until the recompose is fixed; re-enable fail-closed after FAR-3041 follow-up.
-        # ok=True so the merge proceeds, but surface it as a warning, never a silent pass.
-        print(f"::warning::{message}")
-    else:
-        print(("::notice::" if ok else "::error::") + message)
+    print(("::notice::" if ok else "::error::") + message)
     return 0 if ok else 1
 
 
