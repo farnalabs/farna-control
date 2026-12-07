@@ -687,6 +687,86 @@ describe('RunDetailView', () => {
     return wrapper
   }
 
+  async function mountWithNodeOutput(output: Record<string, unknown>) {
+    const { api } = await import('../lib/api/client')
+    ;(api.GET as any).mockImplementation((url: string) => {
+      if (url === '/api/v1/runs/{run_id}') {
+        return Promise.resolve({
+          data: {
+            run_id: 'test-run-id',
+            pipeline_id: 'test-pipeline',
+            status: 'complete',
+            total_cost_usd: 1.23,
+            token_consumption: null,
+            node_token_usage: null,
+            trace_id: null,
+          },
+          error: undefined,
+        })
+      }
+      if (url === '/api/v1/runs/{run_id}/io') {
+        return Promise.resolve({ data: { outputs_json: { 'docs-node': output } }, error: undefined })
+      }
+      return Promise.resolve({ data: null, error: undefined })
+    })
+    router.push('/runs/test-run-id')
+    await router.isReady()
+    const wrapper = createWrapper()
+    await nextTick()
+    await flushPromises()
+    await nextTick()
+    return wrapper
+  }
+
+  it('renders the reported configuration provenance when the node output carries both fields', async () => {
+    const sha = 'a'.repeat(64)
+    const wrapper = await mountWithNodeOutput({
+      profile_tree_sha: sha,
+      presence_probe: { status: 'passed', method: 'http', observed: true, elapsed_seconds: 2.5 },
+    })
+
+    const block = wrapper.find('[data-testid="run-detail-configuration-provenance"]')
+    expect(block.exists()).toBe(true)
+    // Static content: never an aria-live region.
+    expect(block.attributes('aria-live')).toBeUndefined()
+
+    // One accessible heading.
+    expect(block.find('h2').text()).toContain('Configuration provenance')
+
+    const shaEl = wrapper.find('[data-testid="run-detail-configuration-provenance-sha"]')
+    expect(shaEl.exists()).toBe(true)
+    expect(shaEl.text()).toBe(sha)
+
+    const probe = wrapper.find('[data-testid="run-detail-configuration-provenance-probe"]')
+    expect(probe.exists()).toBe(true)
+    expect(probe.text()).toContain('passed')
+    expect(probe.text()).toContain('http')
+    expect(probe.text()).toContain('2.5s')
+    expect(probe.text()).toContain('Observed')
+
+    // Honest label: reported by the run, not verified by Farna Control.
+    expect(block.text()).toContain('not verified by Farna Control')
+    expect(block.text()).toContain('not a security boundary')
+    wrapper.unmount()
+  })
+
+  it('renders no configuration provenance block when the node output lacks both fields', async () => {
+    const wrapper = await mountWithNodeOutput({ result: 'done' })
+    expect(wrapper.find('[data-testid="run-detail-configuration-provenance"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="run-detail-configuration-provenance-sha"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="run-detail-configuration-provenance-probe"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('renders no configuration provenance block for malformed fields', async () => {
+    const wrapper = await mountWithNodeOutput({
+      profile_tree_sha: 'not-a-64-hex-digest',
+      presence_probe: { method: 'http', elapsed_seconds: 1 },
+    })
+    expect(wrapper.find('[data-testid="run-detail-configuration-provenance"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('shows aggregate cost line when child runs exist', async () => {
     const wrapper = await mountWithDetail({
       ...baseDetail(),
