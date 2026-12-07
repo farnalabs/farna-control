@@ -20,6 +20,7 @@ from farna.launcher import policy as policy_module
 from farna.launcher.service import (
     LAUNCHD_LABEL,
     LAUNCHD_PLIST_FILENAME,
+    LEGACY_UNIT_FILENAME,
     ServiceError,
     assert_linux,
     assert_not_elevated,
@@ -715,7 +716,7 @@ def test_status_reports_error_when_no_default_data_dir(linux_only: None, monkeyp
 
 
 # ---------------------------------------------------------------------------
-# FAR-3046: the pre-rename `modulo.service` unit is migrated
+# FAR-3046: the pre-rename legacy unit is migrated
 # ---------------------------------------------------------------------------
 
 
@@ -723,12 +724,12 @@ def _unit_dir_with_legacy(tmp_path: Path) -> tuple[Path, Path, Path]:
     unit_dir = tmp_path / "systemd" / "user"
     unit_dir.mkdir(parents=True)
     new_unit = unit_dir / "farna-control.service"
-    legacy = unit_dir / "modulo.service"
-    legacy.write_text("[Unit]\nDescription=legacy modulo unit\n", encoding="utf-8")
+    legacy = unit_dir / LEGACY_UNIT_FILENAME
+    legacy.write_text("[Unit]\nDescription=legacy unit\n", encoding="utf-8")
     return unit_dir, new_unit, legacy
 
 
-def test_install_retires_a_legacy_modulo_unit_before_writing_the_new_one(linux_only: None, tmp_path: Path) -> None:
+def test_install_retires_a_legacy_unit_before_writing_the_new_one(linux_only: None, tmp_path: Path) -> None:
     executable = _executable(tmp_path)
     _unit_dir, new_unit, legacy = _unit_dir_with_legacy(tmp_path)
     runner = FakeRunner()
@@ -743,8 +744,8 @@ def test_install_retires_a_legacy_modulo_unit_before_writing_the_new_one(linux_o
     assert not legacy.exists()
     assert new_unit.exists()
     argv = [list(call) for call in runner.calls]
-    stop = ["systemctl", "--user", "stop", "modulo.service"]
-    disable = ["systemctl", "--user", "disable", "modulo.service"]
+    stop = ["systemctl", "--user", "stop", LEGACY_UNIT_FILENAME]
+    disable = ["systemctl", "--user", "disable", LEGACY_UNIT_FILENAME]
     enable = ["systemctl", "--user", "enable", "--now", "farna-control.service"]
     assert stop in argv
     assert disable in argv
@@ -766,11 +767,11 @@ def test_uninstall_removes_both_the_new_and_legacy_units(linux_only: None, tmp_p
     assert not new_unit.exists()
     assert not legacy.exists()
     argv = [list(call) for call in runner.calls]
-    assert ["systemctl", "--user", "stop", "modulo.service"] in argv
-    assert ["systemctl", "--user", "disable", "modulo.service"] in argv
+    assert ["systemctl", "--user", "stop", LEGACY_UNIT_FILENAME] in argv
+    assert ["systemctl", "--user", "disable", LEGACY_UNIT_FILENAME] in argv
 
 
-def test_status_notes_a_legacy_modulo_unit(linux_only: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_status_notes_a_legacy_unit(linux_only: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     import farna.launcher.service as service_module
     import farna.launcher.supervisor as supervisor_module
 
@@ -803,12 +804,12 @@ def test_install_warns_when_the_legacy_unit_cannot_be_stopped(linux_only: None, 
         linger_argv_builder=lambda user: ["pkexec", "loginctl", "enable-linger", user],
     )
 
-    assert any("stop modulo.service" in warning for warning in result.warnings)
+    assert any(f"stop {LEGACY_UNIT_FILENAME}" in warning for warning in result.warnings)
     assert legacy.exists()
     argv = [list(call) for call in runner.calls]
     # `_stop_and_disable` is reused for the legacy unit, so `disable` is still
     # attempted; the file is kept because the stop failed.
-    assert ["systemctl", "--user", "disable", "modulo.service"] in argv
+    assert ["systemctl", "--user", "disable", LEGACY_UNIT_FILENAME] in argv
 
 
 def test_install_warns_when_the_legacy_unit_cannot_be_disabled(linux_only: None, tmp_path: Path) -> None:
@@ -824,13 +825,13 @@ def test_install_warns_when_the_legacy_unit_cannot_be_disabled(linux_only: None,
         linger_argv_builder=lambda user: ["pkexec", "loginctl", "enable-linger", user],
     )
 
-    assert any("disable modulo.service" in warning for warning in result.warnings)
+    assert any(f"disable {LEGACY_UNIT_FILENAME}" in warning for warning in result.warnings)
     assert not legacy.exists()
 
 
 def test_install_does_not_retire_the_target_when_it_is_named_like_the_legacy_unit(linux_only: None, tmp_path: Path) -> None:
     executable = _executable(tmp_path)
-    target = tmp_path / "systemd" / "user" / "modulo.service"
+    target = tmp_path / "systemd" / "user" / LEGACY_UNIT_FILENAME
     target.parent.mkdir(parents=True)
     target.write_text("old", encoding="utf-8")
     runner = FakeRunner()
@@ -843,7 +844,7 @@ def test_install_does_not_retire_the_target_when_it_is_named_like_the_legacy_uni
     )
 
     argv = [list(call) for call in runner.calls]
-    assert ["systemctl", "--user", "stop", "modulo.service"] not in argv
+    assert ["systemctl", "--user", "stop", LEGACY_UNIT_FILENAME] not in argv
     assert target.exists()
 
 
@@ -865,4 +866,4 @@ def test_install_warns_when_the_legacy_unit_cannot_be_removed(linux_only: None, 
         linger_argv_builder=lambda user: ["pkexec", "loginctl", "enable-linger", user],
     )
 
-    assert any("could not remove" in warning and "modulo.service" in warning for warning in result.warnings)
+    assert any("could not remove" in warning and LEGACY_UNIT_FILENAME in warning for warning in result.warnings)

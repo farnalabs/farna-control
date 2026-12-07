@@ -212,7 +212,7 @@ Environment overrides:
   FARNA_CONTROL_INSTALL_ROOT  Install root (default: ~/.local/opt/farna-control).
   FARNA_CONTROL_BIN_DIR       Shim directory (default: ~/.local/bin).
   FARNA_CONTROL_DATA_DIR      Bundled data dir (default: ~/.local/share/farna-control/data;
-                              an existing ~/.local/share/modulo/data is kept).
+                              a pre-rename data dir is kept when it already exists).
 
 When running the downloaded script, pass options like:  bash farna-control-install.sh --force
 EOF

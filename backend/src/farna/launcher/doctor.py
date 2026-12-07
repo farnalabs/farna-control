@@ -125,6 +125,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from farna.launcher.entry import PGDATA_DIRNAME
+from farna.launcher.service import LEGACY_UNIT_FILENAME
 from farna.util import callable_label, sanitise_log_value
 
 if TYPE_CHECKING:
@@ -253,7 +254,7 @@ class DoctorProbes:
     service_installed: Callable[[], bool] = field(default=lambda: False)
     service_enabled: Callable[[], bool] = field(default=lambda: False)
     service_linger: Callable[[], bool] = field(default=lambda: False)
-    # True when a pre-rename `modulo.service` unit is still present (FAR-3046).
+    # True when a pre-rename legacy unit is still present (FAR-3046).
     service_legacy_unit: Callable[[], bool] = field(default=lambda: False)
     # bytes of available memory, or None when the platform cannot say.
     available_memory_bytes: Callable[[], int | None] = field(default=lambda: None)
@@ -578,8 +579,8 @@ def check_service_identity(_data_dir: Path, _state: Any, probes: DoctorProbes) -
     """Check 13 — service identity: unit enabled + linger active when installed.
 
     Reports the current ``farna-control.service`` unit and notes a pre-rename
-    ``modulo.service`` unit when one is still present (FAR-3046); a legacy unit
-    is migrated by the next ``farna-control service install``.
+    legacy unit when one is still present (FAR-3046); it is migrated by the next
+    ``farna-control service install``.
     """
     try:
         installed = probes.service_installed()
@@ -589,7 +590,7 @@ def check_service_identity(_data_dir: Path, _state: Any, probes: DoctorProbes) -
     if not installed:
         detail = "launcher not installed as a service (no unit/linger requirement) — install with `farna-control service install`"
         if legacy:
-            detail += "; a legacy `modulo.service` unit is still present — run `farna-control service install` to migrate it to `farna-control.service`"
+            detail += f"; a legacy `{LEGACY_UNIT_FILENAME}` unit is still present — run `farna-control service install` to migrate it to `farna-control.service`"
         return CheckResult("service", True, detail)
     try:
         enabled = probes.service_enabled()
@@ -602,7 +603,7 @@ def check_service_identity(_data_dir: Path, _state: Any, probes: DoctorProbes) -
     if not linger:
         problems.append("the service account has NO lingering (loginctl enable-linger <user>)")
     if legacy:
-        problems.append("a legacy `modulo.service` unit is still present — run `farna-control service install` to migrate it to `farna-control.service`")
+        problems.append(f"a legacy `{LEGACY_UNIT_FILENAME}` unit is still present — run `farna-control service install` to migrate it to `farna-control.service`")
     if problems:
         return CheckResult("service", False, f"service installed but degraded posture: {'; '.join(problems)}")
     return CheckResult("service", True, "service enabled for farna-control.service; lingering active")
@@ -1698,7 +1699,7 @@ def _probe_env_value(env_snapshot: dict[str, str], name: str) -> str | None:
 
 
 def _probe_legacy_service_unit() -> bool:
-    """True when a pre-rename ``modulo.service`` unit file is still present."""
+    """True when a pre-rename legacy unit file is still present."""
     from farna.launcher.service import default_legacy_unit_path
 
     return default_legacy_unit_path().is_file()

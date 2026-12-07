@@ -238,10 +238,7 @@ backend/src/farna/db/sqlstates.py	1
 backend/src/farna/db/url_utils.py	2
 backend/src/farna/determination/__init__.py	1
 backend/src/farna/launcher/config_source.py	3
-# FAR-3046: doctor names the literal pre-rename `modulo.service` unit file when
-# reporting a leftover legacy unit for migration — a real systemd unit name, not
-# brand copy. Four occurrences added by the backward-compatible legacy-unit check.
-backend/src/farna/launcher/doctor.py	23
+backend/src/farna/launcher/doctor.py	19
 backend/src/farna/launcher/entry.py	7
 backend/src/farna/launcher/env_contract.py	1
 backend/src/farna/launcher/env_safety.py	1
@@ -540,8 +537,7 @@ backend/tests/unit/graph_validator/test_edges_and_sandbox_validation.py	3
 backend/tests/unit/hitl_manager/test_review_coalescing.py	2
 backend/tests/unit/launcher/test_config_source.py	8
 backend/tests/unit/launcher/test_cross_machine_restore.py	4
-# FAR-3046: the test fixtures spell the literal `modulo.service` legacy unit path.
-backend/tests/unit/launcher/test_doctor.py	10
+backend/tests/unit/launcher/test_doctor.py	6
 backend/tests/unit/launcher/test_doctor_coverage_extra.py	8
 backend/tests/unit/launcher/test_doctor_helpers.py	1
 backend/tests/unit/launcher/test_doctor_report.py	4
@@ -553,12 +549,9 @@ backend/tests/unit/launcher/test_initdb.py	4
 backend/tests/unit/launcher/test_launcher_shared.py	1
 backend/tests/unit/launcher/test_manifest.py	6
 backend/tests/unit/launcher/test_native_shim_env_contract.py	3
-# FAR-3046: the fixtures exercise the literal legacy `~/.local/share/modulo/data` path.
-backend/tests/unit/launcher/test_platform.py	4
+backend/tests/unit/launcher/test_platform.py	2
 backend/tests/unit/launcher/test_runtime_config.py	3
-# FAR-3046: the legacy-unit migration tests reference the literal pre-rename
-# `modulo.service` systemd unit the installer retires — a real unit name, not brand copy.
-backend/tests/unit/launcher/test_service.py	31
+backend/tests/unit/launcher/test_service.py	30
 backend/tests/unit/launcher/test_supervisor.py	2
 backend/tests/unit/launcher/test_supervisor_platform.py	4
 backend/tests/unit/launcher/test_upgrade.py	18
@@ -912,9 +905,7 @@ scripts/check_doc_validity.py	16
 scripts/copy_consistency.py	53
 scripts/create-macos-info-plist.sh	3
 scripts/dispatch_with_retry.sh	2
-# FAR-3046: the installer resolves the literal legacy `~/.local/share/modulo/data`
-# path for backward compatibility — a real filesystem path, not brand copy.
-scripts/install.sh	21
+scripts/install.sh	20
 scripts/linux/build-deb.sh	4
 scripts/linux/native-firstrun-smoke.sh	1
 scripts/linux/validate-deb.sh	1
