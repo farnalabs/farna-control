@@ -1296,7 +1296,14 @@ configure_product_analytics_optin() {
   if command -v openssl >/dev/null 2>&1; then
     instance_secret="$(openssl rand -hex 32)" || instance_secret=""
   fi
-  [[ -n "${instance_secret}" ]] || die "could not generate the product-analytics instance secret with openssl (at least 32 random bytes are required)"
+  # The user already consented and the install has succeeded by now
+  # (apply_product_analytics_optin runs after the installed summary): a missing
+  # or failing openssl must WARN and leave analytics off, never abort the
+  # install post-consent (FAR-3042).
+  if [[ -z "${instance_secret}" ]]; then
+    info "WARNING: product analytics could not be enabled: openssl is unavailable or failed to generate the instance secret (at least 32 random bytes are required). The install continues with product analytics OFF."
+    return 0
+  fi
   printf -v product_analytics_block 'FARNA_CONTROL_PRODUCT_ANALYTICS_ENDPOINT_URL=%s\nFARNA_CONTROL_PRODUCT_ANALYTICS_INSTANCE_SECRET=%s\nFARNA_CONTROL_PRODUCT_ANALYTICS_ENABLED=true' \
     "${PRODUCT_ANALYTICS_ENDPOINT_URL}" "${instance_secret}"
   info "product analytics: on (you can change this later in the app)"

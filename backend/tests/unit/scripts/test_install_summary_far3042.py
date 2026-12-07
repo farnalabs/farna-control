@@ -80,6 +80,19 @@ def test_analytics_opt_in_still_treats_an_existing_config_as_already_answered() 
     assert '[[ "${existed_before}" -eq 1 ]]' in text
 
 
+def test_analytics_secret_failure_warns_instead_of_aborting_after_consent() -> None:
+    """FAR-3042 residual 3: a missing openssl after consent must not fail the install."""
+    text = _install_text()
+    start = text.index("configure_product_analytics_optin() {")
+    end = text.index("\n}\n", start)
+    helper = text[start:end]
+    assert 'die "could not generate the product-analytics instance secret' not in helper
+    warning = helper.index("WARNING: product analytics could not be enabled")
+    blocked = helper.index("printf -v product_analytics_block")
+    assert warning < blocked, "the warning must guard the write, and return before it"
+    assert "return 0" in helper[warning:blocked]
+
+
 # ---------------------------------------------------------------------------
 # build-deb.sh — the postinst block delimiter
 # ---------------------------------------------------------------------------

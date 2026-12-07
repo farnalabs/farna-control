@@ -385,6 +385,13 @@ def open_command(ctx: click.Context, data_dir: Path | None) -> None:
     if port is None:
         click.echo("Farna Control is not running; run `farna-control start --detach`")
         ctx.exit(1)
+    # `stop` leaves the last API port in state.json, so a stored port is not
+    # evidence the app is starting. A fast TCP liveness check distinguishes a
+    # stopped app ("not running", immediately) from a booting one before the
+    # long UI-root poll below (FAR-3042).
+    if not ui.port_open(port):
+        click.echo("Farna Control is not running; run `farna-control start --detach`")
+        ctx.exit(1)
     # `/healthz/ready` stays 503 for several seconds after boot while the UI root
     # is already serving, so ask the UI root (FAR-3042): a starting app is not a
     # stopped one.
@@ -395,11 +402,15 @@ def open_command(ctx: click.Context, data_dir: Path | None) -> None:
     click.echo(url)
     try:
         ui.open_url(port)
-    except ui.LaunchError:
-        # The URL is already on stdout; the opener's own failure (no desktop
-        # browser, or a helper that exits nonzero) must stay one quiet line and
-        # must not fail the command (FAR-3042).
+    except ui.OpenCommandNotFoundError:
+        # The URL is already on stdout; a missing opener is the one case that
+        # reads "no desktop browser was found" (FAR-3042).
         click.echo(f"Farna Control is running at {url} - open that URL in your browser (no desktop browser was found).", err=True)
+    except ui.LaunchError as exc:
+        # A helper that ran and failed (its exit code), timed out, or a
+        # malformed override keeps its own specific cause in one quiet line,
+        # and still exits 0 because the URL is already on stdout (FAR-3042).
+        click.echo(f"Farna Control is running at {url} - open that URL in your browser ({exc}).", err=True)
 
 
 def _echo_status_url(payload: dict[str, Any]) -> None:
