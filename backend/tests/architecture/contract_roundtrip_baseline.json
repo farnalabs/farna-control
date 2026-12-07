@@ -381,7 +381,6 @@
     "post /api/v1/admin/publishers",
     "post /api/v1/admin/purge",
     "post /api/v1/admin/purge/runs",
-    "post /api/v1/admin/rotation/rotate-key",
     "post /api/v1/admin/run-retention/export",
     "post /api/v1/admin/run-retention/purge",
     "post /api/v1/admin/runs/purge",

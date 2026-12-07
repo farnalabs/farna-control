@@ -654,6 +654,18 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "post",
         "operation_id": "create_first_admin_api_v1_setup_admin_post",
     },
+    {
+        # The FERNET_KEY canonicalisation fix changed ``rotate_key`` (the key
+        # shape is now validated synchronously and the canonical form forwarded
+        # to the background rotation). A live call would start a real cross-org
+        # re-encryption and needs the provisioning system role plus Redis, so
+        # the response wire shape is pinned deterministically against
+        # ``RotateKeyResponse``.
+        "path": "/api/v1/admin/rotation/rotate-key",
+        "method": "post",
+        "operation_id": "rotate_key_api_v1_admin_rotation_rotate_key_post",
+        "status": "202",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -1547,6 +1559,14 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "is_overridden": True,
         }
     ],
+    # The FERNET_KEY canonicalisation fix changed ``rotate_key``; its 202 body
+    # is ``RotateKeyResponse``. A live call would start a real cross-org
+    # re-encryption, so the wire shape is pinned deterministically here.
+    "/api/v1/admin/rotation/rotate-key": {
+        "status": "accepted",
+        "task_id": "140000000000000",
+        "message": "Key rotation started — all encrypted data will be re-encrypted with the new key",
+    },
 }
 
 
