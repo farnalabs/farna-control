@@ -5839,12 +5839,17 @@ jobs:
   # .semgrep/continue-on-error-in-ci.yaml and would hide the failure anyway, so
   # the failure path is explicit - an ::error:: annotation, the run URL and an
   # email to the operator - and the job then reports success.
+  #
+  # `!cancelled()` rather than `always()`: the condition still runs the job when
+  # a need was skipped, but a job that destroys and re-buys a Hetzner instance
+  # must never start after an operator cancelled the run (the same reasoning
+  # publish-release records for itself).
   # ---------------------------------------------------------------------------
   recreate-release-instance:
     name: Recreate the release instance on the GA version
     needs: [release, promote-compose, publish-pypi]
     if: >-
-      always() &&
+      !cancelled() &&
       inputs.mode == 'promote' &&
       needs.release.result == 'success' &&
       needs.promote-compose.result == 'success' &&
@@ -5885,8 +5890,41 @@ jobs:
 
           export GH_TOKEN="$DEVTOOLS_DISPATCH_TOKEN"
 
+          # Runs of the devtools workflow that already exist BEFORE this step
+          # dispatches. The rebuild is identified by "a run id that is not in
+          # this set", which survives both a listing lag and a lost dispatch
+          # response; the newest-run URL alone would report an earlier up/down
+          # run of the same workflow.
+          before_ids=""
+          if ! before_ids="$(gh run list --repo farnalabs/devtools \
+            --workflow release-instance.yml --limit 10 \
+            --json databaseId --jq '.[].databaseId' 2>/dev/null | tr '\n' ' ')"; then
+            echo "::warning::Could not list existing release-instance runs; the run link may point at an earlier run."
+            before_ids=""
+          fi
+
+          new_run_id() {
+            local ids id
+            ids="$(gh run list --repo farnalabs/devtools \
+              --workflow release-instance.yml --limit 10 \
+              --json databaseId --jq '.[].databaseId' 2>/dev/null || true)"
+            for id in $ids; do
+              case " $before_ids " in
+                *" $id "*) ;;
+                *) printf '%s' "$id"; return 0 ;;
+              esac
+            done
+            return 1
+          }
+
           # Retry, then report the outcome explicitly. The dispatch step never
           # fails the promotion; the alert step below owns the failure path.
+          #
+          # A non-zero exit does NOT prove nothing was dispatched: the response
+          # can be lost after the API accepted the POST. Re-dispatching blind
+          # would queue a SECOND recreate behind the first (the devtools
+          # workflow serialises per instance name), destroying and re-buying a
+          # real server twice - so every retry first checks for a new run.
           dispatched=false
           for attempt in 1 2 3; do
             if gh workflow run release-instance.yml \
@@ -5901,21 +5939,24 @@ jobs:
               break
             fi
             echo "::warning::recreate dispatch attempt ${attempt} failed"
-            if [ "$attempt" -lt 3 ]; then
-              sleep 15
+            sleep 5
+            if new_run_id >/dev/null; then
+              echo "A new release-instance run appeared despite the failed response; treating the dispatch as accepted."
+              dispatched=true
+              break
             fi
           done
 
           # Surface the run URL so the rebuild can be followed from here. The
-          # listing can only see the newest run of that workflow; a concurrent
-          # manual dispatch would make the link point at that run instead.
+          # run id is resolved from the pre-dispatch set, so a concurrent manual
+          # dispatch cannot make the link point at the wrong run.
           run_url=""
+          run_id=""
           if [ "$dispatched" = "true" ]; then
             for attempt in 1 2 3 4 5 6; do
-              run_url="$(gh run list --repo farnalabs/devtools \
-                --workflow release-instance.yml --limit 1 \
-                --json url --jq '.[0].url' 2>/dev/null || true)"
-              if [ -n "$run_url" ]; then
+              run_id="$(new_run_id || true)"
+              if [ -n "$run_id" ]; then
+                run_url="https://github.com/farnalabs/devtools/actions/runs/$run_id"
                 break
               fi
               sleep 5
@@ -5936,12 +5977,19 @@ jobs:
               echo "Dispatched \`release-instance.yml\` (action=recreate) in farnalabs/devtools for $VERSION."
               echo ""
               echo "Run: $link"
+              echo ""
+              echo "Outcome: dispatched. The rebuild's own health, version and"
+              echo "no-basic-auth checks run inside that run; a boot or verify"
+              echo "failure is reported there, not in this promotion run."
             } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
           fi
           exit 0
 
+      # `always()` on this step, not just the output check: an implicit
+      # success() would skip the alert exactly when the dispatch step itself
+      # failed, which is a failure that must still reach the operator.
       - name: Alert the operator when the recreate could not be dispatched
-        if: steps.dispatch.outputs.dispatched != 'true'
+        if: always() && steps.dispatch.outputs.dispatched != 'true'
         shell: bash
         env:
           RELEASE_VERSION: ${{ inputs.version }}
@@ -5964,14 +6012,24 @@ jobs:
             echo "Promotion run: $RUN_URL"
           } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
-          # Email the operator through the same Zoho SMTP path issue-notify.yml
+          # Email the operator through the same Zoho SMTP account issue-notify.yml
           # and the deploy-health alerts use. Best effort: a missing
           # configuration is reported, never fatal, because this job must not
-          # fail the promotion.
+          # fail the promotion - but the failure detail is logged (scrubbed), so
+          # a wrong host or a rotated password is diagnosable rather than a bare
+          # class name.
           python3 - <<'PY'
           import os
           import smtplib
-          from email.message import EmailMessage
+          from email.mime.text import MIMEText
+          from email.utils import formatdate
+
+          # This account lives in Zoho's EU data centre: the .com hosts that
+          # third-party guides list do not authenticate it. Same hosts and
+          # STARTTLS-then-SSL fallback as issue-notify.yml.
+          HOST = "smtppro.zoho.eu"
+          PORT_STARTTLS = 587
+          PORT_SSL = 465
 
           user = os.environ.get("ZOHO_SMTP_USER", "")
           password = os.environ.get("ZOHO_SMTP_PASS", "")
@@ -5985,11 +6043,11 @@ jobs:
           reason = os.environ.get("REASON", "") or "dispatch_failed"
           run_url = os.environ.get("RUN_URL", "")
 
-          msg = EmailMessage()
-          msg["Subject"] = f"[Farna Control] release-control was not recreated on {version}"
-          msg["From"] = from_addr
-          msg["To"] = to_addr
-          msg.set_content(
+          def scrub(text: str) -> str:
+              """Never let the SMTP password reach a log line."""
+              return text.replace(password, "***") if password else text
+
+          msg = MIMEText(
               "The RC-to-GA promotion of Farna Control "
               f"{version} published its artefacts, but the automatic recreate of\n"
               "release-control.farna.dev did not dispatch.\n\n"
@@ -5998,16 +6056,42 @@ jobs:
               "The promotion itself is unaffected. Recreate the review instance by hand:\n\n"
               "  gh workflow run release-instance.yml --repo farnalabs/devtools \\\n"
               f"    -f action=recreate -f release_version={version} \\\n"
-              "    -f instance_name=release-control -f confirm=BUY\n"
+              "    -f instance_name=release-control -f confirm=BUY\n",
+              "plain",
+              "utf-8",
           )
+          msg["Subject"] = f"[Farna Control] release-control was not recreated on {version}"
+          msg["From"] = from_addr
+          msg["To"] = to_addr
+          msg["Date"] = formatdate(localtime=True)
 
-          try:
-              with smtplib.SMTP_SSL("smtp.zoho.com", 465, timeout=30) as smtp:
+          def send_starttls() -> None:
+              with smtplib.SMTP(HOST, PORT_STARTTLS, timeout=30) as smtp:
+                  smtp.ehlo()
+                  smtp.starttls()
+                  smtp.ehlo()
                   smtp.login(user, password)
                   smtp.send_message(msg)
-              print("Alert email sent.")
+
+          def send_ssl() -> None:
+              with smtplib.SMTP_SSL(HOST, PORT_SSL, timeout=30) as smtp:
+                  smtp.login(user, password)
+                  smtp.send_message(msg)
+
+          try:
+              send_starttls()
+              print(f"Alert email sent via {HOST}:{PORT_STARTTLS} (STARTTLS).")
+          except smtplib.SMTPAuthenticationError as exc:
+              # The credentials failed, so the SSL fallback would present the
+              # same credentials and fail identically.
+              print(f"::warning::Recreate alert email not sent: authentication failed at {HOST}: {scrub(f'{type(exc).__name__}: {exc}')}")
           except Exception as exc:  # noqa: BLE001 - a failed alert must not fail the job
-              print(f"::warning::Could not send the recreate alert email: {type(exc).__name__}")
+              print(f"::warning::STARTTLS send failed at {HOST}: {scrub(f'{type(exc).__name__}: {exc}')} - trying SSL")
+              try:
+                  send_ssl()
+                  print(f"Alert email sent via {HOST}:{PORT_SSL} (SSL).")
+              except Exception as ssl_exc:  # noqa: BLE001 - report, never raise
+                  print(f"::warning::Recreate alert email not sent: {scrub(f'{type(ssl_exc).__name__}: {ssl_exc}')}")
           PY
           exit 0
 
