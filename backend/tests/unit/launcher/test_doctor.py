@@ -466,6 +466,54 @@ def test_service_installed_but_not_enabled_fails() -> None:
     )
     assert result.ok is False
     assert "enable" in result.detail
+    assert "farna-control.service" in result.detail
+
+
+def test_service_legacy_unit_is_noted_when_the_service_is_not_installed() -> None:
+    """FAR-3046: a leftover modulo.service is reported with the migration hint."""
+    result = check_service_identity(
+        Path(),
+        None,
+        _probes(service_installed=lambda: False, service_legacy_unit=lambda: True),
+    )
+    assert result.ok is True
+    assert "modulo.service" in result.detail
+    assert "farna-control.service" in result.detail
+    assert "service install" in result.detail
+
+
+def test_service_installed_with_a_legacy_unit_fails() -> None:
+    result = check_service_identity(
+        Path(),
+        None,
+        _probes(service_installed=lambda: True, service_enabled=lambda: True, service_linger=lambda: True, service_legacy_unit=lambda: True),
+    )
+    assert result.ok is False
+    assert "modulo.service" in result.detail
+
+
+def test_service_probe_failure_in_the_enabled_probe() -> None:
+    def boom() -> bool:
+        raise RuntimeError("enabled probe failed")
+
+    result = check_service_identity(
+        Path(),
+        None,
+        _probes(service_installed=lambda: True, service_enabled=boom, service_linger=lambda: True),
+    )
+    assert result.ok is False
+    assert "service probe failed" in result.detail
+
+
+def test_probe_legacy_service_unit_checks_the_unit_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from farna.launcher import doctor as doctor_module
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    assert doctor_module._probe_legacy_service_unit() is False
+    unit = tmp_path / ".config" / "systemd" / "user" / "modulo.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("x", encoding="utf-8")
+    assert doctor_module._probe_legacy_service_unit() is True
 
 
 def test_service_installed_without_linger_fails() -> None:

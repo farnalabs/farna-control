@@ -594,7 +594,7 @@ def _launcher_data_dir_or_none(data_dir: Path | None) -> Path | None:
     type=click.Path(path_type=Path),
     default=None,
     metavar="PATH",
-    help="Bundle zip path (default: ./modulo-support-<ref>.zip).",
+    help="Bundle zip path (default: ./farna-control-support-<ref>.zip).",
 )
 @click.option(
     "--data-dir",
@@ -621,7 +621,7 @@ def support(ctx: click.Context, out_path: Path | None, data_dir: Path | None, as
     # Mint the per-run reference FIRST so the default output filename carries
     # the same token that is stamped inside the archive.
     ref = generate_ref()
-    resolved_out = out_path if out_path is not None else Path.cwd() / f"modulo-support-{ref}.zip"
+    resolved_out = out_path if out_path is not None else Path.cwd() / f"farna-control-support-{ref}.zip"
     try:
         result = asyncio.run(
             build_bundle_async(
@@ -709,7 +709,7 @@ def logs(
 
     resolved = _resolve_data_dir(data_dir)
     path = log_paths(resolved)[component]
-    click.echo(f"# modulo {_package_version()} — {component} log: {path}")
+    click.echo(f"# farna-control {_package_version()} — {component} log: {path}")
     if rotate:
         _rotate_log_or_exit(resolved, path, component)
         return
@@ -791,7 +791,7 @@ def service() -> None:
 
 
 def _service_install_callback() -> None:
-    """Install, enable + start the modulo.service user unit (and linger)."""
+    """Install, enable + start the farna-control.service user unit (and linger)."""
     _scrub_for_launcher_command()
     from farna.launcher import service as service_module
 
@@ -807,7 +807,7 @@ def _service_install_callback() -> None:
 
 
 def _service_uninstall_callback() -> None:
-    """Stop, disable and remove the modulo.service user unit (best-effort)."""
+    """Stop, disable and remove the farna-control.service user unit (best-effort)."""
     _scrub_for_launcher_command()
     from farna.launcher import service as service_module
 
@@ -815,7 +815,7 @@ def _service_uninstall_callback() -> None:
         result = service_module.uninstall()
     except RuntimeError as exc:
         raise click.ClickException(str(exc)) from exc
-    click.echo(f"uninstalled modulo.service (removed: {str(result.unit_removed).lower()}, stopped: {str(result.stopped).lower()}, disabled: {str(result.disabled).lower()}, linger disabled: {str(result.linger_disabled).lower()})")
+    click.echo(f"uninstalled farna-control.service (removed: {str(result.unit_removed).lower()}, stopped: {str(result.stopped).lower()}, disabled: {str(result.disabled).lower()}, linger disabled: {str(result.linger_disabled).lower()})")
     for warning in result.warnings:
         click.echo(f"warning: {warning}")
 
@@ -844,6 +844,9 @@ def service_status(data_dir: Path | None) -> None:
     except RuntimeError as exc:
         raise click.ClickException(str(exc)) from exc
     click.echo(f"unit: {payload.get('unit')} ({payload.get('unit_path')})")
+    legacy_unit = payload.get("legacy_unit")
+    if legacy_unit:
+        click.echo(f"legacy unit: {legacy_unit} (migrated by the next `farna-control service install`)")
     click.echo(f"enabled: {payload.get('enabled')}")
     click.echo(f"active: {payload.get('active')}")
     click.echo(f"linger: {payload.get('linger')}")

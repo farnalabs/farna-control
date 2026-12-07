@@ -211,7 +211,8 @@ Environment overrides:
   VERSION=<tag>            Install a specific bundle tag (default: latest release).
   FARNA_CONTROL_INSTALL_ROOT  Install root (default: ~/.local/opt/farna-control).
   FARNA_CONTROL_BIN_DIR       Shim directory (default: ~/.local/bin).
-  FARNA_CONTROL_DATA_DIR      Bundled data dir (default: ~/.local/share/modulo/data).
+  FARNA_CONTROL_DATA_DIR      Bundled data dir (default: ~/.local/share/farna-control/data;
+                              an existing ~/.local/share/modulo/data is kept).
 
 When running the downloaded script, pass options like:  bash farna-control-install.sh --force
 EOF
@@ -615,7 +616,15 @@ if [[ -n "${FARNA_CONTROL_DATA_DIR:-}" ]]; then
 elif [[ "$(uname -s)" = "Darwin" && -z "${XDG_DATA_HOME:-}" ]]; then
   DATA_DIR="${HOME}/Library/Application Support/Modulo/data"
 else
-  DATA_DIR="$(absolute_from_invocation "${XDG_DATA_HOME:-${HOME}/.local/share}")/modulo/data"
+  # Mirror the launcher's single data-dir resolver (farna.launcher.platform):
+  # a pre-rename install keeps its data under the legacy root; a fresh install
+  # uses the farna-control root. Nothing is moved, renamed or deleted (FAR-3046).
+  _data_root="$(absolute_from_invocation "${XDG_DATA_HOME:-${HOME}/.local/share}")"
+  if [[ -d "${_data_root}/farna-control/data" || ! -d "${_data_root}/modulo/data" ]]; then
+    DATA_DIR="${_data_root}/farna-control/data"
+  else
+    DATA_DIR="${_data_root}/modulo/data"
+  fi
 fi
 LOCK_FILE="${DATA_DIR}.lock"
 

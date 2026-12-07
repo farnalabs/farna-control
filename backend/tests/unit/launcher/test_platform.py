@@ -9,11 +9,34 @@ import pytest
 import farna.launcher.platform as platform_module
 
 
-def test_linux_data_dir_preserves_xdg_contract(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def _linux_data_root(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
     monkeypatch.setattr(platform_module.sys, "platform", "linux")
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(root))
 
-    assert platform_module.default_data_dir() == tmp_path / "xdg" / "modulo" / "data"
+
+def test_linux_data_dir_preserves_xdg_contract(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """FAR-3046: a fresh Linux install uses the farna-control root."""
+    _linux_data_root(monkeypatch, tmp_path / "xdg")
+
+    assert platform_module.default_data_dir() == tmp_path / "xdg" / "farna-control" / "data"
+
+
+def test_linux_data_dir_falls_back_to_the_legacy_root_when_only_it_exists(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """FAR-3046: a pre-rename install keeps its data where it is (never moved)."""
+    root = tmp_path / "xdg"
+    (root / "modulo" / "data").mkdir(parents=True)
+    _linux_data_root(monkeypatch, root)
+
+    assert platform_module.default_data_dir() == root / "modulo" / "data"
+
+
+def test_linux_data_dir_prefers_the_new_root_when_it_exists(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    root = tmp_path / "xdg"
+    (root / "modulo" / "data").mkdir(parents=True)
+    (root / "farna-control" / "data").mkdir(parents=True)
+    _linux_data_root(monkeypatch, root)
+
+    assert platform_module.default_data_dir() == root / "farna-control" / "data"
 
 
 def test_macos_data_dir_uses_the_farna_control_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

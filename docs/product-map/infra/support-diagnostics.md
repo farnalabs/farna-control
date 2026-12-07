@@ -68,7 +68,7 @@ Farnalabs service is contacted.
       `--out` chooses the destination, `--json` emits one machine-readable
       object (ref, ref line, format and path), `--data-dir` selects the launcher
       data directory, and the default destination is
-      `./modulo-support-<ref>.zip` carrying the same per-run ref as the archive
+      `./farna-control-support-<ref>.zip` carrying the same per-run ref as the archive
       (`backend/src/farna/cli/main.py`;
       `backend/tests/unit/cli/test_support_command.py`)
       <!-- behaviour: support-diagnostics-03 | tests: backend/tests/unit/cli/test_support_command.py -->

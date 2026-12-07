@@ -563,7 +563,7 @@ def test_degraded_boot_exits_nonzero_with_status_hint(monkeypatch: pytest.Monkey
 
     unit = render_unit(Path("modulo"))
     assert f"SuccessExitStatus={policy_module.DEGRADED_EXIT_CODE}" in unit
-    assert UNIT_FILENAME == "modulo.service"
+    assert UNIT_FILENAME == "farna-control.service"
 
 
 def test_degrade_within_the_upgrade_window_persists_post_upgrade_context(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -992,21 +992,24 @@ def test_detach_refused_on_windows(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
         run_start(tmp_path / "data", detach=True)
 
 
-def test_default_data_dir_is_posix_root(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_default_data_dir_is_posix_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
     if sys.platform == "win32":
         # Windows now resolves through the platform seam (PROGRAMDATA) and only
         # translates a missing PROGRAMDATA into BootError; the XDG contract
         # below is POSIX-only.
-        monkeypatch.setenv("PROGRAMDATA", str(Path.home() / "programdata-test"))
-        assert default_data_dir() == Path.home() / "programdata-test" / "Modulo" / "data"
+        monkeypatch.setenv("PROGRAMDATA", str(home / "programdata-test"))
+        assert default_data_dir() == home / "programdata-test" / "Modulo" / "data"
         monkeypatch.delenv("PROGRAMDATA", raising=False)
         with pytest.raises(BootError, match="PROGRAMDATA is required"):
             default_data_dir()
         return
-    monkeypatch.setenv("XDG_DATA_HOME", str(Path.home() / "xdg-test"))
-    assert default_data_dir() == Path.home() / "xdg-test" / "modulo" / "data"
+    monkeypatch.setenv("XDG_DATA_HOME", str(home / "xdg-test"))
+    assert default_data_dir() == home / "xdg-test" / "farna-control" / "data"
     monkeypatch.delenv("XDG_DATA_HOME")
-    expected = Path.home() / ".local" / "share" / "modulo" / "data"
+    expected = home / ".local" / "share" / "farna-control" / "data"
     assert default_data_dir() == expected
 
 
@@ -1508,13 +1511,14 @@ def test_bundled_service_env_empty_base() -> None:
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX default_data_dir")
 def test_default_data_dir_xdg(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_DATA_HOME", "/custom/xdg")
-    assert entry_module.default_data_dir() == Path("/custom/xdg/modulo/data")
+    assert entry_module.default_data_dir() == Path("/custom/xdg/farna-control/data")
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX default_data_dir")
-def test_default_data_dir_home(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_default_data_dir_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
-    expected = Path.home() / ".local" / "share" / "modulo" / "data"
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    expected = tmp_path / ".local" / "share" / "farna-control" / "data"
     assert entry_module.default_data_dir() == expected
 
 

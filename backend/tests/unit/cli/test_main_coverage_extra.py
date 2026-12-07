@@ -267,8 +267,8 @@ def test_rotate_log_or_exit_locked(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
 def test_service_install_warnings(monkeypatch: pytest.MonkeyPatch):
     """Test service install callback with warnings."""
     mock_result = MagicMock()
-    mock_result.unit_path = "/etc/systemd/user/modulo.service"
-    mock_result.executable = "/usr/bin/modulo"
+    mock_result.unit_path = "/etc/systemd/user/farna-control.service"
+    mock_result.executable = "/usr/bin/farna-control"
     mock_result.enabled = True
     mock_result.started = True
     mock_result.linger_enabled = True
@@ -321,8 +321,8 @@ def test_service_status_launcher_error(monkeypatch: pytest.MonkeyPatch):
     """Test service status with launcher error in payload."""
     mock_status = MagicMock(
         return_value={
-            "unit": "modulo.service",
-            "unit_path": "/etc/systemd/user/modulo.service",
+            "unit": "farna-control.service",
+            "unit_path": "/etc/systemd/user/farna-control.service",
             "enabled": True,
             "active": "active",
             "linger": "enabled",
@@ -340,8 +340,8 @@ def test_service_status_launcher_ok(monkeypatch: pytest.MonkeyPatch):
     """Test service status with launcher info."""
     mock_status = MagicMock(
         return_value={
-            "unit": "modulo.service",
-            "unit_path": "/etc/systemd/user/modulo.service",
+            "unit": "farna-control.service",
+            "unit_path": "/etc/systemd/user/farna-control.service",
             "enabled": True,
             "active": "active",
             "linger": "enabled",
