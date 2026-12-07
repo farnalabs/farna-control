@@ -12,6 +12,7 @@ from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, InitSettingsSource, PydanticBaseSettingsSource
 
 from farna.db.url_utils import fix_database_url
+from farna.fernet_key import canonicalise_fernet_key
 
 _log = logging.getLogger(__name__)
 
@@ -1339,14 +1340,14 @@ class Settings(BaseSettings):
     def _fernet_key_is_strong(cls, v: str) -> str:
         if len(v.encode()) < _MIN_KEY_LEN:
             raise ValueError(f"FERNET_KEY must be at least {_MIN_KEY_LEN} bytes; got {len(v.encode())}")
-        return v
+        return canonicalise_fernet_key(v)
 
     @field_validator("fernet_key_old")
     @classmethod
     def _fernet_key_old_is_strong_if_set(cls, v: str) -> str:
         if v and len(v.encode()) < _MIN_KEY_LEN:
             raise ValueError(f"FERNET_KEY_OLD must be at least {_MIN_KEY_LEN} bytes; got {len(v.encode())}")
-        return v
+        return canonicalise_fernet_key(v) if v else v
 
     @field_validator("cors_origins")
     @classmethod

@@ -23,6 +23,7 @@ from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_rls_preamble
 
 _VALID_32 = "a" * 32
+_VALID_FERNET_KEY = "9u9GToDRLOtSKkZGkZlFnXlJpNdIay2y5vUsVC5J0Bk="
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 
@@ -107,7 +108,7 @@ def test_break_glass_cannot_rotate_key(client: TestClient) -> None:
         session=_make_session(_make_account(is_break_glass=True, live=True)),
         principal=_make_principal(is_break_glass=True),
     )
-    resp = client.post(_ROTATE_KEY_URL, json={"new_fernet_key": _VALID_32})
+    resp = client.post(_ROTATE_KEY_URL, json={"new_fernet_key": _VALID_FERNET_KEY})
     assert resp.status_code == 403
     assert "Break-glass accounts" in resp.json()["detail"]
 
@@ -118,7 +119,7 @@ def test_denied_break_glass_cannot_rotate_key(client: TestClient) -> None:
         session=_make_session(_make_account(is_break_glass=True, live=False)),
         principal=_make_principal(is_break_glass=True),
     )
-    resp = client.post(_ROTATE_KEY_URL, json={"new_fernet_key": _VALID_32})
+    resp = client.post(_ROTATE_KEY_URL, json={"new_fernet_key": _VALID_FERNET_KEY})
     assert resp.status_code == 403
 
 
@@ -135,7 +136,7 @@ def test_normal_admin_can_rotate_key(client: TestClient) -> None:
         patch("farna.api.routes.admin_rotation.append_audit_event", new=AsyncMock()),
         patch("farna.api.routes.admin_rotation._run_rotation_background", new=AsyncMock()),
     ):
-        resp = client.post(_ROTATE_KEY_URL, json={"new_fernet_key": _VALID_32})
+        resp = client.post(_ROTATE_KEY_URL, json={"new_fernet_key": _VALID_FERNET_KEY})
     assert resp.status_code == 202
     admin_rotation._rotation_owner = None
 
@@ -169,7 +170,7 @@ def test_rotate_key_refuses_when_system_role_unprovisioned(client: TestClient) -
         principal=_make_principal(is_break_glass=False, is_system_admin=True),
     )
     try:
-        resp = client.post(_ROTATE_KEY_URL, json={"new_fernet_key": _VALID_32})
+        resp = client.post(_ROTATE_KEY_URL, json={"new_fernet_key": _VALID_FERNET_KEY})
     finally:
         app.dependency_overrides.pop(get_settings, None)
     assert resp.status_code == 503

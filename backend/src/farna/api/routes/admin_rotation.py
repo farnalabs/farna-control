@@ -25,6 +25,7 @@ from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
 from farna.core.fernet_rotation import rotate_all_encrypted_data
 from farna.core.saq_worker import _make_system_session_factory
+from farna.fernet_key import validate_fernet_key
 from farna.settings import Settings, get_settings
 
 _MIN_KEY_LEN = 32
@@ -86,12 +87,21 @@ class RotationStatusResponse(BaseModel):
 # ── Helpers ────────────────────────────────────────────────────────────────
 
 
-def _validate_fernet_key(key: str, label: str) -> None:
-    if len(key.encode()) < _MIN_KEY_LEN:
+def _validate_fernet_key(key: str, label: str) -> str:
+    """Return *key* in canonical urlsafe base64, or raise 422 if it is not a key.
+
+    A standard-base64 key (``openssl rand -base64 32``) decodes to the same 32
+    bytes as its urlsafe form and must be accepted; an unconstructable value must
+    be rejected synchronously here, not left to fail at ``Fernet()`` inside the
+    background rotation task after the request has returned 202.
+    """
+    try:
+        return validate_fernet_key(key)
+    except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"{label} must be at least {_MIN_KEY_LEN} bytes; got {len(key.encode())}",
-        )
+            detail=f"{label} must be a base64-encoded 32-byte Fernet key: {exc}",
+        ) from exc
 
 
 # ── Endpoints ──────────────────────────────────────────────────────────────
@@ -122,9 +132,8 @@ async def rotate_key(
     Re-encrypts all Fernet-encrypted data across all stores with the new key.
     The old key stays valid for reads until rotation completes (no-downtime).
     """
-    _validate_fernet_key(req.new_fernet_key, "new_fernet_key")
-
-    old_key = req.old_fernet_key or settings.fernet_key
+    new_key = _validate_fernet_key(req.new_fernet_key, "new_fernet_key")
+    old_key = _validate_fernet_key(req.old_fernet_key, "old_fernet_key") if req.old_fernet_key else settings.fernet_key
 
     # Rotation runs cross-org on the farna_control_system (BYPASSRLS) role. If that
     # role is not provisioned (FARNA_CONTROL_SYSTEM_DATABASE_URL empty) the system
@@ -188,7 +197,7 @@ async def rotate_key(
     # in-process owner token, not the asyncio.Lock — its scope has ended).
     task = asyncio.create_task(
         _run_rotation_background(
-            new_key=req.new_fernet_key,
+            new_key=new_key,
             old_key=old_key,
             org_id=current_user.organisation_id,
             actor_user_id=current_user.account_id,

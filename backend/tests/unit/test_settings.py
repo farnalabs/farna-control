@@ -1,5 +1,6 @@
 """Settings validation tests — SAQ runtime knobs (dist/runtime-cutover)."""
 
+import base64
 import logging
 import socket
 
@@ -496,3 +497,63 @@ def test_the_canonical_environment_spelling_is_read(monkeypatch: pytest.MonkeyPa
     assert settings.csrf_enabled is False
     assert settings.ratelimit_bypass_token == "canonical-token"
     assert settings.admin_password == "canonical-password"
+
+
+# ---------------------------------------------------------------------------
+# FERNET_KEY normalisation (cryptography>=51 strict urlsafe validation)
+# ---------------------------------------------------------------------------
+
+_STANDARD_B64_FERNET_RAW = b"\xfb\xff\xbf" * 10 + b"\x01\x02"  # 32 bytes
+_STANDARD_B64_FERNET_KEY = base64.b64encode(_STANDARD_B64_FERNET_RAW).decode("ascii")  # standard base64, contains +/
+
+
+def _fernet_key_bytes() -> bytes:
+    return _STANDARD_B64_FERNET_RAW
+
+
+def test_fernet_key_accepts_and_canonicalises_standard_base64() -> None:
+    """A 32-byte key emitted as STANDARD base64 (openssl rand -base64 32) works.
+
+    ``cryptography>=51`` rejects standard base64 at ``Fernet()`` because it is not
+    the urlsafe alphabet. The Settings value must be re-encoded to canonical
+    urlsafe base64 so the SAME 32 bytes are accepted on every version.
+    """
+    from cryptography.fernet import Fernet
+
+    raw = _fernet_key_bytes()
+    assert len(raw) == 32
+    assert "+" in _STANDARD_B64_FERNET_KEY or "/" in _STANDARD_B64_FERNET_KEY
+
+    settings = _make(fernet_key=_STANDARD_B64_FERNET_KEY)
+
+    # Canonical urlsafe form, and Fernet accepts it (fails today on 51 without
+    # the normalisation).
+    assert set(settings.fernet_key) <= set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_=")
+    assert "+" not in settings.fernet_key
+    assert "/" not in settings.fernet_key
+    token = Fernet(settings.fernet_key.encode()).encrypt(b"payload")
+    assert Fernet(settings.fernet_key.encode()).decrypt(token) == b"payload"
+    # Same decoded bytes as the input key — already-encrypted ciphertext decrypts.
+    assert base64.urlsafe_b64decode(settings.fernet_key) == _STANDARD_B64_FERNET_RAW
+
+
+def test_fernet_key_leaves_a_non_32_byte_value_unchanged() -> None:
+    """A value that does not decode to 32 bytes is not a key we understand; leave it."""
+    settings = _make(fernet_key=_VALID_KEY)
+    assert settings.fernet_key == _VALID_KEY
+
+
+def test_fernet_key_leaves_an_undecodable_value_unchanged() -> None:
+    """A value that cannot be base64-decoded is returned untouched (no new failure)."""
+    value = "not base64 !!! not base64 !!! not base64"
+    settings = _make(fernet_key=value)
+    assert settings.fernet_key == value
+
+
+def test_fernet_key_old_is_normalised_too() -> None:
+    from cryptography.fernet import Fernet
+
+    settings = _make(fernet_key_old=_STANDARD_B64_FERNET_KEY)
+    assert "+" not in settings.fernet_key_old
+    assert "/" not in settings.fernet_key_old
+    Fernet(settings.fernet_key_old.encode())

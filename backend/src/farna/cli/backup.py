@@ -79,6 +79,7 @@ from psycopg.types.json import Jsonb
 
 from farna.cli.apply import register_apply
 from farna.db.url_utils import _POSTGRES_ASYNC_PREFIX
+from farna.fernet_key import canonicalise_fernet_key
 from farna.settings import get_settings
 
 if TYPE_CHECKING:
@@ -836,8 +837,13 @@ def _re_encrypt_credentials_sync(
 ) -> dict[str, int]:
     if psycopg is None:
         raise RuntimeError(_ERR_PSYCOPG_UNAVAILABLE)
-    old_fernet = Fernet(old_fernet_key.encode())
-    new_fernet = Fernet(new_fernet_key.encode())
+    # Both keys are operator-supplied strings: the target key comes from
+    # config.env (written by `openssl rand -base64 32`, standard base64) and the
+    # source key from `--previous-fernet-key`. Canonicalise each into urlsafe
+    # base64 so `Fernet()` accepts them on cryptography>=51, which validates
+    # strictly; the decoded bytes are unchanged, so old ciphertext still decrypts.
+    old_fernet = Fernet(canonicalise_fernet_key(old_fernet_key).encode())
+    new_fernet = Fernet(canonicalise_fernet_key(new_fernet_key).encode())
     counts: dict[str, int] = {}
 
     with _connect(raw_url) as conn:
@@ -2182,7 +2188,13 @@ def _resolve_fernet_key(data_dir: Path | None) -> str:
     """
     launcher_key = _launcher_config_values(data_dir).get("FERNET_KEY")
     if launcher_key:
-        return launcher_key
+        # Canonicalise the persisted key so a standard-base64 value written by
+        # `openssl rand -base64 32` resolves identically to the same physical key
+        # as canonicalised through Settings. Without this the key hashes
+        # differently depending on whether it arrived from config.env or Settings
+        # (a false "FERNET_KEY changed since backup"), and the restore
+        # re-encryption would hand `Fernet()` a non-urlsafe key on >=51.
+        return canonicalise_fernet_key(launcher_key)
     return get_settings().fernet_key
 
 

@@ -23,6 +23,7 @@ from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_rls_preamble, make_empty_execute_result
 
 _VALID_32 = "a" * 32
+_VALID_FERNET_KEY = "9u9GToDRLOtSKkZGkZlFnXlJpNdIay2y5vUsVC5J0Bk="
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 
@@ -368,7 +369,7 @@ def test_rotate_key_conflict_writes_no_started_audit_event() -> None:
         ):
             resp = tc.post(
                 "/api/v1/admin/rotation/rotate-key",
-                json={"new_fernet_key": _VALID_32},
+                json={"new_fernet_key": _VALID_FERNET_KEY},
             )
         assert resp.status_code == 409, f"Expected 409, got {resp.status_code}: {resp.text}"
         mock_audit.assert_not_awaited()
@@ -577,12 +578,12 @@ class TestNoRedisInProcessGuard:
                     new=AsyncMock(),
                 ),
             ):
-                resp1 = client.post("/api/v1/admin/rotation/rotate-key", json={"new_fernet_key": _VALID_32})
+                resp1 = client.post("/api/v1/admin/rotation/rotate-key", json={"new_fernet_key": _VALID_FERNET_KEY})
                 assert resp1.status_code == 202, resp1.text
                 # The guard is set synchronously, before the background task.
                 assert admin_rotation._rotation_owner is not None
 
-                resp2 = client.post("/api/v1/admin/rotation/rotate-key", json={"new_fernet_key": _VALID_32})
+                resp2 = client.post("/api/v1/admin/rotation/rotate-key", json={"new_fernet_key": _VALID_FERNET_KEY})
                 assert resp2.status_code == 409, f"second concurrent rotate must be rejected, got {resp2.status_code}: {resp2.text}"
                 admin_rotation._run_rotation_background.assert_called_once()
 

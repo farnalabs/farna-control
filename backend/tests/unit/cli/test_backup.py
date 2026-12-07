@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import hashlib
 import json
@@ -23,6 +24,7 @@ import click
 import psycopg
 import pytest
 from click.testing import CliRunner
+from cryptography.fernet import Fernet
 from psycopg.types.json import Jsonb
 
 from farna.cli.backup import (
@@ -1314,6 +1316,34 @@ class TestReEncryptCredentialsSync:
 
         assert result == {}
         mock_conn.commit.assert_called_once()
+
+    @patch("psycopg.connect")
+    def test_standard_base64_keys_are_canonicalised_before_fernet(self, mock_connect: MagicMock) -> None:
+        """A standard-base64 key (openssl rand -base64 32) still decrypts/re-encrypts.
+
+        ``cryptography>=51`` rejects standard base64 at ``Fernet()``, which is the
+        installer's default key format. Both the target key (config.env) and the
+        ``--previous-fernet-key`` must be canonicalised to the equivalent urlsafe
+        form; the decoded bytes are unchanged, so old ciphertext still decrypts.
+        """
+        raw = b"\xfb\xff\xbf" * 10 + b"\x01\x02"  # 32 bytes, standard base64 has + and /
+        standard = base64.b64encode(raw).decode("ascii")
+        urlsafe = base64.urlsafe_b64encode(raw).decode("ascii")
+        assert "+" in standard or "/" in standard
+        assert standard != urlsafe
+        ciphertext = Fernet(urlsafe.encode()).encrypt(b"secret")
+
+        mock_conn = MagicMock()
+        mock_cur = MagicMock()
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+        mock_connect.return_value.__enter__.return_value = mock_conn
+        creds = {"connector_instances": [{"id": "00000000-0000-0000-0000-000000000001", "credentials_ciphertext": ciphertext.hex()}]}
+
+        result = _re_encrypt_credentials_sync("postgresql://localhost/db", creds, standard, standard)
+
+        assert result == {"connector_instances": 1}
+        written = mock_cur.execute.call_args[0][1][0]
+        assert Fernet(urlsafe.encode()).decrypt(written) == b"secret"
 
 
 # ── CLI: backup ───────────────────────────────────────────────────────────────
@@ -3058,6 +3088,27 @@ class TestNativeRestoreServesItsOwnBundledTarget:
         assert backup_mod._resolve_url(options.db_url, data_dir=options.data_dir) == "postgresql://farna_control:ownerpw@127.0.0.1:15432/farna_control"
         assert backup_mod._resolve_restore_app_url(None, options.app_db_url, data_dir=options.data_dir) == ("postgresql+asyncpg://farna_control_app:apppw@127.0.0.1:15432/farna_control")
         assert backup_mod._resolve_fernet_key(options.data_dir) == "launcher-persisted-key"
+
+    def test_a_standard_base64_persisted_key_is_returned_canonicalised(self, tmp_path: Path) -> None:
+        """The persisted key is canonicalised so it hashes the same on every path.
+
+        A native install writes ``openssl rand -base64 32`` (standard alphabet) to
+        config.env; Settings canonicalises its own read to urlsafe base64. Resolving
+        the launcher key WITHOUT canonicalising would hash one physical key two
+        ways (a false "FERNET_KEY changed since backup") and hand ``Fernet()`` a
+        non-urlsafe value on cryptography>=51.
+        """
+        from farna.cli import backup as backup_mod
+
+        raw = b"\xfb\xff\xbf" * 10 + b"\x01\x02"
+        standard = base64.b64encode(raw).decode("ascii")
+        data_dir = tmp_path / "data"
+        data_dir.mkdir()
+        (data_dir / "config.env").write_text(f"FERNET_KEY={standard}\n", encoding="utf-8")
+
+        resolved = backup_mod._resolve_fernet_key(data_dir)
+
+        assert resolved == base64.urlsafe_b64encode(raw).decode("ascii")
 
     def test_an_exported_url_outranks_the_data_dir_config(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """An operator override still wins over the installation's pinned config."""
