@@ -341,11 +341,7 @@ class KubernetesRuntimeProvider(RuntimeProvider):
                 configuration = k8s_client.Configuration()
                 try:
                     if os.environ.get("KUBERNETES_SERVICE_HOST"):
-                        # Load-bearing ignore: kubernetes_asyncio ships no
-                        # annotations for load_incluster_config (unlike
-                        # load_kube_config); required by CI's exact mypy
-                        # invocation — never remove without upstream stubs.
-                        k8s_config.load_incluster_config(client_configuration=configuration)  # type: ignore[no-untyped-call]
+                        k8s_config.load_incluster_config(client_configuration=configuration)
                     else:
                         await k8s_config.load_kube_config(
                             config_file=self._kubeconfig,

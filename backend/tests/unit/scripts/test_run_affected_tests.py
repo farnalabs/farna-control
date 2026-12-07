@@ -267,7 +267,7 @@ def test_prepush_runs_the_unit_suite_and_defers_the_docker_suite(tmp_path, monke
     assert "needs Docker/testcontainers" in err
 
 
-def test_prepush_defers_bdd_e2e_docker_and_load_suites_with_a_reason(tmp_path, monkeypatch, capsys):
+def test_prepush_defers_infrastructure_dependent_suites_with_a_reason(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     grouped = {
         "unit": ["backend/tests/unit/test_a.py"],
@@ -275,6 +275,7 @@ def test_prepush_defers_bdd_e2e_docker_and_load_suites_with_a_reason(tmp_path, m
         "e2e": ["backend/tests/e2e/test_c.py"],
         "docker": ["backend/tests/docker/test_d.py"],
         "load": ["backend/tests/load/test_e.py"],
+        "conformance": ["backend/tests/conformance/runtime_provider/test_k8s.py"],
     }
     monkeypatch.setattr(mod, "_collect_changed_files", lambda base: ["backend/src/api/me.py"])
     monkeypatch.setattr(mod, "_select_test_files", lambda changed: [p for paths in grouped.values() for p in paths])
@@ -285,8 +286,34 @@ def test_prepush_defers_bdd_e2e_docker_and_load_suites_with_a_reason(tmp_path, m
     assert mod.main(["--prepush"]) == 0
 
     err = capsys.readouterr().err
-    for suite in ("bdd", "e2e", "docker", "load"):
+    for suite in ("bdd", "e2e", "docker", "load", "conformance"):
         assert f"deferred to CI: suite [{suite}]" in err
+
+
+def test_prepush_defers_the_live_cluster_conformance_suite_with_a_reason(tmp_path, monkeypatch, capsys):
+    """A change to k8s.py maps its live-cluster conformance test; it is deselected
+    by the default addopts, so running it without an explicit marker collects zero
+    tests and exits 5. The pre-push profile must defer it (the K8s conformance
+    workflow runs it) rather than run it and fail the gate for the wrong reason."""
+    monkeypatch.chdir(tmp_path)
+    grouped = {
+        "conformance": ["backend/tests/conformance/runtime_provider/test_k8s_conformance.py"],
+        "unit": ["backend/tests/unit/core/runtime_provider/test_k8s.py"],
+    }
+    monkeypatch.setattr(mod, "_collect_changed_files", lambda base: ["backend/src/farna/core/runtime_provider/k8s.py"])
+    monkeypatch.setattr(mod, "_select_test_files", lambda changed: [p for paths in grouped.values() for p in paths])
+    monkeypatch.setattr(mod, "_group_by_suite", lambda paths: grouped)
+    monkeypatch.setattr(mod, "_is_whole_suite", lambda selected, root=None: False)
+    run_calls: list[list[str]] = []
+    monkeypatch.setattr(mod, "_run_pytest", lambda paths, **kwargs: run_calls.append(paths) or 0)
+
+    assert mod.main(["--prepush"]) == 0
+
+    err = capsys.readouterr().err
+    assert "deferred to CI: suite [conformance]" in err
+    assert "live Kubernetes cluster" in err
+    assert not any(call[0].startswith("tests/conformance") for call in run_calls)
+    assert run_calls == [["tests/unit/core/runtime_provider/test_k8s.py"]]
 
 
 def test_prepush_caps_the_selection_and_says_so(tmp_path, monkeypatch, capsys):
