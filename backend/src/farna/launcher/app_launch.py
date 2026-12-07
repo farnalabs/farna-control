@@ -15,11 +15,16 @@ This module turns a no-argument launch into the real app launch:
 4. if the stack is not healthy, OR the running LaunchAgent serves a different
    app version than this bundle, install the per-user launchd LaunchAgent (the
    same seam ``install.sh`` uses) and let it boot the current bundle;
-5. poll ``/healthz/ready`` for up to five minutes, then open the UI.
+5. if the UI is wanted and the service is not ready, open a local boot splash
+   immediately (:mod:`farna.launcher.splash`), poll ``/healthz/ready`` for up to
+   five minutes, then redirect the browser (or open the UI directly when the
+   service was already healthy).
 
 The process stays in the Dock while it waits, so a slow first boot (initdb plus
-migrations) is visible. On failure a native dialog points at
-``<data dir>/launcher.log`` and the process exits non-zero.
+migrations) is visible, and the splash gives the wait a face. ``--no-open`` /
+``FARNA_CONTROL_NO_OPEN=1`` starts the service without any browser UI. On
+failure a native dialog points at ``<data dir>/launcher.log`` and the process
+exits non-zero.
 
 Every side-effecting seam is injectable so the unit tests never sleep, spawn a
 service or open a window.
@@ -36,9 +41,11 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from farna.launcher.env_contract import DATA_DIR_ENV, read_env
+from farna.launcher.splash import BootSplash
 from farna.launcher.ui import (
     COMMAND_TIMEOUT_SECONDS,
     PROBE_TIMEOUT_SECONDS,
@@ -46,6 +53,7 @@ from farna.launcher.ui import (
     open_url,
     probe_ready,
     read_api_port,
+    url_for_port,
 )
 
 __all__ = ["main"]
@@ -54,6 +62,10 @@ __all__ = ["main"]
 STARTUP_TIMEOUT_SECONDS = 300.0
 #: Poll cadence for the readiness probe.
 POLL_INTERVAL_SECONDS = 1.0
+#: How long to wait for the browser to poll the ready splash before opening the UI.
+SPLASH_REDIRECT_TIMEOUT_SECONDS = 10.0
+#: Opt-out env var for the browser launch (matches ``scripts/macos/install.sh``).
+NO_OPEN_ENV = "FARNA_CONTROL_NO_OPEN"
 #: The macOS system launchctl.
 LAUNCHCTL = "/bin/launchctl"
 #: The compiled launcher inside the app bundle.
@@ -72,6 +84,10 @@ Notify = Callable[[], None]
 VersionReader = Callable[[Path], str | None]
 #: Reads the version the LIVE service reports on *port*; ``None`` when unreadable.
 RunningVersionReader = Callable[[int], str | None]
+#: Builds the boot splash server (tests monkeypatch this module global).
+SplashFactory = Callable[[], BootSplash]
+#: The boot splash server factory used by a Finder launch.
+SPLASH_FACTORY: SplashFactory = BootSplash
 
 
 def bundle_root_from_env() -> Path:
@@ -404,7 +420,10 @@ def _ensure_service(
     notify: Notify | None,
     running_version: RunningVersionReader | None = None,
     current_version: VersionReader | None = None,
-) -> None:
+    *,
+    initial_port: int | None = None,
+    port_checked: bool = False,
+) -> bool:
     """Start the LaunchAgent unless the CURRENT app version is already healthy.
 
     FAR-3037: a healthy service is not proof the app was upgraded. Dragging a
@@ -413,19 +432,29 @@ def _ensure_service(
     the RUNNING process can report which build it serves. When the live version
     differs from this bundle's version — or either side cannot be read — post
     the starting notification and reinstall the LaunchAgent against the current
-    launcher so :func:`_open_when_ready` waits for the new service.
+    launcher so the caller waits for the new service.
+
+    Returns ``True`` when the service was (re)started and ``False`` when the
+    running service was kept. ``port_checked`` tells the function that the
+    caller already read ``state.json`` and probed readiness; in that case
+    ``initial_port`` is the ready port (or ``None`` when it is not ready) and
+    no second ``read_api_port``/probe pass is made.
     """
     probe = probe if probe is not None else probe_ready
     installer = installer if installer is not None else install_launch_agent
     notify = notify if notify is not None else show_starting_notification
     running_version = running_version if running_version is not None else running_service_version
     current_version = current_version if current_version is not None else app_bundle_version
-    initial_port = read_api_port(data_dir)
-    if initial_port is not None and probe(initial_port):
-        live_version = running_version(initial_port)
+    if port_checked:
+        ready_port = initial_port
+    else:
+        candidate = read_api_port(data_dir)
+        ready_port = candidate if candidate is not None and probe(candidate) else None
+    if ready_port is not None:
+        live_version = running_version(ready_port)
         on_disk_version = current_version(app_root_for_launcher(launcher))
         if live_version is not None and on_disk_version is not None and live_version == on_disk_version:
-            return
+            return False
     notify()
     try:
         installer(
@@ -435,34 +464,175 @@ def _ensure_service(
         )
     except (LaunchError, OSError, RuntimeError) as exc:
         raise LaunchError(f"could not start the Farna Control service: {exc}") from exc
+    return True
 
 
-def _open_when_ready(
+def _no_open_requested() -> bool:
+    """Return whether the browser launch is disabled by argument or environment."""
+    if os.environ.get(NO_OPEN_ENV) == "1":
+        return True
+    return "--no-open" in sys.argv[1:]
+
+
+def _ready_port(data_dir: Path, *, probe: HealthProbe) -> int | None:
+    """Return the API port when the running service answers ready, else ``None``."""
+    port = read_api_port(data_dir)
+    if port is not None and probe(port):
+        return port
+    return None
+
+
+def _open_port(port: int, opener: Callable[[int], None]) -> None:
+    """Open the UI on *port*, surfacing an opener failure as LaunchError."""
+    try:
+        opener(port)
+    except (LaunchError, OSError) as exc:
+        raise LaunchError(str(exc)) from exc
+
+
+def _start_splash(factory: SplashFactory) -> BootSplash | None:
+    """Start the splash; a bind failure must not block starting the service."""
+    try:
+        splash = factory()
+        splash.start()
+    except OSError as exc:
+        sys.stderr.write(f"Farna Control launcher: could not start the boot splash ({exc}); continuing without it\n")
+        return None
+    return splash
+
+
+def _open_splash(splash: BootSplash, opener: Callable[[int], None]) -> None:
+    """Best-effort: show the splash page in the browser before the long wait."""
+    try:
+        opener(splash.port)
+    except (LaunchError, OSError) as exc:
+        sys.stderr.write(f"Farna Control launcher: could not open the boot splash ({exc}); waiting anyway\n")
+
+
+def _wait_and_open(
     data_dir: Path,
     *,
-    probe: HealthProbe | None,
-    sleep: Callable[[float], None] | None,
-    clock: Callable[[], float] | None,
+    probe: HealthProbe,
+    sleep: Callable[[float], None],
+    clock: Callable[[], float],
     timeout: float,
     interval: float,
-    opener: Callable[[int], None] | None,
+    opener: Callable[[int], None],
+    splash: BootSplash | None = None,
 ) -> None:
-    """Wait for readiness and open the UI; a timeout or opener error is fatal."""
+    """Wait for readiness, then redirect the splash or open the UI directly."""
     port = _wait_until_ready(
         data_dir,
-        probe=probe if probe is not None else probe_ready,
-        clock=clock if clock is not None else time.monotonic,
-        sleep=sleep if sleep is not None else time.sleep,
+        probe=probe,
+        clock=clock,
+        sleep=sleep,
         timeout=timeout,
         interval=interval,
     )
     if port is None:
         raise LaunchError("Farna Control did not become ready")
-    opener = opener if opener is not None else open_url
+    if splash is None:
+        _open_port(port, opener)
+        return
+    splash.set_ready(url_for_port(port))
+    if not splash.wait_for_redirect(SPLASH_REDIRECT_TIMEOUT_SECONDS):
+        # The browser did not poll the splash in time; open the UI ourselves.
+        _open_port(port, opener)
+
+
+@dataclass
+class _InteractiveLaunch:
+    """The interactive UI-launch branch: splash, install/restart, wait, open."""
+
+    data_dir: Path
+    launcher: Path
+    probe: HealthProbe | None = None
+    sleep: Callable[[float], None] | None = None
+    clock: Callable[[], float] | None = None
+    installer: Callable[..., object] | None = None
+    notify: Notify | None = None
+    opener: Callable[[int], None] | None = None
+    running_version: RunningVersionReader | None = None
+    current_version: VersionReader | None = None
+    timeout: float = STARTUP_TIMEOUT_SECONDS
+    interval: float = POLL_INTERVAL_SECONDS
+    splash: BootSplash | None = field(default=None, init=False)
+
+    def run(self) -> None:
+        """Show the splash when needed, then open the UI once it is ready."""
+        probe = self.probe if self.probe is not None else probe_ready
+        sleep = self.sleep if self.sleep is not None else time.sleep
+        clock = self.clock if self.clock is not None else time.monotonic
+        opener = self.opener if self.opener is not None else open_url
+        ready_port = _ready_port(self.data_dir, probe=probe)
+        if ready_port is None:
+            # Show the splash before the (possibly slow) install and readiness wait.
+            self._start_splash_and_open(opener)
+            self._ensure(probe, None)
+        elif self._ensure(probe, ready_port):
+            # The service was restarted for a version upgrade; give the wait a face.
+            self._start_splash_and_open(opener)
+        else:
+            _open_port(ready_port, opener)
+            return
+        _wait_and_open(
+            self.data_dir,
+            probe=probe,
+            sleep=sleep,
+            clock=clock,
+            timeout=self.timeout,
+            interval=self.interval,
+            opener=opener,
+            splash=self.splash,
+        )
+
+    def set_error(self, message: str) -> None:
+        """Show *message* on the splash error page while the dialog is visible."""
+        if self.splash is not None:
+            self.splash.set_error(message)
+
+    def close(self) -> None:
+        """Stop the splash server (idempotent)."""
+        if self.splash is not None:
+            self.splash.stop()
+
+    def _start_splash_and_open(self, opener: Callable[[int], None]) -> None:
+        """Start the splash and open it in the browser before the long wait."""
+        self.splash = _start_splash(SPLASH_FACTORY)
+        if self.splash is not None:
+            _open_splash(self.splash, opener)
+
+    def _ensure(self, probe: HealthProbe, initial_port: int | None) -> bool:
+        """Install/restart the service, using the already-probed readiness state."""
+        return _ensure_service(
+            self.launcher,
+            self.data_dir,
+            probe,
+            self.installer,
+            self.notify,
+            self.running_version,
+            self.current_version,
+            initial_port=initial_port,
+            port_checked=True,
+        )
+
+
+def _run_interactive(
+    launch: _InteractiveLaunch,
+    *,
+    dialog: Callable[[str], None] | None,
+    abort_data_dir: Path | None,
+) -> int:
+    """Run an interactive launch, keeping the splash alive through a failure dialog."""
     try:
-        opener(port)
-    except (LaunchError, OSError) as exc:
-        raise LaunchError(str(exc)) from exc
+        launch.run()
+    except LaunchError as exc:
+        launch.set_error(str(exc))
+        active_dialog = dialog if dialog is not None else show_failure_dialog
+        return _abort(str(exc), abort_data_dir, active_dialog)
+    finally:
+        launch.close()
+    return 0
 
 
 def main(
@@ -491,17 +661,25 @@ def main(
         resolved_data_dir, explicit_data_dir = _resolve_data_dir(data_dir)
         launcher = _resolve_launcher()
         _prepare_data_dir(resolved_data_dir, explicit_data_dir, migrate)
-        _ensure_service(launcher, resolved_data_dir, probe, installer, notify, running_version, current_version)
-        _open_when_ready(
-            resolved_data_dir,
+        if _no_open_requested():
+            # The service still starts, but a headless launch shows no browser UI.
+            _ensure_service(launcher, resolved_data_dir, probe, installer, notify, running_version, current_version)
+            return 0
+        launch = _InteractiveLaunch(
+            data_dir=resolved_data_dir,
+            launcher=launcher,
             probe=probe,
             sleep=sleep,
             clock=clock,
+            installer=installer,
+            notify=notify,
+            opener=opener,
+            running_version=running_version,
+            current_version=current_version,
             timeout=timeout,
             interval=interval,
-            opener=opener,
         )
+        return _run_interactive(launch, dialog=dialog, abort_data_dir=resolved_data_dir)
     except LaunchError as exc:
         active_dialog = dialog if dialog is not None else show_failure_dialog
         return _abort(str(exc), resolved_data_dir if resolved_data_dir is not None else data_dir, active_dialog)
-    return 0
