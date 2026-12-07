@@ -335,3 +335,21 @@ async def test_execute_run_publishes_a_retry_available_verdict() -> None:
     executor = await _run_execute_run(job)
 
     assert executor.transport_retry_available is True
+
+
+def test_attempt_reset_code_prefers_the_classified_provider_code() -> None:
+    """A classified provider refusal wins over the class code.
+
+    Same precedence as the terminal write (``_transient_failure_detail``), so the
+    attempt row cannot disagree with the code the run itself would carry.
+    """
+    from farna.core.pipeline_engine.executor_parts.run_execute import _attempt_reset_error_code
+
+    assert _attempt_reset_error_code(_no_output_failure(), "model.insufficient_funds") == "model.insufficient_funds"
+
+
+def test_attempt_reset_code_falls_back_to_the_class_code_then_the_class_name() -> None:
+    from farna.core.pipeline_engine.executor_parts.run_execute import _attempt_reset_error_code
+
+    assert _attempt_reset_error_code(_no_output_failure(), None) == "sandbox.no_output_json"
+    assert _attempt_reset_error_code(ValueError("boom"), None) == "ValueError"
