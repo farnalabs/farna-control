@@ -52,6 +52,26 @@ def _init_once_scrub_os_environment() -> None:
 
 _init_once_scrub_os_environment()
 
+
+def _normalise_argv0() -> None:
+    """Present the program as ``farna-control`` when running through ``python3 -c``.
+
+    The native Linux bundle launcher runs
+    ``python3 -c 'from farna.cli.main import cli; cli()'``, so ``sys.argv[0]`` is
+    ``-c`` and Click would render ``Usage: -c``. Rewriting the one element fixes
+    every help/usage line without touching the launcher or its shim (FAR-3042).
+    """
+    if sys.argv and sys.argv[0] == "-c":
+        sys.argv[0] = "farna-control"
+
+
+def _init_once_normalise_argv0() -> None:
+    """Module-load argv0 normalisation (the gate permits the ``_init_once`` prefix)."""
+    _normalise_argv0()
+
+
+_init_once_normalise_argv0()
+
 from farna.cli.backup import cli as _legacy_backup_cli  # noqa: E402 — must follow the scrub
 from farna.core.secret_patterns import WHOLESALE_REDACT_FIELDS, is_sensitive_field_name  # noqa: E402
 
@@ -338,6 +358,8 @@ def stop(ctx: click.Context, data_dir: Path | None) -> None:
         code = request_stop(resolved)
     except RuntimeError as exc:
         raise click.ClickException(str(exc)) from exc
+    if code == 0:
+        click.echo("Farna Control stopped.")
     ctx.exit(code)
 
 
@@ -363,28 +385,34 @@ def open_command(ctx: click.Context, data_dir: Path | None) -> None:
     if port is None:
         click.echo("Farna Control is not running; run `farna-control start --detach`")
         ctx.exit(1)
-    if not ui.probe_ready(port):
-        click.echo("Farna Control is not running; run `farna-control start --detach`")
+    # `/healthz/ready` stays 503 for several seconds after boot while the UI root
+    # is already serving, so ask the UI root (FAR-3042): a starting app is not a
+    # stopped one.
+    if not ui.probe_ui(port):
+        click.echo("Farna Control is starting up; give it a few seconds and re-run `farna-control open`.")
         ctx.exit(1)
     url = ui.url_for_port(port)
     click.echo(url)
     try:
         ui.open_url(port)
-    except ui.LaunchError as exc:
-        # The URL was printed, so a missing/failing opener is a warning, not a
-        # failure: the operator can open it by hand.
-        click.echo(f"warning: could not open a browser ({exc}); open {url} manually", err=True)
+    except ui.LaunchError:
+        # The URL is already on stdout; the opener's own failure (no desktop
+        # browser, or a helper that exits nonzero) must stay one quiet line and
+        # must not fail the command (FAR-3042).
+        click.echo(f"Farna Control is running at {url} - open that URL in your browser (no desktop browser was found).", err=True)
 
 
 def _echo_status_url(payload: dict[str, Any]) -> None:
     """Print the UI URL line for the human ``status`` readout (FAR-3029).
 
     ``--json`` is deliberately unchanged: this affects only the table output.
+    An uninitialised data dir gets one clear line instead of a URL (FAR-3042).
     """
     from farna.launcher import ui
 
     if not payload.get("initialized", False):
-        click.echo("not initialized; run `farna-control start --detach`")
+        click.echo("Farna Control is not set up yet. Start it once to initialise:")
+        click.echo("  farna-control start --detach")
         return
     components = payload.get("components")
     component_map = components if isinstance(components, dict) else {}
@@ -399,6 +427,16 @@ def _echo_status_url(payload: dict[str, Any]) -> None:
         click.echo(f"url: {url}")
     else:
         click.echo(f"url: {url} (not running)")
+
+
+def _echo_degraded(payload: dict[str, Any], *, with_resume_hint: bool = False) -> None:
+    """Print the ``DEGRADED`` line (and optionally the resume hint) for the human readout."""
+    degraded = payload.get("degraded")
+    if not isinstance(degraded, dict):
+        return
+    click.echo(f"DEGRADED: {degraded.get('reason')}")
+    if with_resume_hint:
+        click.echo("resume with: farna-control start --clear-degraded")
 
 
 @cli.command("status")
@@ -419,12 +457,15 @@ def status(data_dir: Path | None, as_json: bool) -> None:
         click.echo(json.dumps(payload, indent=2, sort_keys=True))
         return
     click.echo(f"data dir: {payload.get('data_dir', '?')}")
+    if not payload.get("initialized", False):
+        # Nothing is set up yet: one clear line, no error text about a missing
+        # secrets file and no empty component table with a dangling header.
+        _echo_status_url(payload)
+        _echo_degraded(payload)
+        return
     if payload.get("error"):
         click.echo(f"error: {payload['error']}")
-    degraded = payload.get("degraded")
-    if isinstance(degraded, dict):
-        click.echo(f"DEGRADED: {degraded.get('reason')}")
-        click.echo("resume with: farna-control start --clear-degraded")
+    _echo_degraded(payload, with_resume_hint=True)
     click.echo(f"initialized: {payload.get('initialized', False)}")
     _echo_status_url(payload)
     launcher = payload.get("launcher")
@@ -444,9 +485,6 @@ def status(data_dir: Path | None, as_json: bool) -> None:
         remediation = component.get("remediation")
         if remediation:
             click.echo(f"  hint ({name}): {remediation}")
-    degraded = payload.get("degraded")
-    if isinstance(degraded, dict):
-        click.echo(f"DEGRADED: {degraded.get('reason')}")
 
 
 @cli.command("version")

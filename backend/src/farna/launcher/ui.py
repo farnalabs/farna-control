@@ -2,13 +2,14 @@
 
 This module owns the small, side-effecting pieces that were previously inside
 :mod:`farna.launcher.app_launch`: reading the HMAC-verified API port from
-``state.json``, probing ``/healthz/ready``, and opening the UI in a browser.
-``app_launch`` and the CLI both import these so the macOS Finder launch and the
-Linux ``farna-control open`` command cannot drift apart (FAR-3029).
+``state.json``, probing ``/healthz/ready``, polling the UI root while the app
+boots, and opening the UI in a browser. ``app_launch`` and the CLI both import
+these so the macOS Finder launch and the Linux ``farna-control open`` command
+cannot drift apart (FAR-3029).
 
-Every side-effecting seam (the HTTP connection and the subprocess) is a plain
-module-level call so the unit tests can patch it without opening a window or
-touching the network.
+Every side-effecting seam (the HTTP connection, the polled opener and the
+subprocess) is a plain module-level call so the unit tests can patch it without
+opening a window or touching the network.
 """
 
 from __future__ import annotations
@@ -19,7 +20,10 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
+import urllib.request
 from pathlib import Path
+from typing import Any
 
 from farna.launcher.state import STATE_FILENAME
 
@@ -27,6 +31,12 @@ from farna.launcher.state import STATE_FILENAME
 HEALTH_PATH = "/healthz/ready"
 #: Per-request timeout for one readiness probe.
 PROBE_TIMEOUT_SECONDS = 2.0
+#: How long ``farna-control open`` waits for the UI root to answer (FAR-3042).
+PROBE_UI_TIMEOUT_SECONDS = 15.0
+#: Poll interval while waiting for the UI root.
+PROBE_UI_INTERVAL_SECONDS = 0.5
+#: Per-request timeout for one UI-root probe attempt.
+PROBE_UI_REQUEST_TIMEOUT_SECONDS = 2.0
 #: Bound for the URL opener (and the other launcher UI system commands).
 COMMAND_TIMEOUT_SECONDS = 30.0
 #: Operator/test override for the URL opener command.
@@ -43,10 +53,14 @@ __all__ = [
     "LINUX_OPEN_COMMANDS",
     "OPEN_COMMAND_ENV",
     "PROBE_TIMEOUT_SECONDS",
+    "PROBE_UI_INTERVAL_SECONDS",
+    "PROBE_UI_REQUEST_TIMEOUT_SECONDS",
+    "PROBE_UI_TIMEOUT_SECONDS",
     "LaunchError",
     "default_open_command",
     "open_url",
     "probe_ready",
+    "probe_ui",
     "read_api_port",
     "url_for_port",
 ]
@@ -94,6 +108,40 @@ def url_for_port(port: int) -> str:
     return f"http://127.0.0.1:{port}/"
 
 
+def _open_loopback(url: str, *, timeout: float) -> Any:
+    """GET *url* with proxies disabled (one bounded attempt).
+
+    ``urllib`` honours system/environment proxy settings, which must never route
+    a loopback readiness check off the machine, so the opener is built with an
+    empty proxy map.
+    """
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    return opener.open(url, timeout=timeout)
+
+
+def probe_ui(port: int, *, timeout: float = PROBE_UI_TIMEOUT_SECONDS, interval: float = PROBE_UI_INTERVAL_SECONDS) -> bool:
+    """Return whether the UI at *port* is serving, polling until *timeout* expires.
+
+    ``/healthz/ready`` answers 503 for several seconds after boot while the API
+    is already serving the SPA, so ``farna-control open`` asks the UI root
+    instead (FAR-3042). A port that is not listening YET is not evidence the app
+    is absent: every connection error is swallowed and the probe retries every
+    *interval* until *timeout*.
+    """
+    url = url_for_port(port)
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            with _open_loopback(url, timeout=PROBE_UI_REQUEST_TIMEOUT_SECONDS) as response:
+                if 200 <= response.status < 300:
+                    return True
+        except (OSError, http.client.HTTPException):
+            pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(interval)
+
+
 def default_open_command() -> str | None:
     """The platform's URL opener, or ``None`` when none is known/available.
 
@@ -122,7 +170,7 @@ def open_url(port: int) -> None:
     except ValueError as exc:
         raise LaunchError(f"invalid {OPEN_COMMAND_ENV}: {exc}") from exc
     try:
-        result = subprocess.run(argv, check=False, timeout=COMMAND_TIMEOUT_SECONDS)  # noqa: S603 - operator-controlled opener
+        result = subprocess.run(argv, check=False, capture_output=True, text=True, timeout=COMMAND_TIMEOUT_SECONDS)  # noqa: S603 - operator-controlled opener
     except subprocess.TimeoutExpired as exc:
         raise LaunchError(f"the opener did not finish within {int(COMMAND_TIMEOUT_SECONDS)}s: {exc}") from exc
     except OSError as exc:

@@ -1,10 +1,11 @@
-"""Unit tests for the launcher UI helpers (FAR-3029).
+"""Unit tests for the launcher UI helpers (FAR-3029, FAR-3042).
 
 Locks the pieces extracted from ``app_launch`` so the macOS Finder launch and
 ``farna-control open`` share one implementation: the HMAC-verified API-port read,
-the readiness probe, the URL shape, the platform opener selection and the
-override-aware ``open_url``. No test opens a window or touches the network for
-real (the probe tests use a loopback server bound to an ephemeral port).
+the readiness probe, the polled UI-root probe, the URL shape, the platform opener
+selection and the override-aware ``open_url``. No test opens a window or touches
+the network for real (the probe tests use a loopback server bound to an ephemeral
+port).
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from typing import Self
 
 import pytest
 
@@ -28,6 +30,7 @@ from farna.launcher.ui import (
     default_open_command,
     open_url,
     probe_ready,
+    probe_ui,
     read_api_port,
     url_for_port,
 )
@@ -185,6 +188,86 @@ def test_probe_ready_treats_a_protocol_error_as_not_ready(monkeypatch: pytest.Mo
 
 
 # ---------------------------------------------------------------------------
+# UI-root probe (FAR-3042)
+# ---------------------------------------------------------------------------
+
+
+class _FakeResponse:
+    """A minimal stand-in for an ``http.client.HTTPResponse``."""
+
+    def __init__(self, status: int) -> None:
+        self.status = status
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc: object) -> bool:
+        return False
+
+
+def test_probe_ui_accepts_a_serving_ui_root() -> None:
+    server = _Server(200)
+    try:
+        assert probe_ui(server.port, timeout=2.0) is True
+    finally:
+        server.stop()
+
+
+def test_probe_ui_asks_the_ui_root_not_the_readiness_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+
+    def fake_open(url: str, *, timeout: float) -> object:
+        seen.append(url)
+        return _FakeResponse(200)
+
+    monkeypatch.setattr(ui, "_open_loopback", fake_open)
+    assert probe_ui(18000, timeout=1.0) is True
+    assert seen == ["http://127.0.0.1:18000/"]
+
+
+def test_probe_ui_keeps_polling_while_the_port_is_not_listening(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    outcomes: list[object] = [OSError("connection refused"), _FakeResponse(200)]
+
+    def fake_open(url: str, *, timeout: float) -> object:
+        calls.append(url)
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, OSError):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(ui, "_open_loopback", fake_open)
+    assert probe_ui(18000, timeout=5.0, interval=0.0) is True
+    assert len(calls) == 2
+
+
+def test_probe_ui_rejects_a_non_success_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ui, "_open_loopback", lambda url, *, timeout: _FakeResponse(503))
+    assert probe_ui(18000, timeout=0.05, interval=0.01) is False
+
+
+def test_probe_ui_treats_a_protocol_error_as_not_serving(monkeypatch: pytest.MonkeyPatch) -> None:
+    def bad(url: str, *, timeout: float) -> object:
+        raise http.client.BadStatusLine("nonsense")
+
+    monkeypatch.setattr(ui, "_open_loopback", bad)
+    assert probe_ui(18000, timeout=0.05, interval=0.01) is False
+
+
+def test_probe_ui_gives_up_after_the_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    per_request_timeouts: list[float] = []
+
+    def always_refuse(url: str, *, timeout: float) -> object:
+        per_request_timeouts.append(timeout)
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(ui, "_open_loopback", always_refuse)
+    assert probe_ui(18000, timeout=0.05, interval=0.01) is False
+    assert len(per_request_timeouts) > 1
+    assert per_request_timeouts[0] == ui.PROBE_UI_REQUEST_TIMEOUT_SECONDS
+
+
+# ---------------------------------------------------------------------------
 # default opener selection
 # ---------------------------------------------------------------------------
 
@@ -225,18 +308,36 @@ def test_default_open_command_on_another_platform_is_none(monkeypatch: pytest.Mo
 def test_open_url_honours_the_override(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[list[str]] = []
     monkeypatch.setenv("FARNA_CONTROL_OPEN_COMMAND", "xdg-open --new-window")
-    monkeypatch.setattr(ui.subprocess, "run", lambda argv, check, timeout: calls.append(argv) or subprocess.CompletedProcess(argv, 0, "", ""))
+    monkeypatch.setattr(ui.subprocess, "run", lambda argv, **kwargs: calls.append(argv) or subprocess.CompletedProcess(argv, 0, "", ""))
 
     open_url(19000)
 
     assert calls == [["xdg-open", "--new-window", "http://127.0.0.1:19000/"]]
 
 
+def test_open_url_captures_the_openers_own_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A helper like sensible-browser must not write into the operator's terminal."""
+    seen: dict[str, object] = {}
+
+    def fake_run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(argv, 0, "sensible-browser: browser not found\n", "")
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.delenv("FARNA_CONTROL_OPEN_COMMAND", raising=False)
+    monkeypatch.setattr(ui.subprocess, "run", fake_run)
+
+    open_url(18000)
+
+    assert seen["capture_output"] is True
+    assert seen["text"] is True
+
+
 def test_open_url_uses_the_default_opener(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[list[str]] = []
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.delenv("FARNA_CONTROL_OPEN_COMMAND", raising=False)
-    monkeypatch.setattr(ui.subprocess, "run", lambda argv, check, timeout: calls.append(argv) or subprocess.CompletedProcess(argv, 0, "", ""))
+    monkeypatch.setattr(ui.subprocess, "run", lambda argv, **kwargs: calls.append(argv) or subprocess.CompletedProcess(argv, 0, "", ""))
 
     open_url(18000)
 
@@ -258,7 +359,7 @@ def test_open_url_rejects_a_malformed_override(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_open_url_reports_a_missing_opener(monkeypatch: pytest.MonkeyPatch) -> None:
-    def refuse(argv: list[str], check: bool, timeout: float) -> subprocess.CompletedProcess[str]:
+    def refuse(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
         raise OSError("no opener")
 
     monkeypatch.setattr(sys, "platform", "darwin")
@@ -271,14 +372,14 @@ def test_open_url_reports_a_missing_opener(monkeypatch: pytest.MonkeyPatch) -> N
 def test_open_url_rejects_a_nonzero_exit(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.delenv("FARNA_CONTROL_OPEN_COMMAND", raising=False)
-    monkeypatch.setattr(ui.subprocess, "run", lambda argv, check, timeout: subprocess.CompletedProcess(argv, 2, "", "no browser"))
+    monkeypatch.setattr(ui.subprocess, "run", lambda argv, **kwargs: subprocess.CompletedProcess(argv, 2, "", "no browser"))
     with pytest.raises(LaunchError, match="opener exited 2"):
         open_url(18000)
 
 
 def test_open_url_reports_a_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    def slow(argv: list[str], check: bool, timeout: float) -> subprocess.CompletedProcess[str]:
-        raise subprocess.TimeoutExpired(cmd=argv, timeout=timeout)
+    def slow(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(cmd=argv, timeout=30)
 
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.delenv("FARNA_CONTROL_OPEN_COMMAND", raising=False)
