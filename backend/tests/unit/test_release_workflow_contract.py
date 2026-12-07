@@ -3828,7 +3828,7 @@ def test_recreate_release_instance_unknown_baseline_fails_closed(tmp_path: Path)
     )
 
     assert outputs["dispatched"] == "false", "an unverifiable dispatch must never be reported as success"
-    assert outputs["run_url"] == ""
+    assert not outputs["run_url"]
     assert "treating the dispatch as accepted" not in stdout
     # The dispatch step stays non-gating: the alert step, not this one, alerts.
     assert "::error::" not in stdout
@@ -3852,7 +3852,7 @@ def test_recreate_release_instance_unknown_baseline_single_dispatch_is_reported_
     )
 
     assert outputs["dispatched"] == "true"
-    assert outputs["run_url"] == ""
+    assert not outputs["run_url"]
     assert len([line for line in calls.splitlines() if line.strip()]) == 1
     assert "::error::" not in stdout
 
