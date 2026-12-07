@@ -401,6 +401,9 @@ cat > "${PKGROOT}/DEBIAN/postinst" <<'EOF'
 set -e
 # Farna Control is installed. This maintainer script starts nothing and does not
 # touch any user's data dir; it only prints the next steps for a normal user.
+# The blank lines and rule separate this block from dpkg's own output (FAR-3042).
+echo ""
+echo "---"
 echo "Farna Control is installed. Nothing was started and no user data was touched."
 echo "Start it as your normal (non-root) user:"
 echo "  farna-control start --detach"
@@ -408,6 +411,7 @@ echo "Create your first admin account once it is running:"
 echo "  farna-control users add you@example.com --admin"
 echo "For a persistent service that starts on login:"
 echo "  farna-control service install"
+echo ""
 exit 0
 EOF
 chmod 0755 "${PKGROOT}/DEBIAN/prerm" "${PKGROOT}/DEBIAN/postrm" "${PKGROOT}/DEBIAN/postinst"

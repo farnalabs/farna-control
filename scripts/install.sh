@@ -1183,7 +1183,7 @@ if [[ -f "${DATA_DIR}/state.json" ]]; then
 fi
 
 configure_product_analytics_optin() {
-  # configure_product_analytics_optin <config_path> <existing_contents>
+  # configure_product_analytics_optin <config_path> <existing_contents> [config_existed_before]
   #
   # Decides what (if anything) to persist for product analytics and sets the
   # global `product_analytics_block` to the zero-or-more config.env lines.
@@ -1201,7 +1201,12 @@ configure_product_analytics_optin() {
   #     default silently and never blocks an unattended install.
   #   * Existing analytics lines are carried over verbatim so a re-run of this
   #     installer cannot silently turn analytics off (or rotate the secret).
-  local config_path="$1" existing="$2"
+  #
+  # `config_existed_before` is whether config.env existed BEFORE this install:
+  # the ask now runs after the installed summary (FAR-3042), by which point
+  # ensure_runtime_keys has always created the file, so the file's own presence
+  # no longer tells an upgrade from a first run.
+  local config_path="$1" existing="$2" existed_before="${3:-1}"
   local endpoint secret enabled answer instance_secret carry key line
   product_analytics_block=""
 
@@ -1214,8 +1219,9 @@ configure_product_analytics_optin() {
      || -n "${FARNA_CONTROL_PRODUCT_ANALYTICS_ENABLED:-}" ]]; then
     # Never persist a copy of an environment value, but DO carry over the
     # persisted lines for the names the environment did not supply.
-    # ensure_runtime_keys rewrites config.env from `product_analytics_block`
-    # after stripping these three lines, so returning here with an empty block
+    # apply_product_analytics_optin rewrites config.env from
+    # `product_analytics_block` after stripping these three lines, so returning
+    # here with an empty block
     # would silently delete a persisted endpoint/secret/switch on a partial
     # env override and the next boot could rotate the secret or leave
     # analytics off (FAR-2741 review).
@@ -1241,12 +1247,12 @@ configure_product_analytics_optin() {
     return 0
   fi
 
-  if [[ -n "${endpoint}" || -n "${secret}" || -n "${enabled}" ]] || [[ -e "${config_path}" ]]; then
+  if [[ -n "${endpoint}" || -n "${secret}" || -n "${enabled}" ]] || [[ "${existed_before}" -eq 1 ]]; then
     # Already answered (or this is an upgrade): keep whatever is there.
     product_analytics_block="$(printf '%s\n' "${existing}" \
       | sed -n '/^FARNA_CONTROL_PRODUCT_ANALYTICS_ENDPOINT_URL=/p; /^FARNA_CONTROL_PRODUCT_ANALYTICS_INSTANCE_SECRET=/p; /^FARNA_CONTROL_PRODUCT_ANALYTICS_ENABLED=/p')"
     if [[ -n "${product_analytics_block}" ]]; then
-      info "product analytics: keeping the existing opt-in settings"
+      info "product analytics: keeping the existing opt-in settings in ${config_path}"
     fi
     return 0
   fi
@@ -1309,8 +1315,15 @@ ensure_runtime_keys() {
   fi
 
   existing=""
+  # Remembers whether config.env existed BEFORE this install: the product
+  # analytics opt-in now asks after the installed summary (FAR-3042), by which
+  # point this function has created the file, so the ask-once rule needs the
+  # pre-install answer rather than the file's presence at prompt time.
   if [[ -f "${config_path}" ]]; then
     existing="$(cat -- "${config_path}")"
+    config_env_preexisted=1
+  else
+    config_env_preexisted=0
   fi
   secret_key="${SECRET_KEY:-}"
   fernet_key="${FERNET_KEY:-}"
@@ -1327,23 +1340,60 @@ ensure_runtime_keys() {
   [[ -n "${fernet_key}" ]] || fernet_key="$(openssl rand -base64 32 | tr -d '\n')" || die "could not generate FERNET_KEY with openssl"
   [[ -n "${secret_key}" && -n "${fernet_key}" ]] || die "openssl generated an empty native runtime key"
 
-  configure_product_analytics_optin "${config_path}" "${existing}"
-
+  # Product analytics lines are carried through untouched here; the opt-in is
+  # decided and applied after the installed summary by apply_product_analytics_optin.
   temp_path="${config_path}.tmp.$$"
   umask 077
   {
     if [[ -n "${existing}" ]]; then
       printf '%s\n' "${existing}" \
-        | sed '/^SECRET_KEY=/d; /^FERNET_KEY=/d; /^FARNA_CONTROL_PRODUCT_ANALYTICS_ENDPOINT_URL=/d; /^FARNA_CONTROL_PRODUCT_ANALYTICS_INSTANCE_SECRET=/d; /^FARNA_CONTROL_PRODUCT_ANALYTICS_ENABLED=/d'
+        | sed '/^SECRET_KEY=/d; /^FERNET_KEY=/d'
     fi
     printf 'SECRET_KEY=%s\n' "${secret_key}"
     printf 'FERNET_KEY=%s\n' "${fernet_key}"
-    if [[ -n "${product_analytics_block}" ]]; then
-      printf '%s\n' "${product_analytics_block}"
-    fi
   } > "${temp_path}" || die "could not write native runtime configuration"
   chmod 600 -- "${temp_path}" || die "could not secure native runtime configuration"
   mv -f -- "${temp_path}" "${config_path}" || die "could not install native runtime configuration"
+}
+
+apply_product_analytics_optin() {
+  # apply_product_analytics_optin <config_path> <config_existed_before>
+  #
+  # Runs the ask-once product-analytics opt-in AFTER the installed summary
+  # (FAR-3042) so the "installed" moment is not interrupted by a prompt, then
+  # rewrites config.env's three analytics lines with the decision. The decision
+  # itself is unchanged: configure_product_analytics_optin keeps the exact
+  # consent text, the non-interactive OFF default and the carry-over rules.
+  #
+  # The install already succeeded, so a failure to persist the answer is a
+  # warning, never a nonzero exit.
+  local config_path="$1" existed_before="$2" existing temp_path
+  [[ -f "${config_path}" ]] || return 0
+  existing="$(cat -- "${config_path}")" || {
+    info "WARNING: could not read ${config_path}; product analytics stays off"
+    return 0
+  }
+  configure_product_analytics_optin "${config_path}" "${existing}" "${existed_before}"
+  temp_path="${config_path}.analytics.$$"
+  umask 077
+  if ! {
+    if [[ -n "${existing}" ]]; then
+      printf '%s\n' "${existing}" \
+        | sed '/^FARNA_CONTROL_PRODUCT_ANALYTICS_ENDPOINT_URL=/d; /^FARNA_CONTROL_PRODUCT_ANALYTICS_INSTANCE_SECRET=/d; /^FARNA_CONTROL_PRODUCT_ANALYTICS_ENABLED=/d'
+    fi
+    if [[ -n "${product_analytics_block}" ]]; then
+      printf '%s\n' "${product_analytics_block}"
+    fi
+  } > "${temp_path}"; then
+    rm -f -- "${temp_path}"
+    info "WARNING: could not update ${config_path}; product analytics stays off"
+    return 0
+  fi
+  if ! chmod 600 -- "${temp_path}" || ! mv -f -- "${temp_path}" "${config_path}"; then
+    rm -f -- "${temp_path}"
+    info "WARNING: could not update ${config_path}; product analytics stays off"
+    return 0
+  fi
   if [[ -n "${product_analytics_block}" ]]; then
     info "  product analytics settings: ${config_path} (mode 600, never commit this file)"
   fi
@@ -1463,37 +1513,35 @@ esac
 
 info ""
 info "Farna Control bundle ${VERSION_NUM} installed."
-info "  Bundle: ${INSTALL_ROOT}/current"
-info "  Shim:   ${shim}"
-info "  Shell activation: ${activation_file}"
-info "  Activate this install in the current shell with: source ${activation_file}"
+info "  Bundle:  ${INSTALL_ROOT}/current"
+info "  Command: ${shim}"
+info "  Shell activation: source ${activation_file}"
 if [[ -n "${UPGRADE_SNAPSHOT_PATH}" ]]; then
   info "  Pre-upgrade snapshot: ${UPGRADE_SNAPSHOT_PATH}"
 fi
+info ""
+info "Next steps (as your normal user). Run it one of these two ways:"
+info "  Foreground / one-off:"
+info "    farna-control start --detach        # prints the UI URL when ready"
+info "  Or as a service that starts on login (systemd):"
+info "    farna-control service install"
+info ""
+info "Then open the printed URL and create your first admin:"
+info "  farna-control users add you@example.com --admin"
 if [[ "${bin_on_path}" -eq 0 ]] && [[ "${path_updated}" -eq 0 ]]; then
   info ""
   info "NOTE: ${BIN_DIR} is not on your PATH and no shell rc file was updated."
   info "Add this to your shell rc:  export PATH=\"${BIN_DIR}:\$PATH\""
 elif [[ "${bin_on_path}" -eq 0 ]]; then
   info ""
-  info "Start a new shell (or: source ~/.bashrc) to pick up the updated PATH."
+  info "For 'farna-control' to be on PATH now: source ~/.bashrc  (or open a new shell)"
 fi
-info ""
-info "The bundle includes the native launcher; 'farna-control --help' is ready to run."
-info "For a persistent service that starts on login: farna-control service install"
-# The install creates no account and writes no FARNA_CONTROL_USERS, so a fresh
-# install ends here with nothing to sign in as. Name the command rather than
-# creating a user: the database does not exist until `start` has run once, and
-# `users add` resolves it from the launcher state that `start` writes.
-# `start --detach` returns only after the readiness handshake, so the account
-# command can follow it in the same shell.
-info ""
-info "The install creates no login account. Create the first admin after the"
-info "first start, which bootstraps the database, then sign in with that email:"
-info "  farna-control start --detach"
-info "  farna-control users add you@example.com --admin"
-info "If this install has already been started, 'farna-control users list' shows"
-info "its accounts."
+
+# Product analytics opt-in (FAR-2741): asked ONCE on a first run, AFTER the
+# installed summary so the done moment is not interrupted (FAR-3042). It keeps
+# the exact consent text, the non-interactive OFF default, and asks nothing on an
+# upgrade (config_env_preexisted=1). A persistence failure only warns.
+apply_product_analytics_optin "${DATA_DIR}/config.env" "${config_env_preexisted}"
 
 # Opt-in post-install start (FAR-3029). Only when --start was passed; a start
 # failure WARNS and continues - the install itself already succeeded, so its

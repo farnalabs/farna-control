@@ -377,9 +377,11 @@ def test_status_table_renders_components(monkeypatch: pytest.MonkeyPatch, tmp_pa
 
 
 def test_status_on_uninitialized_dir_does_not_crash(tmp_path: Path) -> None:
+    """FAR-3042: an uninitialised dir gets one clear line and no empty table."""
     result = CliRunner().invoke(cli_main.cli, ["status", "--data-dir", str(tmp_path)])
     assert result.exit_code == 0
-    assert "initialized: False" in result.output
+    assert "Farna Control is not set up yet. Start it once to initialise:" in result.output
+    assert "component" not in result.output
 
 
 def test_doctor_command_invokes_run_doctor_and_propagates(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -417,7 +419,7 @@ def test_platform_guard_failure_degrades_status(tmp_path: Path) -> None:
         pytest.skip("Windows-only degradation path")
     result = CliRunner().invoke(cli_main.cli, ["status", "--data-dir", str(tmp_path)])
     assert result.exit_code == 0
-    assert "initialized: False" in result.output
+    assert "Farna Control is not set up yet." in result.output
 
 
 def test_logs_rotate_refuses_while_launcher_running(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
