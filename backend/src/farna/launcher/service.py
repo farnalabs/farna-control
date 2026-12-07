@@ -181,15 +181,16 @@ def assert_not_elevated() -> None:
 
 
 def assert_systemd_available(runner: CommandRunner, *, marker_path: Path = SYSTEMD_MARKER_PATH) -> None:
-    """Refuse non-systemd hosts, NAMING the missing manager (task contract)."""
+    """Refuse non-systemd hosts with the remedy first (FAR-3042)."""
     if marker_path.is_dir():
         return
+    no_systemd = "This machine has no systemd, so `farna-control service install` cannot run. Run the app directly instead:\n  farna-control start --detach"
     try:
         probe = runner(["systemctl", "--user", "is-system-running"])
     except OSError as exc:
-        raise ServiceError(f"systemd was not detected (no {marker_path} and probing `systemctl --user` failed: {exc}) — this command manages a systemd USER unit; on a non-systemd host run `farna-control start` directly (the launcher is self-supervising)") from exc
+        raise ServiceError(no_systemd) from exc
     if probe.returncode != 0:
-        raise ServiceError(f"systemd was not detected (no {marker_path} and `systemctl --user` did not answer) — this command manages a systemd USER unit; on a non-systemd host run `farna-control start` directly (the launcher is self-supervising)")
+        raise ServiceError(no_systemd)
 
 
 def resolve_executable(argv0: str | None = None) -> Path:
