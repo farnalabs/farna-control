@@ -269,6 +269,21 @@ def test_workflow_is_reusable_and_dispatchable() -> None:
     assert set(triggers["workflow_dispatch"]["inputs"]) == {"ref", "version", "release_tag", "full_check"}
 
 
+def test_ref_bundle_build_opts_out_of_the_runner_pin_gate() -> None:
+    """FAR-3045: the dispatch `ref` path builds a non-release bundle from an
+    arbitrary ref, where no runner image is published and the committed template
+    is still the all-zero placeholder. It must not fail the fail-closed pin gate;
+    it opts out exactly as ``dry-run-bundle`` does. The cut/recut release callers
+    always hand bundle-release a real pinned reference, so the gate stays on
+    there.
+    """
+    build_bundle = _workflow()["jobs"]["build-bundle"]
+    assert build_bundle["uses"] == "./.github/workflows/bundle-release.yml"
+    assert build_bundle["with"]["require_runner_image_pin"] is False
+    # No published image exists for a raw ref, so no real pin can be threaded.
+    assert "runner_image_ref" not in build_bundle["with"]
+
+
 def test_long_run_checks_are_on_by_default() -> None:
     """FAR-2581 is Done, so the 180s stability + admin-login checks run by default."""
     triggers = _workflow()[True]

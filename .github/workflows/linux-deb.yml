@@ -154,9 +154,11 @@ jobs:
       # A label only (lands in the throwaway bundle's RC_TAG); never created.
       rc_tag: v${{ needs.resolve.outputs.version }}-deb-dispatch
       ref: ${{ inputs.ref }}
-      # This is the manual ref-build path: it publishes no runner image, so it
-      # has no release runner_image_ref to bake and explicitly opts out of the
-      # pin gate. Release cuts pass the real pinned ref and keep the gate on.
+      # FAR-3045: this dispatch `ref` entry point builds a non-release bundle from
+      # an arbitrary ref, where no runner image is published and the committed
+      # template is still the all-zero placeholder. It cannot carry a real pin, so
+      # it opts out of the fail-closed pin gate exactly as dry-run-bundle does; the
+      # cut/recut release callers always pass the real pinned reference.
       require_runner_image_pin: false
     secrets:
       BUNDLE_MANIFEST_SIGNING_KEY: ${{ secrets.BUNDLE_MANIFEST_SIGNING_KEY }}
