@@ -86,7 +86,9 @@ For **any** feature change (new feature, changed behavior, deprecated behavior):
    `uv run --project backend --no-sync pytest backend/tests/architecture/test_product_map*.py backend/tests/architecture/test_behaviour_bindings.py -q`
 4. Add a `Proves:` line to the PR body naming the test that proves the change (see
    [Prove-the-fix convention](#prove-the-fix-convention) below).
-5. Update the PRD if the change introduces new behavior (see CONTRIBUTING.md).
+5. Update the relevant `docs/` page if the change alters documented behaviour. The
+   PRD is retired; `frontend/src/manifest.yaml` and the entries in this directory
+   are the behaviour spec. CONTRIBUTING.md carries the same product-map rule.
 
 ## Behaviour bindings
 
