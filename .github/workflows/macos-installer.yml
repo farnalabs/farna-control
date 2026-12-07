@@ -87,7 +87,7 @@ on:
         required: true
         default: false
       runner_image_ref:
-        description: "Pinned ghcr.io/farnalabs/farna-control/runner-opencode@sha256:<64 hex> to bake into the bundled runner template. Required when build_native is true; the build fails closed on the all-zero placeholder."
+        description: "Pinned ghcr.io/farnalabs/farna-control/runner-opencode@sha256:<64 hex> to bake into the bundled runner template. Baked in when supplied. A manual rehearsal without it does not fail closed on the placeholder unless require_runner_image_pin is true."
         type: string
         required: false
         default: ""
