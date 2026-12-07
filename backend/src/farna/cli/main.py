@@ -485,7 +485,6 @@ def status(data_dir: Path | None, as_json: bool) -> None:
         remediation = component.get("remediation")
         if remediation:
             click.echo(f"  hint ({name}): {remediation}")
-    _echo_degraded(payload)
 
 
 @cli.command("version")

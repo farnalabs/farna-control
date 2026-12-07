@@ -120,6 +120,7 @@ def test_status_branches(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     assert result.exit_code == 0
     assert "some error" in result.output
     assert "DEGRADED: test degraded" in result.output
+    assert result.output.count("DEGRADED:") == 1
     assert "resume with: farna-control start --clear-degraded" in result.output
     assert "initialized: True" in result.output
     assert "launcher: pid=123" in result.output
