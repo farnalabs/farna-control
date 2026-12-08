@@ -774,7 +774,7 @@ def test_merge_squash_carries_the_bot_identity(monkeypatch) -> None:
 
     build.merge_squash("pr-7", "/repo")
 
-    assert seen["args"] == (
+    assert seen["args"] == (  # nosec B101 - pytest assertion, not a runtime check
         "-c",
         "user.name=bot-name",
         "-c",
