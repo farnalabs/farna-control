@@ -29,9 +29,11 @@ SERVICE-MODE CONTRACT (co-design with the OS manager, locked by tests):
 
 Remaining facts this module encodes:
 
-* Data dir: the user-scoped default (``~/.local/share/modulo/data`` via the
-  entry's ``default_data_dir``) — machine-wide dirs are a future extension
-  per ADR 031, so the unit runs plain ``farna-control start`` with no override.
+* Data dir: the user-scoped default (``~/.local/share/farna-control/data`` via
+  the entry's ``default_data_dir``; an existing ``~/.local/share/modulo/data``
+  is kept for a pre-rename install, FAR-3046) — machine-wide dirs are a future
+  extension per ADR 031, so the unit runs plain ``farna-control start`` with no
+  override.
 * Executable assumption (documented seam): the INSTALLED launcher, resolved
   from ``sys.argv[0]`` (a wheel/venv install whose console-script entry point
   is executing) or, for the native Linux tarball/.deb whose bundle launcher runs
@@ -76,7 +78,9 @@ CONSOLE_SCRIPT_NAME_CURRENT = "farna-control"
 # Every Linux wrapper (bundle launcher, install.sh shim, deb wrapper) exports the
 # install root; the launcher inside it is the authoritative executable.
 INSTALL_ROOT_LAUNCHER_RELATIVE_PATH = Path("current") / "launcher"
-UNIT_FILENAME = "modulo.service"
+# The current systemd user unit and the pre-rename (FAR-3046) unit it migrates.
+UNIT_FILENAME = "farna-control.service"
+LEGACY_UNIT_FILENAME = "modulo.service"
 LAUNCHD_LABEL = "dev.farna.control.launcher"
 LAUNCHD_PLIST_FILENAME = f"{LAUNCHD_LABEL}.plist"
 # The pre-rebrand LaunchAgent retired by the FAR-3021 migration (read-only
@@ -100,6 +104,7 @@ __all__ = [
     "LAUNCHD_PLIST_FILENAME",
     "LEGACY_LAUNCHD_LABEL",
     "LEGACY_LAUNCHD_PLIST_FILENAME",
+    "LEGACY_UNIT_FILENAME",
     "UNIT_FILENAME",
     "ServiceError",
     "ServiceInstallResult",
@@ -255,6 +260,38 @@ def default_unit_path() -> Path:
     return Path.home() / ".config" / "systemd" / "user" / UNIT_FILENAME
 
 
+def default_legacy_unit_path() -> Path:
+    """The pre-rename Linux systemd user unit (the FAR-3046 migration source)."""
+    return Path.home() / ".config" / "systemd" / "user" / LEGACY_UNIT_FILENAME
+
+
+def _legacy_unit_path_for(target: Path) -> Path:
+    """The pre-rename unit beside *target* (same directory)."""
+    return target.parent / LEGACY_UNIT_FILENAME
+
+
+def _retire_legacy_unit(runner: CommandRunner, target: Path, warnings: list[str]) -> None:
+    """Best-effort stop/disable/remove a pre-rename ``modulo.service`` unit.
+
+    A pre-rename install keeps its user unit under the OLD name; installing or
+    uninstalling the new unit must not leave it enabled and running alongside
+    (FAR-3046). A missing legacy unit is not an error; every failure is warned,
+    never raised, and the actual unit file is removed only when it exists and
+    was stopped (a unit kept because the stop failed is left for a retry).
+    """
+    legacy = _legacy_unit_path_for(target)
+    if legacy == target or not legacy.exists():
+        return
+    stopped, _disabled = _stop_and_disable(runner, warnings, unit_filename=LEGACY_UNIT_FILENAME)
+    if not stopped:
+        # Do not unlink a unit we could not stop: removing it now would leave a
+        # running legacy service with no unit file, or one running alongside the
+        # new unit with no way to stop it via systemd (FAR-3046 review).
+        warnings.append(f"leaving the legacy unit {legacy} in place because it could not be stopped")
+        return
+    _remove_target(legacy, warnings)
+
+
 def render_launchd_plist(executable: Path, *, data_dir: Path | None = None) -> str:
     """Render the shared macOS LaunchAgent contract used by CLI and installer."""
     arguments = [str(executable), "start"]
@@ -354,11 +391,14 @@ def install(
     assert_systemd_available(runner)
     target = unit_path if unit_path is not None else default_unit_path()
     target.parent.mkdir(parents=True, exist_ok=True)
+    warnings: list[str] = []
+    # Retire a pre-rename unit BEFORE writing the new one, so a legacy service
+    # cannot keep running alongside it (FAR-3046).
+    _retire_legacy_unit(runner, target, warnings)
     target.write_text(render_unit(resolved_executable), encoding="utf-8")
     with contextlib.suppress(OSError):
         target.chmod(0o644)
 
-    warnings: list[str] = []
     reload_result = _systemctl(runner, ["daemon-reload"])
     enable_result = _systemctl(runner, ["enable", "--now", UNIT_FILENAME])
     enabled = enable_result.returncode == 0
@@ -490,6 +530,8 @@ def _uninstall_systemd(
     warnings: list[str] = []
     stopped, disabled = _stop_and_disable(runner, warnings)
     removed = _remove_target(target, warnings)
+    # Also retire a pre-rename unit so an uninstall leaves nothing behind.
+    _retire_legacy_unit(runner, target, warnings)
     _systemctl(runner, ["daemon-reload"])
     linger_disabled = _disable_linger(runner, username, linger_argv_builder, warnings)
     if not linger_disabled and not warnings:
@@ -503,14 +545,19 @@ def _uninstall_systemd(
     )
 
 
-def _stop_and_disable(runner: CommandRunner, warnings: list[str]) -> tuple[bool, bool]:
-    """Stop + disable the user unit, warning on either failure."""
-    stop_result = _systemctl(runner, ["stop", UNIT_FILENAME])
-    disable_result = _systemctl(runner, ["disable", UNIT_FILENAME])
+def _stop_and_disable(
+    runner: CommandRunner,
+    warnings: list[str],
+    *,
+    unit_filename: str = UNIT_FILENAME,
+) -> tuple[bool, bool]:
+    """Stop + disable *unit_filename*, warning on either failure."""
+    stop_result = _systemctl(runner, ["stop", unit_filename])
+    disable_result = _systemctl(runner, ["disable", unit_filename])
     for name, result in (("stop", stop_result), ("disable", disable_result)):
         if result.returncode != 0:
             detail = (result.stderr or result.stdout or "").strip()
-            warnings.append(f"`systemctl --user {name}` failed (unit may already be gone): {detail}")
+            warnings.append(f"`systemctl --user {name} {unit_filename}` failed (unit may already be gone): {detail or result.returncode}")
     return stop_result.returncode == 0, disable_result.returncode == 0
 
 
@@ -597,6 +644,9 @@ def _launchd_status(runner: CommandRunner, target: Path, resolved_data_dir: Path
 def _systemd_status(runner: CommandRunner, target: Path, resolved_data_dir: Path | None) -> dict[str, Any]:
     """Systemd user-unit state + linger state + launcher health."""
     payload: dict[str, Any] = {"unit": UNIT_FILENAME, "unit_path": str(target)}
+    legacy = _legacy_unit_path_for(target)
+    if legacy.is_file():
+        payload["legacy_unit"] = str(legacy)
     enabled_result = _systemctl(runner, ["is-enabled", UNIT_FILENAME])
     payload["enabled"] = (enabled_result.stdout or "").strip() or f"exit {enabled_result.returncode}"
     active_result = _systemctl(runner, ["is-active", UNIT_FILENAME])

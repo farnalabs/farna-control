@@ -125,6 +125,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from farna.launcher.entry import PGDATA_DIRNAME
+from farna.launcher.service import LEGACY_UNIT_FILENAME
 from farna.util import callable_label, sanitise_log_value
 
 if TYPE_CHECKING:
@@ -253,6 +254,8 @@ class DoctorProbes:
     service_installed: Callable[[], bool] = field(default=lambda: False)
     service_enabled: Callable[[], bool] = field(default=lambda: False)
     service_linger: Callable[[], bool] = field(default=lambda: False)
+    # True when a pre-rename legacy unit is still present (FAR-3046).
+    service_legacy_unit: Callable[[], bool] = field(default=lambda: False)
     # bytes of available memory, or None when the platform cannot say.
     available_memory_bytes: Callable[[], int | None] = field(default=lambda: None)
     # the data-dir cluster's PG_VERSION string, or None when absent.
@@ -573,26 +576,37 @@ def check_cloud_sync_root(data_dir: Path, _state: Any, probes: DoctorProbes) -> 
 
 
 def check_service_identity(_data_dir: Path, _state: Any, probes: DoctorProbes) -> CheckResult:
-    """Check 13 — service identity: unit enabled + linger active when installed."""
+    """Check 13 — service identity: unit enabled + linger active when installed.
+
+    Reports the current ``farna-control.service`` unit and notes a pre-rename
+    legacy unit when one is still present (FAR-3046); it is migrated by the next
+    ``farna-control service install``.
+    """
     try:
-        if not probes.service_installed():
-            return CheckResult(
-                "service",
-                True,
-                "launcher not installed as a service (no unit/linger requirement) — service registration ships with FAR-674",
-            )
+        installed = probes.service_installed()
+        legacy = probes.service_legacy_unit()
+    except Exception as exc:
+        return CheckResult("service", False, f"service probe failed: {exc}")
+    if not installed:
+        detail = "launcher not installed as a service (no unit/linger requirement) — install with `farna-control service install`"
+        if legacy:
+            detail += f"; a legacy `{LEGACY_UNIT_FILENAME}` unit is still present — run `farna-control service install` to migrate it to `farna-control.service`"
+        return CheckResult("service", True, detail)
+    try:
         enabled = probes.service_enabled()
         linger = probes.service_linger()
     except Exception as exc:
         return CheckResult("service", False, f"service probe failed: {exc}")
     problems: list[str] = []
     if not enabled:
-        problems.append("the service unit is NOT enabled (systemctl enable modulo.service)")
+        problems.append("the service unit is NOT enabled (systemctl enable farna-control.service)")
     if not linger:
         problems.append("the service account has NO lingering (loginctl enable-linger <user>)")
+    if legacy:
+        problems.append(f"a legacy `{LEGACY_UNIT_FILENAME}` unit is still present — run `farna-control service install` to migrate it to `farna-control.service`")
     if problems:
         return CheckResult("service", False, f"service installed but degraded posture: {'; '.join(problems)}")
-    return CheckResult("service", True, "service unit enabled; lingering active")
+    return CheckResult("service", True, "service enabled for farna-control.service; lingering active")
 
 
 def check_memory_headroom(_data_dir: Path, _state: Any, probes: DoctorProbes) -> CheckResult:
@@ -1632,12 +1646,9 @@ def _probe_listening_on(port: int) -> list[str]:
 
 
 def _probe_launcher_running(data_dir: Path) -> bool:
-    from farna.launcher.supervisor import LOCK_SUFFIX, _pid_alive, _read_lock_holder
+    from farna.launcher.supervisor import launcher_is_running
 
-    # Mirrors collect_status: the lock sibling of the data dir names the holder.
-    lock_path = data_dir.parent / (data_dir.name + LOCK_SUFFIX)
-    holder = _read_lock_holder(lock_path)
-    return holder is not None and _pid_alive(holder.pid)
+    return launcher_is_running(data_dir)
 
 
 def _probe_env_file_pinned() -> bool:
@@ -1685,6 +1696,13 @@ def _probe_tls_keypair_expiry(data_dir: Path) -> float | None:
 
 def _probe_env_value(env_snapshot: dict[str, str], name: str) -> str | None:
     return env_snapshot.get(name)
+
+
+def _probe_legacy_service_unit() -> bool:
+    """True when a pre-rename legacy unit file is still present."""
+    from farna.launcher.service import default_legacy_unit_path
+
+    return default_legacy_unit_path().is_file()
 
 
 def default_probes(data_dir: Path, state: Any) -> DoctorProbes:
@@ -1741,6 +1759,7 @@ def default_probes(data_dir: Path, state: Any) -> DoctorProbes:
         ambient_env_names=_probe_ambient_env_names,
         env_value=partial(_probe_env_value, env_snapshot),
         service_installed=lambda: False,  # FAR-674's service registry is not landed yet
+        service_legacy_unit=_probe_legacy_service_unit,
         available_memory_bytes=_probe_available_memory_bytes,
         data_dir_pg_version=_probe_data_dir_pg_version,
         bundle_pg_version=_probe_bundle_pg_version,
