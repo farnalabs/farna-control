@@ -243,9 +243,16 @@ def test_pr_review_dispatches_on_red_ci_too() -> None:
 # AND those gates, because the naive "just add the trigger" edit bypasses the
 # manual-delivery gate (it lived inside the workflow_run branch only).
 
-#: The early trigger's event key. ``pull_request_target`` rather than
-#: ``pull_request`` on purpose: see the test that pins it.
-EARLY_EVENT = "pull_request_target"
+#: The early dispatch's ``workflow_run`` activity type — ``in_progress`` is
+#: product CI STARTING (~seconds after the PR opens), which starts the review in
+#: parallel with the ~50-min run instead of behind it. ``completed`` keeps the
+#: post-CI dispatch. NOT ``pull_request_target``/``pull_request``: those are PR
+#: events whose check runs land on the PR head (``pull_request``) or never
+#: started at all (``pull_request_target`` — FAR-3067: a zero-second
+#: ``startup_failure`` on every PR). ``workflow_run`` is a proven start and
+#: keeps checks on the default branch SHA.
+EARLY_WORKFLOW_RUN_ACTION = "in_progress"
+POST_CI_WORKFLOW_RUN_ACTION = "completed"
 
 
 def _trigger_block() -> dict:
@@ -310,86 +317,97 @@ def _top_level_block_end(lines: list[str], start: int) -> int:
 
 
 def test_pr_review_yml_dispatches_the_review_when_the_pr_is_ready() -> None:
-    """A PR that is ready must be reviewed without waiting ~50 min for CI.
+    """A PR must be reviewed without waiting ~50 min for product CI to COMPLETE.
 
-    ``opened`` covers a PR created ready (the common case — #2246 opened 18:55
-    and was not reviewed until 20:00). ``ready_for_review`` covers a draft being
-    marked ready.
+    The early dispatch is a ``workflow_run`` on ``in_progress``: the product-CI
+    run starts within seconds of the PR opening, so the review starts then, in
+    parallel with the ~50-minute CI run — not behind it (#2246 opened 18:55,
+    reviewed 20:00). ``completed`` keeps the post-CI dispatch for a PR whose
+    early run was skipped (e.g. a draft); the head-SHA dedup coalesces the two.
 
-    ``synchronize`` is deliberately absent: a push to an existing PR is already
-    covered by the ``workflow_run`` completion path, which carries the
-    superseded-run guard and the head-SHA dedup. Every push is a NEW head SHA, so
-    head-SHA dedup cannot coalesce a burst of pushes into one review — adding
-    ``synchronize`` would fan a review storm onto the shared model capacity.
+    FAR-3067: this is deliberately NOT ``pull_request_target`` (or
+    ``pull_request``). The old ``pull_request_target`` early trigger never
+    started — every PR got a zero-second ``startup_failure`` on it — while
+    ``workflow_run`` does start. Dropping ``in_progress`` (so the review waits
+    for completion again) or reintroducing a PR-event trigger fails here.
     """
     on = _trigger_block()
-    early = on.get(EARLY_EVENT)
-    assert isinstance(early, dict), f"pr-review.yml: no {EARLY_EVENT} trigger — a review still cannot start until the whole ~50-min product-CI run completes (Test (Backend) alone is 48-53 min), so every PR waits an hour before it can be approved and the merge queue idles at APPROVED_COUNT=0"
-    types = early.get("types") or []
+    product_ci = on.get("workflow_run")
+    assert isinstance(product_ci, dict), "pr-review.yml: no `workflow_run` trigger — the review would only run on manual dispatch; the early dispatch is gone"
     violations: list[str] = []
-    for required in ("opened", "ready_for_review"):
-        if required not in types:
-            violations.append(f"  {EARLY_EVENT}.types must include {required!r} (got {types!r}) — 'opened' covers a PR created ready, 'ready_for_review' covers a draft marked ready")
-    if "synchronize" in types:
+    workflows = product_ci.get("workflows") or []
+    if PRODUCT_CI_WORKFLOW_NAME not in workflows:
+        violations.append(f"  workflow_run.workflows must include {PRODUCT_CI_WORKFLOW_NAME!r} (got {workflows!r}) — the early dispatch is not driven by product CI starting")
+    types = product_ci.get("types") or []
+    if EARLY_WORKFLOW_RUN_ACTION not in types:
         violations.append(
-            f"  {EARLY_EVENT}.types must NOT include 'synchronize' (got {types!r}) — a push is already "
-            "covered by the workflow_run completion path (superseded guard + head-SHA dedup); every push "
-            "is a new head SHA, so head-SHA dedup cannot coalesce a burst and a few quick pushes would "
-            "fan a review storm onto the shared model capacity"
+            f"  workflow_run.types must include {EARLY_WORKFLOW_RUN_ACTION!r} (got {types!r}) — without it the review waits the whole ~50-min product-CI run (Test (Backend) alone is 48-53 min), so every PR waits an hour before it can be approved and the merge queue idles at APPROVED_COUNT=0"
         )
-    assert not violations, "pr-review.yml no longer reviews a PR when it becomes ready (FAR-2111):\n" + "\n".join(violations)
+    if POST_CI_WORKFLOW_RUN_ACTION not in types:
+        violations.append(f"  workflow_run.types must include {POST_CI_WORKFLOW_RUN_ACTION!r} (got {types!r}) — the post-CI dispatch for a PR whose early run was skipped (a draft) is lost")
+    for plain in ("pull_request", "pull_request_target"):
+        if plain in on:
+            violations.append(f"  a `{plain}` trigger is present — the early path must be the `workflow_run` on {EARLY_WORKFLOW_RUN_ACTION!r}, which is proven to START and keeps checks off the PR head (FAR-3067)")
+    assert not violations, "pr-review.yml no longer reviews a PR without waiting for product-CI completion (FAR-2111/FAR-3067):\n" + "\n".join(violations)
 
 
 def test_pr_review_early_trigger_keeps_its_checks_off_the_pr_head() -> None:
-    """The early trigger must be ``pull_request_target``, never ``pull_request``.
+    """The early dispatch must not attach a check run to the PR head.
 
     A ``pull_request``-triggered workflow attaches its check run to the PR HEAD.
     The app-leg merge queue requires EVERY check run on a PR's head SHA to be
     ``completed``/``success`` (``dogfood/pipeline-scripts/merge-queue.py``
     ``checks_pass``), so a failed review dispatch would then block that PR's
-    merge — the exact FAR-1843 regression the ``workflow_run`` trigger exists to
-    prevent ("a review-dispatch outage can never block merges").
+    merge — the exact FAR-1843 regression the decoupling exists to prevent
+    ("a review-dispatch outage can never block merges").
 
-    ``pull_request_target`` check runs attach to the base branch SHA, exactly
-    like ``workflow_run``'s, so the PR's own checks stay untouched. It also
-    checks out the BASE branch, so the dedup and fork-gate scripts always run
-    trusted base-branch code — never the PR's own copy of them.
+    Both the early (``in_progress``) and post-CI (``completed``) paths are
+    ``workflow_run``, whose check runs attach to the DEFAULT branch SHA, so the
+    PR's own checks stay untouched. The gate-script checkout also checks out the
+    default branch (no ``ref:`` to the PR head), so the dedup and fork gates
+    always run trusted code — never the PR's own copy. A switch to
+    ``pull_request`` (which attaches to the head), a reinstatement of the never-
+    starting ``pull_request_target``, or a checkout of the PR head fails here.
     """
     on = _trigger_block()
-    assert EARLY_EVENT in on, f"pr-review.yml: {EARLY_EVENT} trigger missing — see the early-trigger test"
     assert "pull_request" not in on, (
         "pr-review.yml: a plain `pull_request` trigger is present. Its check run lands on the PR HEAD, and "
         "the app-leg merge queue requires every head check run to be success — a failed review dispatch "
-        "would block that PR's merge (FAR-1843). Use pull_request_target: its check runs attach to the base "
-        "branch SHA, like workflow_run's."
+        "would block that PR's merge (FAR-1843). Use `workflow_run`: its check runs attach to the default "
+        "branch SHA."
     )
+    assert "pull_request_target" not in on, f"pr-review.yml: the retired `pull_request_target` trigger is back — it never started (FAR-3067: a zero-second `startup_failure` on every PR). The early path must stay on the `workflow_run` {EARLY_WORKFLOW_RUN_ACTION!r} trigger."
+    assert "workflow_run" in on, "pr-review.yml: no `workflow_run` trigger — the early dispatch, and its check-runs-off-the-head property, is gone"
+    checkout = _step("Trigger Farna Control PR Review", "Checkout repository (for the gate scripts)")
+    ref = str((checkout.get("with") or {}).get("ref") or "")
+    assert "pull_request" not in ref, "pr-review.yml: the gate-script checkout names a `pull_request` ref (the PR head). The dedup and fork gates must run trusted default-branch code, never the PR's own copy — drop `ref:` so it checks out the default branch."
+    assert "head.sha" not in ref, "pr-review.yml: the gate-script checkout pins the PR head SHA. The dedup and fork gates must run trusted default-branch code, never the PR's own copy — drop `ref:` so it checks out the default branch."
 
 
 def test_pr_review_manual_delivery_gate_is_not_bypassed_on_the_early_path() -> None:
     """The ``manual-delivery`` gate must apply to the early path too.
 
     This is the defect the naive "add the trigger" edit ships: the gate lived
-    inside the ``workflow_run`` branch of ``Set PR details``, so a PR a human is
-    driving manually would have been auto-reviewed the moment it opened. The gate
-    is now one shared block that runs for EVERY non-manual event; this test pins
-    that it is at the top level of the script (``if`` depth 0), not nested in one
-    event branch.
+    inside the ``workflow_run`` branch of ``Set PR details``, so a labelled PR a
+    human is driving manually would have been auto-reviewed the moment it
+    opened. The gate is now ONE shared block that runs for EVERY non-
+    ``workflow_dispatch`` path; this pins that it is at the top level of the
+    script (``if`` depth 0), not nested inside the per-event ``workflow_run``
+    resolution block — which now serves BOTH the early ``in_progress`` and the
+    post-CI ``completed`` dispatch.
     """
     step = _step("Trigger Farna Control PR Review", "Set PR details")
     run = step.get("run") or ""
     lines = run.splitlines()
     arms = [index for index, line in enumerate(lines) if "*,manual-delivery,*" in line]
-    assert len(arms) == 1, f"pr-review.yml: expected exactly ONE manual-delivery case arm in 'Set PR details', found {len(arms)} — a duplicated or missing gate means the two dispatch paths can diverge"
-    dispatch = [index for index, line in enumerate(lines) if 'if [ "$EVENT_NAME" = "pull_request" ]' in line]
-    assert len(dispatch) == 1, f"pr-review.yml: expected one per-event PR resolution block in 'Set PR details', found {len(dispatch)}"
+    assert len(arms) == 1, f"pr-review.yml: expected exactly ONE manual-delivery case arm in 'Set PR details', found {len(arms)} — a duplicated or missing gate means the dispatch paths can diverge"
+    dispatch = [index for index, line in enumerate(lines) if 'if [ "$EVENT_NAME" = "workflow_run" ]; then' in line]
+    assert len(dispatch) == 1, f"pr-review.yml: expected one per-event (`workflow_run`) PR resolution block in 'Set PR details', found {len(dispatch)} — the resolution must be a single shared block the gate sits after"
     block_end = _top_level_block_end(lines, dispatch[0])
     assert arms[0] > block_end, (
-        "pr-review.yml: the manual-delivery gate runs INSIDE the per-event dispatch block (it ends at line "
-        f"{block_end + 1} of the script) — it is therefore restricted to one event, so a labelled PR is "
-        "auto-reviewed on the other path (the early trigger bypasses it). Move the gate after the block so "
-        "every path shares it."
+        f"pr-review.yml: the manual-delivery gate runs INSIDE the per-event `workflow_run` dispatch block (it ends at line {block_end + 1} of the script) — it is therefore restricted to one path, so a labelled PR is auto-reviewed on the other. Move the gate after the block so every path shares it."
     )
-    assert 'if [ "$EVENT_NAME" != "workflow_dispatch" ]' in run, 'pr-review.yml: the manual-delivery gate must be guarded by `!= "workflow_dispatch"` so it covers the CI-completion AND early paths while a manual operator re-trigger still bypasses it'
+    assert 'if [ "$EVENT_NAME" != "workflow_dispatch" ]' in run, 'pr-review.yml: the manual-delivery gate must be guarded by `!= "workflow_dispatch"` so it covers the early `in_progress` AND the `completed` paths while a manual operator re-trigger still bypasses it'
 
 
 def test_pr_review_fork_gate_is_not_bypassed_on_the_early_path() -> None:

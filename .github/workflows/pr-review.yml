@@ -12,14 +12,24 @@ name: "Review: Farna Control Agent"
 # a self-amplifying outage that could not self-heal (2026-10-15, 5 h, 28+ PRs).
 # A dispatch failure now fails only THIS workflow's own run.
 #
-# FAR-2111: the review STARTS when the PR becomes ready — it does NOT wait for
-# product CI. "CI: Fast Validation" is the dispatch signal's old trigger and its
+# FAR-2111: the review STARTS when product CI STARTS — it does NOT wait for
+# product CI to COMPLETE. "CI: Fast Validation" is the dispatch signal, and its
 # `Test (Backend)` job is the long pole (48-53 min: #2153 52m36s, #2246 48m), so
 # dispatch-on-completion meant no PR could be reviewed for ~50 min after it
 # opened (#2246: opened 18:55, review 20:00 — 67 min in which nothing about the
 # PR changed) and the merge queue kept idling at APPROVED_COUNT=0. The early
-# path is `pull_request_target` (rationale on the trigger below) and is
-# coalesced with the completion path by the head-SHA dedup.
+# path is a `workflow_run` on `in_progress` (rationale on the trigger below) and
+# is coalesced with the completion path by the head-SHA dedup.
+#
+# FAR-3067: the early path used to be a `pull_request_target` trigger on
+# `opened`/`ready_for_review`. Every PR opened got a zero-second
+# `startup_failure` on that trigger (runs 47950394370 / 47950418555): GitHub
+# refused to schedule the run for that event, while the same file's
+# `workflow_run` and `workflow_dispatch` paths started in 10-20s. The trigger
+# was replaced with a `workflow_run` on `in_progress` — a trigger this workflow
+# is proven to start on — which fires within seconds of the PR opening (the
+# product-CI run starts almost immediately) and keeps the review's check run on
+# the default-branch SHA, never the PR head.
 #
 # Review is a QUALITY GATE INDEPENDENT OF CI COLOUR. The COMPLETION dispatch is
 # driven by product-CI COMPLETION, not by its conclusion: a red-CI PR still gets a
@@ -52,43 +62,51 @@ on:
         required: false
         default: ''
         type: string
-  # FAR-2111: the EARLY dispatch — start the review the moment a PR is ready,
-  # in parallel with the ~50-minute product-CI run instead of behind it. Nothing
-  # the reviewer needs depends on CI's verdict (see the header), so gating its
-  # START on CI completion only serialised it behind the backend suite.
+  # FAR-2111 / FAR-3067: the EARLY dispatch — start the review when product CI
+  # STARTS, in parallel with the ~50-minute CI run instead of behind it.
+  # Nothing the reviewer needs depends on CI's verdict (see the header), so
+  # gating its START on CI completion only serialised it behind the backend
+  # suite.
   #
-  # `pull_request_target`, NOT `pull_request`, and NOT `synchronize`:
+  # `workflow_run` on `in_progress`, NOT `pull_request` and NOT
+  # `pull_request_target`:
   #
   # * A plain `pull_request` trigger attaches THIS workflow's check run to the
   #   PR HEAD, and the app-leg merge queue requires EVERY check run on a PR head
   #   to be completed/success (dogfood/pipeline-scripts/merge-queue.py
   #   `checks_pass`). A failed review dispatch would then block that PR's merge —
   #   the exact FAR-1843 regression the decoupling exists to prevent. A
-  #   `pull_request_target` run's check run attaches to the BASE branch SHA,
-  #   exactly like a `workflow_run` run's, so the PR's own checks are untouched.
-  #   It also checks out the BASE branch, so the dedup and fork-gate scripts are
-  #   always trusted base-branch code, never the PR's own copy of them.
-  # * NO `synchronize`: a push to an existing PR is already covered by the
-  #   `workflow_run` completion path, which carries the superseded-run guard and
-  #   the head-SHA dedup. Every push is a NEW head SHA, so head-SHA dedup cannot
-  #   coalesce a burst of pushes into one review — a few quick pushes would fan a
-  #   review storm onto the shared model capacity.
+  #   `workflow_run` run's check run attaches to the DEFAULT branch SHA, so the
+  #   PR's own checks are untouched. (It also checks out the default branch, so
+  #   the dedup and fork-gate scripts are always trusted code, never the PR's own
+  #   copy of them.)
+  # * `pull_request_target` was the original early trigger (FAR-2111) for the same
+  #   no-check-on-head property, but it did not start: every PR got a zero-second
+  #   `startup_failure` on it (FAR-3067), while this file's `workflow_run` and
+  #   `workflow_dispatch` paths started normally. `workflow_run` on `in_progress`
+  #   fires within seconds of the PR opening — the product-CI run starts almost
+  #   immediately — and is a trigger this workflow is proven to start on.
+  # * `in_progress` (CI started) is the early signal; `completed` (CI finished)
+  #   is kept for the post-CI dispatch. The head-SHA dedup coalesces the pair:
+  #   the early review claims the head SHA, so the later completion dispatch is
+  #   skipped. `in_progress`-triggered runs carry the same
+  #   `head_sha`/`head_branch`/`conclusion` (null) fields the `workflow_run`
+  #   branch of `Set PR details` reads, so both share one resolution path.
+  # * A DRAFT PR: its product-CI run still starts and fires `in_progress`, but
+  #   the `workflow_run` payload carries no `pull_request.draft` flag, so `Set PR
+  #   details` reads `.draft` from the resolved PR and skips the EARLY review of
+  #   a draft (a draft is work in progress). The `completed` dispatch, which is
+  #   unchanged, reviews the draft once CI finishes.
+  # * NOT `synchronize`: a push to an existing PR starts a NEW product-CI run,
+  #   which fires its own `in_progress`; the superseded-run guard and head-SHA
+  #   dedup coalesce it with the prior review, so a burst of pushes does not fan
+  #   a review storm onto the shared model capacity.
   #
-  # `opened` covers a PR created ready (the common case); `ready_for_review`
-  # covers a draft being marked ready. `opened` on a still-draft PR is skipped
-  # in `Set PR details` — a draft is work in progress, and the completion path
-  # (unchanged) still reviews it.
-  pull_request_target:
-    types: [opened, ready_for_review]
-  # Drive the review from product-CI COMPLETION, decoupled from the CI run
-  # itself (FAR-1843 D1). Every conclusion except CANCELLED dispatches a review
-  # (see the job-level `if`): a red CI is the Branch Fixer's job to fix
-  # concurrently, not a reason to withhold the quality review.
   # workflow_run events fire from the default branch's copy of this file and
   # carry the triggering run's conclusion / head_sha / head_branch.
   workflow_run:
     workflows: ["CI: Fast Validation"]
-    types: [completed]
+    types: [in_progress, completed]
 
 permissions:
   contents: read
@@ -105,13 +123,14 @@ jobs:
     # and `action_required` are FAILURE conclusions and MUST dispatch.
     # Expressing the gate by EXCLUSION is deliberate: an inclusion list would
     # silently withhold the review from every conclusion it omits.
-    # This gate is safe to express at job level: a workflow_run-triggered run —
-    # and the FAR-2111 pull_request_target early run — attaches its check runs to
-    # the base/default-branch SHA, not to the PR head, so skipping this job never
-    # changes the PR's own check status. Both automatic triggers therefore
-    # dispatch unconditionally here; only the per-path skips inside the job
-    # (draft, no open PR, superseded run, manual-delivery, dedup, fork) withhold
-    # a review.
+    # This gate is safe to express at job level: every run here is triggered by
+    # `workflow_run` (early `in_progress` and late `completed` alike), whose check
+    # runs attach to the default-branch SHA, not the PR head, so skipping this
+    # job never changes the PR's own check status. `in_progress` carries
+    # `conclusion: null` (never `cancelled`), so the gate passes it; `completed`
+    # passes every conclusion except a superseded `cancelled`. The per-path skips
+    # inside the job (draft, no open PR, superseded run, manual-delivery, dedup,
+    # fork) are what withhold a review.
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'cancelled'
     runs-on: ubicloud-standard-2
     steps:
@@ -129,68 +148,64 @@ jobs:
           # are data, never code. Output keys and semantics are unchanged.
           EVENT_NAME: ${{ github.event_name }}
           REPO: ${{ github.repository }}
-          PR_NUMBER_EVENT: ${{ github.event.pull_request.number }}
-          HEAD_SHA_EVENT: ${{ github.event.pull_request.head.sha }}
-          HEAD_BRANCH_EVENT: ${{ github.event.pull_request.head.ref }}
-          PR_DRAFT_EVENT: ${{ github.event.pull_request.draft }}
           PR_NUMBER_INPUT: ${{ inputs.pr_number }}
           HEAD_SHA_INPUT: ${{ inputs.head_sha }}
           HEAD_BRANCH_INPUT: ${{ inputs.head_branch }}
+          # `in_progress` (early) vs `completed` (post-CI): the workflow_run
+          # activity type. Everything the reviewer needs (head sha/branch) is
+          # carried on BOTH, so they share one resolution path below.
+          WORKFLOW_RUN_ACTION: ${{ github.event.action }}
           WORKFLOW_RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           WORKFLOW_RUN_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
-          # Resolve the PR this dispatch is for. Everything AFTER the
-          # resolution — the manual-delivery gate and the outputs — is shared by
-          # every path, so the gates cannot diverge between the early dispatch
-          # (pull_request_target) and the CI-completion dispatch (workflow_run).
-          if [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "pull_request_target" ]; then
-            # EARLY dispatch (FAR-2111): the PR is ready NOW; review it in
-            # parallel with the ~50-minute product CI instead of behind it.
-            #
-            # A DRAFT is skipped: `opened` fires for a draft too, but a draft is
-            # work in progress and `ready_for_review` is the event that says it
-            # is ready. Until then the workflow_run completion path reviews it
-            # exactly as it did before this change.
-            if [ "$PR_DRAFT_EVENT" = "true" ]; then
-              echo "$READY_FALSE" >> "$GITHUB_OUTPUT"
-              echo "::notice::PR #${PR_NUMBER_EVENT} is a draft — the early review waits for ready_for_review (the CI-completion path still reviews it)."
-              exit 0
-            fi
-            PR_NUM="${PR_NUMBER_EVENT}"
-            HEAD_SHA="${HEAD_SHA_EVENT}"
-            HEAD_BRANCH="${HEAD_BRANCH_EVENT}"
-            if [ -z "$PR_NUM" ] || [ -z "$HEAD_SHA" ]; then
-              echo "$READY_FALSE" >> "$GITHUB_OUTPUT"
-              echo "::error::${EVENT_NAME} carried no pull_request.number / head.sha — no review dispatch."
-              exit 0
-            fi
-          elif [ "$EVENT_NAME" = "workflow_run" ]; then
-            # Product-CI completed for WORKFLOW_RUN_HEAD_SHA. Resolve the PR
-            # it validated, then apply the superseded-run guard (dedup runs as
-            # its own step after checkout).
+          # Resolve the PR this dispatch is for. Both automatic paths — the
+          # early `workflow_run` on `in_progress` and the post-CI `workflow_run`
+          # on `completed` — arrive as EVENT_NAME=workflow_run and share ONE
+          # resolution block below. Everything AFTER resolution (the
+          # manual-delivery gate and the outputs) is top-level, so the gates
+          # cannot diverge between the early and completion dispatches.
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            # Product CI started (in_progress → the EARLY dispatch) or finished
+            # (completed → the post-CI dispatch) for WORKFLOW_RUN_HEAD_SHA.
+            # Resolve the open PR it ran for, then apply the superseded-run guard
+            # and the early-path draft skip. (Dedup runs as its own step after
+            # checkout, on both paths.)
             HEAD_SHA="${WORKFLOW_RUN_HEAD_SHA}"
             PR_NUM=$(gh api "repos/${REPO}/commits/${HEAD_SHA}/pulls" \
               --jq '[.[] | select(.state == "open")][0].number // empty' 2>/dev/null || true)
             if [ -z "$PR_NUM" ]; then
-              # Not a PR CI run (push to main, workflow_dispatch of ci.yml, or
+              # Not a PR CI run (push to main, a workflow_dispatch of ci.yml, or
               # the PR was merged in the meantime) — nothing to review.
               echo "$READY_FALSE" >> "$GITHUB_OUTPUT"
-              echo "::notice::CI completion for ${HEAD_SHA} (${WORKFLOW_RUN_HEAD_BRANCH}) maps to no open PR — no review dispatch."
+              echo "::notice::CI ${WORKFLOW_RUN_ACTION} for ${HEAD_SHA} (${WORKFLOW_RUN_HEAD_BRANCH}) maps to no open PR — no review dispatch."
               exit 0
             fi
-            # Superseded guard (FAR-1427 semantics, applied to CI-completion
-            # dispatch): a newer push to the PR has its own CI run and owns
-            # the review outcome; this completion is stale. Fail OPEN on an
-            # API error (empty CURRENT_SHA) — a genuine review must not be
-            # dropped on a blip; the dedup step and the engine's byte-level
-            # webhook idempotency coalesce any double dispatch.
-            CURRENT_SHA=$(gh api "repos/${REPO}/pulls/${PR_NUM}" --jq '.head.sha' 2>/dev/null || echo "")
+            # One read of the PR gives the superseded guard, the branch and the
+            # draft flag. Fail OPEN on an API error (all fields empty): a genuine
+            # review must not be dropped on a blip — the dedup step and the
+            # engine's byte-level webhook idempotency coalesce any double
+            # dispatch. `{}` keeps the jq reads below well-formed.
+            PR_JSON=$(gh api "repos/${REPO}/pulls/${PR_NUM}" \
+              --jq '{head_sha: .head.sha, head_ref: .head.ref, draft: .draft}' 2>/dev/null || echo '{}')
+            CURRENT_SHA=$(printf '%s' "$PR_JSON" | jq -r '.head_sha // empty')
+            PR_IS_DRAFT=$(printf '%s' "$PR_JSON" | jq -r '.draft // false')
+            # Superseded guard (FAR-1427 semantics): a newer push to the PR has
+            # its own CI run and owns the review outcome; this dispatch is stale.
             if [ -n "$CURRENT_SHA" ] && [ "$CURRENT_SHA" != "$HEAD_SHA" ]; then
               echo "$READY_FALSE" >> "$GITHUB_OUTPUT"
-              echo "::notice::CI completed for ${HEAD_SHA} but PR #${PR_NUM} head is now ${CURRENT_SHA} — superseded run, no review dispatch."
+              echo "::notice::CI ${WORKFLOW_RUN_ACTION} for ${HEAD_SHA} but PR #${PR_NUM} head is now ${CURRENT_SHA} — superseded run, no review dispatch."
               exit 0
             fi
-            HEAD_BRANCH=$(gh api "repos/${REPO}/pulls/${PR_NUM}" --jq '.head.ref' 2>/dev/null || echo "${WORKFLOW_RUN_HEAD_BRANCH}")
+            # FAR-2111 draft rule, on the EARLY path only: a draft is work in
+            # progress, so do not spend the early review on it — the `completed`
+            # dispatch reviews it once CI finishes. (Fail open: if the draft flag
+            # could not be read, PR_IS_DRAFT is "false" and the early review runs.)
+            if [ "$WORKFLOW_RUN_ACTION" = "in_progress" ] && [ "$PR_IS_DRAFT" = "true" ]; then
+              echo "$READY_FALSE" >> "$GITHUB_OUTPUT"
+              echo "::notice::PR #${PR_NUM} is a draft — the early review waits until it is ready (the CI-completion path still reviews it)."
+              exit 0
+            fi
+            HEAD_BRANCH=$(printf '%s' "$PR_JSON" | jq -r ".head_ref // \"${WORKFLOW_RUN_HEAD_BRANCH}\"")
           else
             PR_NUM="${PR_NUMBER_INPUT}"
             HEAD_SHA="${HEAD_SHA_INPUT}"
@@ -246,12 +261,14 @@ jobs:
           persist-credentials: false
 
       # Dedup: do not re-review a head SHA the reviewer already reviewed.
-      # FAR-2111: this runs on EVERY automatic path, not just workflow_run. The
-      # early dispatch (pull_request_target) reviews a head SHA within minutes;
-      # the CI-completion dispatch for that same SHA arrives ~50 min later and is
-      # skipped here. It also coalesces repeated early events on an unchanged
-      # head (a PR opened as a draft — skipped there — then marked ready, or a
-      # draft/ready toggle), which is what keeps "one review per head SHA" true.
+      # FAR-2111: this runs on EVERY automatic path. The early dispatch
+      # (`workflow_run` on `in_progress`) reviews a head SHA within seconds of
+      # the PR opening; the CI-completion dispatch for that same SHA
+      # (`workflow_run` on `completed`) arrives ~50 min later and is skipped
+      # here. It also coalesces repeated early events on an unchanged head (a
+      # draft whose `in_progress` was skipped, then the completed dispatch, or a
+      # re-run of CI on the same SHA), which is what keeps "one review per head
+      # SHA" true.
       # A manual workflow_dispatch stays an explicit operator re-trigger and
       # bypasses dedup, as it always has. Ported from the old ci.yml
       # notify-pr-review job (FAR-1843 D1: same semantics).
