@@ -131,6 +131,17 @@ def test_a_5xx_still_fails_through_the_hook(hook: tuple[types.ModuleType, list[d
     assert calls[-1]["is_finding"] is True
 
 
+def test_a_414_passes_through_the_hook(hook: tuple[types.ModuleType, list[dict[str, object]]]) -> None:
+    # 414 is the transport rejecting an over-long request line before routing;
+    # the application never sees it, so the hook must not record a finding.
+    module, calls = hook
+
+    assert module.status_policy(None, _FakeResponse(414, content=b""), _FakeCase(label="GET /api/v1/metrics/web-vitals/timeseries")) is None
+
+    assert calls[-1]["status_code"] == 414
+    assert calls[-1]["is_finding"] is False
+
+
 def test_a_non_get_case_is_not_judged(hook: tuple[types.ModuleType, list[dict[str, object]]]) -> None:
     module, calls = hook
 
