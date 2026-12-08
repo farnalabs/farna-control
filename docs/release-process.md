@@ -178,6 +178,15 @@ The marketing website reads the latest GitHub Release at build time. As the last
 - To rotate it, create a new deploy hook in Cloudflare Pages for the website project, update the `WEBSITE_DEPLOY_HOOK_URL` secret, then delete the old hook.
 - `dry-run` does not call it.
 
+### Release instance recreate (optional)
+
+After a successful promote, the review instance `release-control.farna.dev` is rebuilt from the version that was just published. The `recreate-release-instance` job runs once `release`, `promote-compose` and `publish-pypi` have all succeeded, and dispatches `farnalabs/devtools/.github/workflows/release-instance.yml` with `action=recreate`, `instance_name=release-control` and `confirm=BUY`.
+
+- It is controlled by the repository secret `DEVTOOLS_DISPATCH_TOKEN` - a PAT that can dispatch a workflow in `farnalabs/devtools`. The provider credentials stay in that repository, so this repository needs only the dispatch token. If the secret is unset, the step reports the failure explicitly (an `::error::` annotation, a job-summary entry and an operator email) rather than dispatching.
+- It is **deliberately non-gating**: every GA artefact is already published before it runs, so a review instance that fails to boot must not fail the promotion. A dispatch that cannot be confirmed is still reported loudly - the job never claims a success it cannot verify.
+- To rotate it, issue a new PAT with workflow-dispatch access to `farnalabs/devtools`, update the `DEVTOOLS_DISPATCH_TOKEN` secret, then revoke the old token.
+- Only `promote` dispatches it; `dry-run`, `cut` and `recut` do not.
+
 ## `dry-run` - rehearse without publishing
 
 `dry-run` is the safe way to answer "what would this release actually do?" before committing to it. It:
