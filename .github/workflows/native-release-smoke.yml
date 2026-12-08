@@ -9,13 +9,15 @@ name: "Native: release smoke + canary (bundle-v*)"
 #    handshake + authenticated API + MCP initialize + SPA index +
 #    doctor green + zero-egress proof (all non-loopback egress rejected) + backup -> wipe ->
 #    restore -> doctor green + force-kill with orphan sweep and recovery
-#    health within 60s + Ctrl-C clean exit + upgrade refusal without a
-#    verified dump and upgrade success with one.
+#    health within 60s + Ctrl-C clean exit + `farna-control upgrade` refused
+#    without a verified dump and succeeding against the live stack.
 # 2. NIGHTLY CANARY (cron + workflow_dispatch): the PUBLISHED latest (or
 #    an explicitly requested) artifact from its public URL, verified
 #    fail-closed against a build-provenance attestation BEFORE install,
-#    plus the N-1 upgrade leg (previous release -> seed -> upgrade ->
-#    data intact + doctor green). Failures land on ONE per-day tracking
+#    plus the N-1 upgrade leg (a fresh HOME: previous release installed by
+#    its own installer -> seed -> new installer with the stack live, refused
+#    at the lock -> stop -> re-run with --skip-backup -> data intact + doctor
+#    green). Failures land on ONE per-day tracking
 #    issue (deduped by issue key across re-runs); a green canary
 #    auto-closes EVERY open [canary] issue, including the historical
 #    backlog a long failure streak leaves behind.
@@ -68,9 +70,6 @@ concurrency:
 defaults:
   run:
     shell: bash
-
-env:
-  DATA_DIR: /home/runner/.local/share/modulo/data
 
 permissions:
   contents: read
@@ -253,9 +252,10 @@ jobs:
             farna-control status 2>&1 || true
             echo "-- farna-control logs app (last 200 lines) --"
             farna-control logs app 2>&1 | tail -n 200 || true
-            echo "-- data dir listing (${DATA_DIR}) --"
-            ls -la "${DATA_DIR}" 2>&1 || true
-            for child_log in "${DATA_DIR}"/logs/*; do
+            data_dir="$(farna-control status --json 2>/dev/null | jq -r '.data_dir // empty' || true)"
+            echo "-- data dir listing (${data_dir:-unknown}) --"
+            ls -la "${data_dir:-/nonexistent}" 2>&1 || true
+            for child_log in "${data_dir:-/nonexistent}"/logs/*; do
               [ -f "${child_log}" ] || continue
               echo "-- ${child_log} (last 100 lines) --"
               tail -n 100 "${child_log}" 2>&1 || true
@@ -264,6 +264,14 @@ jobs:
             echo "::error::'farna-control status --json' published no api_port for 60s after 'farna-control start --detach' exited 0 - see the boot diagnostics group above to tell a failed boot from a failed port discovery; do not assume either"
             exit 1
           fi
+          # The data dir is whatever THIS release resolves (the default moved
+          # from the pre-rename root, and an existing install keeps the old one),
+          # so ask the launcher rather than naming a path here.
+          data_dir="$(farna-control status --json | jq -r '.data_dir // empty')"
+          if [ -z "${data_dir}" ]; then
+            echo "::error::'farna-control status --json' published no data_dir"; exit 1
+          fi
+          echo "DATA_DIR=${data_dir}" >> "$GITHUB_ENV"
           farna-control status
 
       - name: Seed the admin user
@@ -480,36 +488,77 @@ jobs:
             echo "::error::SIGINT did not exit cleanly (exit ${code}, expected 0)"; exit 1
           fi
 
-      - name: Upgrade refusal without a dump; upgrade success with a dump
+      - name: Upgrade refusal without a dump; upgrade success with the stack live
         env:
           ADMIN_PASSWORD: ${{ secrets.SMOKE_ADMIN_PASSWORD }}
         run: |
           set -euo pipefail
           export PATH="${HOME}/.local/bin:${PATH}"
+          # The installed release IS ${TAG}, so this upgrades it in place: the
+          # whole command path (verify, preflight, stop, swap, boot, health) runs,
+          # and no migration is pending, so the product takes no snapshot. The
+          # cross-release upgrade is the canary's N-1 leg.
+          root="${HOME}/.local/opt/farna-control"
+          version="${TAG#bundle-v}"
+          current_before="$(readlink "${root}/current")"
+          versions_before="$(ls -A "${root}/versions")"
+          if compgen -G "${DATA_DIR}/pre-upgrade-dump-*" > /dev/null; then
+            echo "::error::a pre-upgrade snapshot already exists in ${DATA_DIR} - the refusal assertions would prove nothing"; exit 1
+          fi
+          # expect_refusal <expected-text-regex> [extra upgrade args...]
+          expect_refusal() {
+            local pattern="$1" code
+            shift
+            set +e
+            farna-control upgrade "${TAG}" --from-file "${TARBALL}" "$@" 2>refusal.txt
+            code=$?
+            set -e
+            echo "--- farna-control upgrade $* refusal (exit ${code}) ---"
+            sed -e 's/^/  /' refusal.txt || true
+            if [ "${code}" -eq 0 ]; then
+              echo "::error::upgrade succeeded WITHOUT a verified pre-upgrade dump - the dump gate leaked"; exit 1
+            fi
+            if ! grep -qi "${pattern}" refusal.txt; then
+              echo "::error::the refusal printed no snapshot/backup guidance (expected: ${pattern})"; exit 1
+            fi
+            if [ "$(readlink "${root}/current")" != "${current_before}" ] || [ "$(ls -A "${root}/versions")" != "${versions_before}" ]; then
+              echo "::error::a refused upgrade changed the install under ${root}"; exit 1
+            fi
+          }
+          # A restart may bind a different API port (the previous one can still be
+          # held for a moment), so read it back after every start.
+          start_stack() {
+            farna-control start --detach
+            local port
+            port="$(farna-control status --json | jq -r '.api_port // empty')"
+            [ -n "${port}" ] || { echo "::error::'farna-control status --json' published no api_port after start"; exit 1; }
+            BASE="http://127.0.0.1:${port}"
+          }
+          # REFUSAL 1: the stack is stopped, so the dump the upgrade owes cannot
+          # be taken (launcher/upgrade.py) and the swap must NOT happen.
           farna-control stop || true
-          # REFUSAL: the stack is stopped AND no verified snapshot exists on this
-          # fresh smoke data dir, so the enforced pre-upgrade dump refuses and the
-          # swap does NOT happen (launcher/upgrade.py pre_upgrade_dump refusal).
-          set +e
-          farna-control upgrade "${TAG}" --from-file "${TARBALL}" 2>refusal.txt
-          refusal_code=$?
-          set -e
-          echo "--- farna-control upgrade refusal (exit ${refusal_code}) ---"
-          sed -e 's/^/  /' refusal.txt || true
-          if [ "${refusal_code}" -eq 0 ]; then
-            echo "::error::upgrade succeeded WITHOUT a verified pre-upgrade dump - the dump gate leaked"; exit 1
-          fi
-          if ! grep -qi 'snapshot\|backup\|dump\|resume' refusal.txt; then
-            echo "::error::the refusal printed no snapshot/backup guidance"; exit 1
-          fi
+          expect_refusal 'snapshot\|backup\|dump\|resume'
+          # REFUSAL 2: --skip-backup skips the DUMP, not the recovery point. With
+          # the stack live and no snapshot on disk it must still refuse, and the
+          # running stack must be left alone.
+          start_stack
+          expect_refusal 'no verified pre-upgrade snapshot' --skip-backup
+          curl -fsS "${BASE}/healthz" > /dev/null  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
           echo "upgrade refusal OK"
-          # SUCCESS: boot the stack (the dump needs the bundled Postgres reachable),
-          # take the verified dump via farna-control backup, then upgrade --skip-backup
-          # (the loud, one-flag installer ack per scripts/install.sh and FAR-675).
-          farna-control start --detach
-          farna-control backup --data-dir "${DATA_DIR}" --output-dir smoke-backup2
-          farna-control upgrade "${TAG}" --from-file "${TARBALL}" --skip-backup
-          curl -fsS --retry 30 --retry-connrefused "${BASE}/healthz" > /dev/null  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
+          # SUCCESS: the documented command, run while the stack is live.
+          farna-control upgrade "${TAG}" --from-file "${TARBALL}"
+          if [ "$(readlink "${root}/current")" != "versions/${version}" ] || ! compgen -G "${root}/versions/${version}.prev-*" > /dev/null; then
+            echo "::error::upgrade exited 0 but did not swap the new bundle in under ${root}"; exit 1
+          fi
+          jq -e --arg version "${version}" '.target_version == $version' "${DATA_DIR}/upgrade.json" > /dev/null \
+            || { echo "::error::${DATA_DIR}/upgrade.json does not record the upgrade to ${version}"; exit 1; }
+          # With no service unit installed the upgrade leaves the stack stopped
+          # once its own boot has passed the health gate; the operator starts it.
+          start_stack
+          curl -fsS --retry 30 --retry-connrefused --retry-max-time 60 "${BASE}/healthz" > /dev/null  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
+          farna-control doctor --json | tee doctor-upgrade.json > /dev/null
+          farna-control users list --data-dir "${DATA_DIR}" | grep -q 'admin@modulo.run' \
+            || { echo "::error::the seeded admin did not survive the upgrade"; exit 1; }
           farna-control stop
           echo "upgrade success OK"
 
@@ -746,9 +795,10 @@ jobs:
             farna-control status 2>&1 || true
             echo "-- farna-control logs app (last 200 lines) --"
             farna-control logs app 2>&1 | tail -n 200 || true
-            echo "-- data dir listing (${DATA_DIR}) --"
-            ls -la "${DATA_DIR}" 2>&1 || true
-            for child_log in "${DATA_DIR}"/logs/*; do
+            data_dir="$(farna-control status --json 2>/dev/null | jq -r '.data_dir // empty' || true)"
+            echo "-- data dir listing (${data_dir:-unknown}) --"
+            ls -la "${data_dir:-/nonexistent}" 2>&1 || true
+            for child_log in "${data_dir:-/nonexistent}"/logs/*; do
               [ -f "${child_log}" ] || continue
               echo "-- ${child_log} (last 100 lines) --"
               tail -n 100 "${child_log}" 2>&1 || true
@@ -757,6 +807,14 @@ jobs:
             echo "::error::'farna-control status --json' published no api_port for 60s after 'farna-control start --detach' exited 0 - see the boot diagnostics group above to tell a failed boot from a failed port discovery; do not assume either"
             exit 1
           fi
+          # The data dir is whatever THIS release resolves (the default moved
+          # from the pre-rename root, and an existing install keeps the old one),
+          # so ask the launcher rather than naming a path here.
+          data_dir="$(farna-control status --json | jq -r '.data_dir // empty')"
+          if [ -z "${data_dir}" ]; then
+            echo "::error::'farna-control status --json' published no data_dir"; exit 1
+          fi
+          echo "DATA_DIR=${data_dir}" >> "$GITHUB_ENV"
           farna-control status
 
       - name: Seed the admin user
@@ -980,37 +1038,78 @@ jobs:
             echo "::error::SIGINT did not exit cleanly (exit ${code}, expected 0)"; exit 1
           fi
 
-      - name: Upgrade refusal without a dump; upgrade success with a dump
+      - name: Upgrade refusal without a dump; upgrade success with the stack live
         if: steps.gate.outputs.skip != 'true'
         env:
           ADMIN_PASSWORD: ${{ secrets.SMOKE_ADMIN_PASSWORD }}
         run: |
           set -euo pipefail
           export PATH="${HOME}/.local/bin:${PATH}"
+          # The installed release IS ${TAG}, so this upgrades it in place: the
+          # whole command path (verify, preflight, stop, swap, boot, health) runs,
+          # and no migration is pending, so the product takes no snapshot. The
+          # cross-release upgrade is the canary's N-1 leg.
+          root="${HOME}/.local/opt/farna-control"
+          version="${TAG#bundle-v}"
+          current_before="$(readlink "${root}/current")"
+          versions_before="$(ls -A "${root}/versions")"
+          if compgen -G "${DATA_DIR}/pre-upgrade-dump-*" > /dev/null; then
+            echo "::error::a pre-upgrade snapshot already exists in ${DATA_DIR} - the refusal assertions would prove nothing"; exit 1
+          fi
+          # expect_refusal <expected-text-regex> [extra upgrade args...]
+          expect_refusal() {
+            local pattern="$1" code
+            shift
+            set +e
+            farna-control upgrade "${TAG}" --from-file "${TARBALL}" "$@" 2>refusal.txt
+            code=$?
+            set -e
+            echo "--- farna-control upgrade $* refusal (exit ${code}) ---"
+            sed -e 's/^/  /' refusal.txt || true
+            if [ "${code}" -eq 0 ]; then
+              echo "::error::upgrade succeeded WITHOUT a verified pre-upgrade dump - the dump gate leaked"; exit 1
+            fi
+            if ! grep -qi "${pattern}" refusal.txt; then
+              echo "::error::the refusal printed no snapshot/backup guidance (expected: ${pattern})"; exit 1
+            fi
+            if [ "$(readlink "${root}/current")" != "${current_before}" ] || [ "$(ls -A "${root}/versions")" != "${versions_before}" ]; then
+              echo "::error::a refused upgrade changed the install under ${root}"; exit 1
+            fi
+          }
+          # A restart may bind a different API port (the previous one can still be
+          # held for a moment), so read it back after every start.
+          start_stack() {
+            farna-control start --detach
+            local port
+            port="$(farna-control status --json | jq -r '.api_port // empty')"
+            [ -n "${port}" ] || { echo "::error::'farna-control status --json' published no api_port after start"; exit 1; }
+            BASE="http://127.0.0.1:${port}"
+          }
+          # REFUSAL 1: the stack is stopped, so the dump the upgrade owes cannot
+          # be taken (launcher/upgrade.py) and the swap must NOT happen.
           farna-control stop || true
-          # REFUSAL: the stack is stopped AND no verified snapshot exists on this
-          # fresh smoke data dir, so the enforced pre-upgrade dump refuses and the
-          # swap does NOT happen (launcher/upgrade.py pre_upgrade_dump refusal).
-          set +e
-          farna-control upgrade "${TAG}" --from-file "${TARBALL}" 2>refusal.txt
-          refusal_code=$?
-          set -e
-          echo "--- farna-control upgrade refusal (exit ${refusal_code}) ---"
-          sed -e 's/^/  /' refusal.txt || true
-          if [ "${refusal_code}" -eq 0 ]; then
-            echo "::error::upgrade succeeded WITHOUT a verified pre-upgrade dump - the dump gate leaked"; exit 1
-          fi
-          if ! grep -qi 'snapshot\|backup\|dump\|resume' refusal.txt; then
-            echo "::error::the refusal printed no snapshot/backup guidance"; exit 1
-          fi
+          expect_refusal 'snapshot\|backup\|dump\|resume'
+          # REFUSAL 2: --skip-backup skips the DUMP, not the recovery point. With
+          # the stack live and no snapshot on disk it must still refuse, and the
+          # running stack must be left alone.
+          start_stack
+          expect_refusal 'no verified pre-upgrade snapshot' --skip-backup
+          curl -fsS "${BASE}/healthz" > /dev/null  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
           echo "upgrade refusal OK"
-          # SUCCESS: boot the stack (the dump needs the bundled Postgres reachable),
-          # take the verified dump via farna-control backup, then upgrade --skip-backup
-          # (the loud, one-flag installer ack per scripts/install.sh and FAR-675).
-          farna-control start --detach
-          farna-control backup --data-dir "${DATA_DIR}" --output-dir smoke-backup2
-          farna-control upgrade "${TAG}" --from-file "${TARBALL}" --skip-backup
-          curl -fsS --retry 30 --retry-connrefused "${BASE}/healthz" > /dev/null  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
+          # SUCCESS: the documented command, run while the stack is live.
+          farna-control upgrade "${TAG}" --from-file "${TARBALL}"
+          if [ "$(readlink "${root}/current")" != "versions/${version}" ] || ! compgen -G "${root}/versions/${version}.prev-*" > /dev/null; then
+            echo "::error::upgrade exited 0 but did not swap the new bundle in under ${root}"; exit 1
+          fi
+          jq -e --arg version "${version}" '.target_version == $version' "${DATA_DIR}/upgrade.json" > /dev/null \
+            || { echo "::error::${DATA_DIR}/upgrade.json does not record the upgrade to ${version}"; exit 1; }
+          # With no service unit installed the upgrade leaves the stack stopped
+          # once its own boot has passed the health gate; the operator starts it.
+          start_stack
+          curl -fsS --retry 30 --retry-connrefused --retry-max-time 60 "${BASE}/healthz" > /dev/null  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
+          farna-control doctor --json | tee doctor-upgrade.json > /dev/null
+          farna-control users list --data-dir "${DATA_DIR}" | grep -q 'admin@modulo.run' \
+            || { echo "::error::the seeded admin did not survive the upgrade"; exit 1; }
           farna-control stop
           echo "upgrade success OK"
 
@@ -1021,7 +1120,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          export PATH="${HOME}/.local/bin:${PATH}"
           # The canary resolver sets N_MINUS_1 for every release after the first.
           # The first published release is the only explicitly documented skip.
           if [ -z "${N_MINUS_1:-}" ]; then
@@ -1061,17 +1159,63 @@ jobs:
           if ! gh attestation verify "${n1_dir}/${n1_tarball}" --repo "${{ github.repository }}"; then
             echo "::error::no verifiable build-provenance attestation for ${N_MINUS_1} - refusing to install (fail closed)"; exit 1
           fi
-          # Install N-1, seed identifiable data, upgrade to TAG, prove data intact.
-          bash scripts/install.sh --from-file "${n1_dir}/${n1_tarball}"  #NOSONAR install.sh is from the trusted checkout; the --from-file tarball is verified (ed25519 manifest signature + sha256 + internal SHA256SUMS + SLSA attestation) before this step
+          # A REAL upgrade starts on a machine that has only ever run N-1. The
+          # earlier steps left the NEWER release's install and data under this
+          # HOME, and an older release cannot be installed over them, so give N-1
+          # its own HOME and take the earlier install off PATH.
+          PATH="$(printf '%s' "${PATH}" | tr ':' '\n' | grep -vxF "${HOME}/.local/bin" | paste -sd: -)"
+          export HOME="${RUNNER_TEMP:?}/n1-home"
+          export PATH="${HOME}/.local/bin:${PATH}"
+          unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME
+          mkdir -p "${HOME}"
+          install_root="${HOME}/.local/opt/farna-control"
+          # N-1 is installed by the installer it SHIPPED with, as an existing
+          # operator did. A newer installer picks the newer default data dir,
+          # which the older launcher does not use.
+          tar -xzf "${n1_dir}/${n1_tarball}" -C "${n1_dir}" --strip-components=1 --wildcards '*/install.sh' \
+            || { echo "::error::the N-1 tarball carries no install.sh"; exit 1; }
+          bash "${n1_dir}/install.sh" --from-file "${n1_dir}/${n1_tarball}"  #NOSONAR install.sh comes out of the N-1 tarball verified above (sha256 + SLSA attestation) and itself enforces the ed25519 manifest signature
           farna-control start --detach
           farna-control users add n1-seed@modulo.run --admin --password "${ADMIN_PASSWORD}"
-          farna-control backup --data-dir "${DATA_DIR}" --output-dir canary-backup
+          n1_data_dir="$(farna-control status --json | jq -r '.data_dir // empty')"
+          if [ -z "${n1_data_dir}" ]; then
+            echo "::error::'farna-control status --json' published no data_dir for ${N_MINUS_1}"; exit 1
+          fi
+          farna-control backup --data-dir "${n1_data_dir}" --output-dir canary-backup
           farna-control doctor --json | tee canary-doctor.json > /dev/null
-          farna-control stop || true
+          # The documented upgrade (scripts/install.sh header). Pass 1 runs with
+          # the stack live: it takes the pre-upgrade dump when a migration is
+          # pending, then refuses to swap under a running launcher.
+          set +e
+          bash scripts/install.sh --from-file "${TARBALL}" > n1-upgrade-pass1.log 2>&1  #NOSONAR install.sh is from the trusted checkout; the --from-file tarball is verified (ed25519 signature + sha256 + SLSA attestation) before this step
+          pass1_code=$?
+          set -e
+          sed -e 's/^/  /' n1-upgrade-pass1.log
+          if [ "${pass1_code}" -eq 0 ] || ! grep -q 'the data dir is locked' n1-upgrade-pass1.log; then
+            echo "::error::the first installer run did not end at the data-dir lock refusal (exit ${pass1_code}) - see its output above"; exit 1
+          fi
+          snapshot="$(sed -n 's/^Pre-upgrade snapshot verified: //p' n1-upgrade-pass1.log)"
+          if [ -n "${snapshot}" ]; then
+            [ -d "${snapshot}" ] || { echo "::error::the installer reported a snapshot that does not exist: ${snapshot}"; exit 1; }
+          elif ! grep -q 'No migration is pending against the new bundle' n1-upgrade-pass1.log; then
+            echo "::error::the installer neither took a pre-upgrade snapshot nor reported that no migration is pending"; exit 1
+          fi
+          if [ "$(readlink "${install_root}/current")" != "versions/${prev_ver}" ]; then
+            echo "::error::the refused installer run swapped the bundle anyway"; exit 1
+          fi
+          # Pass 2: stop, then re-run with --skip-backup.
+          farna-control stop
           bash scripts/install.sh --from-file "${TARBALL}" --skip-backup  #NOSONAR install.sh is from the trusted checkout; the --from-file tarball is verified (ed25519 signature + sha256 + SLSA attestation) before this step
+          if [ "$(readlink "${install_root}/current")" != "versions/${TAG#bundle-v}" ]; then
+            echo "::error::the upgrade did not switch the install to ${TAG}"; exit 1
+          fi
           farna-control start --detach
           farna-control doctor --json | tee canary-doctor2.json > /dev/null
-          farna-control users list --data-dir "${DATA_DIR}" | grep -q 'n1-seed@modulo.run' \
+          upgraded_data_dir="$(farna-control status --json | jq -r '.data_dir // empty')"
+          if [ "${upgraded_data_dir}" != "${n1_data_dir}" ]; then
+            echo "::error::the upgraded release moved to another data dir (${upgraded_data_dir:-none}, was ${n1_data_dir})"; exit 1
+          fi
+          farna-control users list --data-dir "${n1_data_dir}" | grep -q 'n1-seed@modulo.run' \
             || { echo "::error::seeded N-1 data did not survive the upgrade"; exit 1; }
           farna-control stop
           echo "N-1 upgrade leg OK (data intact + doctor green)"
