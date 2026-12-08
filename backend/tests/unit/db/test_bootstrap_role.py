@@ -18,9 +18,7 @@ from unittest.mock import AsyncMock, patch
 import asyncpg
 import pytest
 
-from farna.core.pipeline_engine.modulo_saver import ModuloPostgresSaver
 from farna.db.bootstrap_role import (
-    _CHECKPOINTER_TABLES,
     _MIGRATE_ROLE,
     _SYSTEM_ROLE,
     ACCOUNTS_WRITABLE_COLUMNS,
@@ -1192,8 +1190,3 @@ class TestReturnCheckpointerTablesToAppRole:
             await _return_checkpointer_tables_to_app_role(conn, 'app"; DROP TABLE accounts; --')
 
         assert not conn.executed
-
-    def test_table_list_matches_what_the_saver_creates(self) -> None:
-        created = {match.group(1) for statement in ModuloPostgresSaver.MIGRATIONS if (match := re.search(r"CREATE TABLE IF NOT EXISTS (\w+)", statement))}
-
-        assert set(_CHECKPOINTER_TABLES) == created

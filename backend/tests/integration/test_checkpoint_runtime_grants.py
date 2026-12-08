@@ -2,7 +2,7 @@
 
 The LangGraph checkpointer tables (``checkpoints``, ``checkpoint_blobs``,
 ``checkpoint_writes``, ``checkpoint_migrations``) are NOT Alembic objects: the
-backend's own ``ModuloPostgresSaver.setup()`` creates them inside the lifespan,
+backend's own checkpointer ``setup()`` creates them inside the lifespan,
 as the APP role (``DATABASE_URL``). Before the fix the privilege template in
 ``farna.db.bootstrap_role`` only scoped ``ALTER DEFAULT PRIVILEGES`` to the role
 ISSUING it (the admin/owner), so on a fresh install nothing granted the app
