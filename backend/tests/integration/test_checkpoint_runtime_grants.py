@@ -46,6 +46,7 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import asyncpg
+import psycopg
 import pytest
 from cryptography.fernet import Fernet
 
@@ -272,6 +273,36 @@ async def test_an_install_whose_runtime_tables_already_exist_is_repaired_on_boot
 
             # The boot pass is idempotent: running it again changes nothing.
             await bootstrap_roles(probe.admin_url, probe.app_url)
+            await _assert_non_owner_system_role_can_use_the_tables(admin, probe.system_url, organisation_id)
+        finally:
+            await admin.close()
+
+
+async def test_restored_checkpoint_tables_are_handed_back_to_the_app_role(
+    migrated_db_url: str,
+    organisation_id: uuid.UUID,
+) -> None:
+    """RESTORED INSTALL: the admin role owns the tables until the boot bootstrap.
+
+    A restore replays a ``--no-owner`` dump over the admin connection, so the
+    checkpoint tables come back owned by the admin role and the saver's own
+    ``setup()`` (``ALTER TABLE`` / ``CREATE INDEX``) is refused to the app role.
+    """
+    async with _probe_database(migrated_db_url) as probe:
+        admin = await asyncpg.connect(_asyncpg_dsn(probe.admin_url))
+        try:
+            await bootstrap_roles(probe.admin_url, probe.app_url)
+
+            # What the replay leaves behind: the same tables, created by admin.
+            for statement in ModuloPostgresSaver.MIGRATIONS:
+                await admin.execute(statement)
+            with pytest.raises(psycopg.errors.InsufficientPrivilege, match="must be owner of table"):
+                _create_checkpoint_tables_as_the_app_role(_psycopg_url(probe.app_url))
+
+            # The restore's posture step (and every boot) runs this.
+            await bootstrap_roles(probe.admin_url, probe.app_url)
+
+            _create_checkpoint_tables_as_the_app_role(_psycopg_url(probe.app_url))
             await _assert_non_owner_system_role_can_use_the_tables(admin, probe.system_url, organisation_id)
         finally:
             await admin.close()

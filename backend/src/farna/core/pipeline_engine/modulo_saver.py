@@ -19,7 +19,9 @@ without reading this:
   ``NOT EXISTS (SELECT 1 FROM checkpoints ...)`` leg, Fernet rotation rewrites
   all three, and run retention / org deletion purge them. A new
   runtime-created table inherits that template automatically; a table created
-  by any OTHER role does not.
+  by any OTHER role does not. A restore recreates them under the admin role,
+  so the same bootstrap hands them back to the app role: ``setup()`` has to own
+  them to run its ``ALTER TABLE`` / ``CREATE INDEX`` statements.
 * **They carry no RLS policy, deliberately.** ADR 070's org-first invariant
   covers the tables Alembic owns; these are runtime-managed and outside it, and
   ``tests/integration/test_rls_policy_gate.py`` pins the census of RLS-carrying
