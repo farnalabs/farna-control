@@ -347,7 +347,7 @@ class TestStackDown:
         assert proc.returncode == 0, proc.stderr
         lines = proc.stdout.strip().splitlines()
         assert len(lines) == 3
-        assert lines[0].startswith("modulo support bundle 1 ref=MSB-1-")
+        assert lines[0].startswith("farna-control support bundle 1 ref=MSB-1-")
         assert lines[1].startswith(f"bundle: {out} (")
         assert "before sending" in lines[2]
 
@@ -355,7 +355,7 @@ class TestStackDown:
         proc, out = _collect(tmp_path, STUB_CONTAINER_IDS="", STUB_BACKEND_ID="")
         assert proc.returncode == 0, proc.stderr
         lines = proc.stdout.strip().splitlines()
-        assert lines[0].startswith("modulo support bundle 1 ref=MSB-1-")
+        assert lines[0].startswith("farna-control support bundle 1 ref=MSB-1-")
         assert lines[1].startswith(f"bundle: {out} (")
         assert lines[2] == ("Log tails were withheld because redaction via farna.support.bundle was unavailable (3 service(s)).")
         assert "before sending" in lines[3]
@@ -513,8 +513,8 @@ class TestLogRedaction:
 MODULE_JSON_PAYLOAD: dict[str, object] = {
     "bundle_format_version": 7,
     "ref": "MSB-7-20260101T000000Z-deadbeef",
-    "ref_line": "modulo support bundle 7 ref=MSB-7-20260101T000000Z-deadbeef",
-    "bundle_path": "/tmp/modulo-support.zip",
+    "ref_line": "farna-control support bundle 7 ref=MSB-7-20260101T000000Z-deadbeef",
+    "bundle_path": "/tmp/farna-control-support.zip",
     "members": [{"name": "version.txt", "bytes": 21}],
     "bytes": 21,
     "redaction": {"exact": 1, "structural": 0, "patterns": 2},
@@ -527,7 +527,7 @@ def _app_bundle(tmp_path: Path, *, format_version: int = 7) -> Path:
     """The zip the in-container module would produce (FAR-2305 contract)."""
     path = tmp_path / "module-bundle.zip"
     with zipfile.ZipFile(path, "w") as zf:
-        zf.writestr("MANIFEST.txt", f"Modulo support bundle\nbundle_format_version: {format_version}\n")
+        zf.writestr("MANIFEST.txt", f"farna-control support bundle\nbundle_format_version: {format_version}\n")
         zf.writestr("report.json", json.dumps({"bundle_format_version": format_version, "members": []}))
         zf.writestr("version.txt", "modulo version: 9.9.9\n")
         zf.writestr("logs/backend.log.tail", "app log tail\n")
@@ -562,7 +562,7 @@ class TestAppMerge:
             "truncated_log_members",
         }
         assert str(MODULE_JSON_PAYLOAD["ref"]).startswith("MSB-7-")
-        assert MODULE_JSON_PAYLOAD["ref_line"] == (f"modulo support bundle 7 ref={MODULE_JSON_PAYLOAD['ref']}")
+        assert MODULE_JSON_PAYLOAD["ref_line"] == (f"farna-control support bundle 7 ref={MODULE_JSON_PAYLOAD['ref']}")
 
     def test_composite_ref_is_the_module_ref_when_the_app_half_is_present(self, tmp_path: Path) -> None:
         proc, out = self._run_with_app(tmp_path)
@@ -595,7 +595,7 @@ class TestAppMerge:
     def test_module_ref_line_and_format_version_win(self, tmp_path: Path) -> None:
         proc, out = self._run_with_app(tmp_path)
         assert proc.returncode == 0, proc.stderr
-        assert proc.stdout.splitlines()[0] == "modulo support bundle 7 ref=MSB-7-20260101T000000Z-deadbeef"
+        assert proc.stdout.splitlines()[0] == "farna-control support bundle 7 ref=MSB-7-20260101T000000Z-deadbeef"
         report = json.loads(_member_text(out, "report.json"))
         assert report["bundle_format_version"] == 7
         assert report["app_bundle"]["collected"] is True

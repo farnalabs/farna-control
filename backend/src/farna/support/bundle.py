@@ -317,7 +317,7 @@ def generate_ref(version: int = BUNDLE_FORMAT_VERSION) -> str:
 
 def ref_line(ref: str, version: int = BUNDLE_FORMAT_VERSION) -> str:
     """The single pastable line a user quotes when sending a bundle."""
-    return f"modulo support bundle {version} ref={ref}"
+    return f"farna-control support bundle {version} ref={ref}"
 
 
 def summary_lines(result: BundleResult) -> list[str]:
@@ -903,7 +903,7 @@ def _render_report(
         "reference": bundle_reference(),
         "ref": ref,
         "generated_at": datetime.now(UTC).isoformat(),
-        "generated_by": "modulo support bundle",
+        "generated_by": "farna-control support bundle",
         "redacted_marker": REDACTED,
         "members": members,
         "redaction": dict(redaction_counts),
@@ -927,7 +927,7 @@ def _render_manifest(
     withheld: Sequence[Mapping[str, Any]] = (),
 ) -> str:
     lines = [
-        "modulo support bundle",
+        "farna-control support bundle",
         f"bundle_format_version: {BUNDLE_FORMAT_VERSION}",
         f"reference: {bundle_reference()}",
         f"ref: {ref}",
