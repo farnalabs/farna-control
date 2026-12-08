@@ -45,7 +45,7 @@ payload = {
     "tier": "team",
     "features": ["team_rbac", "sso", "audit_viewer"],
     "expires_at": "2027-11-24T00:00:00+00:00",   # timezone-aware, in the future
-    "org_id": "<org uuid, or a stable id you assign>",
+    "org_id": "",                                 # empty = instance-wide, or one organisation's uuid
     "renewal_mode": "manual",                     # "auto" or "manual"
     "term": 12,                                   # months, the unit expires_at derives from
     "licence_id": "<opaque stable id for this licence>",

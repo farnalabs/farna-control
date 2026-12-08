@@ -181,6 +181,10 @@
       <p v-else class="text-sm text-muted-foreground">
         {{ $t('views.SettingsLicenseView.preview_unreadable') }}
       </p>
+      <!-- The dialog is modal and stays open on failure, so the page's own error line is hidden behind it. -->
+      <p v-if="licenceError" data-testid="licence-apply-error" class="mt-3 text-sm text-destructive" role="alert">
+        {{ licenceError }}
+      </p>
     </FormDialog>
 
     <FormDialog

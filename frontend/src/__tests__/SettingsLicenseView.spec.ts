@@ -335,6 +335,29 @@ describe('SettingsLicenseView', () => {
     expect(description).not.toContain('requires a server restart')
   })
 
+  it('shows why the server refused a key inside the still-open apply dialog (FAR-3073)', async () => {
+    const { api } = await import('../lib/api/client')
+    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam)
+    const detail = 'This license key was issued for a different organisation'
+    ;(api.PUT as any).mockResolvedValue({
+      data: undefined,
+      error: { type: 'urn:problem:modulo:validation_error', title: 'Validation Error', status: 422, detail },
+    })
+
+    const wrapper = mount(SettingsLicenseView, {
+      global: { plugins: [createPinia()], stubs: { ...dialogStubObj, FormDialog: formDialogStub } },
+    })
+    await nextTick(); await nextTick(); await nextTick()
+
+    await wrapper.find('textarea').setValue('other-org-key')
+    await wrapper.find('[data-testid="license-apply-btn"]').trigger('click')
+    await nextTick()
+    await wrapper.find('.formdialog-confirm').trigger('click')
+    await flushPromises(); await nextTick()
+
+    expect(wrapper.find('[data-testid="licence-apply-error"]').text()).toContain(detail)
+  })
+
   it('a principal without org.license.manage gets neither control section', async () => {
     const { api } = await import('../lib/api/client')
     mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam, [])

@@ -57,7 +57,7 @@ class TestCapLicenseArtefacts:
         assert validation.valid
         assert validation.license_data is not None
         assert validation.license_data.tier == "team"
-        assert validation.license_data.org_id
+        assert not validation.license_data.org_id
         for feature in TEAM_FEATURES:
             assert feature in validation.license_data.features
 

@@ -30,7 +30,8 @@ from farna.auth.jwt import AuthenticatedPrincipal
 from farna.auth.passwords import hash_password, validate_password_strength
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
-from farna.core.license import REASON_MALFORMED, LicenseValidation
+from farna.core.feature_flags import license_claims_org
+from farna.core.license import REASON_MALFORMED, REASON_ORG_MISMATCH, LicenseValidation
 from farna.core.seed_data.cost_components import seed_cost_components_for_org
 from farna.db.crud.account import create_account, get_account_by_email
 from farna.db.crud.org_membership import (
@@ -630,7 +631,7 @@ class _OrgLicenseProblemDetail(ProblemDetail):
 
 
 class InvalidOrgLicenseError(ProblemException):
-    """422 raised for an org licence key that cannot be verified (FAR-2099).
+    """422 raised for an org licence key that cannot be installed (FAR-2099).
 
     Subclasses ``ProblemException`` (itself an ``HTTPException``) so the route
     still RAISES on failure: the ``audited`` dependency derives the audit
@@ -663,6 +664,23 @@ def _verify_license_key(req: SetOrgLicenseRequest) -> Any:
     if not validation.valid or validation.license_data is None:
         raise InvalidOrgLicenseError(validation)
     return validation.license_data
+
+
+def _reject_other_org_license(data: Any, org: Organisation) -> None:
+    """Refuse a key the licence ladder would ignore for ``org`` (FAR-3073).
+
+    Storing it would report success while the organisation stays unlicensed.
+    """
+    if license_claims_org(data, org):
+        return
+    raise InvalidOrgLicenseError(
+        LicenseValidation(
+            valid=False,
+            error="This license key was issued for a different organisation, so it would have no effect on this one",
+            reason=REASON_ORG_MISMATCH,
+            hint="Ask a system administrator to install it as the instance-wide license (or set FARNA_CONTROL_LICENSE_KEY), or request a replacement key",
+        )
+    )
 
 
 @router.put(
@@ -708,6 +726,7 @@ async def admin_set_org_license(
             # so a nonexistent org with an invalid key returns 404 (not 422) and
             # preserves the prior API contract (FAR #1798 regression).
             d = _verify_license_key(req)
+            _reject_other_org_license(d, org)
 
             # FAR-1832: patch ONLY the ``license_key`` key — sibling settings
             # survive by jsonb composition, never by re-writing a stale blob.
