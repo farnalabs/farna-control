@@ -45,13 +45,13 @@ access — farna_control_app is NOBYPASSRLS.
 from __future__ import annotations
 
 import logging
-import os
 import time
 from typing import Any, Literal
 
 from aiohttp import ClientTimeout
 from sqlalchemy.exc import SQLAlchemyError
 
+from farna.core.bundled_runner.engine_boundary import DockerEngineBoundary, resolve_docker_host
 from farna.db.bundled_runner_template import is_placeholder_bundled_runner_image_ref
 
 _log = logging.getLogger(__name__)
@@ -159,13 +159,6 @@ class EngineProbeOutcome:
         self.error = error
 
 
-def _resolve_docker_host() -> str | None:
-    # Same endpoint chain as the provider + reconciler: FARNA_CONTROL_DOCKER_HOST
-    # first (the filtered socket-proxy), then DOCKER_HOST, else None (the
-    # engine's local socket).
-    return os.environ.get("FARNA_CONTROL_DOCKER_HOST") or os.environ.get("DOCKER_HOST")
-
-
 def docker_engine_configured() -> bool:
     """True when this deployment has a Docker engine endpoint it could reach.
 
@@ -191,28 +184,19 @@ def docker_engine_configured() -> bool:
     return docker_endpoint_skip_reason() is None
 
 
-class _EngineBoundary:
-    """Docker engine boundary for the probe (aiodocker, same env resolution)."""
+class _EngineBoundary(DockerEngineBoundary):
+    """Docker engine boundary for the probe (aiodocker, same env resolution).
 
-    def __init__(self, docker_host: str | None) -> None:
-        self._docker_host = docker_host
-        self._client: Any = None
+    The shared :class:`~farna.core.bundled_runner.engine_boundary.DockerEngineBoundary`
+    owns the client lifecycle; only the client timeout differs. Bounded timeouts
+    (qa F10): without one a hung socket-proxy stalls the inspect until the SAQ
+    job timeout (120s) kills the whole tick — every org's row then ages toward
+    "stale" with no recorded transition. A bounded client turns the hang into a
+    recorded unreachable (with a real transition alert) in ≤10s, comfortably
+    under the job timeout.
+    """
 
-    def _get_client(self) -> Any:
-        if self._client is None:
-            import aiodocker
-
-            # Bounded timeouts (qa F10): without one a hung socket-proxy
-            # stalls the inspect until the SAQ job timeout (120s) kills the
-            # whole tick — every org's row then ages toward "stale" with no
-            # recorded transition. A bounded client turns the hang into a
-            # recorded unreachable (with a real transition alert) in ≤10s,
-            # comfortably under the job timeout.
-            self._client = aiodocker.Docker(
-                url=self._docker_host,
-                timeout=ClientTimeout(total=10, connect=5),
-            )
-        return self._client
+    _client_timeout = ClientTimeout(total=10, connect=5)
 
     async def probe_engine(self) -> EngineProbeOutcome:
         """Ping the engine + read ``/info`` (CPU count + total memory)."""
@@ -258,13 +242,6 @@ class _EngineBoundary:
                 scrub_url_credentials(str(exc)),
             )
             return None
-
-    async def close(self) -> None:
-        if self._client is not None:
-            try:
-                await self._client.close()
-            finally:
-                self._client = None
 
 
 def aggregate_image_presence(states: list[bool | None]) -> bool | None:
@@ -524,7 +501,7 @@ async def run_runner_health_probe(
     from farna.db.crud.runner_probe import PROBE_RETENTION_SECONDS, prune_stale_runner_probe_rows
 
     identity = machine_id or deployment_identity()
-    boundary = engine_boundary or _EngineBoundary(_resolve_docker_host())
+    boundary = engine_boundary or _EngineBoundary(resolve_docker_host())
     first_infra_error: SQLAlchemyError | None = None
     try:
         started = time.monotonic()

@@ -190,6 +190,11 @@ def _install_boot_mocks(monkeypatch: pytest.MonkeyPatch, order: list[str], *, mo
     monkeypatch.setattr(supervisor_mod, "knobs_from_env", lambda: supervisor_mod.SupervisorKnobs(tick_seconds=1000.0))
     monkeypatch.setattr(supervisor_mod, "_default_spawner", lambda argv, env: FakeProc())
 
+    # FAR-3050: the boot ensures the Bundled Runner workspace network exists.
+    # Recorded (not executed) here so the boot-order assertion stays
+    # deterministic and no unit test touches a real Docker engine.
+    monkeypatch.setattr(entry_module, "_ensure_runner_workspace_network", lambda: order.append("runner-network"))
+
     def recorded_secrets(path: Path) -> secrets_file_module.LauncherSecrets:
         order.append("secrets")
         return secrets_file_module.LauncherSecrets(postgres_password="pg-pass", redis_password="redis-pass", state_hmac_key=bytes(range(32)))
@@ -305,6 +310,7 @@ def test_boot_order_smoke_with_mocked_children(monkeypatch: pytest.MonkeyPatch, 
         "db-env",
         "settings",
         "saq",
+        "runner-network",
         "serve",
         "lock-released",
     ]
@@ -530,6 +536,8 @@ def _install_degrade_mocks(monkeypatch: pytest.MonkeyPatch) -> None:
         ),
     )
     monkeypatch.setattr(entry_module, "_add_saq_children", lambda supervisor, settings, composed: None)
+    # FAR-3050: never touch a real Docker engine from a unit test.
+    monkeypatch.setattr(entry_module, "_ensure_runner_workspace_network", lambda: None)
 
 
 def test_degraded_boot_exits_nonzero_with_status_hint(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -2703,3 +2711,24 @@ def test_serve_api_without_ready_fd_or_callback_wires_nothing(monkeypatch: pytes
     entry_module._serve_api("127.0.0.1", 18000, stop_event, force_exit, ready_fd=None)
 
     assert installed == []
+
+
+def test_boot_ensure_delegates_to_the_workspace_network_ensure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-3050: the launcher boot seam is a thin call into the core ensure.
+
+    The boot-order test records the seam; this pins that the seam actually
+    performs the ensure (a no-op stub would leave a native install without the
+    workspace network, which is the bug).
+    """
+    import farna.core.bundled_runner.workspace_network as workspace_network_module
+
+    calls: list[str] = []
+    monkeypatch.setattr(
+        workspace_network_module,
+        "ensure_workspace_network_at_boot",
+        lambda: calls.append("ensure"),
+    )
+
+    entry_module._ensure_runner_workspace_network()
+
+    assert calls == ["ensure"]
