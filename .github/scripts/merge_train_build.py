@@ -39,6 +39,16 @@ commit. Two things make that true:
   onto the train base" (FAR-3041 had downgraded those two cases to advisory
   only to unblock that deadlock; this re-enables them now the cause is fixed).
 
+  FAR-3068 makes every composition path run under the merge-bot committer
+  identity (`merge_squash`). `git merge --squash` needs a committer identity for
+  a NON-fast-forward merge but not for a fast-forward one, so a checkout with no
+  configured identity refused every PR whose branch had diverged from main while
+  accepting a fast-forwardable one - and the build job's `Configure git` step hid
+  it because only the merge job's pre-merge gate ran without an identity. The
+  gate now reproduces the build for every admitted PR, and a failed git command
+  echoes its captured stderr/stdout instead of being swallowed behind a generic
+  refusal message.
+
 Exit code: 0 when the branch is ready to validate, 1 when the build failed. The
 state file is written on BOTH the success and the failure path so the merge job
 can triage a failed build.
@@ -79,11 +89,88 @@ def resolve_within(raw_path: str, bases: Sequence[Path]) -> Path:
     raise SystemExit(f"::error::refusing path {raw_path!r}: outside {allowed}")
 
 
-def git(*args: str, cwd: str | None = None, check: bool = False) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=check)
+def _bot_identity() -> tuple[str, str]:
+    """The merge-bot (name, email), read from the workflow-level env.
+
+    ``MERGE_BOT_GIT_NAME`` / ``MERGE_BOT_GIT_EMAIL`` are defined once in
+    merge-queue.yml; the fallbacks keep local/test runs working when unset.
+    """
+    return (
+        os.environ.get("MERGE_BOT_GIT_NAME", "modulo-merge-bot"),
+        os.environ.get("MERGE_BOT_GIT_EMAIL", "bot@modulo.run"),
+    )
 
 
-def run(argv: list[str], cwd: str, timeout: int = 1800) -> subprocess.CompletedProcess:
+def _identity_env() -> dict[str, str]:
+    """The environment for a git call that must not depend on the checkout's config.
+
+    FAR-3068: ``git merge --squash`` of a NON-fast-forward merge needs a
+    committer identity (git prepares the squash message via
+    ``git_committer_info``) while a fast-forward merge does not. So a checkout
+    with no ``user.name``/``user.email`` refuses every PR that has diverged from
+    main and accepts one that is still fast-forwardable - which is exactly the
+    split the merge job's pre-merge gate showed (four diverged PRs refused, one
+    fast-forwardable PR passed), because only the build job runs a
+    ``Configure git`` step. Supplying the identity in the environment makes every
+    composition path identical and independent of ambient git config.
+    """
+    name, email = _bot_identity()
+    return {**os.environ, "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email}
+
+
+def _report_git_failure(args: Sequence[str], proc: subprocess.CompletedProcess[str], *, as_error: bool) -> None:
+    """Echo a failed git command and its captured output into the job log.
+
+    FAR-3068: the pre-merge gate reported "PR #N no longer composes onto the
+    train base" for four runs while the real cause (a missing committer
+    identity) sat in a captured-and-discarded stderr. Nothing that fails is
+    silent now.
+    """
+    header = f"git {' '.join(args)} failed with exit code {proc.returncode}"
+    print(f"::error::{header}" if as_error else header)
+    for label, text in (("stderr", proc.stderr), ("stdout", proc.stdout)):
+        for line in (text or "").splitlines():
+            print(f"  {label}: {line}")
+
+
+def _git_failure_detail(proc: subprocess.CompletedProcess[str]) -> str:
+    """One-line summary of a failed git call: its stderr, else its stdout."""
+    text = (proc.stderr or "").strip() or (proc.stdout or "").strip()
+    return text.splitlines()[-1].strip() if text else ""
+
+
+def git(
+    *args: str,
+    cwd: str | None = None,
+    check: bool = False,
+    report: bool = False,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run git, capturing output.
+
+    ``report`` (and ``check``) echo the command and its captured stderr/stdout
+    when it exits non-zero. Probe calls whose non-zero exit is a legitimate
+    answer (``rev-parse --verify -q``, ``cat-file -e``, ``diff --cached
+    --quiet``, ``merge --abort``) leave ``report`` off so the log stays signal.
+    """
+    proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False, env=env)
+    if proc.returncode != 0 and (report or check):
+        _report_git_failure(args, proc, as_error=check)
+    if check and proc.returncode != 0:
+        raise subprocess.CalledProcessError(proc.returncode, ["git", *args], output=proc.stdout, stderr=proc.stderr)
+    return proc
+
+
+def merge_squash(ref: str, cwd: str) -> subprocess.CompletedProcess[str]:
+    """Squash-merge ``ref`` under the merge-bot identity.
+
+    The build and the pre-merge recompose both compose through this helper, so
+    the two sequences cannot drift apart again (FAR-3068).
+    """
+    return git("merge", "--squash", ref, cwd=cwd, report=True, env=_identity_env())
+
+
+def run(argv: list[str], cwd: str, timeout: int = 1800) -> subprocess.CompletedProcess[str]:
     return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False)
 
 
@@ -103,8 +190,7 @@ def commit_squash(message: str, cwd: str) -> None:
     # MERGE_BOT_GIT_EMAIL, defined once in merge-queue.yml) so the train commit
     # author matches the queue job. The fallbacks keep local/test runs working
     # when those variables are unset.
-    name = os.environ.get("MERGE_BOT_GIT_NAME", "modulo-merge-bot")
-    email = os.environ.get("MERGE_BOT_GIT_EMAIL", "bot@modulo.run")
+    name, email = _bot_identity()
     git(
         "-c",
         f"user.name={name}",
@@ -447,11 +533,13 @@ def rebuild_without(
         if git("rev-parse", "--verify", "-q", f"pr-{num}", cwd=repo_root).returncode != 0:
             conflicts.append({"number": num, "reason": "PR head unavailable during rebuild"})
             continue
-        merged = git("merge", "--squash", f"pr-{num}", cwd=repo_root)
+        merged = merge_squash(f"pr-{num}", repo_root)
         if merged.returncode != 0:
             git("merge", "--abort", cwd=repo_root)
             git("reset", "--hard", "HEAD", cwd=repo_root)
-            conflicts.append({"number": num, "reason": "merge conflict during rebuild"})
+            merge_detail = _git_failure_detail(merged)
+            reason = "merge conflict during rebuild"
+            conflicts.append({"number": num, "reason": f"{reason}: {merge_detail}" if merge_detail else reason})
             continue
         if git("diff", "--cached", "--quiet", cwd=repo_root).returncode == 0:
             # No staged change relative to the rebuilt branch (already present).
@@ -504,11 +592,13 @@ def _admit_prs(
             continue
 
         git("reset", "--hard", "HEAD", cwd=repo_root)
-        merged = git("merge", "--squash", f"pr-{num}", cwd=repo_root)
+        merged = merge_squash(f"pr-{num}", repo_root)
         if merged.returncode != 0:
             git("merge", "--abort", cwd=repo_root)
             git("reset", "--hard", "HEAD", cwd=repo_root)
-            state["excluded_prs"].append({"number": num, "reason": "merge conflict with main or an earlier PR"})
+            merge_detail = _git_failure_detail(merged)
+            reason = "merge conflict with main or an earlier PR"
+            state["excluded_prs"].append({"number": num, "reason": f"{reason}: {merge_detail}" if merge_detail else reason})
             continue
         if git("diff", "--cached", "--quiet", cwd=repo_root).returncode == 0:
             # Nothing to merge (content already present). This is NOT an
@@ -593,9 +683,12 @@ def _recompose_pinned_heads(repo_root: str, merged: list[int], heads: dict) -> s
         # committed tree before each squash so an earlier attempt cannot leave
         # staged state that a later merge trips over.
         git("reset", "--hard", "HEAD", cwd=repo_root)
-        if git("merge", "--squash", f"pr-{num}", cwd=repo_root).returncode != 0:
+        merge_proc = merge_squash(f"pr-{num}", repo_root)
+        if merge_proc.returncode != 0:
             git("merge", "--abort", cwd=repo_root)
-            return f"PR #{num} no longer composes onto the train base - the validated composition is not reproducible"
+            detail = _git_failure_detail(merge_proc)
+            suffix = f" ({detail})" if detail else ""
+            return f"PR #{num} no longer composes onto the train base - the validated composition is not reproducible{suffix}"
         if git("diff", "--cached", "--quiet", cwd=repo_root).returncode != 0:
             commit_squash(f"squash! Merge PR #{num}", repo_root)
     return ""
@@ -627,6 +720,12 @@ def verify_composed_tree(repo_root: str, state: dict, branch: str) -> tuple[bool
     longer composes onto the train base" even though the build composed it fine.
     Cleaning makes the recompose independent of the merge job's workspace state,
     so it reproduces exactly what the clean build checkout produced.
+
+    FAR-3068: every squash-merge goes through ``merge_squash``, which supplies
+    the merge-bot committer identity. Without it a non-fast-forward squash merge
+    is refused (``fatal: unable to auto-detect email address``) while a
+    fast-forwardable one succeeds, so the gate passed or failed on whether main
+    had moved since the PR branched rather than on the composition.
 
     Returns ``(ok, message)``.
     """

@@ -609,7 +609,7 @@ def _compose_build_style(work: Path, nums: list[int], train_branch: str) -> tupl
     for num in nums:
         sha = build._fetch_pr_head(str(work), num)
         build.git("reset", "--hard", "HEAD", cwd=str(work))
-        merged = build.git("merge", "--squash", f"pr-{num}", cwd=str(work))
+        merged = build.merge_squash(f"pr-{num}", str(work))
         assert merged.returncode == 0, merged.stderr
         if build.git("diff", "--cached", "--quiet", cwd=str(work)).returncode != 0:
             build.commit_squash(f"squash! Merge PR #{num}", str(work))
@@ -674,3 +674,169 @@ def test_pre_merge_gate_blocks_a_genuine_tree_mismatch(merge_repo) -> None:
 
     assert ok is False
     assert "differs from the validated train tree" in message
+
+
+# --- FAR-3068: compose under the merge-bot identity, and never swallow git ---
+
+
+def _commit_with_identity(repo: Path, message: str) -> None:
+    """Commit with an explicit identity, leaving NO identity configured in ``repo``.
+
+    The fixture needs commits but must not leave ``user.name``/``user.email``
+    behind: the regression under test is a checkout with no identity at all.
+    """
+    _run_git(
+        repo,
+        "-c",
+        "user.name=merge-train-test",
+        "-c",
+        "user.email=merge-train-test@example.invalid",
+        "commit",
+        "-q",
+        "-m",
+        message,
+    )
+
+
+@pytest.fixture
+def identityless_diverged_repo(tmp_path: Path, monkeypatch):
+    """A clone with NO git identity anywhere and a PR that diverged from main.
+
+    This is the FAR-3068 shape: the merge job runs no ``Configure git`` step, and
+    every admitted PR had branched before main's latest commits, so the
+    recompose's ``git merge --squash`` needed a committer identity it did not
+    have. The ambient global/system config is neutralised so the test cannot
+    borrow an identity from the machine running it.
+    """
+    empty_config = tmp_path / "empty.gitconfig"
+    empty_config.write_text("", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty_config))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    for key in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.delenv(key, raising=False)
+
+    origin = tmp_path / "origin.git"
+    _run_git(tmp_path, "init", "-q", "--bare", str(origin))
+    work = tmp_path / "work"
+    _run_git(tmp_path, "init", "-q", str(work))
+    _run_git(work, "remote", "add", "origin", str(origin))
+    _run_git(work, "symbolic-ref", "HEAD", "refs/heads/main")
+
+    (work / "base.txt").write_text("base\n", encoding="utf-8")
+    _run_git(work, "add", "base.txt")
+    _commit_with_identity(work, "base")
+    base_sha = _run_git(work, "rev-parse", "HEAD").stdout.strip()
+    _run_git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
+
+    # The PR branches from the base ...
+    _run_git(work, "checkout", "-q", "-B", "prbranch", base_sha)
+    (work / "pr1.txt").write_text("pr1\n", encoding="utf-8")
+    _run_git(work, "add", "pr1.txt")
+    _commit_with_identity(work, "PR #1")
+    _run_git(work, "push", "-q", "origin", "HEAD:refs/pull/1/head")
+
+    # ... and main moves on without it, so the squash merge is NOT a fast-forward.
+    _run_git(work, "checkout", "-q", "-B", "main", base_sha)
+    (work / "main-moved.txt").write_text("main moved\n", encoding="utf-8")
+    _run_git(work, "add", "main-moved.txt")
+    _commit_with_identity(work, "main moves on")
+    _run_git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
+
+    _run_git(work, "checkout", "-q", "--detach", base_sha)
+    return work, origin
+
+
+def test_merge_squash_carries_the_bot_identity(monkeypatch) -> None:
+    """Every squash merge runs under the merge-bot identity.
+
+    ``git merge --squash`` needs a committer identity for a NON-fast-forward
+    merge, so a composition path without one refuses a diverged PR while
+    accepting a fast-forwardable one. ``merge_squash`` is the single seam both
+    the build and the recompose compose through.
+    """
+    seen: dict = {}
+
+    def _fake(*args: str, **kwargs):
+        seen["args"] = args
+        seen["env"] = kwargs.get("env")
+        return subprocess.CompletedProcess(args=list(args), returncode=0, stdout="")
+
+    monkeypatch.setattr(build, "git", _fake)
+    monkeypatch.setenv("MERGE_BOT_GIT_NAME", "bot-name")
+    monkeypatch.setenv("MERGE_BOT_GIT_EMAIL", "bot@example.invalid")
+
+    build.merge_squash("pr-7", "/repo")
+
+    assert seen["args"] == ("merge", "--squash", "pr-7")
+    assert seen["env"]["GIT_COMMITTER_NAME"] == "bot-name"
+    assert seen["env"]["GIT_COMMITTER_EMAIL"] == "bot@example.invalid"
+
+
+def test_verify_composed_tree_surfaces_the_git_error_on_a_recompose_failure(monkeypatch) -> None:
+    """FAR-3068: a failed merge carries git's own stderr into the refusal message."""
+    base_double = _git_double({**_verify_responses(), ("merge", "--squash", "pr-10"): (128, "")})
+
+    def _fake(*args: str, **kwargs):
+        proc = base_double(*args, **kwargs)
+        if args[:3] == ("merge", "--squash", "pr-10"):
+            proc.stderr = "fatal: unable to auto-detect email address (got 'runner@host.(none)')"
+        return proc
+
+    monkeypatch.setattr(build, "git", _fake)
+
+    ok, message = build.verify_composed_tree("/repo", _verified_state(), "train-1")
+
+    assert ok is False
+    assert "no longer composes onto the train base" in message
+    assert "unable to auto-detect email address" in message
+
+
+def test_report_git_failure_echoes_the_command_and_its_captured_output(capsys) -> None:
+    """FAR-3068: the real git error is echoed into the job log, not swallowed."""
+    proc = subprocess.CompletedProcess(
+        args=["git", "merge", "--squash", "pr-10"],
+        returncode=128,
+        stdout="",
+        stderr="fatal: unable to auto-detect email address (got 'runner@host.(none)')",
+    )
+
+    build._report_git_failure(("merge", "--squash", "pr-10"), proc, as_error=False)
+
+    out = capsys.readouterr().out
+    assert "git merge --squash pr-10 failed with exit code 128" in out
+    assert "fatal: unable to auto-detect email address" in out
+
+
+def test_recompose_reproduces_a_diverged_pr_without_any_configured_identity(identityless_diverged_repo) -> None:
+    """FAR-3068: the gate composes a diverged PR in a checkout with no identity.
+
+    The merge job has no ``Configure git`` step, so the pre-merge gate ran
+    without a committer identity. ``git merge --squash`` needs one only for a
+    non-fast-forward merge, so the gate refused every PR that had diverged from
+    main - reporting it as "no longer composes" - while accepting a
+    fast-forwardable one. The gate must reproduce the build for this shape.
+    """
+    work, _origin = identityless_diverged_repo
+
+    # Mirror the two jobs: the build runs a `Configure git` step, the merge job
+    # does not. Compose with a local identity, then remove it so only the gate is
+    # exercised without one.
+    build.git("config", "user.name", "build-bot", cwd=str(work))
+    build.git("config", "user.email", "build-bot@example.invalid", cwd=str(work))
+    state, build_tree = _compose_build_style(work, [1], "train-1")
+    build.git("config", "--unset", "user.name", cwd=str(work))
+    build.git("config", "--unset", "user.email", cwd=str(work))
+
+    # Precondition: this checkout really has no committer identity to fall back
+    # on, so the test cannot pass by borrowing the machine's git config.
+    assert build.git("var", "GIT_COMMITTER_IDENT", cwd=str(work)).returncode != 0
+
+    # And the composition really is a non-fast-forward merge.
+    merge_base = build.git("merge-base", "pr-1", build.ORIGIN_MAIN, cwd=str(work)).stdout.strip()
+    assert merge_base != state["base_sha"]
+
+    ok, message = build.verify_composed_tree(str(work), state, "train-1")
+
+    assert ok is True
+    assert "equals the validated train tree" in message
+    assert build_tree in message
