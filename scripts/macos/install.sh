@@ -171,8 +171,66 @@ TARGET="$INSTALL_ROOT/FarnaControl.app"
 # The installed launcher mirrors the mounted one; derive it from LAUNCHER so the
 # retired product name stays out of this file (brand-consistency gate).
 INSTALLED_LAUNCHER="$TARGET${LAUNCHER#"$APP"}"
+# The installed bundle root mirrors the launcher shim's own layout expression
+# ("<Contents>/Resources/bundle"); the pre-upgrade snapshot uses it only to
+# reach the bundle's own pg_dump, never a hard-coded binary path.
+INSTALLED_BUNDLE="$TARGET/Contents/Resources/bundle"
 PLIST="$HOME/Library/LaunchAgents/dev.farna.control.launcher.plist"
 LAUNCHD_LABEL="dev.farna.control.launcher"
+DATA_DIR="${FARNA_CONTROL_DATA_DIR:-$DEFAULT_INSTALL_ROOT/data}"
+# FAR-3040: an in-place bundle swap must take a pre-upgrade database snapshot
+# BEFORE the service is stopped and the app replaced, exactly as the Linux
+# installer enforces (ADR 031 Decision 7; docs/upgrade-process.md). The dump
+# runs through the INSTALLED launcher's own `backup` command, so the snapshot
+# layout, its completeness proof and the restore command are the ones
+# `farna-control restore` already understands - this installer never
+# reimplements pg_dump. Any failure aborts here, BEFORE anything is stopped or
+# replaced, so the existing install is untouched and the new bundle never runs
+# a migration without a recovery point.
+# BEGIN pre_upgrade_snapshot
+UPGRADE_SNAPSHOT_PATH=""
+pre_upgrade_snapshot() {
+  if [[ ! -f "$DATA_DIR/pgdata/PG_VERSION" ]]; then
+    # Installed but never started (or a fresh install): the launchd stack has
+    # not created its bundled PostgreSQL cluster yet, so there is no database
+    # and no recovery point to take. Skipping is correct - the first start
+    # after the upgrade initialises the database from scratch - and is
+    # reported rather than failing the install.
+    printf 'pre-upgrade snapshot: skipped - no database yet (%s/pgdata has no PG_VERSION).\n' "$DATA_DIR"
+    printf '  The app has not completed its first start, so there is nothing to dump and no migration can lose data.\n'
+    return 0
+  fi
+  if [[ ! -x "$INSTALLED_LAUNCHER" ]]; then
+    printf 'ERROR: cannot take the pre-upgrade database snapshot: a database exists in %s but the installed launcher is missing: %s\n' "$DATA_DIR" "$INSTALLED_LAUNCHER" >&2
+    printf '       the upgrade is ABORTED; nothing was stopped or replaced.\n' >&2
+    exit 1
+  fi
+  local snapshot_dir
+  snapshot_dir="$INSTALL_ROOT/backups/pre-upgrade-snapshot-$(date +%Y%m%d-%H%M%S)"
+  mkdir -p "$INSTALL_ROOT/backups"
+  printf 'pre-upgrade snapshot: dumping the database to %s (the service may keep running)...\n' "$snapshot_dir"
+  # The installed launcher's `backup` command shells out to the bundled
+  # pg_dump. The launcher shim puts the bundle's own bin directories on PATH;
+  # prepend the same directories here, derived from the installed bundle, so an
+  # older installed launcher that predates that PATH export still finds its
+  # pg_dump without any hard-coded binary path.
+  if ! PATH="$INSTALLED_BUNDLE/runtime/bin:$INSTALLED_BUNDLE/pg/bin:$INSTALLED_BUNDLE/redis:$PATH" \
+      "$INSTALLED_LAUNCHER" backup --data-dir "$DATA_DIR" --output-dir "$snapshot_dir"; then
+    printf 'ERROR: the pre-upgrade database snapshot FAILED; the upgrade is ABORTED.\n' >&2
+    printf '       Nothing was stopped or replaced - the running service and the installed app are untouched.\n' >&2
+    printf '       The bundled database must be running to dump it: start the app (open it, or load its LaunchAgent), then re-run this installer. A database is never migrated without a recovery point.\n' >&2
+    exit 1
+  fi
+  if [[ ! -f "$snapshot_dir/backup-info.json" ]]; then
+    printf 'ERROR: the pre-upgrade backup exited 0 but wrote no backup-info.json in %s; the upgrade is ABORTED and nothing was replaced.\n' "$snapshot_dir" >&2
+    exit 1
+  fi
+  UPGRADE_SNAPSHOT_PATH="$snapshot_dir"
+  printf 'Pre-upgrade snapshot taken: %s\n' "$UPGRADE_SNAPSHOT_PATH"
+  printf '  Restore from it later with:\n    "%s" restore "%s" --data-dir "%s" --yes\n' "$INSTALLED_LAUNCHER" "$UPGRADE_SNAPSHOT_PATH" "$DATA_DIR"
+}
+pre_upgrade_snapshot
+# END pre_upgrade_snapshot
 # Replacing a RUNNING bundle with ditto fails ("Operation not permitted") and
 # can leave a half-written, unsigned bundle while the old process keeps
 # running. Boot the LaunchAgent out FIRST, then wait (bounded to 30s) until
@@ -192,10 +250,6 @@ if [[ "$agent_stopped" -ne 1 ]]; then
   echo "       /bin/launchctl bootout gui/$(id -u)/$LAUNCHD_LABEL" >&2
   exit 1
 fi
-# FAR-3040: an atomic in-place binary swap must eventually take a pre-upgrade
-# database snapshot like the Linux installer; that gap is tracked separately and
-# is NOT implemented here.
-#
 # Stage the mounted app beside the install target and prove the copy's seal
 # BEFORE touching the working bundle. A future same-name upgrade must never
 # destroy the only working install when the copy or codesign verify fails.
@@ -248,7 +302,6 @@ env -u PYTHONPATH -u PYTHONHOME \
   "$TARGET/Contents/Resources/bundle/runtime/bin/python3" -B \
   -c 'import farna.launcher.supervisor'
 mkdir -p "$HOME/Library/LaunchAgents"
-DATA_DIR="${FARNA_CONTROL_DATA_DIR:-$DEFAULT_INSTALL_ROOT/data}"
 
 configure_product_analytics() {
   # Ask ONCE (first run, interactive terminal) whether to send anonymous
