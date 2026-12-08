@@ -647,6 +647,15 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
         # from a genuine transient node cancellation and skip the pending-reset.
         self._stall_requested: asyncio.Event | None = None
         self._superseded: asyncio.Event | None = None
+        # FAR-3052: the DISPATCHER's verdict on whether it will re-process this
+        # attempt (SAQ's ``retries > attempts``). Every retry this executor
+        # grants is honoured by that re-processing — the re-raise makes SAQ
+        # re-run the job, which re-claims the ``pending`` row. The job boundary
+        # (``saq_worker.execute_run``) is the only place that can observe the
+        # budget, so it publishes it here before executing. ``None`` = no
+        # verdict (an executor driven outside a SAQ job) and keeps the
+        # pre-FAR-3052 behaviour: the retry is granted.
+        self.transport_retry_available: bool | None = None
         # HITL-awaiting notifier seam (team-hitl-gates Known Gap, 2026-08-16):
         # inject the Notifier so the run lifecycle can dispatch the
         # ``hitl_awaiting`` webhook/in-app notification. Injected by the SAQ

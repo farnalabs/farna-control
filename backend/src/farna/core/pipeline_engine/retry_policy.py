@@ -405,6 +405,7 @@ def can_retry_after_policy(
     script_retry_probe_ok: bool,
     *,
     attempt_consumed_budget: bool = False,
+    transport_retry_available: bool | None = None,
 ) -> bool:
     """Can the retry_policy re-dispatch this run (FAR-136 / FAR-296 Phase 2)?
 
@@ -412,7 +413,19 @@ def can_retry_after_policy(
     that just finished already spent the graph's whole node-budget allowance —
     an over-budget task, whose retry is a guaranteed repeat. False by default
     so every caller that has not been taught the guard keeps today's behaviour.
+
+    ``transport_retry_available`` (FAR-3052) is the DISPATCHER's own verdict on
+    whether it will re-process this attempt after the current one. The
+    re-dispatch mechanism for this path is the SAQ job retry (fenced
+    pending-reset + ``RunRetryPolicyError`` re-raise), so granting it when no
+    re-processing will follow leaves the run ``pending`` with its error code
+    cleared and no owner until the reconcile backstop. ``False`` therefore
+    refuses the re-dispatch and lets the caller keep its terminal outcome;
+    ``None`` (unknown — every caller that has not supplied the verdict) keeps
+    today's behaviour exactly.
     """
+    if transport_retry_available is False:
+        return False
     return execution_attempt_count <= retry_budget and not superseded and script_retry_probe_ok and not attempt_consumed_budget
 
 
@@ -556,6 +569,9 @@ class _RetryPolicyRequest:
     read_retry_attempt_state_fn: Any
     graph_has_script_mode_fn: Any
     node_timeouts: Any
+    #: FAR-3052: the dispatcher's own verdict on whether it will re-process this
+    #: attempt (``None`` = unknown, which preserves the pre-FAR-3052 behaviour).
+    transport_retry_available: bool | None = None
 
 
 async def maybe_retry_after_policy(
@@ -636,8 +652,31 @@ async def maybe_retry_after_policy(
         superseded,
         script_retry_probe_ok,
         attempt_consumed_budget=attempt_consumed_budget,
+        transport_retry_available=request.transport_retry_available,
     )
     attempt_cap_reached = _attempt_cap_reached(attempt_cap, execution_attempt_count)
+    if request.transport_retry_available is False and can_retry_after_policy(
+        execution_attempt_count,
+        retry_budget,
+        superseded,
+        script_retry_probe_ok,
+        attempt_consumed_budget=attempt_consumed_budget,
+    ):
+        # FAR-3052: the ONLY reason this re-dispatch was refused is that the
+        # dispatcher has no further attempt for this job. Say so — otherwise the
+        # run ends terminally with no trace of why the policy budget went
+        # unspent (the same silent-no-follow-up class this guard exists to
+        # remove).
+        _log.warning(
+            "pipeline.retry_policy_transport_exhausted",
+            extra={
+                "run_id": str(request.run_id),
+                "status": request.final_status,
+                "error_code": request.error_code,
+                "attempt": execution_attempt_count,
+                "budget": retry_budget,
+            },
+        )
     if budget_permits and attempt_cap_reached:
         # Log ONLY when the cap is the BINDING reason — a run whose budget is
         # also spent is already covered by the budget-exhausted path above, and
@@ -1002,6 +1041,7 @@ def _can_fenced_requeue(
     *,
     failure_class_code: str | None = None,
     transient_retry: bool = False,
+    transport_retry_available: bool | None = None,
 ) -> bool:
     """Can a transient node failure be fenced back to ``pending`` for a retry?
 
@@ -1032,10 +1072,23 @@ def _can_fenced_requeue(
     a bit smuggled through the code string, so a plain-str round-trip can never
     silently disable it and it can never leak onto another class.
 
-    All three additions NARROW when the fence fires — they never weaken it: every
+    ``transport_retry_available`` (FAR-3052) is the DISPATCHER's own verdict
+    (the SAQ job's ``retryable``) on whether a RE-PROCESSING of this job follows
+    the current attempt. The fenced reset this gate authorises is only ever
+    honoured by that re-processing: the executor re-raises so the SAQ job retry
+    re-claims the ``pending`` row. When the dispatcher has already spent its
+    attempts the reset produces a run with its error code CLEARED and no owner —
+    it sits ``pending`` (invisible in the dashboard's terminal buckets) until
+    ``dispatcher_reconcile``'s re-enqueue leg, whose window is minutes. ``False``
+    therefore refuses the requeue so the caller keeps its terminal outcome;
+    ``None`` (unknown) preserves today's behaviour exactly.
+
+    All four additions NARROW when the fence fires — they never weaken it: every
     existing invariant (claim token, fencing, script lease, idempotency) still
     applies.
     """
+    if transport_retry_available is False:
+        return False
     if _is_non_retryable_error_code(error_code):
         return False
     if _attempt_cap_reached(

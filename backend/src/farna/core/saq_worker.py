@@ -487,6 +487,24 @@ async def execute_run(ctx: dict[str, Any], *, run_id: str, org_id: str, claim_to
         # Wire the tracker onto the executor so it can report phases during execute().
         setattr(executor, DISPATCH_TRACKER_ATTR, tracker)
 
+        # FAR-3052: publish the job's own retry verdict onto the executor. Every
+        # retry the executor grants (the transient fenced pending-reset and the
+        # run-level retry_policy re-dispatch) is honoured only by SAQ
+        # re-processing THIS job — the re-raise leads into the job retry, which
+        # re-claims the ``pending`` row. This call site is the one place that can
+        # see the transport budget (``retries`` vs ``attempts``), and a reset
+        # granted without it leaves the run ``pending`` with its error code
+        # cleared and no owner until the reconcile backstop (minutes later).
+        transport_retry_available = _job_will_retry(job)
+        _log.info(
+            "execute_run.transport_retry_verdict run=%s attempts=%s retries=%s available=%s",
+            run_id,
+            getattr(job, "attempts", None),
+            getattr(job, "retries", None),
+            transport_retry_available,
+        )
+        executor.transport_retry_available = transport_retry_available
+
         outcome = await run_executor_with_watchdog(
             aeng,
             run_id=run_id,
@@ -515,6 +533,37 @@ async def execute_run(ctx: dict[str, Any], *, run_id: str, org_id: str, claim_to
         if outcome.get("status") == "complete":
             await mark_complete(aeng, run_id, org_id, claim_token=claim_token)
         return outcome
+
+
+def _job_will_retry(job: Any) -> bool | None:
+    """Will SAQ re-process this job after the current attempt (FAR-3052)?
+
+    The authority on the transport retry budget, read from the job SAQ handed
+    the worker: ``Job.retryable`` is ``retries > attempts`` and the worker
+    increments ``attempts`` BEFORE processing, so during an attempt it answers
+    "is another attempt of THIS job coming" (pinned in
+    ``farna.core.retry_budget``'s docstring against ``saq==0.26.4``).
+
+    ``None`` means the job carries no readable budget (a direct or embedded
+    call, a test double). Callers must treat that as "no verdict" and keep the
+    previous behaviour — never as "no retry", because claiming no retry for an
+    unknown budget would terminalise runs the transport was still going to
+    re-execute.
+    """
+    if job is None:
+        return None
+    retryable = getattr(job, "retryable", None)
+    if isinstance(retryable, bool):
+        return retryable
+    retries = getattr(job, "retries", None)
+    attempts = getattr(job, "attempts", None)
+    # ``bool`` is an ``int`` subclass — exclude it so a flag never reads as a
+    # budget (``True > 0`` would answer "retry available" from a typo).
+    if isinstance(retries, bool) or isinstance(attempts, bool):
+        return None
+    if isinstance(retries, int) and isinstance(attempts, int):
+        return retries > attempts
+    return None
 
 
 async def _stamp_claim_token(job: Any, claim_token: str, rid: uuid.UUID) -> None:
