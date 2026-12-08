@@ -1,9 +1,12 @@
 """Signed release-manifest verification (FAR-675, ADR 031 Decision 3).
 
-Every bundle release ships a JSON release manifest covered by every shipped
-artifact (the bundle tarball plus the major bundled binaries: CPython runtime,
-PostgreSQL server/client, Redis server), each entry carrying a ``sha256`` and
-a ``version``. The manifest is signed with ed25519; the signature file
+Every bundle release ships a JSON release manifest whose entries each carry a
+``name``, a ``sha256`` and a ``version``. The published manifest names the
+release's downloads, side by side (bundle tarball, installers, compose
+archive). The bundle build job's own manifest names the tarball plus files
+inside it (PostgreSQL server/client, Redis server). A consumer holding only
+some of these must verify only what it holds. The manifest is signed with
+ed25519; the signature file
 (``RELEASE_MANIFEST.json.sig``) carries the signing key-id so the trust store
 can resolve the key:
 
@@ -295,7 +298,7 @@ def _resolve_bundle_artifact(root: Path, name: str) -> Path:
 
 
 def verify_artifacts(root: Path, manifest: ReleaseManifest) -> None:
-    """Verify every listed artifact's sha256 against the on-disk bundle.
+    """Verify every listed artifact's sha256 against the files under *root*.
 
     Runs AFTER signature verification (callers enforce that order): a
     signature over a manifest whose files do not match proves nothing about
