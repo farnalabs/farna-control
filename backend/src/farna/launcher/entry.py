@@ -487,6 +487,10 @@ def _run_foreground(
             _verify_bundled_binaries(effective_bin_dir)
             secrets = secrets_file.load_or_create(data_dir / SECRETS_FILENAME)
             launcher_state = _load_or_init_state(data_dir, secrets, state_module)
+            # FAR-3070: establish the Docker endpoint BEFORE the API serves and
+            # BEFORE the SAQ children spawn, so the in-process API (status probe
+            # + provider hub) and every child inherit ONE resolved endpoint.
+            _establish_docker_endpoint()
             pgdata = data_dir / PGDATA_DIRNAME
             reconcile_orphans(pgdata)
             if not (pgdata / PG_VERSION_FILE).exists():
@@ -586,6 +590,42 @@ def _degraded_callback(run_state: _RunState) -> Callable[[str], None]:
         run_state.serve_stop.set()
 
     return _on_degraded
+
+
+def _establish_docker_endpoint() -> None:
+    """Establish ``FARNA_CONTROL_DOCKER_HOST`` at boot from a LOCAL engine (FAR-3070).
+
+    A native install owns its local Docker engine, and the Bundled Runner is
+    part of what the operator installed. Without this step the status probe
+    resolved the local socket (so the Runners page read healthy) while
+    ``build_hub`` still required an explicit env endpoint and never registered
+    ``runner_docker`` — the fresh-install dispatch failure
+    ``SandboxDispatchUnboundError``. Resolving ONCE here and exporting the
+    result to the process environment makes the API (in-process) and every SAQ
+    child read the same endpoint the hub gates on.
+
+    CONSENT: this is an operator-level opt-in, not a silent capability grant.
+    The provider's env gate is unchanged — a runtime process with no endpoint
+    still never registers Docker — and the launcher only ever establishes a
+    LOCAL endpoint (unix socket, loopback TCP, Windows named pipe, or a local
+    Docker context). Those use the operator's own engine on this machine and
+    cross no privilege or network boundary. A REMOTE endpoint, or a remote
+    Docker context, is deliberately left unset so it still requires explicit
+    ``FARNA_CONTROL_DOCKER_HOST`` configuration and FAR-1038 TLS; the reason
+    (with remediation) is logged here. Never raises: a missing or unusable
+    engine must not stop the launcher booting Postgres, Redis and the API.
+    """
+    from farna.core.runtime_provider.docker_endpoint import establish_local_docker_endpoint
+
+    result = establish_local_docker_endpoint()
+    try:
+        if result.changed:
+            sys.stderr.write(f"launcher: Bundled Runner using {result.detail} (FARNA_CONTROL_DOCKER_HOST)\n")
+        elif result.unusable_reason is not None:
+            sys.stderr.write(f"launcher: Bundled Runner Docker endpoint unavailable: {result.unusable_reason}\n")
+        sys.stderr.flush()
+    except OSError:  # best-effort diagnostics: never fail a boot on a broken stderr
+        _log.debug("entry.docker_endpoint_announce_failed", exc_info=True)
 
 
 def _ensure_runner_workspace_network() -> None:

@@ -19,6 +19,11 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from farna.core.runtime_provider.docker_endpoint import (
+    DOCKER_ENDPOINT_ENV_VARS,
+    docker_endpoint_unusable_reason,
+    resolve_docker_host,
+)
 from farna.util import WorkspaceNetworkValidationError, validate_workspace_network
 
 _log = logging.getLogger(__name__)
@@ -71,8 +76,16 @@ class ProviderNotConfiguredError(RuntimeError):
     def __init__(self, provider_type: str, env_var: str | None = None) -> None:
         self.provider_type = provider_type
         self.env_var = env_var
-        if env_var and env_var in _DOCKER_ENV_VARS:
-            message = f"No runtime provider registered for provider_type '{provider_type}'. Set FARNA_CONTROL_DOCKER_HOST (or DOCKER_HOST) and restart to enable it, or choose a different provider type for the profile."
+        if env_var and env_var in DOCKER_ENDPOINT_ENV_VARS:
+            # FAR-3070: an endpoint IS configured but cannot be used (e.g. a
+            # remote TCP endpoint without TLS) is a different failure from "no
+            # endpoint configured" — surface the TLS remediation, not the
+            # misleading "set the variable" copy.
+            unusable = docker_endpoint_unusable_reason()
+            if unusable is not None:
+                message = f"No runtime provider registered for provider_type '{provider_type}'. {unusable}"
+            else:
+                message = f"No runtime provider registered for provider_type '{provider_type}'. Set FARNA_CONTROL_DOCKER_HOST (or DOCKER_HOST) and restart to enable it, or choose a different provider type for the profile."
         elif env_var:
             message = f"No runtime provider registered for provider_type '{provider_type}'. Set the {env_var} environment variable (and restart) to enable it, or choose a different provider type for the profile."
         else:
@@ -196,7 +209,11 @@ class BackendUnreachableError(RuntimeProviderError):
 # derive from these constants so the documented behaviour and the implemented
 # behaviour can never drift apart.
 
-_DOCKER_ENV_VARS: tuple[str, ...] = ("FARNA_CONTROL_DOCKER_HOST", "DOCKER_HOST")
+#: The explicit Docker endpoint env chain. Owned by
+#: :mod:`farna.core.runtime_provider.docker_endpoint` (FAR-3070) so the launcher,
+#: the status probe and this factory share one definition; kept as a local alias
+#: for the existing remediation mapping and tests.
+_DOCKER_ENV_VARS: tuple[str, ...] = DOCKER_ENDPOINT_ENV_VARS
 _E2B_ENV_VAR = "FARNA_CONTROL_E2B_API_KEY"
 _KUBERNETES_ENV_VAR = "FARNA_CONTROL_KUBERNETES_ENABLED"
 
@@ -878,6 +895,13 @@ def build_hub(max_local_concurrency: int = 2) -> RuntimeProviderHub:
     - ``runner_docker`` (aliases ``docker`` / ``local_docker``) — registered
       when ``FARNA_CONTROL_DOCKER_HOST`` or ``DOCKER_HOST`` is set.  An unrelated
       ``FARNA_CONTROL_RUNNER_*`` variable does NOT register Docker (FAR-996).
+      On a NATIVE install the launcher sets ``FARNA_CONTROL_DOCKER_HOST`` at
+      boot from a discovered LOCAL endpoint (unix socket / loopback / named
+      pipe), so the install itself is the operator opt-in and the in-process
+      API and every SAQ child share one endpoint. This factory's gate is
+      unchanged: a runtime process with no explicit endpoint never registers
+      Docker, and a REMOTE endpoint still requires explicit configuration plus
+      FAR-1038 TLS (see :mod:`farna.core.runtime_provider.docker_endpoint`).
     - ``kubernetes`` (alias ``k8s``) — registered when
       ``FARNA_CONTROL_KUBERNETES_ENABLED`` is set to an enabling value (any value
       except ``0``/``false``/``no``/``off``); operator opt-in = consent
@@ -910,7 +934,7 @@ def build_hub(max_local_concurrency: int = 2) -> RuntimeProviderHub:
         except ImportError:
             _log.warning("E2B dependency not installed; skipping E2B provider")
 
-    if any(os.environ.get(var) for var in _DOCKER_ENV_VARS):
+    if resolve_docker_host() is not None:
         try:
             from farna.core.runtime_provider.docker import DockerRuntimeProvider
 

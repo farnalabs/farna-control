@@ -223,6 +223,7 @@ guard (`test_overlay_matches_prod_proxy_config`).
 | Environment state | `runner_docker` registered? |
 |---|---|
 | `FARNA_CONTROL_DOCKER_HOST` or `DOCKER_HOST` set | YES |
+| Native launcher install with a discoverable LOCAL engine, no ambient env | YES – the launcher sets `FARNA_CONTROL_DOCKER_HOST` at boot from a unix socket / loopback / named pipe / local context (FAR-3070); a REMOTE context is not auto-established |
 | Only an unrelated `FARNA_CONTROL_RUNNER_*` variable set (e.g. `FARNA_CONTROL_RUNNER_MACHINE_ID`) | NO – it is not a registration signal (FAR-996); the runner overlay registers because it also sets `FARNA_CONTROL_DOCKER_HOST` |
 | No Docker endpoint set | NO – `runner_docker` does not register, regardless of anything else |
 

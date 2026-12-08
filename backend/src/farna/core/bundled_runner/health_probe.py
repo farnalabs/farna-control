@@ -160,7 +160,7 @@ class EngineProbeOutcome:
 
 
 def docker_engine_configured() -> bool:
-    """True when this deployment has a Docker engine endpoint it could reach.
+    """True when this process will actually register the Docker runtime provider.
 
     FAR-2239: a deployment with no engine at all (e.g. the Fly app: no
     ``FARNA_CONTROL_DOCKER_HOST``/``DOCKER_HOST`` and no local socket) is *not
@@ -168,20 +168,21 @@ def docker_engine_configured() -> bool:
     configured engine that is failing. The Runners page uses this to show a
     neutral "not available" state instead of a red "engine unreachable".
 
-    The answer must agree with the orphan sweep's engine-less decision, so it
-    delegates to :func:`runner_reconciler.docker_endpoint_skip_reason` rather
-    than re-implementing endpoint detection: that mirrors aiodocker's FULL host
-    resolution chain (``FARNA_CONTROL_DOCKER_HOST``/``DOCKER_HOST``, ``DOCKER_CONTEXT``
-    / ``~/.docker/config.json``, then the auto-detected local sockets checked
-    with ``is_socket()``). A weaker copy here would report "not configured" for
-    a deployment whose engine is reachable via a Docker context or an
-    alternative socket path, masking a healthy engine as unavailable.
+    FAR-3070: the status probe must answer the SAME question ``build_hub``
+    answers, or the UI reports a healthy engine the dispatcher cannot use (the
+    reported bug: status healthy, dispatch ``SandboxDispatchUnboundError``). So
+    this delegates to :func:`farna.core.runtime_provider.docker_endpoint.docker_provider_would_register`
+    — an explicit env endpoint that also passes the FAR-1038 TLS gate — rather
+    than the orphan sweep's broader "is any endpoint present" question. A
+    native install gets the env endpoint from the launcher at boot; a
+    configured-but-unusable endpoint (e.g. remote without TLS) reads here as
+    NOT configured, never healthy.
     """
     # Imported lazily to keep this module's import graph free of the
-    # reconciler's (it is only needed on the request path).
-    from farna.core.bundled_runner.runner_reconciler import docker_endpoint_skip_reason
+    # runtime-provider package (it is only needed on the request path).
+    from farna.core.runtime_provider.docker_endpoint import docker_provider_would_register
 
-    return docker_endpoint_skip_reason() is None
+    return docker_provider_would_register()
 
 
 class _EngineBoundary(DockerEngineBoundary):
