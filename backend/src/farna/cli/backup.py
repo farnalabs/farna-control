@@ -2252,20 +2252,31 @@ def _collation_versions_same_family(stored: str, detected: str) -> bool:
 def _check_collation_versions_sync(raw_url: str) -> None:
     """Refuse INCOMPATIBLE collation-version drift; warn and proceed on same-family drift.
 
-    The compose -> native path moves a cluster built against an alpine/musl
-    Postgres onto a Debian/glibc one: every text index built under the old
-    collation version may sort differently under the new one, which corrupts
-    index scans silently. Postgres records each collation's creation version
-    in ``pg_collation`` and refuses to notice until asked — ask, and:
+    A text index built under one collation version may sort differently under
+    another, which corrupts index scans silently. Postgres records the version
+    each collation was created under (``pg_collation.collversion``, and
+    ``pg_database.datcollversion`` for the database default collation, which
+    has no versioned ``pg_collation`` row) and does not compare it with the
+    library it is running against until asked — ask, and:
 
     * a DIFFERENT version family (musl -> glibc, or an unparsable version)
       is a HARD REFUSAL with the mismatch and the remediation named;
     * a compatible-but-older same-family version (glibc 2.28 -> 2.35) warns
       and proceeds.
+
+    Both recorded versions belong to the TARGET cluster (a plain SQL dump does
+    not carry the source's), so this detects a libc/ICU change under the
+    target since it was initialised.
     """
     if psycopg is None:
         return
-    query = "SELECT collname, collversion, pg_collversion() AS detected_version, collprovider FROM pg_collation WHERE collversion IS NOT NULL AND collversion <> pg_collversion()"
+    query = (
+        "SELECT collname::text, collversion, pg_collation_actual_version(oid), collprovider FROM pg_collation "
+        "WHERE collversion IS NOT NULL AND collversion <> pg_collation_actual_version(oid) "
+        "UNION ALL "
+        "SELECT 'default of database ' || datname, datcollversion, pg_database_collation_actual_version(oid), datlocprovider FROM pg_database "
+        "WHERE datname = current_database() AND datcollversion IS NOT NULL AND datcollversion <> pg_database_collation_actual_version(oid)"
+    )
     try:
         with _connect(raw_url) as conn, conn.cursor() as cur:
             cur.execute(query)

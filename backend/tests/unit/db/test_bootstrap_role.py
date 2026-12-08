@@ -36,6 +36,7 @@ from farna.db.bootstrap_role import (
     _grant_function_execute,
     _parse_password,
     _parse_role,
+    _return_checkpointer_tables_to_app_role,
     _table_exists,
     _validate_identifier,
     bootstrap_roles,
@@ -88,6 +89,7 @@ class _FakeConn:
         self.function_exists: bool = options.get("function_exists", True)
         self.lock_available: bool = options.get("lock_available", True)
         self.sql_hook: Any = options.get("sql_hook")
+        self.admin_owned_tables: list[str] = options.get("admin_owned_tables", [])
         self.executed: list[str] = []
         self.closed = False
 
@@ -129,6 +131,8 @@ class _FakeConn:
             return [{"column_name": c} for c in self.columns.get(table, set())]
         if "from information_schema.role_table_grants" in lowered:
             return [{"grantee": g} for g in self.table_update_grantees]
+        if "from pg_tables" in lowered:
+            return [{"tablename": t} for t in self.admin_owned_tables if t in args[0]]
         if "from pg_auth_members" in lowered:
             return [{"rolname": r} for r in self.privileged_memberships]
         return []
@@ -1156,3 +1160,33 @@ class TestMain:
         with patch("farna.db.bootstrap_role._bootstrap", new=_ok):
             main()
         assert "Role bootstrap complete" in caplog.text
+
+
+class TestReturnCheckpointerTablesToAppRole:
+    """A restore leaves the runtime checkpointer tables owned by the admin role."""
+
+    async def test_admin_owned_tables_are_transferred(self) -> None:
+        conn = _FakeConn(admin_owned_tables=["checkpoints", "checkpoint_blobs"])
+
+        await _return_checkpointer_tables_to_app_role(conn, "farna_control_app")
+
+        altered = [q for q in conn.executed if q.startswith("ALTER TABLE")]
+        assert altered == [
+            'ALTER TABLE public."checkpoints" OWNER TO "farna_control_app"',
+            'ALTER TABLE public."checkpoint_blobs" OWNER TO "farna_control_app"',
+        ]
+
+    async def test_nothing_is_altered_when_no_table_needs_it(self) -> None:
+        conn = _FakeConn()
+
+        await _return_checkpointer_tables_to_app_role(conn, "farna_control_app")
+
+        assert not [q for q in conn.executed if q.startswith("ALTER TABLE")]
+
+    async def test_hostile_role_name_is_refused_before_any_query(self) -> None:
+        conn = _FakeConn(admin_owned_tables=["checkpoints"])
+
+        with pytest.raises(ValueError, match="identifier"):
+            await _return_checkpointer_tables_to_app_role(conn, 'app"; DROP TABLE accounts; --')
+
+        assert not conn.executed
