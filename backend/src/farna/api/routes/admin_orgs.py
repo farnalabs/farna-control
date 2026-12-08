@@ -31,7 +31,7 @@ from farna.auth.passwords import hash_password, validate_password_strength
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
 from farna.core.feature_flags import license_claims_org
-from farna.core.license import REASON_MALFORMED, REASON_ORG_MISMATCH, LicenseValidation
+from farna.core.license import REASON_MALFORMED, LicenseValidation
 from farna.core.seed_data.cost_components import seed_cost_components_for_org
 from farna.db.crud.account import create_account, get_account_by_email
 from farna.db.crud.org_membership import (
@@ -64,6 +64,12 @@ _CODE_ADMIN_ORGS_ADMIN_GET_ORG_GUARDRAILS_KILL_SWITCH = "admin_orgs.admin_get_or
 
 
 _ALLOWED_ORG_ROLES = ("admin", "operator", "runner", "viewer")
+
+#: Response ``reason`` for an org licence upload whose key names a different
+#: organisation (FAR-3073). Local to this route's contract: the instance-wide
+#: install and ``FARNA_CONTROL_LICENSE_KEY`` never refuse on the claim, so this
+#: is not part of the shared ``farna.core.license`` REASON_* set.
+REASON_ORG_MISMATCH = "org_mismatch"
 
 _MSG_EMAIL_ACCOUNT_EXISTS = "EMAIL_ACCOUNT_EXISTS: An account with this email exists in another organisation. Password-based adoption is not allowed."
 

@@ -10,8 +10,7 @@ The payload is a JSON object with keys:
     tier          — "community" | "team"
     features      — list of feature flag names
     expires_at    — ISO 8601 expiration timestamp
-    org_id        — id of the one organisation an organisation-level install
-                    may license; empty means instance-wide
+    org_id        — organisation identifier
     renewal_mode  — "auto" | "manual" (FAR-2075; absent on older keys)
     term          — licence term in MONTHS (FAR-2075; absent on older keys)
     licence_id    — opaque stable identifier for this licence (FAR-2075)
@@ -368,8 +367,6 @@ REASON_SIGNATURE_MISMATCH = "signature_mismatch"
 REASON_ANCHOR_MISMATCH = "anchor_mismatch"
 REASON_DEV_ANCHOR_NOT_TRUSTED = "dev_anchor_not_trusted"
 REASON_EXPIRED = "expired"
-#: The key verifies, but its ``org_id`` claim names another organisation.
-REASON_ORG_MISMATCH = "org_mismatch"
 
 _ANCHOR_MISMATCH_HINT = "This deployment is verifying licences with the built-in development anchor, which cannot verify a production licence. Set FARNA_CONTROL_LICENSE_PUBLIC_KEY (or FARNA_CONTROL_LICENSE_PUBLIC_KEY) to the Ed25519 public key Farnalabs issued with your licence (anchor mismatch)."
 _SIGNATURE_MISMATCH_HINT = "The key was not signed by the authority this deployment trusts. If Farnalabs issued it, FARNA_CONTROL_LICENSE_PUBLIC_KEY does not match the signing keypair (anchor mismatch)."
