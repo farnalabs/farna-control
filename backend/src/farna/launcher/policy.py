@@ -56,6 +56,22 @@ TEARDOWN_PRIORITY_REDIS = 2
 DEGRADED_EXIT_CODE = 75
 # Bounded ring of persisted crash records (child, exit code, backtrace tail).
 DEGRADED_BACKTRACE_RING = 10
+# Exit code a supervised child uses for a fault that CANNOT clear by retrying —
+# today the only such case is the SAQ system worker finding its health port
+# (127.0.0.1:8081) already held by another process (FAR-3069).
+#
+# The distinction matters because the supervisor's crash cap converts five
+# retries of a NON-transient fault into TERMINAL degraded state: the whole
+# install then reports every component down, `degraded.json` is written, and a
+# plain restart refuses until an operator runs `start --clear-degraded`. A bind
+# collision reproduced across restarts is exactly that trap. A child exiting
+# with this code is therefore terminal FOR THAT CHILD for the rest of this
+# launcher's lifetime (never respawned, never fed into the crash window, never
+# degrading) and is recoverable on the next start once the holder is gone.
+# 76 = EX_PROTOCOL, unused elsewhere; the systemd unit's SuccessExitStatus
+# covers only DEGRADED_EXIT_CODE, so this code is a deliberate child outcome,
+# not a launcher exit.
+NON_TRANSIENT_CHILD_EXIT_CODE = 76
 # Post-upgrade degraded window (N = the crash-cap window): a degrade within
 # this many seconds of a recorded upgrade boot gets the refuse/restore
 # guidance attached to the degraded message (the upgrade machinery itself is
@@ -90,6 +106,7 @@ __all__ = [
     "DEGRADED_EXIT_CODE",
     "HEALTH_CHECK_INTERVAL",
     "HEALTH_CHECK_TIMEOUT",
+    "NON_TRANSIENT_CHILD_EXIT_CODE",
     "PG_FAST_SHUTDOWN_TIMEOUT",
     "RESTART_BACKOFF_INITIAL",
     "RESTART_BACKOFF_MAX",

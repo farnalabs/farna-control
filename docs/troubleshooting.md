@@ -267,6 +267,33 @@ logs; a pre-rename install keeps its existing `~/.local/share/modulo/data/`).
 Bundled servers bind NON-default high ports (write their ports
 down from `farna-control status --json` before firewall changes).
 
+### "did NOT stop cleanly" after `farna-control stop`
+
+`stop` reports success only once the launcher has released the data-dir lock
+AND every supervised child process is gone. If a child is still running after
+it was signalled, the command prints a message naming each surviving PID and
+exits non-zero instead of printing `Farna Control stopped`. That survivor still
+holds its port, so a plain `start` would collide with it.
+
+Follow the printed `kill -9 <pids>` line, re-run `farna-control stop` to
+confirm, then start. If it repeats, capture `farna-control logs app` (the
+launcher log records which child would not exit) and `farna-control support`.
+
+### The system worker cannot bind its health port
+
+The SAQ system worker serves its health UI on `127.0.0.1:8081` and owns the
+system crons. If another process already holds that port, the worker exits
+immediately with a message naming the holder (PID, and the command where the
+host can report it) instead of being retried. A held port is not transient, so
+it is not counted toward the crash budget: the install is not marked degraded,
+and a later `start` retries the worker normally.
+
+Stop the named process (commonly a surviving worker from an earlier unclean
+stop, or an unrelated service on 8081) and restart. Where no PID could be
+determined, find the holder with `lsof -nP -iTCP:8081 -sTCP:LISTEN` (macOS) or
+`ss -ltnp 'sport = :8081'` (Linux). `farna-control status` keeps reporting the
+stopped worker and its recorded cause until a start succeeds.
+
 ### Service removal when the binary was deleted
 
 If the bundle directory or the `current` symlink was deleted while a

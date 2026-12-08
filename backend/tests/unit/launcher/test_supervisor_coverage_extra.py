@@ -462,6 +462,11 @@ def deterministic_signal_group(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(supervisor_module.os, "kill", lambda _pid, _signum: None)
     monkeypatch.setattr(supervisor_module.os, "killpg", lambda _pgid, _signum: None, raising=False)
+    # Teardown also reaps the child's process DESCENDANTS (FAR-3069). A fake PID
+    # can resolve to a live process on a busy runner, so the process table is
+    # neutered for every fake-PID teardown test as well.
+    monkeypatch.setattr(supervisor_module, "_children_of", lambda _pid: [])
+    monkeypatch.setattr(supervisor_module, "read_proc_starttime", lambda _pid: None)
 
 
 def test_teardown_child_escalation_after_grace(deterministic_signal_group: None) -> None:

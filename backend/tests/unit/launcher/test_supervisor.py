@@ -81,6 +81,11 @@ def deterministic_signal_group(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(supervisor_module.os, "kill", lambda _pid, _signum: None)
     monkeypatch.setattr(supervisor_module.os, "killpg", lambda _pgid, _signum: None, raising=False)
+    # Teardown also reaps the child's process DESCENDANTS (FAR-3069). With a
+    # fake PID that could resolve to a live process on a busy runner, so the
+    # process table is neutered for these fake-PID tests too.
+    monkeypatch.setattr(supervisor_module, "_children_of", lambda _pid: [])
+    monkeypatch.setattr(supervisor_module, "read_proc_starttime", lambda _pid: None)
 
 
 class FakeClock:
@@ -821,11 +826,11 @@ def test_lock_records_holder_starttime_for_identity(tmp_path: Path) -> None:
     holder = lock.holder
     assert holder is not None
     expected = read_proc_starttime(os.getpid())
-    if sys.platform == "linux":
-        assert holder.starttime == expected
-        assert holder.starttime is not None
-    else:
-        assert holder.starttime is None
+    # Both supported platforms record the identity token (Linux /proc STARTTIME,
+    # macOS libproc start time). The macOS branch used to assert None — written
+    # before the darwin backend existed, and stale ever since.
+    assert expected is not None
+    assert holder.starttime == expected
     lock.release()
 
 
