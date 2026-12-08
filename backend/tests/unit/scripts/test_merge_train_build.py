@@ -352,37 +352,51 @@ def test_verify_composed_tree_refuses_a_head_that_moved_after_validation(monkeyp
     assert "head10" in message
 
 
-def test_verify_composed_tree_tree_mismatch_is_advisory(monkeypatch) -> None:
-    """FAR-3041: a composed-vs-validated tree mismatch is advisory - it proceeds."""
+def test_verify_composed_tree_tree_mismatch_is_fail_closed(monkeypatch) -> None:
+    """FAR-3048: a composed-vs-validated tree mismatch blocks the merge."""
     responses = _verify_responses()
     responses[("rev-parse", "HEAD^{tree}")] = (0, "treeother\n")
     monkeypatch.setattr(build, "git", _git_double(responses))
     ok, message = build.verify_composed_tree("/repo", _verified_state(), "train-1")
-    assert ok is True
+    assert ok is False
     assert "differs from the validated train tree" in message
-    assert "advisory; FAR-3041" in message
 
 
-def test_verify_composed_tree_recompose_failure_is_advisory(monkeypatch) -> None:
-    """FAR-3041: a PR that no longer composes is advisory - the merge proceeds."""
+def test_verify_composed_tree_recompose_failure_is_fail_closed(monkeypatch) -> None:
+    """FAR-3048: a PR that no longer composes blocks the merge."""
     responses = _verify_responses()
     responses[("merge", "--squash", "pr-10")] = (1, "")
     monkeypatch.setattr(build, "git", _git_double(responses))
     ok, message = build.verify_composed_tree("/repo", _verified_state(), "train-1")
-    assert ok is True
+    assert ok is False
     assert "no longer composes onto the train base" in message
-    assert "advisory; FAR-3041" in message
 
 
-def test_is_advisory_gate_failure_is_pinned_to_the_two_advisory_classes() -> None:
-    """FAR-3041: only the recompose/tree-mismatch classes are advisory."""
-    assert build._is_advisory_gate_failure("PR #4034 no longer composes onto the train base - the validated composition is not reproducible")
-    assert build._is_advisory_gate_failure("composed tree aaaa differs from the validated train tree bbbb")
-    # The pin/head/base refusals must NOT be treated as advisory.
-    assert not build._is_advisory_gate_failure("PR #10 head moved since the train validated it (validated a, now b)")
-    assert not build._is_advisory_gate_failure("PR #10 head is unavailable - cannot reproduce the validated composition")
-    assert not build._is_advisory_gate_failure("origin/main moved since the train was built (recorded base a, now b)")
-    assert not build._is_advisory_gate_failure("train-state records no validated head for PR(s) [10] - cannot pin the composition")
+def test_verify_composed_tree_cleans_the_workspace_before_recomposing(monkeypatch) -> None:
+    """FAR-3048: the recompose resets and cleans the workspace first.
+
+    A leftover/untracked/modified file in the merge job's checkout makes
+    ``git merge --squash`` refuse; the reset + clean must run before the scratch
+    checkout so the recompose starts from the built tree.
+    """
+    calls: list[tuple[str, ...]] = []
+
+    base_double = _git_double(_verify_responses())
+
+    def _recording_git(*args: str, **kwargs):
+        calls.append(args)
+        return base_double(*args, **kwargs)
+
+    monkeypatch.setattr(build, "git", _recording_git)
+    ok, _message = build.verify_composed_tree("/repo", _verified_state(), "train-1")
+    assert ok is True
+    reset_at = calls.index(("reset", "--hard", "HEAD"))
+    clean_at = calls.index(("clean", "-fdx"))
+    checkout_at = calls.index(("checkout", "-B", build.COMPOSE_CHECK_BRANCH, "base1"))
+    # Reset, then clean, then the scratch checkout: the clean must precede the
+    # checkout or the checkout itself can be blocked by an untracked collision.
+    assert reset_at < checkout_at
+    assert clean_at < checkout_at
 
 
 def test_verify_composed_tree_refuses_a_missing_validated_head(monkeypatch) -> None:
@@ -444,8 +458,8 @@ def _run_verify_mode(repo: Path, state_path: Path) -> int:
     return build.main()
 
 
-def test_verify_composed_tree_mode_exits_zero_when_the_tree_mismatch_is_advisory(monkeypatch, tmp_path: Path) -> None:
-    """FAR-3041: the CLI returns 0 (merge proceeds) on the advisory tree mismatch."""
+def test_verify_composed_tree_mode_exits_non_zero_on_a_tree_mismatch(monkeypatch, tmp_path: Path) -> None:
+    """FAR-3048: the CLI returns 1 (merge refused) on a tree mismatch."""
     repo = (tmp_path / "repo").resolve()
     repo.mkdir()
     state_path = tmp_path / "train_state.json"
@@ -453,7 +467,7 @@ def test_verify_composed_tree_mode_exits_zero_when_the_tree_mismatch_is_advisory
     responses = _verify_responses()
     responses[("rev-parse", "HEAD^{tree}")] = (0, "treeother\n")
     monkeypatch.setattr(build, "git", _git_double(responses))
-    assert _run_verify_mode(repo, state_path) == 0
+    assert _run_verify_mode(repo, state_path) == 1
 
 
 def test_verify_composed_tree_mode_still_blocks_a_moved_base(monkeypatch, tmp_path: Path) -> None:
@@ -527,3 +541,136 @@ def test_record_validated_heads_rereads_the_composed_refs(monkeypatch) -> None:
     build._record_validated_heads("/repo", state, [4, 6])
 
     assert state["_fetched_heads"] == {4: "sha4-final", 6: "sha6"}
+
+
+# --- FAR-3048: the recompose reproduces a real multi-PR build composition ----
+
+
+def _run_git(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    """Run git in ``repo`` (raising on failure) and return the completed process.
+
+    Delegates to the module's own ``git`` wrapper so the test introduces no
+    second subprocess entry point (and no ``git``-path lint noise).
+    """
+    proc = build.git(*args, cwd=str(repo))
+    if proc.returncode != 0:
+        raise AssertionError(f"git {' '.join(args)} failed rc={proc.returncode}\nstdout={proc.stdout}\nstderr={proc.stderr}")
+    return proc
+
+
+@pytest.fixture
+def merge_repo(tmp_path: Path):
+    """A self-contained ``origin`` + working clone with 3 PR heads on main.
+
+    Mirrors the real train: one base commit on ``main`` plus N independent PR
+    branches published as ``refs/pull/<n>/head``. No network, no real SHAs - the
+    test drives the actual git composition the build and recompose perform.
+    """
+    origin = tmp_path / "origin.git"
+    _run_git(tmp_path, "init", "-q", "--bare", str(origin))
+    work = tmp_path / "work"
+    _run_git(tmp_path, "init", "-q", str(work))
+    for key, value in (
+        ("user.email", "merge-train-test@example.invalid"),
+        ("user.name", "merge-train-test"),
+        ("commit.gpgsign", "false"),
+    ):
+        _run_git(work, "config", key, value)
+    _run_git(work, "remote", "add", "origin", str(origin))
+    _run_git(work, "symbolic-ref", "HEAD", "refs/heads/main")
+
+    (work / "base.txt").write_text("base\n", encoding="utf-8")
+    _run_git(work, "add", "base.txt")
+    _run_git(work, "commit", "-q", "-m", "base")
+    base_sha = _run_git(work, "rev-parse", "HEAD").stdout.strip()
+    _run_git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
+
+    for num in (1, 2, 3):
+        _run_git(work, "checkout", "-q", "-B", f"prbranch{num}", base_sha)
+        (work / f"pr{num}.txt").write_text(f"pr{num}\n", encoding="utf-8")
+        _run_git(work, "add", f"pr{num}.txt")
+        _run_git(work, "commit", "-q", "-m", f"PR #{num}")
+        _run_git(work, "push", "-q", "origin", f"HEAD:refs/pull/{num}/head")
+
+    _run_git(work, "checkout", "-q", "--detach", base_sha)
+    return work, origin, base_sha
+
+
+def _compose_build_style(work: Path, nums: list[int], train_branch: str) -> tuple[dict, str]:
+    """Compose base + the PR heads exactly as the BUILD job does, then publish it.
+
+    Returns (train_state, composed_tree). Uses the production helpers
+    (``_fetch_pr_head`` / ``commit_squash``) so the composition is the real one.
+    """
+    build.git("fetch", "origin", "main", cwd=str(work))
+    base = build.git("rev-parse", build.ORIGIN_MAIN, cwd=str(work)).stdout.strip()
+    build.git("checkout", "-B", "train-build", build.ORIGIN_MAIN, cwd=str(work), check=True)
+    heads: dict[str, str] = {}
+    for num in nums:
+        sha = build._fetch_pr_head(str(work), num)
+        build.git("reset", "--hard", "HEAD", cwd=str(work))
+        merged = build.git("merge", "--squash", f"pr-{num}", cwd=str(work))
+        assert merged.returncode == 0, merged.stderr
+        if build.git("diff", "--cached", "--quiet", cwd=str(work)).returncode != 0:
+            build.commit_squash(f"squash! Merge PR #{num}", str(work))
+        heads[str(num)] = sha
+    composed_tree = build.git("rev-parse", "HEAD^{tree}", cwd=str(work)).stdout.strip()
+    build.git("push", "-q", "origin", f"HEAD:refs/heads/{train_branch}", cwd=str(work), check=True)
+    state = {"merged_prs": nums, "validated_heads": heads, "base_sha": base}
+    return state, composed_tree
+
+
+def test_recompose_reproduces_a_multi_pr_build_composition(merge_repo) -> None:
+    """A 3-PR build composition is reproduced byte-for-byte by the recompose."""
+    work, _origin, _base_sha = merge_repo
+    state, build_tree = _compose_build_style(work, [1, 2, 3], "train-1")
+
+    ok, message = build.verify_composed_tree(str(work), state, "train-1")
+
+    assert ok is True
+    assert "equals the validated train tree" in message
+    assert build_tree in message
+
+
+def test_recompose_is_robust_to_a_dirty_workspace(merge_repo) -> None:
+    """FAR-3048: a leftover untracked file must not break the recompose.
+
+    Before the fix the dirty file made ``git merge --squash`` refuse, so the
+    recompose reported "no longer composes" and either blocked the merge
+    (deadlock) or, under FAR-3041, silently skipped the gate. The reset + clean
+    makes the recompose reproduce the build tree from a dirty start.
+    """
+    work, _origin, base_sha = merge_repo
+    state, build_tree = _compose_build_style(work, [1, 2, 3], "train-1")
+
+    # Reproduce the merge job's dirty workspace: an untracked file at a path a
+    # PR adds. Check out the base first so a bare squash really would collide.
+    build.git("checkout", "--detach", base_sha, cwd=str(work), check=True)
+    (work / "pr1.txt").write_text("leftover junk\n", encoding="utf-8")
+    naive = build.git("merge", "--squash", "pr-1", cwd=str(work))
+    assert naive.returncode != 0  # the dirt is real: a bare squash refuses
+    build.git("merge", "--abort", cwd=str(work))
+
+    ok, message = build.verify_composed_tree(str(work), state, "train-1")
+
+    assert ok is True
+    assert "equals the validated train tree" in message
+    assert build_tree in message
+
+
+def test_pre_merge_gate_blocks_a_genuine_tree_mismatch(merge_repo) -> None:
+    """FAR-3048: a train branch that differs from the recomposition blocks."""
+    work, _origin, _base_sha = merge_repo
+    state, _build_tree = _compose_build_style(work, [1, 2], "train-1")
+
+    # Tamper the validated train branch so the recomposition cannot match it.
+    build.git("checkout", "-q", "train-1", cwd=str(work), check=True)
+    (work / "tamper.txt").write_text("tampered\n", encoding="utf-8")
+    build.git("add", "tamper.txt", cwd=str(work), check=True)
+    build.commit_squash("tamper the validated train", str(work))
+    build.git("push", "-q", "origin", "HEAD:refs/heads/train-1", cwd=str(work), check=True)
+
+    ok, message = build.verify_composed_tree(str(work), state, "train-1")
+
+    assert ok is False
+    assert "differs from the validated train tree" in message
