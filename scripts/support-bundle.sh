@@ -68,7 +68,7 @@
 #
 # Requirements: bash, docker (with the compose plugin), zip. `unzip` is needed
 # to merge the app bundle flat; without it the app bundle is nested as
-# `app/modulo-support.zip` and the manifest says so.
+# `app/farna-control-support.zip` and the manifest says so.
 
 set -euo pipefail
 
@@ -100,8 +100,8 @@ usage() {
     "USAGE" \
     "  ./scripts/support-bundle.sh [options]" \
     "" \
-    "  --out <path>           destination zip (default: <repo root>/modulo-support-bundle-<UTC>.zip;" \
-    "                         a directory means <dir>/modulo-support-bundle-<UTC>.zip)" \
+    "  --out <path>           destination zip (default: <repo root>/farna-control-support-bundle-<UTC>.zip;" \
+    "                         a directory means <dir>/farna-control-support-bundle-<UTC>.zip)" \
     "  --compose-file <file>  compose file to inspect (default: <repo root>/docker-compose.yml)" \
     "  --project-name <name>  compose project name when it was started with an explicit -p" \
     "  --app-service <name>   service holding the app (default: backend)" \
@@ -208,14 +208,14 @@ fi
 
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 if [[ -z "$OUT" ]]; then
-  OUT="$REPO_ROOT/modulo-support-bundle-$STAMP.zip"
+  OUT="$REPO_ROOT/farna-control-support-bundle-$STAMP.zip"
 elif [[ -d "$OUT" ]]; then
-  OUT="${OUT%/}/modulo-support-bundle-$STAMP.zip"
+  OUT="${OUT%/}/farna-control-support-bundle-$STAMP.zip"
 else
   OUT="$(abspath "$OUT")"
 fi
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/modulo-support-bundle.XXXXXX")"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/farna-control-support-bundle.XXXXXX")"
 STAGE="$WORK/stage"
 MEMBERS="$STAGE/members"
 REGISTRY="$WORK/members.tsv"
@@ -716,7 +716,7 @@ collect_app() {
 
   progress "collecting app-level facts from the '$APP_SERVICE' container"
 
-  local remote_path="/tmp/modulo-support.zip"
+  local remote_path="/tmp/farna-control-support.zip"
   local json_out=""
   local rc=0
   json_out="$(compose exec -T "$APP_SERVICE" python -m farna.support.bundle --out "$remote_path" --json 2>"$WORK/app-exec.err")" || rc=$?
@@ -752,7 +752,7 @@ collect_app() {
   if [[ -n "$module_ref_line" ]]; then
     APP_REF_LINE="$module_ref_line"
   elif [[ -n "$module_ref" ]]; then
-    APP_REF_LINE="modulo support bundle $FORMAT_VERSION ref=$module_ref"
+    APP_REF_LINE="farna-control support bundle $FORMAT_VERSION ref=$module_ref"
   fi
   REF="${module_ref:-}"
 
@@ -763,9 +763,9 @@ collect_app() {
   register_member "app/bundle-cli.json" "the in-container CLI's --json answer (ref + path + format version)" "$SOURCE_APP" "$REDACTION_APP_MODULE"
 
   if ! command -v unzip >/dev/null 2>&1; then
-    cp "$app_zip" "$MEMBERS/app/modulo-support.zip"
-    register_member "app/modulo-support.zip" "app bundle produced by farna.support.bundle, nested because unzip is not installed" "$SOURCE_APP" "$REDACTION_APP_MODULE"
-    note "app/modulo-support.zip" "unzip is not installed; the app bundle is nested instead of merged flat"
+    cp "$app_zip" "$MEMBERS/app/farna-control-support.zip"
+    register_member "app/farna-control-support.zip" "app bundle produced by farna.support.bundle, nested because unzip is not installed" "$SOURCE_APP" "$REDACTION_APP_MODULE"
+    note "app/farna-control-support.zip" "unzip is not installed; the app bundle is nested instead of merged flat"
     APP_COLLECTED=1
     return 0
   fi
@@ -824,7 +824,7 @@ if [[ -z "$REF" ]]; then
   REF="MSB-$FORMAT_VERSION-$STAMP-$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' || true)"
 fi
 if [[ -z "$APP_REF_LINE" ]]; then
-  APP_REF_LINE="modulo support bundle $FORMAT_VERSION ref=$REF"
+  APP_REF_LINE="farna-control support bundle $FORMAT_VERSION ref=$REF"
 fi
 REF_LINE="$APP_REF_LINE"
 

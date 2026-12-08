@@ -134,7 +134,8 @@ out-of-band database backup first (see
 launcher is live, so use its `--db-url`/`pg_dump` form), stop it
 (`farna-control stop`), then re-run this installer with `--skip-backup` – the loud
 acknowledgement that the out-of-band backup is the authoritative snapshot (a
-stopped stack cannot be dumped). The bundled data dir keeps its
+stopped stack cannot be dumped). A fresh install uses
+`~/.local/share/farna-control/data`; a pre-rename install keeps its existing
 `~/.local/share/modulo/data` location so an upgrade never strands existing data.
 
 Both entrypoints to that install export `FARNA_CONTROL_INSTALL_ROOT`: the

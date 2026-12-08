@@ -116,7 +116,7 @@ Farnalabs service is contacted.
       <!-- behaviour: support-diagnostics-07 | tests: backend/tests/unit/support/test_bundle.py, backend/tests/unit/support/test_bundle_withholding.py -->
 - [x] Docker Compose has its own collector, `scripts/support-bundle.sh`: it
       runs from the repository root, writes one zip (default
-      `modulo-support-bundle-<UTC>.zip`), works with the stack down by recording
+      `farna-control-support-bundle-<UTC>.zip`), works with the stack down by recording
       the app-level half as missing rather than failing, merges the in-container
       module bundle when the app image is reachable, never reads `.env` or
       `secrets.json`, never dumps interpolated `docker compose config`, and
