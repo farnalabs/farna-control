@@ -108,6 +108,22 @@ swap:
 - the published installer (`bash scripts/install.sh`), and
 - the launcher command (`farna-control upgrade <target-version>`).
 
+The macOS scripted installer (`scripts/macos/install.sh`) takes the same
+recovery point the Linux path enforces. Before it stops the LaunchAgent or
+replaces the app, it runs the installed bundle's own `farna-control backup`
+command (the bundled `pg_dump`) and writes a timestamped snapshot directory
+under the install root's `backups/` (`pre-upgrade-snapshot-<YYYYMMDD-HHMMSS>/`,
+default `~/Library/Application Support/Farna Control/backups/`). It prints that
+exact path and the restore command
+(`<FarnaControl.app>/Contents/MacOS/FarnaControl restore <snapshot> --data-dir <data-dir> --yes`).
+It fails closed: if the snapshot cannot be taken, the installer aborts with the
+service still running and the installed app untouched, so the new bundle never
+runs a migration without a recovery point. An install that has never been
+started has no database to dump, so the snapshot is skipped with a message
+saying so. The dump is a logical `pg_dump` that runs alongside the serving
+launcher; a stopped launcher has no bundled database to dump, so start the app
+before re-running the installer if the snapshot step fails.
+
 The Linux bundle also carries the exact checked-out `install.sh` as an executable
 file. After extracting a verified bundle, run `install.sh --from-bundle
 /path/to/farna-control-<version>-linux-<arch>` from the bundle directory's parent. The

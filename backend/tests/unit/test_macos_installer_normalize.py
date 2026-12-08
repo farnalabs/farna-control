@@ -3931,13 +3931,211 @@ def test_macos_installer_swaps_atomically_and_restores_on_failure() -> None:
     assert "the previous app is preserved at: $BACKUP_TARGET" in installer
 
 
-def test_macos_installer_records_the_snapshot_gap() -> None:
-    """FAR-3037/FAR-3040: the atomic binary swap does not take a DB snapshot yet."""
-    installer = (REPO_ROOT / "scripts" / "macos" / "install.sh").read_text(encoding="utf-8")
+# ---------------------------------------------------------------------------
+# FAR-3040: the macOS installer must take a pre-upgrade database snapshot
+# BEFORE it stops the service or replaces the app. The snapshot is the
+# INSTALLED launcher's own `backup` command (never a reimplemented pg_dump),
+# and a failure aborts the upgrade with the existing install untouched.
+# ---------------------------------------------------------------------------
 
-    assert "FAR-3040" in installer
-    assert "pre-upgrade" in installer
-    assert "database snapshot" in installer
+
+def _macos_installer_text() -> str:
+    return (REPO_ROOT / "scripts" / "macos" / "install.sh").read_text(encoding="utf-8")
+
+
+def test_macos_installer_takes_the_pre_upgrade_snapshot_before_stopping_the_service() -> None:
+    """FAR-3040: the dump precedes the LaunchAgent stop and the bundle swap."""
+    installer = _macos_installer_text()
+
+    assert "# BEGIN pre_upgrade_snapshot" in installer
+    snapshot_call = installer.index("\npre_upgrade_snapshot\n")
+    bootout = installer.index('/bin/launchctl bootout "gui/$(id -u)/$LAUNCHD_LABEL"')
+    copy = installer.index('/usr/bin/ditto "$APP" "$STAGED_TARGET"')
+    swap = installer.index('mv "$STAGED_TARGET" "$TARGET"')
+    assert snapshot_call < bootout < copy < swap
+
+
+def test_macos_installer_snapshot_reuses_the_installed_launcher_backup_command() -> None:
+    """FAR-3040: reuse the launcher's backup path; never reimplement pg_dump."""
+    installer = _macos_installer_text()
+
+    assert '"$INSTALLED_LAUNCHER" backup --data-dir "$DATA_DIR" --output-dir "$snapshot_dir"' in installer
+    # The completeness proof is the backup command's own manifest.
+    assert "backup-info.json" in installer
+    # Timestamped, operator-visible location beside the install.
+    assert 'snapshot_dir="$INSTALL_ROOT/backups/pre-upgrade-snapshot-$(date +%Y%m%d-%H%M%S)"' in installer
+    # The exact restore command is printed with the snapshot path.
+    assert 'restore "%s" --data-dir "%s" --yes' in installer
+    assert "Restore from it later with:" in installer
+    # The bundled pg_dump is resolved from the installed bundle's own bin
+    # directories, never a hard-coded binary path.
+    assert 'PATH="$INSTALLED_BUNDLE/runtime/bin:$INSTALLED_BUNDLE/pg/bin:$INSTALLED_BUNDLE/redis:$PATH"' in installer
+
+
+def test_macos_installer_snapshot_skips_when_the_app_was_never_started() -> None:
+    """FAR-3040: installed but never started skips (no database) with a reason."""
+    installer = _macos_installer_text()
+
+    assert 'if [[ ! -f "$DATA_DIR/pgdata/PG_VERSION" ]]; then' in installer
+    assert "no database yet" in installer
+    assert "has no PG_VERSION" in installer
+
+
+def _pre_upgrade_snapshot_driver(tmp_path: Path) -> Path:
+    """Run install.sh's pre_upgrade_snapshot block verbatim.
+
+    The block is extracted from the shipped installer (BEGIN/END markers), so the
+    test executes the code the installer runs, not a hand-copied stand-in.
+    """
+    block = _extract_marked_bash(_macos_installer_text(), "pre_upgrade_snapshot")
+    driver = tmp_path / "pre_upgrade_snapshot_driver.sh"
+    driver.write_text(
+        '#!/usr/bin/env bash\nset -euo pipefail\nINSTALL_ROOT="$1"\nINSTALLED_LAUNCHER="$2"\nINSTALLED_BUNDLE="$3"\nDATA_DIR="$4"\n' + block + "\nprintf 'SNAPSHOT_PATH=%s\\n' \"$UPGRADE_SNAPSHOT_PATH\"\n",
+        encoding="utf-8",
+    )
+    return driver
+
+
+def _fake_installed_launcher(install_root: Path) -> Path:
+    """A stand-in launcher that speaks `backup`, driven by env flags."""
+    launcher = install_root / "FarnaControl.app" / "Contents" / "MacOS" / "FarnaControl"
+    _write_executable(
+        launcher,
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "if command -v pg_dump >/dev/null 2>&1; then\n"
+        "  printf 'pg_dump=%s\\n' \"$(command -v pg_dump)\"\n"
+        "else\n"
+        "  printf 'pg_dump=MISSING\\n'\n"
+        "fi\n"
+        'out=""\n'
+        'while [[ "$#" -gt 0 ]]; do\n'
+        '  case "$1" in\n'
+        '    --output-dir) out="$2"; shift 2 ;;\n'
+        "    --data-dir) shift 2 ;;\n"
+        "    *) shift ;;\n"
+        "  esac\n"
+        "done\n"
+        'if [[ "${FAKE_BACKUP_FAIL:-0}" == "1" ]]; then\n'
+        "  printf 'simulated pg_dump failure\\n' >&2\n"
+        "  exit 3\n"
+        "fi\n"
+        'if [[ "${FAKE_BACKUP_NO_MANIFEST:-0}" == "1" ]]; then\n'
+        "  exit 0\n"
+        "fi\n"
+        'mkdir -p "$out"\n'
+        "printf '{}' > \"$out/backup-info.json\"\n"
+        "printf 'sql' > \"$out/database.sql\"\n"
+        "printf 'Backup complete: %s\\n' \"$out\"\n",
+    )
+    return launcher
+
+
+def _seed_installed_snapshot_fixture(tmp_path: Path, *, started: bool) -> tuple[Path, Path, Path, Path]:
+    """Seed an installed bundle, and (optionally) a started bundled cluster."""
+    install_root = tmp_path / "install root"
+    install_root.mkdir()
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    launcher = _fake_installed_launcher(install_root)
+    bundle = install_root / "FarnaControl.app" / "Contents" / "Resources" / "bundle"
+    _write_executable(bundle / "pg" / "bin" / "pg_dump", "#!/usr/bin/env bash\nprintf 'fake pg_dump\\n'\n")
+    if started:
+        pgdata = data_dir / "pgdata"
+        pgdata.mkdir()
+        (pgdata / "PG_VERSION").write_text("16\n", encoding="utf-8")
+    return install_root, data_dir, launcher, bundle
+
+
+def _run_pre_upgrade_snapshot(
+    tmp_path: Path,
+    install_root: Path,
+    data_dir: Path,
+    launcher: Path,
+    bundle: Path,
+    *,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    driver = _pre_upgrade_snapshot_driver(tmp_path)
+    return _run_bash_file(
+        driver,
+        [install_root.as_posix(), launcher.as_posix(), bundle.as_posix(), data_dir.as_posix()],
+        cwd=tmp_path,
+        env=env,
+    )
+
+
+def test_macos_pre_upgrade_snapshot_skips_a_never_started_install(tmp_path: Path) -> None:
+    """FAR-3040: no cluster yet is a skip with a reason, never a failure."""
+    install_root, data_dir, launcher, bundle = _seed_installed_snapshot_fixture(tmp_path, started=False)
+
+    result = _run_pre_upgrade_snapshot(tmp_path, install_root, data_dir, launcher, bundle)
+
+    assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
+    assert "skipped - no database yet" in result.stdout
+    assert "has no PG_VERSION" in result.stdout
+    assert "SNAPSHOT_PATH=\n" in result.stdout
+    assert not (install_root / "backups").exists()
+
+
+def test_macos_pre_upgrade_snapshot_writes_a_timestamped_backup_and_the_restore_command(tmp_path: Path) -> None:
+    """FAR-3040: a started install is dumped with the bundled pg_dump, path named."""
+    install_root, data_dir, launcher, bundle = _seed_installed_snapshot_fixture(tmp_path, started=True)
+
+    result = _run_pre_upgrade_snapshot(tmp_path, install_root, data_dir, launcher, bundle)
+
+    assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
+    # pg_dump resolved from the installed bundle, not a hard-coded path.
+    pg_line = next(line for line in result.stdout.splitlines() if line.startswith("pg_dump="))
+    assert Path(pg_line.split("=", 1)[1]) == bundle / "pg" / "bin" / "pg_dump"
+
+    snapshot_line = next(line for line in result.stdout.splitlines() if line.startswith("SNAPSHOT_PATH="))
+    snapshot_dir = Path(snapshot_line.split("=", 1)[1])
+    assert snapshot_dir.parent == install_root / "backups"
+    assert snapshot_dir.name.startswith("pre-upgrade-snapshot-")
+    assert (snapshot_dir / "backup-info.json").is_file()
+
+    assert "Restore from it later with:" in result.stdout
+    assert f'"{launcher}" restore "{snapshot_dir}" --data-dir "{data_dir}" --yes' in result.stdout
+
+
+def test_macos_pre_upgrade_snapshot_fails_closed_and_leaves_the_install_untouched(tmp_path: Path) -> None:
+    """FAR-3040: a failed dump aborts before anything is stopped or replaced."""
+    install_root, data_dir, launcher, bundle = _seed_installed_snapshot_fixture(tmp_path, started=True)
+
+    result = _run_pre_upgrade_snapshot(tmp_path, install_root, data_dir, launcher, bundle, env={"FAKE_BACKUP_FAIL": "1"})
+
+    assert result.returncode != 0
+    assert "snapshot FAILED" in result.stderr
+    assert "Nothing was stopped or replaced" in result.stderr
+    # The driver's own report line is never reached: the block exited first.
+    assert "SNAPSHOT_PATH=" not in result.stdout
+    # The install is untouched and no snapshot directory was written.
+    assert launcher.is_file()
+    assert not list((install_root / "backups").glob("pre-upgrade-snapshot-*"))
+
+
+def test_macos_pre_upgrade_snapshot_fails_closed_when_the_backup_writes_no_manifest(tmp_path: Path) -> None:
+    """FAR-3040: exit 0 without backup-info.json is not a recovery point."""
+    install_root, data_dir, launcher, bundle = _seed_installed_snapshot_fixture(tmp_path, started=True)
+
+    result = _run_pre_upgrade_snapshot(tmp_path, install_root, data_dir, launcher, bundle, env={"FAKE_BACKUP_NO_MANIFEST": "1"})
+
+    assert result.returncode != 0
+    assert "wrote no backup-info.json" in result.stderr
+    assert "SNAPSHOT_PATH=" not in result.stdout
+
+
+def test_macos_pre_upgrade_snapshot_fails_closed_when_a_database_exists_but_the_launcher_is_missing(tmp_path: Path) -> None:
+    """FAR-3040: a database with no installed launcher cannot be dumped -> abort."""
+    install_root, data_dir, launcher, bundle = _seed_installed_snapshot_fixture(tmp_path, started=True)
+    launcher.unlink()
+
+    result = _run_pre_upgrade_snapshot(tmp_path, install_root, data_dir, launcher, bundle)
+
+    assert result.returncode != 0
+    assert "installed launcher is missing" in result.stderr
+    assert "SNAPSHOT_PATH=" not in result.stdout
 
 
 def test_macos_signature_diagnostics_skips_the_renamed_launcher() -> None:
