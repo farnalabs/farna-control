@@ -30,6 +30,7 @@ from rc_fuzz_policy import (
     RULES,
     SHARED_RATE_LIMIT_BUDGETS,
     UNAUTHENTICATED,
+    URI_TOO_LONG,
     AllowanceHit,
     Finding,
     OperationShare,
@@ -200,6 +201,23 @@ def test_authenticated_404_is_expected() -> None:
 
 def test_authenticated_422_is_expected() -> None:
     assert classify(AUTHENTICATED, 422, credential_sent=True) is Verdict.EXPECTED
+
+
+@pytest.mark.parametrize(("pass_name", "credential_sent"), _ALL_CREDENTIAL_STATES)
+def test_414_uri_too_long_is_a_credential_independent_bounded_input_rejection(pass_name: str, credential_sent: bool) -> None:
+    # 414 is emitted by the transport before the request reaches the application,
+    # so it is expected on ANY operation in EVERY credential state - it is not a
+    # route answer and no route-level bound could change it.
+    for operation in ("GET /api/v1/metrics/web-vitals/timeseries", "GET /api/v1/pipelines"):
+        assert classify(pass_name, URI_TOO_LONG, credential_sent=credential_sent, operation=operation) is Verdict.EXPECTED
+    rule = matching_rule(pass_name, URI_TOO_LONG, credential_sent=credential_sent, operation="GET /api/v1/x")
+    assert rule is not None
+    assert "transport" in rule.reason.lower()
+    assert "bounded input" in rule.reason.lower()
+    # The allowance must not weaken the two hard invariants: a 5xx is still a
+    # finding in every state, and a 401 with the credential presented still fails.
+    assert classify(pass_name, 503, credential_sent=credential_sent, operation="GET /api/v1/metrics/web-vitals/timeseries") is Verdict.FINDING
+    assert classify(AUTHENTICATED, 401, credential_sent=True, operation="GET /api/v1/metrics/web-vitals/timeseries") is Verdict.FINDING
 
 
 @pytest.mark.parametrize("status_code", [200, 201, 204, 299])
@@ -881,9 +899,12 @@ def test_the_verdict_fails_closed_when_the_payload_has_no_findings_list(tmp_path
 def test_the_pass_wide_expectations_are_pinned() -> None:
     # Pinning the data, not just the function: widening any row to make a run
     # green is then a visible test change, reviewed as a policy change.
-    assert expected_status_codes(UNAUTHENTICATED, credential_sent=False) == frozenset({401, 402, 422})
-    assert expected_status_codes(AUTHENTICATED, credential_sent=False) == frozenset({401, 402, 422})
-    assert expected_status_codes(AUTHENTICATED, credential_sent=True) == frozenset({402, 404, 422})
+    # 414 is the transport-layer bounded-input rejection (see
+    # _URI_TOO_LONG_REASON); it is credential-independent, so it appears in every
+    # state below.
+    assert expected_status_codes(UNAUTHENTICATED, credential_sent=False) == frozenset({401, 402, 414, 422})
+    assert expected_status_codes(AUTHENTICATED, credential_sent=False) == frozenset({401, 402, 414, 422})
+    assert expected_status_codes(AUTHENTICATED, credential_sent=True) == frozenset({402, 404, 414, 422})
 
 
 def test_the_route_allowance_set_is_pinned() -> None:
@@ -959,7 +980,7 @@ def test_the_finding_explanation_for_a_403_names_the_allowance_rule() -> None:
 def test_the_finding_explanation_for_an_unlisted_status_lists_the_pass_wide_codes() -> None:
     explanation = finding_explanation(AUTHENTICATED, 405, credential_sent=True, operation="GET /api/v1/x")
 
-    assert "402/404/422" in explanation
+    assert "402/404/414/422" in explanation
 
 
 # ---------------------------------------------------------------------------

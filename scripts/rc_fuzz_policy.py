@@ -37,6 +37,13 @@ Pass-wide expectations:
   malformed input; whether the REJECTION was appropriate is
   ``negative_data_rejection``'s job, and whether a VALID request was wrongly
   rejected is ``positive_data_acceptance``'s job - both still run).
+* ``414`` (URI too long) is expected in **either pass, in every credential
+  state**: it is the serving stack rejecting an over-long request line *before*
+  the request reaches the application's routing, auth or any handler (see
+  :data:`_URI_TOO_LONG_REASON`). It is a bounded-input rejection enforced by the
+  transport layer, not a route answer, so no route-level bound can change it and
+  it cannot hide a ``5xx`` or a ``401`` with the credential - both are hard
+  findings before the table is consulted.
 
 One expectation is **conditional**, and it is the only one:
 
@@ -450,7 +457,57 @@ _RATE_LIMIT_REASON_UNAUTHENTICATED = (
     "responses; measured on v0.3.334-rc1: 0 of 10285 (0.00%). Above the cap every 429 is a finding."
 )
 
+#: The status the transport layer answers when a request line is longer than the
+#: server will read (nginx's "Request-URI Too Large").
+URI_TOO_LONG = 414
+
+#: Why ``414`` is expected. It is NOT a route answer: the all-in-one image the RC
+#: fuzz stack boots serves the API behind nginx
+#: (``deploy/nginx/all-in-one.conf``: ``location /api/ { proxy_pass
+#: http://127.0.0.1:8000; }``; the compose publishes ``${PORT}:80`` and the fuzz
+#: targets that published port), so an over-long request line - which Schemathesis
+#: generates for a numeric query parameter - is rejected by nginx with ``414``
+#: before the request is proxied to uvicorn. The application never sees it, so no
+#: route-level bound can turn it into a ``400``/``422`` (the timeseries route's
+#: own ``metric_name`` ``max_length`` would answer ``422`` only if it were
+#: reached). uvicorn/h11 does not emit ``414`` either: it answers ``400`` for an
+#: over-long incomplete request (``uvicorn/protocols/http/h11_impl.py`` catches
+#: ``h11.RemoteProtocolError`` and calls ``send_400_response``). A ``414`` is
+#: therefore always the transport enforcing a bounded input, in every pass and
+#: credential state; it cannot be a ``5xx`` or an auth answer, and both stay hard
+#: findings before the table is consulted.
+_URI_TOO_LONG_REASON = (
+    "Bounded-input rejection at the transport layer, not a route answer: the all-in-one image "
+    "serves the API behind nginx, which answers 414 'Request-URI Too Large' when a request line "
+    "exceeds its header buffer, before the request is proxied to uvicorn. The application never "
+    "sees such a request, so no route-level bound can change the status (a route's own query "
+    "validation would answer 422 if it were reached), and uvicorn/h11 does not emit 414 either "
+    "(it answers 400 for an over-long incomplete request). A 414 is therefore always the "
+    "transport enforcing a bounded input, in every pass and credential state; it cannot mask a "
+    "5xx or a 401 with the credential presented, which stay hard findings before this table."
+)
+
 RULES: tuple[Rule, ...] = (
+    # -- Transport-level bounded-input rejection (credential-independent) ------
+    # 414 is not a product answer and is not route-specific: it is emitted before
+    # routing whenever the request line is too long, so it is expected for EVERY
+    # operation in EVERY credential state (unlike the route allowances below,
+    # which must name the operations they cover because those statuses can hide a
+    # real defect).
+    Rule(
+        pass_name=UNAUTHENTICATED,
+        credential_sent=None,
+        status_codes=frozenset({URI_TOO_LONG}),
+        operations=None,
+        reason=_URI_TOO_LONG_REASON,
+    ),
+    Rule(
+        pass_name=AUTHENTICATED,
+        credential_sent=None,
+        status_codes=frozenset({URI_TOO_LONG}),
+        operations=None,
+        reason=_URI_TOO_LONG_REASON,
+    ),
     # -- Route-specific allowances --------------------------------------------
     Rule(
         pass_name=UNAUTHENTICATED,
