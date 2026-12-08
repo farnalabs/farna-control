@@ -186,6 +186,35 @@ def test_unauthenticated_403_is_a_finding() -> None:
     assert classify(UNAUTHENTICATED, 403, credential_sent=False) is Verdict.FINDING
 
 
+def test_unauthenticated_414_is_expected() -> None:
+    # The edge refuses an oversized request line (nginx's request-line buffer)
+    # before the API sees it, so a 414 is the edge's correct answer, not a defect.
+    assert classify(UNAUTHENTICATED, 414, credential_sent=False) is Verdict.EXPECTED
+
+
+def test_authenticated_414_is_expected_with_the_credential_presented() -> None:
+    # The request is discarded at the proxy before any credential is consulted, so
+    # a 414 is expected even with the seeded token presented.
+    assert classify(AUTHENTICATED, 414, credential_sent=True) is Verdict.EXPECTED
+
+
+def test_authenticated_414_is_expected_without_the_credential() -> None:
+    assert classify(AUTHENTICATED, 414, credential_sent=False) is Verdict.EXPECTED
+
+
+def test_the_414_reason_names_the_nginx_request_line_limit_and_rfc_9110() -> None:
+    # The reason is what a reader sees in the report and a failure message: it must
+    # name the edge cause (nginx's request-line buffer) and the standard that
+    # permits the status (RFC 9110), not merely assert "expected".
+    for pass_name, credential_sent in ((UNAUTHENTICATED, False), (AUTHENTICATED, True)):
+        rule = matching_rule(pass_name, 414, credential_sent=credential_sent, operation="GET /api/v1/metrics/web-vitals/timeseries")
+        assert rule is not None
+        assert "nginx" in rule.reason.lower()
+        assert "request line" in rule.reason.lower()
+        assert "RFC 9110" in rule.reason
+        assert "414" in rule.reason
+
+
 def test_authenticated_401_without_the_credential_is_expected() -> None:
     assert classify(AUTHENTICATED, 401, credential_sent=False) is Verdict.EXPECTED
 
@@ -881,9 +910,9 @@ def test_the_verdict_fails_closed_when_the_payload_has_no_findings_list(tmp_path
 def test_the_pass_wide_expectations_are_pinned() -> None:
     # Pinning the data, not just the function: widening any row to make a run
     # green is then a visible test change, reviewed as a policy change.
-    assert expected_status_codes(UNAUTHENTICATED, credential_sent=False) == frozenset({401, 402, 422})
-    assert expected_status_codes(AUTHENTICATED, credential_sent=False) == frozenset({401, 402, 422})
-    assert expected_status_codes(AUTHENTICATED, credential_sent=True) == frozenset({402, 404, 422})
+    assert expected_status_codes(UNAUTHENTICATED, credential_sent=False) == frozenset({401, 402, 414, 422})
+    assert expected_status_codes(AUTHENTICATED, credential_sent=False) == frozenset({401, 402, 414, 422})
+    assert expected_status_codes(AUTHENTICATED, credential_sent=True) == frozenset({402, 404, 414, 422})
 
 
 def test_the_route_allowance_set_is_pinned() -> None:
@@ -959,7 +988,7 @@ def test_the_finding_explanation_for_a_403_names_the_allowance_rule() -> None:
 def test_the_finding_explanation_for_an_unlisted_status_lists_the_pass_wide_codes() -> None:
     explanation = finding_explanation(AUTHENTICATED, 405, credential_sent=True, operation="GET /api/v1/x")
 
-    assert "402/404/422" in explanation
+    assert "402/404/414/422" in explanation
 
 
 # ---------------------------------------------------------------------------

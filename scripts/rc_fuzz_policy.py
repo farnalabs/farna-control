@@ -37,6 +37,12 @@ Pass-wide expectations:
   malformed input; whether the REJECTION was appropriate is
   ``negative_data_rejection``'s job, and whether a VALID request was wrongly
   rejected is ``positive_data_acceptance``'s job - both still run).
+* ``414`` is a pass-wide expectation in BOTH passes, with or without a credential:
+  the edge (nginx) rejects a request line longer than its buffer before the
+  request reaches the API, and RFC 9110 defines ``414`` (URI Too Long) as a valid
+  response. An oversized fuzzed query string is a correct edge refusal, not a
+  product defect, and the request is discarded before any credential is consulted,
+  so the status is the same in both credential states.
 
 One expectation is **conditional**, and it is the only one:
 
@@ -414,6 +420,21 @@ _DEV_MODE_REASON = (
     "nothing about the product; a 403 on ANY other operation stays a finding."
 )
 
+#: Reason for the pass-wide 414 allowance. The request is answered by the edge,
+#: not the API, so the answer is the same with or without a credential: nginx
+#: refuses a request line that overflows its buffer before the API is reached, and
+#: RFC 9110 defines 414 (URI Too Long) as a valid response. An oversized fuzzed
+#: query string is therefore a compliant edge refusal, not a product defect.
+_NGINX_414_REASON = (
+    "The edge answered before the request reached the API: nginx rejects a request "
+    "line longer than its buffer with its own 414 page, so an oversized fuzzed query "
+    "string (the sweep generated ~8.5k characters of repeated days= on "
+    "GET /api/v1/metrics/web-vitals/timeseries) is refused at the proxy, not by the "
+    "product. RFC 9110 defines 414 (URI Too Long) as a valid response, so this is a "
+    "compliant edge refusal, not a defect. Expected in both passes, with or without a "
+    "credential, because the request is discarded before any credential is consulted."
+)
+
 #: THE policy. Ordered so that route-specific allowances are consulted before the
 #: pass-wide rows (the reason rendered for an expected status is then the
 #: specific one). Widening a row to make a run green is exactly what FAR-2800
@@ -472,6 +493,21 @@ RULES: tuple[Rule, ...] = (
         status_codes=frozenset({403}),
         operations=_DEV_MODE_READ_OPERATIONS,
         reason=_DEV_MODE_REASON,
+    ),
+    # -- Refused at the edge before routing (either pass) ---------------------
+    Rule(
+        pass_name=UNAUTHENTICATED,
+        credential_sent=None,
+        status_codes=frozenset({414}),
+        operations=None,
+        reason=_NGINX_414_REASON,
+    ),
+    Rule(
+        pass_name=AUTHENTICATED,
+        credential_sent=None,
+        status_codes=frozenset({414}),
+        operations=None,
+        reason=_NGINX_414_REASON,
     ),
     # -- No credential presented (either pass) --------------------------------
     Rule(
