@@ -24,20 +24,16 @@ construction stays cheap and a failed boot path touches no socket.
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
 from aiohttp import ClientTimeout
 
+# FAR-3070: ONE env resolution shared with the launcher, the status probe and
+# the provider factory. Re-exported here so the existing probe/reconciler
+# importers keep their entry point.
+from farna.core.runtime_provider.docker_endpoint import resolve_docker_host
 
-def resolve_docker_host() -> str | None:
-    """The Docker endpoint chain shared by the provider, probe and reconciler.
-
-    ``FARNA_CONTROL_DOCKER_HOST`` first (the filtered socket proxy on compose,
-    a rented engine when set), then ``DOCKER_HOST``, else ``None`` so aiodocker
-    resolves the local socket (or a Docker context) itself.
-    """
-    return os.environ.get("FARNA_CONTROL_DOCKER_HOST") or os.environ.get("DOCKER_HOST")
+__all__ = ["DockerEngineBoundary", "resolve_docker_host"]
 
 
 class DockerEngineBoundary:

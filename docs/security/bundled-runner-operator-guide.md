@@ -50,6 +50,16 @@ set, it does not register – binding a profile to it then raises a typed
 dispatch error naming `FARNA_CONTROL_DOCKER_HOST` (remediation copy), never a
 silent fallback.
 
+A **native launcher install** resolves this for you: at boot the launcher sets
+`FARNA_CONTROL_DOCKER_HOST` from a discovered LOCAL endpoint (Docker Desktop's or
+the system unix socket, a loopback TCP endpoint, the Windows named pipe, or a
+local Docker context) before the API serves and before the SAQ workers spawn, so
+the status page and dispatch use one resolved endpoint. The install itself is the
+opt-in; the provider gate is unchanged. A REMOTE endpoint, or a Docker context
+that resolves to a remote host, is never auto-established: set
+`FARNA_CONTROL_DOCKER_HOST` explicitly (with TLS, per FAR-1038) or the Runners
+page reports the engine as not available and the boot log names the remediation.
+
 ## 3. The runner image + digest pinning
 
 The shipped profile pins

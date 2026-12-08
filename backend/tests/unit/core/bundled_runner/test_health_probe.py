@@ -823,10 +823,14 @@ async def test_multiple_org_infra_errors_keep_the_first_and_count_each() -> None
     assert all("runner_probe.org_infra_failed" in message for message in log_exceptions)
 
 
-# FAR-2239 review: docker_engine_configured() must answer from the SAME
-# endpoint-resolution chain the orphan sweep uses (aiodocker parity), never a
-# weaker partial copy — otherwise a deployment whose engine is reachable via
-# DOCKER_CONTEXT or an alternative socket path is shown as "not available".
+# FAR-3070: docker_engine_configured() must answer the SAME question the
+# provider hub (build_hub) answers — an explicit env endpoint that passes the
+# TLS gate — or the UI reports a healthy engine the dispatcher cannot use (the
+# reported bug: status healthy, dispatch SandboxDispatchUnboundError). A local
+# socket / Docker context is NOT, on its own, "configured": the native LAUNCHER
+# establishes it as FARNA_CONTROL_DOCKER_HOST at boot (covered by
+# test_docker_endpoint.py). The orphan sweep's broader "any endpoint present"
+# question (docker_endpoint_skip_reason) remains its own concern.
 
 
 def _clear_endpoint_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -842,17 +846,21 @@ def _isolate_non_env_endpoints(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_engine_configured_when_docker_host_env_is_set(monkeypatch: pytest.MonkeyPatch) -> None:
     _clear_endpoint_env(monkeypatch)
-    monkeypatch.setenv("FARNA_CONTROL_DOCKER_HOST", "tcp://socket-proxy:2375")
+    # Loopback is a local endpoint, so it passes the FAR-1038 TLS gate the hub
+    # applies at registration (FAR-3070: status mirrors the hub's decision).
+    monkeypatch.setenv("FARNA_CONTROL_DOCKER_HOST", "tcp://127.0.0.1:2375")
     _isolate_non_env_endpoints(monkeypatch)
     assert docker_engine_configured() is True
 
 
-def test_engine_configured_when_docker_context_selected(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A selected Docker context is a real endpoint aiodocker resolves."""
+def test_engine_not_configured_by_a_docker_context_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A selected Docker context is not an env endpoint, so the hub will not
+    register; the launcher is what turns a local context into
+    FARNA_CONTROL_DOCKER_HOST (test_docker_endpoint.py)."""
     _clear_endpoint_env(monkeypatch)
     monkeypatch.setattr(runner_reconciler, "_context_endpoint_configured", lambda: True)
     monkeypatch.setattr(runner_reconciler, "_default_docker_socket_present", lambda: False)
-    assert docker_engine_configured() is True
+    assert docker_engine_configured() is False
 
 
 def test_engine_not_configured_without_any_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -861,25 +869,45 @@ def test_engine_not_configured_without_any_endpoint(monkeypatch: pytest.MonkeyPa
     assert docker_engine_configured() is False
 
 
-def test_engine_configured_when_local_socket_present(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_engine_not_configured_by_a_local_socket_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A socket on disk is not an env endpoint; the launcher establishes it."""
     _clear_endpoint_env(monkeypatch)
     monkeypatch.setattr(runner_reconciler, "_context_endpoint_configured", lambda: False)
     monkeypatch.setattr(runner_reconciler, "_default_docker_socket_present", lambda: True)
-    assert docker_engine_configured() is True
+    assert docker_engine_configured() is False
+
+
+def test_engine_not_configured_when_env_endpoint_fails_tls(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-3070: a PRESENT but unusable remote endpoint is not healthy — the
+    hub rejects it at registration, so status must report not-configured."""
+    _clear_endpoint_env(monkeypatch)
+    monkeypatch.setenv("FARNA_CONTROL_DOCKER_HOST", "tcp://remote-engine:2375")
+    monkeypatch.delenv("DOCKER_TLS_VERIFY", raising=False)
+    monkeypatch.delenv("DOCKER_CERT_PATH", raising=False)
+    monkeypatch.delenv("FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT", raising=False)
+    assert docker_engine_configured() is False
 
 
 def test_engine_not_configured_for_regular_file_at_socket_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """A stray regular file where a socket is expected is not an engine."""
+    from farna.core.runtime_provider import docker_endpoint
+
     _clear_endpoint_env(monkeypatch)
     socket_path = tmp_path / "docker.sock"
     socket_path.write_text("not a socket")
-    monkeypatch.setattr(runner_reconciler, "_local_docker_socket_paths", lambda: (socket_path,))
-    monkeypatch.setattr(runner_reconciler, "_docker_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr(docker_endpoint, "local_docker_socket_paths", lambda home=None: (socket_path,))
+    monkeypatch.setattr(docker_endpoint, "windows_docker_engine_pipe_present", lambda: False)
+    assert docker_endpoint.docker_socket_endpoint() is None
     assert docker_engine_configured() is False
 
 
 def test_engine_configured_agrees_with_reconciler_skip_reason(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Both "is this deployment engineless?" answers share one source of truth."""
+    """The two answers agree for the engineless and env-configured cases.
+
+    They deliberately differ for a PRESENT-but-unusable endpoint (remote without
+    TLS): the sweep still runs (skip reason None) while the hub refuses to
+    register, so status must read not-configured.
+    """
     _clear_endpoint_env(monkeypatch)
     _isolate_non_env_endpoints(monkeypatch)
     assert docker_engine_configured() is (docker_endpoint_skip_reason() is None) is False
