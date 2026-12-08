@@ -19,6 +19,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import ClassVar
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -2743,6 +2744,17 @@ def test_boot_ensure_delegates_to_the_workspace_network_ensure(monkeypatch: pyte
     entry_module._ensure_runner_workspace_network()
 
     assert calls == ["ensure"]
+
+
+def test_saq_children_receive_the_licence_pair() -> None:
+    """A worker without the pair would resolve Community while the API reports Team."""
+    supervisor = MagicMock()
+    pair = {"FARNA_CONTROL_LICENSE_KEY": "licence", "FARNA_CONTROL_LICENSE_PUBLIC_KEY": "anchor"}
+
+    entry_module._add_saq_children(supervisor, settings=object(), composed=pair)
+
+    specs = [call.args[0] for call in supervisor.add.call_args_list]
+    assert [spec.env_builder({}) for spec in specs] == [pair, pair]
 
 
 def test_boot_establishes_a_discovered_local_docker_socket(

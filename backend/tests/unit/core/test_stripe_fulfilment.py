@@ -1,13 +1,16 @@
 """Tests for farna.core.stripe_fulfilment — idempotent purchase fulfilment."""
 
 import asyncio
+import re
 import threading
 from collections.abc import Generator
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from farna.core import license as license_mod
 from farna.core.email_service import EmailSendingError
 from farna.core.license import (
     _LICENSE_PUBLIC_KEY_HEX,
@@ -17,6 +20,7 @@ from farna.core.license import (
     parse_and_verify,
     set_public_key,
 )
+from farna.core.license_bootstrap import configure_license_trust_anchor
 from farna.core.license_signing import LicenseSigningError, _add_months
 from farna.core.registry.crypto import generate_keypair
 from farna.core.stripe_fulfilment import (
@@ -71,21 +75,25 @@ def _reset_key_and_events() -> Generator[None, None, None]:
 
 class TestEmailContent:
     def test_html_contains_key_and_instructions(self) -> None:
-        html = _licence_email_html("abc.def", "2999-01-01T00:00:00+00:00")
+        html = _licence_email_html("abc.def", _TEST_PUB, "2999-01-01T00:00:00+00:00")
         assert "FARNA_CONTROL_LICENSE_KEY=abc.def" in html
         assert "Farna Control instance" in html
         assert "Modulo instance" not in html
         assert "2999-01-01T00:00:00+00:00" in html
-        assert "renews annually" in html
+        assert f"FARNA_CONTROL_LICENSE_PUBLIC_KEY={_TEST_PUB}" in html
+        assert "This license does not renew automatically." in html
+        assert "company number SC902134" in html
         assert "https://farna.dev/control/docs" in html
 
     def test_text_contains_key_and_instructions(self) -> None:
-        text = _licence_email_text("abc.def", "2999-01-01T00:00:00+00:00")
+        text = _licence_email_text("abc.def", _TEST_PUB, "2999-01-01T00:00:00+00:00")
         assert "FARNA_CONTROL_LICENSE_KEY=abc.def" in text
         assert "Farna Control instance" in text
         assert "Modulo instance" not in text
         assert "2999-01-01T00:00:00+00:00" in text
-        assert "renews annually" in text
+        assert f"FARNA_CONTROL_LICENSE_PUBLIC_KEY={_TEST_PUB}" in text
+        assert "This license does not renew automatically." in text
+        assert "company number SC902134" in text
 
 
 class TestEmailTeamLicense:
@@ -759,3 +767,92 @@ class TestRedeliveryAndConcurrency:
 
         mock_send.assert_not_called()
         assert "evt_handover" not in _leases
+
+
+_AUTO_NOTE = "Your subscription renews every 12 months at the price you agreed at checkout until you cancel. To cancel, email admin@farnalabs.com before the renewal date."
+_MANUAL_NOTE = "This license does not renew automatically."
+_COMPANY_NOTE = "Farna Labs Ltd, registered in Scotland, company number SC902134. Registered office: Farna Labs, Clyde Offices, 48 West George Street, Glasgow, G2 1BP."
+
+
+def _emailed_value(body: str, name: str) -> str:
+    match = re.search(rf"{name}=([^\s<]+)", body)
+    assert match is not None, f"the email carried no {name}"
+    return match.group(1)
+
+
+async def _fulfil_and_capture(event_id: str, **kwargs: str) -> tuple[str, str]:
+    """Run a real fulfilment and return the (html, text) bodies handed to SMTP."""
+    with patch("farna.core.stripe_fulfilment.send_email", return_value=True) as mock_send:
+        await fulfil_team_purchase(
+            _make_settings(),
+            event_id=event_id,
+            customer_email="bob@acme.com",
+            org_name="Acme",
+            **kwargs,
+        )
+    return mock_send.call_args.args[3], mock_send.call_args.args[4]
+
+
+class TestEmailActivatesAnInstance:
+    @pytest.mark.parametrize("body_index", [0, 1], ids=["html", "text"])
+    async def test_emailed_pair_verifies_with_debug_off(self, monkeypatch: pytest.MonkeyPatch, body_index: int) -> None:
+        body = (await _fulfil_and_capture(f"evt_activate_{body_index}"))[body_index]
+        license_key = _emailed_value(body, "FARNA_CONTROL_LICENSE_KEY")
+        public_key = _emailed_value(body, "FARNA_CONTROL_LICENSE_PUBLIC_KEY")
+        # A fresh customer instance knows nothing but what the email says.
+        monkeypatch.setattr(license_mod, "_configured_public_key_hex", None)
+        # Debug-off startup rewrites this process global; restore it afterwards.
+        monkeypatch.setattr(license_mod, "_dev_anchor_trusted", False)
+        configure_license_trust_anchor(SimpleNamespace(debug=False, license_key=license_key, license_public_key=public_key))
+        result = parse_and_verify(license_key)
+
+        assert result.valid is True
+        assert public_key == _TEST_PUB
+        assert _TEST_PRIV not in body
+
+    async def test_text_variable_lines_are_not_indented(self) -> None:
+        """A pasted line must start at the variable name."""
+        _, text_body = await _fulfil_and_capture("evt_no_indent")
+        lines = text_body.splitlines()
+        assert sum(line.startswith("FARNA_CONTROL_LICENSE_KEY=") for line in lines) == 1
+        assert sum(line.startswith("FARNA_CONTROL_LICENSE_PUBLIC_KEY=") for line in lines) == 1
+
+    async def test_email_names_both_processes_and_the_company(self) -> None:
+        html_body, text_body = await _fulfil_and_capture("evt_steps")
+        for body in (html_body, text_body):
+            assert "Set both of these variables on the API and worker processes" in body
+            assert _COMPANY_NOTE in body
+
+
+class TestEmailRenewalWording:
+    async def test_auto_licence_states_the_agreed_price_and_how_to_cancel(self) -> None:
+        for body in await _fulfil_and_capture("evt_auto", renewal_mode=RENEWAL_MODE_AUTO):
+            assert _AUTO_NOTE in body
+            assert _MANUAL_NOTE not in body
+            assert "list price" not in body
+
+    async def test_manual_licence_states_it_does_not_renew(self) -> None:
+        for body in await _fulfil_and_capture("evt_manual", renewal_mode=RENEWAL_MODE_MANUAL):
+            assert _MANUAL_NOTE in body
+            assert _AUTO_NOTE not in body
+
+
+class TestPublicKeyDerivationFailure:
+    async def test_unusable_signing_key_sends_nothing(self) -> None:
+        settings = _make_settings().model_copy(update={"license_private_key": "not-hex"})
+        with patch("farna.core.stripe_fulfilment.send_email") as mock_send:
+            sent = await email_team_license(settings, "bob@acme.com", "abc.def", "")
+
+        assert sent is False
+        mock_send.assert_not_called()
+
+    async def test_fulfilment_reports_not_delivered_and_stays_retryable(self) -> None:
+        with (
+            patch("farna.core.stripe_fulfilment.public_key_for_signing_key", side_effect=LicenseSigningError("boom")),
+            pytest.raises(LicenceNotDeliveredError) as raised,
+        ):
+            await _fulfil_and_capture("evt_derive")
+
+        assert raised.value.reason == REASON_LICENCE_EMAIL_FAILED
+        _, text_body = await _fulfil_and_capture("evt_derive")
+        assert "FARNA_CONTROL_LICENSE_PUBLIC_KEY=" in text_body

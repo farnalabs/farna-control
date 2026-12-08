@@ -77,6 +77,8 @@ __all__ = [
     "ANALYTICS_ENDPOINT_URL_KEY",
     "ANALYTICS_INSTANCE_SECRET_KEY",
     "CONFIG_ENV_FILENAME",
+    "LICENSE_KEY_ENV",
+    "LICENSE_PUBLIC_KEY_ENV",
     "LauncherConfigError",
     "LauncherConfigSource",
     "compose_config",
@@ -118,6 +120,12 @@ ANALYTICS_ENABLED_KEY = "FARNA_CONTROL_PRODUCT_ANALYTICS_ENABLED"
 # alias) wins over it and is never persisted here.
 EVIDENCE_SIGNING_KEY_INLINE_ENV = "FARNA_CONTROL_EVIDENCE_SIGNING_KEY"
 
+# The licence and the public key that verifies it. config.env is rewritten on
+# every boot, so without carrying them through, an operator who added them to
+# that file would lose them and a service-managed install could not activate.
+LICENSE_KEY_ENV = "FARNA_CONTROL_LICENSE_KEY"
+LICENSE_PUBLIC_KEY_ENV = "FARNA_CONTROL_LICENSE_PUBLIC_KEY"
+
 # The application-level keys config.env persists. Each one resolves with the
 # installer's precedence: operator environment > the value already persisted
 # in config.env > the launcher-derived value. Never logged.
@@ -130,6 +138,8 @@ _RUNTIME_KEY_NAMES: tuple[str, ...] = (
     ANALYTICS_INSTANCE_SECRET_KEY,
     ANALYTICS_ENABLED_KEY,
     EVIDENCE_SIGNING_KEY_FILE_ENV,
+    LICENSE_KEY_ENV,
+    LICENSE_PUBLIC_KEY_ENV,
 )
 
 
@@ -158,12 +168,27 @@ def _native_saq_auth_password(secrets: LauncherSecrets) -> str:
     return _derive(secrets, b"farna-control/native/saq-auth-password")
 
 
+def _unquote(value: str) -> str:
+    """Trim whitespace and one matching pair of surrounding quotes."""
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    return value
+
+
 def _existing_runtime_keys(path: Path) -> dict[str, str]:
-    """Read persisted runtime keys from config.env without logging them."""
+    """Read persisted runtime keys from config.env without logging them.
+
+    A hand-edited line is read the way the dotenv source reads it (indentation
+    and surrounding quotes removed). Otherwise the next boot would drop an
+    indented line, and the SAQ workers would receive the quotes as part of the
+    value.
+    """
     try:
         values: dict[str, str] = {}
         for line in path.read_text(encoding="utf-8").splitlines():
-            key, separator, value = line.partition("=")
+            key, separator, raw_value = line.partition("=")
+            key, value = key.strip(), _unquote(raw_value)
             if separator and key in _RUNTIME_KEY_NAMES and value and key not in values:
                 values[key] = value
         return values

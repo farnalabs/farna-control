@@ -82,6 +82,7 @@ spec:
               value: {{ $value | quote }}
             {{- end }}
             {{- end }}
+            {{- include "farna-control.licenseEnv" (dict "root" . "own" .Values.saqRunner.env) | nindent 12 }}
           envFrom:
             - configMapRef:
                 name: {{ include "farna-control.fullname" . }}-config

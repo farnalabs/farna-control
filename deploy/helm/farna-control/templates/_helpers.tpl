@@ -219,3 +219,19 @@ Otherwise falls back to backend.env.REDIS_URL.
 {{- .Values.backend.env.REDIS_URL | default "redis://localhost:6379/0" }}
 {{- end }}
 {{- end }}
+
+{{/*
+Team licence env for the workers. Operators set the pair once under backend.env;
+the workers need the same values or they resolve Community while the API reports
+Team. A value set in the worker's own env map wins.
+Usage: include "farna-control.licenseEnv" (dict "root" . "own" .Values.saqRunner.env)
+*/}}
+{{- define "farna-control.licenseEnv" -}}
+{{- range $key := list "FARNA_CONTROL_LICENSE_KEY" "FARNA_CONTROL_LICENSE_PUBLIC_KEY" }}
+{{- $value := index $.root.Values.backend.env $key }}
+{{- if and $value (not (hasKey (default dict $.own) $key)) }}
+- name: {{ $key }}
+  value: {{ $value | quote }}
+{{- end }}
+{{- end }}
+{{- end -}}

@@ -850,6 +850,7 @@ class TestIssueLicense:
         assert resp.status_code == 201
         mock_email.assert_awaited_once()
         assert mock_email.await_args.args[1] == "bob@acme.com"
+        assert mock_email.await_args.kwargs["renewal_mode"] == "manual"
 
     def test_requires_auth(self, unauth_client: TestClient) -> None:
         resp = unauth_client.post(self.URL, json={"org_name": "Acme"})
