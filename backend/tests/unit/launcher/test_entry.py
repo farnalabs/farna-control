@@ -190,6 +190,13 @@ def _install_boot_mocks(monkeypatch: pytest.MonkeyPatch, order: list[str], *, mo
     monkeypatch.setattr(supervisor_mod, "knobs_from_env", lambda: supervisor_mod.SupervisorKnobs(tick_seconds=1000.0))
     monkeypatch.setattr(supervisor_mod, "_default_spawner", lambda argv, env: FakeProc())
 
+    # FAR-3070: the boot resolves/establishes the Docker endpoint. Stubbed to a
+    # no-op so a developer machine with Docker Desktop cannot leak
+    # FARNA_CONTROL_DOCKER_HOST into the test process and the boot order stays
+    # deterministic (the resolution itself is covered in the Docker-endpoint
+    # unit tests).
+    monkeypatch.setattr(entry_module, "_establish_docker_endpoint", lambda: None)
+
     # FAR-3050: the boot ensures the Bundled Runner workspace network exists.
     # Recorded (not executed) here so the boot-order assertion stays
     # deterministic and no unit test touches a real Docker engine.
@@ -1014,6 +1021,9 @@ def test_default_data_dir_is_posix_root(monkeypatch: pytest.MonkeyPatch, tmp_pat
         with pytest.raises(BootError, match="PROGRAMDATA is required"):
             default_data_dir()
         return
+    # This asserts the LINUX XDG branch; darwin (Application Support) has its
+    # own test below. Pin the platform so the test is hermetic on a macOS host.
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setenv("XDG_DATA_HOME", str(home / "xdg-test"))
     assert default_data_dir() == home / "xdg-test" / "farna-control" / "data"
     monkeypatch.delenv("XDG_DATA_HOME")
@@ -1524,6 +1534,7 @@ def test_default_data_dir_xdg(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX default_data_dir")
 def test_default_data_dir_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")  # this asserts the Linux XDG branch
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     expected = tmp_path / ".local" / "share" / "farna-control" / "data"
@@ -2732,3 +2743,60 @@ def test_boot_ensure_delegates_to_the_workspace_network_ensure(monkeypatch: pyte
     entry_module._ensure_runner_workspace_network()
 
     assert calls == ["ensure"]
+
+
+def test_boot_establishes_a_discovered_local_docker_socket(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """FAR-3070: the boot exports a discovered local socket to every child."""
+    import farna.core.runtime_provider.docker_endpoint as docker_endpoint_module
+
+    # Empty (not deleted): the boot writes FARNA_CONTROL_DOCKER_HOST, and
+    # monkeypatch.delenv on an absent var does not clean up a later write.
+    monkeypatch.setenv("FARNA_CONTROL_DOCKER_HOST", "")
+    monkeypatch.setenv("DOCKER_HOST", "")
+    monkeypatch.setenv("DOCKER_CONTEXT", "default")  # never read a real ~/.docker/config.json
+    socket_path = tmp_path / "docker.sock"
+    monkeypatch.setattr(docker_endpoint_module, "local_docker_socket_paths", lambda home=None: (socket_path,))
+    monkeypatch.setattr(docker_endpoint_module, "_is_unix_socket", lambda path: path == socket_path)
+    monkeypatch.setattr(docker_endpoint_module, "windows_docker_engine_pipe_present", lambda: False)
+
+    entry_module._establish_docker_endpoint()
+
+    assert os.environ["FARNA_CONTROL_DOCKER_HOST"] == f"unix://{socket_path}"
+    assert "Bundled Runner using" in capsys.readouterr().err
+
+
+def test_boot_reports_a_remote_context_without_establishing_it(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """FAR-3070: a remote Docker context is not auto-established; the boot
+    surfaces the explicit-configuration/TLS remediation instead."""
+    import hashlib
+    import json
+
+    import farna.core.runtime_provider.docker_endpoint as docker_endpoint_module
+
+    monkeypatch.setenv("FARNA_CONTROL_DOCKER_HOST", "")
+    monkeypatch.setenv("DOCKER_HOST", "")
+    # Deleted (not empty) so the config.json context is actually consulted.
+    monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
+    home = tmp_path / "home"
+    docker_dir = home / ".docker"
+    docker_dir.mkdir(parents=True)
+    (docker_dir / "config.json").write_text(json.dumps({"currentContext": "remote"}), encoding="utf-8")
+    meta_dir = docker_dir / "contexts" / "meta" / hashlib.sha256(b"remote").hexdigest()
+    meta_dir.mkdir(parents=True)
+    (meta_dir / "meta.json").write_text(json.dumps({"Endpoints": {"docker": {"Host": "tcp://remote-engine:2376"}}}), encoding="utf-8")
+    monkeypatch.setattr(docker_endpoint_module, "_home", lambda home=None: home or tmp_path / "home")
+    monkeypatch.setattr(docker_endpoint_module, "local_docker_socket_paths", lambda home=None: ())
+    monkeypatch.setattr(docker_endpoint_module, "windows_docker_engine_pipe_present", lambda: False)
+
+    entry_module._establish_docker_endpoint()
+
+    assert not os.environ.get("FARNA_CONTROL_DOCKER_HOST")
+    assert "Docker endpoint unavailable" in capsys.readouterr().err
