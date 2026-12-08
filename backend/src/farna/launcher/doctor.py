@@ -225,8 +225,9 @@ class DoctorProbes:
     disk_free_bytes: Callable[[Path], int]
     # raises when the root is not writable (RuntimeError/OSError).
     assert_writable: Callable[[Path], None]
-    # hosts currently bound to this port (LISTEN sockets); empty = unknown.
-    listening_on: Callable[[int], list[str]]
+    # hosts with a LISTEN socket on this port; [] = inspected, nothing found;
+    # None = this platform's socket table cannot be inspected (honest unknown).
+    listening_on: Callable[[int], list[str] | None]
     # DB admin probe: raises when the bundled Postgres is not reachable.
     probe_postgres: Callable[[], None]
     # role posture violations (reuse of bootstrap_role's audit predicate).
@@ -329,15 +330,23 @@ def check_ports(data_dir: Path, state: Any, probes: DoctorProbes) -> CheckResult
         return CheckResult("ports", False, "state.json unreadable — cannot compare configured vs actual ports")
     if not probes.launcher_running():
         return CheckResult("ports", True, "launcher not running — live port assertions skipped")
-    listeners_postgres = probes.listening_on(state.postgres_port)
-    listeners_redis = probes.listening_on(state.redis_port)
-    listeners_api = probes.listening_on(state.api_port)
     problems: list[str] = []
-    for name, port, listeners in (
-        ("postgres", state.postgres_port, listeners_postgres),
-        ("redis", state.redis_port, listeners_redis),
-        ("api", state.api_port, listeners_api),
+    for name, port in (
+        ("postgres", state.postgres_port),
+        ("redis", state.redis_port),
+        ("api", state.api_port),
     ):
+        listeners = probes.listening_on(port)
+        if listeners is None:
+            # This host's socket table cannot be inspected (e.g. no lsof on
+            # macOS): report honestly as not checked, never claim the ports
+            # are fine, and keep the status a pass-with-explicit-reason, the
+            # same "honest skip" convention the memory/bundle checks use.
+            return CheckResult(
+                "ports",
+                True,
+                "port listener inspection is unavailable on this platform — live port assertions skipped (ports not confirmed listening)",
+            )
         if not listeners:
             problems.append(f"{name} is NOT listening on configured port {port}")
             continue
@@ -1625,10 +1634,83 @@ def _probe_file_owner(path: Path) -> str | None:
     return _probe_username_of_uid(path.stat().st_uid)
 
 
-def _probe_listening_on(port: int) -> list[str]:
-    if sys.platform != "linux":
-        return []  # /proc absent; deferred P3 Windows/macOS external-bind inspection
-    return _parse_listeners_from_proc(port)
+def _probe_listening_on(port: int) -> list[str] | None:
+    """Addresses with a LISTEN socket on *port*, or ``None`` when uninspectable.
+
+    ``[]`` means the platform's socket table was really inspected and holds no
+    listener on the port (the ports check then FAILS, exactly as on Linux).
+    ``None`` means this host cannot be inspected at all — the check reports an
+    honest skip instead of claiming the port is bound. Linux reads
+    ``/proc/net/tcp{,6}``; macOS shells out to the system ``lsof``; Windows has
+    no listener-table probe wired yet, so it is honestly unknown there.
+    """
+    if sys.platform == "linux":
+        return _parse_listeners_from_proc(port)
+    if sys.platform == "darwin":
+        return _listener_hosts_via_lsof(port)
+    return None  # no listener-table probe on this platform (honest unknown)
+
+
+def _listener_hosts_via_lsof(port: int) -> list[str] | None:
+    """LISTEN hosts on *port* from macOS/BSD ``lsof``; ``None`` when untrusted.
+
+    Returns ``[]`` only when ``lsof`` actually ran and reported no matching
+    socket (its exit status for "nothing found"), so a genuine empty result
+    still FAILS the ports check. Returns ``None`` — never a silent pass — when
+    ``lsof`` is absent, exited for a reason other than "nothing matched", or
+    printed rows this parser cannot read. Never raises: a probe failure must
+    surface as an unsupported check, not as an exception escape or a pass.
+    """
+    lsof = shutil.which("lsof")
+    if lsof is None:
+        return None
+    try:
+        proc = subprocess.run(  # noqa: S603 — argv fully pinned, no shell
+            [lsof, "-nP", f"-iTCP:{port}", "-sTCP:LISTEN"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        # lsof exits 1 when it finds no matching open file — a genuine empty
+        # result. Any other non-zero status (permission denied, bad option) is
+        # untrusted: report unknown, never "nothing is listening".
+        return [] if proc.returncode == 1 else None
+    data_rows = [line for line in proc.stdout.splitlines()[1:] if line.strip()]
+    hosts: set[str] = set()
+    for line in data_rows:
+        host = _lsof_listen_host(line, port)
+        if host is not None:
+            hosts.add(host)
+    if data_rows and not hosts:
+        # lsof matched something but no row parsed: do not claim "nothing bound".
+        return None
+    return sorted(hosts)
+
+
+def _lsof_listen_host(line: str, port: int) -> str | None:
+    """The bound host in one ``lsof`` row, or ``None`` if it is not a LISTEN
+    socket on *port*.
+
+    ``lsof -nP`` prints the address in its trailing NAME column, optionally
+    followed by a ``(LISTEN)`` state marker: ``127.0.0.1:15433``,
+    ``[::1]:15433`` or ``*:15433`` (a wildcard bind, which is not loopback).
+    """
+    fields = line.split()
+    if len(fields) < 2:
+        return None
+    name = fields[-1]
+    if name.startswith("("):
+        name = fields[-2]
+    host_text, _, port_text = name.rpartition(":")
+    if not host_text or not port_text.isdigit() or int(port_text) != port:
+        return None
+    if host_text.startswith("[") and host_text.endswith("]"):
+        host_text = host_text[1:-1]
+    return host_text
 
 
 def _probe_launcher_running(data_dir: Path) -> bool:
