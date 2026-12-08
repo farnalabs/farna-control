@@ -341,7 +341,7 @@ describe('SettingsLicenseView', () => {
     const detail = 'This license key was issued for a different organisation'
     ;(api.PUT as any).mockResolvedValue({
       data: undefined,
-      error: { type: 'urn:problem:modulo:validation_error', title: 'Validation Error', status: 422, detail },
+      error: { type: 'about:blank', title: 'Validation Error', status: 422, detail },
     })
 
     const wrapper = mount(SettingsLicenseView, {
