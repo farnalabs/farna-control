@@ -68,6 +68,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from farna.core.bundled_runner.engine_boundary import DockerEngineBoundary, resolve_docker_host
 from farna.core.workspace_labels import CREATED_AT, MACHINE_ID, RUN_ID, preferred
 
 _log = logging.getLogger(__name__)
@@ -106,31 +107,19 @@ def deployment_identity() -> str:
     return os.environ.get("FARNA_CONTROL_RUNNER_MACHINE_ID") or socket.gethostname()
 
 
-class _DockerWorkspaceSource:
+class _DockerWorkspaceSource(DockerEngineBoundary):
     """Docker engine boundary for the reconciler (same env resolution as the provider).
 
     FAR-1038: the reconciler is the SECOND consumer of the deployment's Docker
     endpoint.  It applies the SAME TLS gate the provider applies at registration
     (single enforcement point) — otherwise a remote cleartext endpoint the
     provider refuses is still reachable through the orphan-sweep listing stream.
+    The shared :class:`~farna.core.bundled_runner.engine_boundary.DockerEngineBoundary`
+    owns the client lifecycle; this class adds the reconciler's list/destroy
+    operations.
     """
 
-    def __init__(self, docker_host: str | None) -> None:
-        # Imported lazily (matching ``_get_client``); the validator is pure
-        # env/URL logic in the neutral endpoint_tls module, so unlike the
-        # concrete provider module it carries no aiodocker dependency.
-        from farna.core.runtime_provider.endpoint_tls import validate_docker_endpoint_tls
-
-        validate_docker_endpoint_tls(docker_host)
-        self._docker_host = docker_host
-        self._client: Any = None
-
-    def _get_client(self) -> Any:
-        if self._client is None:
-            import aiodocker
-
-            self._client = aiodocker.Docker(url=self._docker_host)
-        return self._client
+    _validate_endpoint = True
 
     @staticmethod
     def _parse_container(container: Any, now: float) -> _LabelledContainer | None:
@@ -187,13 +176,6 @@ class _DockerWorkspaceSource:
         client = self._get_client()
         container = await client.containers.get(container_id)
         await container.delete(force=True)
-
-    async def close(self) -> None:
-        if self._client is not None:
-            try:
-                await self._client.close()
-            finally:
-                self._client = None
 
 
 class _WorkspaceSource(Protocol):
@@ -538,7 +520,7 @@ def _applicable_sources(
     """Build the workspace sources for every applicable tier."""
     sources: list[tuple[str, _WorkspaceSource]] = []
     if docker_skip is None:
-        sources.append(("docker", _DockerWorkspaceSource(_resolve_docker_host())))
+        sources.append(("docker", _DockerWorkspaceSource(resolve_docker_host())))
     if kubernetes_skip is None:
         sources.append(("kubernetes", _KubernetesWorkspaceSource()))
     if e2b_skip is None:
@@ -655,7 +637,7 @@ async def destroy_workspaces_for_run(run_id: str) -> dict[str, int]:
 
     sources: list[tuple[str, _WorkspaceSource]] = []
     if docker_skip is None:
-        sources.append(("docker", _DockerWorkspaceSource(_resolve_docker_host())))
+        sources.append(("docker", _DockerWorkspaceSource(resolve_docker_host())))
     if kubernetes_skip is None:
         sources.append(("kubernetes", _KubernetesWorkspaceSource()))
     if e2b_skip is None:
@@ -699,14 +681,6 @@ async def destroy_workspaces_for_run(run_id: str) -> dict[str, int]:
             except Exception:
                 _log.exception("runner.teardown.source_close_failed source=%s", source_name)
     return {"scanned": scanned, "destroyed": destroyed, "errors": errors}
-
-
-def _resolve_docker_host() -> str | None:
-    # The reconciler uses the same Docker endpoint chain as the provider:
-    # FARNA_CONTROL_DOCKER_HOST first, then DOCKER_HOST, else None (the engine's
-    # local socket). The raw-socket operator override is documented in
-    # docs/security/.
-    return os.environ.get("FARNA_CONTROL_DOCKER_HOST") or os.environ.get("DOCKER_HOST")
 
 
 def _local_docker_socket_paths() -> tuple[Path, ...]:
@@ -802,7 +776,7 @@ def docker_endpoint_skip_reason() -> str | None:
     reporting engine-unreachable, never skip. Only "nothing configured at
     all" skips.
     """
-    if _resolve_docker_host():
+    if resolve_docker_host():
         return None
     if _context_endpoint_configured():
         return None

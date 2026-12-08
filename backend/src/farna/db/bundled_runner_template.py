@@ -79,6 +79,14 @@ BUNDLED_RUNNER_LEGACY_IMAGE_NAME = "modulo-runner:opencode"
 
 BUNDLED_RUNNER_PROVIDER_TYPE = "runner_docker"
 
+#: The dedicated bridge network every workspace container joins at
+#: create-time (ADR 029 / FAR-1020). Compose installs declare it in
+#: ``deploy/compose/runner.yml``; the native launcher ensures it exists at
+#: boot (FAR-3050, :mod:`farna.core.bundled_runner.workspace_network`). Named
+#: here — the shipped-template constant module — so the seeded profile's
+#: ``config_json.workspace_network`` and the boot-time ensure can never drift.
+BUNDLED_RUNNER_WORKSPACE_NETWORK = "modulo-runner-workspace"
+
 # The release placeholder digest: an all-zero sha256. A seeded profile whose
 # ``image_ref`` still carries this cannot provision (the image does not exist
 # in any registry) — a pipeline bound to it fails at dispatch with an explicit
@@ -161,7 +169,7 @@ _TEMPLATE_HARDENING: dict[str, Any] = {
     "user": "1001:1001",
 }
 _TEMPLATE_NETWORK: dict[str, Any] = {
-    "workspace_network": "modulo-runner-workspace",
+    "workspace_network": BUNDLED_RUNNER_WORKSPACE_NETWORK,
 }
 
 TEMPLATE_CONFIG_JSON: dict[str, Any] = {

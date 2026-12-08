@@ -108,6 +108,13 @@ network to attach to at create-time:
 docker network create modulo-runner-workspace
 ```
 
+This step is required for the shape in this document, where Farna Control
+itself does not run on the VM. A desktop/native launcher install also ensures
+the bridge at boot on the engine it is configured against (FAR-3050), but do
+not rely on that here: the deployment described above owns no launcher on this
+host, and the filtered proxy it reaches by default denies `/networks/*`, so
+the launcher-side ensure cannot create it through that endpoint either.
+
 ### Step 4 – TLS for the endpoint (NON-OPTIONAL for non-loopback)
 
 **A non-loopback `tcp://` Docker endpoint requires TLS (FAR-1038).** A
