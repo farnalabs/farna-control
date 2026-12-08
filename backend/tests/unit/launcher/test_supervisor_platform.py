@@ -21,6 +21,7 @@ the reason below and MUST be run on a Mac before a darwin build is trusted.
 from __future__ import annotations
 
 import ctypes
+import errno
 import logging
 import os
 import signal
@@ -38,13 +39,17 @@ import farna.launcher.supervisor as supervisor_module
 from farna.launcher.supervisor import (
     SHIM_POLL_SECONDS,
     ChildSpec,
+    ProcessIdentity,
     Supervisor,
     SupervisorKnobs,
     _child_shim_env,
     _children_of,
     _DarwinProcessBackend,
+    _descendant_identities,
+    _identity_is_current,
     _is_postgres_process,
     _LinuxProcessBackend,
+    _parent_of,
     _pid_alive,
     _pid_starttime_epoch,
     _ProcBsdInfo,
@@ -80,19 +85,31 @@ class FakeLibproc:
         path: bytes | None = b"/opt/modulo/bin/postgres",
         children: tuple[int, ...] = (),
         child_count_override: int | None = None,
+        status: int = 0,
+        ppid: int = 0,
+        failure_errno: int | None = None,
     ) -> None:
         self.start = start
         self.path = path
         self.children = children
         self.child_count_override = child_count_override
+        self.status = status
+        self.ppid = ppid
+        self.failure_errno = failure_errno
         self.calls: list[tuple[str, int]] = []
 
     def proc_pidinfo(self, pid: int, _flavor: int, _arg: int, buffer: Any, _size: int) -> int:
         self.calls.append(("proc_pidinfo", pid))
         if self.start is None:
+            # Model the kernel's failure answer (0) and the errno libproc
+            # leaves behind, so the ESRCH-vs-EPERM branch is real call flow.
+            if self.failure_errno is not None:
+                ctypes.set_errno(self.failure_errno)
             return 0
         info = ctypes.cast(buffer, ctypes.POINTER(_ProcBsdInfo)).contents
         info.pbi_pid = pid
+        info.pbi_ppid = self.ppid
+        info.pbi_status = self.status
         info.pbi_start_tvsec = self.start[0]
         info.pbi_start_tvusec = self.start[1]
         return ctypes.sizeof(_ProcBsdInfo)
@@ -152,6 +169,10 @@ class StubBackend:
     def is_postgres(self, pid: int) -> bool | None:
         self.calls.append(("is_postgres", pid))
         return True
+
+    def parent(self, pid: int) -> int | None:
+        self.calls.append(("parent", pid))
+        return 4321
 
 
 # ---------------------------------------------------------------------------
@@ -268,6 +289,63 @@ def test_darwin_is_postgres_is_unknowable_without_libproc(monkeypatch: pytest.Mo
 
 
 # ---------------------------------------------------------------------------
+# Darwin backend: zombie state + parent link (FAR-3069)
+#
+# ``is_zombie`` answers "has this process exited but not been reaped?", which
+# is how a stop stops counting a dead child as a listener. Two real kernel
+# answers must both mean True: the SZOMB status in the struct, and libproc's
+# ESRCH refusal (it treats a zombie as gone). ``parent`` is the ownership
+# check the stop snapshot relies on.
+# ---------------------------------------------------------------------------
+
+
+def test_darwin_is_zombie_true_for_the_zombie_status(fake_libproc: Callable[..., FakeLibproc]) -> None:
+    fake_libproc(status=supervisor_module._PROC_STATUS_ZOMBIE)
+    assert _DarwinProcessBackend().is_zombie(1234) is True
+
+
+def test_darwin_is_zombie_false_for_a_running_process(fake_libproc: Callable[..., FakeLibproc]) -> None:
+    fake_libproc(status=1)  # SIDL/SRUN-style state, not SZOMB
+    assert _DarwinProcessBackend().is_zombie(1234) is False
+
+
+def test_darwin_is_zombie_true_when_libproc_reports_esrch(fake_libproc: Callable[..., FakeLibproc]) -> None:
+    """A zombie is refused with ESRCH: from libproc it no longer exists."""
+    fake_libproc(start=None, failure_errno=errno.ESRCH)
+    assert _DarwinProcessBackend().is_zombie(1234) is True
+
+
+def test_darwin_is_zombie_false_on_a_non_esrch_failure(fake_libproc: Callable[..., FakeLibproc]) -> None:
+    """Any other errno is a genuinely unreadable process, never "exited"."""
+    fake_libproc(start=None, failure_errno=errno.EPERM)
+    assert _DarwinProcessBackend().is_zombie(1234) is False
+
+
+def test_darwin_is_zombie_is_unknowable_without_libproc(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(supervisor_module, "_load_libproc", lambda: None)
+    assert _DarwinProcessBackend().is_zombie(1234) is None
+
+
+def test_darwin_is_zombie_is_none_when_pidinfo_raises(
+    fake_libproc: Callable[..., FakeLibproc],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = fake_libproc()
+    monkeypatch.setattr(fake, "proc_pidinfo", _raise_oserror)
+    assert _DarwinProcessBackend().is_zombie(1234) is None
+
+
+def test_darwin_parent_returns_the_ppid(fake_libproc: Callable[..., FakeLibproc]) -> None:
+    fake_libproc(ppid=4321)
+    assert _DarwinProcessBackend().parent(1234) == 4321
+
+
+def test_darwin_parent_is_none_when_pidinfo_fails(fake_libproc: Callable[..., FakeLibproc]) -> None:
+    fake_libproc(start=None)
+    assert _DarwinProcessBackend().parent(1234) is None
+
+
+# ---------------------------------------------------------------------------
 # The seam itself: ONE platform switch
 # ---------------------------------------------------------------------------
 
@@ -305,6 +383,63 @@ def test_helpers_keep_the_unknown_contract_without_a_backend(monkeypatch: pytest
     assert not _children_of(os.getpid())
     assert _pid_starttime_epoch(os.getpid()) is None
     assert _is_postgres_process(os.getpid()) is None
+    assert _parent_of(os.getpid()) is None
+
+
+def test_parent_of_delegates_to_the_selected_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    stub = StubBackend()
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setitem(supervisor_module._PROCESS_BACKENDS, "darwin", stub)
+    assert _parent_of(99) == 4321
+    assert stub.calls == [("parent", 99)]
+
+
+# ---------------------------------------------------------------------------
+# Descendant walk + identity checks (the teardown reaping primitives)
+# ---------------------------------------------------------------------------
+
+
+def test_descendant_identities_skips_an_already_seen_child(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A child that lists its own pid (or a cycle) must not be walked twice."""
+    monkeypatch.setattr(supervisor_module, "_children_of", lambda pid: [pid])
+    monkeypatch.setattr(supervisor_module, "read_proc_starttime", lambda _pid: 1)
+
+    assert not _descendant_identities(4321)
+
+
+def test_descendant_identities_walks_the_full_bounded_depth(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A chain as deep as the bound is walked to exhaustion, not cut short."""
+    tree = {1: [2], 2: [3], 3: [4], 4: []}
+    monkeypatch.setattr(supervisor_module, "_children_of", lambda pid: tree.get(pid, []))
+    monkeypatch.setattr(supervisor_module, "read_proc_starttime", lambda _pid: None)
+
+    assert [identity.pid for identity in _descendant_identities(1)] == [2, 3, 4]
+
+
+def test_identity_is_current_true_when_the_recorded_starttime_is_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unreadable identity degrades to liveness, never to 'gone'."""
+    monkeypatch.setattr(supervisor_module, "_pid_alive", lambda _pid: True)
+
+    assert _identity_is_current(ProcessIdentity(pid=4321, starttime=None)) is True
+
+
+def test_identity_is_current_true_when_the_current_starttime_is_unreadable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A live PID whose start time cannot be re-read is trusted as the same one."""
+    monkeypatch.setattr(supervisor_module, "_pid_alive", lambda _pid: True)
+    monkeypatch.setattr(supervisor_module, "read_proc_starttime", lambda _pid: None)
+
+    assert _identity_is_current(ProcessIdentity(pid=4321, starttime=1_700_000_000)) is True
+
+
+def test_pid_alive_is_true_when_the_platform_has_no_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No backend means the zombie probe is unknowable — keep the live answer."""
+    monkeypatch.setattr(supervisor_module, "_process_backend", lambda: None)
+
+    assert _pid_alive(os.getpid()) is True
 
 
 # ---------------------------------------------------------------------------
@@ -573,6 +708,52 @@ def test_linux_is_postgres_is_unknowable_on_permission_error(
 ) -> None:
     _install_linux_proc(monkeypatch, error=PermissionError("denied"))
     assert _LinuxProcessBackend().is_postgres(1234) is None
+
+
+# ---------------------------------------------------------------------------
+# Linux backend: zombie state + parent link (FAR-3069)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("state", ["Z", "X"])
+def test_linux_is_zombie_true_for_an_exited_state(monkeypatch: pytest.MonkeyPatch, state: str) -> None:
+    _install_linux_proc(monkeypatch, text=f"1234 (postgres) {state} 1 2 3")
+    assert _LinuxProcessBackend().is_zombie(1234) is True
+
+
+def test_linux_is_zombie_false_for_a_running_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_linux_proc(monkeypatch, text="1234 (postgres) S 1 2 3")
+    assert _LinuxProcessBackend().is_zombie(1234) is False
+
+
+def test_linux_is_zombie_is_none_when_stat_is_unreadable(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_linux_proc(monkeypatch, error=OSError("no /proc"))
+    assert _LinuxProcessBackend().is_zombie(1234) is None
+
+
+def test_linux_is_zombie_is_none_when_the_state_field_is_absent(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_linux_proc(monkeypatch, text="1234 (postgres)")
+    assert _LinuxProcessBackend().is_zombie(1234) is None
+
+
+def test_linux_parent_returns_the_ppid(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_linux_proc(monkeypatch, text="1234 (postgres) S 4321 5678")
+    assert _LinuxProcessBackend().parent(1234) == 4321
+
+
+def test_linux_parent_is_none_when_stat_is_unreadable(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_linux_proc(monkeypatch, error=OSError("no /proc"))
+    assert _LinuxProcessBackend().parent(1234) is None
+
+
+def test_linux_parent_is_none_when_the_ppid_field_is_absent(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_linux_proc(monkeypatch, text="1234 (postgres) S")
+    assert _LinuxProcessBackend().parent(1234) is None
+
+
+def test_linux_parent_is_none_when_the_ppid_is_not_an_int(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_linux_proc(monkeypatch, text="1234 (postgres) S not-a-pid")
+    assert _LinuxProcessBackend().parent(1234) is None
 
 
 # ---------------------------------------------------------------------------

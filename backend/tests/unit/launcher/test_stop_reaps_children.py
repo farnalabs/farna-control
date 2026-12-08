@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import signal
 import socket
@@ -38,6 +39,7 @@ import pytest
 import farna.launcher.supervisor as supervisor_module
 from farna.launcher.supervisor import (
     ChildSpec,
+    ProcessIdentity,
     Supervisor,
     SupervisorKnobs,
     _children_of,
@@ -191,6 +193,151 @@ def _write_script(tmp_path: Path, name: str, source: str) -> Path:
     path = tmp_path / name
     path.write_text(source, encoding="utf-8")
     return path
+
+
+def test_teardown_child_escalation_wait_succeeds_returns_early(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A child that exits after the escalation signal must not be SIGKILLed.
+
+    The escalation wait succeeding is the third teardown exit: the child is
+    gone, so teardown returns at that point and never reaches ``kill``.
+    """
+    events: list[str] = []
+
+    class EscalatingProc:
+        pid = 7776
+        waits = 0
+
+        def poll(self) -> int | None:
+            return None
+
+        def terminate(self) -> None:
+            events.append("term")
+
+        def kill(self) -> None:
+            events.append("kill")
+
+        def wait(self, timeout: float | None = None) -> int:
+            self.waits += 1
+            return None if self.waits == 1 else 0
+
+    monkeypatch.setattr(
+        Supervisor,
+        "_signal_group",
+        lambda self, process, signum: events.append(f"signal:{signum}"),
+    )
+    supervisor = Supervisor(SupervisorKnobs(shutdown_grace_seconds=0.01), sleep=lambda _seconds: None)
+    supervisor.add(
+        ChildSpec(
+            name="pg",
+            argv_builder=lambda: ["pg"],
+            escalate_signal=15,
+            shutdown_escalation_timeout=0.01,
+        )
+    )
+    proc = EscalatingProc()
+    supervisor._children["pg"].process = proc
+
+    supervisor._teardown_child_locked(supervisor._children["pg"])
+
+    assert proc.waits == 2
+    assert "signal:15" in events
+    assert "kill" not in events
+    assert supervisor._children["pg"].process is None
+
+
+@requires_posix
+def test_reap_descendants_logs_a_survivor_past_the_grace(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A descendant that outlives the wait is LOUD, never silently dropped.
+
+    The kill is made inert so the survivor is deterministic: the real
+    identity check against a live child stays true past the deadline.
+    """
+    survivor = _POPEN([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        monkeypatch.setattr(supervisor_module, "_kill_quietly", lambda _pid: None)
+        supervisor = Supervisor(SupervisorKnobs(shutdown_grace_seconds=0.02), sleep=lambda _seconds: None)
+        with caplog.at_level(logging.ERROR, logger="farna.launcher.supervisor"):
+            supervisor._reap_descendants("saq-system", [ProcessIdentity(pid=survivor.pid, starttime=None)])
+
+        assert "supervisor.teardown_orphan_survived" in caplog.text
+        assert f"pid={survivor.pid}" in caplog.text
+    finally:
+        _reap(survivor)
+
+
+# ---------------------------------------------------------------------------
+# Stop snapshot + child-exit wait edges (FAR-3069)
+# ---------------------------------------------------------------------------
+
+
+def test_stop_child_snapshot_deduplicates_a_child_that_is_also_a_descendant(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Two manifest entries where one is the other's child yield ONE identity."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    write_runtime_manifest(data_dir / "runtime.json", {"shim": 4100, "service": 4200})
+    monkeypatch.setattr(supervisor_module, "_parent_of", lambda _pid: 9999)
+    monkeypatch.setattr(supervisor_module, "read_proc_starttime", lambda _pid: None)
+    monkeypatch.setattr(supervisor_module, "_children_of", lambda pid: [4200] if pid == 4100 else [])
+
+    snapshot = supervisor_module._stop_child_snapshot(data_dir, launcher_pid=9999)
+
+    assert sorted(identity.pid for identity in snapshot) == [4100, 4200]
+
+
+def test_await_child_exit_returns_empty_when_sigterm_reaps_a_survivor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A child that outlives the wait but dies on SIGTERM leaves no survivor."""
+    sent: list[tuple[int, int]] = []
+    alive = {"value": True}
+
+    def fake_signal(pid: int, signum: int) -> None:
+        sent.append((pid, signum))
+        alive["value"] = False
+
+    monkeypatch.setattr(supervisor_module, "_identity_is_current", lambda _identity: alive["value"])
+    monkeypatch.setattr(supervisor_module, "_signal_quietly", fake_signal)
+
+    survivors = supervisor_module._await_child_exit(
+        [ProcessIdentity(pid=4321, starttime=None)],
+        timeout=0.0,
+        sleep=lambda _seconds: None,
+    )
+
+    assert not survivors
+    assert sent == [(4321, signal.SIGTERM)]
+
+
+def test_await_child_exit_skips_a_survivor_that_went_away_before_signalling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A survivor that exits between the poll and the signal is never signalled."""
+    calls = {"count": 0}
+
+    def fake_identity(_identity: ProcessIdentity) -> bool:
+        calls["count"] += 1
+        return calls["count"] == 1  # current for the initial filter, gone afterwards
+
+    sent: list[object] = []
+    monkeypatch.setattr(supervisor_module, "_identity_is_current", fake_identity)
+    monkeypatch.setattr(supervisor_module, "_signal_quietly", lambda pid, signum: sent.append((pid, signum)))
+    monkeypatch.setattr(supervisor_module, "_kill_quietly", lambda pid: sent.append(("kill", pid)))
+    monkeypatch.setattr(supervisor_module, "_STOP_CHILD_KILL_SETTLE_SECONDS", 0.0)
+
+    survivors = supervisor_module._await_child_exit(
+        [ProcessIdentity(pid=4321, starttime=None)],
+        timeout=0.0,
+        sleep=lambda _seconds: None,
+    )
+
+    assert not sent
+    assert [identity.pid for identity in survivors] == [4321]
 
 
 @requires_posix
