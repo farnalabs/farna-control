@@ -222,6 +222,17 @@ trust-anchor caveat) are documented in
       instead of returning a bad key (`test_stripe_fulfilment.py`,
       `test_unverifiable_generated_key_is_not_emailed_or_claimed`)
       <!-- behaviour: license-13 | tests: backend/tests/unit/core/test_stripe_fulfilment.py -->
+- [x] The license email (Stripe fulfilment and `POST /api/v1/admin/license/issue`)
+      carries everything needed to activate: `FARNA_CONTROL_LICENSE_KEY` AND
+      `FARNA_CONTROL_LICENSE_PUBLIC_KEY`, the latter derived from the signing key
+      so the two always match. If it cannot be derived nothing is sent and a
+      paid purchase stays undelivered and retryable. The renewal sentence follows
+      the signed `renewal_mode`: `auto` renews every 12 months at the price agreed
+      at checkout until cancelled, `manual` does not renew automatically. Compose,
+      the Helm chart and the native launcher's `config.env` pass both variables to
+      the API and the workers (`test_stripe_fulfilment.py`,
+      `test_prod_compose_env_contract.py`, `test_config_source.py`)
+      <!-- behaviour: license-20 | tests: backend/tests/unit/core/test_stripe_fulfilment.py, backend/tests/architecture/test_prod_compose_env_contract.py, backend/tests/unit/launcher/test_config_source.py -->
 - [x] Every commercially meaningful Stripe event also alerts the operator,
       additively and without changing fulfilment. The webhook emails
       `ALERT_EMAIL_TO` through the shared operator-alert SMTP path for

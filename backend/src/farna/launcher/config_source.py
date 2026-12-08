@@ -77,6 +77,8 @@ __all__ = [
     "ANALYTICS_ENDPOINT_URL_KEY",
     "ANALYTICS_INSTANCE_SECRET_KEY",
     "CONFIG_ENV_FILENAME",
+    "LICENSE_KEY_ENV",
+    "LICENSE_PUBLIC_KEY_ENV",
     "LauncherConfigError",
     "LauncherConfigSource",
     "compose_config",
@@ -118,6 +120,12 @@ ANALYTICS_ENABLED_KEY = "FARNA_CONTROL_PRODUCT_ANALYTICS_ENABLED"
 # alias) wins over it and is never persisted here.
 EVIDENCE_SIGNING_KEY_INLINE_ENV = "FARNA_CONTROL_EVIDENCE_SIGNING_KEY"
 
+# The licence and the public key that verifies it. config.env is rewritten on
+# every boot, so without carrying them through, an operator who added them to
+# that file would lose them and a service-managed install could not activate.
+LICENSE_KEY_ENV = "FARNA_CONTROL_LICENSE_KEY"
+LICENSE_PUBLIC_KEY_ENV = "FARNA_CONTROL_LICENSE_PUBLIC_KEY"
+
 # The application-level keys config.env persists. Each one resolves with the
 # installer's precedence: operator environment > the value already persisted
 # in config.env > the launcher-derived value. Never logged.
@@ -130,6 +138,8 @@ _RUNTIME_KEY_NAMES: tuple[str, ...] = (
     ANALYTICS_INSTANCE_SECRET_KEY,
     ANALYTICS_ENABLED_KEY,
     EVIDENCE_SIGNING_KEY_FILE_ENV,
+    LICENSE_KEY_ENV,
+    LICENSE_PUBLIC_KEY_ENV,
 )
 
 

@@ -740,3 +740,31 @@ def test_absent_evidence_key_path_still_mints_the_launcher_default(monkeypatch: 
     path = write_pinned_env_file(data_dir, _state(), _secrets())
 
     assert _read_env_file(path)[EVIDENCE_SIGNING_KEY_FILE_ENV] == str(data_dir / EVIDENCE_SIGNING_KEY_FILENAME)
+
+
+_LICENCE_ENV_NAMES = ("FARNA_CONTROL_LICENSE_KEY", "FARNA_CONTROL_LICENSE_PUBLIC_KEY")
+
+
+@pytest.mark.parametrize("name", _LICENCE_ENV_NAMES)
+def test_licence_setting_added_to_config_env_survives_a_boot(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str) -> None:
+    """config.env is rewritten on every boot; the licence pair must be carried."""
+    monkeypatch.delenv(name, raising=False)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    path = data_dir / CONFIG_ENV_FILENAME
+    path.write_text(f"{name}=operator-value\n", encoding="utf-8")
+
+    write_pinned_env_file(data_dir, _state(), _secrets())
+
+    assert _read_env_file(path)[name] == "operator-value"
+
+
+@pytest.mark.parametrize("name", _LICENCE_ENV_NAMES)
+def test_licence_setting_from_the_environment_beats_the_persisted_one(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str) -> None:
+    monkeypatch.setenv(name, "from-env")
+    path = tmp_path / CONFIG_ENV_FILENAME
+    path.write_text(f"{name}=persisted\n", encoding="utf-8")
+
+    resolved = resolve_pinned_runtime_keys({}, path)
+
+    assert resolved[name] == "from-env"

@@ -827,6 +827,9 @@ _SAQ_CHILD_ENV_KEYS: tuple[str, ...] = (
     "FERNET_KEY",
     "SAQ_AUTH_USERNAME",
     "SAQ_AUTH_PASSWORD",
+    # A worker that lacks these resolves Community while the API reports Team.
+    "FARNA_CONTROL_LICENSE_KEY",
+    "FARNA_CONTROL_LICENSE_PUBLIC_KEY",
 )
 
 

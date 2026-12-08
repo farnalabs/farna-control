@@ -420,8 +420,9 @@ FARNA_CONTROL_LICENSE_PUBLIC_KEY=<public-key-hex>
 ```
 
 Set it wherever your other secrets live (for example `/etc/modulo/modulo.env`,
-your container environment, or `fly secrets set`), then restart the API and
-worker processes.
+your container environment, or `fly secrets set`; a native install keeps it in
+`config.env` in the data directory), then restart the API and
+worker processes. The license email carries both the license key and this value.
 
 Behavior:
 

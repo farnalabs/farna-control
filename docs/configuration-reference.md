@@ -218,7 +218,8 @@ inline or as a file path; the inline key wins when both are set.
 The `POST /api/v1/webhooks/stripe` webhook verifies the `Stripe-Signature`
 header (HMAC-SHA256 over `t=<timestamp>.<body>` with the webhook secret,
 ±300s replay window), then idempotently generates an Ed25519-signed
-team license and emails it to the customer on each paid invoice that buys a
+team license and emails it, with the public key that verifies it (derived from
+the signing key), to the customer on each paid invoice that buys a
 term (`invoice.paid`). `checkout.session.completed` is treated as a pure
 ack and never fulfils, so a single card-paid purchase (which emits both
 events) issues exactly one license.

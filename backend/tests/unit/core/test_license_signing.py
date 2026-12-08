@@ -16,6 +16,7 @@ from farna.core.license_signing import (
     build_team_payload,
     encode_license_key,
     generate_team_license,
+    public_key_for_signing_key,
 )
 from farna.core.registry.crypto import generate_keypair
 
@@ -135,3 +136,21 @@ class TestGenerateTeamLicense:
     def test_malformed_private_key_raises(self) -> None:
         with pytest.raises(ValueError, match="invalid private key hex"):
             generate_team_license("Acme", private_key_hex="not-hex")
+
+
+class TestPublicKeyForSigningKey:
+    def test_matches_the_signing_keypair(self) -> None:
+        kp = generate_keypair()
+        assert public_key_for_signing_key(kp["private_key"]) == kp["public_key"]
+
+    def test_resolves_the_configured_signing_key(self) -> None:
+        kp = generate_keypair()
+        fake_settings = SimpleNamespace(license_private_key=kp["private_key"])
+        with patch("farna.core.license_signing.get_settings", return_value=fake_settings):
+            assert public_key_for_signing_key() == kp["public_key"]
+
+    @pytest.mark.parametrize("bad_key", ["not-hex", "ab" * 8])
+    def test_unusable_key_raises_without_echoing_it(self, bad_key: str) -> None:
+        with pytest.raises(LicenseSigningError, match="invalid private key hex") as raised:
+            public_key_for_signing_key(bad_key)
+        assert bad_key not in str(raised.value)

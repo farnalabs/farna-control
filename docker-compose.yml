@@ -124,6 +124,9 @@ services:
       REDIS_URL: redis://redis:6379/0
       FARNA_CONTROL_PUBLIC_URL: http://localhost:8000
       FARNA_CONTROL_USERS: admin:admin
+      # Team licence: set BOTH in .env (empty means Community).
+      FARNA_CONTROL_LICENSE_KEY: ${FARNA_CONTROL_LICENSE_KEY:-}
+      FARNA_CONTROL_LICENSE_PUBLIC_KEY: ${FARNA_CONTROL_LICENSE_PUBLIC_KEY:-}
       # The DB capacity monitor (FAR-1882) auto-detects capacity from the
       # Postgres data volume by default. Mount it read-only at
       # DB_CAPACITY_PATH (the default, stated here so mount and setting cannot
@@ -190,6 +193,9 @@ services:
       REDIS_URL: redis://redis:6379/0
       FARNA_CONTROL_PUBLIC_URL: http://localhost:8000
       FARNA_CONTROL_USERS: admin:admin
+      # Team licence: set BOTH in .env (empty means Community).
+      FARNA_CONTROL_LICENSE_KEY: ${FARNA_CONTROL_LICENSE_KEY:-}
+      FARNA_CONTROL_LICENSE_PUBLIC_KEY: ${FARNA_CONTROL_LICENSE_PUBLIC_KEY:-}
       # DB capacity monitor (FAR-1882). This worker EXECUTES runs, and two
       # run-creation paths run inside that execution: agent-signal child runs
       # (executor._fire_agent_signals -> trigger_engine.agent_signal) and
@@ -239,6 +245,9 @@ services:
       REDIS_URL: redis://redis:6379/0
       FARNA_CONTROL_PUBLIC_URL: http://localhost:8000
       FARNA_CONTROL_USERS: admin:admin
+      # Team licence: set BOTH in .env (empty means Community).
+      FARNA_CONTROL_LICENSE_KEY: ${FARNA_CONTROL_LICENSE_KEY:-}
+      FARNA_CONTROL_LICENSE_PUBLIC_KEY: ${FARNA_CONTROL_LICENSE_PUBLIC_KEY:-}
       SAQ_AUTH_USERNAME: admin
       SAQ_AUTH_PASSWORD: farna
       DB_CAPACITY_PATH: /var/lib/farna/db-volume
