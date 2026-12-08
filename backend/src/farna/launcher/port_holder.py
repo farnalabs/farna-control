@@ -116,19 +116,35 @@ def _linux_listen_inodes(port: int) -> set[str]:
     """Socket inodes of every LISTEN entry on *port* (v4 + v6 tables)."""
     inodes: set[str] = set()
     for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        ipv6 = table.endswith("tcp6")
         for fields in _parse_proc_net_table(table):
-            if len(fields) < 10:
-                continue
-            local_address, state, inode = fields[1], fields[3], fields[9]
-            if state != _LISTEN_STATE:
-                continue
-            if _local_port(local_address) != port:
-                continue
-            if not _address_collides_with_loopback_bind(local_address, ipv6=table.endswith("tcp6")):
-                continue
-            if inode.isdigit():
+            inode = _listen_inode_for_row(fields, port, ipv6=ipv6)
+            if inode is not None:
                 inodes.add(inode)
     return inodes
+
+
+def _listen_inode_for_row(fields: list[str], port: int, *, ipv6: bool) -> str | None:
+    """The socket inode when *fields* is a matching LISTEN row, else ``None``.
+
+    A row matches only when it has enough columns, sits in the LISTEN state,
+    binds *port*, is on an address a ``127.0.0.1`` bind would collide with, and
+    carries a numeric inode. Each guard returns early, so this is a flat
+    sequence of checks and the caller's loop stays a plain ``for`` with one
+    ``if``.
+    """
+    if len(fields) < 10:
+        return None
+    local_address, state, inode = fields[1], fields[3], fields[9]
+    if state != _LISTEN_STATE:
+        return None
+    if _local_port(local_address) != port:
+        return None
+    if not _address_collides_with_loopback_bind(local_address, ipv6=ipv6):
+        return None
+    if not inode.isdigit():
+        return None
+    return inode
 
 
 def _parse_proc_net_table(table: str) -> list[list[str]]:
