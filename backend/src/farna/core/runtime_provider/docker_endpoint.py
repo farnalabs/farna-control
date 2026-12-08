@@ -78,6 +78,8 @@ DOCKER_ENDPOINT_ENV_VARS: tuple[str, ...] = ("FARNA_CONTROL_DOCKER_HOST", "DOCKE
 ESTABLISHED_ENV_VAR = "FARNA_CONTROL_DOCKER_HOST"
 #: The Docker CLI / aiodocker context-selection variable.
 DOCKER_CONTEXT_ENV_VAR = "DOCKER_CONTEXT"
+#: Docker's per-user config/context directory under the home directory.
+DOCKER_DIR_NAME = ".docker"
 
 
 def resolve_docker_host(env: Mapping[str, str] | None = None) -> str | None:
@@ -106,7 +108,7 @@ def local_docker_socket_paths(home: Path | None = None) -> tuple[Path, ...]:
         home_dir = home if home is not None else Path.home()
     except (OSError, RuntimeError):  # no home dir resolvable — skip the last path
         return tuple(paths)
-    paths.append(home_dir / ".docker" / "run" / "docker.sock")
+    paths.append(home_dir / DOCKER_DIR_NAME / "run" / "docker.sock")
     return tuple(paths)
 
 
@@ -192,6 +194,94 @@ def _read_docker_config(config_path: Path) -> tuple[dict[str, object] | None, st
     return parsed, None
 
 
+def _context_name_from_env(source: Mapping[str, str]) -> str | None:
+    """The ``DOCKER_CONTEXT`` value, normalised; ``default`` / empty mean none."""
+    raw = source.get(DOCKER_CONTEXT_ENV_VAR)
+    stripped = raw.strip() if raw is not None else ""
+    if stripped in ("", "default"):
+        return None
+    return stripped
+
+
+def _context_name_from_config(home_dir: Path) -> tuple[str | None, str | None]:
+    """The ``currentContext`` from ``~/.docker/config.json``, or an error string."""
+    config, error = _read_docker_config(home_dir / DOCKER_DIR_NAME / "config.json")
+    if error is not None:
+        return None, error
+    if config is None:
+        return None, None
+    current = config.get("currentContext")
+    if current is None or current == "default":
+        return None, None
+    if not isinstance(current, str) or not current:
+        return None, f"Docker config's currentContext {current!r} is not a context name; fix or remove it, then restart"
+    return current, None
+
+
+def _select_context_name(
+    source: Mapping[str, str],
+    home: Path | None,
+) -> tuple[str | None, str | None]:
+    """Pick the selected Docker context name, or return a config error string.
+
+    Selection order is aiodocker's: ``DOCKER_CONTEXT`` (when set, even to
+    ``default``/empty, it suppresses the config file) then ``currentContext`` in
+    ``~/.docker/config.json``. ``default`` / absent means "no context".
+    """
+    if source.get(DOCKER_CONTEXT_ENV_VAR) is not None:
+        return _context_name_from_env(source), None
+    home_dir = _home(home)
+    if home_dir is None:
+        return None, None
+    return _context_name_from_config(home_dir)
+
+
+def _context_meta_path(context_name: str, home_dir: Path) -> Path:
+    """The context metadata path (``~/.docker/contexts/meta/<sha256(name)>/meta.json``)."""
+    context_dir_name = hashlib.sha256(context_name.encode("utf-8")).hexdigest()
+    return home_dir / DOCKER_DIR_NAME / "contexts" / "meta" / context_dir_name / "meta.json"
+
+
+def _parse_context_meta(
+    raw_meta: bytes,
+    context_name: str,
+    meta_path: Path,
+) -> tuple[dict[str, object] | None, str | None]:
+    """Parse one context's metadata bytes; return the object or an error string."""
+    try:
+        meta = json.loads(raw_meta)
+    except ValueError as exc:
+        return None, f"Docker context '{context_name}' metadata at {meta_path} is not valid JSON ({exc}); recreate the context, then restart"
+    if not isinstance(meta, dict):
+        return None, f"Docker context '{context_name}' metadata at {meta_path} is not a JSON object; recreate the context, then restart"
+    return meta, None
+
+
+def _context_host(meta: dict[str, object] | None) -> str | None:
+    """The docker ``Host`` in a context's metadata ``Endpoints``, or ``None``."""
+    endpoints = meta.get("Endpoints") if isinstance(meta, dict) else None
+    docker_endpoint = endpoints.get("docker") if isinstance(endpoints, dict) else None
+    host = docker_endpoint.get("Host") if isinstance(docker_endpoint, dict) else None
+    if isinstance(host, str) and host:
+        return host
+    return None
+
+
+def _read_context_host(meta_path: Path, context_name: str) -> tuple[str | None, str | None]:
+    """Read a context's metadata and return its docker Host, or an error string."""
+    try:
+        raw_meta = meta_path.read_bytes()
+    except (OSError, RuntimeError):
+        return None, f"Docker context '{context_name}' metadata was not found at {meta_path}; recreate the context or unset DOCKER_CONTEXT, then restart"
+    meta, error = _parse_context_meta(raw_meta, context_name, meta_path)
+    if error is not None:
+        return None, error
+    host = _context_host(meta)
+    if host is None:
+        return None, f"Docker context '{context_name}' has no docker Host endpoint; recreate the context, then restart"
+    return host, None
+
+
 def resolve_docker_context_endpoint(
     env: Mapping[str, str] | None = None,
     *,
@@ -206,67 +296,17 @@ def resolve_docker_context_endpoint(
     ``~/.docker/contexts/meta/<sha256(name)>/meta.json``.
     """
     source = os.environ if env is None else env
-    context_name = source.get(DOCKER_CONTEXT_ENV_VAR)
-    if context_name is not None:
-        if context_name.strip() in ("", "default"):
-            return DockerContextEndpoint(None, None, None)
-        context_name = context_name.strip()
-    else:
-        home_dir = _home(home)
-        if home_dir is None:
-            return DockerContextEndpoint(None, None, None)
-        config, error = _read_docker_config(home_dir / ".docker" / "config.json")
-        if error is not None:
-            return DockerContextEndpoint(None, None, error)
-        if config is None:
-            return DockerContextEndpoint(None, None, None)
-        current = config.get("currentContext")
-        if current is None or current == "default":
-            return DockerContextEndpoint(None, None, None)
-        if not isinstance(current, str) or not current:
-            return DockerContextEndpoint(
-                None,
-                None,
-                f"Docker config's currentContext {current!r} is not a context name; fix or remove it, then restart",
-            )
-        context_name = current
-
+    context_name, error = _select_context_name(source, home)
+    if error is not None:
+        return DockerContextEndpoint(None, None, error)
+    if context_name is None:
+        return DockerContextEndpoint(None, None, None)
     home_dir = _home(home)
     if home_dir is None:
         return DockerContextEndpoint(context_name, None, None)
-    context_dir_name = hashlib.sha256(context_name.encode("utf-8")).hexdigest()
-    meta_path = home_dir / ".docker" / "contexts" / "meta" / context_dir_name / "meta.json"
-    try:
-        raw_meta = meta_path.read_bytes()
-    except (OSError, RuntimeError):
-        return DockerContextEndpoint(
-            context_name,
-            None,
-            f"Docker context '{context_name}' metadata was not found at {meta_path}; recreate the context or unset DOCKER_CONTEXT, then restart",
-        )
-    try:
-        meta = json.loads(raw_meta)
-    except ValueError as exc:
-        return DockerContextEndpoint(
-            context_name,
-            None,
-            f"Docker context '{context_name}' metadata at {meta_path} is not valid JSON ({exc}); recreate the context, then restart",
-        )
-    if not isinstance(meta, dict):
-        return DockerContextEndpoint(
-            context_name,
-            None,
-            f"Docker context '{context_name}' metadata at {meta_path} is not a JSON object; recreate the context, then restart",
-        )
-    endpoints = meta.get("Endpoints")
-    docker_endpoint = endpoints.get("docker") if isinstance(endpoints, dict) else None
-    host = docker_endpoint.get("Host") if isinstance(docker_endpoint, dict) else None
-    if not isinstance(host, str) or not host:
-        return DockerContextEndpoint(
-            context_name,
-            None,
-            f"Docker context '{context_name}' has no docker Host endpoint; recreate the context, then restart",
-        )
+    host, meta_error = _read_context_host(_context_meta_path(context_name, home_dir), context_name)
+    if meta_error is not None:
+        return DockerContextEndpoint(context_name, None, meta_error)
     return DockerContextEndpoint(context_name, host, None)
 
 
