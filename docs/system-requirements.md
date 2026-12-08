@@ -182,11 +182,13 @@ What the package does and does not do:
   `farna-control start` (or installs a systemd *user* unit with
   `farna-control service install`) for themselves, exactly like the tarball
   install, and opens the running UI with `farna-control open`. The data dir
-  (`~/.local/share/modulo/data`) and its runtime keys are created on that user's
-  first start.
+  (`~/.local/share/farna-control/data`; an existing `~/.local/share/modulo/data`
+  is kept for a pre-rename install) and its runtime keys are created on that
+  user's first start.
 - `sudo apt remove farna-control` and `sudo apt purge farna-control` remove the
   program only. They never touch any user's data dir; delete
-  `~/.local/share/modulo/data` yourself if you want the data gone. Stop the
+  `~/.local/share/farna-control/data` (or the kept legacy
+  `~/.local/share/modulo/data`) yourself if you want the data gone. Stop the
   stack (`farna-control stop`) before removing or upgrading the package.
 - Upgrade with apt (`sudo apt upgrade` from the repository, or by installing
   the newer `.deb` by hand). The in-app `farna-control upgrade` command is

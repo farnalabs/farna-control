@@ -13,6 +13,7 @@ from __future__ import annotations
 import http.client
 import http.server
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -27,8 +28,10 @@ from farna.launcher import state as state_module
 from farna.launcher.ui import (
     DARWIN_OPEN_COMMAND,
     LaunchError,
+    OpenCommandNotFoundError,
     default_open_command,
     open_url,
+    port_open,
     probe_ready,
     probe_ui,
     read_api_port,
@@ -134,6 +137,60 @@ def test_read_api_port_rejects_a_missing_secrets_file(tmp_path: Path) -> None:
     (tmp_path / state_module.STATE_FILENAME).write_text("{}", encoding="utf-8")
     with pytest.raises(LaunchError, match="could not read"):
         read_api_port(tmp_path)
+
+
+# ---------------------------------------------------------------------------
+# TCP liveness check (FAR-3042)
+# ---------------------------------------------------------------------------
+
+
+def test_port_open_true_for_a_listening_socket() -> None:
+    server = _Server(204)
+    try:
+        assert port_open(server.port, timeout=2.0) is True
+    finally:
+        server.stop()
+
+
+def test_port_open_false_when_the_connection_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(ui.socket, "create_connection", refuse)
+    assert port_open(18000) is False
+
+
+# ---------------------------------------------------------------------------
+# launcher liveness (FAR-3046)
+# ---------------------------------------------------------------------------
+
+
+def _seed_lock(data_dir: Path, pid: int) -> Path:
+    """Write the launcher lock sibling named for *data_dir* with a holder PID."""
+    lock_path = data_dir.parent / (data_dir.name + ".lock")
+    lock_path.write_text(json.dumps({"pid": pid, "mode": "serve", "acquired_at": 1.0}), encoding="utf-8")
+    return lock_path
+
+
+def test_launcher_running_true_for_a_live_lock_holder(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    _seed_lock(data_dir, os.getpid())
+
+    assert ui.launcher_running(data_dir) is True
+
+
+def test_launcher_running_false_when_the_holder_pid_is_gone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    _seed_lock(data_dir, os.getpid())
+    monkeypatch.setattr("farna.launcher.supervisor._pid_alive", lambda _pid: False)
+
+    assert ui.launcher_running(data_dir) is False
+
+
+def test_launcher_running_false_without_a_lock_file(tmp_path: Path) -> None:
+    assert ui.launcher_running(tmp_path / "data") is False
 
 
 # ---------------------------------------------------------------------------
@@ -344,11 +401,12 @@ def test_open_url_uses_the_default_opener(monkeypatch: pytest.MonkeyPatch) -> No
     assert calls == [[DARWIN_OPEN_COMMAND, "http://127.0.0.1:18000/"]]
 
 
-def test_open_url_without_any_opener_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_open_url_without_any_opener_raises_the_not_found_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A missing opener is its own type: only that case reads 'no browser found'."""
     monkeypatch.setenv("FARNA_CONTROL_OPEN_COMMAND", "")
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(ui.shutil, "which", lambda name: None)
-    with pytest.raises(LaunchError, match="no URL opener"):
+    with pytest.raises(OpenCommandNotFoundError, match="no URL opener"):
         open_url(18000)
 
 
