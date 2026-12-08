@@ -319,3 +319,42 @@ def test_required_compose_variables_are_documented_in_the_env_example():
 
     undocumented = [name for name in required if name not in active]
     assert not undocumented, f"the compose requires {undocumented}, but .env.prod.example does not set them - an operator following the quickstart (cp .env.prod.example deploy/compose/.env) would hit a fail-fast error naming a variable the example never mentions"
+
+
+_LICENCE_ENV_NAMES = ("FARNA_CONTROL_LICENSE_KEY", "FARNA_CONTROL_LICENSE_PUBLIC_KEY")
+
+
+@pytest.mark.parametrize(
+    ("compose_file", "service"),
+    [
+        ("docker-compose.yml", "backend"),
+        ("docker-compose.yml", "saq-runner"),
+        ("docker-compose.yml", "saq-system"),
+        ("docker-compose.local.yml", "saq-runner"),
+        ("docker-compose.local.yml", "saq-system"),
+        ("deploy/compose/docker-compose.prod.yml", _APP_SERVICE),
+    ],
+)
+def test_compose_passes_the_licence_pair_to_the_process(compose_file: str, service: str) -> None:
+    """A licence can only activate where the key AND its public key arrive."""
+    path = _REPO_ROOT / compose_file
+    if not path.exists():
+        pytest.skip(f"Compose file not present: {compose_file}")
+    environment = yaml.safe_load(path.read_text(encoding="utf-8"))["services"][service]["environment"]
+
+    for name in _LICENCE_ENV_NAMES:
+        assert environment.get(name) == f"${{{name}:-}}", f"{compose_file}:{service} does not pass {name} through"
+
+
+@pytest.mark.parametrize("workload", ["saqRunner", "saqSystem"])
+def test_helm_workers_receive_the_licence_pair(workload: str) -> None:
+    templates = _REPO_ROOT / "deploy" / "helm" / "farna-control" / "templates"
+    if not templates.is_dir():
+        pytest.skip("Helm chart not present")
+    name = {"saqRunner": "saq-runner", "saqSystem": "saq-system"}[workload]
+    template = (templates / f"{name}-deployment.yaml").read_text(encoding="utf-8")
+    helper = (templates / "_helpers.tpl").read_text(encoding="utf-8")
+
+    assert f'include "farna-control.licenseEnv" (dict "root" . "own" .Values.{workload}.env)' in template
+    for env_name in _LICENCE_ENV_NAMES:
+        assert f'"{env_name}"' in helper

@@ -745,6 +745,7 @@ async def issue_license(
             req.email,
             license_key,
             data.expires_at,
+            renewal_mode=data.renewal_mode,
         )
 
     return LicenseIssueResponse(

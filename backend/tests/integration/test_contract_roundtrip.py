@@ -342,6 +342,15 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
 #: ``test_the_two_sample_sets_are_not_conflated``).
 CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {
+        # FAR-3072 changed ``issue_license`` (the email now carries the derived
+        # public key and renewal wording). A live call needs a system-admin
+        # principal and a matching signing keypair, so the wire shape is pinned
+        # deterministically against ``LicenseIssueResponse``.
+        "path": "/api/v1/admin/license/issue",
+        "method": "post",
+        "operation_id": "issue_license_api_v1_admin_license_issue_post",
+    },
+    {
         "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/self-report",
         "method": "post",
         "operation_id": "self_report_journeys_endpoint_api_v1_lifecycle_maps__lifecycle_map_id__journeys_self_report_post",
@@ -707,6 +716,16 @@ ALL_SAMPLED_ROUTES: tuple[dict[str, str], ...] = SAMPLED_ROUTES + CONTRACT_SAMPL
 #: OpenAPI check and the generated-frontend-type check so both contracts are
 #: exercised with the same deterministic shape (no database needed).
 SAMPLE_PAYLOADS: dict[str, Any] = {
+    # FAR-3072 ``issue_license`` returns the signed key plus its derived claims;
+    # a contract-only sample carries every required ``LicenseIssueResponse`` key.
+    "/api/v1/admin/license/issue": {
+        "license_key": "eyJhbGciOiJFZERTQSJ9.eyJvcmciOiJBY21lIn0.c2lnbmF0dXJl",
+        "expires_at": "2027-01-02T03:04:05Z",
+        "org_name": "Acme",
+        "tier": "team",
+        "features": ["team"],
+        "org_id": "00000000-0000-0000-0000-000000000001",
+    },
     # FAR-3038 first-run setup: the status read's two booleans, and the 201
     # body first-admin creation returns (both deterministic-only samples).
     "/api/v1/setup/status": {"requires_setup": True, "setup_allowed": True},

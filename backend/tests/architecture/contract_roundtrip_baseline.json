@@ -365,7 +365,6 @@
     "post /api/v1/admin/housekeeping/checkpoints/purge",
     "post /api/v1/admin/housekeeping/cleanup",
     "post /api/v1/admin/license",
-    "post /api/v1/admin/license/issue",
     "post /api/v1/admin/notifications",
     "post /api/v1/admin/notifications/deliveries/retry-all-failed",
     "post /api/v1/admin/notifications/{webhook_id}/deliveries/replay",

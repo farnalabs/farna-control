@@ -2,7 +2,7 @@
 
 Flow (FAR-178/180): Stripe webhook -> verify signature (in the route) ->
 take the event's in-flight lease -> generate an Ed25519-signed team license ->
-email it to the customer -> claim the Stripe event id as delivered. The route
+email it, with the public key that verifies it, to the customer -> claim the Stripe event id as delivered. The route
 waits for the outcome and answers 2xx ONLY for a delivered key (FAR-2864): a
 2xx ends Stripe's retries, so it is never sent ahead of the delivery.
 
@@ -67,8 +67,8 @@ from typing import Literal
 
 from farna.core.email_service import EmailSendingError, send_email
 from farna.core.event_dedup import LocalClaimRecord, acquire_lease, claim_event_id, is_event_claimed, release_lease
-from farna.core.license import DEFAULT_RENEWAL_MODE, parse_and_verify
-from farna.core.license_signing import generate_team_license
+from farna.core.license import DEFAULT_RENEWAL_MODE, RENEWAL_MODE_AUTO, parse_and_verify
+from farna.core.license_signing import generate_team_license, public_key_for_signing_key
 from farna.settings import Settings
 
 _log = logging.getLogger(__name__)
@@ -89,7 +89,13 @@ _DAYS_PER_MONTH = 30.44
 REASON_LICENCE_GENERATION_FAILED = "licence_generation_failed"
 REASON_LICENCE_EMAIL_FAILED = "licence_email_failed"
 
-_RENEWAL_NOTE = "Your Farna Control Team License renews annually at list price."
+_AUTO_RENEWAL_NOTE = "Your subscription renews every 12 months at the price you agreed at checkout until you cancel. To cancel, email admin@farnalabs.com before the renewal date."
+_MANUAL_RENEWAL_NOTE = "This license does not renew automatically."
+
+_COMPANY_NOTE = "Farna Labs Ltd, registered in Scotland, company number SC902134. Registered office: Farna Labs, Clyde Offices, 48 West George Street, Glasgow, G2 1BP."
+
+_SET_BOTH_STEP = "Set both of these variables on the API and worker processes of your Farna Control instance, replacing any earlier values."
+_WHERE_TO_SET_STEP = "Docker Compose: add both lines to your .env file, then run docker compose up -d. Helm: set both under backend.env. Native install: add both lines to config.env in the data directory."
 
 # ---------------------------------------------------------------------------
 # Chosen licence start (FAR-2146)
@@ -309,12 +315,19 @@ def _starts_at_sentence(starts_at: str | None, *, active_now: bool = False) -> s
     return f" It becomes active on <strong>{html.escape(starts_at)}</strong>."
 
 
+def _renewal_note(renewal_mode: str) -> str:
+    """The renewal sentence for a licence; only ``auto`` promises a renewal."""
+    return _AUTO_RENEWAL_NOTE if renewal_mode == RENEWAL_MODE_AUTO else _MANUAL_RENEWAL_NOTE
+
+
 def _licence_email_html(
     license_key: str,
+    public_key: str,
     expires_at: str,
     starts_at: str | None = None,
     *,
     active_now: bool = False,
+    renewal_mode: str = DEFAULT_RENEWAL_MODE,
 ) -> str:
     key_html = html.escape(license_key)
     expiry_html = html.escape(expires_at or "N/A")
@@ -322,16 +335,18 @@ def _licence_email_html(
     return f"""\
 <html>
 <body style="font-family: Arial, sans-serif; line-height: 1.5; color: #1f2937;">
-  <p>Thank you for purchasing <strong>Farna Control Team License</strong>. Your license key is:</p>
-  <pre style="background:#f3f4f6;padding:12px;border-radius:6px;overflow-x:auto;">FARNA_CONTROL_LICENSE_KEY={key_html}</pre>
+  <p>Thank you for purchasing <strong>Farna Control Team License</strong>. Your license key and the public key that verifies it are:</p>
+  <pre style="background:#f3f4f6;padding:12px;border-radius:6px;overflow-x:auto;">FARNA_CONTROL_LICENSE_KEY={key_html}
+FARNA_CONTROL_LICENSE_PUBLIC_KEY={html.escape(public_key)}</pre>
   <p>This license is valid until <strong>{expiry_html}</strong>.{start_sentence}</p>
   <p>To activate it:</p>
   <ol>
-    <li>Set <code>FARNA_CONTROL_LICENSE_KEY</code> to the value above in your Farna Control instance's environment.</li>
-    <li>Restart the service, then confirm the <strong>Team</strong> badge in the sidebar.</li>
+    <li>{html.escape(_SET_BOTH_STEP)} {html.escape(_WHERE_TO_SET_STEP)}</li>
+    <li>Restart the API and worker processes, then confirm the <strong>Team</strong> badge in the sidebar.</li>
   </ol>
   <p>See the installation guide at https://farna.dev/control/docs for configuration instructions.</p>
-  <p>{html.escape(_RENEWAL_NOTE)}</p>
+  <p>{html.escape(_renewal_note(renewal_mode))}</p>
+  <p style="font-size:12px;color:#6b7280;">{html.escape(_COMPANY_NOTE)}</p>
 </body>
 </html>
 """
@@ -339,20 +354,26 @@ def _licence_email_html(
 
 def _licence_email_text(
     license_key: str,
+    public_key: str,
     expires_at: str,
     starts_at: str | None = None,
     *,
     active_now: bool = False,
+    renewal_mode: str = DEFAULT_RENEWAL_MODE,
 ) -> str:
     start_sentence = " It is active now." if active_now else (f" It becomes active on {starts_at}." if starts_at else "")
     return (
         "Thank you for purchasing Farna Control Team License.\n\n"
-        f"Your license key is:\n\n  FARNA_CONTROL_LICENSE_KEY={license_key}\n\n"
+        "Your license key and the public key that verifies it are:\n\n"
+        f"FARNA_CONTROL_LICENSE_KEY={license_key}\n"
+        f"FARNA_CONTROL_LICENSE_PUBLIC_KEY={public_key}\n\n"
         f"This license is valid until {expires_at or 'N/A'}.{start_sentence}\n\n"
-        "To activate it, set FARNA_CONTROL_LICENSE_KEY to the value above in your "
-        "Farna Control instance's environment and restart the service. See "
-        "https://farna.dev/control/docs for full instructions.\n\n"
-        f"{_RENEWAL_NOTE}"
+        "To activate it:\n\n"
+        f"1. {_SET_BOTH_STEP} {_WHERE_TO_SET_STEP}\n"
+        "2. Restart the API and worker processes, then confirm the Team badge in the sidebar.\n\n"
+        "See https://farna.dev/control/docs for full instructions.\n\n"
+        f"{_renewal_note(renewal_mode)}\n\n"
+        f"{_COMPANY_NOTE}"
     )
 
 
@@ -400,15 +421,22 @@ async def email_team_license(
     starts_at: str | None = None,
     *,
     active_now: bool = False,
+    renewal_mode: str = DEFAULT_RENEWAL_MODE,
 ) -> bool:
-    """Send the team license key to *to*.
+    """Send the team license key, and the public key that verifies it, to *to*.
+
+    The public key is derived from the deployment's signing key, so it always
+    matches the licence. Without it the customer's instance cannot activate, so
+    a failed derivation sends nothing.
+
 
     ``starts_at`` is the signed start of the licence window when it is later
     than now (FAR-2146); the email then states that the key becomes active
     then, so a customer does not install a valid-but-parked key and wonder why
     the instance still reports Community. ``active_now`` states instead that
     the licence is active now — used when a late payment moved the start to
-    the payment instant (FAR-2876).
+    the payment instant (FAR-2876). ``renewal_mode`` selects the renewal
+    sentence and must match the claim signed into the key.
 
     Returns True on success, False on failure — never raises. The caller
     (``fulfil_team_purchase``) relies on the bool to decide whether the
@@ -416,13 +444,18 @@ async def email_team_license(
     retries re-attempt the email.
     """
     try:
+        public_key = public_key_for_signing_key(settings.license_private_key or None)
+    except ValueError:
+        _log.exception("stripe.fulfilment.public_key_derivation_failed to=%s", to)
+        return False
+    try:
         return await asyncio.to_thread(
             send_email,
             settings,
             [to],
             "Your Farna Control Team License",
-            _licence_email_html(license_key, expires_at, starts_at, active_now=active_now),
-            _licence_email_text(license_key, expires_at, starts_at, active_now=active_now),
+            _licence_email_html(license_key, public_key, expires_at, starts_at, active_now=active_now, renewal_mode=renewal_mode),
+            _licence_email_text(license_key, public_key, expires_at, starts_at, active_now=active_now, renewal_mode=renewal_mode),
         )
     except EmailSendingError:
         _log.exception("stripe.fulfilment.email_failed to=%s", to)
@@ -491,6 +524,7 @@ async def _send_license_email(
     starts_at: str | None = None,
     *,
     active_now: bool = False,
+    renewal_mode: str = DEFAULT_RENEWAL_MODE,
 ) -> bool:
     """Send license email. Returns True on success, False on failure."""
     if not await email_team_license(
@@ -500,6 +534,7 @@ async def _send_license_email(
         expires_at,
         starts_at,
         active_now=active_now,
+        renewal_mode=renewal_mode,
     ):
         _log.error(
             "stripe.fulfilment.email_failed_event_not_claimed event_id=%s — event left unclaimed so Stripe's retries will re-attempt",
@@ -653,6 +688,7 @@ async def fulfil_team_purchase(
             event_id,
             email_start,
             active_now=active_now,
+            renewal_mode=renewal_mode,
         ):
             raise LicenceNotDeliveredError(REASON_LICENCE_EMAIL_FAILED)
 

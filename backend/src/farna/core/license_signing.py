@@ -22,6 +22,8 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
 from farna.core.license import DEFAULT_RENEWAL_MODE, RENEWAL_MODES
 from farna.core.registry.crypto import sign_primitive
 from farna.settings import get_settings
@@ -81,6 +83,22 @@ def _resolve_private_key(private_key_hex: str | None) -> str:
     if configured:
         return configured
     raise LicenseSigningError("No license signing private key configured — set FARNA_CONTROL_LICENSE_PRIVATE_KEY or pass private_key_hex.")
+
+
+def public_key_for_signing_key(private_key_hex: str | None = None) -> str:
+    """The Ed25519 public key (64 hex chars) matching the licence signing key.
+
+    The signing key is resolved exactly as :func:`generate_team_license`
+    resolves it, so the result is the trust anchor a customer must configure to
+    verify the licences this deployment signs. Raises
+    :class:`LicenseSigningError`, which never carries key material.
+    """
+    key = _resolve_private_key(private_key_hex)
+    try:
+        private_key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(key))
+    except ValueError:
+        raise LicenseSigningError("invalid private key hex") from None
+    return private_key.public_key().public_bytes_raw().hex()
 
 
 def _validate_term_inputs(

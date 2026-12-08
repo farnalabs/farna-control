@@ -106,6 +106,7 @@ The two keys in the first two rows are validated at runtime by Pydantic (`_MIN_K
 | Value | Purpose |
 |---|---|
 | `backend.env.FARNA_CONTROL_USERS` | Admin user credentials (`user:password` format). Without this, no login is possible — the app warns at boot but does not crash. |
+| `backend.env.FARNA_CONTROL_LICENSE_KEY` / `FARNA_CONTROL_LICENSE_PUBLIC_KEY` | Team license and the public key that verifies it; set both (both are in the license email). The chart also passes them to `saq-runner` and `saq-system`. |
 
 **Set every environment variable through `backend.env` using the canonical `FARNA_CONTROL_*` name.** That is the only spelling settings reads: no pre-rebrand alias is part of the settings contract, and a bare field-name variable such as `USERS` or `DB` is not read at all. In particular, set the admin user as `backend.env.FARNA_CONTROL_USERS` — with no admin account there is no way to log in — and the system database URL as `backend.env.FARNA_CONTROL_SYSTEM_DATABASE_URL`, which is the only key the chart's helper consults when `postgres.host` is unset.
 

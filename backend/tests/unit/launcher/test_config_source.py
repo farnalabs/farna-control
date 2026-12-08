@@ -740,3 +740,78 @@ def test_absent_evidence_key_path_still_mints_the_launcher_default(monkeypatch: 
     path = write_pinned_env_file(data_dir, _state(), _secrets())
 
     assert _read_env_file(path)[EVIDENCE_SIGNING_KEY_FILE_ENV] == str(data_dir / EVIDENCE_SIGNING_KEY_FILENAME)
+
+
+_LICENCE_ENV_NAMES = ("FARNA_CONTROL_LICENSE_KEY", "FARNA_CONTROL_LICENSE_PUBLIC_KEY")
+
+
+@pytest.mark.parametrize("name", _LICENCE_ENV_NAMES)
+def test_licence_setting_added_to_config_env_survives_a_boot(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str) -> None:
+    """config.env is rewritten on every boot; the licence pair must be carried."""
+    monkeypatch.delenv(name, raising=False)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    path = data_dir / CONFIG_ENV_FILENAME
+    path.write_text(f"{name}=operator-value\n", encoding="utf-8")
+
+    write_pinned_env_file(data_dir, _state(), _secrets())
+
+    assert _read_env_file(path)[name] == "operator-value"
+
+
+@pytest.mark.parametrize("name", _LICENCE_ENV_NAMES)
+def test_licence_setting_from_the_environment_beats_the_persisted_one(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str) -> None:
+    monkeypatch.setenv(name, "from-env")
+    path = tmp_path / CONFIG_ENV_FILENAME
+    path.write_text(f"{name}=persisted\n", encoding="utf-8")
+
+    resolved = resolve_pinned_runtime_keys({}, path)
+
+    assert resolved[name] == "from-env"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "  {name}=operator-value",
+        "\t{name} = operator-value  ",
+        '{name}="operator-value"',
+        "{name}='operator-value'",
+        '  {name}= "operator-value" ',
+    ],
+    ids=["indented", "spaced", "double-quoted", "single-quoted", "indented-quoted"],
+)
+def test_hand_edited_licence_line_is_carried_over_clean(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, line: str) -> None:
+    """A pasted line must survive the rewrite, without indentation or quotes."""
+    name = "FARNA_CONTROL_LICENSE_PUBLIC_KEY"
+    monkeypatch.delenv(name, raising=False)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    path = data_dir / CONFIG_ENV_FILENAME
+    path.write_text(line.format(name=name) + "\n", encoding="utf-8")
+
+    write_pinned_env_file(data_dir, _state(), _secrets())
+
+    assert _read_env_file(path)[name] == "operator-value"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("\"mismatched'", "\"mismatched'"), ('""twice""', '"twice"'), ('in"side', 'in"side'), ('"', '"')],
+)
+def test_only_one_matching_pair_of_quotes_is_removed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, raw: str, expected: str) -> None:
+    name = "FARNA_CONTROL_LICENSE_KEY"
+    monkeypatch.delenv(name, raising=False)
+    path = tmp_path / CONFIG_ENV_FILENAME
+    path.write_text(f"{name}={raw}\n", encoding="utf-8")
+
+    assert resolve_pinned_runtime_keys({}, path)[name] == expected
+
+
+def test_quoted_empty_licence_value_is_not_carried(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    name = "FARNA_CONTROL_LICENSE_KEY"
+    monkeypatch.delenv(name, raising=False)
+    path = tmp_path / CONFIG_ENV_FILENAME
+    path.write_text(f'{name}=""\n', encoding="utf-8")
+
+    assert name not in resolve_pinned_runtime_keys({}, path)

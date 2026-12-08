@@ -222,6 +222,17 @@ trust-anchor caveat) are documented in
       instead of returning a bad key (`test_stripe_fulfilment.py`,
       `test_unverifiable_generated_key_is_not_emailed_or_claimed`)
       <!-- behaviour: license-13 | tests: backend/tests/unit/core/test_stripe_fulfilment.py -->
+- [x] The license email (Stripe fulfilment and `POST /api/v1/admin/license/issue`)
+      carries everything needed to activate: `FARNA_CONTROL_LICENSE_KEY` AND
+      `FARNA_CONTROL_LICENSE_PUBLIC_KEY`, the latter derived from the signing key
+      so the two always match. If it cannot be derived nothing is sent and a
+      paid purchase stays undelivered and retryable. The renewal sentence follows
+      the signed `renewal_mode`: `auto` renews every 12 months at the price agreed
+      at checkout until cancelled, `manual` does not renew automatically. Compose,
+      the Helm chart and the native launcher's `config.env` pass both variables to
+      the API and the workers (`test_stripe_fulfilment.py`,
+      `test_prod_compose_env_contract.py`, `test_config_source.py`)
+      <!-- behaviour: license-20 | tests: backend/tests/unit/core/test_stripe_fulfilment.py::test_emailed_pair_verifies_with_debug_off, backend/tests/unit/core/test_stripe_fulfilment.py::test_text_variable_lines_are_not_indented, backend/tests/unit/core/test_stripe_fulfilment.py::test_email_names_both_processes_and_the_company, backend/tests/unit/core/test_stripe_fulfilment.py::test_auto_licence_states_the_agreed_price_and_how_to_cancel, backend/tests/unit/core/test_stripe_fulfilment.py::test_manual_licence_states_it_does_not_renew, backend/tests/unit/core/test_stripe_fulfilment.py::test_unusable_signing_key_sends_nothing, backend/tests/unit/core/test_stripe_fulfilment.py::test_fulfilment_reports_not_delivered_and_stays_retryable, backend/tests/architecture/test_prod_compose_env_contract.py::test_compose_passes_the_licence_pair_to_the_process, backend/tests/architecture/test_prod_compose_env_contract.py::test_helm_workers_receive_the_licence_pair, backend/tests/unit/launcher/test_entry.py::test_saq_children_receive_the_licence_pair, backend/tests/unit/launcher/test_config_source.py::test_licence_setting_added_to_config_env_survives_a_boot, backend/tests/unit/launcher/test_config_source.py::test_hand_edited_licence_line_is_carried_over_clean, backend/tests/unit/launcher/test_config_source.py::test_only_one_matching_pair_of_quotes_is_removed, backend/tests/unit/launcher/test_config_source.py::test_quoted_empty_licence_value_is_not_carried -->
 - [x] Every commercially meaningful Stripe event also alerts the operator,
       additively and without changing fulfilment. The webhook emails
       `ALERT_EMAIL_TO` through the shared operator-alert SMTP path for

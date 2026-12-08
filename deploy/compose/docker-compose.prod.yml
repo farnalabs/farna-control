@@ -135,6 +135,8 @@ services:
       FARNA_CONTROL_LOG_LEVEL: ${FARNA_CONTROL_LOG_LEVEL:-info}
       # Settings.license_key.
       FARNA_CONTROL_LICENSE_KEY: ${FARNA_CONTROL_LICENSE_KEY:-}
+      # Settings.license_public_key - verifies the key above; set both.
+      FARNA_CONTROL_LICENSE_PUBLIC_KEY: ${FARNA_CONTROL_LICENSE_PUBLIC_KEY:-}
       # Settings.secret_key - REQUIRED, no default, at least 32 random bytes
       # (the validator also rejects placeholder values). There is no safe
       # default for a JWT-signing secret, so compose fails fast here with the
