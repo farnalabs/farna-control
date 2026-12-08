@@ -54,7 +54,7 @@ bash scripts/support-bundle.sh
 ```
 
 - Run it from the repository root on the host that runs the stack.
-- Writes `modulo-support-bundle-<UTC>.zip` in the repository root by default.
+- Writes `farna-control-support-bundle-<UTC>.zip` in the repository root by default.
   Pass `--out <path>` to choose a destination.
 - Works with the stack down: it still collects the Docker-level facts and
   records the app-level part as missing in `MANIFEST.txt`. It does not fail the
