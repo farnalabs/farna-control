@@ -143,7 +143,7 @@ def system_web_bind_conflict_message(port: int, exc: OSError) -> str:
     """
     address = f"{_SYSTEM_WEB_HOST}:{port}"
     detail = exc.strerror or str(exc)
-    holder = find_port_holder(_SYSTEM_WEB_HOST, port)
+    holder = find_port_holder(port)
     if holder is not None:
         return (
             f"SAQ system worker could not bind its health port {address}: {detail}. That port is held by "
@@ -3378,7 +3378,7 @@ def run_system_web() -> None:
         # respawned, never fed into the crash cap, never persisted as terminal
         # degraded), leaving the holder named on stderr and in the app log.
         # The next start retries the worker once the holder is gone.
-        _log.error("saq_worker.system_web_port_unavailable %s", exc)
+        _log.exception("saq_worker.system_web_port_unavailable %s", exc)
         sys.stderr.write(f"{exc}\n")
         sys.stderr.flush()
         sys.exit(policy.NON_TRANSIENT_CHILD_EXIT_CODE)

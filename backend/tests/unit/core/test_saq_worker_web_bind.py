@@ -62,7 +62,7 @@ def test_bind_conflict_raises_the_classified_error_naming_the_holder(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A held port raises SystemWorkerBindError with the port and the PID."""
-    monkeypatch.setattr(sw, "find_port_holder", lambda _host, _port: PortHolder(pid=4242, command="orphan-worker"))
+    monkeypatch.setattr(sw, "find_port_holder", lambda _port: PortHolder(pid=4242, command="orphan-worker"))
     web = FakeWeb(_bind_oserror())
 
     with pytest.raises(sw.SystemWorkerBindError) as excinfo:
@@ -79,7 +79,7 @@ def test_bind_conflict_without_an_identifiable_holder_names_the_lookup_tools(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Unknown holder: say so honestly and give the command that finds it."""
-    monkeypatch.setattr(sw, "find_port_holder", lambda _host, _port: None)
+    monkeypatch.setattr(sw, "find_port_holder", lambda _port: None)
 
     message = sw.system_web_bind_conflict_message(8081, _bind_oserror())
 
@@ -134,7 +134,7 @@ def test_run_system_web_exits_with_the_non_transient_code(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """A held port exits 76 (terminal for the child), naming the holder."""
-    monkeypatch.setattr(sw, "find_port_holder", lambda _host, _port: PortHolder(pid=4242, command="orphan-worker"))
+    monkeypatch.setattr(sw, "find_port_holder", lambda _port: PortHolder(pid=4242, command="orphan-worker"))
     _wire_run_system_web(monkeypatch, run_app_error=_bind_oserror())
 
     with pytest.raises(SystemExit) as excinfo:
@@ -149,12 +149,24 @@ def test_bind_conflict_message_reports_the_os_error_detail(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The message keeps the platform's own wording (Errno 48/98)."""
-    monkeypatch.setattr(sw, "find_port_holder", lambda _host, _port: PortHolder(pid=9, command=None))
+    monkeypatch.setattr(sw, "find_port_holder", lambda _port: PortHolder(pid=9, command=None))
 
     message = sw.system_web_bind_conflict_message(8081, _bind_oserror())
 
     assert "Address already in use" in message
     assert "PID 9" in message
+
+
+def test_bind_conflict_message_falls_back_when_strerror_is_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An OSError with no strerror still renders its ``str()`` detail."""
+    monkeypatch.setattr(sw, "find_port_holder", lambda _port: None)
+    error = OSError(errno.EADDRINUSE, "")
+
+    message = sw.system_web_bind_conflict_message(8081, error)
+
+    assert str(error) in message
 
 
 def test_system_worker_bind_error_carries_its_port() -> None:

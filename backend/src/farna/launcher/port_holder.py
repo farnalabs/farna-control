@@ -6,9 +6,15 @@ FAR-3069 it simply crashed and was retried until the supervisor's crash cap
 turned a one-off bind collision into TERMINAL degraded state. Naming the
 process that holds the port is what turns that dead end into an actionable
 message, so this module answers exactly one question: which PID is listening
-on this port?
+on this loopback port?
 
-Two mechanisms, one per supported platform:
+The lookup is loopback-only by design: the worker binds ``127.0.0.1``, so only a
+listener that would actually collide with that bind — a wildcard (``0.0.0.0`` /
+``::``) or a loopback listener — is named. A process listening on some other
+interface does not collide and is never named.
+
+Two mechanisms, one per supported platform, both reading the shared listener
+table in :mod:`farna.launcher.listener_table`:
 
 * Linux reads ``/proc/net/tcp`` / ``/proc/net/tcp6`` for the socket inode of a
   matching LISTEN entry, then scans ``/proc/<pid>/fd`` for the ``socket:[inode]``
@@ -27,10 +33,17 @@ from __future__ import annotations
 
 import re
 import shutil
-import subprocess
+import socket
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+
+from farna.launcher.listener_table import (
+    ProcListenRow,
+    parse_lsof_listen_row,
+    read_proc_listen_rows,
+    run_lsof_listeners,
+)
 
 __all__ = [
     "PortHolder",
@@ -43,7 +56,14 @@ __all__ = [
 # worker's own error path.
 _LSOF_TIMEOUT_SECONDS = 5.0
 _SOCKET_INODE_PATTERN = re.compile(r"^socket:\[(\d+)\]$")
-_LISTEN_STATE = "0A"
+_PROC_ROOT = Path("/proc")
+# The /proc tables to read, each with the address family its rows use.
+_PROC_TABLES: tuple[tuple[Path, int], ...] = (
+    (Path("/proc/net/tcp"), socket.AF_INET),
+    (Path("/proc/net/tcp6"), socket.AF_INET6),
+)
+# Addresses an lsof NAME can carry that a 127.0.0.1 bind would collide with.
+_LOOPBACK_BIND_COLLISION_HOSTS = frozenset({"*", "127.0.0.1", "::1", "::"})
 _IPV4_LOOPBACK_HEX = "0100007F"
 _IPV6_LOOPBACK_HEX = "00000000000000000000000001000000"
 
@@ -72,13 +92,12 @@ def port_holder_lookup_available() -> bool:
     return False
 
 
-def find_port_holder(host: str, port: int, *, timeout: float = _LSOF_TIMEOUT_SECONDS) -> PortHolder | None:
-    """The process listening on *host*:*port*, or None when undeterminable.
+def find_port_holder(port: int, *, timeout: float = _LSOF_TIMEOUT_SECONDS) -> PortHolder | None:
+    """The process holding the loopback port *port*, or None when undeterminable.
 
-    Only a listener that would actually collide with a bind on *host* counts:
-    a wildcard listener (``0.0.0.0`` / ``::``) and a loopback listener both do,
-    while a process listening on some other interface does not. Answering
-    None is always safe; naming the wrong process is not.
+    The lookup is loopback-only: the worker binds ``127.0.0.1``, so only a
+    wildcard (``0.0.0.0`` / ``::``) or loopback listener can collide with it.
+    Answering None is always safe; naming the wrong process is not.
     """
     if sys.platform == "linux":
         return _linux_port_holder(port)
@@ -98,87 +117,43 @@ def _linux_port_holder(port: int) -> PortHolder | None:
         return None
     for entry in _proc_entries():
         pid = int(entry.name)
-        inode = _pid_socket_inode(pid, inodes)
-        if inode is None:
+        if _pid_socket_inode(pid, inodes) is None:
             continue
         return PortHolder(pid=pid, command=_proc_command(pid))
     return None
 
 
-def _proc_entries() -> list[Path]:
-    try:
-        return [entry for entry in Path("/proc").iterdir() if entry.name.isdigit()]
-    except OSError:
-        return []
-
-
 def _linux_listen_inodes(port: int) -> set[str]:
-    """Socket inodes of every LISTEN entry on *port* (v4 + v6 tables)."""
+    """Socket inodes of every colliding LISTEN entry on *port* (v4 + v6 tables)."""
     inodes: set[str] = set()
-    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
-        ipv6 = table.endswith("tcp6")
-        for fields in _parse_proc_net_table(table):
-            inode = _listen_inode_for_row(fields, port, ipv6=ipv6)
-            if inode is not None:
-                inodes.add(inode)
+    for table, family in _PROC_TABLES:
+        rows = read_proc_listen_rows(table, port, family=family)
+        inodes.update(_colliding_inodes(rows, ipv6=family == socket.AF_INET6))
     return inodes
 
 
-def _listen_inode_for_row(fields: list[str], port: int, *, ipv6: bool) -> str | None:
-    """The socket inode when *fields* is a matching LISTEN row, else ``None``.
-
-    A row matches only when it has enough columns, sits in the LISTEN state,
-    binds *port*, is on an address a ``127.0.0.1`` bind would collide with, and
-    carries a numeric inode. Each guard returns early, so this is a flat
-    sequence of checks and the caller's loop stays a plain ``for`` with one
-    ``if``.
-    """
-    if len(fields) < 10:
-        return None
-    local_address, state, inode = fields[1], fields[3], fields[9]
-    if state != _LISTEN_STATE:
-        return None
-    if _local_port(local_address) != port:
-        return None
-    if not _address_collides_with_loopback_bind(local_address, ipv6=ipv6):
-        return None
-    if not inode.isdigit():
-        return None
-    return inode
+def _colliding_inodes(rows: list[ProcListenRow], *, ipv6: bool) -> set[str]:
+    """Inodes of the rows a loopback bind would collide with."""
+    inodes: set[str] = set()
+    for row in rows:
+        if row.inode is None:
+            continue
+        if not _address_collides_with_loopback_bind(row.address_hex, ipv6=ipv6):
+            continue
+        inodes.add(row.inode)
+    return inodes
 
 
-def _parse_proc_net_table(table: str) -> list[list[str]]:
-    try:
-        text = Path(table).read_text(encoding="ascii")
-    except (OSError, ValueError):
-        return []
-    rows: list[list[str]] = []
-    for line in text.splitlines()[1:]:
-        fields = line.split()
-        if fields:
-            rows.append(fields)
-    return rows
-
-
-def _local_port(local_address: str) -> int | None:
-    _, _, hex_port = local_address.partition(":")
-    try:
-        return int(hex_port, 16)
-    except ValueError:
-        return None
-
-
-def _address_collides_with_loopback_bind(local_address: str, *, ipv6: bool) -> bool:
+def _address_collides_with_loopback_bind(host_hex: str, *, ipv6: bool) -> bool:
     """True when a listener on this address blocks binding 127.0.0.1.
 
     A wildcard (all-zero) address does, and so does a loopback address. A
     listener bound only to an external interface does not, so naming its
     process would be a wrong answer.
     """
-    hex_address, _, _ = local_address.partition(":")
-    if not hex_address:
+    if not host_hex:
         return False
-    padded = hex_address.upper()
+    padded = host_hex.upper()
     if set(padded) == {"0"}:
         return True
     if ipv6:
@@ -186,8 +161,15 @@ def _address_collides_with_loopback_bind(local_address: str, *, ipv6: bool) -> b
     return padded == _IPV4_LOOPBACK_HEX
 
 
+def _proc_entries() -> list[Path]:
+    try:
+        return [entry for entry in _PROC_ROOT.iterdir() if entry.name.isdigit()]
+    except OSError:
+        return []
+
+
 def _pid_socket_inode(pid: int, inodes: set[str]) -> str | None:
-    fd_dir = Path("/proc") / str(pid) / "fd"
+    fd_dir = _PROC_ROOT / str(pid) / "fd"
     try:
         descriptors = list(fd_dir.iterdir())
     except OSError:
@@ -205,7 +187,7 @@ def _pid_socket_inode(pid: int, inodes: set[str]) -> str | None:
 
 def _proc_command(pid: int) -> str | None:
     try:
-        return Path(f"/proc/{pid}/comm").read_text(encoding="utf-8", errors="replace").strip() or None
+        return (_PROC_ROOT / str(pid) / "comm").read_text(encoding="utf-8", errors="replace").strip() or None
     except OSError:
         return None
 
@@ -216,47 +198,18 @@ def _proc_command(pid: int) -> str | None:
 
 
 def _lsof_port_holder(port: int, *, timeout: float) -> PortHolder | None:
-    lsof = shutil.which("lsof")
-    if lsof is None:
+    run = run_lsof_listeners(port, timeout=timeout)
+    if run is None or run.returncode != 0:
         return None
-    argv = [lsof, "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-Fpcn"]
-    try:
-        result = subprocess.run(  # noqa: S603 — argv fully pinned, no shell
-            argv,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return _parse_lsof_holder(result.stdout, port)
+    return _first_colliding_holder(run.stdout, port)
 
 
-def _parse_lsof_holder(output: str, port: int) -> PortHolder | None:
-    """Find the first process whose LISTEN socket is on a colliding address."""
-    pid: int | None = None
-    command: str | None = None
+def _first_colliding_holder(output: str, port: int) -> PortHolder | None:
+    """The first process whose LISTEN socket is on a colliding address."""
     for line in output.splitlines():
-        if not line:
+        listener = parse_lsof_listen_row(line, port)
+        if listener is None or listener.pid is None:
             continue
-        kind, value = line[0], line[1:]
-        if kind == "p":
-            pid = int(value) if value.isdigit() else None
-            command = None
-        elif kind == "c":
-            command = value or None
-        elif kind == "n" and pid is not None and _lsof_name_collides(value, port):
-            return PortHolder(pid=pid, command=command)
+        if listener.host in _LOOPBACK_BIND_COLLISION_HOSTS:
+            return PortHolder(pid=listener.pid, command=listener.command)
     return None
-
-
-def _lsof_name_collides(name: str, port: int) -> bool:
-    """True when an lsof NAME (``*:8081`` / ``127.0.0.1:8081``) collides."""
-    host, _, port_text = name.rpartition(":")
-    try:
-        if int(port_text) != port:
-            return False
-    except ValueError:
-        return False
-    return host in {"*", "127.0.0.1", "[::1]", "[::]", "::1", "::"}
