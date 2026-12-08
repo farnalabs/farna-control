@@ -561,23 +561,9 @@ def _admit_prs(
     accepted_order: list[int] = []
     for pr in admitted:
         num = int(pr["number"])
-        head_sha = _fetch_pr_head(repo_root, num)
-        if not head_sha:
-            state["excluded_prs"].append({"number": num, "reason": "PR head unavailable"})
-            continue
-
-        # FAR-3032: pin the commit this train validates. The manifest records the
-        # head read at admission; if it is no longer the head the train would
-        # compose, the PR is a different (unapproved) commit now - refuse it
-        # instead of validating one commit and merging another.
-        admitted_head = str(pr.get("head_sha") or "")
-        if admitted_head and admitted_head != head_sha:
-            state["excluded_prs"].append(
-                {
-                    "number": num,
-                    "reason": f"head moved between admission and build (admitted {admitted_head}, now {head_sha})",
-                }
-            )
+        head_sha, exclude_reason = _resolve_admitted_head(repo_root, num, pr)
+        if exclude_reason:
+            state["excluded_prs"].append({"number": num, "reason": exclude_reason})
             continue
 
         collides, detail, claim, release = premerge_collision(repo_root, num, prefix_holder, main_head)
@@ -627,6 +613,26 @@ def _fetch_pr_head(repo_root: str, num: int) -> str:
     if git("rev-parse", "--verify", "-q", f"pr-{num}", cwd=repo_root).returncode != 0:
         return ""
     return git("rev-parse", f"pr-{num}", cwd=repo_root).stdout.strip()
+
+
+def _resolve_admitted_head(repo_root: str, num: int, pr: dict) -> tuple[str, str]:
+    """Return ``(head_sha, exclusion_reason)`` for an admitted PR.
+
+    ``exclusion_reason`` is "" when the head is usable, else the reason the PR
+    must be excluded from this train.
+
+    FAR-3032: pin the commit this train validates. The manifest records the head
+    read at admission; if it is no longer the head the train would compose, the
+    PR is a different (unapproved) commit now - refuse it instead of validating
+    one commit and merging another.
+    """
+    head_sha = _fetch_pr_head(repo_root, num)
+    if not head_sha:
+        return "", "PR head unavailable"
+    admitted_head = str(pr.get("head_sha") or "")
+    if admitted_head and admitted_head != head_sha:
+        return head_sha, f"head moved between admission and build (admitted {admitted_head}, now {head_sha})"
+    return head_sha, ""
 
 
 def _record_validated_heads(repo_root: str, state: dict, accepted_order: list[int]) -> None:
