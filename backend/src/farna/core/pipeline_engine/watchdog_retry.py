@@ -342,6 +342,11 @@ async def _attempt_count_if_retryable(
         superseded,
         script_retry_probe_ok,
         attempt_consumed_budget=attempt_consumed_budget,
+        # FAR-3052: this kill re-dispatches through the SAME SAQ job retry the
+        # in-execute path uses, so it must honour the dispatcher's own verdict —
+        # a reset granted when the job will not be re-processed strands the run
+        # pending with no owner. ``None`` (no verdict) keeps today's behaviour.
+        transport_retry_available=getattr(executor, "transport_retry_available", None),
     ):
         return None
     return attempt_count

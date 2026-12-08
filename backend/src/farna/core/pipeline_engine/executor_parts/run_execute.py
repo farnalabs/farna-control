@@ -86,6 +86,37 @@ class RequeueGateFacts:
     failure_code: str | None
     failure_class_code: str | None
     transient_retry: bool
+    #: FAR-3052: the DISPATCHER's own verdict on whether it will re-process this
+    #: attempt. The fenced pending-reset this gate authorises is honoured only by
+    #: that re-processing, so granting it when the dispatcher has no attempt left
+    #: strands the run in ``pending`` with its error code cleared and no owner.
+    #: ``None`` (unknown) preserves the pre-FAR-3052 behaviour.
+    transport_retry_available: bool | None = None
+
+
+def _attempt_reset_error_code(exc: Exception, provider_code: str | None) -> str:
+    """The code an attempt RESET records for the failure that caused it (FAR-3052).
+
+    A fenced pending-reset clears ``runs.error_code``, so the attempt row is the
+    only durable record of why the attempt ended. That record used to fall back
+    to ``type(exc).__name__``, which put a raw exception class in a
+    registry-CODE column (``SandboxNodeFailedError``) — no reader can bucket it,
+    and it disagreed with the code the run itself would have carried had it
+    terminalised at that point.
+
+    Resolve the SAME precedence the terminal write uses
+    (:meth:`PipelineExecutor._transient_failure_detail`): a classified provider
+    refusal first, then the sandbox failure's own canonical code
+    (``sandbox.no_output_json`` / ``sandbox.queue_timeout`` / ...), then the
+    class name as the last resort for an exception with no known class code. The
+    raw class name is never lost: it stays in the terminal ``error_detail``.
+    """
+    if provider_code:
+        return provider_code
+    if isinstance(exc, SandboxNodeFailedError):
+        resolved: str = _ref("sandbox_failure_error_code")(exc)
+        return resolved
+    return type(exc).__name__
 
 
 if TYPE_CHECKING:
@@ -754,6 +785,7 @@ class RunExecuteMixin(_ExecutorHost):
                     read_retry_attempt_state_fn=self._read_retry_attempt_state,
                     graph_has_script_mode_fn=_ref("_graph_has_script_mode"),
                     node_timeouts=self._node_timeouts.values(),
+                    transport_retry_available=self._dispatcher_retry_verdict(),
                 )
             )
         if retry_decision == "side_effect_unknown":
@@ -1449,6 +1481,7 @@ class RunExecuteMixin(_ExecutorHost):
                 failure_code=failure_code,
                 failure_class_code=failure_class_code,
                 transient_retry=transient_retry,
+                transport_retry_available=self._dispatcher_retry_verdict(),
             ),
         ):
             return {"decision": "requeue"}
@@ -1485,6 +1518,27 @@ class RunExecuteMixin(_ExecutorHost):
         retries = int(get_settings().saq_run_retries)
         allowance: int = _ref("_transient_retry_allowance")(retries, pipeline_retry_policy)
         return allowance
+
+    def _dispatcher_retry_verdict(self) -> bool | None:
+        """The DISPATCHER's verdict on whether it will re-process this attempt.
+
+        FAR-3052. Every retry this executor grants (the transient fenced
+        pending-reset and the run-level retry_policy re-dispatch) is honoured by
+        the SAME mechanism: the caller re-raises ``NodeCancelledError`` /
+        ``RunRetryPolicyError`` so the SAQ job retry re-claims the ``pending``
+        row. The executor cannot observe that budget itself, so the job boundary
+        that CAN (``saq_worker.execute_run``, whose job carries
+        ``retries``/``attempts``) publishes its verdict on the
+        ``transport_retry_available`` attribute before running the executor.
+
+        ``None`` means "no verdict" — an executor run outside a SAQ job (unit
+        tests, an embedded caller), which keeps the pre-FAR-3052 behaviour of
+        granting the retry. ``False`` is the ONLY value that narrows: the
+        dispatcher has spent its attempts, so a reset here would leave the run
+        ``pending`` with its error code cleared and nobody to pick it up.
+        """
+        verdict = getattr(self, "transport_retry_available", None)
+        return verdict if isinstance(verdict, bool) else None
 
     async def _transient_signals(
         self,
@@ -1626,6 +1680,7 @@ class RunExecuteMixin(_ExecutorHost):
             error_code=gate.failure_code,
             failure_class_code=gate.failure_class_code,
             transient_retry=gate.transient_retry,
+            transport_retry_available=gate.transport_retry_available,
         ):
             # Fenced pending-reset: a conditional UPDATE guarded by OUR
             # captured claim token + status='running' so a superseded
@@ -1653,7 +1708,7 @@ class RunExecuteMixin(_ExecutorHost):
                 await self._record_attempt_reset(
                     run_id=run_id,
                     org_id=org_id,
-                    error_code=gate.failure_code or type(exc).__name__,
+                    error_code=_attempt_reset_error_code(exc, gate.failure_code),
                 )
             # The caller's re-raise propagates out of execute() BEFORE the
             # post-stream try/finally, so run its cleanup here: clear the

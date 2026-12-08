@@ -2369,3 +2369,48 @@ def test_executor_cancel_settle_covers_the_retention_worst_case():
     assert retention_worst_case == 20.5
     assert retention_worst_case <= _EXECUTOR_CANCEL_SETTLE_SECONDS
     assert _EXECUTOR_CANCEL_SETTLE_SECONDS <= 30.0
+
+
+# ---------------------------------------------------------------------------
+# FAR-3052 — the watchdog re-dispatch honours the dispatcher's verdict
+# ---------------------------------------------------------------------------
+
+
+async def test_watchdog_kill_does_not_redispatch_on_the_dispatchers_last_attempt():
+    """PROVE-THE-FIX at the watchdog site: the kill re-dispatches through the
+    SAME SAQ job retry the in-execute path uses, so it must honour the
+    dispatcher's own verdict. Granting the reset when the job will not be
+    re-processed strands the run ``pending`` with its error code cleared and no
+    owner — the FAR-3052 symptom. The policy budget alone would grant it.
+    """
+    executor = _make_executor_mock(attempt_count=1)
+    executor.transport_retry_available = False
+
+    dispatched, box, _sleep = await _consult_hook(
+        executor,
+        retry_policy={"on": ["failure"], "max_retries": 2},
+        final_status="stalled",
+        error_code="executor_stalled",
+        zero_node=True,
+    )
+
+    assert dispatched is False
+    assert box.requested is False
+    executor._fenced_pending_reset.assert_not_awaited()
+
+
+async def test_watchdog_kill_still_redispatches_while_an_attempt_remains():
+    executor = _make_executor_mock(attempt_count=1)
+    executor.transport_retry_available = True
+
+    dispatched, box, _sleep = await _consult_hook(
+        executor,
+        retry_policy={"on": ["failure"], "max_retries": 2},
+        final_status="stalled",
+        error_code="executor_stalled",
+        zero_node=True,
+    )
+
+    assert dispatched is True
+    assert box.requested is True
+    executor._fenced_pending_reset.assert_awaited_once()
