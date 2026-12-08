@@ -134,7 +134,7 @@ def test_report_zip_inventory_and_versions(tmp_path: Path) -> None:
     assert "logs/app.log.tail" in names
     assert "logs/postgres.log.tail" in names
     assert "logs/redis.log.tail" in names
-    assert manifest["generated_by"] == "modulo support bundle"
+    assert manifest["generated_by"] == "farna-control support bundle"
     assert manifest["redacted_marker"] == REDACTED
     assert manifest["bundle_format_version"] == 1
     assert "modulo version:" in version_text
