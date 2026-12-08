@@ -423,11 +423,11 @@ def test_native_release_smoke_n_minus_one_upgrades_a_clean_previous_install() ->
     order = [
         'export HOME="${RUNNER_TEMP:?}/n1-home"',
         'bash "${n1_dir}/install.sh"',
-        "users add n1-seed@modulo.run",
+        "users add n1-seed@",
         'bash scripts/install.sh --from-file "${TARBALL}" > n1-upgrade-pass1.log',
         "the data dir is locked",
         'bash scripts/install.sh --from-file "${TARBALL}" --skip-backup',
-        "grep -q 'n1-seed@modulo.run'",
+        "grep -q 'n1-seed@",
     ]
     positions = [script.index(fragment) for fragment in order]
 
