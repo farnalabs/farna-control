@@ -591,11 +591,11 @@ def _degraded_callback(run_state: _RunState) -> Callable[[str], None]:
 def _ensure_runner_workspace_network() -> None:
     """Ensure the Bundled Runner workspace bridge network exists (FAR-3050).
 
-    Compose installs declare ``modulo-runner-workspace`` in
+    Compose installs declare the runner workspace bridge in
     ``deploy/compose/runner.yml``; a NATIVE launcher install owns the engine
     directly and nothing created it, so the first ``sandbox_agent`` run against
-    the seeded Bundled Runner profile failed at container create with
-    ``network modulo-runner-workspace not found``.
+    the seeded Bundled Runner profile failed at container create with a
+    ``network not found`` error.
 
     Idempotent and best-effort by design: the ensure is a no-op when the
     network already exists (which is what a compose-adjacent install and every

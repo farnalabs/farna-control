@@ -1011,8 +1011,6 @@ def test_default_data_dir_is_posix_root(monkeypatch: pytest.MonkeyPatch) -> None
         with pytest.raises(BootError, match="PROGRAMDATA is required"):
             default_data_dir()
         return
-    if sys.platform == "darwin":
-        pytest.skip("the XDG contract below is the Linux one; macOS uses Application Support (test_default_data_dir_darwin)")
     monkeypatch.setenv("XDG_DATA_HOME", str(Path.home() / "xdg-test"))
     assert default_data_dir() == Path.home() / "xdg-test" / "modulo" / "data"
     monkeypatch.delenv("XDG_DATA_HOME")
@@ -1515,13 +1513,13 @@ def test_bundled_service_env_empty_base() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="Linux XDG default_data_dir root; macOS is covered by test_default_data_dir_darwin")
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX default_data_dir")
 def test_default_data_dir_xdg(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_DATA_HOME", "/custom/xdg")
     assert entry_module.default_data_dir() == Path("/custom/xdg/modulo/data")
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="Linux XDG default_data_dir root; macOS is covered by test_default_data_dir_darwin")
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX default_data_dir")
 def test_default_data_dir_home(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
     expected = Path.home() / ".local" / "share" / "modulo" / "data"

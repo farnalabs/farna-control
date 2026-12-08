@@ -980,7 +980,7 @@ def check_runner_workspace_network(_data_dir: Path, _state: Any, probes: DoctorP
     """Check 23 (FAR-3050) — the Bundled Runner workspace bridge network exists.
 
     Every workspace container is attached at create-time to the dedicated
-    ``modulo-runner-workspace`` bridge. Compose installs declare it in
+    runner workspace bridge. Compose installs declare it in
     ``deploy/compose/runner.yml``; a NATIVE launcher install owns its Docker
     engine directly, and the launcher now ensures the network at boot
     (``farna.core.bundled_runner.workspace_network``). This check is the

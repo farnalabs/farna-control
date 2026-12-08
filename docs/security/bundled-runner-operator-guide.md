@@ -223,8 +223,8 @@ reported as drift.
   when it already exists. On a fresh native install before that fix the bridge
   did not exist at all, and the first `sandbox_agent` run failed at container
   create with `network modulo-runner-workspace not found` (recorded as an
-  opaque `harness.unknown` run failure); `docker network create
-  modulo-runner-workspace` by hand fixed it. The ensure never fails the
+  opaque `harness.unknown` run failure); creating that bridge by hand fixed it.
+  The ensure never fails the
   launcher boot, so `farna-control doctor`'s `runner-network` check is the
   operator-facing verdict: a reachable engine with a missing bridge FAILS that
   check, and a stopped/absent engine is reported as a warning naming why.

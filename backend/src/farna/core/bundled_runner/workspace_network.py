@@ -53,13 +53,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from aiohttp import ClientTimeout
 
+from farna.core.bundled_runner.engine_boundary import DockerEngineBoundary, resolve_docker_host
 from farna.db.bundled_runner_template import BUNDLED_RUNNER_WORKSPACE_NETWORK
 
 _log = logging.getLogger(__name__)
@@ -99,16 +99,6 @@ class WorkspaceNetworkReport:
 _NetworkAction = Callable[..., Coroutine[Any, Any, "WorkspaceNetworkReport"]]
 
 
-def _resolve_docker_host() -> str | None:
-    """Same endpoint chain as the provider/health probe/reconciler.
-
-    ``FARNA_CONTROL_DOCKER_HOST`` first (the filtered socket proxy on compose,
-    a rented engine when set), then ``DOCKER_HOST``, else ``None`` so
-    aiodocker resolves the local socket (or a Docker context) itself.
-    """
-    return os.environ.get("FARNA_CONTROL_DOCKER_HOST") or os.environ.get("DOCKER_HOST")
-
-
 def _docker_error_status(exc: BaseException) -> int | None:
     """The Docker API HTTP status carried by *exc*, or None for other failures.
 
@@ -120,32 +110,18 @@ def _docker_error_status(exc: BaseException) -> int | None:
     return status if isinstance(status, int) and not isinstance(status, bool) else None
 
 
-class _EngineNetworkBoundary:
+class _EngineNetworkBoundary(DockerEngineBoundary):
     """Docker engine boundary for the workspace network (aiodocker).
 
-    Mirrors :class:`farna.core.bundled_runner.health_probe._EngineBoundary`:
-    lazy client construction, the same host resolution, and a bounded
-    timeout so a hung endpoint surfaces as a failure instead of a stall.
-    FAR-1038: the same TLS gate the provider/reconciler apply, so a remote
-    cleartext endpoint refused at registration is refused here too.
+    The shared :class:`~farna.core.bundled_runner.engine_boundary.DockerEngineBoundary`
+    owns the lazy client, the host resolution and the bounded timeout, and
+    applies the FAR-1038 TLS gate so a remote cleartext endpoint refused at
+    registration is refused here too. This class adds only the network
+    inspect/create operations the ensure drives.
     """
 
-    def __init__(self, docker_host: str | None) -> None:
-        from farna.core.runtime_provider.endpoint_tls import validate_docker_endpoint_tls
-
-        validate_docker_endpoint_tls(docker_host)
-        self._docker_host = docker_host
-        self._client: Any = None
-
-    def _get_client(self) -> Any:
-        if self._client is None:
-            import aiodocker
-
-            self._client = aiodocker.Docker(
-                url=self._docker_host,
-                timeout=ClientTimeout(total=_NETWORK_API_TIMEOUT_S, connect=_NETWORK_CONNECT_TIMEOUT_S),
-            )
-        return self._client
+    _validate_endpoint = True
+    _client_timeout = ClientTimeout(total=_NETWORK_API_TIMEOUT_S, connect=_NETWORK_CONNECT_TIMEOUT_S)
 
     async def network_exists(self, name: str) -> bool:
         """True when *name* exists; False when the engine answered 404.
@@ -169,13 +145,6 @@ class _EngineNetworkBoundary:
         client = self._get_client()
         await client.networks.create({"Name": name, "Driver": "bridge", "CheckDuplicate": True})
 
-    async def close(self) -> None:
-        if self._client is not None:
-            try:
-                await self._client.close()
-            finally:
-                self._client = None
-
 
 def _not_applicable_reason() -> str | None:
     """Why there is no engine to act on, or None when one is configured."""
@@ -188,7 +157,7 @@ async def _open_boundary(boundary: Any | None) -> tuple[Any, bool]:
     """Return ``(boundary, owns_boundary)`` for an injected or new boundary."""
     if boundary is not None:
         return boundary, False
-    return _EngineNetworkBoundary(_resolve_docker_host()), True
+    return _EngineNetworkBoundary(resolve_docker_host()), True
 
 
 async def inspect_workspace_network(
