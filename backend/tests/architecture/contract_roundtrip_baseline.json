@@ -582,7 +582,6 @@
     "put /api/v1/admin/org/work-item-agent-minting",
     "put /api/v1/admin/org/{org_id}/email-settings",
     "put /api/v1/admin/orgs/{org_id}/guardrails/kill-switch",
-    "put /api/v1/admin/orgs/{org_id}/license",
     "put /api/v1/admin/orgs/{org_id}/triggers/pause",
     "put /api/v1/admin/publishers/{publisher_id}",
     "put /api/v1/admin/rate-limits",
