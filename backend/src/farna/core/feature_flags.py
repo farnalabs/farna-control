@@ -582,7 +582,7 @@ def _verified_license_key(raw_key: str, error_log: str) -> LicenseData | None:
     return None
 
 
-def _license_claims_org(data: LicenseData, org: Any) -> bool:
+def license_claims_org(data: LicenseData, org: Any) -> bool:
     """Whether an org-scoped licence may license ``org`` (FAR-2060).
 
     An empty ``org_id`` claim is instance-wide and applies anywhere. A non-empty
@@ -644,7 +644,7 @@ def resolve_effective_license(settings: Any, org: Any | None) -> LicenseData | N
         org_key = org_settings.get("license_key") if isinstance(org_settings, dict) else None
         if org_key:
             data = _verified_license_key(str(org_key), "Failed to parse org-level license key")
-            if data is not None and _license_claims_org(data, org):
+            if data is not None and license_claims_org(data, org):
                 return data
             if data is not None:
                 logger.warning(

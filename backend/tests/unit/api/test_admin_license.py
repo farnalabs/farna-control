@@ -806,7 +806,7 @@ class TestIssueLicense:
         assert data["org_name"] == "Acme"
         assert data["tier"] == "team"
         assert data["license_key"]
-        assert data["org_id"]
+        assert not data["org_id"]
         validation = parse_and_verify(data["license_key"])
         assert validation.valid is True
         assert validation.license_data is not None

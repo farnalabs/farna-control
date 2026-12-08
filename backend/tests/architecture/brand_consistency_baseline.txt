@@ -157,7 +157,6 @@ backend/src/farna/core/guardrails/sandbox_bridge.py	17
 backend/src/farna/core/library_service/__init__.py	2
 backend/src/farna/core/library_service/_seed_data.py	7
 backend/src/farna/core/library_service/install.py	1
-backend/src/farna/core/license_signing.py	1
 backend/src/farna/core/lifecycle_map/reconcile.py	17
 backend/src/farna/core/lifecycle_map/self_report.py	2
 backend/src/farna/core/logging_config.py	1

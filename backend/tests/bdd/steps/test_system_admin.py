@@ -284,7 +284,7 @@ def _set_valid_org_license(key: str, request, client):
     validation = LicenseValidation(
         valid=True,
         error=None,
-        license_data=SimpleNamespace(tier="team", features=["sso"], expires_at=None, org_id="test-org"),
+        license_data=SimpleNamespace(tier="team", features=["sso"], expires_at=None, org_id=str(org_id)),
     )
     with (
         patch("farna.api.routes.admin_orgs.get_organisation", new_callable=AsyncMock, return_value=org),

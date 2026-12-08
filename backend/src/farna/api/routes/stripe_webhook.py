@@ -466,10 +466,9 @@ def _extract_customer(event: dict[str, Any]) -> tuple[str | None, str]:
     if not name:
         name = obj.get("customer_name") or None
 
-    # Prefer a stable org identifier. The Stripe customer id never changes for a
-    # given buyer, whereas a display name or email can vary between purchases —
-    # build_team_payload derives org_id from org_name, so an unstable name
-    # would fragment a customer into multiple orgs across purchases.
+    # Label the buyer by display name, falling back to the Stripe customer id,
+    # which never changes for a given buyer, ahead of the email. The label is
+    # not signed into the licence key.
     customer_id = obj.get("customer")
     if name:
         org_name = name

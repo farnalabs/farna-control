@@ -65,7 +65,8 @@ manage org-level licenses.
       missing org)
       <!-- behaviour: system-orgs-07 | tests: backend/tests/bdd/features/system_admin/system_admin_orgs.feature -->
 - [x] PUT `/api/v1/admin/orgs/{org_id}/license` verifies the key via
-      `parse_and_verify` (invalid key 422; missing org 404 before verification),
+      `parse_and_verify` (invalid key 422; missing org 404 before verification;
+      a key naming a different organisation 422 `org_mismatch`, FAR-3073),
       then writes it in one FOR-UPDATE transaction preserving pre-existing
       settings keys. BDD: system_admin_orgs.feature
       <!-- behaviour: system-orgs-08 | tests: backend/tests/bdd/features/system_admin/system_admin_orgs.feature -->

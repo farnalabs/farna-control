@@ -129,7 +129,7 @@ class TestFulfilTeamPurchase:
         assert validation.valid is True
         assert validation.license_data is not None
         assert validation.license_data.tier == "team"
-        assert validation.license_data.org_id
+        assert not validation.license_data.org_id
         mock_send.assert_called_once()
 
     async def test_duplicate_event_is_skipped(self) -> None:

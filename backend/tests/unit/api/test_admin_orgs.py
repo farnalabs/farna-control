@@ -548,7 +548,7 @@ class TestOrgLicenseAtomicPatch:
         validation = SimpleNamespace(
             valid=True,
             error=None,
-            license_data=SimpleNamespace(tier="team", features=["sso"], expires_at=None, org_id="test-org"),
+            license_data=SimpleNamespace(tier="team", features=["sso"], expires_at=None, org_id=""),
         )
         monkeypatch.setattr("farna.core.license.parse_and_verify", MagicMock(return_value=validation))
 
@@ -938,3 +938,105 @@ class TestOrgLicenseValidationFailure:
         licence_events = [e for e in emitted if e.get("event_type") == "organisation_license_updated"]
         assert licence_events, f"expected the audited licence update event, got {emitted!r}"
         assert licence_events[-1]["payload"]["outcome"] == "error"
+
+
+class TestOrgLicenseOrganisationClaim:
+    """FAR-3073: an org-level install either applies to the org or is refused.
+
+    Real keys and real verification throughout: the defect lived in the gap
+    between what the signer wrote and what the licence ladder accepted.
+    """
+
+    @pytest.fixture
+    def keypair(self, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+        from farna.core import license as license_module
+        from farna.core.registry.crypto import generate_keypair
+
+        pair = generate_keypair()
+        monkeypatch.setattr(license_module, "_LICENSE_PUBLIC_KEY_HEX", license_module._LICENSE_PUBLIC_KEY_HEX)
+        license_module.set_public_key(pair["public_key"])
+        monkeypatch.setattr(license_module, "get_license", lambda: None)
+        return pair
+
+    @staticmethod
+    def _wire(monkeypatch: pytest.MonkeyPatch) -> tuple[MagicMock, AsyncMock]:
+        from farna.api.routes import admin_orgs
+
+        monkeypatch.setattr("farna.api.dependencies._resolve_live_org_role", AsyncMock(return_value="admin"))
+        monkeypatch.setattr("farna.db.settings_resolver.resolve_authz_enforce", AsyncMock(return_value=False))
+        org = MagicMock()
+        org.id = ORG_ID
+        org.settings_json = {}
+        monkeypatch.setattr(admin_orgs, "get_organisation", AsyncMock(return_value=org))
+        patch_recorder = AsyncMock()
+        monkeypatch.setattr("farna.api.routes._org_settings.update_org_settings_patch", patch_recorder)
+        monkeypatch.setattr(admin_orgs, "invalidate_license_status_cache", AsyncMock())
+        return org, patch_recorder
+
+    @pytest.mark.anyio
+    async def test_purchased_key_installed_on_an_org_resolves_to_team(self, client_admin, keypair: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core.feature_flags import resolve_effective_license
+        from farna.core.stripe_fulfilment import _generate_and_verify_license
+
+        org, patch_recorder = self._wire(monkeypatch)
+        minted = _generate_and_verify_license(SimpleNamespace(license_private_key=keypair["private_key"]), "Acme Ltd", 12, "evt_far3073")
+        assert minted is not None
+        license_key = minted[0]
+
+        resp = await client_admin.put(f"/api/v1/admin/orgs/{ORG_ID}/license", json={"license_key": license_key})
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["tier"] == "team"
+        org.settings_json = patch_recorder.call_args.args[2]
+        effective = resolve_effective_license(SimpleNamespace(license_key=""), org)
+        assert effective is not None
+        assert effective.tier == "team"
+
+    @pytest.mark.anyio
+    async def test_key_naming_this_org_is_accepted(self, client_admin, keypair: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core.license_signing import generate_team_license
+
+        _, patch_recorder = self._wire(monkeypatch)
+        license_key = generate_team_license("Acme Ltd", private_key_hex=keypair["private_key"], org_id=str(ORG_ID))
+
+        resp = await client_admin.put(f"/api/v1/admin/orgs/{ORG_ID}/license", json={"license_key": license_key})
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["org_id"] == str(ORG_ID)
+        patch_recorder.assert_awaited_once()
+
+    @pytest.mark.anyio
+    async def test_key_naming_another_org_is_refused_and_audited_as_a_failure(self, client_admin, mock_session, keypair: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core.audit_coverage import audit_session
+        from farna.core.feature_flags import resolve_effective_license
+        from farna.core.license_signing import generate_team_license
+
+        org, patch_recorder = self._wire(monkeypatch)
+        license_key = generate_team_license("Acme Ltd", private_key_hex=keypair["private_key"], org_id=str(uuid4()))
+        emitted: list[dict[str, Any]] = []
+
+        async def _capture_audit(_session: Any, _principal: Any, **kwargs: Any) -> None:
+            emitted.append(kwargs)
+
+        monkeypatch.setattr("farna.core.audit_coverage.append_audit_event_isolated", _capture_audit)
+        app.dependency_overrides[audit_session] = lambda: mock_session
+
+        resp = await client_admin.put(f"/api/v1/admin/orgs/{ORG_ID}/license", json={"license_key": license_key})
+
+        assert resp.status_code == 422, resp.text
+        body = resp.json()
+        assert body["reason"] == "org_mismatch"
+        assert "different organisation" in body["detail"]
+        assert "FARNA_CONTROL_LICENSE_KEY" in body["detail"]
+        patch_recorder.assert_not_awaited()
+        licence_events = [e for e in emitted if e.get("event_type") == "organisation_license_updated"]
+        assert licence_events, f"expected the audited licence update event, got {emitted!r}"
+        assert licence_events[-1]["payload"]["outcome"] == "error"
+
+        # FAR-2060 holds: stored anyway, it still does not license this org...
+        org.settings_json = {"license_key": license_key}
+        assert resolve_effective_license(SimpleNamespace(license_key=""), org) is None
+        # ...while the same key keeps working as the deployment-wide key.
+        deployment_wide = resolve_effective_license(SimpleNamespace(license_key=license_key), org)
+        assert deployment_wide is not None
+        assert deployment_wide.tier == "team"

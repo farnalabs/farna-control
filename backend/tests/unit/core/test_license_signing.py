@@ -86,15 +86,14 @@ class TestBuildTeamPayload:
         payload = build_team_payload("Acme")
         assert payload["tier"] == "team"
         assert payload["features"] == TEAM_FEATURES
-        assert payload["org_id"]
+        assert not payload["org_id"]
         expiry = datetime.fromisoformat(payload["expires_at"])
         assert expiry > datetime.now(UTC)
 
-    def test_org_id_derived_stably_from_org_name(self) -> None:
-        p1 = build_team_payload("Acme")
-        p2 = build_team_payload("Acme")
-        assert p1["org_id"] == p2["org_id"]
-        assert p1["org_id"] != build_team_payload("Other")["org_id"]
+    def test_org_id_claim_is_never_invented_from_org_name(self) -> None:
+        """FAR-3073: an invented id matches no organisation; empty is instance-wide."""
+        for org_name in ("Acme", "Other"):
+            assert not build_team_payload(org_name)["org_id"]
 
     def test_custom_features_and_org_id(self) -> None:
         payload = build_team_payload("Acme", features=["sso"], org_id="my-org")
@@ -116,7 +115,7 @@ class TestGenerateTeamLicense:
         assert result.valid is True
         assert result.license_data is not None
         assert result.license_data.tier == "team"
-        assert result.license_data.org_id
+        assert not result.license_data.org_id
 
     def test_private_key_resolved_from_settings(self) -> None:
         kp = generate_keypair()

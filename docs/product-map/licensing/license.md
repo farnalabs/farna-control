@@ -71,6 +71,12 @@ instance `system_config` row `system_license_key`, restored at startup, and refr
 into the API and the SAQ worker on a short TTL, so an install survives a restart or
 redeploy and both processes resolve the same tier.
 
+A key's `org_id` claim limits only the organization-level install. Purchased and
+admin-issued keys carry an empty claim, so they apply to whichever organization installs
+them. A key that names one organization is refused (422, `reason: org_mismatch`) when
+uploaded to any other; the instance-wide install and `FARNA_CONTROL_LICENSE_KEY` do not
+check the claim (FAR-3073).
+
 ## Trust anchor
 
 License keys are Ed25519-signed, and verification uses exactly ONE anchor: the

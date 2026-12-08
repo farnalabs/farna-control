@@ -675,6 +675,16 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "rotate_key_api_v1_admin_rotation_rotate_key_post",
         "status": "202",
     },
+    {
+        # FAR-3073 changed ``admin_set_org_license`` (an org-mismatched key is now
+        # refused with 422 ``org_mismatch`` instead of being stored silently). A
+        # live call needs a real Ed25519-signed key and an existing org, so the
+        # success wire shape is pinned deterministically against
+        # ``OrgLicenseResponse``.
+        "path": "/api/v1/admin/orgs/{org_id}/license",
+        "method": "put",
+        "operation_id": "admin_set_org_license_api_v1_admin_orgs__org_id__license_put",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -1585,6 +1595,16 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "status": "accepted",
         "task_id": "140000000000000",
         "message": "Key rotation started — all encrypted data will be re-encrypted with the new key",
+    },
+    # FAR-3073 changed ``admin_set_org_license``; its 200 body is
+    # ``OrgLicenseResponse``. Pinned deterministically here because a live call
+    # would need a real signed key and an existing org.
+    "/api/v1/admin/orgs/{org_id}/license": {
+        "has_license": True,
+        "tier": "team",
+        "features": ["sso"],
+        "expires_at": "2027-01-02T03:04:05Z",
+        "org_id": "00000000-0000-0000-0000-000000000001",
     },
 }
 

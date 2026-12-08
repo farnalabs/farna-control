@@ -151,8 +151,11 @@ def build_team_payload(
 ) -> dict[str, Any]:
     """Build the signed license payload for a team customer.
 
-    ``org_id`` defaults to a stable UUID v5 derived from ``org_name`` so the
-    same customer always maps to the same org identifier.
+    ``org_id`` is the id of the ONE organisation the key may license at the
+    organisation level. When it is omitted the claim is EMPTY, which means
+    instance-wide: the signer cannot know a buyer's organisation id, and an
+    invented one matches no organisation, so the key would be ignored where it
+    was installed (FAR-3073). ``org_name`` is not signed into the key.
 
     FAR-2075 renewal claims, emitted on every newly-minted key:
 
@@ -218,7 +221,6 @@ def build_team_payload(
     the one-day tolerance) is rejected.
     """
     _validate_term_inputs(renewal_mode, expires_from, starts_at, period_end)
-    resolved_org_id = org_id or str(uuid.uuid5(uuid.NAMESPACE_DNS, f"modulo:{org_name}"))
     issued = issued_at or datetime.now(UTC)
     base = _resolve_term_base(starts_at, expires_from, issued)
     expiry = period_end if period_end is not None else _add_months(base, term_months)
@@ -228,7 +230,7 @@ def build_team_payload(
         "tier": LICENSE_TIER,
         "features": list(features if features is not None else TEAM_FEATURES),
         "expires_at": expiry.isoformat(),
-        "org_id": resolved_org_id,
+        "org_id": org_id or "",
         "renewal_mode": renewal_mode,
         "term": term_months,
         "licence_id": licence_id or str(uuid.uuid4()),
