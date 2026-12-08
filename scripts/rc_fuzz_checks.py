@@ -5,7 +5,11 @@ Schemathesis loads this module because the fuzz step exports
 it registers:
 
 * one check, ``status_policy``, which classifies every GET response through
-  :func:`rc_fuzz_policy.classify` and raises a failure only for a ``finding``;
+  :func:`rc_fuzz_policy.classify` and raises a failure only for a ``finding``.
+  The status alone is not always the whole answer: a ``402`` is accepted ONLY
+  when the response body's RFC 9457 problem type is the plan gate's
+  ``feature_required`` (FAR-3071). Any other ``402`` is a finding, so a genuine
+  payment/entitlement defect is never hidden behind the plan-gate allowance;
 * one ``before_call`` hook, ``pin_org_scoped_operations``, which rewrites the
   ``org_id`` path parameter of the org-scoped admin reads to the seeded
   credential's OWN organisation. Without it those routes are fuzzed against a
@@ -36,8 +40,10 @@ module several times per run; see that module for the measurement.
 
 from __future__ import annotations
 
+import json
 import os
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
@@ -51,6 +57,54 @@ from rc_fuzz_policy import ORG_ID_ENV_VAR, Verdict, classify, credential_matches
 _PASS = rc_fuzz_reporting.PASS
 _TOKEN = os.environ.get("FUZZ_JWT", "")
 _ORG_ID = os.environ.get(ORG_ID_ENV_VAR, "")
+
+#: The status the plan/entitlement gate answers with on a plan-gated route.
+FEATURE_REQUIRED_STATUS = 402
+
+#: The RFC 9457 problem ``type`` that gate emits (the API's
+#: ``ProblemType.FEATURE_REQUIRED``; see
+#: ``backend/src/farna/api/models/problem.py``). A ``402`` is accepted ONLY when
+#: the body carries it: the plan gate refusing an unentitled organisation is
+#: correct product behaviour, while a ``402`` naming any other problem (or
+#: carrying no readable problem body) is a finding.
+FEATURE_REQUIRED_PROBLEM_TYPE = "urn:problem:modulo:feature_required"
+
+_FEATURE_REQUIRED_FINDING = (
+    f"A {FEATURE_REQUIRED_STATUS} is expected ONLY as the plan gate's refusal, i.e. when the response body's problem type is '{FEATURE_REQUIRED_PROBLEM_TYPE}'. This body did not carry that problem type (or was not readable), so the 402 is not the documented plan-gate answer and is a finding."
+)
+
+_FEATURE_REQUIRED_ALLOWANCE_REASON = (
+    f"Accepted only because the response body's problem type is '{FEATURE_REQUIRED_PROBLEM_TYPE}': the route is "
+    "plan-gated and the seeded Community-tier organisation is not entitled to it, so the plan gate's 402 is the "
+    "documented refusal, not an auth answer. A 402 with any other (or no) problem type is a finding."
+)
+
+
+def problem_type_from_body(body: object) -> str | None:
+    """The RFC 9457 problem ``type`` carried by a response body, if one is readable.
+
+    Accepts the raw body (``bytes``/``bytearray``/``str``, parsed as JSON) or an
+    already-parsed mapping. Returns ``None`` when the body is absent, not JSON,
+    not a JSON object, or carries no non-empty string ``type``. Never raises: a
+    body this cannot read is not a ``feature_required`` answer, so the caller
+    treats the response as a finding rather than crashing on a decode error.
+    """
+    if isinstance(body, (bytes, bytearray)):
+        try:
+            body = json.loads(bytes(body))
+        except ValueError:
+            return None
+    elif isinstance(body, str):
+        try:
+            body = json.loads(body)
+        except ValueError:
+            return None
+    if not isinstance(body, Mapping):
+        return None
+    problem_type = body.get("type")
+    if isinstance(problem_type, str) and problem_type:
+        return problem_type
+    return None
 
 
 def _presented_authorization(response: object) -> str:
@@ -100,7 +154,16 @@ def before_call(ctx: object, case: object, kwargs: object = None) -> None:
 
 @schemathesis.check
 def status_policy(ctx: object, response: object, case: object) -> bool | None:
-    """Apply :func:`rc_fuzz_policy.classify` to one response."""
+    """Apply the status policy to one response, plus the plan gate's body check.
+
+    ``rc_fuzz_policy.classify`` decides what a status means. The one thing it
+    cannot see is the response body, so this hook adds the plan-gate rule: a
+    ``402`` is accepted ONLY when the body's RFC 9457 problem type is
+    :data:`FEATURE_REQUIRED_PROBLEM_TYPE` (the Community tier is not entitled to
+    the plan-gated assistant/analytics surfaces, so the plan gate refusing is
+    correct). Any other ``402`` is a finding, even though the bare status alone
+    would be expected.
+    """
     # The leg fuzzes GET operations. The coverage phase additionally probes HTTP
     # methods the specification does not declare; those answers are
     # `unsupported_method`'s business (it fails a 405 that omits the RFC 9110
@@ -112,17 +175,26 @@ def status_policy(ctx: object, response: object, case: object) -> bool | None:
     presented = credential_sent(response, _TOKEN)
     operation = operation_label(case)
     verdict = classify(_PASS, status_code, credential_sent=presented, operation=operation)
+    finding = verdict is Verdict.FINDING
     reason = None
-    if verdict is Verdict.EXPECTED and not 200 <= status_code < 300:
+    detail = None
+    if not finding and status_code == FEATURE_REQUIRED_STATUS:
+        problem_type = problem_type_from_body(getattr(response, "content", b""))
+        if problem_type == FEATURE_REQUIRED_PROBLEM_TYPE:
+            reason = _FEATURE_REQUIRED_ALLOWANCE_REASON
+        else:
+            finding = True
+            detail = _FEATURE_REQUIRED_FINDING
+    if not finding and verdict is Verdict.EXPECTED and not 200 <= status_code < 300:
         rule = matching_rule(_PASS, status_code, credential_sent=presented, operation=operation)
-        reason = rule.reason if rule is not None and rule.operations is not None else None
+        reason = rule.reason if rule is not None and rule.operations is not None else reason
     rc_fuzz_reporting.record(
         operation=operation,
         status_code=status_code,
         credential_sent=presented,
-        is_finding=verdict is Verdict.FINDING,
+        is_finding=finding,
         allowance_reason=reason,
     )
-    if verdict is Verdict.FINDING:
-        raise AssertionError(finding_explanation(_PASS, status_code, credential_sent=presented, operation=operation))
+    if finding:
+        raise AssertionError(detail or finding_explanation(_PASS, status_code, credential_sent=presented, operation=operation))
     return None
