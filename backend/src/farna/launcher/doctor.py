@@ -113,7 +113,6 @@ import logging
 import os
 import shutil
 import socket
-import struct
 import subprocess
 import sys
 import time
@@ -125,6 +124,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from farna.launcher.entry import PGDATA_DIRNAME
+from farna.launcher.listener_table import decode_proc_address, parse_lsof_listen_row, read_proc_listen_rows, run_lsof_listeners
 from farna.launcher.service import LEGACY_UNIT_FILENAME
 from farna.util import callable_label, sanitise_log_value
 
@@ -1748,25 +1748,15 @@ def _listener_hosts_via_lsof(port: int) -> list[str] | None:
     printed rows this parser cannot read. Never raises: a probe failure must
     surface as an unsupported check, not as an exception escape or a pass.
     """
-    lsof = shutil.which("lsof")
-    if lsof is None:
+    run = run_lsof_listeners(port, timeout=10)
+    if run is None:
         return None
-    try:
-        proc = subprocess.run(  # noqa: S603 — argv fully pinned, no shell
-            [lsof, "-nP", f"-iTCP:{port}", "-sTCP:LISTEN"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if proc.returncode != 0:
+    if run.returncode != 0:
         # lsof exits 1 when it finds no matching open file — a genuine empty
         # result. Any other non-zero status (permission denied, bad option) is
         # untrusted: report unknown, never "nothing is listening".
-        return [] if proc.returncode == 1 else None
-    data_rows = [line for line in proc.stdout.splitlines()[1:] if line.strip()]
+        return [] if run.returncode == 1 else None
+    data_rows = [line for line in run.stdout.splitlines()[1:] if line.strip()]
     hosts: set[str] = set()
     for line in data_rows:
         host = _lsof_listen_host(line, port)
@@ -1780,24 +1770,10 @@ def _listener_hosts_via_lsof(port: int) -> list[str] | None:
 
 def _lsof_listen_host(line: str, port: int) -> str | None:
     """The bound host in one ``lsof`` row, or ``None`` if it is not a LISTEN
-    socket on *port*.
-
-    ``lsof -nP`` prints the address in its trailing NAME column, optionally
-    followed by a ``(LISTEN)`` state marker: ``127.0.0.1:15433``,
-    ``[::1]:15433`` or ``*:15433`` (a wildcard bind, which is not loopback).
+    socket on *port* (the shared parser owns the row format).
     """
-    fields = line.split()
-    if len(fields) < 2:
-        return None
-    name = fields[-1]
-    if name.startswith("("):
-        name = fields[-2]
-    host_text, _, port_text = name.rpartition(":")
-    if not host_text or not port_text.isdigit() or int(port_text) != port:
-        return None
-    if host_text.startswith("[") and host_text.endswith("]"):
-        host_text = host_text[1:-1]
-    return host_text
+    listener = parse_lsof_listen_row(line, port)
+    return listener.host if listener is not None else None
 
 
 def _probe_launcher_running(data_dir: Path) -> bool:
@@ -1949,20 +1925,10 @@ def _cwd_env_file() -> Path | None:
 
 def _listen_hosts_in_table(proc_path: Path, family: int, port: int) -> set[str]:
     """Addresses with a LISTEN socket on *port* in one /proc net table."""
-    try:
-        lines = proc_path.read_text(encoding="ascii").splitlines()[1:]
-    except (OSError, ValueError):
-        return set()
     hosts: set[str] = set()
-    for line in lines:
-        fields = line.split()
-        if len(fields) < 4 or fields[3] != "0A":  # 0A = LISTEN
-            continue
-        host_hex, port_hex = fields[1].split(":")
-        if int(port_hex, 16) != port:
-            continue
+    for row in read_proc_listen_rows(proc_path, port, family=family):
         try:
-            hosts.add(_decode_proc_address(host_hex, family))
+            hosts.add(_decode_proc_address(row.address_hex, family))
         except (ValueError, OSError):
             continue
     return hosts
@@ -1981,13 +1947,9 @@ def _parse_listeners_from_proc(port: int) -> list[str]:
     return _listen_hosts_on_port(port)
 
 
-def _decode_proc_address(host_hex: str, family: int) -> str:
-    if family == socket.AF_INET:
-        raw = struct.pack("<I", int(host_hex, 16))
-        return socket.inet_ntop(socket.AF_INET, raw)
-    words = [int(host_hex[i : i + 8], 16) for i in range(0, 32, 8)]
-    raw = struct.pack("<4I", *words)
-    return socket.inet_ntop(socket.AF_INET6, raw)
+# Kept as a module attribute because tests and callers reach for the historic
+# ``doctor._decode_proc_address``; the decoder itself is the shared one.
+_decode_proc_address = decode_proc_address
 
 
 def _port_owner_descriptions(port: int) -> list[str]:

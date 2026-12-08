@@ -93,7 +93,10 @@ def test_parse_listeners_from_proc_closed_port_is_empty() -> None:
     assert not _parse_listeners_from_proc(1)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="/proc listener inspection is POSIX-only (TODO(P3))")
+@pytest.mark.skipif(
+    not Path("/proc/net/tcp").exists(),
+    reason="/proc listener inspection requires a Linux /proc (absent on macOS)",
+)
 def test_parse_listeners_from_proc_detects_loopback_listener() -> None:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))

@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import json
 import logging
 import os
@@ -70,6 +71,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from farna.core.cron_helpers import CRON_LIVENESS_STATS_TTL_SECONDS, SAQ_TASK_FIRE_SUITE_RUN
 from farna.core.logging_config import org_id_var
+from farna.launcher import policy
+from farna.launcher.port_holder import describe_port_holder, find_port_holder
 from farna.settings import get_settings, resolve_instance_identity
 
 _log = logging.getLogger(__name__)
@@ -114,6 +117,47 @@ _RETENTION_AUDIT_LOG_KEY = "saq.retention_cleanup.audit_failed"
 # Web UI bind (F8): fly ssh only.
 _SYSTEM_WEB_HOST = "127.0.0.1"
 _SYSTEM_WEB_PORT = 8081
+
+
+class SystemWorkerBindError(RuntimeError):
+    """The system worker's health port is held by another process (FAR-3069).
+
+    A bind collision is NOT transient: retrying it just burns the launcher's
+    crash budget and converts a one-off held port into TERMINAL degraded state
+    that needs ``start --clear-degraded``. The runner therefore exits with
+    ``policy.NON_TRANSIENT_CHILD_EXIT_CODE`` so the supervisor stops the child
+    without retrying it and without degrading the install.
+    """
+
+    def __init__(self, message: str, *, port: int) -> None:
+        super().__init__(message)
+        self.port = port
+
+
+def system_web_bind_conflict_message(port: int, exc: OSError) -> str:
+    """Actionable text for a held health port, naming the holder when known.
+
+    Naming the PID is the difference between "the worker will not start" and a
+    message an operator can act on; where the holder cannot be determined the
+    message says so and gives the command that will find it.
+    """
+    address = f"{_SYSTEM_WEB_HOST}:{port}"
+    detail = exc.strerror or str(exc)
+    holder = find_port_holder(port)
+    if holder is not None:
+        return (
+            f"SAQ system worker could not bind its health port {address}: {detail}. That port is held by "
+            f"{describe_port_holder(holder)}. Retrying cannot clear it, so the worker is stopping: it will "
+            f"not be retried in this run and the install is NOT marked degraded. Stop that process "
+            f"(`kill {holder.pid}`) and restart Farna Control."
+        )
+    return (
+        f"SAQ system worker could not bind its health port {address}: {detail}. The holder could not be "
+        f"identified on this host; find it with `lsof -nP -iTCP:{port} -sTCP:LISTEN` (macOS) or "
+        f"`ss -ltnp 'sport = :{port}'` (Linux), stop it, then restart Farna Control. The worker is "
+        f"stopping: it will not be retried in this run and the install is NOT marked degraded."
+    )
+
 
 # Engine for run execution (SAQ path) — the shared per-process engine (D4).
 # ``get_shared_engine`` builds ONE engine per process with the Fly/HAProxy
@@ -3245,6 +3289,8 @@ def _serve_web_until_startup_outcome(
     app: Any,
     loop: asyncio.AbstractEventLoop,
     startup_failure: list[Exception],
+    *,
+    port: int = _SYSTEM_WEB_PORT,
 ) -> None:
     """Serve the web app, exiting non-zero when the worker failed to start.
 
@@ -3253,12 +3299,20 @@ def _serve_web_until_startup_outcome(
     stopped before Future completed"). That is the expected consequence of the
     deliberate stop (run_app's own cleanup already ran); anything else is a
     genuine serving failure and is re-raised.
+
+    A bind collision (``EADDRINUSE`` from ``loop.create_server``) is NOT a
+    serving failure but a held port, so it is raised as
+    :class:`SystemWorkerBindError` for the runner to classify (FAR-3069).
     """
     try:
-        web.run_app(app, host=_SYSTEM_WEB_HOST, port=_SYSTEM_WEB_PORT, loop=loop)
+        web.run_app(app, host=_SYSTEM_WEB_HOST, port=port, loop=loop)
     except RuntimeError:
         if not startup_failure:
             raise
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE:
+            raise
+        raise SystemWorkerBindError(system_web_bind_conflict_message(port, exc), port=port) from exc
 
     if startup_failure:
         _log.error("saq_worker.system_worker_exiting_nonzero")
@@ -3277,6 +3331,13 @@ def run_system_web() -> None:
     A worker that cannot START (including a fail-closed startup hook such as
     the licence trust-anchor bootstrap) stops the web app and exits non-zero
     rather than serving a healthy-looking process with a dead scheduler.
+
+    A health port that is already held by another process is a DIFFERENT
+    outcome (FAR-3069): it exits with ``policy.NON_TRANSIENT_CHILD_EXIT_CODE``
+    after naming the holder, so the launcher stops this child without retrying
+    it and without marking the whole install degraded. Before this, the bind
+    error was retried like any crash until the crash cap tripped terminal
+    degraded state that only ``start --clear-degraded`` could clear.
     """
     from aiohttp import web
     from saq.web.aiohttp import create_app
@@ -3309,7 +3370,18 @@ def run_system_web() -> None:
 
     startup_task = loop.create_task(_start_system_worker(worker, loop, startup_failure))
     startup_task.add_done_callback(lambda fut: None if fut.cancelled() else fut.exception())
-    _serve_web_until_startup_outcome(web, app, loop, startup_failure)
+    try:
+        _serve_web_until_startup_outcome(web, app, loop, startup_failure)
+    except SystemWorkerBindError as exc:
+        # FAR-3069: a held health port cannot be fixed by retrying. Exit with
+        # the code the supervisor treats as terminal-for-THIS-child (never
+        # respawned, never fed into the crash cap, never persisted as terminal
+        # degraded), leaving the holder named on stderr and in the app log.
+        # The next start retries the worker once the holder is gone.
+        _log.exception("saq_worker.system_web_port_unavailable %s", exc)
+        sys.stderr.write(f"{exc}\n")
+        sys.stderr.flush()
+        sys.exit(policy.NON_TRANSIENT_CHILD_EXIT_CODE)
 
 
 def main() -> None:

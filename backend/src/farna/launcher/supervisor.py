@@ -53,6 +53,29 @@ Contracts locked by tests (``tests/unit/launcher/test_supervisor.py``):
   (fast shutdown via SIGINT to the process group, then smart SIGTERM, then
   SIGKILL) → Redis. Ctrl-C exits 0 with all children reaped.
   TODO(P3): Windows CTRL_BREAK_EVENT.
+* **Teardown reaps the SERVICE, not only its shim (FAR-3069)**: the shim
+  process is the supervisor's direct child, but it is not the process that
+  serves anything. A service that outlives the shim's grace clock (a long SAQ
+  drain) used to be orphaned the moment the shim was SIGKILLed, because macOS
+  has no PDEATHSIG and only Linux does. The SAQ system worker then kept
+  listening on its health port after a "clean" stop, so the next start
+  collided with it. Teardown now captures the shim's process descendants
+  BEFORE signalling and SIGKILLs any that outlive it, identity-checked by
+  start time; a survivor is logged as ``supervisor.teardown_orphan_survived``.
+* **A stop reports stopped only when the children are GONE (FAR-3069)**:
+  :func:`request_stop` snapshots the runtime manifest's child identities
+  before signalling the launcher and, after the launcher releases the data-dir
+  lock, escalates SIGTERM→SIGKILL on any recorded child still alive and waits
+  for it. A survivor makes the command exit 1 with a stderr message naming
+  the process, instead of printing "Farna Control stopped" over an orphan.
+* **A non-transient child fault is terminal for that child, never degrading
+  (FAR-3069)**: a child that exits with ``policy.NON_TRANSIENT_CHILD_EXIT_CODE``
+  hit a fault retrying cannot fix (today: the SAQ system worker's health port
+  is held by another process). It is recorded, never respawned for the
+  launcher's lifetime, never fed into the crash window, and NOT persisted as
+  terminal degraded — the next start retries it, so a bind collision cannot
+  convert into ``--clear-degraded`` state. Every other nonzero exit keeps the
+  crash cap behaviour unchanged.
 * **Boot-time orphan reconciliation**: a stale ``postmaster.pid`` is removed
   ONLY when provably not a live postgres (dead PID, PID reuse, or a
   STARTTIME mismatch); a live postgres holding it is a hard refusal.
@@ -94,6 +117,7 @@ import contextlib
 import ctypes
 import ctypes.util
 import enum
+import errno
 import functools
 import json
 import logging
@@ -214,6 +238,7 @@ __all__ = [
     "read_degraded_reason",
     "read_degraded_record",
     "read_log_tail",
+    "read_non_transient_child_failures",
     "read_proc_starttime",
     "read_runtime_manifest",
     "read_upgrade_marker",
@@ -292,6 +317,10 @@ class CrashRecord:
 # Bound on the per-child stderr tail kept in memory (and persisted with a
 # crash record). Tracebacks are rarely larger.
 STDERR_TAIL_BYTES = 16 * 1024
+# Bound on the child-stderr detail persisted for a NON-transient failure
+# (FAR-3069): the whole tail is echoed to the launcher log, but only the tail
+# of it is carried into the runtime manifest and `status`.
+NON_TRANSIENT_DETAIL_MAX_CHARS = 2 * 1024
 
 
 class _StderrTail:
@@ -896,15 +925,133 @@ def _await_lock_release(lock_path: Path, pid: int, timeout: float) -> int:
     return 1
 
 
+@dataclass(frozen=True)
+class ProcessIdentity:
+    """A PID plus its start-time identity token (None = identity unreadable).
+
+    Captured BEFORE a signal so teardown can tell "the same process is still
+    alive" from "this PID was recycled by something else" — the same reuse
+    guard :func:`_postmaster_is_stale` and the data-dir lock use.
+    """
+
+    pid: int
+    starttime: int | None
+
+
 # How long `farna-control stop` waits for the launcher's ordered teardown (SAQ
 # drain, API shutdown, postgres fast shutdown) to release the data-dir lock.
 # 10s was shorter than that teardown on a loaded host, so a stop that was
 # still progressing normally was reported as `stop.unconfirmed` (exit 1).
 # The wait polls and returns 0 as soon as the lock is released (FAR-2581).
 STOP_CONFIRM_TIMEOUT_SECONDS = 120.0
+# How long the stop waits for a recorded CHILD to exit once the launcher has
+# released the lock (FAR-3069). The launcher's own teardown already waited its
+# shutdown grace, so anything still alive here is an orphan: give it a short
+# bounded window, then reap it and report.
+STOP_CHILD_REAP_TIMEOUT_SECONDS = 15.0
+# After an escalation signal, how long to wait before deciding the process is
+# still there. SIGTERM/SIGKILL take effect almost immediately; this only has to
+# cover the scheduler's wake-up.
+_STOP_CHILD_KILL_SETTLE_SECONDS = 2.0
+_STOP_CHILD_POLL_SECONDS = 0.2
 
 
-def request_stop(data_dir: Path, *, timeout: float = STOP_CONFIRM_TIMEOUT_SECONDS) -> int:
+def _stop_child_snapshot(data_dir: Path, *, launcher_pid: int) -> list[ProcessIdentity]:
+    """The launcher's supervised children alive right now, with their identities.
+
+    Read from the runtime manifest BEFORE the launcher is signalled: its
+    shutdown rewrites the manifest with an empty child set, so a read after
+    the fact could not name what to check. Each shim pid AND its service
+    descendants are snapshotted, because the service is the process that
+    actually holds a port (FAR-3069).
+
+    A manifest entry is trusted ONLY when the process is a direct child of the
+    launcher we verified and are about to signal. A manifest can outlive a
+    SIGKILLed launcher, and by then a recorded PID can belong to a completely
+    unrelated process; killing on such a record would be a foreign kill.
+    """
+    pids = read_runtime_manifest(data_dir / RUNTIME_FILENAME)
+    snapshot: list[ProcessIdentity] = []
+    seen: set[int] = set()
+    for pid in pids.values():
+        if _parent_of(pid) != launcher_pid:
+            continue
+        identities = (ProcessIdentity(pid=pid, starttime=read_proc_starttime(pid)), *_descendant_identities(pid))
+        for identity in identities:
+            if identity.pid in seen:
+                continue
+            seen.add(identity.pid)
+            snapshot.append(identity)
+    return snapshot
+
+
+def _await_child_exit(
+    snapshot: list[ProcessIdentity],
+    *,
+    timeout: float,
+    sleep: Callable[[float], None] = time.sleep,
+) -> list[ProcessIdentity]:
+    """Wait for every snapshotted child to be gone; return any survivors.
+
+    Once the wait is spent, a survivor is a genuine orphan the launcher left
+    behind: it is SIGTERMed, given a short settle window, then SIGKILLed
+    (identity-checked, so a recycled PID is never signalled). Whatever still
+    survives after that is returned for the caller to report loudly.
+    """
+    survivors = [identity for identity in snapshot if _identity_is_current(identity)]
+    survivors = _poll_until_gone(survivors, time.monotonic() + timeout, sleep)
+    if not survivors:
+        return []
+    for identity in survivors:
+        if _identity_is_current(identity):
+            _signal_quietly(identity.pid, signal.SIGTERM)
+    survivors = _poll_until_gone(survivors, time.monotonic() + _STOP_CHILD_KILL_SETTLE_SECONDS, sleep)
+    if not survivors:
+        return []
+    for identity in survivors:
+        if _identity_is_current(identity):
+            _kill_quietly(identity.pid)
+    return _poll_until_gone(survivors, time.monotonic() + _STOP_CHILD_KILL_SETTLE_SECONDS, sleep)
+
+
+def _poll_until_gone(
+    survivors: list[ProcessIdentity],
+    deadline: float,
+    sleep: Callable[[float], None],
+) -> list[ProcessIdentity]:
+    """Poll *survivors* until none are current or *deadline* passes."""
+    remaining = list(survivors)
+    while remaining and time.monotonic() < deadline:
+        remaining = [identity for identity in remaining if _identity_is_current(identity)]
+        if remaining:
+            sleep(_STOP_CHILD_POLL_SECONDS)
+    return remaining
+
+
+def _signal_quietly(pid: int, signum: int) -> None:
+    with contextlib.suppress(OSError):
+        os.kill(pid, signum)
+
+
+def _stop_orphan_message(data_dir: Path, survivors: list[ProcessIdentity]) -> str:
+    """The loud, actionable text when a stop leaves child processes behind."""
+    listed = ", ".join(f"PID {identity.pid}" for identity in survivors)
+    kills = " ".join(str(identity.pid) for identity in survivors)
+    return (
+        f"Farna Control did NOT stop cleanly: the launcher exited but {len(survivors)} supervised "
+        f"process(es) are still running for the data dir {data_dir} ({listed}). They still hold their "
+        f"ports, so the next start would collide with them. Stop them manually "
+        f"(`kill -9 {kills}`) and re-run `farna-control stop` to confirm, then `farna-control start`."
+    )
+
+
+def request_stop(
+    data_dir: Path,
+    *,
+    timeout: float = STOP_CONFIRM_TIMEOUT_SECONDS,
+    child_timeout: float = STOP_CHILD_REAP_TIMEOUT_SECONDS,
+    sleep: Callable[[float], None] = time.sleep,
+) -> int:
     """Ask the launcher holding *data_dir* to stop (the ``farna-control stop`` path).
 
     The recorded holder's start-time identity token is verified BEFORE
@@ -913,19 +1060,39 @@ def request_stop(data_dir: Path, *, timeout: float = STOP_CONFIRM_TIMEOUT_SECOND
     the flock (not the holder JSON). POSIX-only; returns 0 when the
     launcher stopped (or no live holder exists), 1 when it could not be
     confirmed stopped.
+
+    "Stopped" also requires the supervised children to be GONE (FAR-3069): the
+    runtime manifest is snapshotted before the signal, and any recorded child
+    still alive after the lock clears is reaped and, failing that, reported on
+    stderr with its PID and a non-zero exit — never a "stopped" message over an
+    orphan that still holds the system worker's health port.
     """
     if not supports_posix_file_locking():
         raise LauncherError("farna-control stop requires a Windows service-control implementation and installer validation (FAR-2229); refusing to signal an unverified Windows launcher")
     lock_path = data_dir.parent / (data_dir.name + LOCK_SUFFIX)
+    children: list[ProcessIdentity] = []
     holder = _read_lock_holder(lock_path)
     if holder is None:
-        return _stop_with_no_holder(data_dir, lock_path)
-    if _holder_identity_matches(holder) is False:
-        return _stop_with_stale_identity(holder, lock_path)
-    signalled = _signal_holder(holder, lock_path, timeout)
-    if signalled is not None:
-        return signalled
-    return _await_lock_release(lock_path, holder.pid, timeout)
+        code = _stop_with_no_holder(data_dir, lock_path)
+    elif _holder_identity_matches(holder) is False:
+        code = _stop_with_stale_identity(holder, lock_path)
+    else:
+        # Only a VERIFIED live launcher licenses reaping its recorded children:
+        # the snapshot trusts the parent-pid link, which a stale record cannot
+        # prove once the launcher is gone.
+        children = _stop_child_snapshot(data_dir, launcher_pid=holder.pid)
+        signalled = _signal_holder(holder, lock_path, timeout)
+        code = signalled if signalled is not None else _await_lock_release(lock_path, holder.pid, timeout)
+    if code != 0:
+        return code
+    survivors = _await_child_exit(children, timeout=child_timeout, sleep=sleep)
+    if survivors:
+        message = _stop_orphan_message(data_dir, survivors)
+        _log.error("stop.orphan_children_survived data_dir=%s pids=%s", data_dir, [identity.pid for identity in survivors])
+        sys.stderr.write(message + "\n")
+        sys.stderr.flush()
+        return 1
+    return 0
 
 
 def _raise_still_locked(pid: int, timeout: float) -> int:
@@ -954,6 +1121,10 @@ def _raise_still_locked(pid: int, timeout: float) -> int:
 
 MAXCOMLEN = 16
 _PROC_PIDTBSDINFO = 3
+# struct proc_bsdinfo.pbi_status value for an exited process (`SZOMB` in
+# bsd/sys/proc.h): it has no sockets and no process group left, only a parent
+# that has not reaped it yet.
+_PROC_STATUS_ZOMBIE = 5
 _PROC_PIDPATHINFO_MAXSIZE = 4096
 _PROC_CHILDREN_CAPACITY = 256
 
@@ -1022,6 +1193,14 @@ class _ProcessBackend(Protocol):
         """Direct child PIDs of *pid* (empty when the platform cannot tell)."""
         ...  # pragma: no cover - typing-only stub, no runtime behaviour
 
+    def is_zombie(self, pid: int) -> bool | None:
+        """True when *pid* has exited and awaits its parent's reap; None if unknown."""
+        ...  # pragma: no cover - typing-only stub, no runtime behaviour
+
+    def parent(self, pid: int) -> int | None:
+        """The parent PID of *pid* (None when the platform cannot tell)."""
+        ...  # pragma: no cover - typing-only stub, no runtime behaviour
+
     def is_postgres(self, pid: int) -> bool | None:
         """True/False when the executable identity is readable; None if not."""
         ...  # pragma: no cover - typing-only stub, no runtime behaviour
@@ -1080,6 +1259,30 @@ class _LinuxProcessBackend:
             return [int(token) for token in raw.split()]
         except ValueError:
             return []
+
+    def is_zombie(self, pid: int) -> bool | None:
+        try:
+            raw = Path(f"/proc/{pid}/stat").read_text(encoding="ascii")  # NOSONAR — pid is int, not user-controlled string
+        except (OSError, ValueError):
+            return None
+        tail = raw.rpartition(")")[2].split()
+        if not tail:
+            return None
+        return tail[0] in {"Z", "X"}
+
+    def parent(self, pid: int) -> int | None:
+        try:
+            raw = Path(f"/proc/{pid}/stat").read_text(encoding="ascii")  # NOSONAR — pid is int, not user-controlled string
+        except (OSError, ValueError):
+            return None
+        tail = raw.rpartition(")")[2].split()
+        # tail[0] is stat field 3 (state); PPID is field 4 -> index 1.
+        if len(tail) < 2:
+            return None
+        try:
+            return int(tail[1])
+        except ValueError:
+            return None
 
     def is_postgres(self, pid: int) -> bool | None:
         try:
@@ -1166,6 +1369,29 @@ class _DarwinProcessBackend:
             return []
         return [int(buffer[index]) for index in range(min(count, _PROC_CHILDREN_CAPACITY)) if int(buffer[index]) > 0]
 
+    def is_zombie(self, pid: int) -> bool | None:
+        lib = _load_libproc()
+        if lib is None:
+            return None
+        info = _ProcBsdInfo()
+        ctypes.set_errno(0)
+        try:
+            written = int(lib.proc_pidinfo(pid, _PROC_PIDTBSDINFO, 0, ctypes.pointer(info), _PROC_BSDINFO_SIZE))
+        except OSError:
+            return None
+        if written == _PROC_BSDINFO_SIZE:
+            # bsd/sys/proc.h: SZOMB == 5 (exited, awaiting the parent's reap).
+            return int(info.pbi_status) == _PROC_STATUS_ZOMBIE
+        # libproc refuses a ZOMBIE with ESRCH: from its point of view the
+        # process no longer exists, which is exactly the "has exited" answer.
+        return ctypes.get_errno() == errno.ESRCH
+
+    def parent(self, pid: int) -> int | None:
+        info = self._bsdinfo(pid)
+        if info is None:
+            return None
+        return int(info.pbi_ppid)
+
     def is_postgres(self, pid: int) -> bool | None:
         lib = _load_libproc()
         if lib is None:
@@ -1236,6 +1462,65 @@ def _children_of(pid: int) -> list[int]:
     if backend is None:
         return []
     return backend.children(pid)
+
+
+def _parent_of(pid: int) -> int | None:
+    """The parent PID of *pid* (None when the platform cannot tell)."""
+    backend = _process_backend()
+    if backend is None:
+        return None
+    return backend.parent(pid)
+
+
+# How often teardown polls for a descendant that must die (real elapsed time,
+# not the supervisor's injected clock: this runs during shutdown, bounded by
+# the shutdown grace knob).
+_ORPHAN_REAP_POLL_SECONDS = 0.05
+# A supervised child is a shim + its service; recurse a little to catch a
+# service that wraps its own helper, but never walk the whole process tree.
+_DESCENDANT_DEPTH = 3
+
+
+def _descendant_identities(pid: int, *, max_depth: int = _DESCENDANT_DEPTH) -> list[ProcessIdentity]:
+    """Identity-carrying descendants of *pid* (shallowest first, bounded)."""
+    found: list[ProcessIdentity] = []
+    seen = {pid}
+    frontier = [pid]
+    for _ in range(max_depth):
+        next_frontier: list[int] = []
+        for parent in frontier:
+            for child_pid in _children_of(parent):
+                if child_pid in seen:
+                    continue
+                seen.add(child_pid)
+                found.append(ProcessIdentity(pid=child_pid, starttime=read_proc_starttime(child_pid)))
+                next_frontier.append(child_pid)
+        if not next_frontier:
+            break
+        frontier = next_frontier
+    return found
+
+
+def _identity_is_current(identity: ProcessIdentity) -> bool:
+    """Is the SAME process (pid + start time) still running?
+
+    An unreadable identity token degrades to a liveness check: never claim a
+    live unknown-identity process is gone, and never signal a recycled one.
+    """
+    if not _pid_alive(identity.pid):
+        return False
+    if identity.starttime is None:
+        return True
+    current = read_proc_starttime(identity.pid)
+    if current is None:
+        return True
+    return current == identity.starttime
+
+
+def _kill_quietly(pid: int) -> None:
+    """SIGKILL *pid*, ignoring 'already gone' and permission races."""
+    with contextlib.suppress(OSError):
+        os.kill(pid, signal.SIGKILL)
 
 
 # ---------------------------------------------------------------------------
@@ -1491,6 +1776,11 @@ class _Child:
     probe_unavailable_logged: bool = False
     crash_times: deque[float] = field(default_factory=deque)
     supervision_error_count: int = 0
+    # Set when the child exited with policy.NON_TRANSIENT_CHILD_EXIT_CODE: the
+    # fault retrying cannot clear, so this launcher must never respawn it and
+    # must never feed it into the crash window (FAR-3069). Recoverable on the
+    # next start; the reason is persisted in the runtime manifest for `status`.
+    terminal_failure: str | None = None
 
 
 class Supervisor:
@@ -1539,6 +1829,10 @@ class Supervisor:
         # (or the binary is unresolvable).
         self._installed_bundle_pg_version: str | None = None
         self._crash_records: deque[CrashRecord] = deque(maxlen=policy.DEGRADED_BACKTRACE_RING)
+        # name -> {"exit_code": int, "detail": str} for children that stopped on
+        # a non-transient fault. Kept after the child's process handle is gone
+        # so the runtime manifest and `status` can name the cause (FAR-3069).
+        self._non_transient_failures: dict[str, dict[str, Any]] = {}
 
     # -- registration / lifecycle -------------------------------------------
 
@@ -1654,6 +1948,12 @@ class Supervisor:
 
     def _tick_unstarted_locked(self, child: _Child, now: float) -> None:
         """Spawn a never-started child once its backoff window has elapsed."""
+        if child.terminal_failure is not None:
+            # A non-transient fault (a held health port) cannot be fixed by
+            # retrying: respawning it would only feed the crash cap and convert
+            # the collision into TERMINAL degraded state (FAR-3069). Terminal
+            # for this child; the next launcher start retries it.
+            return
         if child.next_spawn_at is not None and now < child.next_spawn_at:
             return
         if self._ready_to_spawn(child):
@@ -1771,6 +2071,9 @@ class Supervisor:
         child.spawned_at = None
         child.terminating_since = None
         child.probe_unavailable_logged = False
+        if code == policy.NON_TRANSIENT_CHILD_EXIT_CODE:
+            self._record_non_transient_failure_locked(child, code, stderr_tail)
+            return
         if code == 0:
             # A clean exit is NOT a crash: it never feeds the cap or the
             # crash hook, and it clears the sliding window (a service that
@@ -1798,6 +2101,31 @@ class Supervisor:
         child.next_spawn_at = now + child.backoff
         child.backoff = min(child.backoff * 2, self.knobs.restart_backoff_max)
         _log.warning("supervisor.child_restarting name=%s code=%s backoff=%.2f", name, code, child.backoff)
+        self._record_runtime_locked()
+
+    def _record_non_transient_failure_locked(self, child: _Child, code: int, stderr_tail: str | None) -> None:
+        """Stop supervising a child on a fault retrying cannot clear (FAR-3069).
+
+        The child stays registered (so `status` can name it) but is never
+        respawned for this launcher's lifetime, never enters the crash window
+        (so the crash cap can never convert a bind collision into terminal
+        degraded state), and does NOT write ``degraded.json``. The next start
+        retries it, which is the recovery path once the port holder is gone.
+
+        The child's own stderr tail carries the actionable detail (the PID that
+        holds the port), so it is logged and persisted rather than dropped.
+        """
+        detail = (stderr_tail or "").strip()
+        if detail:
+            detail = detail[-NON_TRANSIENT_DETAIL_MAX_CHARS:]
+        child.terminal_failure = f"child {child.spec.name!r} stopped on a non-transient fault (exit code {code}) and will not be retried until the next start"
+        self._non_transient_failures[child.spec.name] = {"exit_code": code, "detail": detail or None}
+        _log.error(
+            "supervisor.child_non_transient_failure name=%s code=%s detail=%s",
+            child.spec.name,
+            code,
+            detail or "(no child stderr captured)",
+        )
         self._record_runtime_locked()
 
     def _degrade_locked(self, reason: str) -> None:
@@ -1872,26 +2200,64 @@ class Supervisor:
             return None
 
     def _teardown_child_locked(self, child: _Child) -> None:
+        """Stop one child and REAP its service, not only its shim (FAR-3069).
+
+        ``child.process`` is the shim, so waiting on it only proves the shim
+        exited. The shim's own grace clock (30s) can outlast the supervisor's,
+        and on macOS there is no PDEATHSIG: killing the shim then leaves the
+        service running as an orphan — which is how the SAQ system worker kept
+        holding 127.0.0.1:8081 after a stop printed "stopped". The service
+        descendants are therefore captured BEFORE signalling and any that
+        outlive the shim are killed here and waited for.
+        """
         process = child.process
         if process is None:
             return
-        grace = self.knobs.shutdown_grace_seconds
-        self._signal_group(process, child.spec.teardown_signal)
-        first_wait = grace
-        if child.spec.shutdown_escalation_timeout is not None:
-            first_wait = max(grace, child.spec.shutdown_escalation_timeout)
-        if self._wait_or_none(process, first_wait) is not None:
-            child.process = None
-            return
-        if child.spec.escalate_signal is not None:
-            self._signal_group(process, child.spec.escalate_signal)
-            if self._wait_or_none(process, grace) is not None:
-                child.process = None
+        descendants: list[ProcessIdentity] = []
+        try:
+            grace = self.knobs.shutdown_grace_seconds
+            self._signal_group(process, child.spec.teardown_signal)
+            first_wait = grace
+            if child.spec.shutdown_escalation_timeout is not None:
+                first_wait = max(grace, child.spec.shutdown_escalation_timeout)
+            if self._wait_or_none(process, first_wait) is not None:
                 return
-        process.kill()
-        if self._wait_or_none(process, grace) is None:
-            _log.error("supervisor.teardown_kill_failed name=%s", child.spec.name)
-        child.process = None
+            if child.spec.escalate_signal is not None:
+                self._signal_group(process, child.spec.escalate_signal)
+                if self._wait_or_none(process, grace) is not None:
+                    return
+            # Only killing the shim can orphan the service, so capture the
+            # descendants at exactly that point.
+            descendants = _descendant_identities(process.pid)
+            process.kill()
+            if self._wait_or_none(process, grace) is None:
+                _log.error("supervisor.teardown_kill_failed name=%s", child.spec.name)
+        finally:
+            self._reap_descendants(child.spec.name, descendants)
+            child.process = None
+
+    def _reap_descendants(self, name: str, captured: list[ProcessIdentity]) -> None:
+        """SIGKILL + wait for captured service descendants that outlived the shim.
+
+        Identity-checked (pid + start time) so a recycled PID is never
+        signalled. A survivor past the wait is logged loudly; the caller (or
+        ``farna-control stop``) still reports it rather than pretending the
+        teardown was clean.
+        """
+        if not captured:
+            return
+        grace = self.knobs.shutdown_grace_seconds
+        survivors = [identity for identity in captured if _identity_is_current(identity)]
+        for identity in survivors:
+            _kill_quietly(identity.pid)
+        deadline = time.monotonic() + grace
+        while time.monotonic() < deadline:
+            survivors = [identity for identity in survivors if _identity_is_current(identity)]
+            if not survivors:
+                return
+            self._sleep(_ORPHAN_REAP_POLL_SECONDS)
+        for identity in survivors:
+            _log.error("supervisor.teardown_orphan_survived name=%s pid=%s", name, identity.pid)
 
     @staticmethod
     def _signal_group(process: ChildProcess, signum: int) -> None:
@@ -1931,6 +2297,8 @@ class Supervisor:
             extra["degraded_reason"] = self._degraded_reason
         if self._installed_bundle_pg_version is not None:
             extra["installed_bundle_pg_version"] = self._installed_bundle_pg_version
+        if self._non_transient_failures:
+            extra["non_transient_child_failures"] = dict(self._non_transient_failures)
         try:
             write_runtime_manifest(self._runtime_path, self.child_pids(), extra=extra or None)
         except OSError:
@@ -2487,6 +2855,21 @@ def read_degraded_reason(path: Path) -> str | None:
     return reason if isinstance(reason, str) else None
 
 
+def read_non_transient_child_failures(path: Path) -> dict[str, dict[str, Any]]:
+    """Read children stopped on a non-transient fault (FAR-3069).
+
+    Empty when none / no manifest / a malformed entry: this is a READ-ONLY
+    diagnostic surface for ``farna-control status``, never a control path.
+    """
+    extra = _read_manifest_fields(path).get("extra")
+    if not isinstance(extra, dict):
+        return {}
+    failures = extra.get("non_transient_child_failures")
+    if not isinstance(failures, dict):
+        return {}
+    return {name: payload for name, payload in failures.items() if isinstance(name, str) and isinstance(payload, dict)}
+
+
 def _read_manifest_fields(path: Path) -> dict[str, Any]:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
@@ -2601,7 +2984,14 @@ def _pid_alive(pid: int) -> bool:
         return True
     except OSError:
         return False
-    return True
+    # A ZOMBIE has already exited: it holds no ports and no process group, it
+    # only awaits its parent's reap. Counting it as alive made `stop` report an
+    # orphan it had already killed, and made teardown chase a PID that could
+    # never release anything (FAR-3069).
+    backend = _process_backend()
+    if backend is None:
+        return True
+    return backend.is_zombie(pid) is not True
 
 
 def launcher_is_running(data_dir: Path) -> bool:
@@ -2663,8 +3053,19 @@ def _apply_degraded_reason(status: dict[str, Any], degraded_reason: str | None) 
     }
 
 
-def _apply_component_status(status: dict[str, Any], state: Any, pids: dict[str, int]) -> None:
-    """Add the postgres/redis/SAQ rows of the component table."""
+def _apply_component_status(
+    status: dict[str, Any],
+    state: Any,
+    pids: dict[str, int],
+    failures: dict[str, dict[str, Any]] | None = None,
+) -> None:
+    """Add the postgres/redis/SAQ rows of the component table.
+
+    A child that stopped on a NON-transient fault (FAR-3069) is reported with
+    its own remediation text instead of the generic "restart start" hint,
+    because restarting is exactly what will NOT fix it while the port holder
+    is alive.
+    """
     for name, port in (
         ("postgres", state.postgres_port),
         ("redis", state.redis_port),
@@ -2672,6 +3073,7 @@ def _apply_component_status(status: dict[str, Any], state: Any, pids: dict[str, 
         ("saq-system", None),
     ):
         pid = pids.get(name)
+        failure = (failures or {}).get(name)
         status["components"][name] = {
             "pid": pid,
             "alive": _pid_alive(pid) if pid is not None else False,
@@ -2679,6 +3081,8 @@ def _apply_component_status(status: dict[str, Any], state: Any, pids: dict[str, 
             "state": _component_state(pid, port),
             "remediation": _component_remediation(name, pid, port),
         }
+        if failure is not None:
+            status["components"][name]["remediation"] = _non_transient_remediation(name, failure)
 
 
 def _apply_api_component_status(status: dict[str, Any], state: Any, holder: LockHolder | None) -> None:
@@ -2698,14 +3102,17 @@ def _apply_runtime_status(data_dir: Path, status: dict[str, Any], state: Any) ->
     runtime_path = data_dir / RUNTIME_FILENAME
     holder = _read_lock_holder(data_dir.parent / (data_dir.name + LOCK_SUFFIX))
     pids = read_runtime_manifest(runtime_path)
+    failures = read_non_transient_child_failures(runtime_path)
     _apply_degraded_reason(status, read_degraded_reason(runtime_path))
+    if failures:
+        status["child_failures"] = failures
     if holder is not None:
         status["launcher"] = {
             "pid": holder.pid,
             "mode": holder.mode,
             "alive": _pid_alive(holder.pid),
         }
-    _apply_component_status(status, state, pids)
+    _apply_component_status(status, state, pids, failures)
     _apply_api_component_status(status, state, holder)
 
 
@@ -2741,6 +3148,13 @@ def _component_state(pid: int | None, _port: int | None) -> str:
     if pid is not None and _pid_alive(pid):
         return "healthy"
     return "stopped"
+
+
+def _non_transient_remediation(name: str, failure: dict[str, Any]) -> str:
+    """Operator hint for a child stopped by a non-transient fault (FAR-3069)."""
+    detail = failure.get("detail")
+    suffix = f" Detail from the child: {detail}" if isinstance(detail, str) and detail else ""
+    return f"{name} stopped on a fault that retrying cannot clear (exit code {failure.get('exit_code')}); it will not be respawned until the next `farna-control start`. Clear the underlying fault (a held port is the usual cause) and restart.{suffix}"
 
 
 def _component_remediation(name: str, pid: int | None, port: int | None) -> str | None:
