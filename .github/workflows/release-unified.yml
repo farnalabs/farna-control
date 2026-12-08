@@ -5824,6 +5824,315 @@ jobs:
           echo "::notice::Verified farna-control ${VERSION} on PyPI with the expected file set."
 
   # ---------------------------------------------------------------------------
+  # Recreate the ephemeral release instance on the promoted GA version (FAR-3049)
+  #
+  # release-control.farna.dev is the review instance an invited reviewer uses,
+  # so a successful promotion rebuilds it from the release that was just
+  # published. The lifecycle itself lives in farnalabs/devtools
+  # (.github/workflows/release-instance.yml, action=recreate) together with the
+  # provider credentials, so this repository needs only a dispatch token
+  # (DEVTOOLS_DISPATCH_TOKEN: a PAT that can dispatch a workflow there).
+  #
+  # Deliberately NON-GATING. Every GA artefact is already published by the time
+  # this runs, so a review instance that fails to boot must not fail the
+  # promotion. It must never be silent either: `continue-on-error` is banned by
+  # .semgrep/continue-on-error-in-ci.yaml and would hide the failure anyway, so
+  # the failure path is explicit - an ::error:: annotation, the run URL and an
+  # email to the operator - and the job then reports success.
+  #
+  # `!cancelled()` rather than `always()`: the condition still runs the job when
+  # a need was skipped, but a job that destroys and re-buys a Hetzner instance
+  # must never start after an operator cancelled the run (the same reasoning
+  # publish-release records for itself).
+  # ---------------------------------------------------------------------------
+  recreate-release-instance:
+    name: Recreate the release instance on the GA version
+    needs: [release, promote-compose, publish-pypi]
+    if: >-
+      !cancelled() &&
+      inputs.mode == 'promote' &&
+      needs.release.result == 'success' &&
+      needs.promote-compose.result == 'success' &&
+      needs.publish-pypi.result == 'success'
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Dispatch the devtools recreate
+        id: dispatch
+        env:
+          DEVTOOLS_DISPATCH_TOKEN: ${{ secrets.DEVTOOLS_DISPATCH_TOKEN }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # The dispatch inputs are fixed by the promotion contract: the review
+          # instance is named release-control and a recreate is always
+          # confirmed. Only the version varies.
+          INSTANCE_NAME=release-control
+
+          VERSION="${RELEASE_VERSION#v}"
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::release_version '$RELEASE_VERSION' is not X.Y.Z; refusing to dispatch a recreate."
+            echo "dispatched=false" >> "$GITHUB_OUTPUT"
+            echo "reason=bad_version" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ -z "${DEVTOOLS_DISPATCH_TOKEN:-}" ]; then
+            echo "::error::DEVTOOLS_DISPATCH_TOKEN is not set, so the release-instance recreate cannot be dispatched to farnalabs/devtools."
+            echo "dispatched=false" >> "$GITHUB_OUTPUT"
+            echo "reason=missing_token" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          export GH_TOKEN="$DEVTOOLS_DISPATCH_TOKEN"
+
+          # Runs of the devtools workflow that already exist BEFORE this step
+          # dispatches. A rebuild is identified by "a run id that is not in
+          # this set", which survives both a listing lag and a lost dispatch
+          # response and avoids reporting an earlier run of the same workflow.
+          # `baseline_known` records whether this snapshot could be taken at
+          # all: with an empty, unverified baseline every existing run looks
+          # new, so the lost-response heuristic MUST NOT be trusted then.
+          baseline_known=true
+          before_ids=""
+          if ! before_ids="$(gh run list --repo farnalabs/devtools \
+            --workflow release-instance.yml --limit 10 \
+            --json databaseId --jq '.[].databaseId' 2>/dev/null | tr '\n' ' ')"; then
+            echo "::warning::Could not list existing release-instance runs; a failed dispatch will be reported as a failure rather than inferred from an unverified run list."
+            baseline_known=false
+            before_ids=""
+          fi
+
+          new_run_id() {
+            local ids id
+            ids="$(gh run list --repo farnalabs/devtools \
+              --workflow release-instance.yml --limit 10 \
+              --json databaseId --jq '.[].databaseId' 2>/dev/null || true)"
+            for id in $ids; do
+              case " $before_ids " in
+                *" $id "*) ;;
+                *) printf '%s' "$id"; return 0 ;;
+              esac
+            done
+            return 1
+          }
+
+          dispatch_once() {
+            gh workflow run release-instance.yml \
+              --repo farnalabs/devtools \
+              --ref main \
+              -f action=recreate \
+              -f "release_version=$VERSION" \
+              -f "instance_name=$INSTANCE_NAME" \
+              -f confirm=BUY
+          }
+
+          # Retry, then report the outcome explicitly. The dispatch step never
+          # fails the promotion; the alert step below owns the failure path.
+          #
+          # A non-zero exit does NOT prove nothing was dispatched: the response
+          # can be lost after the API accepted the POST. Re-dispatching blind
+          # would queue a SECOND recreate behind the first (the devtools
+          # workflow serialises per instance name), destroying and re-buying a
+          # real server twice.
+          #
+          # When the pre-dispatch baseline is KNOWN we can tell our own run
+          # from pre-existing ones, so a failed response is resolved by waiting
+          # for a new run id instead of guessing. When it is NOT known the run
+          # list proves nothing, so we FAIL CLOSED without retrying: an
+          # unconfirmable dispatch is reported as a failure (the alert step
+          # runs) instead of being assumed to have succeeded, and a blind retry
+          # is never issued for a POST that may already have been accepted.
+          dispatched=false
+          if [ "$baseline_known" = "true" ]; then
+            for attempt in 1 2 3; do
+              if dispatch_once; then
+                echo "Dispatched farnalabs/devtools release-instance.yml action=recreate release=$VERSION (attempt ${attempt})."
+                dispatched=true
+                break
+              fi
+              echo "::warning::recreate dispatch attempt ${attempt} failed"
+              # A POST accepted but not yet listed is possible; poll before
+              # deciding to re-dispatch, so a duplicate destroy/re-buy is never
+              # queued behind an accepted one.
+              for _ in 1 2 3 4 5 6; do
+                sleep 5
+                if new_run_id >/dev/null; then
+                  echo "A new release-instance run appeared despite the failed response; treating the dispatch as accepted."
+                  dispatched=true
+                  break 2
+                fi
+              done
+            done
+          else
+            # Baseline unknown: a non-zero exit cannot be told apart from an
+            # accepted-but-unconfirmed POST, so re-dispatching could queue a
+            # SECOND recreate behind an accepted one (a duplicate destroy and
+            # re-buy). Dispatch EXACTLY once and fail closed: the alert step
+            # reports an unconfirmable dispatch instead of guessing.
+            if dispatch_once; then
+              echo "Dispatched farnalabs/devtools release-instance.yml action=recreate release=$VERSION (baseline unknown: single attempt, run id unavailable)."
+              dispatched=true
+            else
+              echo "::warning::recreate dispatch failed with an unknown baseline; not retrying, because a lost response could already have queued a recreate and a blind retry would re-buy the server twice."
+            fi
+          fi
+
+          # Surface the run URL so the rebuild can be followed from here. The
+          # run id is resolved from the pre-dispatch set, so an EARLIER run of
+          # the workflow is never reported. A concurrent manual dispatch inside
+          # the window can still be indistinguishable from ours, so the id is
+          # only resolved when the pre-dispatch baseline was actually captured.
+          run_url=""
+          run_id=""
+          if [ "$dispatched" = "true" ] && [ "$baseline_known" = "true" ]; then
+            for attempt in 1 2 3 4 5 6; do
+              run_id="$(new_run_id || true)"
+              if [ -n "$run_id" ]; then
+                run_url="https://github.com/farnalabs/devtools/actions/runs/$run_id"
+                break
+              fi
+              sleep 5
+            done
+          fi
+
+          echo "dispatched=$dispatched" >> "$GITHUB_OUTPUT"
+          echo "run_url=$run_url" >> "$GITHUB_OUTPUT"
+
+          if [ "$dispatched" = "true" ]; then
+            link="${run_url:-https://github.com/farnalabs/devtools/actions/workflows/release-instance.yml}"
+            echo "::notice::Release instance recreate dispatched for $VERSION: $link"
+            # A summary file is optional under `set -u`; never fail the step on
+            # an environment the runner did not provide.
+            {
+              echo "### Release instance recreate"
+              echo ""
+              echo "Dispatched \`release-instance.yml\` (action=recreate) in farnalabs/devtools for $VERSION."
+              echo ""
+              echo "Run: $link"
+              echo ""
+              echo "Outcome: dispatched. The rebuild's own health, version and"
+              echo "no-basic-auth checks run inside that run; a boot or verify"
+              echo "failure is reported there, not in this promotion run."
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          fi
+          exit 0
+
+      # `always()` on this step, not just the output check: an implicit
+      # success() would skip the alert exactly when the dispatch step itself
+      # failed, which is a failure that must still reach the operator.
+      - name: Alert the operator when the recreate could not be dispatched
+        if: always() && steps.dispatch.outputs.dispatched != 'true'
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REASON: ${{ steps.dispatch.outputs.reason }}
+          ZOHO_SMTP_USER: ${{ secrets.ZOHO_SMTP_USER }}
+          ZOHO_SMTP_PASS: ${{ secrets.ZOHO_SMTP_PASS }}
+          ISSUE_NOTIFY_EMAIL: ${{ secrets.ISSUE_NOTIFY_EMAIL }}
+          ISSUE_NOTIFY_FROM: ${{ secrets.ISSUE_NOTIFY_FROM }}
+        run: |
+          set -euo pipefail
+          echo "::error::The release instance was NOT recreated on ${RELEASE_VERSION} (reason: ${REASON:-dispatch_failed}). The promotion itself is unaffected. Recreate it by hand: gh workflow run release-instance.yml --repo farnalabs/devtools -f action=recreate -f release_version=${RELEASE_VERSION} -f instance_name=release-control -f confirm=BUY"
+          {
+            echo "### Release instance recreate FAILED to dispatch"
+            echo ""
+            echo "The promotion is unaffected, but release-control was not rebuilt on ${RELEASE_VERSION}."
+            echo ""
+            echo "Reason: \`${REASON:-dispatch_failed}\`"
+            echo ""
+            echo "Promotion run: $RUN_URL"
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+          # Email the operator through the same Zoho SMTP account issue-notify.yml
+          # and the deploy-health alerts use. Best effort: a missing
+          # configuration is reported, never fatal, because this job must not
+          # fail the promotion - but the failure detail is logged (scrubbed), so
+          # a wrong host or a rotated password is diagnosable rather than a bare
+          # class name.
+          python3 - <<'PY'
+          import os
+          import smtplib
+          from email.mime.text import MIMEText
+          from email.utils import formatdate
+
+          # This account lives in Zoho's EU data centre: the .com hosts that
+          # third-party guides list do not authenticate it. Same hosts and
+          # STARTTLS-then-SSL fallback as issue-notify.yml.
+          HOST = "smtppro.zoho.eu"
+          PORT_STARTTLS = 587
+          PORT_SSL = 465
+
+          user = os.environ.get("ZOHO_SMTP_USER", "")
+          password = os.environ.get("ZOHO_SMTP_PASS", "")
+          to_addr = os.environ.get("ISSUE_NOTIFY_EMAIL", "")
+          from_addr = os.environ.get("ISSUE_NOTIFY_FROM", "") or user
+          if not (user and password and to_addr and from_addr):
+              print("SMTP is not configured (ZOHO_SMTP_USER/ZOHO_SMTP_PASS/ISSUE_NOTIFY_EMAIL); the annotation and the job summary are the alert.")
+              raise SystemExit(0)
+
+          version = os.environ.get("RELEASE_VERSION", "")
+          reason = os.environ.get("REASON", "") or "dispatch_failed"
+          run_url = os.environ.get("RUN_URL", "")
+
+          def scrub(text: str) -> str:
+              """Never let the SMTP password reach a log line."""
+              return text.replace(password, "***") if password else text
+
+          msg = MIMEText(
+              "The RC-to-GA promotion of Farna Control "
+              f"{version} published its artefacts, but the automatic recreate of\n"
+              "release-control.farna.dev did not dispatch.\n\n"
+              f"Reason: {reason}\n"
+              f"Promotion run: {run_url}\n\n"
+              "The promotion itself is unaffected. Recreate the review instance by hand:\n\n"
+              "  gh workflow run release-instance.yml --repo farnalabs/devtools \\\n"
+              f"    -f action=recreate -f release_version={version} \\\n"
+              "    -f instance_name=release-control -f confirm=BUY\n",
+              "plain",
+              "utf-8",
+          )
+          msg["Subject"] = f"[Farna Control] release-control was not recreated on {version}"
+          msg["From"] = from_addr
+          msg["To"] = to_addr
+          msg["Date"] = formatdate(localtime=True)
+
+          def send_starttls() -> None:
+              with smtplib.SMTP(HOST, PORT_STARTTLS, timeout=30) as smtp:
+                  smtp.ehlo()
+                  smtp.starttls()
+                  smtp.ehlo()
+                  smtp.login(user, password)
+                  smtp.send_message(msg)
+
+          def send_ssl() -> None:
+              with smtplib.SMTP_SSL(HOST, PORT_SSL, timeout=30) as smtp:
+                  smtp.login(user, password)
+                  smtp.send_message(msg)
+
+          try:
+              send_starttls()
+              print(f"Alert email sent via {HOST}:{PORT_STARTTLS} (STARTTLS).")
+          except smtplib.SMTPAuthenticationError as exc:
+              # The credentials failed, so the SSL fallback would present the
+              # same credentials and fail identically.
+              print(f"::warning::Recreate alert email not sent: authentication failed at {HOST}: {scrub(f'{type(exc).__name__}: {exc}')}")
+          except Exception as exc:  # noqa: BLE001 - a failed alert must not fail the job
+              print(f"::warning::STARTTLS send failed at {HOST}: {scrub(f'{type(exc).__name__}: {exc}')} - trying SSL")
+              try:
+                  send_ssl()
+                  print(f"Alert email sent via {HOST}:{PORT_SSL} (SSL).")
+              except Exception as ssl_exc:  # noqa: BLE001 - report, never raise
+                  print(f"::warning::Recreate alert email not sent: {scrub(f'{type(ssl_exc).__name__}: {ssl_exc}')}")
+          PY
+          exit 0
+
+  # ---------------------------------------------------------------------------
   # SBOM production (runs for ALL modes)
   # ---------------------------------------------------------------------------
   produce-sbom:
