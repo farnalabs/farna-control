@@ -267,8 +267,8 @@ def test_rotate_log_or_exit_locked(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
 def test_service_install_warnings(monkeypatch: pytest.MonkeyPatch):
     """Test service install callback with warnings."""
     mock_result = MagicMock()
-    mock_result.unit_path = "/etc/systemd/user/modulo.service"
-    mock_result.executable = "/usr/bin/modulo"
+    mock_result.unit_path = "/etc/systemd/user/farna-control.service"
+    mock_result.executable = "/usr/bin/farna-control"
     mock_result.enabled = True
     mock_result.started = True
     mock_result.linger_enabled = True
@@ -321,8 +321,8 @@ def test_service_status_launcher_error(monkeypatch: pytest.MonkeyPatch):
     """Test service status with launcher error in payload."""
     mock_status = MagicMock(
         return_value={
-            "unit": "modulo.service",
-            "unit_path": "/etc/systemd/user/modulo.service",
+            "unit": "farna-control.service",
+            "unit_path": "/etc/systemd/user/farna-control.service",
             "enabled": True,
             "active": "active",
             "linger": "enabled",
@@ -340,8 +340,8 @@ def test_service_status_launcher_ok(monkeypatch: pytest.MonkeyPatch):
     """Test service status with launcher info."""
     mock_status = MagicMock(
         return_value={
-            "unit": "modulo.service",
-            "unit_path": "/etc/systemd/user/modulo.service",
+            "unit": "farna-control.service",
+            "unit_path": "/etc/systemd/user/farna-control.service",
             "enabled": True,
             "active": "active",
             "linger": "enabled",
@@ -660,6 +660,7 @@ def test_open_command_prints_the_url_and_opens_it(monkeypatch: pytest.MonkeyPatc
     opened: list[int] = []
     probed: list[int] = []
     monkeypatch.setattr("farna.launcher.ui.read_api_port", lambda _data_dir: 18000)
+    monkeypatch.setattr("farna.launcher.ui.port_open", lambda port: True)
     monkeypatch.setattr("farna.launcher.ui.probe_ui", lambda port: probed.append(port) or True)
     monkeypatch.setattr("farna.launcher.ui.open_url", lambda port: opened.append(port))
 
@@ -671,9 +672,49 @@ def test_open_command_prints_the_url_and_opens_it(monkeypatch: pytest.MonkeyPatc
     assert opened == [18000]
 
 
+def test_open_command_a_closed_port_reports_not_running(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """FAR-3042 residual 1: a port left in state.json after `stop` is not "starting up"."""
+    probed: list[int] = []
+    monkeypatch.setattr("farna.launcher.ui.read_api_port", lambda _data_dir: 18000)
+    monkeypatch.setattr("farna.launcher.ui.port_open", lambda port: False)
+    monkeypatch.setattr("farna.launcher.ui.launcher_running", lambda _data_dir: False)
+    monkeypatch.setattr("farna.launcher.ui.probe_ui", lambda port: probed.append(port) or True)
+
+    result = CliRunner().invoke(cli_main.cli, ["open", "--data-dir", str(tmp_path)])
+
+    assert result.exit_code == 1
+    assert "Farna Control is not running; run `farna-control start --detach`" in result.output
+    assert "starting up" not in result.output
+    # The fast liveness check must short-circuit BEFORE the 15s-long poll.
+    assert probed == []
+
+
+def test_open_command_a_live_launcher_with_no_port_yet_is_starting_up(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """FAR-3046 residual 1: a booting launcher holds the lock before uvicorn binds.
+
+    The launcher writes `api_port` and takes the data-dir lock before the socket
+    is listening, so a closed port with a LIVE lock holder is a booting stack,
+    not a stopped one; reporting "not running" made a concurrent `open` during
+    boot exit 1.
+    """
+    probed: list[int] = []
+    monkeypatch.setattr("farna.launcher.ui.read_api_port", lambda _data_dir: 18000)
+    monkeypatch.setattr("farna.launcher.ui.port_open", lambda port: False)
+    monkeypatch.setattr("farna.launcher.ui.launcher_running", lambda _data_dir: True)
+    monkeypatch.setattr("farna.launcher.ui.probe_ui", lambda port: probed.append(port) or True)
+
+    result = CliRunner().invoke(cli_main.cli, ["open", "--data-dir", str(tmp_path)])
+
+    assert result.exit_code == 1
+    assert "Farna Control is starting up; give it a few seconds and re-run `farna-control open`." in result.output
+    assert "is not running" not in result.output
+    assert probed == []
+
+
 def test_open_command_starting_up_exits_one(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """FAR-3042: a port that exists but is not serving yet is a starting app, not a stopped one."""
     monkeypatch.setattr("farna.launcher.ui.read_api_port", lambda _data_dir: 18000)
+    monkeypatch.setattr("farna.launcher.ui.port_open", lambda port: True)
     monkeypatch.setattr("farna.launcher.ui.probe_ui", lambda port: False)
 
     result = CliRunner().invoke(cli_main.cli, ["open", "--data-dir", str(tmp_path)])
@@ -707,12 +748,13 @@ def test_open_command_state_read_error_exits_one(monkeypatch: pytest.MonkeyPatch
 
 def test_open_command_opener_failure_prints_one_quiet_line_and_exits_zero(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """FAR-3042: no opener is one line on stderr, no env-var/`manually` noise, exit 0."""
-    from farna.launcher.ui import LaunchError
+    from farna.launcher.ui import OpenCommandNotFoundError
 
     def _refuse(port: int) -> None:
-        raise LaunchError("no URL opener found; open http://127.0.0.1:18000/ manually or set FARNA_CONTROL_OPEN_COMMAND")
+        raise OpenCommandNotFoundError("no URL opener found; open http://127.0.0.1:18000/ manually or set FARNA_CONTROL_OPEN_COMMAND")
 
     monkeypatch.setattr("farna.launcher.ui.read_api_port", lambda _data_dir: 18000)
+    monkeypatch.setattr("farna.launcher.ui.port_open", lambda port: True)
     monkeypatch.setattr("farna.launcher.ui.probe_ui", lambda port: True)
     monkeypatch.setattr("farna.launcher.ui.open_url", _refuse)
 
@@ -723,6 +765,25 @@ def test_open_command_opener_failure_prints_one_quiet_line_and_exits_zero(monkey
     assert "Farna Control is running at http://127.0.0.1:18000/ - open that URL in your browser (no desktop browser was found)." in result.output
     assert "FARNA_CONTROL_OPEN_COMMAND" not in result.output
     assert "manually" not in result.output
+
+
+def test_open_command_opener_failure_reports_the_specific_cause(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """FAR-3042 residual 2: an opener that ran and failed names its own cause."""
+    from farna.launcher.ui import LaunchError
+
+    def _fail(port: int) -> None:
+        raise LaunchError("the opener exited 2 for http://127.0.0.1:18000/")
+
+    monkeypatch.setattr("farna.launcher.ui.read_api_port", lambda _data_dir: 18000)
+    monkeypatch.setattr("farna.launcher.ui.port_open", lambda port: True)
+    monkeypatch.setattr("farna.launcher.ui.probe_ui", lambda port: True)
+    monkeypatch.setattr("farna.launcher.ui.open_url", _fail)
+
+    result = CliRunner().invoke(cli_main.cli, ["open", "--data-dir", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "open that URL in your browser (the opener exited 2" in result.output
+    assert "no desktop browser was found" not in result.output
 
 
 class _RecordingContext(click.Context):
@@ -750,9 +811,11 @@ def _invoke_open_callback(
     *,
     read_api_port: object,
     probe_ui: object,
+    port_open: object = lambda _port: True,
 ) -> tuple[list[int], list[int]]:
     monkeypatch.setattr(cli_main, "_scrub_for_launcher_command", lambda: None)
     monkeypatch.setattr("farna.launcher.ui.read_api_port", read_api_port)
+    monkeypatch.setattr("farna.launcher.ui.port_open", port_open)
     monkeypatch.setattr("farna.launcher.ui.probe_ui", probe_ui)
     opened: list[int] = []
     monkeypatch.setattr("farna.launcher.ui.open_url", lambda port: opened.append(port))

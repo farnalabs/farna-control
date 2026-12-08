@@ -59,7 +59,8 @@ tracked here rather than in the manifest `features:` registry.
       <!-- behaviour: apt-distribution-03 | tests: backend/tests/unit/scripts/test_linux_deb_contract.py::test_base_depends_are_declared -->
 - [x] The package installs no daemon and runs nothing as root. Maintainer
       scripts never read or delete a user data directory (remove and purge leave
-      `~/.local/share/modulo/data` intact), all deletions stay inside
+      `~/.local/share/farna-control/data` intact, or a kept legacy
+      `~/.local/share/modulo/data`), all deletions stay inside
       `/opt/farna-control`, and an unknown maintainer action is refused
       (`build-deb.sh`; `test_linux_deb_contract.py::test_maintainer_script_never_references_user_data`,
       `::test_maintainer_script_deletions_stay_inside_opt`,

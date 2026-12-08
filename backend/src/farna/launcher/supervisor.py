@@ -209,6 +209,7 @@ __all__ = [
     "collect_status",
     "inspect_restore_window_postmaster",
     "knobs_from_env",
+    "launcher_is_running",
     "log_paths",
     "read_degraded_reason",
     "read_degraded_record",
@@ -2601,6 +2602,17 @@ def _pid_alive(pid: int) -> bool:
     except OSError:
         return False
     return True
+
+
+def launcher_is_running(data_dir: Path) -> bool:
+    """Return whether a live launcher currently holds *data_dir*'s lock.
+
+    The lock sibling of the data dir names the holder; a holder whose pid is
+    alive means the launcher is running (FAR-3046). Single source of truth for
+    both ``doctor._probe_launcher_running`` and ``ui.launcher_running``.
+    """
+    holder = _read_lock_holder(data_dir.parent / (data_dir.name + LOCK_SUFFIX))
+    return holder is not None and _pid_alive(holder.pid)
 
 
 def _load_status_state(data_dir: Path) -> tuple[Any, str | None]:

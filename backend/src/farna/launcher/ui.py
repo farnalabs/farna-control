@@ -18,6 +18,7 @@ import http.client
 import os
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -37,6 +38,8 @@ PROBE_UI_TIMEOUT_SECONDS = 15.0
 PROBE_UI_INTERVAL_SECONDS = 0.5
 #: Per-request timeout for one UI-root probe attempt.
 PROBE_UI_REQUEST_TIMEOUT_SECONDS = 2.0
+#: Short TCP-connect liveness check before the long UI-root poll (FAR-3042).
+PORT_OPEN_TIMEOUT_SECONDS = 0.3
 #: Bound for the URL opener (and the other launcher UI system commands).
 COMMAND_TIMEOUT_SECONDS = 30.0
 #: Operator/test override for the URL opener command.
@@ -52,13 +55,17 @@ __all__ = [
     "HEALTH_PATH",
     "LINUX_OPEN_COMMANDS",
     "OPEN_COMMAND_ENV",
+    "PORT_OPEN_TIMEOUT_SECONDS",
     "PROBE_TIMEOUT_SECONDS",
     "PROBE_UI_INTERVAL_SECONDS",
     "PROBE_UI_REQUEST_TIMEOUT_SECONDS",
     "PROBE_UI_TIMEOUT_SECONDS",
     "LaunchError",
+    "OpenCommandNotFoundError",
     "default_open_command",
+    "launcher_running",
     "open_url",
+    "port_open",
     "probe_ready",
     "probe_ui",
     "read_api_port",
@@ -68,6 +75,15 @@ __all__ = [
 
 class LaunchError(RuntimeError):
     """Raised when a launcher UI step cannot proceed (surfaced to the caller)."""
+
+
+class OpenCommandNotFoundError(LaunchError):
+    """No desktop URL opener is available (the only "no browser" case).
+
+    ``farna-control open`` prints "no desktop browser was found" for this case
+    alone; every other opener failure (a non-zero exit, a timeout, a malformed
+    override) is reported with its own specific cause (FAR-3042).
+    """
 
 
 def read_api_port(data_dir: Path) -> int | None:
@@ -106,6 +122,37 @@ def probe_ready(port: int, *, timeout: float = PROBE_TIMEOUT_SECONDS) -> bool:
 def url_for_port(port: int) -> str:
     """The loopback UI URL for *port*."""
     return f"http://127.0.0.1:{port}/"
+
+
+def port_open(port: int, *, timeout: float = PORT_OPEN_TIMEOUT_SECONDS) -> bool:
+    """Return whether something is accepting TCP connections on loopback *port*.
+
+    A short connect before the long UI-root poll distinguishes a STOPPED app (a
+    port left in ``state.json`` after ``stop``) from a BOOTING one: the former is
+    reported "not running" immediately, the latter keeps polling for the SPA
+    (FAR-3042). Uses a raw TCP connect, so it never sends an HTTP request.
+    """
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def launcher_running(data_dir: Path) -> bool:
+    """Return whether a live launcher currently holds *data_dir*'s lock.
+
+    ``port_open`` answers only "is something listening yet". The launcher writes
+    ``api_port`` to ``state.json`` and takes the data-dir lock long before
+    uvicorn binds the socket (lifespan startup runs before ``create_server``), so
+    a booting stack has no listening port but a LIVE lock holder. A port absent
+    *now* is therefore only "not running" when no live launcher holds the lock
+    (FAR-3046). Delegates to ``supervisor.launcher_is_running``: the lock
+    sibling of the data dir names the holder.
+    """
+    from farna.launcher.supervisor import launcher_is_running
+
+    return launcher_is_running(data_dir)
 
 
 def _open_loopback(url: str, *, timeout: float) -> Any:
@@ -164,7 +211,7 @@ def open_url(port: int) -> None:
     override = os.environ.get(OPEN_COMMAND_ENV)
     command = override or default_open_command()
     if not command:
-        raise LaunchError(f"no URL opener found; open {url} manually or set {OPEN_COMMAND_ENV}")
+        raise OpenCommandNotFoundError(f"no URL opener found; open {url} manually or set {OPEN_COMMAND_ENV}")
     try:
         argv = [*shlex.split(command), url]
     except ValueError as exc:

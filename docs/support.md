@@ -18,8 +18,8 @@ file that you can open, read, and then send.
 farna-control support
 ```
 
-- Writes `./modulo-support-<ref>.zip` in the current directory, where `<ref>`
-  is the bundle's per-run reference.
+- Writes `./farna-control-support-<ref>.zip` in the current directory, where
+  `<ref>` is the bundle's per-run reference.
 - Prints the reference line, the bundle path and its size, and any member it
   could not collect, listed as `missing <member>: <reason>`.
 - If something looked like it might carry a credential, the bundle leaves it
@@ -92,11 +92,11 @@ kubectl -n "$NAMESPACE" logs -l app.kubernetes.io/component=saq-system --tail=40
 
 # 3. Build the bundle inside the backend pod and copy it out.
 POD=$(kubectl -n "$NAMESPACE" get pod -l app.kubernetes.io/component=backend -o jsonpath='{.items[0].metadata.name}')
-kubectl -n "$NAMESPACE" exec "$POD" -- python -m farna.support.bundle --out /tmp/modulo-support.zip
-kubectl -n "$NAMESPACE" cp "$POD":/tmp/modulo-support.zip ./modulo-support.zip
+kubectl -n "$NAMESPACE" exec "$POD" -- python -m farna.support.bundle --out /tmp/farna-control-support.zip
+kubectl -n "$NAMESPACE" cp "$POD":/tmp/farna-control-support.zip ./farna-control-support.zip
 ```
 
-Send `modulo-support.zip` and the three log files to `support@modulo.run`. The
+Send `farna-control-support.zip` and the three log files to `support@modulo.run`. The
 labels above come from the chart in `deploy/helm/farna-control/`; if your release uses
 different names, read them from the pod labels
 (`kubectl -n "$NAMESPACE" get pods --show-labels`).
@@ -148,7 +148,7 @@ version and a short reference, then:
 
 ```text
 farna-control support bundle 1 ref=MSB-1-20261102T101500Z-deadbeef
-bundle: /home/you/modulo-support-MSB-1-20261102T101500Z-deadbeef.zip (348201 bytes)
+bundle: /home/you/farna-control-support-MSB-1-20261102T101500Z-deadbeef.zip (348201 bytes)
 Open the bundle and check it before sending it to Farnalabs support.
 ```
 
@@ -237,9 +237,9 @@ which is why you should read it first.
    container already has it:
 
    ```bash
-   docker compose exec -T backend python -m farna.support.bundle --out /tmp/modulo-support.zip
-   docker compose exec -T backend python -m farna.support.bundle --out /tmp/modulo-support.zip --list
-   docker compose exec -T backend python -m farna.support.bundle --out /tmp/modulo-support.zip --show settings.txt
+   docker compose exec -T backend python -m farna.support.bundle --out /tmp/farna-control-support.zip
+   docker compose exec -T backend python -m farna.support.bundle --out /tmp/farna-control-support.zip --list
+   docker compose exec -T backend python -m farna.support.bundle --out /tmp/farna-control-support.zip --show settings.txt
    ```
 
    The first command builds an app-only bundle inside the container (Docker

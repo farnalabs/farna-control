@@ -43,14 +43,14 @@ def test_support_builds_a_bundle_and_prints_the_ref(tmp_path: Path, monkeypatch:
 
 
 def test_support_default_out_path_carries_the_ref(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """No --out: the file is ./modulo-support-<ref>.zip, same ref as the archive."""
+    """No --out: the file is ./farna-control-support-<ref>.zip, same ref as the archive."""
     _no_db(monkeypatch)
     monkeypatch.chdir(tmp_path)
 
     result = CliRunner().invoke(cli_main.cli, ["support", "--data-dir", str(tmp_path)])
 
     assert result.exit_code == 0
-    produced = sorted(tmp_path.glob("modulo-support-*.zip"))
+    produced = sorted(tmp_path.glob("farna-control-support-*.zip"))
     assert len(produced) == 1
     match = REF_SHAPE.search(result.output)
     assert match is not None
@@ -70,7 +70,7 @@ def test_support_json_payload_carries_ref_and_ref_line(tmp_path: Path, monkeypat
     payload = json.loads(result.output)
     assert REF_SHAPE.fullmatch(str(payload["ref"]))
     assert str(payload["ref"]) in str(payload["ref_line"])
-    assert payload["reference"] == "modulo-support-bundle-v1"
+    assert payload["reference"] == "farna-control-support-bundle-v1"
 
 
 def test_launcher_data_dir_or_none_resolves_and_falls_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
