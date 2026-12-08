@@ -365,8 +365,8 @@ def _licence_email_text(
     return (
         "Thank you for purchasing Farna Control Team License.\n\n"
         "Your license key and the public key that verifies it are:\n\n"
-        f"  FARNA_CONTROL_LICENSE_KEY={license_key}\n"
-        f"  FARNA_CONTROL_LICENSE_PUBLIC_KEY={public_key}\n\n"
+        f"FARNA_CONTROL_LICENSE_KEY={license_key}\n"
+        f"FARNA_CONTROL_LICENSE_PUBLIC_KEY={public_key}\n\n"
         f"This license is valid until {expires_at or 'N/A'}.{start_sentence}\n\n"
         "To activate it:\n\n"
         f"1. {_SET_BOTH_STEP} {_WHERE_TO_SET_STEP}\n"

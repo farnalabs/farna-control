@@ -168,12 +168,27 @@ def _native_saq_auth_password(secrets: LauncherSecrets) -> str:
     return _derive(secrets, b"farna-control/native/saq-auth-password")
 
 
+def _unquote(value: str) -> str:
+    """Trim whitespace and one matching pair of surrounding quotes."""
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    return value
+
+
 def _existing_runtime_keys(path: Path) -> dict[str, str]:
-    """Read persisted runtime keys from config.env without logging them."""
+    """Read persisted runtime keys from config.env without logging them.
+
+    A hand-edited line is read the way the dotenv source reads it (indentation
+    and surrounding quotes removed). Otherwise the next boot would drop an
+    indented line, and the SAQ workers would receive the quotes as part of the
+    value.
+    """
     try:
         values: dict[str, str] = {}
         for line in path.read_text(encoding="utf-8").splitlines():
-            key, separator, value = line.partition("=")
+            key, separator, raw_value = line.partition("=")
+            key, value = key.strip(), _unquote(raw_value)
             if separator and key in _RUNTIME_KEY_NAMES and value and key not in values:
                 values[key] = value
         return values

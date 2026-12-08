@@ -810,6 +810,13 @@ class TestEmailActivatesAnInstance:
         assert public_key == _TEST_PUB
         assert _TEST_PRIV not in body
 
+    async def test_text_variable_lines_are_not_indented(self) -> None:
+        """A pasted line must start at the variable name."""
+        _, text_body = await _fulfil_and_capture("evt_no_indent")
+        lines = text_body.splitlines()
+        assert sum(line.startswith("FARNA_CONTROL_LICENSE_KEY=") for line in lines) == 1
+        assert sum(line.startswith("FARNA_CONTROL_LICENSE_PUBLIC_KEY=") for line in lines) == 1
+
     async def test_email_names_both_processes_and_the_company(self) -> None:
         html_body, text_body = await _fulfil_and_capture("evt_steps")
         for body in (html_body, text_body):
