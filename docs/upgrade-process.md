@@ -149,6 +149,14 @@ than the default `~/.local/opt/farna-control`. The built-in default and
 
 `farna-control upgrade` flow:
 
+Before anything below, the new bundle is verified: the manifest's signature,
+then the tarball's sha256 against it (before extraction), then the bundle's own
+`SHA256SUMS`, then any manifest entry that names a file inside the bundle. The
+published manifest also lists the release's other downloads (DMGs, compose
+archive, `.deb`); the upgrade does not fetch those and does not expect them
+inside the bundle. When the manifest names no PostgreSQL version, the
+PostgreSQL major check reads it from the new bundle's own `pg_dump`.
+
 1. **Enforced pre-upgrade dump - only when a migration is pending.** The
    bundled pg_dump writes a versioned snapshot dir beside the cluster
    (`pre-upgrade-dump-<version>-<ts>/`, a sibling of `pgdata/`, never inside
@@ -194,8 +202,6 @@ reserved and remains empty in both trust-store assemblies:
 `backend/src/farna/launcher/manifest.py` `_TRUST_ROWS` and the installer's
 `TRUST_KEY_CURRENT_B64` / `TRUST_KEY_NEXT_B64` values in `scripts/install.sh`.
 
-No `bundle-v*` release has been published yet, so this does not claim that a
-signed bundle is already available or that the installer is currently usable.
 When rotation begins, use this two-stage protocol; do not change only the
 secret. First, provision the replacement public key under a new key id in the
 reserved NEXT slot and ship that overlap while the old key remains in CURRENT.

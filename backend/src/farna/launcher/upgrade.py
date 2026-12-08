@@ -2029,7 +2029,25 @@ def check_no_downgrade(
         )
 
 
-def _check_pg_major(components: dict[str, str], data_dir: Path) -> None:
+def _target_pg_major(components: dict[str, str], bundle_dir: Path | None) -> int:
+    """The PostgreSQL major the target bundle ships.
+
+    The manifest's ``components.postgres`` decides when present. The published
+    multi-platform manifest carries no such key, so the major is then read from
+    the verified target bundle's own ``pg_dump``. A version that is present but
+    unusable, or unreadable from both, refuses - it is never guessed.
+    """
+    if "postgres" not in components and bundle_dir is not None:
+        major = pg_dump_client_major(str(bundle_dir / "pg" / "bin" / binary_name("pg_dump")))
+        if major is not None:
+            return major
+    pg_version = str(components.get("postgres", "")).strip()
+    if not pg_version or not re.fullmatch(r"\d+(?:\.\d+)*", pg_version):
+        raise UpgradeError(f"the release manifest's 'components' carry no USABLE postgres version ({pg_version!r}) - refusing the upgrade (a version the pg-major gate cannot compare is never guessed)")
+    return int(pg_version.split(".")[0])
+
+
+def _check_pg_major(components: dict[str, str], data_dir: Path, bundle_dir: Path | None = None) -> None:
     """PG major vs the data dir's PG_VERSION - a mismatch HARD-refuses.
 
     Per ADR 031 Decision 7: bundled PostgreSQL is 16.x-only, never
@@ -2038,10 +2056,7 @@ def _check_pg_major(components: dict[str, str], data_dir: Path) -> None:
     bump; the bump itself waits for PG 16 EOL ~Nov 2028 or a high-severity
     CVE).
     """
-    pg_version = str(components.get("postgres", "")).strip()
-    if not pg_version or not re.fullmatch(r"\d+(?:\.\d+)*", pg_version):
-        raise UpgradeError(f"the release manifest's 'components' carry no USABLE postgres version ({pg_version!r}) - refusing the upgrade (a version the pg-major gate cannot compare is never guessed)")
-    target_major = int(pg_version.split(".")[0])
+    target_major = _target_pg_major(components, bundle_dir)
     version_file = data_dir / _PGDATA_DIRNAME / _PG_VERSION_FILE
     if not version_file.exists():
         raise UpgradeError(f"no initialised bundled cluster at {data_dir / _PGDATA_DIRNAME} - refusing the upgrade (never auto-initdb over a data dir)")
@@ -2431,7 +2446,7 @@ def _run_upgrade_preflight(
     is taken and one line says so. On ``skip_backup`` a verified snapshot must
     already exist, and the live probe answers the downgrade check.
     """
-    _check_pg_major(release_manifest.components, data_dir)
+    _check_pg_major(release_manifest.components, data_dir, bundle_dir)
     db_heads = live_database_revisions(data_dir)
     # FAR-2659 BEFORE any snapshot work (acceptance criterion 8): an install
     # against a database a NEWER release already migrated must be refused
@@ -2562,9 +2577,8 @@ def perform_upgrade(
 
         _log.info("upgrade.release_manifest_verified release=%s", release_manifest.release)
         bundle_dir = extract_and_verify_bundle(tarball, staging_dir / "extracted")
-        # Per-binary manifest check (post-extraction): the manifest covers the
-        # major bundle binaries too - release artifacts get checked against the
-        # files as they sit in the REAL bundle, not just the tarball.
+        # Post-extraction manifest check: any entry naming a bundle member is
+        # checked against the file as it sits in the extracted bundle.
         _verify_extracted_bundle_artifacts(bundle_dir, release_manifest, tarball.name)
 
         # -- Pre-flight refusals + enforced dump (BEFORE anything version-specific)
@@ -2646,18 +2660,35 @@ def _verify_release_stage(manifest_file: Path, signature_file: Path, tarball: Pa
     return release_manifest
 
 
-def _verify_extracted_bundle_artifacts(bundle_dir: Path, release_manifest: ReleaseManifest, tarball_name: str) -> None:
-    """Post-extraction per-binary manifest gate.
+def _is_sibling_release_asset(name: str, release: str, bundle_dir: Path) -> bool:
+    """Is *name* another download of this release, rather than a bundle member?
 
-    The signed manifest covers the major bundled binaries (pg/postgres,
-    redis-server, ...) IN the bundle: after extraction every one is checked
-    in the real layout. The tarball entry is the pre-extraction check that
-    already ran - it is skipped here (the tarball is not a bundle member).
+    All three must hold: a bare filename (a release asset name has no path),
+    carrying this release's version delimited as release assets are named
+    (``-<v>-`` or ``_<v>_``), and nothing of that name in the extracted bundle.
+    Anything else is a bundle member, so a missing one still refuses.
+    """
+    version = re.escape(release.removeprefix("bundle-v"))
+    if re.fullmatch(rf"[A-Za-z0-9._-]*[-_]{version}[-_][A-Za-z0-9._-]*", name) is None:
+        return False
+    return not os.path.lexists(bundle_dir / name)
+
+
+def _verify_extracted_bundle_artifacts(bundle_dir: Path, release_manifest: ReleaseManifest, tarball_name: str) -> None:
+    """Post-extraction gate for the manifest entries that name bundle members.
+
+    The published manifest lists the release's downloads side by side (the
+    Linux tarball, DMGs, compose archive, .deb). Only the tarball is fetched,
+    and it was sha256-verified before extraction; the others are not inside it
+    and are skipped. A manifest may also list files inside the bundle (the
+    bundle build job lists ``pg/bin/postgres``, ``redis/redis-server``, ...):
+    each of those must be present and match. The bundle's own SHA256SUMS is
+    checked separately by :func:`extract_and_verify_bundle`.
     """
     try:
         bundle_side_manifest = replace(
             release_manifest,
-            artifact_checksums={name: entry for name, entry in release_manifest.artifact_checksums.items() if name != tarball_name},
+            artifact_checksums={name: entry for name, entry in release_manifest.artifact_checksums.items() if name != tarball_name and not _is_sibling_release_asset(name, release_manifest.release, bundle_dir)},
         )
         manifest_module.verify_artifacts(bundle_dir, bundle_side_manifest)
     except manifest_module.ManifestSecurityError as exc:
