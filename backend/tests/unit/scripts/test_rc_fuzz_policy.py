@@ -187,6 +187,35 @@ def test_unauthenticated_403_is_a_finding() -> None:
     assert classify(UNAUTHENTICATED, 403, credential_sent=False) is Verdict.FINDING
 
 
+def test_unauthenticated_414_is_expected() -> None:
+    # The edge refuses an oversized request line (nginx's request-line buffer)
+    # before the API sees it, so a 414 is the edge's correct answer, not a defect.
+    assert classify(UNAUTHENTICATED, 414, credential_sent=False) is Verdict.EXPECTED
+
+
+def test_authenticated_414_is_expected_with_the_credential_presented() -> None:
+    # The request is discarded at the proxy before any credential is consulted, so
+    # a 414 is expected even with the seeded token presented.
+    assert classify(AUTHENTICATED, 414, credential_sent=True) is Verdict.EXPECTED
+
+
+def test_authenticated_414_is_expected_without_the_credential() -> None:
+    assert classify(AUTHENTICATED, 414, credential_sent=False) is Verdict.EXPECTED
+
+
+def test_the_414_reason_names_the_nginx_request_line_limit_and_rfc_9110() -> None:
+    # The reason is what a reader sees in the report and a failure message: it must
+    # name the edge cause (nginx's request-line buffer) and the standard that
+    # permits the status (RFC 9110), not merely assert "expected".
+    for pass_name, credential_sent in ((UNAUTHENTICATED, False), (AUTHENTICATED, True)):
+        rule = matching_rule(pass_name, 414, credential_sent=credential_sent, operation="GET /api/v1/metrics/web-vitals/timeseries")
+        assert rule is not None
+        assert "nginx" in rule.reason.lower()
+        assert "request line" in rule.reason.lower()
+        assert "RFC 9110" in rule.reason
+        assert "414" in rule.reason
+
+
 def test_authenticated_401_without_the_credential_is_expected() -> None:
     assert classify(AUTHENTICATED, 401, credential_sent=False) is Verdict.EXPECTED
 

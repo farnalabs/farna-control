@@ -43,7 +43,8 @@ Pass-wide expectations:
   :data:`_URI_TOO_LONG_REASON`). It is a bounded-input rejection enforced by the
   transport layer, not a route answer, so no route-level bound can change it and
   it cannot hide a ``5xx`` or a ``401`` with the credential - both are hard
-  findings before the table is consulted.
+  findings before the table is consulted. RFC 9110 defines ``414`` (URI Too
+  Long) as a valid response.
 
 One expectation is **conditional**, and it is the only one:
 
@@ -482,7 +483,8 @@ _URI_TOO_LONG_REASON = (
     "exceeds its header buffer, before the request is proxied to uvicorn. The application never "
     "sees such a request, so no route-level bound can change the status (a route's own query "
     "validation would answer 422 if it were reached), and uvicorn/h11 does not emit 414 either "
-    "(it answers 400 for an over-long incomplete request). A 414 is therefore always the "
+    "(it answers 400 for an over-long incomplete request). RFC 9110 defines 414 "
+    "(URI Too Long) as a valid response. A 414 is therefore always the "
     "transport enforcing a bounded input, in every pass and credential state; it cannot mask a "
     "5xx or a 401 with the credential presented, which stay hard findings before this table."
 )
