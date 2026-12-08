@@ -659,6 +659,17 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # FAR-3064: the merge job runs the pre-merge tree gate, whose recompose
+      # squash-merges a diverged PR head. Configure the same merge-bot identity
+      # the build job sets so job wiring cannot reintroduce the identity-less
+      # "PR #N no longer composes" failure the gate hit when only the build job
+      # had it. The gate script also passes the identity to each merge itself
+      # (merge_squash); this is the defence in depth the ticket asks for.
+      - name: Configure git
+        run: |
+          git config user.name "$MERGE_BOT_GIT_NAME"
+          git config user.email "$MERGE_BOT_GIT_EMAIL"
+
       - name: Download train state
         if: always()
         env:

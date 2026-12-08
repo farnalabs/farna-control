@@ -166,8 +166,28 @@ def merge_squash(ref: str, cwd: str) -> subprocess.CompletedProcess[str]:
 
     The build and the pre-merge recompose both compose through this helper, so
     the two sequences cannot drift apart again (FAR-3068).
+
+    A NON-fast-forward ``git merge --squash`` needs a committer identity, so the
+    identity is supplied BOTH explicitly to this invocation (``-c user.name`` /
+    ``-c user.email``, the same mechanism ``commit_squash`` uses) and in the
+    environment (``_identity_env``). That makes the composition self-sufficient
+    regardless of the checkout's git config or which job runs it (FAR-3064): the
+    object IDs of the composition are unaffected, so the recompose still
+    reproduces the build tree exactly.
     """
-    return git("merge", "--squash", ref, cwd=cwd, report=True, env=_identity_env())
+    name, email = _bot_identity()
+    return git(
+        "-c",
+        f"user.name={name}",
+        "-c",
+        f"user.email={email}",
+        "merge",
+        "--squash",
+        ref,
+        cwd=cwd,
+        report=True,
+        env=_identity_env(),
+    )
 
 
 def run(argv: list[str], cwd: str, timeout: int = 1800) -> subprocess.CompletedProcess[str]:

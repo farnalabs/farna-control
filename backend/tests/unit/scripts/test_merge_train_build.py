@@ -307,8 +307,15 @@ def _git_double(responses: dict[tuple[str, ...], tuple[int, str]]):
     """
 
     def _fake(*args: str, **_kwargs):
+        # ``merge_squash`` / ``commit_squash`` prefix the invocation with
+        # ``-c key=value`` identity overrides (FAR-3064); match on the git
+        # subcommand that follows them so the doubles stay keyed on the logical
+        # command.
+        body = tuple(args)
+        while len(body) >= 2 and body[0] == "-c":
+            body = body[2:]
         for prefix, (returncode, stdout) in responses.items():
-            if args[: len(prefix)] == prefix:
+            if body[: len(prefix)] == prefix:
                 return subprocess.CompletedProcess(args=list(args), returncode=returncode, stdout=stdout)
         return subprocess.CompletedProcess(args=list(args), returncode=0, stdout="")
 
@@ -767,7 +774,15 @@ def test_merge_squash_carries_the_bot_identity(monkeypatch) -> None:
 
     build.merge_squash("pr-7", "/repo")
 
-    assert seen["args"] == ("merge", "--squash", "pr-7")
+    assert seen["args"] == (  # nosec B101 - pytest assertion, not a runtime check
+        "-c",
+        "user.name=bot-name",
+        "-c",
+        "user.email=bot@example.invalid",
+        "merge",
+        "--squash",
+        "pr-7",
+    )
     assert seen["env"]["GIT_COMMITTER_NAME"] == "bot-name"
     assert seen["env"]["GIT_COMMITTER_EMAIL"] == "bot@example.invalid"
 
@@ -778,7 +793,10 @@ def test_verify_composed_tree_surfaces_the_git_error_on_a_recompose_failure(monk
 
     def _fake(*args: str, **kwargs):
         proc = base_double(*args, **kwargs)
-        if args[:3] == ("merge", "--squash", "pr-10"):
+        body = tuple(args)
+        while len(body) >= 2 and body[0] == "-c":
+            body = body[2:]
+        if body[:3] == ("merge", "--squash", "pr-10"):
             proc.stderr = "fatal: unable to auto-detect email address (got 'runner@host.(none)')"
         return proc
 
