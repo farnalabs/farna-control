@@ -557,6 +557,14 @@ jobs:
           start_stack
           curl -fsS --retry 30 --retry-connrefused --retry-max-time 60 "${BASE}/healthz" > /dev/null  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
           farna-control doctor --json | tee doctor-upgrade.json > /dev/null
+          # Doctor does not look at the workers, and one that cannot come back
+          # (its port still held after the upgrade) exits shortly after start.
+          sleep 20
+          down="$(farna-control status --json | jq -r '[.components | to_entries[] | select(.value.alive != true) | .key] | join(",")')"
+          if [ -n "${down}" ]; then
+            farna-control status || true
+            echo "::error::components not running after the upgrade: ${down}"; exit 1
+          fi
           farna-control users list --data-dir "${DATA_DIR}" | grep -q 'admin@modulo.run' \
             || { echo "::error::the seeded admin did not survive the upgrade"; exit 1; }
           farna-control stop
@@ -1108,6 +1116,14 @@ jobs:
           start_stack
           curl -fsS --retry 30 --retry-connrefused --retry-max-time 60 "${BASE}/healthz" > /dev/null  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
           farna-control doctor --json | tee doctor-upgrade.json > /dev/null
+          # Doctor does not look at the workers, and one that cannot come back
+          # (its port still held after the upgrade) exits shortly after start.
+          sleep 20
+          down="$(farna-control status --json | jq -r '[.components | to_entries[] | select(.value.alive != true) | .key] | join(",")')"
+          if [ -n "${down}" ]; then
+            farna-control status || true
+            echo "::error::components not running after the upgrade: ${down}"; exit 1
+          fi
           farna-control users list --data-dir "${DATA_DIR}" | grep -q 'admin@modulo.run' \
             || { echo "::error::the seeded admin did not survive the upgrade"; exit 1; }
           farna-control stop

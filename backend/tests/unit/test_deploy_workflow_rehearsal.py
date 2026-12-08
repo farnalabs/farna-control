@@ -444,6 +444,8 @@ def test_native_release_smoke_upgrade_step_keeps_both_refusals_and_restarts(job_
     assert "--skip-backup" not in success
     # The upgrade leaves the stack stopped when no service unit is installed.
     assert success.index('farna-control upgrade "${TAG}"') < success.index("start_stack") < success.index('"${BASE}/healthz"')
+    # Health and doctor do not cover the workers, so every component is checked.
+    assert "components not running after the upgrade" in success
     # A restart can move the API port, so the base URL is read back each time.
     assert 'BASE="http://127.0.0.1:${port}"' in script
 
