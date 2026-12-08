@@ -995,3 +995,11 @@ backend/src/farna/core/licence_gate/content.py	1
 # trust source as "modulo", and test_persisted_identifier_contract.py pins that
 # exact literal), not brand copy.
 backend/src/farna/core/continuous_improvement/content.py	1
+
+# Added by FAR-3071 (release-candidate fuzz checks): the problem type
+# `urn:problem:modulo:feature_required` is the RFC 9457 internal problem-type
+# namespace pinned on the wire (the same frozen `urn:problem:modulo:*` namespace
+# as FAR-2992), not brand copy — it is an identifier the API contract emits.
+backend/tests/unit/scripts/test_rc_fuzz_checks.py	5
+docs/release-process.md	1
+scripts/rc_fuzz_checks.py	1
