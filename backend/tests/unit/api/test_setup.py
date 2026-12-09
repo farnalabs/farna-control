@@ -494,6 +494,28 @@ class TestStatus:
             )
         assert resp.json()["setup_allowed"] is False
 
+    async def test_non_loopback_private_peer_with_a_forwarded_header_is_refused(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        # Critical: a private-address upstream proxy (Helm frontend nginx to a
+        # backend pod, Caddy with BACKEND_HOST=backend:8000, or an exposed
+        # Compose frontend) is a NON-loopback peer. A forwarding header must be
+        # trusted only from the loopback bundled proxy, so this fails closed
+        # even though the single forwarded hop is a private LAN client.
+        for host in ("192.168.1.50", "10.244.0.7"):
+            async with _client(make_app(FakeLimiter()), host=host) as client:
+                resp = await client.get("/api/v1/setup/status", headers={"X-Forwarded-For": "192.168.1.20"})
+            assert resp.json()["setup_allowed"] is False
+
+    async def test_non_loopback_public_peer_with_a_private_forwarded_header_is_refused(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter()), host="203.0.113.5") as client:
+            resp = await client.get("/api/v1/setup/status", headers={"X-Forwarded-For": "192.168.1.20"})
+        assert resp.json()["setup_allowed"] is False
+
     async def test_unresolved_forwarding_header_is_refused(
         self,
         make_app: Callable[[FakeLimiter | None], FastAPI],
@@ -724,6 +746,41 @@ class TestCreateFirstAdmin:
         async with _client(make_app(FakeLimiter()), host="192.168.1.50") as client:
             resp = await client.post("/api/v1/setup/admin", json=_admin_payload())
         assert resp.status_code == 201, resp.text
+
+    async def test_non_loopback_private_peer_with_a_forwarded_header_is_forbidden(
+        self,
+        maker: async_sessionmaker[AsyncSession],
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        # Critical regression: a private-address proxy peer must not be allowed
+        # to forward a public caller into first-admin creation. A forwarded
+        # request is trusted only from the loopback bundled proxy.
+        async with _client(make_app(FakeLimiter()), host="192.168.1.50") as client:
+            resp = await client.post(
+                "/api/v1/setup/admin",
+                json=_admin_payload(),
+                headers={"X-Forwarded-For": "203.0.113.5"},
+            )
+        assert resp.status_code == 403
+        async with maker() as session:
+            accounts = (await session.execute(select(Account))).scalars().all()
+        assert not accounts
+
+    async def test_non_loopback_public_peer_with_a_private_forwarded_header_is_forbidden(
+        self,
+        maker: async_sessionmaker[AsyncSession],
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter()), host="203.0.113.5") as client:
+            resp = await client.post(
+                "/api/v1/setup/admin",
+                json=_admin_payload(),
+                headers={"X-Forwarded-For": "192.168.1.20"},
+            )
+        assert resp.status_code == 403
+        async with maker() as session:
+            accounts = (await session.execute(select(Account))).scalars().all()
+        assert not accounts
 
     async def test_flag_off_is_forbidden_even_from_loopback(
         self,

@@ -21,10 +21,12 @@ Security posture (deliberately narrow):
   multi-entry ``X-Forwarded-For`` chain (an upstream proxy, or a client-supplied
   earlier entry) fails CLOSED rather than trusting any entry. ``X-Real-IP`` is
   used only when it is the sole forwarded value, and when both headers are
-  present they must name the same single address. A non-loopback peer is used
-  directly and held to the same private/loopback rule. A public, hostname or
-  unresolved value is refused; the check fails CLOSED and turning the flag on
-  never weakens it.
+  present they must name the same single address. A forwarded request is
+  trusted ONLY from the loopback bundled proxy: any forwarding header on a
+  non-loopback peer (a private-address upstream proxy) fails CLOSED. A direct
+  LAN client with NO forwarding header uses its peer address, held to the same
+  private/loopback rule. A public, hostname or unresolved value is refused; the
+  check fails CLOSED and turning the flag on never weakens it.
 * Because the route is CSRF-exempt, a cross-site browser request is also
   refused: an ``Origin`` header must name an http loopback or RFC1918 origin
   (``localhost``, a loopback/private IP literal) and carry no userinfo, and when
@@ -236,18 +238,22 @@ def _forwarded_client_ip(request: Request) -> str | None:
 def resolve_client_ip(request: Request) -> str | None:
     """Resolve the effective client address, or ``None`` when it is untrustworthy.
 
-    * Non-loopback TCP peer: the peer IS the client (a direct LAN connection),
-      held to the same private/loopback rule by the caller.
-    * Loopback peer, no forwarding header: a native install's local browser.
+    * A forwarded request is trusted ONLY from the bundled loopback proxy. Any
+      forwarding header on a NON-loopback peer answers ``None``: a private-
+      address upstream proxy (Helm frontend nginx -> backend pod, a Caddy with
+      ``BACKEND_HOST=backend:8000``, or an exposed Compose frontend) must not
+      launder a public client into the first-admin bootstrap.
+    * No forwarding header: the peer IS the client (native loopback, or a direct
+      LAN client), held to the same private/loopback rule by the caller.
     * Loopback peer behind the bundled proxy: exactly ONE forwarded hop is
       accepted (a single ``X-Forwarded-For`` entry, or ``X-Real-IP``).
     * Loopback peer with a multi-hop chain, conflicting headers, or no
       resolvable address: ``None`` (fail closed).
     """
     peer = _client_ip(request)
-    if not is_loopback_host(peer):
-        return peer
     if any(request.headers.get(header) for header in _FORWARDING_HEADERS):
+        if not is_loopback_host(peer):
+            return None
         return _forwarded_client_ip(request)
     return peer
 
