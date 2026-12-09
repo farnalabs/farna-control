@@ -170,7 +170,14 @@ async def test_seed_modulo_users_no_org_creates_default_org(monkeypatch: pytest.
     """FAR-2581: with no TENANT org the seeder creates the default org, never skips into a sentinel."""
     from farna.db.models.organisation import Organisation
 
-    session = _mock_session(_result(scalar_one_or_none=None))
+    session = _session_with_results(
+        [
+            _result(scalar_one_or_none=None),  # no tenant org yet -> create the default
+            _result(scalar_one_or_none=None),  # account lookup -> new account
+            _count_result(1),  # a human already exists (not the first-human path)
+            _env_profile_present_result(),  # runner profile present -> no extra add
+        ]
+    )
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
     await seed_modulo_users(_mock_factory(session), "admin:secret1")
     created_org = session.add.call_args_list[0].args[0]
@@ -182,7 +189,7 @@ async def test_seed_modulo_users_no_org_creates_default_org(monkeypatch: pytest.
 @pytest.mark.anyio
 async def test_seed_modulo_users_new_user(monkeypatch: pytest.MonkeyPatch) -> None:
     org = SimpleNamespace(id=uuid.uuid4())
-    session = _session_with_results([_result(scalar_one_or_none=org), _result(scalar_one_or_none=None)])
+    session = _session_with_results([_result(scalar_one_or_none=org), _result(scalar_one_or_none=None), _count_result(1)])
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
     await seed_modulo_users(_mock_factory(session), "user@example.com:secret1")
     assert session.add.call_count == 2
@@ -191,7 +198,17 @@ async def test_seed_modulo_users_new_user(monkeypatch: pytest.MonkeyPatch) -> No
 @pytest.mark.anyio
 async def test_seed_modulo_users_seeds_each_entry(monkeypatch: pytest.MonkeyPatch) -> None:
     org = SimpleNamespace(id=uuid.uuid4())
-    session = _session_with_results([_result(scalar_one_or_none=org), _result(scalar_one_or_none=None), _result(scalar_one_or_none=None)])
+    session = _session_with_results(
+        [
+            _result(scalar_one_or_none=org),
+            _result(scalar_one_or_none=None),
+            _count_result(1),
+            _env_profile_present_result(),
+            _result(scalar_one_or_none=None),
+            _count_result(1),
+            _env_profile_present_result(),
+        ]
+    )
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
     await seed_modulo_users(_mock_factory(session), "a@example.com:pw1,b@example.com:pw2")
     assert session.add.call_count == 4  # account + membership per entry
@@ -200,7 +217,7 @@ async def test_seed_modulo_users_seeds_each_entry(monkeypatch: pytest.MonkeyPatc
 @pytest.mark.anyio
 async def test_seed_modulo_user_admin_email_gets_admin_role(monkeypatch: pytest.MonkeyPatch) -> None:
     org = SimpleNamespace(id=uuid.uuid4())
-    session = _mock_session(_result(scalar_one_or_none=None))
+    session = _creation_session(human_count=1)
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
     await seed_modulo_user(session, org, "admin:secret1")
     added_membership = session.add.call_args_list[1].args[0]
@@ -210,7 +227,7 @@ async def test_seed_modulo_user_admin_email_gets_admin_role(monkeypatch: pytest.
 @pytest.mark.anyio
 async def test_seed_modulo_user_runner_role(monkeypatch: pytest.MonkeyPatch) -> None:
     org = SimpleNamespace(id=uuid.uuid4())
-    session = _mock_session(_result(scalar_one_or_none=None))
+    session = _creation_session(human_count=1)
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
     await seed_modulo_user(session, org, "user@example.com:secret1")
     added_membership = session.add.call_args_list[1].args[0]
@@ -239,7 +256,7 @@ async def test_seed_modulo_user_existing_hashed_noop() -> None:
 @pytest.mark.anyio
 async def test_seed_modulo_user_plaintext_gets_hashed(monkeypatch: pytest.MonkeyPatch) -> None:
     org = SimpleNamespace(id=uuid.uuid4())
-    session = _mock_session(_result(scalar_one_or_none=None))
+    session = _creation_session(human_count=1)
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: f"$2b$12$hashed({pw})")
     await seed_modulo_user(session, org, "admin:secret1")
     added_account = session.add.call_args_list[0].args[0]
@@ -249,7 +266,7 @@ async def test_seed_modulo_user_plaintext_gets_hashed(monkeypatch: pytest.Monkey
 @pytest.mark.anyio
 async def test_seed_modulo_user_bcrypt_hash_passthrough() -> None:
     org = SimpleNamespace(id=uuid.uuid4())
-    session = _mock_session(_result(scalar_one_or_none=None))
+    session = _creation_session(human_count=1)
     pw_hash = "$2b$12$alreadyhashedvalue"
     await seed_modulo_user(session, org, f"user@example.com:{pw_hash}")
     added_account = session.add.call_args_list[0].args[0]
@@ -343,6 +360,35 @@ async def test_subsequent_human_audit_records_no_system_admin_grant(
 
     payload = audit_append_spy.await_args.kwargs["payload_json"]
     assert payload["is_system_admin"] is False
+
+
+@pytest.mark.anyio
+async def test_rehash_existing_user_never_promotes_to_system_admin(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Rehashing an existing human via the boot seed never grants system admin.
+
+    Drives the existing-account branch of :func:`seed_modulo_user` (not the
+    helper directly) so a later change that sets ``is_system_admin`` inside
+    :func:`rehash_existing_user` fails here: the plaintext password is rotated
+    and the membership role reconciled, but the system-admin flag is left
+    exactly as it was. ``operator@example.com`` is deliberately not a literal
+    admin address, so any promotion could only come from the rehash path.
+    """
+    org = SimpleNamespace(id=uuid.uuid4())
+    existing = SimpleNamespace(id=uuid.uuid4(), password_hash="plaintext-old", is_system_admin=False)
+    membership = SimpleNamespace(role="runner")
+    session = _session_with_results(
+        [
+            _result(scalar_one_or_none=existing),  # existing-account lookup in seed_modulo_user
+            _result(scalar_one_or_none=membership),  # membership lookup in rehash_existing_user
+        ]
+    )
+    monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$rehashed")
+
+    await seed_modulo_user(session, org, "operator@example.com:newsecret")
+
+    assert existing.password_hash == "$2b$12$rehashed"
+    assert membership.role == "runner"
+    assert existing.is_system_admin is False
 
 
 @pytest.mark.anyio
@@ -453,7 +499,7 @@ async def test_seed_modulo_user_records_system_actor_audit(audit_append_spy: Asy
     """A created account + role grant lands on the org's audit chain with the
     SYSTEM actor and an honest ``boot_seed`` actor source."""
     org = SimpleNamespace(id=uuid.uuid4())
-    session = _mock_session(_result(scalar_one_or_none=None))
+    session = _creation_session(human_count=1)
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
 
     await seed_modulo_user(session, org, "admin:secret1")
@@ -475,7 +521,7 @@ async def test_seed_modulo_user_records_system_actor_audit(audit_append_spy: Asy
 async def test_seed_modulo_user_records_runner_grant_as_runner_role(audit_append_spy: AsyncMock, monkeypatch: pytest.MonkeyPatch) -> None:
     """A non-admin seed records the runner role it actually granted."""
     org = SimpleNamespace(id=uuid.uuid4())
-    session = _mock_session(_result(scalar_one_or_none=None))
+    session = _creation_session(human_count=1)
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
 
     await seed_modulo_user(session, org, "user@example.com:secret1")
@@ -578,7 +624,7 @@ async def test_audit_failure_never_fails_the_seed(audit_append_spy: AsyncMock, m
     with a loud log (mirrors the admin create-user route)."""
     audit_append_spy.side_effect = RuntimeError("audit db down")
     org = SimpleNamespace(id=uuid.uuid4())
-    session = _mock_session(_result(scalar_one_or_none=None))
+    session = _creation_session(human_count=1)
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
 
     with caplog.at_level("ERROR"):
@@ -594,7 +640,7 @@ async def test_audit_cancellation_is_never_swallowed(audit_append_spy: AsyncMock
     swallow — a cancelled boot seed must actually stop."""
     audit_append_spy.side_effect = asyncio.CancelledError()
     org = SimpleNamespace(id=uuid.uuid4())
-    session = _mock_session(_result(scalar_one_or_none=None))
+    session = _creation_session(human_count=1)
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
 
     with pytest.raises(asyncio.CancelledError):
