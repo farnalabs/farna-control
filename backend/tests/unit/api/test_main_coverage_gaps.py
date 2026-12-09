@@ -58,7 +58,7 @@ async def test_seed_modulo_users_no_org_creates_default_org(monkeypatch: pytest.
     from farna.db.models.organisation import Organisation
 
     settings = _make_settings(users="admin:secret1")
-    session = _mock_session(_result(scalar_one_or_none=None))
+    session = _mock_session(_result(scalar_one_or_none=None, scalar_one=1))
     _patch_db_seams(monkeypatch, _mock_engine(), _mock_factory(session))
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
     await main._seed_modulo_users(settings)
@@ -72,7 +72,7 @@ async def test_seed_modulo_users_no_org_creates_default_org(monkeypatch: pytest.
 async def test_seed_modulo_users_new_user(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = _make_settings(users="user@example.com:secret1")
     org = SimpleNamespace(id=uuid.uuid4())
-    session = _session_with_results([_result(scalar_one_or_none=org), _result(scalar_one_or_none=None)])
+    session = _session_with_results([_result(scalar_one_or_none=org), _result(scalar_one_or_none=None, scalar_one=1)])
     _patch_db_seams(monkeypatch, _mock_engine(), _mock_factory(session))
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
     await main._seed_modulo_users(settings)
@@ -82,7 +82,7 @@ async def test_seed_modulo_users_new_user(monkeypatch: pytest.MonkeyPatch) -> No
 @pytest.mark.anyio
 async def test_seed_modulo_user_admin_email_gets_admin_role(monkeypatch: pytest.MonkeyPatch) -> None:
     org = SimpleNamespace(id=uuid.uuid4())
-    session = _mock_session(_result(scalar_one_or_none=None))
+    session = _mock_session(_result(scalar_one_or_none=None, scalar_one=1))
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
     await main._seed_modulo_user(session, org, "admin:secret1")
     added_membership = session.add.call_args_list[1].args[0]
@@ -92,7 +92,7 @@ async def test_seed_modulo_user_admin_email_gets_admin_role(monkeypatch: pytest.
 @pytest.mark.anyio
 async def test_seed_modulo_user_runner_role(monkeypatch: pytest.MonkeyPatch) -> None:
     org = SimpleNamespace(id=uuid.uuid4())
-    session = _mock_session(_result(scalar_one_or_none=None))
+    session = _mock_session(_result(scalar_one_or_none=None, scalar_one=1))
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
     await main._seed_modulo_user(session, org, "user@example.com:secret1")
     added_membership = session.add.call_args_list[1].args[0]
