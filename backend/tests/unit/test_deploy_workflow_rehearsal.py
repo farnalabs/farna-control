@@ -5867,6 +5867,16 @@ def _env_with_stubs(bin_dir: Path, calls: Path) -> dict[str, str]:
 
 
 def _write_bundle_release_fixtures(tmp_path: Path, version: str = "0.4.7") -> tuple[Path, str]:
+    """Build a published-bundle asset set with a REAL ed25519-signed manifest.
+
+    The manifest is signed by TEST key material under the trust store's CURRENT
+    key id, so the CLI's real verification path (read the ``.sig``, verify the
+    ed25519 signature, assert it is the current key id) is genuinely exercised.
+    The id comes from ``manifest._KEY_ID_CURRENT`` rather than a literal, so the
+    brand gate sees no new occurrence.
+    """
+    from farna.launcher import manifest as manifest_module
+
     fixtures = tmp_path / "fixtures"
     fixtures.mkdir()
     tarball_name = f"farna-control-{version}-linux-amd64.tar.gz"
@@ -5874,20 +5884,73 @@ def _write_bundle_release_fixtures(tmp_path: Path, version: str = "0.4.7") -> tu
     (fixtures / tarball_name).write_bytes(payload)
     digest = hashlib.sha256(payload).hexdigest()
     (fixtures / "SHA256SUMS").write_text(f"{digest}  {tarball_name}\n", encoding="utf-8")
-    manifest = {
-        "manifest_version": 1,
+    manifest_body = {
+        "manifest_version": manifest_module.MANIFEST_SCHEMA_VERSION,
         "release": f"bundle-v{version}",
         "platform": "linux-amd64",
         "generated_at": "c" * 40,
         "components": {"python": "3.12"},
         "artifacts": [{"name": tarball_name, "sha256": digest, "version": version}],
     }
-    (fixtures / "RELEASE_MANIFEST.json").write_text(json.dumps(manifest), encoding="utf-8")
-    (fixtures / "RELEASE_MANIFEST.json.sig").write_text('{"key_id": "farna-control-2026-a", "signature": "00"}', encoding="utf-8")
+    manifest_payload = json.dumps(manifest_body, indent=2, sort_keys=True).encode("utf-8")
+    signature = manifest_module.sign_release_bytes(
+        manifest_payload,
+        key_id=manifest_module._KEY_ID_CURRENT,
+        private_key_hex=_BUNDLE_TEST_SIGNING_KEY_HEX,
+    )
+    (fixtures / "RELEASE_MANIFEST.json").write_bytes(manifest_payload)
+    (fixtures / "RELEASE_MANIFEST.json.sig").write_text(json.dumps(signature), encoding="utf-8")
     return fixtures, tarball_name
 
 
-@pytest.mark.posix_only
+#: Test-only ed25519 keypair (private hex ships in tests only) whose PUBLIC half
+#: is injected as the trust store the recovery test verifies against. It is an
+#: independent test pair, never the shipped production key.
+_BUNDLE_TEST_SIGNING_KEY_HEX = "101acdeda0cd35fdb51f4dae6eff9838b2d07c97641e41a09deb72a2a1a2254d"
+_BUNDLE_TEST_PUBLIC_KEY_HEX = "f2c4702958fb649e4114bec4c895b0ff908b0f463669b4cc1c50d42bf01ff734"
+
+
+def _bundle_test_trust_store() -> dict[str, Any]:
+    """The injected trust store keyed by the CURRENT id over the test keypair."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    from farna.launcher import manifest as manifest_module
+
+    return {manifest_module._KEY_ID_CURRENT: Ed25519PublicKey.from_public_bytes(bytes.fromhex(_BUNDLE_TEST_PUBLIC_KEY_HEX))}
+
+
+def _import_recovery_module() -> Any:
+    """Import ``scripts.publish_bundle_release`` for an in-process (trust-store-injecting) test."""
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    import scripts.publish_bundle_release as recovery
+
+    return recovery
+
+
+def _recording_run(calls: list[list[str]], *, release_exists: bool, fixtures: Path) -> Any:
+    """A ``run`` stub that answers the git/gh calls ``publish`` makes."""
+
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(list(command))
+        if command[:3] == ["git", "ls-remote", "--tags"]:
+            tags = (("b" * 40, "v0.4.7"), ("c" * 40, "v0.4.7-rc1"), ("d" * 40, "v0.4.7-rc2"), ("e" * 40, "v0.4.6"))
+            stdout = "".join(f"{sha}\trefs/tags/{tag}\n" for sha, tag in tags)
+            return subprocess.CompletedProcess(command, 0, stdout, "")
+        if command[:2] == ["gh", "api"]:
+            if release_exists:
+                return subprocess.CompletedProcess(command, 0, "", "")
+            return subprocess.CompletedProcess(command, 1, "", "gh: Not Found (HTTP 404)")
+        if command[:3] == ["gh", "release", "download"]:
+            dest = Path(command[command.index("--dir") + 1])
+            for item in fixtures.iterdir():
+                shutil.copy(item, dest / item.name)
+            return subprocess.CompletedProcess(command, 0, "", "")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    return run
+
+
 def test_bundle_recovery_resolves_the_promoted_rc_and_ga_refs(tmp_path: Path) -> None:
     bin_dir, calls = _stub_toolchain(tmp_path)
     env = _env_with_stubs(bin_dir, calls)
@@ -5914,29 +5977,55 @@ def test_bundle_recovery_resolves_the_promoted_rc_and_ga_refs(tmp_path: Path) ->
     assert "-f publish_release=true" in result.stdout
 
 
-@pytest.mark.posix_only
 def test_bundle_recovery_verifies_an_existing_release_without_dispatching_a_rebuild(tmp_path: Path) -> None:
-    bin_dir, calls = _stub_toolchain(tmp_path)
+    recovery = _import_recovery_module()
     fixtures, _ = _write_bundle_release_fixtures(tmp_path)
-    env = _env_with_stubs(bin_dir, calls)
-    env["GH_RELEASE_STATE"] = "exists"
-    env["GH_FIXTURES"] = str(fixtures)
+    calls: list[list[str]] = []
 
-    result = subprocess.run(  # noqa: S603 - test-owned stub PATH and repository-owned script
-        [sys.executable, str(BUNDLE_RECOVERY_SCRIPT), "--version", "0.4.7"],
-        check=False,
-        cwd=REPO_ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=300,
+    result = recovery.publish(
+        "0.4.7",
+        repo="farnalabs/farna-control",
+        workflow_ref="main",
+        rc_tag=None,
+        ref=None,
+        runner_image_ref=None,
+        dry_run=False,
+        wait=False,
+        run=_recording_run(calls, release_exists=True, fixtures=fixtures),
+        trust_store=_bundle_test_trust_store(),
     )
 
-    assert result.returncode == 0, result.stderr
-    assert "idempotent: bundle-v0.4.7 is published" in result.stdout
-    invocation = calls.read_text(encoding="utf-8")
-    assert "workflow run" not in invocation
-    assert "attestation verify" in invocation
+    assert result == 0
+    assert not any(call[:2] == ["gh", "workflow"] for call in calls), "an existing release must never be rebuilt or re-dispatched"
+    assert any(call[:2] == ["gh", "attestation"] for call in calls)
+
+
+def test_bundle_recovery_rejects_a_manifest_whose_signature_does_not_match(tmp_path: Path) -> None:
+    """A valid-but-unsigned edit must be refused: proves the signature is checked.
+
+    Without signature verification the tampered body (same release and artifact
+    digest, only ``generated_at`` changed) would pass, so this test fails if the
+    trust-store verification is ever dropped.
+    """
+    recovery = _import_recovery_module()
+    fixtures, _ = _write_bundle_release_fixtures(tmp_path)
+    tampered = json.loads((fixtures / "RELEASE_MANIFEST.json").read_text(encoding="utf-8"))
+    tampered["generated_at"] = "e" * 40
+    (fixtures / "RELEASE_MANIFEST.json").write_text(json.dumps(tampered, indent=2, sort_keys=True), encoding="utf-8")
+
+    with pytest.raises(recovery.BundleStateError, match="does not verify"):
+        recovery.publish(
+            "0.4.7",
+            repo="farnalabs/farna-control",
+            workflow_ref="main",
+            rc_tag=None,
+            ref=None,
+            runner_image_ref=None,
+            dry_run=False,
+            wait=False,
+            run=_recording_run([], release_exists=True, fixtures=fixtures),
+            trust_store=_bundle_test_trust_store(),
+        )
 
 
 @pytest.mark.posix_only

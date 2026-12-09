@@ -19,9 +19,11 @@ digest the bundle must bake in, and then:
 The IDEMPOTENT path is the point: a second run of this command never rebuilds a
 published bundle and never overwrites it.
 
-Run from a clone of the repository with ``gh`` authenticated::
+Run from a clone of the repository with ``gh`` authenticated, under the
+backend environment (the verify path needs the checked-in trust store,
+``farna.launcher.manifest``, whose ed25519 check uses ``cryptography``)::
 
-    python3 scripts/publish_bundle_release.py --version 0.4.7
+    uv run --project backend python scripts/publish_bundle_release.py --version 0.4.7
 
 Add ``--dry-run`` to print the resolved refs and the dispatch command without
 touching GitHub.
@@ -38,10 +40,18 @@ import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
+
+# The trust-store implementation lives in the backend package. Add its source
+# root so the verify path can import it from an uninstalled clone; the dispatch
+# and dry-run paths never need it.
+_BACKEND_SRC = _REPO_ROOT / "backend" / "src"
+if _BACKEND_SRC.is_dir() and str(_BACKEND_SRC) not in sys.path:
+    sys.path.insert(0, str(_BACKEND_SRC))
 
 from scripts.bundle_release_state import (
     RUNNER_IMAGE_REPOSITORY,
@@ -95,12 +105,28 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _load_manifest_module() -> Any:
+    """Import the ONE trust-store implementation (``farna.launcher.manifest``).
+
+    Imported lazily so the dispatch/dry-run paths, which need only ``gh``, still
+    run under a plain interpreter. The verify path needs the backend environment
+    (ed25519 is not in the standard library); if it is unavailable, fail with the
+    exact command that supplies it rather than a bare ImportError.
+    """
+    try:
+        from farna.launcher import manifest as manifest_module
+    except ImportError as exc:  # pragma: no cover - exercised only outside the backend env
+        raise BundleStateError("the verify path needs the backend environment (ed25519 via cryptography). Run it under the project venv, e.g. `uv run --project backend python scripts/publish_bundle_release.py --version <X.Y.Z>`.") from exc
+    return manifest_module
+
+
 def verify_published_bundle(
     repo: str,
     version: str,
     run: RunCommand,
     *,
     workdir: Path,
+    trust_store: dict[str, Any] | None = None,
 ) -> None:
     """Verify the published bundle-v<version> release without rebuilding it."""
     validate_version(version)
@@ -123,7 +149,8 @@ def verify_published_bundle(
     tarball = dest / tarball_name
     sums = dest / "SHA256SUMS"
     manifest_path = dest / "RELEASE_MANIFEST.json"
-    for required in (tarball, sums, manifest_path):
+    signature_path = dest / "RELEASE_MANIFEST.json.sig"
+    for required in (tarball, sums, manifest_path, signature_path):
         if not required.is_file():
             raise BundleStateError(f"{tag} is missing required asset {required.name}")
 
@@ -137,7 +164,23 @@ def verify_published_bundle(
     if expected is None or expected != actual:
         raise BundleStateError(f"{tarball_name} on {tag} does not match its SHA256SUMS entry")
 
-    body = json.loads(manifest_path.read_text(encoding="utf-8"))
+    # The SIGNED manifest verifies under the checked-in trust store. This is the
+    # SAME verification the workflow's verify-published-release job runs
+    # (farna.launcher.manifest), never a second implementation: the published
+    # signature is verified against the provisioned public key and the key-id is
+    # the current one. The signature is checked BEFORE the manifest body is
+    # trusted, exactly as on the cut path.
+    manifest = _load_manifest_module()
+    payload = manifest_path.read_bytes()
+    try:
+        signature = manifest.read_signature_file(signature_path)
+        key_id = manifest.verify_signature(payload, signature, trust_store=trust_store)
+    except manifest.ManifestSecurityError as exc:
+        raise BundleStateError(f"{tag} signed manifest does not verify: {exc}") from exc
+    if key_id != manifest._KEY_ID_CURRENT:
+        raise BundleStateError(f"{tag} signed manifest is under {key_id!r}, expected {manifest._KEY_ID_CURRENT!r}")
+
+    body = json.loads(payload)
     if body.get("release") != tag:
         raise BundleStateError(f"published manifest release is {body.get('release')!r}, not {tag}")
     entry = next((item for item in body.get("artifacts", []) if item.get("name") == tarball_name), None)
@@ -219,6 +262,7 @@ def publish(
     dry_run: bool,
     wait: bool,
     run: RunCommand = _default_run,
+    trust_store: dict[str, Any] | None = None,
 ) -> int:
     refs = resolve_release_refs(version, ls_remote_tags(run), rc_tag=rc_tag, ref=ref)
 
@@ -232,7 +276,7 @@ def publish(
         # resolves an image digest or rebuilds anything.
         print(f"bundle-v{version} already exists; verifying the published assets instead of rebuilding.", file=sys.stderr)
         with tempfile.TemporaryDirectory(prefix="bundle-recovery-") as tmp:
-            verify_published_bundle(repo, version, run, workdir=Path(tmp))
+            verify_published_bundle(repo, version, run, workdir=Path(tmp), trust_store=trust_store)
         print(f"idempotent: bundle-v{version} is published and its assets verify; no rebuild dispatched.")
         return 0
 

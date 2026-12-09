@@ -121,6 +121,7 @@ jobs:
           persist-credentials: false
 
       - name: Detect bundle-v<version> before building
+        id: detect
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}

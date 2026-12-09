@@ -188,8 +188,10 @@ Promotion now publishes the single-install bundle, so a normal release cannot re
 If a promoted version is missing its bundle release, publish it **without cutting a new RC**. The recovery is `bundle-release.yml` dispatched directly. The script resolves the version's validated RC tag and GA tag from origin and the pinned runner-opencode digest from the GA image, then either verifies the published release or dispatches the build:
 
 ```bash
-# From a clone with `gh` authenticated. Resolves RC + GA refs and the runner pin.
-python3 scripts/publish_bundle_release.py --version 0.4.7
+# From a clone with `gh` authenticated, under the backend environment (the
+# verify path needs the checked-in trust store, farna.launcher.manifest).
+# Resolves RC + GA refs and the runner pin.
+uv run --project backend python scripts/publish_bundle_release.py --version 0.4.7
 ```
 
 Equivalent raw command, if you prefer to pass every input yourself:

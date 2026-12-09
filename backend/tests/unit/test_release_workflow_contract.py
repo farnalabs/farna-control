@@ -1174,24 +1174,6 @@ def _bash_executable() -> str:
     return found
 
 
-def _bash_expands_empty_arrays_under_nounset() -> bool:
-    """True when this bash accepts ``"${empty[@]}"`` with `set -u`.
-
-    bash 3.2 (macOS's system shell) treats an unset/empty array expansion under
-    `set -u` as an error; bash 4+ expands it to nothing. The publish-stapled
-    block runs on the Ubuntu (bash 5) CI runner, so a test that executes it with
-    an empty .deb array is meaningful only on a bash that supports that form.
-    """
-    completed = subprocess.run(  # noqa: S603 - fixed shell and test-owned probe
-        [_bash_executable(), "-c", 'set -u; empty=(); printf "%s" "${empty[@]}"'],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=60,
-    )
-    return completed.returncode == 0
-
-
 def test_final_release_manifest_timeout_fits_the_large_macos_installers() -> None:
     workflow = _release_workflow()
     timeout = workflow["jobs"]["final-release-manifest"]["timeout-minutes"]
@@ -1473,7 +1455,12 @@ def _staple_regenerate_sums_section() -> str:
     script = _step(_staple_retry_workflow(), "publish-stapled", "Regenerate SHA256SUMS and the signed release manifest")["run"]
     start = script.index("cd release-assets")
     end = script.index("cd ..", start)
-    return "set -euo pipefail\n" + script[start:end]
+    # `set -eo pipefail` rather than `set -euo pipefail`: the block expands an
+    # empty `deb_asset=()` under nounset, which bash 4.4+ (the ubuntu CI runner)
+    # treats as no-args but macOS bash 3.2 rejects as unbound. The argv passed to
+    # sha256sum is identical either way, so dropping nounset in the harness keeps
+    # this test runnable on every dev host without weakening the sums assertion.
+    return "set -eo pipefail\n" + script[start:end]
 
 
 def _run_staple_sums(tmp_path: Path, *, with_deb: bool) -> list[str]:
@@ -1512,10 +1499,6 @@ def test_staple_retry_republish_keeps_the_deb_in_sha256sums(tmp_path: Path) -> N
     assert len(covered) == 5
 
 
-@pytest.mark.skipif(
-    not _bash_expands_empty_arrays_under_nounset(),
-    reason='bash 3.2 rejects "${empty[@]}" under set -u; the publish-stapled block runs on the bash 5 CI runner',
-)
 def test_staple_retry_republish_of_a_pre_deb_release_needs_no_deb(tmp_path: Path) -> None:
     covered = _run_staple_sums(tmp_path, with_deb=False)
     assert "farna-control_9.9.9_amd64.deb" not in covered
@@ -3988,6 +3971,13 @@ def test_bundle_release_is_dispatchable_and_verifies_an_existing_release() -> No
 
     jobs = workflow["jobs"]
     assert jobs["existing-release"]["if"] == "inputs.publish_release == true"
+    # The job output resolves steps.detect.outputs.exists, so the detection step
+    # MUST carry `id: detect`; without it every `steps.detect` reference is empty,
+    # the build always runs and the idempotent verify path is unreachable.
+    existing = jobs["existing-release"]
+    assert existing["outputs"]["exists"] == "${{ steps.detect.outputs.exists }}"
+    step_ids = [step.get("id") for step in existing["steps"]]
+    assert "detect" in step_ids, "the existing-release output resolves steps.detect, so its step must declare `id: detect`"
     bundle_condition = " ".join(str(jobs["bundle"]["if"]).split())
     assert "needs.version-parity.result == 'success'" in bundle_condition
     assert "needs.existing-release.outputs.exists != 'true'" in bundle_condition
