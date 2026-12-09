@@ -557,30 +557,6 @@
       "entry": "docs/product-map/observability/observability.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "oidc-integration-01": {
-      "entry": "docs/product-map/auth/oidc-integration.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "oidc-integration-02": {
-      "entry": "docs/product-map/auth/oidc-integration.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "oidc-integration-03": {
-      "entry": "docs/product-map/auth/oidc-integration.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "oidc-integration-04": {
-      "entry": "docs/product-map/auth/oidc-integration.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "oidc-integration-05": {
-      "entry": "docs/product-map/auth/oidc-integration.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "oidc-integration-06": {
-      "entry": "docs/product-map/auth/oidc-integration.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "org-entity-01": {
       "entry": "docs/product-map/teams/org-entity.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"

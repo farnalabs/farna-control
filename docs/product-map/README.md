@@ -1473,6 +1473,17 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 > `/verify`, untested anonymous `GET /publishers`, unpinned pagination and
 > download materialisation). `_ORPHANED_BDD_FEATURES` stays empty.
 
+> **Closed this walk (2026-12-09):** bound `feat-core-oidc-integration`'s six
+> behaviours (`auth/oidc-integration.md`) that were ticked but frozen as
+> unbound. Each now names its existing proving tests in
+> `backend/tests/unit/auth/test_oidc_verify.py` (discovery/JWKS fetch and cache,
+> 1-hour TTL expiry, signature verification, issuer/audience/expiry claims, the
+> `alg` allowlist and malformed-JWK refusal, and the callback token exchange)
+> plus the registered `auth/sso_oidc.feature` for the callback leg. The six
+> `entries` are removed from the shrink-only baseline, so the entry's derived
+> status moves from `partial` to `covered`; the in-memory JWKS cache gap is
+> unchanged. `_ORPHANED_BDD_FEATURES` stays empty.
+
 ### Admin
 - [feat-product-analytics](admin/product-analytics.md) => PRD N/A
 - [feat-plugins](admin/plugins.md) => PRD N/A
