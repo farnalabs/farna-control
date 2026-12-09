@@ -120,6 +120,56 @@ def _load_manifest_module() -> Any:
     return manifest_module
 
 
+def _download_published_assets(repo: str, tag: str, dest: Path, tarball_name: str, run: RunCommand) -> None:
+    """Download the release's bundle assets into ``dest``, failing closed."""
+    patterns: list[str] = []
+    for pattern in (tarball_name, *_MANIFEST_ASSETS):
+        patterns.extend(["--pattern", pattern])
+    download = run(
+        ["gh", "release", "download", tag, "--repo", repo, "--dir", str(dest), "--clobber", *patterns],
+        capture_output=True,
+        text=True,
+    )
+    if download.returncode != 0:
+        raise BundleStateError(f"could not download {tag} assets: {download.stderr.strip()}")
+
+
+def _require_published_assets(tag: str, *assets: Path) -> None:
+    """Fail closed unless every required published asset is present."""
+    for required in assets:
+        if not required.is_file():
+            raise BundleStateError(f"{tag} is missing required asset {required.name}")
+
+
+def _expected_tarball_digest(sums: Path, tarball_name: str) -> str | None:
+    """Return the tarball's digest from SHA256SUMS, or None when it is not covered."""
+    for line in sums.read_text(encoding="utf-8").splitlines():
+        digest, _, name = line.partition("  ")
+        if name.strip() == tarball_name:
+            return digest
+    return None
+
+
+def _verify_manifest_body(body: dict[str, Any], tag: str, tarball_name: str, actual: str) -> None:
+    """Fail closed unless the already signature-verified body covers the tarball."""
+    if body.get("release") != tag:
+        raise BundleStateError(f"published manifest release is {body.get('release')!r}, not {tag}")
+    entry = next((item for item in body.get("artifacts", []) if item.get("name") == tarball_name), None)
+    if entry is None or entry.get("sha256") != actual:
+        raise BundleStateError(f"published signed manifest does not cover {tarball_name} with its published digest")
+
+
+def _verify_attestation(repo: str, tarball: Path, tarball_name: str, run: RunCommand) -> None:
+    """Fail closed unless the published tarball has a verifiable provenance attestation."""
+    attestation = run(
+        ["gh", "attestation", "verify", str(tarball), "--repo", repo],
+        capture_output=True,
+        text=True,
+    )
+    if attestation.returncode != 0:
+        raise BundleStateError(f"no verifiable build-provenance attestation for {tarball_name}: {attestation.stderr.strip()}")
+
+
 def verify_published_bundle(
     repo: str,
     version: str,
@@ -135,31 +185,15 @@ def verify_published_bundle(
     dest = workdir / "published-bundle"
     dest.mkdir(parents=True, exist_ok=True)
 
-    patterns: list[str] = []
-    for pattern in (tarball_name, *_MANIFEST_ASSETS):
-        patterns.extend(["--pattern", pattern])
-    download = run(
-        ["gh", "release", "download", tag, "--repo", repo, "--dir", str(dest), "--clobber", *patterns],
-        capture_output=True,
-        text=True,
-    )
-    if download.returncode != 0:
-        raise BundleStateError(f"could not download {tag} assets: {download.stderr.strip()}")
+    _download_published_assets(repo, tag, dest, tarball_name, run)
 
     tarball = dest / tarball_name
     sums = dest / "SHA256SUMS"
     manifest_path = dest / "RELEASE_MANIFEST.json"
     signature_path = dest / "RELEASE_MANIFEST.json.sig"
-    for required in (tarball, sums, manifest_path, signature_path):
-        if not required.is_file():
-            raise BundleStateError(f"{tag} is missing required asset {required.name}")
+    _require_published_assets(tag, tarball, sums, manifest_path, signature_path)
 
-    expected: str | None = None
-    for line in sums.read_text(encoding="utf-8").splitlines():
-        digest, _, name = line.partition("  ")
-        if name.strip() == tarball_name:
-            expected = digest
-            break
+    expected = _expected_tarball_digest(sums, tarball_name)
     actual = _sha256(tarball)
     if expected is None or expected != actual:
         raise BundleStateError(f"{tarball_name} on {tag} does not match its SHA256SUMS entry")
@@ -181,19 +215,8 @@ def verify_published_bundle(
         raise BundleStateError(f"{tag} signed manifest is under {key_id!r}, expected {manifest._KEY_ID_CURRENT!r}")
 
     body = json.loads(payload)
-    if body.get("release") != tag:
-        raise BundleStateError(f"published manifest release is {body.get('release')!r}, not {tag}")
-    entry = next((item for item in body.get("artifacts", []) if item.get("name") == tarball_name), None)
-    if entry is None or entry.get("sha256") != actual:
-        raise BundleStateError(f"published signed manifest does not cover {tarball_name} with its published digest")
-
-    attestation = run(
-        ["gh", "attestation", "verify", str(tarball), "--repo", repo],
-        capture_output=True,
-        text=True,
-    )
-    if attestation.returncode != 0:
-        raise BundleStateError(f"no verifiable build-provenance attestation for {tarball_name}: {attestation.stderr.strip()}")
+    _verify_manifest_body(body, tag, tarball_name, actual)
+    _verify_attestation(repo, tarball, tarball_name, run)
 
 
 def build_dispatch_command(repo: str, workflow_ref: str, refs: ReleaseRefs, runner_image_ref: str) -> list[str]:
