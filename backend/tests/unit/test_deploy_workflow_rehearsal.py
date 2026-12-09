@@ -5883,7 +5883,7 @@ def _write_bundle_release_fixtures(tmp_path: Path, version: str = "0.4.7") -> tu
         "artifacts": [{"name": tarball_name, "sha256": digest, "version": version}],
     }
     (fixtures / "RELEASE_MANIFEST.json").write_text(json.dumps(manifest), encoding="utf-8")
-    (fixtures / "RELEASE_MANIFEST.json.sig").write_text('{"key_id": "modulo-2026-a", "signature": "00"}', encoding="utf-8")
+    (fixtures / "RELEASE_MANIFEST.json.sig").write_text('{"key_id": "farna-control-2026-a", "signature": "00"}', encoding="utf-8")
     return fixtures, tarball_name
 
 

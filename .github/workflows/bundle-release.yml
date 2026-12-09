@@ -212,6 +212,11 @@ jobs:
           persist-credentials: false
 
       - name: Resolve pinned versions (scripts/bundle-versions.env)
+        env:
+          # Sonar githubactions:S7630 - never interpolate a caller-supplied
+          # input directly into a run: script; pass it through the environment
+          # and read it as a quoted shell variable instead.
+          VERSION_INPUT: ${{ inputs.version }}
         run: |
           set -euo pipefail
           source scripts/bundle-versions.env
@@ -221,7 +226,7 @@ jobs:
              *) echo "::error::unsupported matrix arch: ${{ matrix.arch }}" >&2; exit 1 ;;
            esac
 
-          VERSION_NUM="${{ inputs.version }}"
+          VERSION_NUM="$VERSION_INPUT"
           {
             echo "ARCH=${{ matrix.arch }}"
             echo "VERSION_NUM=${VERSION_NUM}"
