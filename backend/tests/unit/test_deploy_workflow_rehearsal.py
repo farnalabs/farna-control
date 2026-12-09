@@ -2924,9 +2924,22 @@ case "${1:-}" in
     case "${2:-}" in
       list)
         if [[ "$*" == *"--state open"* ]]; then
-          [[ "${SCENARIO}" == valid ]] && printf '\\n' || printf '42\\n'
+          case "${SCENARIO}" in
+            valid|merged-retry|closed-unmerged) printf '\\n' ;;
+            *) printf '42\\n' ;;
+          esac
         else
-          printf '\\n'
+          case "${SCENARIO}" in
+            merged-retry)
+              printf '[{"number":42,"state":"MERGED","mergedAt":"2026-01-01T00:00:00Z","mergeCommit":{"oid":"%s"},"headRefOid":"%s","headRefName":"release/promote-1.2.3","baseRefName":"main"}]\\n' "$SQUASH_SHA" "$(branch_sha)"
+              ;;
+            closed-unmerged)
+              printf '[{"number":42,"state":"CLOSED","mergedAt":null,"mergeCommit":null,"headRefOid":"%s","headRefName":"release/promote-1.2.3","baseRefName":"main"}]\\n' "$(branch_sha)"
+              ;;
+            *)
+              printf '[]\\n'
+              ;;
+          esac
         fi
         ;;
       view)
@@ -2957,7 +2970,7 @@ case "${1:-}" in
             '"headRefOid":"'"$current_sha"'","mergeCommit":{"oid":"'"$merged"'"}}'
         fi
         ;;
-      create) printf 'https://github.example/pull/42\\n' ;;
+      create) printf 'pr-create\\n' >> "$HARNESS_DIR/pr-create-markers"; printf 'https://github.example/pull/42\\n' ;;
     esac
     ;;
    api) branch_sha ;;
@@ -3166,6 +3179,15 @@ exec /usr/bin/python3 "$@"
         env["PR_SHA"] = rc_sha
     if scenario == "mismatch":
         env["PR_SHA"] = rc_sha
+    if scenario == "merged-retry":
+        # Model the squash merge a timed-out promote PR produced: a new
+        # single-parent commit on main carrying the metadata tree, so the merge
+        # commit itself is the validated tree plus CHANGELOG.md only.
+        tree = _git(root, "rev-parse", f"{env['BRANCH_SHA']}^{{tree}}")
+        squash = _git(root, "commit-tree", tree, "-p", rc_sha, "-m", "changelog: v1.2.3 (#42)")
+        _git(root, "push", "origin", f"{squash}:refs/heads/main")
+        _git(root, "update-ref", "refs/heads/main", squash)
+        env["SQUASH_SHA"] = squash
     if ci_sha is not None:
         env["CI_SHA"] = ci_sha
     (root / "scripts").mkdir()
@@ -3445,6 +3467,48 @@ def test_release_promote_rejects_old_ci_head(tmp_path: Path) -> None:
     output = result.stderr + result.stdout
     assert result.returncode != 0
     assert "did not succeed for exact promote PR head" in output
+
+
+@pytest.mark.posix_only
+def test_release_promote_retries_after_its_metadata_pr_merged(tmp_path: Path) -> None:
+    """FAR-3100: a re-dispatch after the metadata PR merged continues from tagging.
+
+    A promote that times out waiting for its own metadata PR leaves a MERGED PR
+    behind. The old guard treated that as a closed duplicate and refused, so a
+    validated RC could never be promoted. The retry proves the merged commit is
+    the validated tree plus CHANGELOG.md only and tags GA at it.
+    """
+    result, root, rc_sha, _pr_sha, env = _promote_harness(tmp_path, scenario="merged-retry")
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert "already merged; the metadata stage passed" in result.stdout
+
+    squash_sha = env["SQUASH_SHA"]
+    ga_sha = _git(root, "rev-parse", "v1.2.3^{commit}")
+    # The GA tag is the validated tree plus CHANGELOG.md only, created at the
+    # merged metadata commit the retry resolved - never at main's later commits.
+    assert ga_sha == squash_sha
+    assert _git(root, "rev-parse", f"{ga_sha}^") == rc_sha
+    assert _git(root, "diff", "--name-only", rc_sha, ga_sha) == "CHANGELOG.md"
+    outputs = dict(line.split("=", 1) for line in (root / "github-output.txt").read_text(encoding="utf-8").splitlines())
+    assert outputs["ga_tag"] == "v1.2.3"
+    assert outputs["promote_sha"] == ga_sha
+    # The retry never creates a duplicate PR and re-establishes the freeze at
+    # the tag it published.
+    assert not (tmp_path / "pr-create-markers").exists()
+    assert _git(root, "ls-remote", "origin", "refs/heads/release-freeze").split()[0] == ga_sha
+
+
+@pytest.mark.posix_only
+def test_release_promote_still_refuses_a_closed_unmerged_pr(tmp_path: Path) -> None:
+    """FAR-3100: a PR closed WITHOUT merging keeps the duplicate guard."""
+    result, root, _rc_sha, _pr_sha, _env = _promote_harness(tmp_path, scenario="closed-unmerged")
+    output = result.stderr + result.stdout
+    assert result.returncode != 0
+    assert "closed without merging" in output
+    assert "refusing to create a duplicate" in output
+    # Nothing was tagged.
+    assert not _git(root, "tag", "--list", "v1.2.3")
+    assert not _git(root, "ls-remote", "origin", "refs/tags/v1.2.3")
 
 
 @pytest.mark.posix_only

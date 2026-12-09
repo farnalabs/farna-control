@@ -2858,15 +2858,107 @@ jobs:
           if [ -z "$PREV" ]; then
             PREV="$(git rev-list --max-parents=0 "$RC_SHA" | tail -n1)"
           fi
+           RETRY_MERGED="false"
            PR_NUMBER="$(gh pr list --repo "${GITHUB_REPOSITORY}" --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')"
            if [ -n "$PR_NUMBER" ]; then
              echo "Reusing existing promote PR #${PR_NUMBER} for ${VERSION}."
            else
-             CLOSED_PR="$(gh pr list --repo "${GITHUB_REPOSITORY}" --head "$BRANCH" --base main --state closed --json number --jq '.[0].number // empty')"
-             if [ -n "$CLOSED_PR" ]; then
-               echo "::error::Promote branch ${BRANCH} has a closed PR (#${CLOSED_PR}); refusing to create a duplicate."
+             # FAR-3100: a promote that timed out waiting for its own metadata
+             # PR to merge leaves a closed PR behind. GitHub reports a MERGED PR
+             # as state MERGED (never OPEN), so the open lookup above misses it
+             # and the old guard refused to continue - making a validated RC
+             # unpromotable. A MERGED metadata PR has already passed CI, review
+             # and the merge queue: continue from tagging at the commit that
+             # carries the validated tree plus CHANGELOG.md only. A PR closed
+             # WITHOUT merging is still refused.
+             CLOSED_PRS_JSON="$(gh pr list --repo "${GITHUB_REPOSITORY}" --head "$BRANCH" --base main --state closed \
+               --json number,state,mergedAt,mergeCommit,headRefOid,headRefName,baseRefName)" || {
+               echo "::error::Could not read closed promote PRs for ${BRANCH}; refusing to trust shared release state."
                exit 1
+             }
+             CLOSED_MERGED_JSON="$(jq -c '[.[] | select(.state == "MERGED")][0] // empty' <<<"$CLOSED_PRS_JSON")"
+             if [ -n "$CLOSED_MERGED_JSON" ]; then
+               CLOSED_PR="$(jq -r '.number' <<<"$CLOSED_MERGED_JSON")"
+               CLOSED_HEAD_REF="$(jq -r '.headRefName // empty' <<<"$CLOSED_MERGED_JSON")"
+               CLOSED_BASE_REF="$(jq -r '.baseRefName // empty' <<<"$CLOSED_MERGED_JSON")"
+               CLOSED_MERGED_AT="$(jq -r '.mergedAt // empty' <<<"$CLOSED_MERGED_JSON")"
+               CLOSED_MERGE_SHA="$(jq -r '.mergeCommit.oid // empty' <<<"$CLOSED_MERGED_JSON")"
+               CLOSED_HEAD_SHA="$(jq -r '.headRefOid // empty' <<<"$CLOSED_MERGED_JSON")"
+               if [ "$CLOSED_HEAD_REF" != "$BRANCH" ] || [ "$CLOSED_BASE_REF" != "main" ]; then
+                 echo "::error::Closed promote PR #${CLOSED_PR} is not the expected ${BRANCH}->main PR (head=${CLOSED_HEAD_REF}, base=${CLOSED_BASE_REF}); refusing to trust it as the metadata record."
+                 exit 1
+               fi
+               if [ -z "$CLOSED_MERGED_AT" ] || [ -z "$CLOSED_MERGE_SHA" ]; then
+                 echo "::error::Closed promote PR #${CLOSED_PR} is MERGED but carries no mergedAt/merge commit; refusing to publish."
+                 exit 1
+               fi
+               # The merge commit is on main; fetch it (and so the metadata
+               # commit it carries) before proving the tag tree.
+               git fetch origin main
+               if ! git cat-file -e "${CLOSED_MERGE_SHA}^{commit}" 2>/dev/null; then
+                 if ! git fetch origin "$CLOSED_MERGE_SHA" >/dev/null 2>&1; then
+                   echo "::notice::Could not fetch ${CLOSED_MERGE_SHA} by SHA; the main fetch should already carry it."
+                 fi
+               fi
+               if ! git cat-file -e "${CLOSED_MERGE_SHA}^{commit}" 2>/dev/null; then
+                 echo "::error::Could not fetch the merged promote commit ${CLOSED_MERGE_SHA}; refusing to publish."
+                 exit 1
+               fi
+               # Choose the commit the GA tag will carry. A squash or
+               # fast-forward merge makes the merge commit itself the
+               # release-metadata commit (one parent equal to the validated RC,
+               # CHANGELOG.md-only diff); a true merge commit (or a main that
+               # advanced past the RC) makes the PR head that metadata commit.
+               RETRY_TAG_SHA=""
+               MERGE_PARENT_COUNT="$(git rev-list --parents -n1 "$CLOSED_MERGE_SHA" | awk '{ print NF - 1 }')"
+               if [ "$MERGE_PARENT_COUNT" = "1" ] && [ "$(git rev-parse "${CLOSED_MERGE_SHA}^")" = "$RC_SHA" ] \
+                  && [ "$(git diff --name-only "$RC_SHA" "$CLOSED_MERGE_SHA")" = "CHANGELOG.md" ]; then
+                 RETRY_TAG_SHA="$CLOSED_MERGE_SHA"
+               elif [ -n "$CLOSED_HEAD_SHA" ]; then
+                 if ! git cat-file -e "${CLOSED_HEAD_SHA}^{commit}" 2>/dev/null; then
+                   if ! git fetch origin "$CLOSED_HEAD_SHA" >/dev/null 2>&1; then
+                     echo "::notice::Could not fetch ${CLOSED_HEAD_SHA} by SHA; the merge commit should already carry it."
+                   fi
+                 fi
+                 if ! git cat-file -e "${CLOSED_HEAD_SHA}^{commit}" 2>/dev/null; then
+                   echo "::error::The merged promote PR #${CLOSED_PR} head ${CLOSED_HEAD_SHA} is not reachable; refusing to publish."
+                   exit 1
+                 fi
+                 RETRY_TAG_SHA="$CLOSED_HEAD_SHA"
+               fi
+               if [ -z "$RETRY_TAG_SHA" ]; then
+                 echo "::error::Merged promote PR #${CLOSED_PR} carries no resolvable release-metadata commit; refusing to publish."
+                 exit 1
+               fi
+               # FAR-3090 contract: the GA tag must be the validated tree plus
+               # CHANGELOG.md only. Prove the tag target is a direct child of the
+               # validated RC and differs only in CHANGELOG.md; the tag section
+               # below additionally proves the merge carried that exact blob.
+               if [ "$(git rev-parse "${RETRY_TAG_SHA}^")" != "$RC_SHA" ]; then
+                 echo "::error::Merged promote metadata commit ${RETRY_TAG_SHA} is not a direct child of the validated commit ${RC_SHA}; refusing to publish a GA tag that is not the validated tree plus release metadata."
+                 exit 1
+               fi
+               if git diff --quiet "${RC_SHA}..${RETRY_TAG_SHA}" -- CHANGELOG.md; then
+                 echo "::error::Merged promote metadata commit ${RETRY_TAG_SHA} contains no CHANGELOG.md release metadata diff from ${RC_SHA}; refusing to publish."
+                 exit 1
+               fi
+               RETRY_METADATA_FILES="$(git diff --name-only "$RC_SHA" "$RETRY_TAG_SHA")"
+               if [ "$RETRY_METADATA_FILES" != "CHANGELOG.md" ]; then
+                 echo "::error::Merged promote metadata commit ${RETRY_TAG_SHA} changes more than CHANGELOG.md from the validated commit ${RC_SHA} (changed: ${RETRY_METADATA_FILES:-none}); refusing to publish."
+                 exit 1
+               fi
+               METADATA_SHA="$RETRY_TAG_SHA"
+               MERGED_SHA="$CLOSED_MERGE_SHA"
+               RETRY_MERGED="true"
+               echo "::notice::Promote PR #${CLOSED_PR} already merged; the metadata stage passed. Continuing from tagging: GA tag ${GA_TAG} will be created at ${METADATA_SHA} (validated ${RC_SHA} plus CHANGELOG.md only)."
+             else
+               CLOSED_UNMERGED_PR="$(jq -r '[.[] | select(.state == "CLOSED")][0].number // empty' <<<"$CLOSED_PRS_JSON")"
+               if [ -n "$CLOSED_UNMERGED_PR" ]; then
+                 echo "::error::Promote branch ${BRANCH} has a closed PR (#${CLOSED_UNMERGED_PR}) that was closed without merging; refusing to create a duplicate. Re-open it, or delete the branch, then re-dispatch."
+                 exit 1
+               fi
              fi
+             if [ "$RETRY_MERGED" != "true" ]; then
               git checkout -B "$BRANCH" "$RC_SHA"
               EXPECTED_CHANGELOG="$(mktemp)"
               python3 scripts/generate_changelog.py \
@@ -2910,8 +3002,13 @@ jobs:
                --title "chore(release): promote ${GA_TAG}" \
                --body "Promote ${LATEST_RC} to ${GA_TAG}. This release metadata PR must pass normal CI, review, and merge-queue gates before GA publication and freeze lift.")"
              PR_NUMBER="${PR_NUMBER##*/}"
+             fi
            fi
 
+          # FAR-3100: the merged-retry path has already passed the metadata PR's
+          # CI, review and merge-queue gates, so it skips the PR drive and wait
+          # below and goes straight to the tagging section.
+          if [ "$RETRY_MERGED" != "true" ]; then
            # A reused PR is shared state. Prove that it is still the expected
            # release branch, is based on this exact validated RC, and contains
            # the release metadata change before asking any gate to run.
@@ -3051,6 +3148,7 @@ jobs:
           if [ -z "$MERGED_SHA" ]; then
             echo "::error::Timed out waiting for promote PR #${PR_NUMBER} to merge through CI, review, and merge queue."
             exit 1
+          fi
           fi
 
           # FAR-3090: the protected merge proves the release metadata landed on
