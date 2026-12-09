@@ -103,6 +103,41 @@ def _session_with_results(results: list[MagicMock]) -> AsyncMock:
     return session
 
 
+def _count_result(value: int) -> MagicMock:
+    """A ``select(func.count())`` result whose ``scalar_one`` is *value*."""
+    result = MagicMock()
+    result.scalar_one = MagicMock(return_value=value)
+    return result
+
+
+def _env_profile_present_result() -> MagicMock:
+    """A result for the runner-profile existence read (``.first()`` truthy)."""
+    result = MagicMock()
+    result.first = MagicMock(return_value=object())
+    return result
+
+
+def _creation_session(human_count: int) -> AsyncMock:
+    """A session whose execute sequence models a NEW-account seed (FAR-348).
+
+    Order inside ``seed_modulo_user``: the existing-account lookup, then the
+    human count (``_human_account_count``), then the bundled-runner-profile
+    existence read (skipped so no extra ``add`` happens).
+    """
+    session = _mock_session()
+    queue = [
+        _result(scalar_one_or_none=None),
+        _count_result(human_count),
+        _env_profile_present_result(),
+    ]
+
+    async def _execute(*_a: object, **_kw: object) -> MagicMock:
+        return queue.pop(0) if len(queue) > 1 else queue[0]
+
+    session.execute = AsyncMock(side_effect=_execute)
+    return session
+
+
 def _patch_db_seams(monkeypatch: pytest.MonkeyPatch, session: AsyncMock) -> None:
     """Patch the engine/factory seams the API boot wrapper resolves lazily."""
     engine = MagicMock()
@@ -219,6 +254,117 @@ async def test_seed_modulo_user_bcrypt_hash_passthrough() -> None:
     await seed_modulo_user(session, org, f"user@example.com:{pw_hash}")
     added_account = session.add.call_args_list[0].args[0]
     assert added_account.password_hash == pw_hash
+
+
+# ---------------------------------------------------------------------------
+# First human account is the system admin (FAR-348)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_first_human_is_admin_and_system_admin_regardless_of_email(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Zero existing humans => the new account is org admin AND system admin.
+
+    ``operator@example.com`` is deliberately NOT a literal admin address: the
+    grant must come from "first human", never the email.
+    """
+    org = SimpleNamespace(id=uuid.uuid4())
+    session = _creation_session(human_count=0)
+    monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
+
+    await seed_modulo_user(session, org, "operator@example.com:secret1")
+
+    account = session.add.call_args_list[0].args[0]
+    membership = session.add.call_args_list[1].args[0]
+    assert account.is_system_admin is True
+    assert membership.role == "admin"
+
+
+@pytest.mark.anyio
+async def test_subsequent_human_is_runner_and_not_system_admin(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A human already exists => the legacy rule holds and no promotion happens."""
+    org = SimpleNamespace(id=uuid.uuid4())
+    session = _creation_session(human_count=1)
+    monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
+
+    await seed_modulo_user(session, org, "operator@example.com:secret1")
+
+    account = session.add.call_args_list[0].args[0]
+    membership = session.add.call_args_list[1].args[0]
+    assert account.is_system_admin is False
+    assert membership.role == "runner"
+
+
+@pytest.mark.anyio
+async def test_second_human_admin_email_is_admin_but_not_system_admin(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The legacy admin-email rule still applies to a subsequent human, without
+    granting system admin."""
+    org = SimpleNamespace(id=uuid.uuid4())
+    session = _creation_session(human_count=1)
+    monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
+
+    await seed_modulo_user(session, org, "admin@modulo.run:secret1")
+
+    account = session.add.call_args_list[0].args[0]
+    assert account.is_system_admin is False
+    assert session.add.call_args_list[1].args[0].role == "admin"
+
+
+@pytest.mark.anyio
+async def test_first_human_audit_records_the_system_admin_grant(
+    audit_append_spy: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The system-admin grant is recorded in the ``user_seeded`` payload."""
+    org = SimpleNamespace(id=uuid.uuid4())
+    session = _creation_session(human_count=0)
+    monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
+
+    await seed_modulo_user(session, org, "operator@example.com:secret1")
+
+    audit_append_spy.assert_awaited_once()
+    kwargs = audit_append_spy.await_args.kwargs
+    assert kwargs["event_type"] == "user_seeded"
+    payload = kwargs["payload_json"]
+    assert payload["role"] == "admin"
+    assert payload["is_system_admin"] is True
+
+
+@pytest.mark.anyio
+async def test_subsequent_human_audit_records_no_system_admin_grant(
+    audit_append_spy: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    org = SimpleNamespace(id=uuid.uuid4())
+    session = _creation_session(human_count=1)
+    monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
+
+    await seed_modulo_user(session, org, "operator@example.com:secret1")
+
+    payload = audit_append_spy.await_args.kwargs["payload_json"]
+    assert payload["is_system_admin"] is False
+
+
+@pytest.mark.anyio
+async def test_demo_account_is_never_system_admin(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The demo user is not created via ``seed_modulo_user`` and is forced off
+    the system-admin flag on every demo seed (FAR-348 exclusion)."""
+    from farna.db.seed_demo import _seed_demo_account
+
+    existing = SimpleNamespace(
+        email="demo@example.com",
+        display_name="Demo",
+        password_hash=None,
+        active=True,
+        is_system_admin=True,
+        must_change_password=False,
+    )
+    session = _mock_session(_result(scalar_one_or_none=existing))
+    monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
+
+    account = await _seed_demo_account(session, "demo@example.com", "secret1")
+
+    assert account.is_system_admin is False
 
 
 @pytest.mark.anyio
