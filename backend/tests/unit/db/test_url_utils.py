@@ -271,16 +271,16 @@ def test_derive_system_database_url_swaps_username(runtime_url: str, expected: s
 @pytest.mark.parametrize("role", [APP_ROLE, SYSTEM_ROLE, OWNER_ROLE])
 def test_derive_database_url_with_role_swaps_only_the_username(role: str) -> None:
     """The one helper both derivations use, for every role it is asked for."""
-    derived = derive_database_url_with_role("postgresql+asyncpg://someone:p@ss:word@db.internal:5432/modulo?sslmode=require", role)
-    assert derived == f"postgresql+asyncpg://{role}:p@ss:word@db.internal:5432/modulo?sslmode=require"
+    derived = derive_database_url_with_role("postgresql+asyncpg://someone:p@ss:word@db.internal:5432/example_db?sslmode=require", role)
+    assert derived == f"postgresql+asyncpg://{role}:p@ss:word@db.internal:5432/example_db?sslmode=require"
 
 
 @pytest.mark.parametrize(
     "runtime_url",
     [
-        "postgresql+asyncpg://db.internal:5432/modulo",  # no userinfo at all
-        "postgresql+asyncpg://modulo@db.internal:5432/modulo",  # no password
-        "postgresql+asyncpg://modulo:@db.internal:5432/modulo",  # explicitly empty password
+        "postgresql+asyncpg://db.internal:5432/example_db",  # no userinfo at all
+        "postgresql+asyncpg://example_db@db.internal:5432/example_db",  # no password
+        "postgresql+asyncpg://example_db:@db.internal:5432/example_db",  # explicitly empty password
     ],
 )
 def test_derive_database_url_with_role_returns_none_without_a_password(runtime_url: str) -> None:
