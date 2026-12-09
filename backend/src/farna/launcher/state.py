@@ -206,12 +206,13 @@ def reconcile_ports(state: LauncherState) -> LauncherState:
     api_port = find_free_port(state.api_port, exclude={postgres_port, redis_port})
     if (postgres_port, redis_port, api_port) == (state.postgres_port, state.redis_port, state.api_port):
         return state
-    return replace(
+    reconciled: LauncherState = replace(
         state,
         postgres_port=postgres_port,
         redis_port=redis_port,
         api_port=api_port,
     )
+    return reconciled
 
 
 def save_state(state: LauncherState, path: Path, hmac_key: bytes) -> None:
