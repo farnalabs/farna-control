@@ -64,7 +64,7 @@ export function suggestTierBackendMapping(
   current: TierBackendMapping | null | undefined,
   backendIds: readonly string[],
 ): TierBackendMapping {
-  const next: TierBackendMapping = { ...(current ?? {}) }
+  const next: TierBackendMapping = { ...current }
   const fallback = backendIds[0]
   if (!fallback) return next
   for (const tier of unboundReviewTiers(next)) {

@@ -252,7 +252,7 @@ const iconSvgs: Record<string, string> = {
 function iconSvg(name: string): string {
   // Own-property lookup only: a hostile icon value ("constructor", "__proto__",
   // "toString") must not resolve an inherited Object member into v-html.
-  return Object.prototype.hasOwnProperty.call(iconSvgs, name) ? (iconSvgs[name] ?? '') : ''
+  return Object.hasOwn(iconSvgs, name) ? iconSvgs[name] : ''
 }
 
 function categoryActions(cat: NodeCategory) {
