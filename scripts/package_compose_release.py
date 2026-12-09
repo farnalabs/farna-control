@@ -177,39 +177,46 @@ production stack on your own infrastructure with Docker Compose.
    ./init-env.sh
    ```
 
-2. **Create the first admin.** None of those generated secrets creates a login,
-   so until an account exists every sign-in answers `401` and a healthy stack
-   looks broken. Add this line to the `.env` that `init-env.sh` wrote (uncomment
-   it if it is already there) **before** starting the stack:
+   The default first-run flow creates the first administrator in the browser
+   (step 3). The shipped compose enables that screen with
+   `FARNA_CONTROL_FIRST_RUN_SETUP=1`, and it only accepts a browser on the local
+   machine or a private (RFC1918) address. For a **public or automated install**,
+   where the browser screen is unreachable, use the env-seed fallback instead:
+   uncomment and set this line in the `.env` that `init-env.sh` wrote **before**
+   starting the stack:
    ```
    FARNA_CONTROL_USERS=admin:<strong password>
    ```
-   Only an email of exactly `admin` (or the seeder's built-in first-party admin
-   address) is seeded with the admin role; any other address, for example
-   `admin@example.com`, is seeded as a runner with no admin rights. The plaintext
-   password is bcrypt-hashed at seed time. Once the stack is up, confirm the
-   login: `POST /api/v1/auth/login` must answer `200`; a `401` means no account
-   exists or the password is wrong:
+   The first human account on the instance - whether created in the browser in
+   step 3 or seeded here - becomes the organisation admin role AND the instance
+   system admin, whatever its email address. A later account keeps the legacy
+   rule (admin role for the literal `admin` address and the seeder's built-in
+   first-party admin address, otherwise runner). The plaintext password is
+   bcrypt-hashed at seed time. Confirm the env-seed login:
+   `POST /api/v1/auth/login` must answer `200`; a `401` means no account exists
+   or the password is wrong:
    ```bash
    curl -s -i -X POST http://localhost/api/v1/auth/login \\
      -H 'Content-Type: application/json' \\
      -d '{{"email":"admin","password":"<strong password>"}}'
    ```
-   Prefer to create the account after the stack is up instead? Run
-   `docker compose exec farna-control farna-control users add admin@example.com --admin`
-   (it prompts for the password).
 
-3. **Start the stack:**
+2. **Start the stack:**
    ```bash
    docker compose up -d
    ```
    *(equivalently: `docker compose -f docker-compose.prod.yml up -d`)*
 
-Then verify readiness:
-```bash
-curl -f http://localhost:80/healthz/ready
-```
-Once that returns 200, open [http://localhost](http://localhost).
+3. **Open the UI and create the first administrator.** Wait for readiness, then
+   open the UI:
+   ```bash
+   curl -f http://localhost:80/healthz/ready
+   ```
+   Once that returns `200`, open [http://localhost](http://localhost). On a fresh
+   install with no account yet, the UI routes to the first-run setup screen -
+   create the first administrator there. (If you used the `FARNA_CONTROL_USERS`
+   fallback in step 1, the account already exists, the setup screen does not
+   appear, and you sign in with that account instead.)
 
 > **Do not reuse these secrets for a real deployment without review.**
 > `init-env.sh` generates unique random values on the machine that runs it, but

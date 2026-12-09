@@ -9,7 +9,7 @@ while the Redis URL silently fell back to ``redis://localhost:6379/0``. A
 ``docker compose config`` parse cannot catch this class (it exited 0 on the
 broken file), so the contract is asserted structurally here.
 
-Four independent checks, each of which fails on the pre-fix file:
+Five independent checks, each of which fails on the pre-fix file:
 
 1. every env var the compose passes to the application is a name the app
    actually reads (a ``Settings`` env name, or - for the handful read straight
@@ -17,7 +17,10 @@ Four independent checks, each of which fails on the pre-fix file:
 2. every ``Settings`` field with NO default is satisfied by the compose;
 3. the compose's environment, resolved the way compose resolves it, actually
    constructs ``Settings`` - i.e. the deployment boots;
-4. ``.env.prod.example`` documents the two required secrets.
+4. ``.env.prod.example`` documents the two required secrets;
+5. the release enables browser first-run setup (``FARNA_CONTROL_FIRST_RUN_SETUP:
+   "1"``) so a fresh install can create the first administrator in the UI
+   (FAR-3081), with ``FARNA_CONTROL_USERS`` kept as the public/automated fallback.
 
 Run from ``backend/``: ``uv run pytest tests/architecture/test_prod_compose_env_contract.py``.
 """
@@ -266,6 +269,25 @@ def test_compose_environment_constructs_settings(monkeypatch: pytest.MonkeyPatch
     # boots and then fails on first credential use.
     assert len(base64.urlsafe_b64decode(settings.fernet_key)) == 32
     assert settings.redis_url == environment.get("REDIS_URL"), "REDIS_URL did not reach Settings.redis_url - the compose is passing a name Settings does not read, so the backend would silently use the localhost default (FAR-1506)"
+
+
+def test_prod_compose_enables_browser_first_run_setup():
+    """FAR-3081: the Compose release lets the operator create the first admin in the browser.
+
+    The first-run setup route is gated behind ``FARNA_CONTROL_FIRST_RUN_SETUP``
+    (FAR-3080) in addition to its loopback/private-client and same-origin checks,
+    so a fresh Compose install that leaves the flag at its default (off) has no
+    browser path to a login - the operator would need a hidden env seed. The
+    release bundle therefore turns the flag on; ``FARNA_CONTROL_USERS`` stays the
+    documented fallback for public or automated installs where the setup screen
+    is unreachable.
+    """
+    compose = _load_compose()
+    value = _app_environment(compose).get("FARNA_CONTROL_FIRST_RUN_SETUP")
+
+    assert value == "1", (
+        f'{_PROD_COMPOSE.relative_to(_REPO_ROOT)} must set FARNA_CONTROL_FIRST_RUN_SETUP: "1" on the {_APP_SERVICE} service so a fresh install can create the first administrator in the browser (FAR-3081); got {value!r}. Keep FARNA_CONTROL_USERS as the fallback for public/automated installs.'
+    )
 
 
 def test_env_example_documents_the_required_secrets():
