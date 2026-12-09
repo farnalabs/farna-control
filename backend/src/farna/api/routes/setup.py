@@ -17,12 +17,14 @@ Security posture (deliberately narrow):
 * The client gate accepts a loopback or RFC1918 private address only. A native
   install connects directly over loopback. The bundled all-in-one image serves
   the SPA through its own nginx, so the TCP peer is loopback AND the request
-  carries ``X-Forwarded-For``; nginx APPENDS the real remote address, so only the
-  LAST entry is trusted (an earlier entry is client-supplied and spoofable).
-  ``X-Real-IP`` is used only when it is the sole forwarded value. A non-loopback
-  peer is used directly and held to the same private/loopback rule. A public,
-  hostname or unresolved value is refused; the check fails CLOSED and turning the
-  flag on never weakens it.
+  carries ``X-Forwarded-For``; exactly ONE forwarded hop is accepted. A
+  multi-entry ``X-Forwarded-For`` chain (an upstream proxy, or a client-supplied
+  earlier entry) fails CLOSED rather than trusting any entry. ``X-Real-IP`` is
+  used only when it is the sole forwarded value, and when both headers are
+  present they must name the same single address. A non-loopback peer is used
+  directly and held to the same private/loopback rule. A public, hostname or
+  unresolved value is refused; the check fails CLOSED and turning the flag on
+  never weakens it.
 * Because the route is CSRF-exempt, a cross-site browser request is also
   refused: an ``Origin`` header must name an http loopback or RFC1918 origin
   (``localhost``, a loopback/private IP literal) and carry no userinfo, and when
@@ -187,28 +189,47 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client is not None else ""
 
 
-#: Headers a reverse proxy adds. ``X-Forwarded-For`` is the one nginx appends
-#: the real remote address to; ``X-Real-IP`` carries the same value.
+#: Headers a reverse proxy adds. ``X-Forwarded-For`` carries the single hop the
+#: bundled nginx appended; ``X-Real-IP`` carries the same value.
 _FORWARDING_HEADERS = ("x-forwarded-for", "x-real-ip", "forwarded")
 
 
-def _forwarded_client_ip(request: Request) -> str | None:
-    """The real remote address the bundled proxy appended, or ``None``.
+def _single_forwarded_address(value: str | None) -> str | None:
+    """Return the one address in ``value``, or ``None`` for a chain/empty value.
 
-    nginx builds ``X-Forwarded-For`` by APPENDING the address it accepted the
-    connection from, so the LAST entry is the real remote address. An earlier
-    entry is whatever the client sent and must never be used (a spoofable value
-    that would otherwise let a public caller claim a private address).
-    ``X-Real-IP`` is read only when it is the sole forwarded value. A forwarding
-    header with no concrete address answers ``None`` so the caller fails closed.
+    A single forwarded hop is accepted; a comma-separated chain (more than one
+    entry) is a multi-hop request and answers ``None`` so the caller fails
+    closed. An empty or whitespace-only value is also ``None``.
+    """
+    if not value:
+        return None
+    entries = [entry.strip() for entry in value.split(",")]
+    if len(entries) != 1 or not entries[0]:
+        return None
+    return entries[0]
+
+
+def _forwarded_client_ip(request: Request) -> str | None:
+    """The single forwarded client address, or ``None`` when it cannot be trusted.
+
+    Only ONE forwarded hop is accepted. The bundled nginx appends exactly one
+    address; a multi-entry ``X-Forwarded-For`` chain means something else is in
+    front of it (or the client prepended its own entry), so the chain fails
+    closed instead of trusting any entry. ``X-Real-IP`` is used only when it is
+    the sole forwarded value, and when both headers are present they must name
+    the same single address; a mismatch answers ``None``.
     """
     forwarded_for = request.headers.get("x-forwarded-for")
-    if forwarded_for:
-        entries = [entry.strip() for entry in forwarded_for.split(",")]
-        return entries[-1] or None
     real_ip = request.headers.get("x-real-ip")
+    if forwarded_for is not None:
+        candidate = _single_forwarded_address(forwarded_for)
+        if candidate is None:
+            return None
+        if real_ip is not None and _single_forwarded_address(real_ip) != candidate:
+            return None
+        return candidate
     if real_ip:
-        return real_ip.strip() or None
+        return _single_forwarded_address(real_ip)
     return None
 
 
@@ -218,10 +239,10 @@ def resolve_client_ip(request: Request) -> str | None:
     * Non-loopback TCP peer: the peer IS the client (a direct LAN connection),
       held to the same private/loopback rule by the caller.
     * Loopback peer, no forwarding header: a native install's local browser.
-    * Loopback peer behind the bundled proxy: the last ``X-Forwarded-For`` entry
-      (or ``X-Real-IP``) is the real remote address.
-    * Loopback peer with a forwarding header but no resolvable address: ``None``
-      (fail closed).
+    * Loopback peer behind the bundled proxy: exactly ONE forwarded hop is
+      accepted (a single ``X-Forwarded-For`` entry, or ``X-Real-IP``).
+    * Loopback peer with a multi-hop chain, conflicting headers, or no
+      resolvable address: ``None`` (fail closed).
     """
     peer = _client_ip(request)
     if not is_loopback_host(peer):
