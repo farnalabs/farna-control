@@ -184,6 +184,34 @@ def test_a_second_admin_does_not_duplicate_the_profile(db_url: str) -> None:
     assert len(_profiles(db_url)) == 1
 
 
+def _system_admin_flag(db_url: str, email: str) -> bool:
+    from farna.db.models.account import Account
+
+    async def go() -> bool:
+        engine = create_async_engine(db_url)
+        try:
+            factory = async_sessionmaker(engine, expire_on_commit=False)
+            async with factory() as session:
+                account = (await session.execute(select(Account).where(Account.email == email))).scalars().one()
+                return bool(account.is_system_admin)
+        finally:
+            await engine.dispose()
+
+    return run_db(go)
+
+
+def test_first_human_is_system_admin_and_the_second_is_not(db_url: str) -> None:
+    """FAR-348: the FIRST human on the install is the system admin; the next is
+    never auto-promoted, driven through the real ``users add`` path."""
+    _create_schema(db_url)
+
+    _add_first_admin(db_url, "one@example.com")
+    _add_first_admin(db_url, "two@example.com")
+
+    assert _system_admin_flag(db_url, "one@example.com") is True
+    assert _system_admin_flag(db_url, "two@example.com") is False
+
+
 def _only_org_id(db_url: str) -> str:
     from farna.db.models.organisation import Organisation
 

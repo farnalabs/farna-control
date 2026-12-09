@@ -9,8 +9,11 @@ engine/factory from its own layer. The single-entry and rehash seeders are
 pure DB logic (lazy model/password imports, same pattern the API version
 used).
 
-FAR-1561: seeding a user GRANTS a credential and (for the admin emails) the
-``admin`` role, so this module also appends a SYSTEM-actor audit event. That
+FAR-1561: seeding a user GRANTS a credential and a role — ``admin`` for the
+first human account and for the two literal admin emails, otherwise ``runner``
+— so this module also appends a SYSTEM-actor audit event. FAR-348: the FIRST
+human account on an install is additionally ``is_system_admin`` regardless of
+email (see :func:`seed_modulo_user`). That
 is the one ``db -> core`` seam this module carries, exempted in
 ``backend/.importlinter`` next to the four ``db.crud.* -> core.audit_logger``
 exemptions: the seed only invokes the append; audit-chain semantics stay in
@@ -29,7 +32,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.db.models.schema import Schema, SchemaVersion
@@ -362,11 +365,35 @@ async def append_user_grant_audit(
         )
 
 
+async def _human_account_count(session: Any) -> int:
+    """Count human principals only — service accounts never suppress the grant.
+
+    FAR-348: the FIRST human account on an instance becomes the org admin AND
+    the system admin, whatever its email. The count is instance-wide (the
+    ``accounts`` table is not org-scoped and carries no RLS policy) and filters
+    on ``kind`` exactly like the first-run setup route
+    (``api/routes/setup.py::_human_account_count``), so the two bootstrap paths
+    agree on when an install still has no human account.
+    """
+    from farna.db.models.account import KIND_HUMAN, Account
+
+    result = await session.execute(select(func.count()).select_from(Account).where(Account.kind == KIND_HUMAN))
+    return int(result.scalar_one())
+
+
 async def seed_modulo_user(session: Any, org: Any, entry: str) -> None:
     """Seed a single FARNA_CONTROL_USERS entry (``email:password``) into the account + membership tables.
 
     Accepts both bcrypt hashes (user1:$2b$12$hash) and plaintext passwords
     (admin:admin). Plaintext passwords are auto-hashed with bcrypt at seed time.
+
+    FAR-348: if NO human account exists yet, the account this call creates is
+    the install's first human, so it is made ``is_system_admin`` AND given the
+    ``admin`` org role regardless of its email. A subsequent human account
+    keeps the legacy rule (``admin`` for the two literal admin addresses,
+    otherwise ``runner``) and is never auto-promoted to system admin. The
+    first-human grant is computed BEFORE the insert and only applies to a NEW
+    account — the :func:`rehash_existing_user` path never promotes.
     """
     from farna.auth.passwords import hash_password
     from farna.db.models.account import Account
@@ -393,11 +420,16 @@ async def seed_modulo_user(session: Any, org: Any, entry: str) -> None:
         _log.info("startup.user_exists", extra={"email": email})
         return
 
+    # Count humans (never service accounts) BEFORE the insert: zero means this
+    # account is the install's first human and takes the system-admin grant.
+    is_first_human = await _human_account_count(session) == 0
+
     account = Account(
         email=email,
         display_name=email.split("@")[0],
         password_hash=pw_hash,
         auth_provider="local",
+        is_system_admin=is_first_human,
     )
     session.add(account)
     await session.flush()
@@ -405,7 +437,7 @@ async def seed_modulo_user(session: Any, org: Any, entry: str) -> None:
     membership = OrgMembership(
         account_id=account.id,
         organisation_id=org.id,
-        role="admin" if email in ("admin", "admin@modulo.run") else "runner",
+        role="admin" if is_first_human or email in ("admin", "admin@modulo.run") else "runner",
     )
     session.add(membership)
     _log.info("startup.user_seeded", extra={"email": email})
@@ -415,9 +447,10 @@ async def seed_modulo_user(session: Any, org: Any, entry: str) -> None:
         event_type="user_seeded",
         account_id=account.id,
         payload={
-            "summary": f"User {email} seeded with role {membership.role}",
+            "summary": f"User {email} seeded with role {membership.role}" + (" and system admin" if is_first_human else ""),
             "email": email,
             "role": membership.role,
+            "is_system_admin": is_first_human,
         },
     )
     # ``users add --admin`` and the FARNA_CONTROL_USERS boot path can create the

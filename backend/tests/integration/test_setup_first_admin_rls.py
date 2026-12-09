@@ -118,10 +118,19 @@ async def test_first_admin_creation_commits_membership_under_rls(
                     {"account_id": uuid.UUID(body["account_id"]), "organisation_id": uuid.UUID(body["organisation_id"])},
                 )
             ).one_or_none()
+            first_human = (
+                await connection.execute(
+                    text("SELECT is_system_admin FROM accounts WHERE id = :account_id"),
+                    {"account_id": uuid.UUID(body["account_id"])},
+                )
+            ).one_or_none()
             human_accounts = (await connection.execute(text("SELECT count(*) FROM accounts WHERE kind = 'human'"))).scalar_one()
     finally:
         await engine.dispose()
 
     assert membership is not None, "the RLS-guarded membership INSERT did not commit a row"
     assert membership[0] == "admin"
+    # FAR-348: the first human committed as the system admin.
+    assert first_human is not None
+    assert first_human[0] is True
     assert human_accounts == 1

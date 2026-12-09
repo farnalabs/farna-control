@@ -22,9 +22,13 @@ Security posture (deliberately narrow):
   caller (curl/CLI) sends neither and still needs the loopback peer.
 * The endpoint reuses the ``farna-control users add`` creation path
   (``ensure_default_organisation`` + ``seed_modulo_user`` from ``db/seed.py``)
-  and escalates the membership to ``admin`` exactly like the CLI, so there is
-  no second bootstrap semantics. The credential and grant audit events come
-  from the shared helpers.
+  so there is no second bootstrap semantics. Because zero human accounts exist
+  here, ``seed_modulo_user`` makes the first human the org ``admin`` AND
+  ``is_system_admin`` regardless of its email (FAR-348). The route keeps its
+  org-role escalation for parity with the CLI, but it is redundant for the
+  first human (the seeder already granted ``admin``) and never touches the
+  system-admin flag — nothing here can clear it. The credential and grant
+  audit events come from the shared helpers.
 * Concurrent first-admin creations are serialised by a Postgres transaction
   advisory lock, then the human-account count is re-checked INSIDE the lock.
   The loser of the race sees the winner's account and answers 409.
@@ -248,10 +252,13 @@ async def _create_first_admin(
     """Create the first admin through the shared default-org + seeder path.
 
     Mirrors ``farna-control users add <email> --admin``: the tenant org is
-    resolved/created by ``ensure_default_organisation``, the credential and
-    initial membership come from ``seed_modulo_user``, and the membership is
-    escalated to ``admin`` with the same audited grant helper the CLI uses.
-    The caller owns the transaction and the advisory lock.
+    resolved/created by ``ensure_default_organisation`` and the credential and
+    initial membership come from ``seed_modulo_user``. This runs with zero human
+    accounts, so the seeder makes the account the org ``admin`` AND
+    ``is_system_admin`` regardless of its email (FAR-348); the escalation below
+    is therefore redundant for the first human but kept for CLI parity, and it
+    only ever raises the org role — it never writes the system-admin flag. The
+    caller owns the transaction and the advisory lock.
     """
     org, _created = await ensure_default_organisation(session)
     # Bind the seeding org before the membership insert/read. This endpoint runs
