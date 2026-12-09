@@ -288,11 +288,21 @@ uv run farna-control backup --output-dir "/backups/pre-upgrade-$(date +%Y%m%d-%H
 ```
 
 `farna-control backup` and `restore` resolve their maintenance connection from
-`--db-url` if given, else `DATABASE_ADMIN_URL`, else the configured
-`DATABASE_URL` - in that order. `DATABASE_ADMIN_URL` is preferred because the
-application role is `NOBYPASSRLS` (a dump through it is row-partial, and a
-restore cannot DROP/CREATE), and because leaving the URL out of the command
-keeps the superuser password out of the shell history and the process argv.
+`--db-url` if given, else an exported `DATABASE_ADMIN_URL`, else the `--data-dir`
+itself - its `config.env` (`DATABASE_ADMIN_URL`, or the owner endpoint derived
+from `DATABASE_URL`), then the launcher composition from `state.json` +
+`secrets.json`. `DATABASE_ADMIN_URL` is preferred because the application role
+is `NOBYPASSRLS` (a dump through it is row-partial, and a restore cannot
+DROP/CREATE), and because leaving the URL out of the command keeps the
+superuser password out of the shell history and the process argv.
+
+A data dir that holds a database but names no endpoint is never guessed at and
+never resolved from the ambient process: the command stops with one message
+naming what is missing and how to supply it (`--db-url` /
+`DATABASE_ADMIN_URL`). This is what lets an older release's data dir - whose
+`config.env` may carry only the runtime keys, with the endpoints in
+`state.json` + `secrets.json` - be upgraded by a newer installer that takes its
+pre-upgrade snapshot through `farna-control backup --data-dir`.
 
 Give every dump its own directory. `--output-dir` creates the directory when it
 is missing but reuses it when it exists, and the files inside it are
@@ -436,9 +446,15 @@ Where the connection settings come from, in order:
 1. `--db-url` / `--app-db-url` (the operator's own arguments);
 2. an exported `DATABASE_ADMIN_URL` / `DATABASE_URL`;
 3. the data dir's own `config.env` - the launcher's pinned configuration, the
-   only place a native installation's generated credentials live;
+   only place a native installation's generated credentials live. If it names
+   `DATABASE_URL` but not `DATABASE_ADMIN_URL`, the owner endpoint is derived by
+   swapping the userinfo to the cluster owner (the launcher composes both URLs
+   against the same bundled cluster with one shared password); if it names
+   neither, the endpoints are composed from the data dir's `state.json` (ports)
+   + `secrets.json` (the generated password);
 4. the process `DATABASE_URL` (the compose path, where the service environment
-   supplies it).
+   supplies it) - only for a data dir that holds no database, or when no
+   `--data-dir` was given.
 
 A target the stop did not take down - an explicitly named external database -
 is never shadowed by a cluster the restore started. A bundled cluster that is
