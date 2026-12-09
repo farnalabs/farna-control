@@ -28,6 +28,15 @@ and this project adheres to
      file did not exist before then, and no historical entries are
      backfilled. -->
 
+## [0.4.6] — 2026-12-09
+
+### Fixes
+- [#4080](https://github.com/farnalabs/farna-control/pull/4080) — fix(FAR-3073): make purchased licence keys work when installed for an organisation
+- [#4082](https://github.com/farnalabs/farna-control/pull/4082) — fix(FAR-3040): take a pre-upgrade database snapshot on the macOS installer
+- [#4078](https://github.com/farnalabs/farna-control/pull/4078) — fix(FAR-3072): include the public key in the licence email so a purchased licence can be activated
+
+_Plus 1 internal changes and fixes._
+
 ## [0.4.0] — 2026-12-05
 
 ### Features
