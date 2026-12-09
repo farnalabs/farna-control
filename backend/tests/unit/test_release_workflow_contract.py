@@ -165,8 +165,8 @@ def test_ga_release_uses_product_title_while_tag_stays_machine_facing() -> None:
 
     assert 'GA_TAG="v${VERSION}"' in workflow
     assert 'RELEASE_TITLE="Farna Control ${GA_TAG}"' in promotion
-    assert 'gh release edit "$GA_TAG" --target "$MERGED_SHA" --title "$RELEASE_TITLE"' in promotion
-    assert 'gh release create "$GA_TAG" --target "$MERGED_SHA" --title "$RELEASE_TITLE"' in promotion
+    assert 'gh release edit "$GA_TAG" --target "$GA_SHA" --title "$RELEASE_TITLE"' in promotion
+    assert 'gh release create "$GA_TAG" --target "$GA_SHA" --title "$RELEASE_TITLE"' in promotion
     assert '--title "$GA_TAG"' not in promotion
 
 
