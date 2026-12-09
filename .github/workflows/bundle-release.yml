@@ -1,11 +1,20 @@
 name: "Bundle: single-install artifact (bundle-v*)"
 
 # FAR-670 -- P1a bundle pipeline for the single-install native distribution
-# (ADR 031). This workflow is now a reusable workflow_call invoked by
+# (ADR 031). This workflow is a reusable workflow_call invoked by
 # release-unified.yml (FAR-1869). It builds the linux-amd64 tar.gz artifact,
-# generates SHA256SUMS, signs the release manifest, and produces cosign/SLSA
-# attestations. The caller (release-unified.yml) pushes the bundle-v* tag
-# and creates the GitHub Release.
+# generates SHA256SUMS and signs the release manifest.
+#
+# FAR-3105 adds two publication shapes, both reusing this ONE build:
+#   * workflow_call with `publish_release: true` - the promote path in
+#     release-unified.yml publishes the bundle-v* GitHub Release and tag from
+#     this run's artefacts. If bundle-v<version> already exists, the build is
+#     skipped and the published assets are verified instead.
+#   * workflow_dispatch - the documented post-hoc recovery for an ALREADY
+#     promoted version (no new cut, no new RC). Same verify-if-published
+#     behaviour, then publishes when it is absent.
+# The cut/recut caller passes no `publish_release`, so its contract is
+# unchanged: it always builds and release-unified.yml publishes.
 
 on:
   workflow_call:
@@ -32,14 +41,55 @@ on:
         type: boolean
         required: false
         default: true
+      publish_release:
+        description: "Publish (or, when bundle-v<version> already exists, verify) the bundle-v* GitHub Release from this run. The cut/recut caller leaves this false; promote sets it true."
+        type: boolean
+        required: false
+        default: false
     secrets:
       BUNDLE_MANIFEST_SIGNING_KEY:
         required: true
       GH_TOKEN:
         required: true
+    outputs:
+      release_exists:
+        description: "true when bundle-v<version> already existed and was verified instead of built"
+        value: ${{ jobs.existing-release.outputs.exists }}
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Already-promoted release version in X.Y.Z form (e.g. 0.4.7)"
+        type: string
+        required: true
+      rc_tag:
+        description: "Validated RC tag to build from (e.g. v0.4.7-rc1)"
+        type: string
+        required: true
+      ref:
+        description: "Git ref to build from (the validated RC tag or the GA tag)"
+        type: string
+        required: true
+      runner_image_ref:
+        description: "Pinned ghcr.io/farnalabs/farna-control/runner-opencode@sha256:<64 hex>; scripts/publish_bundle_release.py resolves it from the GA image when omitted."
+        type: string
+        required: false
+        default: ""
+      require_runner_image_pin:
+        description: "Fail the build when the bundled runner reference is the all-zero placeholder. Keep true for a real release."
+        type: boolean
+        required: false
+        default: true
+      publish_release:
+        description: "Publish the bundle-v<version> release. When it already exists it is verified, never rebuilt."
+        type: boolean
+        required: false
+        default: true
 
 concurrency:
-  group: bundle-${{ github.workflow }}-${{ inputs.version }}
+  # FAR-3105: keyed on the version alone, not on the caller workflow, so a
+  # promote call and a manual dispatch for the same version serialize instead of
+  # racing to build/publish the same bundle-v release.
+  group: bundle-${{ inputs.version }}
   cancel-in-progress: false
 
 defaults:
@@ -50,6 +100,39 @@ permissions:
   contents: read
 
 jobs:
+  existing-release:
+    # FAR-3105: only the publish path (a promote caller or a manual dispatch)
+    # may reuse a published release. The cut/recut caller passes no
+    # `publish_release`, so this job is skipped there and the contract is
+    # unchanged. Detection lives in scripts/bundle_release_state.py so the
+    # promote path, the dispatch recovery and the tests share ONE definition of
+    # "already published".
+    name: Detect an existing bundle release
+    if: inputs.publish_release == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      exists: ${{ steps.detect.outputs.exists }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Detect bundle-v<version> before building
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The helper prints `exists=true|false`; it exits
+          # non-zero only on an UNKNOWN release state, so this step fails closed
+          # rather than treating a lookup error as absence.
+          python3 scripts/bundle_release_state.py detect --repo "$GITHUB_REPOSITORY" --version "$VERSION" >> "$GITHUB_OUTPUT"
+
   version-parity:
     # Shared-constants rule (ADR 031, Decision 3/11): the bundle's pinned
     # majors must match the docker-compose.yml image tags. This is the CI
@@ -97,7 +180,16 @@ jobs:
     # linux-amd64 only for now; the matrix structure below is where linux-arm64
     # slots in (scripts/bundle-versions.env already carries the arm64 pins).
     name: Bundle linux-${{ matrix.arch }}
-    needs: version-parity
+    needs: [version-parity, existing-release]
+    # FAR-3105: a publish run never rebuilds an already-published version; it
+    # verifies it instead (verify-published-release). `always()` keeps the
+    # build running on the cut/recut path, where existing-release is skipped,
+    # and the version-parity guard restates the success edge that `always()`
+    # neutralises.
+    if: >-
+      always() &&
+      needs.version-parity.result == 'success' &&
+      needs.existing-release.outputs.exists != 'true'
     # Ubuntu 22.04 (glibc 2.35) build baseline -- see scripts/bundle-versions.env. Do NOT change without re-checking the glibc floor.
     runs-on: ubuntu-22.04
     # The caller supplies the workflow token, but this reusable job only checks
@@ -1103,3 +1195,271 @@ jobs:
           runuser -u fc-smoke -- env -i PATH=/usr/bin:/bin LANG=C.UTF-8 \
             SMOKE_WORKDIR="$SMOKE_ROOT/run"             SMOKE_START_CWD=/opt/fc-unwritable-cwd \
             bash "$SMOKE_ROOT/scripts/linux/native-firstrun-smoke.sh" "$tarball"
+
+  # ---------------------------------------------------------------------------
+  # FAR-3105: verify an ALREADY-PUBLISHED bundle instead of rebuilding it.
+  # A promote re-run, a dispatch recovery or a race that published between
+  # detection and the build lands here. Every gate the cut path applies to the
+  # published bytes is re-applied: the tag exists, the tarball matches
+  # SHA256SUMS, the signed manifest covers the tarball under the checked-in
+  # trust store, and a build-provenance attestation exists for the tarball.
+  # ---------------------------------------------------------------------------
+  verify-published-release:
+    name: Verify the existing bundle release
+    needs: [existing-release]
+    if: inputs.publish_release == true && needs.existing-release.outputs.exists == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Download the published bundle assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="bundle-v${VERSION}"
+          TARBALL="farna-control-${VERSION}-linux-amd64.tar.gz"
+          DEST="$RUNNER_TEMP/published-bundle"
+          mkdir -p "$DEST"
+          # The release's OWN asset record is the source of truth for presence.
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[].name' > "$RUNNER_TEMP/published-assets.txt"
+          for asset in "$TARBALL" SHA256SUMS RELEASE_MANIFEST.json RELEASE_MANIFEST.json.sig; do
+            if ! grep -qxF "$asset" "$RUNNER_TEMP/published-assets.txt"; then
+              echo "::error::${TAG} exists but is missing required asset ${asset}; refusing to treat it as published."
+              exit 1
+            fi
+          done
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$DEST" --clobber \
+            --pattern "$TARBALL" \
+            --pattern SHA256SUMS \
+            --pattern RELEASE_MANIFEST.json \
+            --pattern RELEASE_MANIFEST.json.sig
+
+      - name: Verify the published tarball, checksums and signed manifest
+        working-directory: backend
+        env:
+          VERSION: ${{ inputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Sync the pinned backend env so the ONE trust-store implementation
+          # (farna.launcher.manifest) verifies the published signature; a local
+          # reimplementation would be a second, drifting verification path.
+          uv sync --frozen
+          uv run --no-build --no-sync python - <<'PY'
+          import hashlib
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, "src")
+          from farna.launcher import manifest as m
+
+          version = os.environ["VERSION"]
+          tarball_name = f"farna-control-{version}-linux-amd64.tar.gz"
+          root = Path(os.environ["RUNNER_TEMP"]) / "published-bundle"
+
+          # 1. The published tarball matches its SHA256SUMS entry.
+          expected = None
+          for line in (root / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+              digest, _, name = line.partition("  ")
+              if name.strip() == tarball_name:
+                  expected = digest
+                  break
+          if expected is None:
+              raise SystemExit(f"SHA256SUMS on bundle-v{version} does not cover {tarball_name}")
+          actual = hashlib.sha256((root / tarball_name).read_bytes()).hexdigest()
+          if actual != expected:
+              raise SystemExit(f"{tarball_name} sha256 {actual} does not match SHA256SUMS {expected}")
+
+          # 2. The SIGNED manifest verifies and covers the same tarball digest.
+          payload = (root / "RELEASE_MANIFEST.json").read_bytes()
+          signature = m.read_signature_file(root / "RELEASE_MANIFEST.json.sig")
+          key_id = m.verify_signature(payload, signature)
+          if key_id != m._KEY_ID_CURRENT:
+              raise SystemExit(f"published manifest is signed under {key_id!r}, expected {m._KEY_ID_CURRENT!r}")
+          body = json.loads(payload)
+          if body.get("release") != f"bundle-v{version}":
+              raise SystemExit(f"published manifest release is {body.get('release')!r}, not bundle-v{version}")
+          entry = next((a for a in body.get("artifacts", []) if a.get("name") == tarball_name), None)
+          if entry is None:
+              raise SystemExit(f"published manifest does not cover {tarball_name}")
+          if entry.get("sha256") != actual:
+              raise SystemExit("published manifest tarball digest does not match the published bytes")
+          print(f"bundle-v{version}: published tarball, checksum and signed manifest verified")
+          PY
+
+      - name: Verify the published tarball has a build-provenance attestation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TARBALL="$RUNNER_TEMP/published-bundle/farna-control-${VERSION}-linux-amd64.tar.gz"
+          gh attestation verify "$TARBALL" --repo "$GITHUB_REPOSITORY"
+
+      - name: Report the idempotent outcome
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          echo "::notice::bundle-v${VERSION} already exists; verified the published assets instead of rebuilding or overwriting them."
+
+  # ---------------------------------------------------------------------------
+  # FAR-3105: publish the bundle-v* GitHub Release from THIS run's artefacts.
+  # Called by the promote path in release-unified.yml, and by the dispatch
+  # recovery for an already-promoted version. The build itself is the `bundle`
+  # job above (the single implementation); this job only attests and publishes,
+  # in the cut path's order: every binary asset first, then SHA256SUMS, then the
+  # manifest, then its signature LAST. It never overwrites an existing release -
+  # that case is routed to verify-published-release.
+  # ---------------------------------------------------------------------------
+  publish-release:
+    name: Publish the single-install bundle release
+    needs: [bundle, native-firstrun-smoke, existing-release]
+    if: >-
+      inputs.publish_release == true &&
+      needs.existing-release.outputs.exists != 'true' &&
+      needs.bundle.result == 'success' &&
+      needs.native-firstrun-smoke.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The release tag/notes must describe the exact built ref, never the
+          # dispatch branch.
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download the freshly built bundle artefacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bundle-artefacts-amd64
+          path: release-artefacts
+
+      - name: Attest the bundle tarball before publishing it
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          # The canary verifies this exact subject with `gh attestation verify`
+          # before installing. Attest the published tarball itself, never a
+          # separate copy.
+          subject-path: release-artefacts/farna-control-${{ inputs.version }}-linux-amd64.tar.gz
+
+      - name: Create the bundle release and push its tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          RC_TAG: ${{ inputs.rc_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="bundle-v${VERSION}"
+          TARBALL="farna-control-${VERSION}-linux-amd64.tar.gz"
+          RELEASE_SHA="$(git rev-parse HEAD)"
+
+          # A present release means this run lost a race with another publisher;
+          # never clobber it here. The verify job owns that case.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::${TAG} appeared while this run was building; refusing to overwrite an existing release (re-run to verify it instead)."
+            exit 1
+          fi
+
+          for asset in "release-artefacts/${TARBALL}" release-artefacts/SHA256SUMS \
+            release-artefacts/RELEASE_MANIFEST.json release-artefacts/RELEASE_MANIFEST.json.sig; do
+            test -s "$asset" || { echo "::error::expected bundle asset ${asset} is missing"; exit 1; }
+          done
+
+          NOTES_FILE="$(mktemp)"
+          {
+            echo "Single-install Linux bundle for ${VERSION}."
+            echo ""
+            echo "Built from ${RC_TAG}. This release is the native single-install artefact;"
+            echo "install from it with scripts/install.sh or download the tarball directly."
+            echo ""
+            echo "Target commit: \`${RELEASE_SHA}\`"
+          } > "$NOTES_FILE"
+
+          # Only the newest bundle may be Latest: scripts/install.sh and the
+          # marketing site resolve /releases/latest to this release.
+          existing_versions="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName \
+            --jq '.[].tagName' | sed -n 's/^bundle-v\([0-9][0-9.]*\)$/\1/p')"
+          newest_version="$(printf '%s\n%s\n' "$existing_versions" "$VERSION" \
+            | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1)"
+          if [ "$newest_version" = "$VERSION" ]; then
+            PUBLISH_ARGS=(--prerelease=false --latest)
+          else
+            PUBLISH_ARGS=(--prerelease=false --latest=false)
+          fi
+
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Farna Control ${RC_TAG}" \
+            --notes-file "$NOTES_FILE" \
+            --target "$RELEASE_SHA" \
+            "${PUBLISH_ARGS[@]}" \
+            "release-artefacts/${TARBALL}" \
+            release-artefacts/SHA256SUMS \
+            release-artefacts/RELEASE_MANIFEST.json \
+            release-artefacts/RELEASE_MANIFEST.json.sig
+
+      - name: Verify the published bundle release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="bundle-v${VERSION}"
+          TARBALL="farna-control-${VERSION}-linux-amd64.tar.gz"
+          # 1. The tag exists and points at the built commit.
+          REMOTE_TAG_SHA="$(git ls-remote --tags origin "refs/tags/${TAG}" | awk 'NR==1 {print $1}')"
+          if [ -z "$REMOTE_TAG_SHA" ]; then
+            echo "::error::${TAG} was not pushed."
+            exit 1
+          fi
+          if [ "$REMOTE_TAG_SHA" != "$(git rev-parse HEAD)" ]; then
+            echo "::error::${TAG} points at ${REMOTE_TAG_SHA}, not the built commit $(git rev-parse HEAD)."
+            exit 1
+          fi
+          # 2. Every asset is present at its local byte size.
+          DEST="$RUNNER_TEMP/released-bundle"
+          mkdir -p "$DEST"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$DEST" --clobber \
+            --pattern "$TARBALL" \
+            --pattern SHA256SUMS \
+            --pattern RELEASE_MANIFEST.json \
+            --pattern RELEASE_MANIFEST.json.sig
+          for asset in "$TARBALL" SHA256SUMS RELEASE_MANIFEST.json RELEASE_MANIFEST.json.sig; do
+            cmp --silent "$DEST/${asset}" "release-artefacts/${asset}" \
+              || { echo "::error::published ${asset} differs from the built asset"; exit 1; }
+          done
+          # 3. The tarball matches the published SHA256SUMS.
+          expected="$(awk -v name="$TARBALL" '$2 == name {print $1}' "$DEST/SHA256SUMS")"
+          actual="$(sha256sum "$DEST/${TARBALL}" | awk '{print $1}')"
+          if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+            echo "::error::published ${TARBALL} does not match its SHA256SUMS entry."
+            exit 1
+          fi
+          echo "::notice::bundle-v${VERSION} published from $(git rev-parse HEAD) and verified."

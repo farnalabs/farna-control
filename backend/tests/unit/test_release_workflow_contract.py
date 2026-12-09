@@ -1174,6 +1174,24 @@ def _bash_executable() -> str:
     return found
 
 
+def _bash_expands_empty_arrays_under_nounset() -> bool:
+    """True when this bash accepts ``"${empty[@]}"`` with `set -u`.
+
+    bash 3.2 (macOS's system shell) treats an unset/empty array expansion under
+    `set -u` as an error; bash 4+ expands it to nothing. The publish-stapled
+    block runs on the Ubuntu (bash 5) CI runner, so a test that executes it with
+    an empty .deb array is meaningful only on a bash that supports that form.
+    """
+    completed = subprocess.run(  # noqa: S603 - fixed shell and test-owned probe
+        [_bash_executable(), "-c", 'set -u; empty=(); printf "%s" "${empty[@]}"'],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    return completed.returncode == 0
+
+
 def test_final_release_manifest_timeout_fits_the_large_macos_installers() -> None:
     workflow = _release_workflow()
     timeout = workflow["jobs"]["final-release-manifest"]["timeout-minutes"]
@@ -1494,6 +1512,10 @@ def test_staple_retry_republish_keeps_the_deb_in_sha256sums(tmp_path: Path) -> N
     assert len(covered) == 5
 
 
+@pytest.mark.skipif(
+    not _bash_expands_empty_arrays_under_nounset(),
+    reason='bash 3.2 rejects "${empty[@]}" under set -u; the publish-stapled block runs on the bash 5 CI runner',
+)
 def test_staple_retry_republish_of_a_pre_deb_release_needs_no_deb(tmp_path: Path) -> None:
     covered = _run_staple_sums(tmp_path, with_deb=False)
     assert "farna-control_9.9.9_amd64.deb" not in covered
@@ -3894,3 +3916,102 @@ def test_recreate_release_instance_bad_inputs_report_dispatched_false(tmp_path: 
     missing_token, _, calls = _run_recreate_dispatch(tmp_path, baseline_exit=0, baseline_ids="", dispatch_exits=(0,), later_ids="", token=None)
     assert missing_token == {"dispatched": "false", "reason": "missing_token"}
     assert "workflow run" not in calls
+
+
+# ---------------------------------------------------------------------------
+# FAR-3105: promote publishes the single-install bundle, and the bundle
+# workflow becomes an idempotent dispatch target for an already-promoted
+# version.
+# ---------------------------------------------------------------------------
+BUNDLE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "bundle-release.yml"
+
+
+def _bundle_workflow() -> dict[str, Any]:
+    return yaml.safe_load(BUNDLE_WORKFLOW.read_text(encoding="utf-8"))
+
+
+def _triggers(workflow: dict[str, Any]) -> dict[str, Any]:
+    """Return the `on:` block whether PyYAML kept the key as `on` or `True`."""
+    return workflow["on"] if "on" in workflow else workflow[True]
+
+
+def test_promote_publishes_the_single_install_bundle() -> None:
+    workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+
+    # The promote step's resolved validated RC tag is exported so the bundle job
+    # builds from the tree rc-validate proved, never a moving main.
+    release_outputs = workflow["jobs"]["release"]["outputs"]
+    assert release_outputs["promote_rc_tag"] == "${{ steps.promote.outputs.rc_tag }}"
+    assert release_outputs["promote_sha"] == "${{ steps.promote.outputs.promote_sha }}"
+
+    job = workflow["jobs"]["promote-bundle"]
+    assert job["uses"] == "./.github/workflows/bundle-release.yml"
+    condition = " ".join(str(job["if"]).split())
+    assert "inputs.mode == 'promote'" in condition
+    assert "needs.release.result == 'success'" in condition
+    assert "needs.release.outputs.promote_rc_tag != ''" in condition
+    assert job["needs"] == ["release"]
+
+    with_ = job["with"]
+    assert with_["version"] == "${{ inputs.version }}"
+    assert with_["rc_tag"] == "${{ needs.release.outputs.promote_rc_tag }}"
+    assert with_["ref"] == "${{ needs.release.outputs.promote_rc_tag }}"
+    assert with_["runner_image_ref"] == "${{ needs.release.outputs.runner_image_ref }}"
+    # A real release must never ship the all-zero runner placeholder.
+    assert with_["require_runner_image_pin"] is True
+    assert with_["publish_release"] is True
+
+    permissions = job["permissions"]
+    assert permissions["contents"] == "write"
+    assert permissions["id-token"] == "write"
+    assert permissions["attestations"] == "write"
+
+    secrets = job["secrets"]
+    assert secrets["BUNDLE_MANIFEST_SIGNING_KEY"] == "${{ secrets.BUNDLE_MANIFEST_SIGNING_KEY }}"
+    assert secrets["GH_TOKEN"] == "${{ github.token }}"
+
+
+def test_bundle_release_is_dispatchable_and_verifies_an_existing_release() -> None:
+    workflow = _bundle_workflow()
+    triggers = _triggers(workflow)
+
+    dispatch = triggers["workflow_dispatch"]["inputs"]
+    for name in ("version", "rc_tag", "ref", "runner_image_ref", "require_runner_image_pin", "publish_release"):
+        assert name in dispatch
+    assert dispatch["publish_release"]["default"] is True
+    assert dispatch["require_runner_image_pin"]["default"] is True
+
+    call = triggers["workflow_call"]["inputs"]
+    # The cut/recut caller must keep its contract: it builds, it never publishes.
+    assert call["publish_release"]["default"] is False
+    assert triggers["workflow_call"]["outputs"]["release_exists"]["value"] == "${{ jobs.existing-release.outputs.exists }}"
+
+    jobs = workflow["jobs"]
+    assert jobs["existing-release"]["if"] == "inputs.publish_release == true"
+    bundle_condition = " ".join(str(jobs["bundle"]["if"]).split())
+    assert "needs.version-parity.result == 'success'" in bundle_condition
+    assert "needs.existing-release.outputs.exists != 'true'" in bundle_condition
+
+    # The existing-release path verifies, it never depends on (or runs) the build.
+    verify = jobs["verify-published-release"]
+    assert verify["if"] == "inputs.publish_release == true && needs.existing-release.outputs.exists == 'true'"
+    assert verify["needs"] == ["existing-release"]
+    verify_scripts = "\n".join(step.get("run", "") for step in verify["steps"])
+    assert "RELEASE_MANIFEST.json.sig" in verify_scripts
+    assert "verify_signature" in verify_scripts
+    assert "gh attestation verify" in verify_scripts
+
+    # Publication is gated on the fresh build and never runs on the existing case.
+    publish = jobs["publish-release"]
+    publish_condition = " ".join(str(publish["if"]).split())
+    assert "inputs.publish_release == true" in publish_condition
+    assert "needs.existing-release.outputs.exists != 'true'" in publish_condition
+    assert "needs.bundle.result == 'success'" in publish_condition
+    publish_scripts = "\n".join(step.get("run", "") for step in publish["steps"])
+    assert "gh release create" in publish_scripts
+    assert "RELEASE_MANIFEST.json.sig" in publish_scripts
+    assert "--latest" in publish_scripts
+    steps = {step.get("name", ""): step for step in publish["steps"]}
+    attest = next(step for name, step in steps.items() if "attest-build-provenance" in str(step.get("uses", "")))
+    assert attest["with"]["subject-path"] == "release-artefacts/farna-control-${{ inputs.version }}-linux-amd64.tar.gz"
+    assert publish["permissions"]["attestations"] == "write"

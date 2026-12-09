@@ -5793,3 +5793,196 @@ def test_early_freeze_finalizer_leaves_a_freeze_it_did_not_create(tmp_path: Path
     assert "is not the commit this run froze" in result.stdout
     freeze = _git(repo, "ls-remote", "origin", "refs/heads/release-freeze")
     assert freeze.split()[0] == first_sha, "a freeze this run did not record must be left alone"
+
+
+# ---------------------------------------------------------------------------
+# FAR-3105: the documented post-hoc bundle recovery is executed, not just read.
+# A recovery command ships only when a test runs it (see the 2026-11-23 lesson).
+# ---------------------------------------------------------------------------
+BUNDLE_STATE_SCRIPT = REPO_ROOT / "scripts" / "bundle_release_state.py"
+BUNDLE_RECOVERY_SCRIPT = REPO_ROOT / "scripts" / "publish_bundle_release.py"
+
+_RUNNER_DIGEST = "sha256:" + "a1" * 32
+_RUNNER_IMAGE_REF = f"ghcr.io/farnalabs/farna-control/runner-opencode@{_RUNNER_DIGEST}"
+
+
+def _write_stub(path: Path, body: str) -> None:
+    path.write_text("#!/bin/sh\nset -eu\n" + body, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def _stub_toolchain(tmp_path: Path) -> tuple[Path, Path]:
+    """A PATH with stubbed git/gh/docker; returns (bin dir, gh call log)."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "gh-calls.log"
+    calls.write_text("", encoding="utf-8")
+
+    _write_stub(
+        bin_dir / "git",
+        'if [ "$1" = "ls-remote" ]; then\n'
+        "  printf '%s\\t%s\\n' " + "b" * 40 + " refs/tags/v0.4.7\n"
+        "  printf '%s\\t%s\\n' " + "c" * 40 + " refs/tags/v0.4.7-rc1\n"
+        "  printf '%s\\t%s\\n' " + "d" * 40 + " refs/tags/v0.4.7-rc2\n"
+        "  printf '%s\\t%s\\n' " + "e" * 40 + " refs/tags/v0.4.6\n"
+        "  exit 0\n"
+        "fi\n"
+        'echo "unexpected git invocation: $*" >&2; exit 2\n',
+    )
+    _write_stub(
+        bin_dir / "docker",
+        f'printf \'"%s"\\n\' "{_RUNNER_DIGEST}"\n',
+    )
+    _write_stub(
+        bin_dir / "gh",
+        'printf "%s\\n" "$*" >> "$GH_CALLS"\n'
+        'cmd="$1"; shift\n'
+        'case "$cmd" in\n'
+        "  api)\n"
+        '    if [ "${GH_RELEASE_STATE:-absent}" = "exists" ]; then exit 0; fi\n'
+        '    if [ "${GH_RELEASE_STATE:-absent}" = "unknown" ]; then echo "gh: HTTP 500" >&2; exit 1; fi\n'
+        '    echo "gh: Not Found (HTTP 404)" >&2; exit 1\n'
+        "    ;;\n"
+        "  release)\n"
+        '    dir=""; prev=""\n'
+        '    for arg in "$@"; do\n'
+        '      [ "$prev" = "--dir" ] && dir="$arg"\n'
+        '      prev="$arg"\n'
+        "    done\n"
+        '    cp "$GH_FIXTURES"/* "$dir"/\n'
+        "    ;;\n"
+        "  attestation) exit 0 ;;\n"
+        "  workflow) exit 0 ;;\n"
+        "  *) exit 0 ;;\n"
+        "esac\n",
+    )
+    return bin_dir, calls
+
+
+def _env_with_stubs(bin_dir: Path, calls: Path) -> dict[str, str]:
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    env["GH_CALLS"] = str(calls)
+    return env
+
+
+def _write_bundle_release_fixtures(tmp_path: Path, version: str = "0.4.7") -> tuple[Path, str]:
+    fixtures = tmp_path / "fixtures"
+    fixtures.mkdir()
+    tarball_name = f"farna-control-{version}-linux-amd64.tar.gz"
+    payload = b"bundle-bytes\n"
+    (fixtures / tarball_name).write_bytes(payload)
+    digest = hashlib.sha256(payload).hexdigest()
+    (fixtures / "SHA256SUMS").write_text(f"{digest}  {tarball_name}\n", encoding="utf-8")
+    manifest = {
+        "manifest_version": 1,
+        "release": f"bundle-v{version}",
+        "platform": "linux-amd64",
+        "generated_at": "c" * 40,
+        "components": {"python": "3.12"},
+        "artifacts": [{"name": tarball_name, "sha256": digest, "version": version}],
+    }
+    (fixtures / "RELEASE_MANIFEST.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (fixtures / "RELEASE_MANIFEST.json.sig").write_text('{"key_id": "modulo-2026-a", "signature": "00"}', encoding="utf-8")
+    return fixtures, tarball_name
+
+
+@pytest.mark.posix_only
+def test_bundle_recovery_resolves_the_promoted_rc_and_ga_refs(tmp_path: Path) -> None:
+    bin_dir, calls = _stub_toolchain(tmp_path)
+    env = _env_with_stubs(bin_dir, calls)
+
+    result = subprocess.run(  # noqa: S603 - test-owned stub PATH and repository-owned script
+        [sys.executable, str(BUNDLE_RECOVERY_SCRIPT), "--version", "0.4.7", "--dry-run"],
+        check=False,
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "GA tag:           v0.4.7" in result.stdout
+    assert "validated RC tag: v0.4.7-rc2" in result.stdout
+    assert "build ref:        v0.4.7-rc2" in result.stdout
+    assert f"runner image:     {_RUNNER_IMAGE_REF}" in result.stdout
+    assert "-f version=0.4.7" in result.stdout
+    assert "-f rc_tag=v0.4.7-rc2" in result.stdout
+    assert "-f ref=v0.4.7-rc2" in result.stdout
+    assert "-f require_runner_image_pin=true" in result.stdout
+    assert "-f publish_release=true" in result.stdout
+
+
+@pytest.mark.posix_only
+def test_bundle_recovery_verifies_an_existing_release_without_dispatching_a_rebuild(tmp_path: Path) -> None:
+    bin_dir, calls = _stub_toolchain(tmp_path)
+    fixtures, _ = _write_bundle_release_fixtures(tmp_path)
+    env = _env_with_stubs(bin_dir, calls)
+    env["GH_RELEASE_STATE"] = "exists"
+    env["GH_FIXTURES"] = str(fixtures)
+
+    result = subprocess.run(  # noqa: S603 - test-owned stub PATH and repository-owned script
+        [sys.executable, str(BUNDLE_RECOVERY_SCRIPT), "--version", "0.4.7"],
+        check=False,
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "idempotent: bundle-v0.4.7 is published" in result.stdout
+    invocation = calls.read_text(encoding="utf-8")
+    assert "workflow run" not in invocation
+    assert "attestation verify" in invocation
+
+
+@pytest.mark.posix_only
+def test_bundle_recovery_dispatches_when_the_release_is_absent(tmp_path: Path) -> None:
+    bin_dir, calls = _stub_toolchain(tmp_path)
+    env = _env_with_stubs(bin_dir, calls)
+    env["GH_RELEASE_STATE"] = "absent"
+
+    result = subprocess.run(  # noqa: S603 - test-owned stub PATH and repository-owned script
+        [sys.executable, str(BUNDLE_RECOVERY_SCRIPT), "--version", "0.4.7"],
+        check=False,
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+    assert result.returncode == 0, result.stderr
+    invocation = calls.read_text(encoding="utf-8")
+    assert "workflow run bundle-release.yml" in invocation
+    assert "version=0.4.7" in invocation
+    assert "rc_tag=v0.4.7-rc2" in invocation
+    assert "publish_release=true" in invocation
+
+
+@pytest.mark.posix_only
+def test_bundle_release_state_detection_is_fail_closed(tmp_path: Path) -> None:
+    bin_dir, calls = _stub_toolchain(tmp_path)
+    base_env = _env_with_stubs(bin_dir, calls)
+    command = [sys.executable, str(BUNDLE_STATE_SCRIPT), "detect", "--repo", "farnalabs/farna-control", "--version", "0.4.7"]
+
+    exists_env = dict(base_env)
+    exists_env["GH_RELEASE_STATE"] = "exists"
+    exists = subprocess.run(command, check=False, cwd=REPO_ROOT, env=exists_env, capture_output=True, text=True, timeout=300)  # noqa: S603
+    assert exists.returncode == 0
+    assert exists.stdout.strip() == "exists=true"
+
+    absent_env = dict(base_env)
+    absent_env["GH_RELEASE_STATE"] = "absent"
+    absent = subprocess.run(command, check=False, cwd=REPO_ROOT, env=absent_env, capture_output=True, text=True, timeout=300)  # noqa: S603
+    assert absent.returncode == 0
+    assert absent.stdout.strip() == "exists=false"
+
+    unknown_env = dict(base_env)
+    unknown_env["GH_RELEASE_STATE"] = "unknown"
+    unknown = subprocess.run(command, check=False, cwd=REPO_ROOT, env=unknown_env, capture_output=True, text=True, timeout=300)  # noqa: S603
+    assert unknown.returncode != 0
+    assert "could not determine the bundle release state" in unknown.stderr
