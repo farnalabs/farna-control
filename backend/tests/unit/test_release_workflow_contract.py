@@ -1455,7 +1455,12 @@ def _staple_regenerate_sums_section() -> str:
     script = _step(_staple_retry_workflow(), "publish-stapled", "Regenerate SHA256SUMS and the signed release manifest")["run"]
     start = script.index("cd release-assets")
     end = script.index("cd ..", start)
-    return "set -euo pipefail\n" + script[start:end]
+    # `set -eo pipefail` rather than `set -euo pipefail`: the block expands an
+    # empty `deb_asset=()` under nounset, which bash 4.4+ (the ubuntu CI runner)
+    # treats as no-args but macOS bash 3.2 rejects as unbound. The argv passed to
+    # sha256sum is identical either way, so dropping nounset in the harness keeps
+    # this test runnable on every dev host without weakening the sums assertion.
+    return "set -eo pipefail\n" + script[start:end]
 
 
 def _run_staple_sums(tmp_path: Path, *, with_deb: bool) -> list[str]:
@@ -3894,3 +3899,109 @@ def test_recreate_release_instance_bad_inputs_report_dispatched_false(tmp_path: 
     missing_token, _, calls = _run_recreate_dispatch(tmp_path, baseline_exit=0, baseline_ids="", dispatch_exits=(0,), later_ids="", token=None)
     assert missing_token == {"dispatched": "false", "reason": "missing_token"}
     assert "workflow run" not in calls
+
+
+# ---------------------------------------------------------------------------
+# FAR-3105: promote publishes the single-install bundle, and the bundle
+# workflow becomes an idempotent dispatch target for an already-promoted
+# version.
+# ---------------------------------------------------------------------------
+BUNDLE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "bundle-release.yml"
+
+
+def _bundle_workflow() -> dict[str, Any]:
+    return yaml.safe_load(BUNDLE_WORKFLOW.read_text(encoding="utf-8"))
+
+
+def _triggers(workflow: dict[str, Any]) -> dict[str, Any]:
+    """Return the `on:` block whether PyYAML kept the key as `on` or `True`."""
+    return workflow["on"] if "on" in workflow else workflow[True]
+
+
+def test_promote_publishes_the_single_install_bundle() -> None:
+    workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+
+    # The promote step's resolved validated RC tag is exported so the bundle job
+    # builds from the tree rc-validate proved, never a moving main.
+    release_outputs = workflow["jobs"]["release"]["outputs"]
+    assert release_outputs["promote_rc_tag"] == "${{ steps.promote.outputs.rc_tag }}"
+    assert release_outputs["promote_sha"] == "${{ steps.promote.outputs.promote_sha }}"
+
+    job = workflow["jobs"]["promote-bundle"]
+    assert job["uses"] == "./.github/workflows/bundle-release.yml"
+    condition = " ".join(str(job["if"]).split())
+    assert "inputs.mode == 'promote'" in condition
+    assert "needs.release.result == 'success'" in condition
+    assert "needs.release.outputs.promote_rc_tag != ''" in condition
+    assert job["needs"] == ["release"]
+
+    with_ = job["with"]
+    assert with_["version"] == "${{ inputs.version }}"
+    assert with_["rc_tag"] == "${{ needs.release.outputs.promote_rc_tag }}"
+    assert with_["ref"] == "${{ needs.release.outputs.promote_rc_tag }}"
+    assert with_["runner_image_ref"] == "${{ needs.release.outputs.runner_image_ref }}"
+    # A real release must never ship the all-zero runner placeholder.
+    assert with_["require_runner_image_pin"] is True
+    assert with_["publish_release"] is True
+
+    permissions = job["permissions"]
+    assert permissions["contents"] == "write"
+    assert permissions["id-token"] == "write"
+    assert permissions["attestations"] == "write"
+
+    secrets = job["secrets"]
+    assert secrets["BUNDLE_MANIFEST_SIGNING_KEY"] == "${{ secrets.BUNDLE_MANIFEST_SIGNING_KEY }}"
+    assert secrets["GH_TOKEN"] == "${{ github.token }}"
+
+
+def test_bundle_release_is_dispatchable_and_verifies_an_existing_release() -> None:
+    workflow = _bundle_workflow()
+    triggers = _triggers(workflow)
+
+    dispatch = triggers["workflow_dispatch"]["inputs"]
+    for name in ("version", "rc_tag", "ref", "runner_image_ref", "require_runner_image_pin", "publish_release"):
+        assert name in dispatch
+    assert dispatch["publish_release"]["default"] is True
+    assert dispatch["require_runner_image_pin"]["default"] is True
+
+    call = triggers["workflow_call"]["inputs"]
+    # The cut/recut caller must keep its contract: it builds, it never publishes.
+    assert call["publish_release"]["default"] is False
+    assert triggers["workflow_call"]["outputs"]["release_exists"]["value"] == "${{ jobs.existing-release.outputs.exists }}"
+
+    jobs = workflow["jobs"]
+    assert jobs["existing-release"]["if"] == "inputs.publish_release == true"
+    # The job output resolves steps.detect.outputs.exists, so the detection step
+    # MUST carry `id: detect`; without it every `steps.detect` reference is empty,
+    # the build always runs and the idempotent verify path is unreachable.
+    existing = jobs["existing-release"]
+    assert existing["outputs"]["exists"] == "${{ steps.detect.outputs.exists }}"
+    step_ids = [step.get("id") for step in existing["steps"]]
+    assert "detect" in step_ids, "the existing-release output resolves steps.detect, so its step must declare `id: detect`"
+    bundle_condition = " ".join(str(jobs["bundle"]["if"]).split())
+    assert "needs.version-parity.result == 'success'" in bundle_condition
+    assert "needs.existing-release.outputs.exists != 'true'" in bundle_condition
+
+    # The existing-release path verifies, it never depends on (or runs) the build.
+    verify = jobs["verify-published-release"]
+    assert verify["if"] == "inputs.publish_release == true && needs.existing-release.outputs.exists == 'true'"
+    assert verify["needs"] == ["existing-release"]
+    verify_scripts = "\n".join(step.get("run", "") for step in verify["steps"])
+    assert "RELEASE_MANIFEST.json.sig" in verify_scripts
+    assert "verify_signature" in verify_scripts
+    assert "gh attestation verify" in verify_scripts
+
+    # Publication is gated on the fresh build and never runs on the existing case.
+    publish = jobs["publish-release"]
+    publish_condition = " ".join(str(publish["if"]).split())
+    assert "inputs.publish_release == true" in publish_condition
+    assert "needs.existing-release.outputs.exists != 'true'" in publish_condition
+    assert "needs.bundle.result == 'success'" in publish_condition
+    publish_scripts = "\n".join(step.get("run", "") for step in publish["steps"])
+    assert "gh release create" in publish_scripts
+    assert "RELEASE_MANIFEST.json.sig" in publish_scripts
+    assert "--latest" in publish_scripts
+    steps = {step.get("name", ""): step for step in publish["steps"]}
+    attest = next(step for name, step in steps.items() if "attest-build-provenance" in str(step.get("uses", "")))
+    assert attest["with"]["subject-path"] == "release-artefacts/farna-control-${{ inputs.version }}-linux-amd64.tar.gz"
+    assert publish["permissions"]["attestations"] == "write"

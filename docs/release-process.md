@@ -17,7 +17,7 @@ Every release action runs through `.github/workflows/release-unified.yml` ("Rele
 | `target_sha` | Optional commit SHA to pin a recut or dry-run to, and required for a cut/recut resume. Must be reachable from `origin/main`; refused for a non-resume `cut` and for `promote` (promote resolves the validated RC marker itself, FAR-3090). |
 | `resume` | When `true`, resume an existing publication instead of starting a new one: a cut/recut resume reuses the existing RC tag for `target_sha`; a promote resume re-derives the identity from the GA tag. Defaults to `false`. |
 
-**The unified pipeline owns every publication.** `release-unified.yml` pushes the four container images (and their versioned tags) to GHCR, pushes the Helm chart to the OCI registry, builds and signs the Linux release bundle through `bundle-release.yml`, builds and notarizes separate native macOS arm64 and x86_64 `.dmg` artifacts on `macos-15` and `macos-15-intel`, builds the native Windows payload (`windows-artifacts.yml`), then compiles, signs (Azure Trusted Signing) and attests the Windows installer (`windows-installer.yml`) before generating the final `SHA256SUMS` and signed `RELEASE_MANIFEST.json`. Windows native installer support is Beta scope (delivered by FAR-2337 / FAR-2338) and is not built on the Alpha release path: it is included in the release manifest and `SHA256SUMS` only when the Beta-only `include_windows` input is explicitly set to true (it defaults to false); its publication depends on a release running (no signed Windows installer is published yet), and real-host validation under FAR-2250 is still outstanding. It creates the GitHub Release from that final manifest/checksum chain, pushes the `bundle-v*` tag, publishes `farna-control` to PyPI on `promote`, and dispatches `rc-validate`. macOS arm64 and Intel x86_64 are supported as separate native artifacts; Rosetta is not required.
+**The unified pipeline owns every publication.** `release-unified.yml` pushes the four container images (and their versioned tags) to GHCR, pushes the Helm chart to the OCI registry, builds and signs the Linux release bundle through `bundle-release.yml`, builds and notarizes separate native macOS arm64 and x86_64 `.dmg` artifacts on `macos-15` and `macos-15-intel`, builds the native Windows payload (`windows-artifacts.yml`), then compiles, signs (Azure Trusted Signing) and attests the Windows installer (`windows-installer.yml`) before generating the final `SHA256SUMS` and signed `RELEASE_MANIFEST.json`. Windows native installer support is Beta scope (delivered by FAR-2337 / FAR-2338) and is not built on the Alpha release path: it is included in the release manifest and `SHA256SUMS` only when the Beta-only `include_windows` input is explicitly set to true (it defaults to false); its publication depends on a release running (no signed Windows installer is published yet), and real-host validation under FAR-2250 is still outstanding. It creates the GitHub Release from that final manifest/checksum chain, pushes the `bundle-v*` tag, publishes `farna-control` to PyPI on `promote`, and dispatches `rc-validate`. On `promote` it also publishes the Linux single-install bundle for the promoted version (FAR-3105), so the nightly canary always has a `bundle-v<VERSION>` release to verify. macOS arm64 and Intel x86_64 are supported as separate native artifacts; Rosetta is not required.
 
 **The signed manifest is the provenance record.** The signed `RELEASE_MANIFEST.json` records the exact source commit the publishing job checked out and built from: schema v1's `generated_at` field carries that commit SHA, not a timestamp and not the workflow's dispatch ref. The immutable `bundle-v<VERSION>` tag is a version anchor, not a per-recut commit pointer - a recut republishes the signed manifest, so what was actually built is read from the signed manifest, never inferred from the tag's commit.
 
@@ -31,7 +31,7 @@ The workflow defaults to workflow-level `permissions: contents: read`, with writ
 |------|--------------|------------|
 | `cut` | Establishes a temporary publication hold, bumps the version on `main` through a protected PR, establishes the authoritative `release-freeze` at that bump merge commit when `freeze=true` (before the long schema proof and any publication work) and, when `freeze=true`, asserts `origin/main` still equals that commit, tags `vX.Y.Z-rcN`, publishes four RC-qualified container images (including `runner-opencode`), builds/signs the release bundle, pushes the bundle tag, creates the GitHub Release, and dispatches `rc-validate.yml` | Yes - RC tag, freeze (when `freeze=true`), four RC images, signed bundle/artifacts, GitHub Release, bundle tag, validation dispatch |
 | `recut` | After a fix has been manually merged to `main`: when `freeze=true` and the target is not pinned, asserts `origin/main` still equals the resolved target both before the long schema proof and again immediately before tagging (a target that is no longer `origin/main` fails closed, naming both commits; a pinned target is an immutable validated commit and is tagged as resolved), tags the *next* RC, re-freezes when `freeze=true`, republishes the four RC-qualified images and signed release artifacts, and dispatches validation again | Yes - next RC tag, freeze (when `freeze=true`), four RC images, signed bundle/artifacts, GitHub Release, bundle tag, validation dispatch |
-| `promote` | Promotes the validated RC to GA. The release target is the commit the validated RC points at - the `validated/vX.Y.Z-rcN` marker if present, else the `vX.Y.Z-rcN` tag - never whatever `origin/main` is at promote time (FAR-3090). It builds one `CHANGELOG.md` release-metadata commit directly on that target, lands it on `main` through the protected promote PR, then creates and pushes the `vX.Y.Z` GA tag at the **release-metadata commit** (not at the merge commit), retags all four images as `VERSION_NUM` and `latest`, pushes the stable Helm chart, creates or updates the GitHub Release, lifts the freeze, and publishes `farna-control` to PyPI | Yes - stable `VERSION_NUM`/`latest` images and Helm chart only here, plus GA tag, Release and PyPI package |
+| `promote` | Promotes the validated RC to GA. The release target is the commit the validated RC points at - the `validated/vX.Y.Z-rcN` marker if present, else the `vX.Y.Z-rcN` tag - never whatever `origin/main` is at promote time (FAR-3090). It builds one `CHANGELOG.md` release-metadata commit directly on that target, lands it on `main` through the protected promote PR, then creates and pushes the `vX.Y.Z` GA tag at the **release-metadata commit** (not at the merge commit), retags all four images as `VERSION_NUM` and `latest`, pushes the stable Helm chart, publishes the Linux single-install bundle (`bundle-v<VERSION>`, built from the validated RC tag) if it does not already exist, creates or updates the GitHub Release, lifts the freeze, and publishes `farna-control` to PyPI | Yes - stable `VERSION_NUM`/`latest` images and Helm chart only here, plus GA tag, Release, the single-install bundle and PyPI package |
 | `dry-run` | Builds everything and resolves what a `cut` would have done, then stops | **No - no publication, tags, commits, registry pushes, Release, attestation, or deploy** |
 
 ### The freeze
@@ -180,6 +180,46 @@ The resume identity is **version + cut commit + the existing RC tag**, nothing e
 **The cache has a 10 GB repository limit, and eviction fails closed.** The release-artefact cache lives in the same 10 GB GitHub Actions cache budget as every other cache in the repository, and it can be evicted under pressure. One release-artefact archive is on the order of 1 GB, so it is a significant share of that budget and unrelated cache growth can push it out. An evicted (or otherwise unrestorable) cache entry makes the resume fail with a specific error naming the key, the version and the cut commit, rather than silently rebuilding the notarized DMGs. A resume never runs any builder - `bundle`, `linux-deb`, `macos-installer` and the Windows pair are skipped on every resume, proved or not - so there is no rebuild fallback at all: a failed resume leaves the artefacts built by the original run untouched. The only remedy is a new `cut`/`recut`, which mints a new RC and rebuilds - a resume is deliberately not allowed to become a rebuild.
 
 **A HELD release is still owned by `macos-staple-retry.yml`.** When publication is HELD because Apple has not yet made a notarization ticket fetchable, the run is green, the release is owned by the staple retry, and `resume=true` is not the recovery path. Do not resume a held release; let `macos-staple-retry.yml` staple the DMGs and publish, as described above. The workflow enforces this: a resume is refused outright when a GitHub Release (draft or published) already exists for `bundle-v<version>`, or when a `macos-staple-retry.yml` run for this version is queued or in progress - so a resume can never race the publisher, and an unknown publication or staple state fails closed rather than proceeding.
+
+### Publishing the single-install bundle for an already-promoted version (FAR-3105)
+
+Promotion now publishes the single-install bundle, so a normal release cannot reach GA without a `bundle-v<VERSION>` release. Before FAR-3105 it could: a cut cancelled before its bundle published (run 48298097031 for 0.4.7) left the version promoted with no bundle release at all, and the nightly canary failed on every leg with `canary release 0.4.7 does not exist`.
+
+If a promoted version is missing its bundle release, publish it **without cutting a new RC**. The recovery is `bundle-release.yml` dispatched directly. The script resolves the version's validated RC tag and GA tag from origin and the pinned runner-opencode digest from the GA image, then either verifies the published release or dispatches the build:
+
+```bash
+# From a clone with `gh` authenticated, under the backend environment (the
+# verify path needs the checked-in trust store, farna.launcher.manifest).
+# Resolves RC + GA refs and the runner pin.
+uv run --project backend python scripts/publish_bundle_release.py --version 0.4.7
+```
+
+Equivalent raw command, if you prefer to pass every input yourself:
+
+```bash
+VERSION=0.4.7
+RC_TAG=v0.4.7-rc1
+# The digest the retagged GA runner image resolves to (same image the cut pinned).
+RUNNER_DIGEST="$(docker buildx imagetools inspect \
+  ghcr.io/farnalabs/farna-control/runner-opencode:v${VERSION} \
+  --format '{{json .Manifest.Digest}}' | tr -d '"')"
+gh workflow run bundle-release.yml --ref main \
+  -f version="${VERSION}" \
+  -f rc_tag="${RC_TAG}" \
+  -f ref="${RC_TAG}" \
+  -f runner_image_ref="ghcr.io/farnalabs/farna-control/runner-opencode@${RUNNER_DIGEST}" \
+  -f require_runner_image_pin=true \
+  -f publish_release=true
+```
+
+Use `--dry-run` on the script to print the resolved RC tag, GA tag, build ref and the exact dispatch command without touching GitHub.
+
+The workflow is **idempotent**. Before building, it checks whether `bundle-v<VERSION>` exists:
+
+- **Already published:** the build is skipped and the published release is verified instead - the tag exists, the tarball matches `SHA256SUMS`, the signed manifest verifies against the checked-in trust store and covers the tarball, and a build-provenance attestation exists for the tarball. Re-running the command is therefore safe and never rebuilds or overwrites a published bundle.
+- **Absent:** the bundle is built once (`bundle-release.yml`, the same build the cut uses) and published with the same asset order as the cut path (tarball, `SHA256SUMS`, manifest, manifest signature last). The tarball is attested before publication, because the nightly canary fail-closes on `gh attestation verify` before it installs anything.
+
+The recovery builds the Linux single-install bundle only; it does not build or notarize the macOS DMGs or the `.deb` (those are separate cut-path jobs on `macos-15` / `ubuntu-22.04` and are not needed by the Linux canary). The `require_runner_image_pin` gate stays on: the build fails closed rather than shipping the all-zero runner placeholder. A promote re-run follows the same rule, so re-running a promote whose bundle already published verifies rather than rebuilds.
 
 ### Website rebuild hook (optional)
 
