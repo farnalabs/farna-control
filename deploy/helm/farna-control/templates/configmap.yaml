@@ -13,6 +13,10 @@ data:
   FARNA_CONTROL_MAX_LOCAL_CONCURRENCY: "{{ .Values.backend.env.FARNA_CONTROL_MAX_LOCAL_CONCURRENCY | default "2" }}"
   CORS_ORIGINS: "{{ .Values.backend.env.CORS_ORIGINS | default "http://localhost:5173" }}"
   FARNA_CONTROL_PLUGIN_DISCOVERY: "{{ .Values.backend.env.FARNA_CONTROL_PLUGIN_DISCOVERY | default "false" }}"
+  # FAR-3082: Kubernetes is the automated path — the first admin is seeded from
+  # FARNA_CONTROL_USERS (a Secret, see backend.admin), so the browser first-run
+  # setup screen is explicitly closed. Never rendered into the Secret.
+  FARNA_CONTROL_FIRST_RUN_SETUP: "false"
   {{- if .Values.workspaceNetworkPolicy.enabled }}
   # FAR-2068 enforcement contract: present ONLY when the chart renders the
   # workspace egress NetworkPolicy below. The backend gates the Kubernetes

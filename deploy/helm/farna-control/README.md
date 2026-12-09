@@ -20,10 +20,12 @@ helm install farna-control ./deploy/helm/farna-control \
   --set postgres.adminUsername=modulo \
   --set backend.env.SECRET_KEY=$(openssl rand -hex 32) \
   --set backend.env.FERNET_KEY=$(openssl rand -hex 32) \
-  --set backend.env.FARNA_CONTROL_USERS="admin:$(openssl passwd -6 your-admin-password)" \
+  --set backend.admin.users="admin@example.com:your-strong-password" \
   --set backend.env.SAQ_AUTH_USERNAME=admin \
   --set backend.env.SAQ_AUTH_PASSWORD=$(openssl rand -hex 16)
 ```
+
+The first admin is required and comes from a Secret (see [First Admin](#first-admin)). A strong plaintext password is bcrypt-hashed at seed time; a `$2b$` bcrypt hash is also accepted. Do **not** use `openssl passwd -6` (an sha512-crypt hash the seeder does not understand).
 
 ## Configuration
 
@@ -98,6 +100,7 @@ The chart **fails at `helm install`** if these values are not supplied (Helm's `
 | `backend.env.SECRET_KEY` | JWT signing key — all API tokens are signed with this | Any string >= 32 bytes. Generate with: `openssl rand -base64 32` |
 | `backend.env.FERNET_KEY` | Connector credential encryption — stored secrets are encrypted at rest with this | URL-safe base64 Fernet key, >= 32 bytes. Generate with: `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` |
 | `backend.env.SAQ_AUTH_USERNAME` / `SAQ_AUTH_PASSWORD` | SAQ system worker web-UI auth. **The saq-system worker fail-closes without them** — it crash-loops, `dispatcher_reconcile` never runs, and backend `/healthz/ready` stays 503 forever (the backend pod never becomes Ready). | **Non-empty strings.** Generate with: `openssl rand -hex 16`. The fail-closed check (`saq_worker._assert_system_auth_configured`) is truthiness-only, so an **empty string is rejected too** and crash-loops saq-system at boot. |
+| `backend.admin.existingSecret` (preferred) or `backend.admin.users` | First admin credential (`FARNA_CONTROL_USERS`). The chart fails at render if both are empty. Kubernetes is the automated path: the credential comes from your Secret, and browser first-run setup is closed (`FARNA_CONTROL_FIRST_RUN_SETUP=false`). | `existingSecret`: name of a Secret holding `FARNA_CONTROL_USERS`. `users`: `email:password` (strong plaintext, bcrypt-hashed at seed) or `email:$2b$12$hash`. See [First Admin](#first-admin). |
 
 The two keys in the first two rows are validated at runtime by Pydantic (`_MIN_KEY_LEN = 32` in `settings.py`); the SAQ auth pair is enforced by the worker's fail-closed boot check, not Pydantic. The chart renders all of them into the Kubernetes Secret and all workloads (`backend`, `saq-runner`, `saq-system`) consume them from there.
 
@@ -105,17 +108,60 @@ The two keys in the first two rows are validated at runtime by Pydantic (`_MIN_K
 
 | Value | Purpose |
 |---|---|
-| `backend.env.FARNA_CONTROL_USERS` | Admin user credentials (`user:password` format). Without this, no login is possible — the app warns at boot but does not crash. |
 | `backend.env.FARNA_CONTROL_LICENSE_KEY` / `FARNA_CONTROL_LICENSE_PUBLIC_KEY` | Team license and the public key that verifies it; set both (both are in the license email). The chart also passes them to `saq-runner` and `saq-system`. |
 
-**Set every environment variable through `backend.env` using the canonical `FARNA_CONTROL_*` name.** That is the only spelling settings reads: no pre-rebrand alias is part of the settings contract, and a bare field-name variable such as `USERS` or `DB` is not read at all. In particular, set the admin user as `backend.env.FARNA_CONTROL_USERS` — with no admin account there is no way to log in — and the system database URL as `backend.env.FARNA_CONTROL_SYSTEM_DATABASE_URL`, which is the only key the chart's helper consults when `postgres.host` is unset.
+**Set every environment variable through `backend.env` using the canonical `FARNA_CONTROL_*` name.** That is the only spelling settings reads: no pre-rebrand alias is part of the settings contract, and a bare field-name variable such as `USERS` or `DB` is not read at all. The first admin is the one exception: set it through `backend.admin` (a Secret), **not** `backend.env.FARNA_CONTROL_USERS` — the chart fails at render if the plain env form is used (FAR-3082). The system database URL is set as `backend.env.FARNA_CONTROL_SYSTEM_DATABASE_URL`, which is the only key the chart's helper consults when `postgres.host` is unset.
+
+<a id="first-admin"></a>
+
+### First Admin
+
+Kubernetes is the enterprise automated path, so the first admin comes from the
+customer's secret manager — never a browser setup screen and never a plaintext
+value in the pod spec. The chart seeds `FARNA_CONTROL_USERS` and sets
+`FARNA_CONTROL_FIRST_RUN_SETUP=false` so the browser setup screen is closed.
+
+Set exactly one of the two forms. **`existingSecret` is preferred:**
+
+```yaml
+backend:
+  admin:
+    # A Secret you already manage (External Secrets, Vault, SOPS, sealed-secrets).
+    existingSecret: farna-control-admin
+    existingSecretKey: FARNA_CONTROL_USERS   # default; the key holding the list
+```
+
+The Secret's value is the `FARNA_CONTROL_USERS` list, e.g.
+`admin@example.com:your-strong-password` (commas separate multiple entries). The
+chart references it with a `secretKeyRef` and never renders the value.
+
+For a quick start only, `backend.admin.users` renders the same value into the
+chart's own Secret (never the ConfigMap):
+
+```yaml
+backend:
+  admin:
+    users: "admin@example.com:your-strong-password"
+```
+
+If both `backend.admin.existingSecret` and `backend.admin.users` are empty, the
+chart **fails at render** with a message naming both.
+
+**Password format.** A strong plaintext password is bcrypt-hashed at seed time; a
+`$2b$` bcrypt hash is also accepted. Do **not** use `openssl passwd -6` — it emits
+an sha512-crypt hash the seeder does not understand.
+
+**First-login roles (FAR-348).** The first seeded account is the organisation
+`admin` **and** `is_system_admin`, whatever its email. There is no "email must be
+exactly admin" requirement. Sign out and sign back in after the first login so the
+freshly granted system-admin claim is picked up.
 
 ### Secrets Management
 
 No literal secrets live in `values.yaml`. Use one of:
 
-1. **Inline values** (recommended) — set `postgres.password`, `backend.env.SECRET_KEY`, `backend.env.FERNET_KEY` directly (rendered into a Secret)
-2. **existingSecret** — reference a pre-created Kubernetes Secret for Postgres/Redis credentials
+1. **existingSecret** (recommended for the admin and production credentials) — reference a pre-created Kubernetes Secret. Use `backend.admin.existingSecret` for the first admin; the same pattern covers Postgres/Redis.
+2. **Inline values** — set `postgres.password`, `backend.env.SECRET_KEY`, `backend.env.FERNET_KEY` or `backend.admin.users` directly (rendered into a Secret)
 
 ### Image Digest Pinning
 
@@ -267,7 +313,12 @@ cannot express.
 
 ## EKS Deployment
 
-See `values.eks.example.yaml` for a validated EKS configuration using AWS managed services (RDS, ElastiCache, ALB).
+See `values.eks.example.yaml` for a validated EKS configuration using AWS managed services (RDS, ElastiCache, ALB). It points `backend.admin.existingSecret` at a Secret holding the first admin, so create that Secret (from AWS Secrets Manager or directly) before installing:
+
+```bash
+kubectl create secret generic farna-control-admin \
+  --from-literal=FARNA_CONTROL_USERS='admin@example.com:your-strong-password'
+```
 
 ```bash
 # Deploy (SECRET_KEY, FERNET_KEY and SAQ auth are mandatory — see Required Values)
@@ -296,7 +347,7 @@ helm install farna-control ./deploy/helm/farna-control \
   --set postgres.adminUsername=modulo \
   --set backend.env.SECRET_KEY=dev-secret-key-not-for-production-32b! \
   --set backend.env.FERNET_KEY=dev-fernet-key-not-for-production-32b!! \
-  --set backend.env.FARNA_CONTROL_USERS="admin:admin" \
+  --set backend.admin.users="admin@example.com:admin" \
   --set backend.env.SAQ_AUTH_USERNAME=admin \
   --set backend.env.SAQ_AUTH_PASSWORD=admin
 ```

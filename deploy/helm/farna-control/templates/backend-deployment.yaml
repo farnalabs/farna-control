@@ -83,8 +83,23 @@ spec:
                 secretKeyRef:
                   name: {{ include "farna-control.fullname" . }}-secrets
                   key: FERNET_KEY
+            # FAR-3082: the first admin comes from a Secret, never a plaintext
+            # env value and never the browser setup screen. Prefer the
+            # operator-managed Secret (backend.admin.existingSecret); otherwise
+            # the chart's own Secret carries the value rendered from
+            # backend.admin.users.
+            - name: FARNA_CONTROL_USERS
+              valueFrom:
+                secretKeyRef:
+                  {{- if .Values.backend.admin.existingSecret }}
+                  name: {{ .Values.backend.admin.existingSecret }}
+                  key: {{ .Values.backend.admin.existingSecretKey | default "FARNA_CONTROL_USERS" }}
+                  {{- else }}
+                  name: {{ include "farna-control.fullname" . }}-secrets
+                  key: FARNA_CONTROL_USERS
+                  {{- end }}
             {{- range $key, $value := .Values.backend.env }}
-            {{- if and (ne $key "DATABASE_URL") (ne $key "DATABASE_ADMIN_URL") (ne $key "FARNA_CONTROL_SYSTEM_DATABASE_URL") (ne $key "REDIS_URL") (ne $key "SECRET_KEY") (ne $key "FERNET_KEY") }}
+            {{- if and (ne $key "DATABASE_URL") (ne $key "DATABASE_ADMIN_URL") (ne $key "FARNA_CONTROL_SYSTEM_DATABASE_URL") (ne $key "REDIS_URL") (ne $key "SECRET_KEY") (ne $key "FERNET_KEY") (ne $key "FARNA_CONTROL_USERS") }}
             - name: {{ $key }}
               value: {{ $value | quote }}
             {{- end }}
