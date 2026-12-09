@@ -1,10 +1,11 @@
 """``farna-control users``: local-account management for a single install (FAR-680).
 
-Three DB-direct commands on the native-launcher surface:
+Four DB-direct commands on the native-launcher surface:
 
 * ``farna-control users add <email> [--admin] [--password <pw> | prompt]``
 * ``farna-control users list``
 * ``farna-control users reset-password <email> [--password <pw> | prompt]``
+* ``farna-control users grant-system-admin <email>``
 
 Creation and password RESEEDING reuse the promoted FARNA_CONTROL_USERS seeder
 (``farna.db.seed.seed_modulo_user`` — the same creation path the boot
@@ -55,6 +56,20 @@ as ``user_seeded``, so the escalation is recorded only when the role
 actually changes — never twice. For the first human it never fires: the
 seeder already granted ``admin`` and the system-admin flag.
 
+System-admin recovery (FAR-3079): ``grant-system-admin`` is the supported path
+for an EXISTING install that has no system admin. FAR-348 makes the first human
+account a system admin going forward, but it does not backfill installs created
+before that change, so their only recovery was manual SQL. This command sets
+``accounts.is_system_admin`` directly and records the grant (``user_system_admin_granted``,
+SYSTEM actor, ``actor_source=cli_system_admin_grant``) on the org audit chain in
+the same transaction. It is grant-only — a revoke command would risk locking an
+install out of its last system admin. It refuses service principals
+(``kind != human``; ADR 058 makes them structurally unable to hold the flag) and
+the demo user (positively identified by the configured demo email or membership
+in the demo organisation — the boot seed forces the demo account back to a
+non-admin viewer every run), is idempotent (an account already carrying the flag
+is reported and NOT re-audited), and refuses an unknown email with exit code 1.
+
 Residual token window (stated in the reset-password help): the reset and
 token-family blacklist kill refresh/rotation immediately, but a stolen
 access JWT stays valid until it expires — same as the admin reset route.
@@ -85,7 +100,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from farna.launcher.state import STATE_FILENAME
 
-ListRow = tuple[str, str, str, str, str]
+ListRow = tuple[str, str, str, str, str, str]
 
 
 class UserCliError(Exception):
@@ -377,13 +392,119 @@ async def _reset_password(url: str, email: str, password: str) -> str:
     return f"Password reset for {email}; {signed_out} active session(s) were signed out."
 
 
+async def _is_demo_user(session: AsyncSession, account: Any) -> bool:
+    """Positively identify the demo account so ``grant-system-admin`` can refuse it.
+
+    The demo seed (``farna.db.seed_demo``) identifies its account two ways, and
+    both are reachable from the CLI, so this is a positive identification rather
+    than a guess:
+
+    * the configured demo email (``farna.core.demo.demo_login_config`` — the very
+      ``FARNA_CONTROL_DEMO_USER`` value ``_seed_demo_account`` looks up), and
+    * membership in the demo organisation (slug ``demo``), which is where the
+      seed places that account and stays true even after the demo feature is
+      switched off.
+
+    Either marker means the boot seed will force ``is_system_admin`` back off on
+    the next run (``_seed_demo_account``), so granting the flag would be silently
+    reverted — refusing is the honest answer. A demo feature that is disabled
+    seeds nothing, so there is no active demo account to protect in that case;
+    the org-membership marker still catches an account left behind by an earlier
+    enabled seed.
+    """
+    from farna.core.demo import DEMO_ORG_SLUG, demo_login_config
+    from farna.db.models.org_membership import OrgMembership
+    from farna.db.models.organisation import Organisation
+    from farna.db.rls import set_rls_org
+    from farna.settings import get_settings
+
+    email = account.email
+    if email is not None:
+        try:
+            config = demo_login_config(get_settings())
+        except Exception:
+            config = None
+        if config is not None and email == config[0]:
+            return True
+
+    demo_org_id = (await session.execute(select(Organisation.id).where(Organisation.slug == DEMO_ORG_SLUG))).scalar_one_or_none()
+    if demo_org_id is None:
+        return False
+    # ``org_memberships`` is RLS-scoped; bind the demo org before the read.
+    await set_rls_org(session, demo_org_id)
+    membership = (
+        await session.execute(
+            select(OrgMembership.id).where(
+                OrgMembership.account_id == account.id,
+                OrgMembership.organisation_id == demo_org_id,
+            )
+        )
+    ).first()
+    return membership is not None
+
+
+async def _grant_system_admin(url: str, email: str) -> str:
+    """Grant the instance-wide system-admin flag to an existing human account.
+
+    The supported recovery path for an install with no system admin (FAR-3079):
+    FAR-348 grants the flag to the first human account going forward but never
+    backfills pre-existing installs. Grant-only — a revoke could strand an
+    install with no system admin.
+
+    Refuses (exit code 1) an unknown email, a service principal and the demo
+    user. Idempotent: an account that already carries the flag is reported and
+    NOT re-audited. A real grant appends exactly one ``user_system_admin_granted``
+    event (SYSTEM actor, ``actor_source=cli_system_admin_grant``) through the
+    shared ``append_user_grant_audit`` helper in the SAME transaction — a failed
+    append is fail-open with a loud log, exactly like ``users add --admin``, so
+    the recovery grant is never blocked by an audit problem.
+    """
+    from farna.db.models.account import KIND_HUMAN, Account
+    from farna.db.seed import append_user_grant_audit, first_tenant_organisation
+
+    engine, maker = _engine_and_factory(url)
+    try:
+        async with maker() as session, session.begin():
+            account = (await session.execute(select(Account).where(Account.email == email))).scalar_one_or_none()
+            if account is None:
+                raise UserCliError(f"no user with email {email} in this database — try 'farna-control users list'")
+            if account.kind != KIND_HUMAN:
+                raise UserCliError(f"{email} is a {account.kind} account — a service principal can never hold system admin (ADR 058); refusing")
+            if await _is_demo_user(session, account):
+                raise UserCliError(f"{email} is the demo user — the demo account is forced back to a non-admin viewer on every boot, so granting it system admin is refused")
+            if account.is_system_admin is True:
+                return f"{email} is already a system admin — nothing changed"
+            account.is_system_admin = True
+            org = await first_tenant_organisation(session)
+            if org is None:
+                raise UserCliError("no organisation exists in this database — cannot record the system-admin grant on an audit chain; run 'farna-control start' once to bootstrap")
+            await append_user_grant_audit(
+                session,
+                org_id=org.id,
+                event_type="user_system_admin_granted",
+                account_id=account.id,
+                actor_source="cli_system_admin_grant",
+                log_key="cli.users.system_admin_grant_audit_failed",
+                payload={
+                    "summary": f"User {email} granted system admin by 'farna-control users grant-system-admin'",
+                    "email": email,
+                    "is_system_admin": True,
+                },
+            )
+            return f"Granted system admin to {email}"
+    finally:
+        await engine.dispose()
+
+
 async def _list_rows(url: str) -> tuple[list[ListRow], str]:
-    """Email / display-name / admin / last-login / org rows for the primary org.
+    """Email / display-name / admin / system-admin / last-login / org rows for the primary org.
 
     The role column is relative to the primary org ONLY, so every row names
     its org (or explicitly annotates that the account has no active
     membership in it) — on multi-org installs an unannotated "no" would be
-    misleading.
+    misleading. The ``system_admin`` column is the instance-wide flag
+    (independent of org membership), shown so an operator can see the state
+    ``grant-system-admin`` (FAR-3079) sets.
     """
     from farna.db.models.account import Account
     from farna.db.models.org_membership import OrgMembership
@@ -414,6 +535,7 @@ async def _list_rows(url: str) -> tuple[list[ListRow], str]:
                     account.email,
                     account.display_name,
                     "yes" if role == "admin" else "no",
+                    "yes" if account.is_system_admin else "no",
                     _format_last_login(account.last_login),
                     org.name if role is not None else f"no membership in {org.name}",
                 )
@@ -434,7 +556,7 @@ def _print_rows(rows: list[ListRow], org_name: str) -> None:
     if not rows:
         click.echo(f"no members found in organisation '{org_name}'")
         return
-    headers: tuple[str, ...] = ("email", "display_name", "admin", "last_login", "org")
+    headers: tuple[str, ...] = ("email", "display_name", "admin", "system_admin", "last_login", "org")
     widths = [len(header) for header in headers]
     for row in rows:
         for index, value in enumerate(row):
@@ -504,10 +626,29 @@ def reset_password(email: str, force: bool, password_option: str | None, data_di
     click.echo(_run_db_command(_reset_password(url, email, password)))
 
 
+@users.command("grant-system-admin")
+@click.argument("email")
+@click.option("--force", is_flag=True, default=False, help="Proceed despite FARNA_CONTROL_USERS being set.")
+@click.option("--data-dir", type=click.Path(file_okay=False, path_type=Path), default=None)
+def grant_system_admin(email: str, force: bool, data_dir: Path | None) -> None:
+    """Grant the instance-wide system-admin flag to an existing human account.
+
+    The supported recovery path for an install that has no system admin
+    (FAR-348 only backfills installs created after it). Grant-only: there is no
+    revoke command, because revoking the last system admin would lock the
+    install out. Refuses service accounts, the demo user and an unknown email;
+    idempotent (re-running on an existing system admin reports it and records
+    nothing new).
+    """
+    _guard_modulo_users(force)
+    url = _resolve_database_url(data_dir)
+    click.echo(_run_db_command(_grant_system_admin(url, email)))
+
+
 @users.command("list")
 @click.option("--data-dir", type=click.Path(file_okay=False, path_type=Path), default=None)
 def list_cmd(data_dir: Path | None) -> None:
-    """List local users (email, admin flag, last login) — read-only."""
+    """List local users (email, admin flag, system-admin flag, last login) — read-only."""
     url = _resolve_database_url(data_dir, readonly=True)
     try:
         rows, org_name = asyncio.run(_list_rows(url))

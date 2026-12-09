@@ -438,6 +438,7 @@ class TestUsersList:
         header = lines[0]
         assert "email" in header
         assert "admin" in header
+        assert "system_admin" in header
         assert "last_login" in header
         assert "org" in header
         a_row = next(line for line in lines if line.startswith("a@example.com"))
@@ -485,6 +486,117 @@ class TestUsersList:
         assert result.exit_code == 0, result.output
         assert "no members" in result.output
         assert "Primary" in result.output
+
+    def test_list_shows_system_admin_flag(self, org_only_db: str) -> None:
+        # The FIRST human on an empty install is admin AND system admin (FAR-348).
+        assert _invoke("add", "owner@example.com", "--password", PASSWORD).exit_code == 0
+
+        result = _invoke("list")
+        assert result.exit_code == 0, result.output
+        assert "system_admin" in result.output.splitlines()[0]
+        row = next(line for line in result.output.splitlines() if line.startswith("owner@example.com"))
+        tokens = row.split()
+        # columns: email display_name admin system_admin last_login org
+        assert tokens[2] == "yes"  # org admin
+        assert tokens[3] == "yes"  # system admin
+
+
+class TestUsersGrantSystemAdmin:
+    """FAR-3079: recovery grant for an existing install with no system admin."""
+
+    @pytest.fixture
+    def audit_append_spy(self, monkeypatch: pytest.MonkeyPatch) -> Any:
+        """Intercept the shared in-transaction audit append (the hermetic
+        harness has no ``audit_events`` table, so the real append would
+        fail-open; the spy asserts the WIRING directly)."""
+        spy = AsyncMock(return_value=MagicMock())
+        monkeypatch.setattr("farna.core.audit_logger.append_audit_event", spy)
+        return spy
+
+    def test_grant_sets_flag_and_audits_once(self, seeded_db: str, audit_append_spy: Any) -> None:
+        result = _invoke("grant-system-admin", "seed@example.com")
+        assert result.exit_code == 0, result.output
+        assert "Granted system admin to seed@example.com" in result.output
+
+        account = run_db(lambda: _fetch_account(seeded_db, "seed@example.com"))
+        assert account.is_system_admin is True
+
+        events = audit_append_spy.await_args_list
+        assert len(events) == 1
+        kwargs = events[0].kwargs
+        assert kwargs["event_type"] == "user_system_admin_granted"
+        assert kwargs["actor_user_id"] is None
+        assert kwargs["resource_type"] == "user"
+        assert kwargs["resource_id"] == account.id
+        payload = kwargs["payload_json"]
+        assert payload["actor"] == "system"
+        assert payload["actor_source"] == "cli_system_admin_grant"
+        assert payload["email"] == "seed@example.com"
+        assert payload["is_system_admin"] is True
+        assert "granted system admin" in payload["summary"]
+
+    def test_regrant_is_idempotent_and_not_reaudited(self, seeded_db: str, audit_append_spy: Any) -> None:
+        first = _invoke("grant-system-admin", "seed@example.com")
+        assert first.exit_code == 0, first.output
+        assert len(audit_append_spy.await_args_list) == 1
+
+        second = _invoke("grant-system-admin", "seed@example.com")
+        assert second.exit_code == 0, second.output
+        assert "already a system admin" in second.output
+        # A no-op re-grant must NOT append a second audit event.
+        assert len(audit_append_spy.await_args_list) == 1
+
+    def test_unknown_email_fails(self, seeded_db: str) -> None:
+        result = _invoke("grant-system-admin", "ghost@example.com")
+        assert result.exit_code == 1
+        assert "no user with email ghost@example.com" in result.output
+
+    def test_refuses_service_account(self, seeded_db: str) -> None:
+        # Production forbids a service row carrying an email
+        # (ck_accounts_service_identity); the guard under test is defence in
+        # depth for exactly that impossible shape, so the test inserts it with
+        # CHECK enforcement off for the insert connection only.
+        run_db(lambda: _insert_service_account_with_email(seeded_db, "svc@example.com"))
+
+        result = _invoke("grant-system-admin", "svc@example.com")
+        assert result.exit_code == 1
+        assert "service" in result.output
+
+        account = run_db(lambda: _fetch_account(seeded_db, "svc@example.com"))
+        assert account.is_system_admin is False
+
+    def test_refuses_demo_user_by_demo_org_membership(self, seeded_db: str) -> None:
+        run_db(lambda: _seed_demo_org_member(seeded_db, "demo-user@example.com"))
+
+        result = _invoke("grant-system-admin", "demo-user@example.com")
+        assert result.exit_code == 1
+        assert "demo" in result.output.lower()
+
+        account = run_db(lambda: _fetch_account(seeded_db, "demo-user@example.com"))
+        assert account.is_system_admin is False
+
+    def test_refuses_demo_user_by_configured_email(self, seeded_db: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The demo seed identifies its account by the configured email; when the
+        # demo feature is enabled the CLI must refuse that address even before
+        # any demo org exists.
+        monkeypatch.setenv("FARNA_CONTROL_DEMO_ENABLED", "true")
+        monkeypatch.setenv("FARNA_CONTROL_DEMO_USER", "seed@example.com")
+        monkeypatch.setenv("FARNA_CONTROL_DEMO_PASSWORD", "demo-passphrase-123")
+        get_settings.cache_clear()
+
+        result = _invoke("grant-system-admin", "seed@example.com")
+        assert result.exit_code == 1
+        assert "demo" in result.output.lower()
+
+        account = run_db(lambda: _fetch_account(seeded_db, "seed@example.com"))
+        assert account.is_system_admin is False
+
+    def test_grant_help_names_recovery_and_grant_only(self) -> None:
+        result = _invoke("grant-system-admin", "--help")
+        assert result.exit_code == 0
+        normalized = " ".join(result.output.split())
+        assert "system-admin" in normalized.lower() or "system admin" in normalized.lower()
+        assert "revoke" in normalized.lower()
 
 
 class TestListReadOnly:
@@ -677,7 +789,7 @@ class TestRegistration:
     def test_users_help_survives(self) -> None:
         result = _invoke("--help")
         assert result.exit_code == 0
-        for command in ("add", "list", "reset-password"):
+        for command in ("add", "list", "reset-password", "grant-system-admin"):
             assert command in result.output
 
 
@@ -711,6 +823,53 @@ async def _account_exists_or_not(db_url: str, email: str) -> bool:
 
 def _account_exists(db_url: str, email: str) -> bool:
     return run_db(lambda: _account_exists_or_not(db_url, email))
+
+
+async def _insert_service_account_with_email(db_url: str, email: str) -> None:
+    """Insert a service row that (only in this test) carries an email.
+
+    The DB invariant (``ck_accounts_service_identity``) forbids a service row
+    with an email, which is precisely why the ``grant-system-admin`` kind guard
+    is defence in depth: a real service account can never be looked up by email.
+    CHECK enforcement is disabled for this one insert connection so the guard
+    can be exercised.
+    """
+    from sqlalchemy import text
+
+    engine = create_engine_for(db_url)
+    try:
+        maker = async_session_maker(engine)
+        async with maker() as session, session.begin():
+            await session.execute(text("PRAGMA ignore_check_constraints = ON"))
+            await session.execute(
+                text("INSERT INTO accounts (id, email, kind, display_name, active, must_change_password, is_system_admin, is_break_glass) VALUES (lower(hex(randomblob(16))), :email, 'service', 'svc', 1, 0, 0, 0)"),
+                {"email": email},
+            )
+    finally:
+        await engine.dispose()
+
+
+async def _seed_demo_org_member(db_url: str, email: str) -> None:
+    """Create an account that is a viewer member of the ``demo`` organisation."""
+    from farna.db.models.account import Account
+    from farna.db.models.org_membership import OrgMembership
+    from farna.db.models.organisation import Organisation
+    from farna.db.rls import set_rls_org
+
+    engine = create_engine_for(db_url)
+    try:
+        maker = async_session_maker(engine)
+        async with maker() as session, session.begin():
+            demo_org = Organisation(name="Demo", slug="demo")
+            session.add(demo_org)
+            await session.flush()
+            account = Account(email=email, display_name=email.split("@", maxsplit=1)[0], password_hash="x", auth_provider="local")
+            session.add(account)
+            await session.flush()
+            await set_rls_org(session, demo_org.id)
+            session.add(OrgMembership(account_id=account.id, organisation_id=demo_org.id, role="viewer"))
+    finally:
+        await engine.dispose()
 
 
 def _account_role(db_url: str, email: str) -> str:
