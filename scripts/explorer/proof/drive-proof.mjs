@@ -57,7 +57,8 @@ function check(label, condition, detail = '') {
   if (condition) {
     process.stdout.write(`PASS ${label}\n`)
   } else {
-    process.stdout.write(`FAIL ${label}${detail ? ` :: ${detail}` : ''}\n`)
+    const suffix = detail ? ` :: ${detail}` : ''
+    process.stdout.write(`FAIL ${label}${suffix}\n`)
     failures.push(label)
   }
 }
@@ -442,18 +443,18 @@ function writeConfig(root, name, routes, overrides = {}) {
       email_selector: '[data-testid="login-email"]',
       password_selector: '[data-testid="login-password"]',
       submit_selector: '[data-testid="login-submit"]',
-      ...(overrides.login || {}),
+      ...overrides.login,
     },
     auth: {
       verify_endpoint: '/api/v1/auth/me',
       role_field: 'org_role',
       read_only_role: 'viewer',
       require_not_system_admin: true,
-      ...(overrides.auth || {}),
+      ...overrides.auth,
     },
     ...(overrides.guard === undefined ? {} : { guard: overrides.guard }),
     routes,
-    crawl: { max_actions_per_route: 4, settle_ms: 50, action_timeout_ms: 2000, min_body_text: 10, ...(overrides.crawl || {}) },
+    crawl: { max_actions_per_route: 4, settle_ms: 50, action_timeout_ms: 2000, min_body_text: 10, ...overrides.crawl },
   }
   const path = join(root, `${name}.json`)
   writeFileSync(path, JSON.stringify(config, null, 2))
@@ -487,7 +488,7 @@ function runDriver(root, name, configPath, baseUrl, options = {}) {
         name,
       ],
       {
-        env: { ...process.env, ...(options.env || {}), EXPLORER_EMAIL: 'stub@example.test', EXPLORER_PASSWORD: 'stub' },
+        env: { ...process.env, ...options.env, EXPLORER_EMAIL: 'stub@example.test', EXPLORER_PASSWORD: 'stub' },
       },
     )
     let stderr = ''
@@ -1327,9 +1328,9 @@ async function main() {
   })
 }
 
-main()
-  .then((code) => process.exit(code))
-  .catch((error) => {
-    process.stderr.write(`proof harness failed: ${error.stack || error.message}\n`)
-    process.exit(1)
-  })
+try {
+  process.exit(await main())
+} catch (error) {
+  process.stderr.write(`proof harness failed: ${error.stack || error.message}\n`)
+  process.exit(1)
+}

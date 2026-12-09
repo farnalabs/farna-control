@@ -40,6 +40,7 @@ import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BACKEND_ROOT = REPO_ROOT / "backend"
@@ -48,9 +49,7 @@ DEFAULT_BASE = "origin/main"
 FULL_RUNTIME_HINT = "~10-25 min (the full unit suite on `-n auto`)"
 FAST_RUNTIME_HINT = "~1-5 min (only the selected tests)"
 
-_MISSING_LINES_RE = re.compile(r"^Missing lines?\s+(.+)$", re.MULTILINE)
 _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
-_PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)%")
 
 
 @dataclass(frozen=True)
@@ -331,15 +330,43 @@ def _normalise_report_path(filename: str) -> str:
     return f"backend/{path}"
 
 
-def uncovered_changed_lines(
-    report_path: Path,
+def _branch_percent(condition: str | None) -> float | None:
+    """Read the leading percentage from a coverage ``condition-coverage`` value.
+
+    The value is shaped ``"50% (1/2)"``; only the head before ``%`` is needed.
+    Parsing it with ``str.split`` avoids a regex whose overlapping quantifiers
+    SonarCloud flags as super-linear (python:S8786).
+    """
+    if not condition:
+        return None
+    head = condition.split("%", 1)[0].strip()
+    try:
+        return float(head)
+    except ValueError:
+        return None
+
+
+def _line_entries(
+    class_node: Any,
+    entries: dict[int, tuple[int, bool, float | None]],
+) -> dict[int, tuple[int, bool, float | None]]:
+    """Collect one coverage ``<class>`` node's per-line branch data."""
+    for line_node in class_node.iter("line"):
+        number = line_node.get("number")
+        if number is None:
+            continue
+        hits = int(line_node.get("hits", "0"))
+        has_branch = line_node.get("branch") == "true"
+        percent = _branch_percent(line_node.get("condition-coverage"))
+        entries[int(number)] = (hits, has_branch, percent)
+    return entries
+
+
+def _collect_coverage(
+    root: Any,
     lines_by_file: dict[str, set[int]],
-) -> list[tuple[str, int, str]]:
-    """Intersect the changed lines with coverage data, returning uncovered spots."""
-    if not report_path.exists():
-        return []
-    tree = _parse_coverage_tree(report_path)
-    root = tree.getroot()
+) -> dict[str, dict[int, tuple[int, bool, float | None]]]:
+    """Index coverage data for the files that have changed lines."""
     coverage: dict[str, dict[int, tuple[int, bool, float | None]]] = {}
     for class_node in root.iter("class"):
         filename = class_node.get("filename")
@@ -348,31 +375,37 @@ def uncovered_changed_lines(
         path = _normalise_report_path(filename)
         if path not in lines_by_file:
             continue
-        entries = coverage.setdefault(path, {})
-        for line_node in class_node.iter("line"):
-            number = line_node.get("number")
-            if number is None:
-                continue
-            hits = int(line_node.get("hits", "0"))
-            has_branch = line_node.get("branch") == "true"
-            condition = line_node.get("condition-coverage")
-            percent = None
-            if condition:
-                match = _PERCENT_RE.search(condition)
-                percent = float(match.group(1)) if match else None
-            entries[int(number)] = (hits, has_branch, percent)
+        coverage[path] = _line_entries(class_node, coverage.get(path, {}))
+    return coverage
 
+
+def _uncovered_reason(entry: tuple[int, bool, float | None] | None) -> str | None:
+    """Return the failure reason for one line, or ``None`` when it is covered."""
+    if entry is None:
+        return None
+    hits, has_branch, percent = entry
+    if hits == 0:
+        return "not covered"
+    if has_branch and percent is not None and percent < 100.0:
+        return f"branch {percent:g}%"
+    return None
+
+
+def uncovered_changed_lines(
+    report_path: Path,
+    lines_by_file: dict[str, set[int]],
+) -> list[tuple[str, int, str]]:
+    """Intersect the changed lines with coverage data, returning uncovered spots."""
+    if not report_path.exists():
+        return []
+    root = _parse_coverage_tree(report_path).getroot()
+    coverage = _collect_coverage(root, lines_by_file)
     uncovered: list[tuple[str, int, str]] = []
     for path, changed in sorted(lines_by_file.items()):
         for number in sorted(changed):
-            entry = coverage.get(path, {}).get(number)
-            if entry is None:
-                continue
-            hits, has_branch, percent = entry
-            if hits == 0:
-                uncovered.append((path, number, "not covered"))
-            elif has_branch and percent is not None and percent < 100.0:
-                uncovered.append((path, number, f"branch {percent:g}%"))
+            reason = _uncovered_reason(coverage.get(path, {}).get(number))
+            if reason is not None:
+                uncovered.append((path, number, reason))
     return uncovered
 
 

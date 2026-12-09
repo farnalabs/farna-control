@@ -1014,11 +1014,9 @@ def _render_share_section(pass_name: str, shares: Sequence[ShareAllowance]) -> l
                 )
                 continue
             judged = operation.is_judged(minimum_sample)
-            outcome = (
-                ("ABOVE the cap" if operation.exceeds_cap(share.cap_percent) else "within the cap")
-                if judged
-                else f"not judged: fewer than the {minimum_sample}-response minimum sample"
-            )
+            outcome = f"not judged: fewer than the {minimum_sample}-response minimum sample"
+            if judged:
+                outcome = "ABOVE the cap" if operation.exceeds_cap(share.cap_percent) else "within the cap"
             lines.append(f"    {codes}  {operation.operation}: {operation.matched} of {operation.total} ({operation.share_percent():.2f}%) - {outcome}")
         lines.append(f"  reason: {share.reason}")
     return lines
