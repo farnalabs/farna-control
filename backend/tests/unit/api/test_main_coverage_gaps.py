@@ -1109,6 +1109,61 @@ async def test_boot_seed_failed(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 @pytest.mark.anyio
+async def test_warn_when_setup_flag_off_and_no_human_account(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """FAR-3080: a fresh install with no browser bootstrap must log both remedies."""
+    session = _mock_session(_result(scalar_one=0))
+    _patch_db_seams(monkeypatch, _mock_engine(), _mock_factory(session))
+    with caplog.at_level(logging.ERROR, logger="farna.api.main"):
+        await main._warn_if_first_run_setup_unavailable(_make_settings(first_run_setup=False))
+    assert "startup.first_run_setup_unavailable" in caplog.text
+    out = capsys.readouterr().out
+    assert "FARNA_CONTROL_USERS" in out
+    assert "farna-control users add" in out
+
+
+@pytest.mark.anyio
+async def test_no_warning_when_setup_flag_is_on(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    session = _mock_session(_result(scalar_one=0))
+    _patch_db_seams(monkeypatch, _mock_engine(), _mock_factory(session))
+    with caplog.at_level(logging.ERROR, logger="farna.api.main"):
+        await main._warn_if_first_run_setup_unavailable(_make_settings(first_run_setup=True))
+    assert "startup.first_run_setup_unavailable" not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_no_warning_when_a_human_account_exists(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    session = _mock_session(_result(scalar_one=1))
+    _patch_db_seams(monkeypatch, _mock_engine(), _mock_factory(session))
+    with caplog.at_level(logging.ERROR, logger="farna.api.main"):
+        await main._warn_if_first_run_setup_unavailable(_make_settings(first_run_setup=False))
+    assert "startup.first_run_setup_unavailable" not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_setup_warning_check_is_fail_open(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A DB probe failure must warn, never crash the boot."""
+    session = _mock_session()
+    session.execute = AsyncMock(side_effect=RuntimeError("no table"))
+    _patch_db_seams(monkeypatch, _mock_engine(), _mock_factory(session))
+    with caplog.at_level(logging.WARNING, logger="farna.api.main"):
+        await main._warn_if_first_run_setup_unavailable(_make_settings(first_run_setup=False))
+    assert "startup.first_run_setup_check_failed" in caplog.text
+
+
+@pytest.mark.anyio
 async def test_seed_tier_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
     _FakeAsyncSession.instantiations.clear()
     monkeypatch.setattr("sqlalchemy.ext.asyncio.AsyncSession", _FakeAsyncSession)

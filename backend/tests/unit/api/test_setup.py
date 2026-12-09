@@ -72,12 +72,13 @@ class FakeLimiter:
         self.successes += 1
 
 
-def _settings() -> Settings:
+def _settings(*, first_run_setup: bool = True) -> Settings:
     return Settings(
         database_url="postgresql+asyncpg://localhost/test",
         secret_key="a" * 32,
         fernet_key="a" * 32,
         admin_password="testpass",
+        first_run_setup=first_run_setup,
     )
 
 
@@ -174,6 +175,36 @@ class TestIsLoopbackHost:
     )
     def test_fails_closed_on_non_loopback(self, host: str | None) -> None:
         assert is_loopback_host(host) is False
+
+
+class TestIsPrivateOrLoopbackHost:
+    @pytest.mark.parametrize(
+        "host",
+        ["127.0.0.1", "::1", "::ffff:127.0.0.1", "10.0.0.5", "172.16.0.1", "172.31.255.254", "192.168.1.10", "::ffff:192.168.1.10"],
+        ids=["loopback-ipv4", "loopback-ipv6", "mapped-loopback", "private-10", "private-172-low", "private-172-high", "private-192", "mapped-private"],
+    )
+    def test_accepts_loopback_and_rfc1918(self, host: str) -> None:
+        assert setup_routes.is_private_or_loopback_host(host) is True
+
+    @pytest.mark.parametrize(
+        "host",
+        ["8.8.8.8", "203.0.113.5", "172.15.0.1", "172.32.0.1", "100.64.0.1", "169.254.1.1", "fd00::1", "::ffff:8.8.8.8", "example.com", "", None],
+        ids=[
+            "public-ipv4",
+            "documentation-ipv4",
+            "just-below-rfc1918",
+            "just-above-rfc1918",
+            "cgnat",
+            "link-local",
+            "ipv6-ula",
+            "mapped-public",
+            "hostname",
+            "empty",
+            "none",
+        ],
+    )
+    def test_fails_closed_on_anything_else(self, host: str | None) -> None:
+        assert setup_routes.is_private_or_loopback_host(host) is False
 
 
 class TestFirstAdminHelpers:
@@ -283,15 +314,30 @@ class TestBrowserGuard:
 
     @pytest.mark.parametrize(
         "origin",
-        ["http://127.0.0.1", "http://127.0.0.1:5173", "http://localhost:8000", "http://[::1]:8000"],
+        [
+            "http://127.0.0.1",
+            "http://127.0.0.1:5173",
+            "http://localhost:8000",
+            "http://[::1]:8000",
+            "http://10.0.0.5:8080",
+            "http://192.168.1.20:8000",
+            "http://172.16.4.4",
+        ],
     )
-    def test_accepts_local_http_origins(self, origin: str) -> None:
+    def test_accepts_local_and_private_http_origins(self, origin: str) -> None:
         assert setup_routes._is_allowed_browser_request(self._request({"Origin": origin})) is True
 
     @pytest.mark.parametrize(
         "origin",
-        ["https://127.0.0.1", "http://evil.example", "http://user:pass@127.0.0.1"],
-        ids=["https", "non-local-host", "userinfo"],
+        [
+            "https://127.0.0.1",
+            "https://192.168.1.20:8000",
+            "http://evil.example",
+            "http://8.8.8.8",
+            "http://user:pass@127.0.0.1",
+            "http://user:pass@10.0.0.5",
+        ],
+        ids=["https-loopback", "https-private", "non-local-host", "public-ip", "userinfo-loopback", "userinfo-private"],
     )
     def test_rejects_other_origins(self, origin: str) -> None:
         assert setup_routes._is_allowed_browser_request(self._request({"Origin": origin})) is False
@@ -333,24 +379,89 @@ class TestStatus:
         assert resp.status_code == 200
         assert resp.json() == {"requires_setup": True, "setup_allowed": True}
 
-    async def test_setup_not_allowed_from_non_loopback(
+    async def test_setup_not_allowed_from_a_public_peer(
         self,
         make_app: Callable[[FakeLimiter | None], FastAPI],
     ) -> None:
-        async with _client(make_app(FakeLimiter()), host="10.0.0.5") as client:
+        async with _client(make_app(FakeLimiter()), host="203.0.113.5") as client:
             resp = await client.get("/api/v1/setup/status")
         assert resp.status_code == 200
         assert resp.json() == {"requires_setup": True, "setup_allowed": False}
 
-    async def test_forwarding_header_is_treated_as_a_proxy(
+    async def test_setup_allowed_from_a_private_lan_peer(
         self,
         make_app: Callable[[FakeLimiter | None], FastAPI],
     ) -> None:
-        # A reverse proxy on the same host connects over loopback. The
-        # forwarding header is what distinguishes it from the local browser.
+        async with _client(make_app(FakeLimiter()), host="192.168.1.50") as client:
+            resp = await client.get("/api/v1/setup/status")
+        assert resp.json() == {"requires_setup": True, "setup_allowed": True}
+
+    async def test_setup_allowed_from_an_ipv4_mapped_private_peer(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter()), host="::ffff:10.0.0.5") as client:
+            resp = await client.get("/api/v1/setup/status")
+        assert resp.json() == {"requires_setup": True, "setup_allowed": True}
+
+    async def test_flag_off_disables_setup_even_from_loopback(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        app = make_app(FakeLimiter())
+        app.dependency_overrides[get_settings] = lambda: _settings(first_run_setup=False)
+        async with _client(app) as client:
+            resp = await client.get("/api/v1/setup/status")
+        assert resp.json() == {"requires_setup": True, "setup_allowed": False}
+
+    async def test_forwarded_public_last_entry_is_refused(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        # Loopback peer = the bundled nginx; the last XFF entry is the real
+        # remote address nginx appended, and it is public.
         async with _client(make_app(FakeLimiter())) as client:
             resp = await client.get("/api/v1/setup/status", headers={"X-Forwarded-For": "203.0.113.5"})
         assert resp.status_code == 200
+        assert resp.json()["setup_allowed"] is False
+
+    async def test_forwarded_private_last_entry_is_allowed(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        # A Compose user on the LAN reaches the bundled nginx, which appends the
+        # real remote address: loopback peer + XFF last=private is allowed.
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.get("/api/v1/setup/status", headers={"X-Forwarded-For": "192.168.1.20"})
+        assert resp.json()["setup_allowed"] is True
+
+    async def test_spoofed_first_forwarded_entry_is_ignored_when_the_last_is_public(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        # A client can prepend its own XFF value; nginx appends the real one
+        # last. Only the last entry may decide, so a spoofed private first entry
+        # must not launder a public remote address.
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.get("/api/v1/setup/status", headers={"X-Forwarded-For": "192.168.1.20, 203.0.113.5"})
+        assert resp.json()["setup_allowed"] is False
+
+    async def test_x_real_ip_is_used_when_it_is_the_sole_forwarded_value(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.get("/api/v1/setup/status", headers={"X-Real-IP": "10.0.0.7"})
+        assert resp.json()["setup_allowed"] is True
+
+    async def test_unresolved_forwarding_header_is_refused(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        # ``Forwarded`` with no XFF/X-Real-IP cannot be resolved to a concrete
+        # client, so the loopback peer is not trusted as the client.
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.get("/api/v1/setup/status", headers={"Forwarded": "for=192.168.1.20"})
         assert resp.json()["setup_allowed"] is False
 
     async def test_cross_site_origin_is_not_allowed(
@@ -554,17 +665,91 @@ class TestCreateFirstAdmin:
             resp = await client.post("/api/v1/setup/admin", json=_admin_payload(password="short"))
         assert resp.status_code == 400
 
-    async def test_non_loopback_is_forbidden(
+    async def test_public_peer_is_forbidden(
         self,
         maker: async_sessionmaker[AsyncSession],
         make_app: Callable[[FakeLimiter | None], FastAPI],
     ) -> None:
-        async with _client(make_app(FakeLimiter()), host="10.0.0.5") as client:
+        async with _client(make_app(FakeLimiter()), host="203.0.113.5") as client:
             resp = await client.post("/api/v1/setup/admin", json=_admin_payload())
         assert resp.status_code == 403
         async with maker() as session:
             accounts = (await session.execute(select(Account))).scalars().all()
         assert not accounts
+
+    async def test_private_lan_peer_is_allowed(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter()), host="192.168.1.50") as client:
+            resp = await client.post("/api/v1/setup/admin", json=_admin_payload())
+        assert resp.status_code == 201, resp.text
+
+    async def test_flag_off_is_forbidden_even_from_loopback(
+        self,
+        maker: async_sessionmaker[AsyncSession],
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        app = make_app(FakeLimiter())
+        app.dependency_overrides[get_settings] = lambda: _settings(first_run_setup=False)
+        async with _client(app) as client:
+            resp = await client.post("/api/v1/setup/admin", json=_admin_payload())
+        assert resp.status_code == 403
+        async with maker() as session:
+            accounts = (await session.execute(select(Account))).scalars().all()
+        assert not accounts
+
+    async def test_forwarded_private_last_entry_is_allowed(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.post(
+                "/api/v1/setup/admin",
+                json=_admin_payload(),
+                headers={"X-Forwarded-For": "192.168.1.20"},
+            )
+        assert resp.status_code == 201, resp.text
+
+    async def test_spoofed_first_forwarded_entry_does_not_launder_a_public_remote(
+        self,
+        maker: async_sessionmaker[AsyncSession],
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.post(
+                "/api/v1/setup/admin",
+                json=_admin_payload(),
+                headers={"X-Forwarded-For": "192.168.1.20, 203.0.113.5"},
+            )
+        assert resp.status_code == 403
+        async with maker() as session:
+            accounts = (await session.execute(select(Account))).scalars().all()
+        assert not accounts
+
+    async def test_existing_human_is_a_conflict(
+        self,
+        maker: async_sessionmaker[AsyncSession],
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with maker() as session, session.begin():
+            session.add(Account(email="someone@example.com", display_name="Someone", kind=KIND_HUMAN, password_hash="x"))
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.post("/api/v1/setup/admin", json=_admin_payload())
+        assert resp.status_code == 409
+
+    async def test_status_allowed_matches_the_create_gate(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        # A public peer is refused by both routes; a private peer is accepted by
+        # both. ``setup_allowed`` is the SPA's view of the create 403 gate.
+        app = make_app(FakeLimiter())
+        async with _client(app, host="203.0.113.5") as client:
+            status = await client.get("/api/v1/setup/status")
+            create = await client.post("/api/v1/setup/admin", json=_admin_payload())
+        assert status.json()["setup_allowed"] is False
+        assert create.status_code == 403
 
     async def test_proxied_loopback_request_is_forbidden(
         self,

@@ -10,16 +10,26 @@ Security posture (deliberately narrow):
 
 * ``GET /status`` is public so the SPA can decide whether to route to the setup
   screen. It exposes only two booleans.
-* ``POST /admin`` is allowed ONLY when the request client is loopback
-  (``127.0.0.0/8``, IPv4-mapped loopback, or ``::1``). Behind a reverse proxy
-  the client is the proxy, so the request is refused with 403 and the operator
-  uses the CLI/seed path. The loopback check fails CLOSED: a non-IP host is not
-  a loopback, and any forwarding header routes the request to the proxy path.
+* Both endpoints require ``FARNA_CONTROL_FIRST_RUN_SETUP`` (``settings.first_run_setup``,
+  default off) AND zero human accounts AND a direct local/private client AND a
+  passing browser-origin check. The flag is an ADDITIONAL AND, never a
+  replacement for the client gate.
+* The client gate accepts a loopback or RFC1918 private address only. A native
+  install connects directly over loopback. The bundled all-in-one image serves
+  the SPA through its own nginx, so the TCP peer is loopback AND the request
+  carries ``X-Forwarded-For``; nginx APPENDS the real remote address, so only the
+  LAST entry is trusted (an earlier entry is client-supplied and spoofable).
+  ``X-Real-IP`` is used only when it is the sole forwarded value. A non-loopback
+  peer is used directly and held to the same private/loopback rule. A public,
+  hostname or unresolved value is refused; the check fails CLOSED and turning the
+  flag on never weakens it.
 * Because the route is CSRF-exempt, a cross-site browser request is also
-  refused: an ``Origin`` header must name a local http origin
-  (``127.0.0.1``/``localhost``/``[::1]``), and when ``Origin`` is absent a
-  ``Sec-Fetch-Site`` header must be ``same-origin``/``none``. A non-browser
-  caller (curl/CLI) sends neither and still needs the loopback peer.
+  refused: an ``Origin`` header must name an http loopback or RFC1918 origin
+  (``localhost``, a loopback/private IP literal) and carry no userinfo, and when
+  ``Origin`` is absent a ``Sec-Fetch-Site`` header must be
+  ``same-origin``/``none``. https origins are refused (behind a TLS proxy the
+  operator uses the env-seed/CLI path by design). A non-browser caller
+  (curl/CLI) sends neither header and still needs the loopback/private peer.
 * The endpoint reuses the ``farna-control users add`` creation path
   (``ensure_default_organisation`` + ``seed_modulo_user`` from ``db/seed.py``)
   so there is no second bootstrap semantics. Because zero human accounts exist
@@ -106,6 +116,24 @@ class SetupAdminResponse(BaseModel):
     organisation_id: uuid.UUID
 
 
+def _normalise_address(host: str | None) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Parse ``host`` as an IP literal, unwrapping an IPv4-mapped IPv6 address.
+
+    Returns ``None`` for anything that is not a bare IP address (a hostname, an
+    empty string, ``None``, or a forwarded-for chain), so every caller fails
+    closed on an unresolved value.
+    """
+    if not host:
+        return None
+    try:
+        address = ipaddress.ip_address(host.strip())
+    except ValueError:
+        return None
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    return address
+
+
 def is_loopback_host(host: str | None) -> bool:
     """Whether ``host`` is a loopback address, failing closed on anything else.
 
@@ -115,61 +143,126 @@ def is_loopback_host(host: str | None) -> bool:
     string or ``None`` is not a loopback client: every one answers ``False`` so
     a misconfigured proxy can never expose first-run account creation.
     """
-    if not host:
-        return False
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
-        address = address.ipv4_mapped
-    return address.is_loopback
+    address = _normalise_address(host)
+    return address is not None and address.is_loopback
+
+
+#: RFC1918 private IPv4 networks. Deliberately NOT ``ipaddress.is_private``:
+#: that also accepts link-local, CGNAT and other special ranges, while the
+#: first-run client contract is loopback or RFC1918 only.
+_RFC1918_NETWORKS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+)
+
+
+def is_rfc1918_host(host: str | None) -> bool:
+    """Whether ``host`` is an RFC1918 private IPv4 address, unwrapping mapped IPv6.
+
+    A loopback address is not RFC1918 (the caller checks loopback separately),
+    so the two predicates compose to "loopback or private". Fails closed on a
+    public address, an IPv6 non-loopback address, a hostname or ``None``.
+    """
+    address = _normalise_address(host)
+    return isinstance(address, ipaddress.IPv4Address) and any(address in network for network in _RFC1918_NETWORKS)
+
+
+def is_private_or_loopback_host(host: str | None) -> bool:
+    """Whether ``host`` is loopback or an RFC1918 IPv4 address.
+
+    Fails closed on a public address, an IPv6 non-loopback address, a hostname,
+    an empty string or ``None``. IPv4-mapped IPv6 addresses are unwrapped first,
+    so ``::ffff:192.168.1.10`` is recognised as the private IPv4 it maps.
+    """
+    return is_loopback_host(host) or is_rfc1918_host(host)
 
 
 def _client_ip(request: Request) -> str:
     """The TCP peer address, never a forwarded header.
 
-    ``X-Forwarded-For`` is attacker-controlled unless a trusted proxy strips it,
-    and this endpoint's whole security model is "the client is the local
-    machine". ``request.client.host`` is the address the ASGI server accepted
-    the connection from.
+    ``request.client.host`` is the address the ASGI server accepted the
+    connection from.
     """
     return request.client.host if request.client is not None else ""
 
 
-#: A reverse proxy that forwards from the same host connects over loopback, so
-#: the peer address alone would let a remote browser through it. The presence of
-#: any forwarding header means the request came through a proxy; setup is
-#: refused and the operator uses the CLI/seed path (fail closed).
+#: Headers a reverse proxy adds. ``X-Forwarded-For`` is the one nginx appends
+#: the real remote address to; ``X-Real-IP`` carries the same value.
 _FORWARDING_HEADERS = ("x-forwarded-for", "x-real-ip", "forwarded")
 
 
-def _is_direct_loopback_client(request: Request) -> bool:
-    """True only for an unproxied request whose TCP peer is loopback."""
+def _forwarded_client_ip(request: Request) -> str | None:
+    """The real remote address the bundled proxy appended, or ``None``.
+
+    nginx builds ``X-Forwarded-For`` by APPENDING the address it accepted the
+    connection from, so the LAST entry is the real remote address. An earlier
+    entry is whatever the client sent and must never be used (a spoofable value
+    that would otherwise let a public caller claim a private address).
+    ``X-Real-IP`` is read only when it is the sole forwarded value. A forwarding
+    header with no concrete address answers ``None`` so the caller fails closed.
+    """
+    forwarded_for = request.headers.get("x-forwarded-for")
+    if forwarded_for:
+        entries = [entry.strip() for entry in forwarded_for.split(",")]
+        return entries[-1] or None
+    real_ip = request.headers.get("x-real-ip")
+    if real_ip:
+        return real_ip.strip() or None
+    return None
+
+
+def resolve_client_ip(request: Request) -> str | None:
+    """Resolve the effective client address, or ``None`` when it is untrustworthy.
+
+    * Non-loopback TCP peer: the peer IS the client (a direct LAN connection),
+      held to the same private/loopback rule by the caller.
+    * Loopback peer, no forwarding header: a native install's local browser.
+    * Loopback peer behind the bundled proxy: the last ``X-Forwarded-For`` entry
+      (or ``X-Real-IP``) is the real remote address.
+    * Loopback peer with a forwarding header but no resolvable address: ``None``
+      (fail closed).
+    """
+    peer = _client_ip(request)
+    if not is_loopback_host(peer):
+        return peer
     if any(request.headers.get(header) for header in _FORWARDING_HEADERS):
-        return False
-    return is_loopback_host(_client_ip(request))
+        return _forwarded_client_ip(request)
+    return peer
 
 
-#: The local-only browser origins the setup screen is served from. http only:
-#: the native install and the dev frontend both use plain http on loopback.
-_LOCAL_BROWSER_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _FIRST_PARTY_FETCH_SITES = frozenset({"same-origin", "none"})
+_LOCAL_ORIGIN_HOSTNAME = "localhost"
+
+
+def _is_allowed_origin_host(hostname: str | None) -> bool:
+    """Whether ``hostname`` is an http first-run origin the setup screen uses.
+
+    ``localhost`` plus a loopback or RFC1918 IP literal. A public host is
+    refused; so is any missing/unparseable host.
+    """
+    if hostname is None:
+        return False
+    if hostname.lower() == _LOCAL_ORIGIN_HOSTNAME:
+        return True
+    return is_private_or_loopback_host(hostname)
 
 
 def _is_allowed_browser_request(request: Request) -> bool:
     """Reject a cross-site browser request to the CSRF-exempt setup endpoints.
 
-    A malicious page on the local machine can reach ``127.0.0.1`` and would look
-    like a loopback client. Browser provenance is the discriminator: an
-    ``Origin`` header must name a local http origin, and when there is no
-    ``Origin`` a ``Sec-Fetch-Site`` header must be first-party. A non-browser
-    client sends neither header and is allowed through to the peer check.
+    A malicious page on the local machine can reach the API and would look like
+    a loopback client. Browser provenance is the discriminator: an ``Origin``
+    header must name an http loopback/private origin (no userinfo), and when
+    there is no ``Origin`` a ``Sec-Fetch-Site`` header must be first-party. A
+    non-browser client sends neither header and is allowed through to the peer
+    check. https is refused: behind a TLS proxy the operator uses the env
+    seed/CLI path by design.
     """
     origin = request.headers.get("origin")
     if origin:
         parsed = urlsplit(origin)
-        return parsed.scheme == "http" and parsed.hostname in _LOCAL_BROWSER_HOSTS and parsed.username is None and parsed.password is None
+        return parsed.scheme == "http" and _is_allowed_origin_host(parsed.hostname) and parsed.username is None and parsed.password is None
     fetch_site = request.headers.get("sec-fetch-site")
     if fetch_site:
         return fetch_site.strip().lower() in _FIRST_PARTY_FETCH_SITES
@@ -308,19 +401,24 @@ async def _create_first_admin(
 @handle_db_errors("setup.status")
 async def setup_status(
     request: Request,
+    settings: Settings = Depends(get_settings),
     session: AsyncSession = Depends(get_db_session),
 ) -> SetupStatusResponse:
-    """Public first-run flag: is an admin missing, and may this client create one?"""
+    """Public first-run flag: is an admin missing, and may this client create one?
+
+    ``setup_allowed`` is exactly the create route's 403 gate (flag on, client
+    loopback/private, browser-origin allowed) AND that an admin is still
+    missing; it is what the SPA reads to decide whether to show the setup screen.
+    """
     # The DI session is built ``autobegin=False`` (transaction management is
     # left to the caller), so the count MUST run inside an explicit transaction
     # or SQLAlchemy raises "Autobegin is disabled on this Session" — the 500 that
     # made a fresh install fall back to the login page instead of setup (FAR-3043).
     async with session.begin():
         requires_setup = await _human_account_count(session) == 0
-    return SetupStatusResponse(
-        requires_setup=requires_setup,
-        setup_allowed=_is_direct_loopback_client(request) and _is_allowed_browser_request(request),
-    )
+    client_ip = resolve_client_ip(request)
+    setup_allowed = requires_setup and settings.first_run_setup and client_ip is not None and (is_loopback_host(client_ip) or is_rfc1918_host(client_ip)) and _is_allowed_browser_request(request)
+    return SetupStatusResponse(requires_setup=requires_setup, setup_allowed=setup_allowed)
 
 
 @router.post(
@@ -335,15 +433,19 @@ async def create_first_admin(
     settings: Settings = Depends(get_settings),
     session: AsyncSession = Depends(get_db_session),
 ) -> SetupAdminResponse:
-    """Create the first human admin. Loopback-only, rate-limited, one-shot.
+    """Create the first human admin. Opt-in, private-client-only, one-shot.
 
-    The loopback check commits the successful response path only: no DB query
-    runs before a non-loopback caller is refused. Validation runs before the
-    account count so a malformed request never consumes the one-shot slot.
+    All four gates must pass: ``FARNA_CONTROL_FIRST_RUN_SETUP`` on, a zero human
+    account count (409 once one exists), a loopback/private client, and the
+    browser-origin/CSRF check. The gate commits the successful response path
+    only: no DB query runs before a refused caller is answered. Validation runs
+    before the account count so a malformed request never consumes the one-shot
+    slot.
     """
-    ip = _client_ip(request)
-    if not _is_direct_loopback_client(request) or not _is_allowed_browser_request(request):
+    client_ip = resolve_client_ip(request)
+    if not settings.first_run_setup or client_ip is None or not (is_loopback_host(client_ip) or is_rfc1918_host(client_ip)) or not _is_allowed_browser_request(request):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_MSG_NOT_SETUP)
+    ip = client_ip
 
     limiter = get_auth_rate_limiter(settings)
     await _check_rate_limit(limiter, ip)
