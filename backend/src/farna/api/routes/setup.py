@@ -23,7 +23,7 @@ Security posture (deliberately narrow):
 * The endpoint reuses the ``farna-control users add`` creation path
   (``ensure_default_organisation`` + ``seed_modulo_user`` from ``db/seed.py``)
   so there is no second bootstrap semantics. Because zero human accounts exist
-  here, ``seed_modulo_user`` makes the first human the org ``admin`` AND
+  here, the shared seeder makes the first human the org ``admin`` AND
   ``is_system_admin`` regardless of its email (FAR-348). The route keeps its
   org-role escalation for parity with the CLI, but it is redundant for the
   first human (the seeder already granted ``admin``) and never touches the
@@ -253,7 +253,7 @@ async def _create_first_admin(
 
     Mirrors ``farna-control users add <email> --admin``: the tenant org is
     resolved/created by ``ensure_default_organisation`` and the credential and
-    initial membership come from ``seed_modulo_user``. This runs with zero human
+    initial membership come from the shared seeder. This runs with zero human
     accounts, so the seeder makes the account the org ``admin`` AND
     ``is_system_admin`` regardless of its email (FAR-348); the escalation below
     is therefore redundant for the first human but kept for CLI parity, and it

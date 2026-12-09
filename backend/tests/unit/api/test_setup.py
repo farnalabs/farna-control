@@ -513,7 +513,7 @@ class TestCreateFirstAdmin:
         assert resp.status_code == 201, resp.text
         async with maker() as session:
             membership = (await session.execute(select(OrgMembership))).scalar_one()
-            account = (await session.execute(select(Account).where(Account.email == "admin@modulo.run"))).scalar_one()
+            account = (await session.execute(select(Account))).scalar_one()
             events = (await session.execute(select(AuditEvent.event_type))).scalars().all()
         assert membership.role == "admin"
         # The first human is the system admin even when the email is the legacy

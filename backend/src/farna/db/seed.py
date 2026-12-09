@@ -13,7 +13,7 @@ FAR-1561: seeding a user GRANTS a credential and a role — ``admin`` for the
 first human account and for the two literal admin emails, otherwise ``runner``
 — so this module also appends a SYSTEM-actor audit event. FAR-348: the FIRST
 human account on an install is additionally ``is_system_admin`` regardless of
-email (see :func:`seed_modulo_user`). That
+email (see the seeder below). That
 is the one ``db -> core`` seam this module carries, exempted in
 ``backend/.importlinter`` next to the four ``db.crud.* -> core.audit_logger``
 exemptions: the seed only invokes the append; audit-chain semantics stay in

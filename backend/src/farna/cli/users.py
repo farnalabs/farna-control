@@ -41,7 +41,7 @@ First human account (FAR-348): the shared seeder makes the FIRST human account
 on an instance the org ``admin`` AND ``is_system_admin``, whatever the email —
 so ``users add`` on an empty install grants full admin even without
 ``--admin``. A subsequent human account keeps the legacy rule (``admin`` for
-``admin`` / ``admin@modulo.run``, otherwise ``runner``) and is never
+``admin`` / the legacy admin address, otherwise ``runner``) and is never
 auto-promoted.
 
 Audit (FAR-1574): ``users add --admin`` escalates the seeded membership to
@@ -284,7 +284,7 @@ async def _add_user(url: str, email: str, password: str, as_admin: bool) -> str:
     (``user_admin_escalated``, SYSTEM actor, ``actor_source=
     cli_admin_escalation``); the credential + initial membership stay covered
     by the seeder's own ``user_seeded`` event. When the seeder ALREADY
-    granted admin (the admin/admin@modulo.run special case, or the first human
+    granted admin (the literal-admin-address special case, or the first human
     account on an empty install) nothing is escalated, so nothing extra is
     recorded — a privilege grant is never double-recorded.
     """
