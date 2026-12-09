@@ -147,6 +147,33 @@ async def _setup_tables_and_org(db_url: str) -> None:
         await engine.dispose()
 
 
+async def _seed_sentinel_human(db_url: str) -> None:
+    """Insert one pre-existing HUMAN account so the next add is "subsequent".
+
+    FAR-348 makes the FIRST human on an install the system admin, so a test
+    that exercises normal (subsequent) user creation needs at least one human
+    already present. This sentinel needs no membership: the first-human count
+    is over the ``accounts`` table (humans only), not org memberships.
+    """
+    from farna.db.models.account import KIND_HUMAN, Account
+
+    engine = create_engine_for(db_url)
+    try:
+        maker = async_session_maker(engine)
+        async with maker() as session, session.begin():
+            session.add(
+                Account(
+                    email="seed@example.com",
+                    display_name="Seed",
+                    password_hash="x",
+                    auth_provider="local",
+                    kind=KIND_HUMAN,
+                )
+            )
+    finally:
+        await engine.dispose()
+
+
 def create_engine_for(db_url: str):
     from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -170,10 +197,26 @@ def run_db[T](coroutine_factory: Callable[[], Awaitable[T]]) -> T:
 
 
 @pytest.fixture
-def seeded_db(db_url: str) -> str:
-    """Create the four needed tables and the primary organisation row."""
+def org_only_db(db_url: str) -> str:
+    """Tables + the primary organisation, with NO human accounts.
+
+    This is a genuinely empty install: the next ``users add`` is the FIRST
+    human and (FAR-348) becomes the system admin.
+    """
     run_db(lambda: _setup_tables_and_org(db_url))
     return db_url
+
+
+@pytest.fixture
+def seeded_db(org_only_db: str) -> str:
+    """Tables + the primary org + one pre-existing human account (FAR-348).
+
+    A sentinel human is seeded so every existing test here keeps exercising
+    "a SUBSEQUENT user" — the legacy role rule and the ``--admin`` escalation
+    stay meaningful. Use ``org_only_db`` for first-human behaviour.
+    """
+    run_db(lambda: _seed_sentinel_human(org_only_db))
+    return org_only_db
 
 
 def test_first_org_without_an_organisation_refuses() -> None:
@@ -278,6 +321,39 @@ class TestUsersAdd:
         assert result.exit_code == 0, result.output
         assert "Created user admin@modulo.run (admin in organisation 'Primary')" in result.output
         assert _account_role(seeded_db, "admin@modulo.run") == "admin"
+
+
+class TestUsersAddFirstHuman:
+    """FAR-348: the FIRST human account on an empty install is the system admin."""
+
+    def test_first_human_with_admin_flag_is_admin_and_system_admin(self, org_only_db: str) -> None:
+        result = _invoke("add", "owner@example.com", "--admin", "--password", PASSWORD)
+        assert result.exit_code == 0, result.output
+        assert "Created user owner@example.com (admin in organisation 'Primary')" in result.output
+
+        account = run_db(lambda: _fetch_account(org_only_db, "owner@example.com"))
+        assert account.is_system_admin is True
+        assert _account_role(org_only_db, "owner@example.com") == "admin"
+
+    def test_first_human_needs_no_admin_flag(self, org_only_db: str) -> None:
+        """The grant comes from "first human", not the ``--admin`` flag/email."""
+        result = _invoke("add", "operator@example.com", "--password", PASSWORD)
+        assert result.exit_code == 0, result.output
+        assert "Created user operator@example.com (admin in organisation 'Primary')" in result.output
+
+        account = run_db(lambda: _fetch_account(org_only_db, "operator@example.com"))
+        assert account.is_system_admin is True
+        assert _account_role(org_only_db, "operator@example.com") == "admin"
+
+    def test_second_human_is_never_auto_promoted_to_system_admin(self, org_only_db: str) -> None:
+        assert _invoke("add", "owner@example.com", "--password", PASSWORD).exit_code == 0
+        assert _invoke("add", "second@example.com", "--admin", "--password", PASSWORD).exit_code == 0
+
+        first = run_db(lambda: _fetch_account(org_only_db, "owner@example.com"))
+        second = run_db(lambda: _fetch_account(org_only_db, "second@example.com"))
+        assert first.is_system_admin is True
+        assert second.is_system_admin is False
+        assert _account_role(org_only_db, "second@example.com") == "admin"
 
 
 class TestUsersAddAdminEscalationAudit:
@@ -404,7 +480,7 @@ class TestUsersList:
         orphan_row = next(line for line in result.output.splitlines() if line.startswith("orphan@example.com"))
         assert "no membership in Primary" in orphan_row
 
-    def test_list_on_empty_org_reports_no_members(self, seeded_db: str) -> None:
+    def test_list_on_empty_org_reports_no_members(self, org_only_db: str) -> None:
         result = _invoke("list")
         assert result.exit_code == 0, result.output
         assert "no members" in result.output

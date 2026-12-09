@@ -37,6 +37,13 @@ Break-glass refusal: ``reset-password`` refuses break-glass accounts
 overwriting the hash breaks the break-glass CAS and orphans the
 last-resort recovery credential.
 
+First human account (FAR-348): the shared seeder makes the FIRST human account
+on an instance the org ``admin`` AND ``is_system_admin``, whatever the email —
+so ``users add`` on an empty install grants full admin even without
+``--admin``. A subsequent human account keeps the legacy rule (``admin`` for
+``admin`` / the legacy admin address, otherwise ``runner``) and is never
+auto-promoted.
+
 Audit (FAR-1574): ``users add --admin`` escalates the seeded membership to
 ``admin`` AFTER ``seed_modulo_user`` returns. That escalation — a privilege
 grant made with no HTTP principal in scope — is appended to the org's audit
@@ -45,7 +52,8 @@ cli_admin_escalation``) through the seeder's shared
 ``append_user_grant_audit`` helper, in the same transaction as the grant.
 The credential + initial membership the seeder creates are already recorded
 as ``user_seeded``, so the escalation is recorded only when the role
-actually changes — never twice.
+actually changes — never twice. For the first human it never fires: the
+seeder already granted ``admin`` and the system-admin flag.
 
 Residual token window (stated in the reset-password help): the reset and
 token-family blacklist kill refresh/rotation immediately, but a stolen
@@ -266,7 +274,9 @@ async def _add_user(url: str, email: str, password: str, as_admin: bool) -> str:
 
     The role REPORTED is the membership role actually stored after seeding —
     the seeder special-cases admin/admin@modulo.run to admin even without
-    ``--admin``, so the flag alone must never decide the printed role.
+    ``--admin`` (and makes the FIRST human on an empty install admin +
+    system admin regardless of email, FAR-348), so the flag alone must never
+    decide the printed role.
 
     FAR-1574: ``--admin`` is a SECOND privilege grant — it escalates the
     membership ``seed_modulo_user`` just created, after the seeder returns.
@@ -274,9 +284,9 @@ async def _add_user(url: str, email: str, password: str, as_admin: bool) -> str:
     (``user_admin_escalated``, SYSTEM actor, ``actor_source=
     cli_admin_escalation``); the credential + initial membership stay covered
     by the seeder's own ``user_seeded`` event. When the seeder ALREADY
-    granted admin (the admin/admin@modulo.run special case) nothing is
-    escalated, so nothing extra is recorded — a privilege grant is never
-    double-recorded.
+    granted admin (the literal-admin-address special case, or the first human
+    account on an empty install) nothing is escalated, so nothing extra is
+    recorded — a privilege grant is never double-recorded.
     """
     from farna.db.models.account import Account
     from farna.db.models.org_membership import OrgMembership

@@ -448,10 +448,38 @@ class TestCreateFirstAdmin:
         assert account.kind == KIND_HUMAN
         assert account.display_name == "First Admin"
         assert membership.role == "admin"
+        # FAR-348: the FIRST human is a system admin, whatever its email.
+        assert account.is_system_admin is True
         assert "user_seeded" in events
-        assert "user_admin_escalated" in events
+        # The seeder already granted admin, so the redundant route escalation
+        # never fires for the first human.
+        assert "user_admin_escalated" not in events
         assert "setup_first_admin_created" in events
         assert limiter.successes == 1
+
+    async def test_service_account_does_not_suppress_first_human_system_admin(
+        self,
+        maker: async_sessionmaker[AsyncSession],
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        """FAR-348: service accounts never suppress the first-human grant."""
+        async with maker() as session, session.begin():
+            session.add(
+                Account(
+                    email=None,
+                    display_name="service principal",
+                    kind=KIND_SERVICE,
+                    password_hash=None,
+                    auth_provider=None,
+                )
+            )
+        async with _client(make_app(FakeLimiter())) as client:
+            resp = await client.post("/api/v1/setup/admin", json=_admin_payload(email="operator@example.com"))
+        assert resp.status_code == 201, resp.text
+        async with maker() as session:
+            account = (await session.execute(select(Account).where(Account.email == "operator@example.com"))).scalar_one()
+        assert account.kind == KIND_HUMAN
+        assert account.is_system_admin is True
 
     async def test_second_creation_is_conflict(
         self,
@@ -485,8 +513,12 @@ class TestCreateFirstAdmin:
         assert resp.status_code == 201, resp.text
         async with maker() as session:
             membership = (await session.execute(select(OrgMembership))).scalar_one()
+            account = (await session.execute(select(Account))).scalar_one()
             events = (await session.execute(select(AuditEvent.event_type))).scalars().all()
         assert membership.role == "admin"
+        # The first human is the system admin even when the email is the legacy
+        # admin address — the grant comes from "first human", not the email.
+        assert account.is_system_admin is True
         assert "user_seeded" in events
         assert "user_admin_escalated" not in events
 

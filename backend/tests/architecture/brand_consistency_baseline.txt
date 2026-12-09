@@ -529,6 +529,7 @@ backend/tests/unit/db/test_migration_env_database_url.py	3
 backend/tests/unit/db/test_pipeline_snapshot.py	1
 backend/tests/unit/db/test_run_execution_origin.py	1
 backend/tests/unit/db/test_run_one_pr_per_run.py	14
+backend/tests/unit/db/test_seed_boot_first_human.py	2
 backend/tests/unit/db/test_seed_demo.py	1
 backend/tests/unit/db/test_seed_users.py	43
 backend/tests/unit/db/test_url_utils.py	39
