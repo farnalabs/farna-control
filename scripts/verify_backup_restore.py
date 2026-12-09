@@ -278,11 +278,19 @@ class _GateLedger:
             _fail(f"unknown gate leg {key!r} - it is not in the gate's leg ledger")
         index = self._order.index(key) + 1
         print(f"[{index}/{len(self)}] {self._titles[key]}")
-        yield
-        if key in self._completed:
-            _fail(f"gate leg {key!r} completed twice - the step ledger is corrupted")
-        self._completed.append(key)
-        print(f"[{index}/{len(self)}] PASSED: {self._titles[key]}")
+        # Completion is recorded in ``finally`` so the ledger write cannot be
+        # skipped, but only when the body returned normally: a leg whose body
+        # raises must NOT be counted as verified.
+        succeeded = False
+        try:
+            yield
+            succeeded = True
+        finally:
+            if succeeded:
+                if key in self._completed:
+                    _fail(f"gate leg {key!r} completed twice - the step ledger is corrupted")
+                self._completed.append(key)
+                print(f"[{index}/{len(self)}] PASSED: {self._titles[key]}")
 
     def assert_all_ran(self) -> None:
         """Fail unless every expected leg completed."""
