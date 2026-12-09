@@ -82,6 +82,7 @@ __all__ = [
     "LauncherConfigError",
     "LauncherConfigSource",
     "compose_config",
+    "compose_existing_config",
     "export_analytics_env",
     "load_launcher_config_inputs",
     "render_env_file",
@@ -257,6 +258,44 @@ def load_launcher_config_inputs(data_dir: Path) -> tuple[LauncherState, Launcher
     if not state_path.exists():
         raise LauncherConfigError(f"no state.json at {state_path} — the data dir is not bootstrapped")
     return load_state(state_path, secrets.state_hmac_key), secrets
+
+
+def compose_existing_config(data_dir: Path) -> dict[str, str]:
+    """Compose the bundled endpoints from a data dir WITHOUT creating anything.
+
+    :func:`compose_existing_config` is the read-only sibling of
+    :func:`load_launcher_config_inputs` for callers that must never have the
+    side effects a boot has — notably ``farna-control backup``/``restore``,
+    which run against an installation that may be stopped or already removed
+    from its original host. ``load_or_create`` (used by the boot path) would
+    GENERATE a ``secrets.json`` on a missing file; here that would mint
+    credentials the installation never had and then fail state.json
+    verification, leaving an orphan secrets file behind. So every input must
+    already exist and verify, and a missing one is a refusal, never a default.
+
+    Returns the same mapping :func:`compose_config` produces (both roles,
+    derived keys), so the composed URL a caller reads here cannot drift from
+    the one the launcher boots with. Raises :class:`LauncherConfigError` with
+    an actionable reason when the data dir is not bootstrapped or cannot be
+    read/verified — the caller turns that into its own operator message.
+    """
+    from farna.launcher.secrets_file import SecretsFileError, _load_existing
+
+    state_path = data_dir / STATE_FILENAME
+    secrets_path = data_dir / "secrets.json"
+    if not state_path.exists():
+        raise LauncherConfigError(f"no state.json at {state_path} — the data dir is not bootstrapped")
+    if not secrets_path.exists():
+        raise LauncherConfigError(f"no secrets.json at {secrets_path} — the data dir holds no bundled credentials")
+    try:
+        secrets = _load_existing(secrets_path)
+    except SecretsFileError as exc:
+        raise LauncherConfigError(f"secrets.json at {secrets_path} cannot be read: {exc}") from exc
+    try:
+        state = load_state(state_path, secrets.state_hmac_key)
+    except Exception as exc:
+        raise LauncherConfigError(f"state.json at {state_path} cannot be verified: {exc}") from exc
+    return compose_config(state, secrets)
 
 
 def render_env_file(composed: dict[str, str]) -> str:

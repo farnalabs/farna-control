@@ -20,6 +20,7 @@ from farna.db.url_utils import (
     APP_ROLE,
     OWNER_ROLE,
     SYSTEM_ROLE,
+    derive_database_url_with_role,
     derive_system_database_url,
     fix_database_url,
     normalise_libpq_url,
@@ -260,6 +261,30 @@ DERIVE_CASES = [
 @pytest.mark.parametrize(("runtime_url", "expected"), DERIVE_CASES)
 def test_derive_system_database_url_swaps_username(runtime_url: str, expected: str) -> None:
     assert derive_system_database_url(runtime_url) == expected
+
+
+# ---------------------------------------------------------------------------
+# derive_database_url_with_role — THE shared role swap (FAR-3088)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("role", [APP_ROLE, SYSTEM_ROLE, OWNER_ROLE])
+def test_derive_database_url_with_role_swaps_only_the_username(role: str) -> None:
+    """The one helper both derivations use, for every role it is asked for."""
+    derived = derive_database_url_with_role("postgresql+asyncpg://someone:p@ss:word@db.internal:5432/example_db?sslmode=require", role)
+    assert derived == f"postgresql+asyncpg://{role}:p@ss:word@db.internal:5432/example_db?sslmode=require"
+
+
+@pytest.mark.parametrize(
+    "runtime_url",
+    [
+        "postgresql+asyncpg://db.internal:5432/example_db",  # no userinfo at all
+        "postgresql+asyncpg://example_db@db.internal:5432/example_db",  # no password
+        "postgresql+asyncpg://example_db:@db.internal:5432/example_db",  # explicitly empty password
+    ],
+)
+def test_derive_database_url_with_role_returns_none_without_a_password(runtime_url: str) -> None:
+    assert derive_database_url_with_role(runtime_url, OWNER_ROLE) is None
 
 
 def test_derivation_runs_on_the_fixed_database_url() -> None:
