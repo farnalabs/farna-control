@@ -278,9 +278,9 @@ def test_prod_compose_enables_browser_first_run_setup():
     (FAR-3080) in addition to its loopback/private-client and same-origin checks,
     so a fresh Compose install that leaves the flag at its default (off) has no
     browser path to a login - the operator would need a hidden env seed. The
-    release bundle therefore turns the flag on; ``FARNA_CONTROL_USERS`` stays the
-    documented fallback for public or automated installs where the setup screen
-    is unreachable.
+    release bundle therefore turns the flag on. (The ``FARNA_CONTROL_USERS``
+    env-seed fallback for public, automated or TLS-proxied installs is documented
+    in the env templates; this test asserts only the flag.)
     """
     compose = _load_compose()
     value = _app_environment(compose).get("FARNA_CONTROL_FIRST_RUN_SETUP")

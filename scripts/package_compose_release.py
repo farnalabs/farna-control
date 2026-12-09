@@ -181,9 +181,10 @@ production stack on your own infrastructure with Docker Compose.
    (step 3). The shipped compose enables that screen with
    `FARNA_CONTROL_FIRST_RUN_SETUP=1`, and it only accepts a browser on the local
    machine or a private (RFC1918) address. For a **public or automated install**,
-   where the browser screen is unreachable, use the env-seed fallback instead:
-   uncomment and set this line in the `.env` that `init-env.sh` wrote **before**
-   starting the stack:
+   or a private host served behind a TLS reverse proxy (the setup route refuses
+   an https Origin by design), where the browser screen is unreachable, use the
+   env-seed fallback instead: uncomment and set this line in the `.env` that
+   `init-env.sh` wrote **before** starting the stack:
    ```
    FARNA_CONTROL_USERS=admin:<strong password>
    ```
