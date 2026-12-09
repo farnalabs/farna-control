@@ -17,6 +17,7 @@ import shlex
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import textwrap
@@ -2816,7 +2817,7 @@ def test_release_promote_fails_closed_without_the_release_marker_token(tmp_path:
     assert not git_log.read_text(encoding="utf-8"), "the guard must refuse before any git command runs"
 
 
-def test_release_promote_uses_a_single_protected_pr_and_exact_merged_sha() -> None:
+def test_release_promote_uses_a_single_protected_pr_and_exact_release_metadata_commit() -> None:
     script = _promote_step()["run"]
 
     assert "git push origin main" not in script
@@ -2831,18 +2832,24 @@ def test_release_promote_uses_a_single_protected_pr_and_exact_merged_sha() -> No
     assert "sleep 15" in script
     assert 'MERGED_SHA="$(jq -r \'.mergeCommit.oid // empty\' <<<"$PR_JSON")"' in script
     assert 'git fetch origin "$MERGED_SHA"' in script
-    assert 'git checkout --detach "$MERGED_SHA"' in script
+    # FAR-3090: the GA tag is created at the release-metadata commit (a direct
+    # child of the validated RC and only CHANGELOG.md different), never at the
+    # promote-PR merge commit.
+    assert 'git checkout --detach "$METADATA_SHA"' in script
+    assert 'git checkout --detach "$MERGED_SHA"' not in script
     assert 'git tag -a "$GA_TAG"' in script
     assert 'git push origin "$GA_TAG"' in script
+    assert 'git rev-parse "${METADATA_SHA}^")" != "$RC_SHA"' in script
+    assert 'git diff --name-only "$RC_SHA" "$METADATA_SHA"' in script
     release_script = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["release"]["steps"]
     release_step = next(step for step in release_script if step.get("name") == "Update CHANGELOG.md and GitHub Release for GA")
-    assert release_step["env"]["MERGED_SHA"] == "${{ steps.promote.outputs.promote_sha }}"
-    assert 'gh release edit "$GA_TAG" --target "$MERGED_SHA"' in release_step["run"]
-    assert 'gh release create "$GA_TAG" --target "$MERGED_SHA"' in release_step["run"]
+    assert release_step["env"]["GA_SHA"] == "${{ steps.promote.outputs.promote_sha }}"
+    assert 'gh release edit "$GA_TAG" --target "$GA_SHA"' in release_step["run"]
+    assert 'gh release create "$GA_TAG" --target "$GA_SHA"' in release_step["run"]
     assert "release-freeze remains active until all publication steps finish" in script
 
     assert "release-freeze" in script
-    assert "promote_sha=$MERGED_SHA" in script
+    assert "promote_sha=$METADATA_SHA" in script
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -2859,7 +2866,7 @@ def _git(cwd: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
-def _promote_harness(tmp_path: Path, *, scenario: str, ci_sha: str | None = None) -> tuple[subprocess.CompletedProcess[str], Path, str, str, dict[str, str]]:
+def _promote_harness(tmp_path: Path, *, scenario: str, ci_sha: str | None = None, main_ahead: bool = False) -> tuple[subprocess.CompletedProcess[str], Path, str, str, dict[str, str]]:
     root = tmp_path / "repo"
     origin = tmp_path / "origin.git"
     root.mkdir(parents=True)
@@ -2882,6 +2889,14 @@ def _promote_harness(tmp_path: Path, *, scenario: str, ci_sha: str | None = None
     # A real release checkout has no local release-freeze branch: the marker
     # lives only on the remote until the promote step re-establishes it.
     _git(root, "push", "origin", f"{rc_sha}:refs/heads/release-freeze")
+    if main_ahead:
+        # FAR-3090: advance origin/main past the validated RC. Promotion must
+        # still publish the validated commit, not this newer main tip.
+        (root / "after-rc.txt").write_text("merged after the RC\n", encoding="utf-8")
+        _git(root, "add", "after-rc.txt")
+        _git(root, "commit", "-m", "chore: commit that landed on main after the RC (#999)")
+        _git(root, "push", "origin", "main")
+        _git(root, "checkout", "-q", "main")
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -3089,6 +3104,9 @@ esac
     helm.chmod(0o755)
 
     python3 = bin_dir / "python3"
+    # Run the real generator under the interpreter executing the test, not the
+    # host's /usr/bin/python3: on macOS that is 3.9, which cannot import
+    # datetime.UTC and fails every promote scenario for an environmental reason.
     python3.write_text(
         """#!/usr/bin/env bash
 set -euo pipefail
@@ -3099,7 +3117,7 @@ git -C "$ROOT" rev-parse -q --verify refs/heads/release-freeze >/dev/null 2>&1 |
 }
 printf 'freeze-present:notes\\n' >> "$HARNESS_DIR/publication-markers"
 exec /usr/bin/python3 "$@"
-""",
+""".replace("/usr/bin/python3", shlex.quote(sys.executable)),
         encoding="utf-8",
     )
     python3.chmod(0o755)
@@ -3118,6 +3136,8 @@ exec /usr/bin/python3 "$@"
         "SCENARIO": scenario,
         "ROOT": str(root),
         "RC_SHA": rc_sha,
+        # FAR-3090: the validated target resolve-target would hand this job.
+        "TARGET_SHA": rc_sha,
         "BRANCH_SHA": rc_sha,
         "PR_SHA": rc_sha,
         "GIT_DIR": str(root / ".git"),
@@ -3176,6 +3196,15 @@ exec /usr/bin/python3 "$@"
     return result, root, rc_sha, env["PR_SHA"], env
 
 
+def _promote_release_sha(root: Path) -> str:
+    """The GA commit a promote run published: the release-metadata commit.
+
+    FAR-3090: the GA tag is created at the CHANGELOG.md metadata commit (the
+    promote branch head), not at the promote-PR merge commit.
+    """
+    return _git(root, "rev-parse", "refs/remotes/origin/release/promote-1.2.3")
+
+
 def _run_release_block(
     root: Path,
     env: dict[str, str],
@@ -3189,9 +3218,10 @@ def _run_release_block(
     script = next(step["run"] for step in steps if step.get("name") == name)
     script = script.replace("${{ steps.promote.outputs.rc_tag }}", '"$RC_TAG"')
     script = script.replace("${{ steps.promote.outputs.ga_tag }}", '"$GA_TAG"')
-    script = script.replace("${{ steps.promote.outputs.promote_sha }}", '"$PROMOTE_SHA"')
+    script = script.replace("${{ steps.promote.outputs.promote_sha }}", '"$GA_SHA"')
     if omit_target:
-        script = script.replace(' --target "$MERGED_SHA"', "")
+        script = script.replace(' --target "$GA_SHA"', "")
+    release_sha = _promote_release_sha(root)
     block_env = {
         **env,
         "FAIL_PUBLICATION_BLOCK": "" if failure is None else failure,
@@ -3200,9 +3230,10 @@ def _run_release_block(
         "IMAGE_NAMESPACE": "example/repo",
         "RC_TAG": "v1.2.3-rc1",
         "GA_TAG": "v1.2.3",
-        "PROMOTE_SHA": _git(root, "rev-parse", "refs/remotes/origin/merge-result"),
+        "GA_SHA": release_sha,
+        "PROMOTE_SHA": release_sha,
         "MERGED_SHA": _git(root, "rev-parse", "refs/remotes/origin/merge-result"),
-        "EXPECTED_RELEASE_SHA": expected_release_sha or _git(root, "rev-parse", "refs/remotes/origin/merge-result"),
+        "EXPECTED_RELEASE_SHA": expected_release_sha or release_sha,
         "HARNESS_DIR": env["HARNESS_DIR"],
         "GITHUB_OUTPUT": str(root / "publication-output.txt"),
     }
@@ -3232,7 +3263,7 @@ def _run_publication_sequence(root: Path, env: dict[str, str], *, failure: str |
     workflow_steps = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["release"]["steps"]
     for block_name in block_names:
         script = next(step["run"] for step in workflow_steps if step.get("name") == block_name)
-        blocks.append(script.replace("${{ steps.promote.outputs.rc_tag }}", '"$RC_TAG"').replace("${{ steps.promote.outputs.ga_tag }}", '"$GA_TAG"').replace("${{ steps.promote.outputs.promote_sha }}", '"$PROMOTE_SHA"').replace("set -euo pipefail", "set -uo pipefail", 1))
+        blocks.append(script.replace("${{ steps.promote.outputs.rc_tag }}", '"$RC_TAG"').replace("${{ steps.promote.outputs.ga_tag }}", '"$GA_TAG"').replace("${{ steps.promote.outputs.promote_sha }}", '"$GA_SHA"').replace("set -euo pipefail", "set -uo pipefail", 1))
     recovery = _release_step("Re-establish release freeze after failed GA publication")["run"]
     lift = _freeze_lift_script()
     block_commands = [f"if bash -eo pipefail -c {shlex.quote(block)}; then :; else failure=1; fi" for block in blocks]
@@ -3255,9 +3286,10 @@ def _run_publication_sequence(root: Path, env: dict[str, str], *, failure: str |
         "IMAGE_NAMESPACE": "example/repo",
         "RC_TAG": "v1.2.3-rc1",
         "GA_TAG": "v1.2.3",
-        "PROMOTE_SHA": _git(root, "rev-parse", "refs/remotes/origin/merge-result"),
+        "GA_SHA": _promote_release_sha(root),
+        "PROMOTE_SHA": _promote_release_sha(root),
         "MERGED_SHA": _git(root, "rev-parse", "refs/remotes/origin/merge-result"),
-        "EXPECTED_RELEASE_SHA": _git(root, "rev-parse", "refs/remotes/origin/merge-result"),
+        "EXPECTED_RELEASE_SHA": _promote_release_sha(root),
         "HARNESS_DIR": env["HARNESS_DIR"],
         "GITHUB_OUTPUT": str(root / "publication-output.txt"),
     }
@@ -3277,7 +3309,7 @@ def test_release_promote_successfully_publishes_exact_tag_target_and_lifts_freez
     result, root, _rc_sha, _pr_sha, env = _promote_harness(tmp_path, scenario="valid")
     assert result.returncode == 0, result.stderr + result.stdout
     env["HARNESS_DIR"] = str(root.parent)
-    env["EXPECTED_RELEASE_SHA"] = _git(root, "rev-parse", "refs/remotes/origin/merge-result")
+    env["EXPECTED_RELEASE_SHA"] = _promote_release_sha(root)
     assert "GA tag v1.2.3 published at" in result.stdout
     assert "release-freeze remains active" in result.stdout
     markers_path = root.parent / "publication-markers"
@@ -3285,11 +3317,19 @@ def test_release_promote_successfully_publishes_exact_tag_target_and_lifts_freez
     publication = _run_publication_sequence(root, env)
     assert publication.returncode == 0, publication.stderr + publication.stdout
     markers = (Path(env["HARNESS_DIR"]) / "publication-markers").read_text(encoding="utf-8").splitlines()
-    promote_sha = _git(root, "rev-parse", "refs/remotes/origin/merge-result")
+    promote_sha = _promote_release_sha(root)
+    merge_sha = _git(root, "rev-parse", "refs/remotes/origin/merge-result")
     commands = (Path(env["HARNESS_DIR"]) / "release-metadata").read_text(encoding="utf-8")
     assert "tag=v1.2.3" in commands
     assert "title=Farna Control v1.2.3" in commands
     assert f"target={promote_sha}" in commands
+    # FAR-3090: the GA tag is the release-metadata commit, NOT the merge commit
+    # the promote PR produced. The metadata commit's only difference from the
+    # validated RC is CHANGELOG.md.
+    assert promote_sha != merge_sha
+    assert _git(root, "rev-parse", "v1.2.3^{commit}") == promote_sha
+    assert _git(root, "rev-parse", "v1.2.3^{commit}^") == _rc_sha
+    assert _git(root, "diff", "--name-only", _rc_sha, promote_sha) == "CHANGELOG.md"
     assert "## [1.2.3]" in (root.parent / "release-notes").read_text(encoding="utf-8")
     assert "Release change" in (root.parent / "release-notes").read_text(encoding="utf-8")
     assert markers.count("freeze-present:docker") >= 1
@@ -3301,21 +3341,49 @@ def test_release_promote_successfully_publishes_exact_tag_target_and_lifts_freez
     assert output_values == {
         "ga_tag": "v1.2.3",
         "rc_tag": "v1.2.3-rc1",
-        "promote_sha": _git(root, "rev-parse", "refs/remotes/origin/merge-result"),
+        "promote_sha": promote_sha,
     }
 
     assert "freeze lifted" in publication.stdout
     remote_tag_object = _git(root, "ls-remote", "origin", "refs/tags/v1.2.3").split()[0]
     remote_ga_sha = _git(root, "cat-file", "tag", remote_tag_object).splitlines()[0].split()[1]
-    assert remote_ga_sha == _git(root, "rev-parse", "v1.2.3^{commit}")
+    assert remote_ga_sha == promote_sha
     assert not _git(root, "ls-remote", "origin", "refs/heads/release-freeze")
+
+
+@pytest.mark.posix_only
+def test_release_promote_publishes_the_validated_commit_when_main_has_advanced(tmp_path: Path) -> None:
+    """FAR-3090: with origin/main ahead of the validated RC, promote still
+    targets and publishes the validated commit (plus CHANGELOG.md only).
+
+    The pre-fix workflow resolved origin/main and tagged the promote-PR merge
+    commit, so the GA tag described main's later commits - on 0.4.6 four of
+    them - and shipped a tree the RC validation never proved.
+    """
+    result, root, rc_sha, _pr_sha, _env = _promote_harness(tmp_path, scenario="valid", main_ahead=True)
+    assert result.returncode == 0, result.stderr + result.stdout
+
+    main_tip = _git(root, "rev-parse", "refs/remotes/origin/main")
+    merge_sha = _git(root, "rev-parse", "refs/remotes/origin/merge-result")
+    ga_sha = _git(root, "rev-parse", "v1.2.3^{commit}")
+    assert main_tip != rc_sha, "the harness must have advanced origin/main past the validated RC"
+    # The published commit is the validated RC plus the CHANGELOG.md metadata
+    # commit - not the advanced main and not the promote-PR merge commit.
+    assert ga_sha != main_tip
+    assert ga_sha != merge_sha
+    assert _git(root, "rev-parse", f"{ga_sha}^") == rc_sha
+    assert _git(root, "diff", "--name-only", rc_sha, ga_sha) == "CHANGELOG.md"
+
+    outputs = dict(line.split("=", 1) for line in (root / "github-output.txt").read_text(encoding="utf-8").splitlines())
+    assert outputs["promote_sha"] == ga_sha
+    assert outputs["ga_tag"] == "v1.2.3"
 
 
 @pytest.mark.posix_only
 def test_release_publication_rejects_missing_or_wrong_target(tmp_path: Path) -> None:
     result, root, _rc_sha, _pr_sha, env = _promote_harness(tmp_path, scenario="valid")
     assert result.returncode == 0, result.stderr + result.stdout
-    expected = _git(root, "rev-parse", "refs/remotes/origin/merge-result")
+    expected = _promote_release_sha(root)
     missing = _run_release_block(
         root,
         env,
@@ -3472,8 +3540,8 @@ def test_release_promote_has_no_bypass_or_silent_fallback() -> None:
     assert "closed PR" in script
     assert "closed without merging" in script
     assert "Timed out waiting for promote PR" in script
-    assert 'if [ "$(git rev-parse HEAD)" != "$MERGED_SHA" ]; then' in script
-    assert 'if [ "$TAG_SHA" != "$MERGED_SHA" ]; then' in script
+    assert 'if [ "$(git rev-parse HEAD)" != "$METADATA_SHA" ]; then' in script
+    assert 'if [ "$TAG_SHA" != "$METADATA_SHA" ]; then' in script
 
 
 def test_release_promote_wait_budget_fits_release_job_timeout() -> None:
