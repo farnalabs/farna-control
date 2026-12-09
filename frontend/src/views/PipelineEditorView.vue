@@ -4845,7 +4845,7 @@ function runCanvasCommand(commandId: string): void {
       startKeyboardConnect()
       break
     case 'arrange':
-      void arrangeGraph()
+      arrangeGraph()
       announceCanvas(t('views.PipelineEditorView.canvas_arranged'))
       break
     case 'fit':
