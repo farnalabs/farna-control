@@ -28,7 +28,7 @@ import click
 import pytest
 from click.testing import CliRunner
 
-from farna.cli.backup import _resolve_url, cli
+from farna.cli.backup import _derive_owner_url, _external_endpoint_host, _resolve_restore_app_url, _resolve_url, _settings_database_url, cli
 from farna.launcher.state import LauncherState, save_state
 
 _REQUIRES_POSIX_LOCK = pytest.mark.skipif(os.name != "posix", reason="the data-dir lock is POSIX-only")
@@ -239,3 +239,84 @@ def test_backup_of_an_n1_data_dir_takes_its_dump_from_the_data_dir_alone(
     assert mock_pg_dump.call_args[0][0] == f"postgresql://farna_control:{_N1_PASSWORD}@127.0.0.1:15432/farna_control"
     manifest = json.loads((backup_dir / "backup-info.json").read_text(encoding="utf-8"))
     assert manifest["schema_versions"] == ["rev123"]
+
+
+class TestUrlHelpers:
+    """The small predicates the resolution is built from, edge by edge."""
+
+    @pytest.mark.parametrize(
+        "app_url",
+        [
+            None,
+            "",
+            "postgresql+asyncpg:///farna_control",  # no host
+            "postgresql+asyncpg://app:pw@127.0.0.1:15432/farna_control",  # bundled loopback
+            "postgresql+asyncpg://app@db.example.com:5432/farna_control",  # no password
+            "postgresql+asyncpg://[bad",  # unparseable (invalid IPv6 literal)
+        ],
+    )
+    def test_external_endpoint_host_is_none_for_anything_that_is_not_a_deliberate_external_target(self, app_url: str | None) -> None:
+        assert _external_endpoint_host(app_url) is None
+
+    def test_external_endpoint_host_names_a_deliberate_external_target(self) -> None:
+        assert _external_endpoint_host("postgresql+asyncpg://app:pw@db.example.com:5432/farna_control") == "db.example.com"
+
+    @pytest.mark.parametrize(
+        "app_url",
+        [
+            None,
+            "",
+            "postgresql+asyncpg://127.0.0.1:15432/farna_control",  # no userinfo
+            "postgresql+asyncpg://app@127.0.0.1:15432/farna_control",  # no password
+            "postgresql+asyncpg://app:pw@db.example.com:5432/farna_control",  # not loopback
+            "postgresql+asyncpg://[bad",  # unparseable (invalid IPv6 literal)
+        ],
+    )
+    def test_owner_derivation_returns_none_when_it_cannot(self, app_url: str | None) -> None:
+        assert _derive_owner_url(app_url) is None
+
+    def test_settings_fallback_refuses_legibly_instead_of_raising_pydantic(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The no-data-dir path must not surface a three-field traceback either."""
+        from pydantic import ValidationError
+
+        def _raise_validation_error() -> Any:
+            raise ValidationError.from_exception_data("Settings", [{"type": "missing", "loc": ("database_url",), "input": None}])
+
+        monkeypatch.setattr("farna.cli.backup.get_settings", _raise_validation_error)
+
+        with pytest.raises(click.ClickException, match="Cannot resolve a database URL"):
+            _settings_database_url()
+
+
+class TestRestoreAppUrl:
+    """Restore's application-role URL resolves from the same data-dir sources."""
+
+    def test_the_app_url_is_composed_from_state_and_secrets_when_config_env_has_none(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        _native_shell(monkeypatch, tmp_path)
+        data_dir = _n1_data_dir(tmp_path)
+
+        resolved = _resolve_restore_app_url(None, None, data_dir=data_dir)
+
+        assert resolved == f"postgresql+asyncpg://farna_control_app:{_N1_PASSWORD}@127.0.0.1:15432/farna_control"
+
+    def test_a_database_with_no_app_url_names_how_to_supply_it(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        _native_shell(monkeypatch, tmp_path)
+        data_dir = tmp_path / "data"
+        data_dir.mkdir()
+        (data_dir / "pgdata").mkdir()
+        (data_dir / "pgdata" / "PG_VERSION").write_text("16\n", encoding="utf-8")
+
+        with pytest.raises(click.ClickException, match="Cannot resolve the application role URL"):
+            _resolve_restore_app_url(None, None, data_dir=data_dir)
+
+    def test_the_no_data_dir_path_refuses_legibly_instead_of_raising_pydantic(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from pydantic import ValidationError
+
+        def _raise_validation_error() -> Any:
+            raise ValidationError.from_exception_data("Settings", [{"type": "missing", "loc": ("database_url",), "input": None}])
+
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        monkeypatch.setattr("farna.cli.backup.get_settings", _raise_validation_error)
+
+        with pytest.raises(click.ClickException, match="Cannot resolve the application role"):
+            _resolve_restore_app_url(None, None)

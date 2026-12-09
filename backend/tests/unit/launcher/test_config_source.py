@@ -520,6 +520,16 @@ def test_compose_existing_config_refuses_a_tampered_state(tmp_path: Path) -> Non
         compose_existing_config(data_dir)
 
 
+def test_compose_existing_config_refuses_an_unreadable_secrets_file(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    save_state(_state(), data_dir / "state.json", _secrets().state_hmac_key)
+    (data_dir / "secrets.json").write_text("{}", encoding="utf-8")
+
+    with pytest.raises(LauncherConfigError, match=r"secrets\.json"):
+        compose_existing_config(data_dir)
+
+
 # ---------------------------------------------------------------------------
 # Pinned env file
 # ---------------------------------------------------------------------------
