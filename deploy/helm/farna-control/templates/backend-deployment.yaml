@@ -98,8 +98,18 @@ spec:
                   name: {{ include "farna-control.fullname" . }}-secrets
                   key: FARNA_CONTROL_USERS
                   {{- end }}
+            # FAR-3082: SAQ auth is a credential, so the backend reads it from
+            # the chart's Secret (which renders it when set) instead of the
+            # plaintext env range below. saq-system already consumes the same key.
+            {{- if .Values.backend.env.SAQ_AUTH_PASSWORD }}
+            - name: SAQ_AUTH_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "farna-control.fullname" . }}-secrets
+                  key: SAQ_AUTH_PASSWORD
+            {{- end }}
             {{- range $key, $value := .Values.backend.env }}
-            {{- if and (ne $key "DATABASE_URL") (ne $key "DATABASE_ADMIN_URL") (ne $key "FARNA_CONTROL_SYSTEM_DATABASE_URL") (ne $key "REDIS_URL") (ne $key "SECRET_KEY") (ne $key "FERNET_KEY") (ne $key "FARNA_CONTROL_USERS") }}
+            {{- if and (ne $key "DATABASE_URL") (ne $key "DATABASE_ADMIN_URL") (ne $key "FARNA_CONTROL_SYSTEM_DATABASE_URL") (ne $key "REDIS_URL") (ne $key "SECRET_KEY") (ne $key "FERNET_KEY") (ne $key "FARNA_CONTROL_USERS") (ne $key "SAQ_AUTH_PASSWORD") }}
             - name: {{ $key }}
               value: {{ $value | quote }}
             {{- end }}

@@ -229,3 +229,40 @@ def test_secret_template_renders_users_only_without_an_existing_secret() -> None
     text = _SECRET_TEMPLATE.read_text(encoding="utf-8")
 
     assert "if and $admin.users (not $admin.existingSecret)" in text, "backend.admin.users is rendered only when no operator Secret is used"
+
+
+def test_secret_template_requires_admin_and_guards_a_malformed_users_value() -> None:
+    # Runs without helm: CI's Test (Backend) job does not install helm, so this is
+    # the static pin of the render-fail contract.
+    text = _SECRET_TEMPLATE.read_text(encoding="utf-8")
+
+    assert "the first admin is required" in text, "the chart must name the missing-admin failure"
+    assert "backend.admin.existingSecret" in text, "the failure must name the preferred existingSecret path"
+    assert "backend.admin.users" in text, "the failure must name the users path"
+    # The seeder silently ignores an entry with no colon, so the chart must fail
+    # at render rather than leave the operator locked out.
+    assert 'contains ":"' in text, "backend.admin.users must be rejected at render when it has no colon"
+
+
+def test_backend_template_excludes_saq_auth_password_from_the_plain_env_range() -> None:
+    text = _DEPLOYMENT_TEMPLATE.read_text(encoding="utf-8")
+
+    assert '(ne $key "SAQ_AUTH_PASSWORD")' in text, "SAQ_AUTH_PASSWORD must never be rendered from the plain backend.env range"
+    assert "key: SAQ_AUTH_PASSWORD" in text, "SAQ_AUTH_PASSWORD must be read from the chart Secret via secretKeyRef"
+
+
+def test_backend_pod_has_no_plaintext_saq_auth_password(tmp_path: Path) -> None:
+    values = _values(users="admin@example.com:s3cret-pass")
+    values["backend"]["env"]["SAQ_AUTH_PASSWORD"] = "saq-web-secret-value"
+
+    deployment = _render_ok(values, tmp_path, show_only="templates/backend-deployment.yaml")
+    container = deployment["spec"]["template"]["spec"]["containers"][0]
+    env = {entry["name"]: entry for entry in container["env"]}
+
+    assert "SAQ_AUTH_PASSWORD" in env, "the backend must still receive SAQ auth"
+    saq_env = env["SAQ_AUTH_PASSWORD"]
+    assert "value" not in saq_env, "SAQ_AUTH_PASSWORD must not be a plaintext env value"
+    ref = saq_env["valueFrom"]["secretKeyRef"]
+    assert ref["key"] == "SAQ_AUTH_PASSWORD"
+    assert ref["name"].endswith("-secrets"), "SAQ_AUTH_PASSWORD must be read from the chart Secret"
+    assert all(entry.get("value") != "saq-web-secret-value" for entry in container["env"]), "the SAQ password must not leak as a plaintext env value anywhere"

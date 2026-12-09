@@ -153,8 +153,9 @@ an sha512-crypt hash the seeder does not understand.
 
 **First-login roles (FAR-348).** The first seeded account is the organisation
 `admin` **and** `is_system_admin`, whatever its email. There is no "email must be
-exactly admin" requirement. Sign out and sign back in after the first login so the
-freshly granted system-admin claim is picked up.
+exactly admin" requirement. The first login already carries the system-admin
+claim. Until FAR-3094 lands, a token refresh drops that claim; a full sign-out and
+sign-in restores it.
 
 ### Secrets Management
 
