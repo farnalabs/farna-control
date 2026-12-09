@@ -139,6 +139,16 @@ new). It is **grant-only** — there is no revoke command, because revoking the
 last system admin would lock the install out. `farna-control users list` shows a
 `system_admin` column so you can confirm the state.
 
+The flag is read from the JWT at login. The operator's **current** token still
+carries `is_system_admin: false`, and a token refresh does not pick the change up
+either (FAR-3094), so the user must fully **sign out and sign back in** before
+the new privilege takes effect.
+
+If `FARNA_CONTROL_USERS` is set — the common Docker / bootstrap case — the
+command refuses before writing anything; pass `--force` to proceed, exactly as
+with `users add` and `users reset-password`. Add `--data-dir <dir>` when the
+launcher data dir is not the default.
+
 ---
 
 ## 3. Key Recovery

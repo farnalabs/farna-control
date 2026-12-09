@@ -147,6 +147,38 @@ async def _setup_tables_and_org(db_url: str) -> None:
         await engine.dispose()
 
 
+async def _setup_tables_and_account_no_org(db_url: str, email: str) -> None:
+    """Tables + a human account, with NO tenant organisation.
+
+    Exercises the ``grant-system-admin`` no-organisation precondition: there is
+    no chain to append the grant to, so the command must refuse and roll the
+    flag back.
+    """
+    import sqlalchemy as sa
+
+    from farna.db.models.account import KIND_HUMAN, Account
+
+    tables = _hermetic_tables()
+    engine = create_engine_for(db_url)
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(lambda sync_conn: sa.MetaData().create_all(sync_conn, tables=tables))
+            await conn.exec_driver_sql("PRAGMA foreign_keys = OFF")
+        maker = async_session_maker(engine)
+        async with maker() as session, session.begin():
+            session.add(
+                Account(
+                    email=email,
+                    display_name=email.split("@", maxsplit=1)[0],
+                    password_hash="x",
+                    auth_provider="local",
+                    kind=KIND_HUMAN,
+                )
+            )
+    finally:
+        await engine.dispose()
+
+
 async def _seed_sentinel_human(db_url: str) -> None:
     """Insert one pre-existing HUMAN account so the next add is "subsequent".
 
@@ -444,10 +476,17 @@ class TestUsersList:
         a_row = next(line for line in lines if line.startswith("a@example.com"))
         b_row = next(line for line in lines if line.startswith("b@example.com"))
         assert " never" in a_row
-        assert " yes" in a_row
         assert a_row.rstrip().endswith("Primary")
-        assert " no" in b_row
         assert b_row.rstrip().endswith("Primary")
+        # Assert the admin and system_admin columns DISTINCTLY, not by a shared
+        # " no" substring that either column would satisfy.
+        a_tokens = a_row.split()
+        b_tokens = b_row.split()
+        # columns: email display_name admin system_admin last_login org
+        assert a_tokens[2] == "yes"  # admin
+        assert a_tokens[3] == "no"  # system_admin (subsequent human, FAR-348)
+        assert b_tokens[2] == "no"  # admin
+        assert b_tokens[3] == "no"  # system_admin
         assert PASSWORD not in result.output
 
     def test_list_annotates_org_less_rows(self, seeded_db: str) -> None:
@@ -499,6 +538,14 @@ class TestUsersList:
         # columns: email display_name admin system_admin last_login org
         assert tokens[2] == "yes"  # org admin
         assert tokens[3] == "yes"  # system admin
+
+    def test_list_renders_service_account_with_null_email(self, seeded_db: str) -> None:
+        # A service principal has a NULL email (ADR 058); the table must render
+        # it as an empty cell, not crash on len()/ljust() of None.
+        run_db(lambda: _seed_service_account_null_email(seeded_db))
+        result = _invoke("list")
+        assert result.exit_code == 0, result.output
+        assert "svc-null" in result.output
 
 
 class TestUsersGrantSystemAdmin:
@@ -590,6 +637,55 @@ class TestUsersGrantSystemAdmin:
 
         account = run_db(lambda: _fetch_account(seeded_db, "seed@example.com"))
         assert account.is_system_admin is False
+
+    def test_demo_guard_falls_back_to_org_membership_when_config_read_fails(self, seeded_db: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+        # A settings/config read failure must not silently disable the demo
+        # guard: it is logged, then the demo-org membership marker (which needs
+        # no settings) still refuses the account.
+        def boom(_settings: Any) -> Any:
+            raise RuntimeError("settings unavailable")
+
+        monkeypatch.setattr("farna.core.demo.demo_login_config", boom)
+        run_db(lambda: _seed_demo_org_member(seeded_db, "demo-user@example.com"))
+
+        with caplog.at_level("WARNING"):
+            result = _invoke("grant-system-admin", "demo-user@example.com")
+
+        assert result.exit_code == 1
+        assert "demo" in result.output.lower()
+        assert any("demo_config_read_failed" in record.message for record in caplog.records)
+        account = run_db(lambda: _fetch_account(seeded_db, "demo-user@example.com"))
+        assert account.is_system_admin is False
+
+    def test_grant_refuses_when_no_tenant_org_and_rolls_back(self, db_url: str) -> None:
+        # An account exists but there is no tenant organisation to attach the
+        # audit event to: the command refuses loudly and the grant rolls back.
+        run_db(lambda: _setup_tables_and_account_no_org(db_url, "lonely@example.com"))
+
+        result = _invoke("grant-system-admin", "lonely@example.com")
+        assert result.exit_code == 1
+        assert "no organisation exists" in result.output
+
+        account = run_db(lambda: _fetch_account(db_url, "lonely@example.com"))
+        assert account.is_system_admin is False
+
+    def test_is_demo_user_with_null_email_falls_through(self, seeded_db: str) -> None:
+        # ``_is_demo_user`` short-circuits only when the email is present; an
+        # account with no email (service shape) must fall through to the demo-org
+        # check without crashing.
+        from farna.db.models.account import Account
+
+        async def go() -> bool:
+            engine = create_engine_for(seeded_db)
+            try:
+                maker = async_session_maker(engine)
+                async with maker() as session:
+                    account = Account(display_name="svc", email=None)
+                    return await users_module._is_demo_user(session, account)
+            finally:
+                await engine.dispose()
+
+        assert run_db(go) is False
 
     def test_grant_help_names_recovery_and_grant_only(self) -> None:
         result = _invoke("grant-system-admin", "--help")
@@ -844,6 +940,34 @@ async def _insert_service_account_with_email(db_url: str, email: str) -> None:
             await session.execute(
                 text("INSERT INTO accounts (id, email, kind, display_name, active, must_change_password, is_system_admin, is_break_glass) VALUES (lower(hex(randomblob(16))), :email, 'service', 'svc', 1, 0, 0, 0)"),
                 {"email": email},
+            )
+    finally:
+        await engine.dispose()
+
+
+async def _seed_service_account_null_email(db_url: str) -> None:
+    """Insert a VALID service principal: ``kind='service'`` with a NULL email.
+
+    This is the real ADR 058 shape (no email, no password hash, no SSO subject)
+    — distinct from :func:`_insert_service_account_with_email`, which violates
+    the identity CHECK on purpose to exercise the grant kind guard.
+    """
+    from farna.db.models.account import KIND_SERVICE, Account
+
+    engine = create_engine_for(db_url)
+    try:
+        maker = async_session_maker(engine)
+        async with maker() as session, session.begin():
+            session.add(
+                Account(
+                    kind=KIND_SERVICE,
+                    email=None,
+                    display_name="svc-null",
+                    password_hash=None,
+                    auth_provider=None,
+                    is_system_admin=False,
+                    is_break_glass=False,
+                )
             )
     finally:
         await engine.dispose()

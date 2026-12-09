@@ -88,6 +88,7 @@ back in full anywhere in the output; exit codes are 0 success, 1 failure.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Coroutine
 from datetime import datetime
 from pathlib import Path
@@ -99,6 +100,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from farna.launcher.state import STATE_FILENAME
+
+_log = logging.getLogger(__name__)
 
 ListRow = tuple[str, str, str, str, str, str]
 
@@ -423,6 +426,10 @@ async def _is_demo_user(session: AsyncSession, account: Any) -> bool:
         try:
             config = demo_login_config(get_settings())
         except Exception:
+            # A settings/config read failure must not disable the demo guard:
+            # log it so it is observable, then fall through to the demo-org
+            # membership marker (which needs no settings).
+            _log.warning("cli.users.demo_config_read_failed", exc_info=True)
             config = None
         if config is not None and email == config[0]:
             return True
@@ -455,9 +462,11 @@ async def _grant_system_admin(url: str, email: str) -> str:
     user. Idempotent: an account that already carries the flag is reported and
     NOT re-audited. A real grant appends exactly one ``user_system_admin_granted``
     event (SYSTEM actor, ``actor_source=cli_system_admin_grant``) through the
-    shared ``append_user_grant_audit`` helper in the SAME transaction — a failed
-    append is fail-open with a loud log, exactly like ``users add --admin``, so
-    the recovery grant is never blocked by an audit problem.
+    shared ``append_user_grant_audit`` helper in the SAME transaction. A failed
+    APPEND is fail-open with a loud log, exactly like ``users add --admin``, so
+    an audit-store problem never blocks an otherwise valid grant. A MISSING
+    tenant organisation is a separate precondition — there is no chain to attach
+    the grant to — and is refused loudly rather than granting unaudited.
     """
     from farna.db.models.account import KIND_HUMAN, Account
     from farna.db.seed import append_user_grant_audit, first_tenant_organisation
@@ -504,7 +513,9 @@ async def _list_rows(url: str) -> tuple[list[ListRow], str]:
     membership in it) — on multi-org installs an unannotated "no" would be
     misleading. The ``system_admin`` column is the instance-wide flag
     (independent of org membership), shown so an operator can see the state
-    ``grant-system-admin`` (FAR-3079) sets.
+    ``grant-system-admin`` (FAR-3079) sets. A service account has a NULL
+    ``email`` (ADR 058); it is rendered as an empty cell rather than crashing
+    the table.
     """
     from farna.db.models.account import Account
     from farna.db.models.org_membership import OrgMembership
@@ -532,7 +543,7 @@ async def _list_rows(url: str) -> tuple[list[ListRow], str]:
             ).all()
             rows = [
                 (
-                    account.email,
+                    account.email or "",
                     account.display_name,
                     "yes" if role == "admin" else "no",
                     "yes" if account.is_system_admin else "no",
