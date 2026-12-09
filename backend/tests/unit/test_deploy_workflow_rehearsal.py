@@ -381,12 +381,16 @@ def test_native_release_smoke_n_minus_one_reuses_fail_closed_artifact_gates() ->
     assert 'sha256sum "${n1_dir}/${n1_tarball}"' in script
     assert 'grep -F "${n1_tarball}" "${n1_dir}/SHA256SUMS"' in script
     assert 'gh attestation verify "${n1_dir}/${n1_tarball}"' in script
-    assert 'bash scripts/install.sh --from-file "${n1_dir}/${n1_tarball}"' in script
-    assert script.index("RELEASE_MANIFEST.json") < script.index("bash scripts/install.sh")
-    assert script.index("RELEASE_MANIFEST.json.sig") < script.index("bash scripts/install.sh")
-    assert script.index("SHA256SUMS") < script.index("bash scripts/install.sh")
-    assert script.index("sha256sum") < script.index("bash scripts/install.sh")
-    assert script.index("gh attestation verify") < script.index("bash scripts/install.sh")
+    n1_install = 'bash "${n1_dir}/install.sh" --from-file "${n1_dir}/${n1_tarball}"'
+    assert n1_install in script
+    # Every gate runs before anything is taken out of the tarball or executed.
+    first_use = script.index("tar -xzf")
+    assert first_use < script.index(n1_install)
+    assert script.index("RELEASE_MANIFEST.json") < first_use
+    assert script.index("RELEASE_MANIFEST.json.sig") < first_use
+    assert script.index("SHA256SUMS") < first_use
+    assert script.index("sha256sum") < first_use
+    assert script.index("gh attestation verify") < first_use
 
 
 def test_native_release_smoke_has_exactly_one_fail_closed_n_minus_one_leg() -> None:
@@ -400,6 +404,60 @@ def test_native_release_smoke_has_exactly_one_fail_closed_n_minus_one_leg() -> N
 
     assert [job_id for job_id, _step in legs] == ["canary"]
     assert 'gh attestation verify "${n1_dir}/${n1_tarball}"' in legs[0][1]["run"]
+
+
+def _native_smoke_step(job_id: str, step_name: str) -> dict[str, Any]:
+    workflow = yaml.safe_load(NATIVE_SMOKE_WORKFLOW.read_text(encoding="utf-8"))
+    steps = workflow["jobs"][job_id]["steps"]
+    return cast("dict[str, Any]", steps[_step_names(steps).index(step_name)])
+
+
+def test_native_release_smoke_n_minus_one_upgrades_a_clean_previous_install() -> None:
+    """The N-1 leg must be a real upgrade, not a downgrade over newer data.
+
+    N-1 goes into its own HOME, and the new installer follows its documented
+    two passes: refused at the lock while the stack runs, then --skip-backup
+    once it is stopped.
+    """
+    script = _native_smoke_step("canary", "N-1 upgrade leg (canary leg only)")["run"]
+    order = [
+        'export HOME="${RUNNER_TEMP:?}/n1-home"',
+        'bash "${n1_dir}/install.sh"',
+        "users add n1-seed@",
+        'bash scripts/install.sh --from-file "${TARBALL}" > n1-upgrade-pass1.log',
+        "the data dir is locked",
+        'bash scripts/install.sh --from-file "${TARBALL}" --skip-backup',
+        "grep -q 'n1-seed@",
+    ]
+    positions = [script.index(fragment) for fragment in order]
+
+    assert positions == sorted(positions)
+
+
+@pytest.mark.parametrize("job_id", ["release-smoke", "canary"])
+def test_native_release_smoke_upgrade_step_keeps_both_refusals_and_restarts(job_id: str) -> None:
+    script = _native_smoke_step(job_id, "Upgrade refusal without a dump; upgrade success with the stack live")["run"]
+    success = script[script.index("# SUCCESS") :]
+
+    assert r"expect_refusal 'snapshot\|backup\|dump\|resume'" in script
+    assert "expect_refusal 'no verified pre-upgrade snapshot' --skip-backup" in script
+    assert "--skip-backup" not in success
+    # The upgrade leaves the stack stopped when no service unit is installed.
+    assert success.index('farna-control upgrade "${TAG}"') < success.index("start_stack") < success.index('"${BASE}/healthz"')
+    # Health and doctor do not cover the workers, so every component is checked.
+    assert "components not running after the upgrade" in success
+    # A restart can move the API port, so the base URL is read back each time.
+    assert 'BASE="http://127.0.0.1:${port}"' in script
+
+
+def test_native_release_smoke_takes_the_data_dir_from_the_launcher() -> None:
+    """The default data dir differs between releases, so no path is written down."""
+    text = NATIVE_SMOKE_WORKFLOW.read_text(encoding="utf-8")
+
+    assert ".local/share/" not in text
+    for job_id in ("release-smoke", "canary"):
+        boot = _native_smoke_step(job_id, "Boot the stack (detached) and resolve the API base")["run"]
+        assert 'echo "DATA_DIR=${data_dir}" >> "$GITHUB_ENV"' in boot
 
 
 def test_native_release_smoke_rollback_verifies_the_published_asset_name() -> None:
