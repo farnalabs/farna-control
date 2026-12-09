@@ -432,7 +432,11 @@ the safety dump and the replay both need a server. So a `--data-dir` restore
 whose target IS that bundled cluster **starts only the cluster** for the
 duration of the dump and the replay (the API and the SAQ workers stay stopped),
 then stops it again: a native recovery needs no extra flag, and the operator
-still starts the release deliberately with the printed command.
+still starts the release deliberately with the printed command. The target is
+matched against the data dir's own bundled endpoint resolved from the same
+sources listed below, so a data dir that names its endpoint only in
+`state.json` + `secrets.json` (or only an application URL to derive the owner
+URL from) still enters this window.
 
 ```
 # native recovery, after a failed upgrade

@@ -161,6 +161,13 @@ def _enter_restore_patches(stack: contextlib.ExitStack, lock: MagicMock | None =
         # Default: the pre-restore safety dump "succeeds" (a real invocation
         # shells out to pg_dump). Individual tests override with side effects.
         lambda: patch("farna.cli.backup._take_safety_dump", return_value=Path("pre-restore-dump-fake")),
+        # The data dir composes a bundled loopback endpoint from state/secrets,
+        # so the restore recognises it as this data dir's own cluster and opens
+        # the dump/replay window (FAR-3088). These tests mock every DB producer
+        # and there is no real cluster here, so the window itself is a no-op;
+        # the window's own start/stop is covered by test_backup.py and the
+        # real-connection integration test.
+        lambda: patch("farna.cli.backup._bundled_cluster_for_restore", new=lambda *_a, **_k: contextlib.nullcontext()),
     ):
         stack.enter_context(factory())
     if lock is not None:

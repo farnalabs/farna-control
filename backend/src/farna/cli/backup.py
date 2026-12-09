@@ -79,7 +79,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from farna.cli.apply import register_apply
-from farna.db.url_utils import _POSTGRES_ASYNC_PREFIX, OWNER_ROLE
+from farna.db.url_utils import _POSTGRES_ASYNC_PREFIX, OWNER_ROLE, derive_database_url_with_role
 from farna.fernet_key import canonicalise_fernet_key
 from farna.settings import get_settings
 
@@ -263,13 +263,10 @@ def _derive_owner_url(app_url: str | None) -> str | None:
         return None
     if parts.hostname not in _LOOPBACK_HOSTS:
         return None
-    userinfo, separator, hostport = parts.netloc.rpartition("@")
-    if not separator:
-        return None
-    _user, _colon, password = userinfo.partition(":")
-    if not password:
-        return None
-    return urllib.parse.urlunsplit(parts._replace(netloc=f"{OWNER_ROLE}:{password}@{hostport}"))
+    # The role swap itself is shared with derive_system_database_url so the two
+    # derivations cannot drift (FAR-3088 review): this function owns only the
+    # bundled-cluster predicate, not the URL surgery.
+    return derive_database_url_with_role(app_url, OWNER_ROLE)
 
 
 def _compose_data_dir_config(data_dir: Path) -> tuple[dict[str, str], str | None]:
@@ -349,6 +346,39 @@ def _data_dir_admin_url(data_dir: Path) -> str | None:
     if _data_dir_has_database(data_dir):
         raise click.ClickException(_unresolved_admin_url_message(data_dir, reason))
     return None
+
+
+def _launcher_admin_url_for_detection(data_dir: Path | None) -> str | None:
+    """The data dir's OWN admin URL, for bundled-target detection only.
+
+    Bundled-target detection must compare the resolved restore target against
+    the SAME endpoint the data dir can compose — not merely what ``config.env``
+    happens to name. A native data dir may carry its endpoint only in
+    ``state.json`` + ``secrets.json`` (an installer-written ``config.env`` holds
+    just the runtime keys until the launcher's first compose), or only an
+    application URL from which the owner URL is derived. If detection read only
+    ``config.env``'s ``DATABASE_ADMIN_URL``, such a data dir would resolve its
+    target as the bundled loopback endpoint while ``bundled_target`` stayed
+    False: the restore would stop the launcher (and the bundled PostgreSQL with
+    it) and then dump/replay against a stopped server, leaving the stack down
+    (FAR-3088 review).
+
+    :func:`_data_dir_admin_url` already owns that precedence — ``config.env``'s
+    ``DATABASE_ADMIN_URL``, the owner URL derived from its ``DATABASE_URL``,
+    then the ``state.json`` + ``secrets.json`` composition. Reuse it rather than
+    restating the chain, and suppress only its refusal: a data dir that cannot
+    name an endpoint, or names a deliberate external one, is simply not this
+    data dir's bundled cluster. That refusal is never lost — :func:`_resolve_url`
+    owns it on the path where a URL is actually needed, and this runs only after
+    the target has already been resolved.
+    """
+    if data_dir is None:
+        return None
+    try:
+        return _data_dir_admin_url(data_dir)
+    except click.ClickException as exc:
+        _log.debug("restore.bundled_detection.no_data_dir_admin_url data_dir=%s reason=%s", data_dir, exc)
+        return None
 
 
 def _settings_database_url() -> str:
@@ -2310,6 +2340,48 @@ def _as_asyncpg_url(url: str) -> str:
     return _POSTGRES_ASYNC_PREFIX + suffix
 
 
+def _restore_app_url_source(app_db_url: str | None, data_dir: Path | None) -> str | None:
+    """The application-role URL from the operator's argv, the environment or the data dir.
+
+    Precedence matches the admin URL's: an explicit argument, then an exported
+    variable, then the data dir's own ``config.env`` / ``state.json`` +
+    ``secrets.json`` composition. ``None`` when none of them names one.
+    """
+    exported = os.environ.get("DATABASE_URL") or None
+    launcher_app_url = _launcher_config_values(data_dir).get("DATABASE_URL")
+    source = app_db_url or exported or launcher_app_url
+    if source:
+        return source
+    if data_dir is None:
+        return None
+    composed, _reason = _compose_data_dir_config(data_dir)
+    return composed.get("DATABASE_URL")
+
+
+def _configured_restore_app_url(settings: Any | None) -> str:
+    """The process default application URL, refusing legibly instead of raising pydantic.
+
+    Only reached when nothing else named an application URL, so Settings is the
+    last source. A ``--data-dir`` run never needs it; constructing Settings on a
+    native shell that exports none of the required keys is refused with one
+    actionable line, never a three-field ``ValidationError`` traceback.
+    """
+    if settings is not None:
+        source = settings.database_url
+    else:
+        from pydantic import ValidationError
+
+        try:
+            source = get_settings().database_url
+        except ValidationError as exc:
+            raise click.ClickException(
+                "Cannot resolve the application role for the restore: no --app-db-url was given, DATABASE_URL is unset or empty, and no launcher --data-dir was named. Pass --app-db-url postgresql://<app-role>:<password>@<host>:<port>/farna_control, or export DATABASE_URL."
+            ) from exc
+    if not isinstance(source, str) or not source:
+        raise click.ClickException("Cannot resolve the application role for the restore: --app-db-url was not given and DATABASE_URL is unset or empty. Pass --app-db-url with the app role's connection URL.")
+    return source
+
+
 def _resolve_restore_app_url(settings: Any | None, app_db_url: str | None, *, data_dir: Path | None = None) -> str:
     """Resolve the APP role URL independently of the restore target URL.
 
@@ -2337,12 +2409,7 @@ def _resolve_restore_app_url(settings: Any | None, app_db_url: str | None, *, da
     never needs it, and constructing it on a shell that exports none of the keys
     it requires would refuse the run.
     """
-    exported = os.environ.get("DATABASE_URL") or None
-    launcher_app_url = _launcher_config_values(data_dir).get("DATABASE_URL")
-    source = app_db_url or exported or launcher_app_url
-    if not source and data_dir is not None:
-        composed, _reason = _compose_data_dir_config(data_dir)
-        source = composed.get("DATABASE_URL")
+    source = _restore_app_url_source(app_db_url, data_dir)
     if not source:
         if data_dir is not None and _data_dir_has_database(data_dir):
             raise click.ClickException(
@@ -2350,19 +2417,7 @@ def _resolve_restore_app_url(settings: Any | None, app_db_url: str | None, *, da
                 "and its state.json/secrets.json cannot compose the bundled endpoint. Pass --app-db-url postgresql://<app-role>:<password>@<host>:<port>/farna_control, "
                 "or export DATABASE_URL."
             )
-        if settings is not None:
-            source = settings.database_url
-        else:
-            from pydantic import ValidationError
-
-            try:
-                source = get_settings().database_url
-            except ValidationError as exc:
-                raise click.ClickException(
-                    "Cannot resolve the application role for the restore: no --app-db-url was given, DATABASE_URL is unset or empty, and no launcher --data-dir was named. Pass --app-db-url postgresql://<app-role>:<password>@<host>:<port>/farna_control, or export DATABASE_URL."
-                ) from exc
-    if not isinstance(source, str) or not source:
-        raise click.ClickException("Cannot resolve the application role for the restore: --app-db-url was not given and DATABASE_URL is unset or empty. Pass --app-db-url with the app role's connection URL.")
+        source = _configured_restore_app_url(settings)
     return _as_asyncpg_url(source)
 
 
@@ -2667,7 +2722,7 @@ def _run_restore(opts: _RestoreOptions) -> None:
     # (``--app-db-url`` / ``DATABASE_URL``), so a typo or an unset value must
     # fail BEFORE the safety dump and the cluster wipe — never after them.
     app_url = _resolve_restore_app_url(None, opts.app_db_url, data_dir=opts.data_dir)
-    bundled_target = _target_is_bundled_cluster(raw_url, _launcher_config_values(opts.data_dir).get("DATABASE_ADMIN_URL"))
+    bundled_target = _target_is_bundled_cluster(raw_url, _launcher_admin_url_for_detection(opts.data_dir))
     from farna.launcher.env_safety import scrub_os_environment
 
     scrub_os_environment()

@@ -18,6 +18,7 @@ one actionable refusal for a data dir that genuinely cannot name its endpoint.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -320,3 +321,154 @@ class TestRestoreAppUrl:
 
         with pytest.raises(click.ClickException, match="Cannot resolve the application role"):
             _resolve_restore_app_url(None, None)
+
+
+def _restore_archive(root: Path) -> Path:
+    """A minimal restorable archive: manifest + checksummed complete dump."""
+    archive = root / "archive"
+    archive.mkdir(exist_ok=True)
+    (archive / "database.sql").write_bytes(_COMPLETE_DUMP)
+    manifest = {
+        "timestamp": "2024-01-01T00:00:00+00:00",
+        "backup_type": "full",
+        "db_version": "PostgreSQL 16.0",
+        "schema_versions": ["rev1"],
+        "file_checksums": {"database.sql": hashlib.sha256(_COMPLETE_DUMP).hexdigest()},
+    }
+    (archive / "backup-info.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (archive / "checkpoints.json").write_text("[]", encoding="utf-8")
+    return archive
+
+
+def _restore_options(archive: Path, data_dir: Path) -> Any:
+    from farna.cli import backup as backup_mod
+
+    return backup_mod._RestoreOptions(
+        backup_dir=archive,
+        db_url=None,
+        app_db_url=None,
+        yes=True,
+        previous_fernet_key=None,
+        dry_run=False,
+        data_dir=data_dir,
+        replace_cluster=False,
+        no_safety_dump=False,
+    )
+
+
+class TestBundledTargetDetectionSources:
+    """Bundled-target detection reads the SAME endpoint sources as the URL.
+
+    A detection that read only ``config.env``'s ``DATABASE_ADMIN_URL`` would
+    report a state/secrets-only (or derived-owner) data dir as external.
+    """
+
+    def test_no_data_dir_is_never_the_bundled_cluster(self) -> None:
+        from farna.cli import backup as backup_mod
+
+        assert backup_mod._launcher_admin_url_for_detection(None) is None
+
+    def test_a_state_and_secrets_only_data_dir_supplies_the_bundled_admin_url(self, tmp_path: Path) -> None:
+        from farna.cli import backup as backup_mod
+
+        data_dir = _n1_data_dir(tmp_path)
+
+        assert backup_mod._launcher_admin_url_for_detection(data_dir) == f"postgresql+asyncpg://farna_control:{_N1_PASSWORD}@127.0.0.1:15432/farna_control"
+
+    def test_a_config_app_url_only_data_dir_derives_the_owner_url(self, tmp_path: Path) -> None:
+        from farna.cli import backup as backup_mod
+
+        data_dir = tmp_path / "data"
+        data_dir.mkdir()
+        (data_dir / "config.env").write_text(
+            "DATABASE_URL=postgresql+asyncpg://farna_control_app:pw@127.0.0.1:15432/farna_control\n",
+            encoding="utf-8",
+        )
+
+        assert backup_mod._launcher_admin_url_for_detection(data_dir) == "postgresql+asyncpg://farna_control:pw@127.0.0.1:15432/farna_control"
+
+    def test_a_data_dir_that_cannot_name_an_endpoint_is_not_bundled(self, tmp_path: Path) -> None:
+        """The resolver's refusal is suppressed here; it is not detection's to make."""
+        from farna.cli import backup as backup_mod
+
+        data_dir = tmp_path / "data"
+        data_dir.mkdir()
+        (data_dir / "pgdata").mkdir()
+        (data_dir / "pgdata" / "PG_VERSION").write_text("16\n", encoding="utf-8")
+
+        assert backup_mod._launcher_admin_url_for_detection(data_dir) is None
+
+
+class TestStateOnlyRestoreEntersTheBundledWindow:
+    """FAR-3088 review: detection must use the SAME resolution sources as the URL.
+
+    The launcher stop takes the bundled PostgreSQL down with it, so the dump and
+    the replay need it back. Detection that read only ``config.env``'s
+    ``DATABASE_ADMIN_URL`` left a state/secrets-only data dir looking external:
+    the restore stopped the stack, never opened the window, and then dumped and
+    replayed against a stopped server.
+    """
+
+    def test_a_state_and_secrets_only_data_dir_enters_the_bundled_window(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+        from farna.cli import backup as backup_mod
+
+        _native_shell(monkeypatch, tmp_path)
+        data_dir = _n1_data_dir(tmp_path)
+        archive = _restore_archive(tmp_path)
+        order: list[str] = []
+
+        @contextlib.contextmanager
+        def _window(cluster_data_dir: Path, _raw_url: str) -> Any:
+            assert cluster_data_dir == data_dir, "the window must serve the data dir the stop tore down"
+            order.append("window_up")
+            try:
+                yield
+            finally:
+                order.append("window_down")
+
+        monkeypatch.setattr(backup_mod, "_validate_targets", lambda *_a, **_k: True)
+        monkeypatch.setattr(backup_mod, "_acquire_data_lock", lambda *_a, **_k: MagicMock())
+        monkeypatch.setattr(backup_mod, "_stop_launcher_writers", lambda _d: order.append("stop") or True)
+        monkeypatch.setattr(backup_mod, "_bundled_cluster_for_restore", _window)
+        monkeypatch.setattr(backup_mod, "_safety_dump", lambda *_a, **_k: order.append("safety_dump"))
+        monkeypatch.setattr(backup_mod, "_restore_cluster", lambda *_a, **_k: order.append("replay"))
+        monkeypatch.setattr(backup_mod, "_ensure_restore_posture", lambda *_a, **_k: order.append("posture"))
+        monkeypatch.setattr(backup_mod, "_restore_data_dir", lambda *_a, **_k: order.append("adopt"))
+
+        backup_mod._run_restore(_restore_options(archive, data_dir))
+
+        # The window is up for the dump and the replay, and closed before the
+        # launcher artefacts are adopted; the writers stay stopped.
+        assert order == ["stop", "window_up", "safety_dump", "replay", "posture", "window_down", "adopt"], order
+        assert f"farna-control start --data-dir {data_dir}" in capsys.readouterr().out
+
+
+class TestIdentityRefusalPrecedesResolution:
+    """Manifest/instance-identity refusal must happen before any connection is resolved."""
+
+    def test_an_instance_identity_mismatch_is_refused_before_the_url_is_resolved(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.cli import backup as backup_mod
+
+        _native_shell(monkeypatch, tmp_path)
+        archive = _restore_archive(tmp_path)
+        manifest_path = archive / "backup-info.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["launcher_snapshot"] = {"state_mac": "archive-instance"}
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+        data_dir = tmp_path / "data"
+        data_dir.mkdir()
+        (data_dir / "state.json").write_text(json.dumps({"mac": "target-instance"}), encoding="utf-8")
+
+        resolved: list[str] = []
+
+        def _resolver(*_args: Any, **_kwargs: Any) -> str:
+            resolved.append("resolved")
+            raise AssertionError("the identity refusal must precede connection resolution")
+
+        monkeypatch.setattr(backup_mod, "_resolve_url", _resolver)
+
+        with pytest.raises(click.ClickException, match="Instance identity MISMATCH"):
+            backup_mod._run_restore(_restore_options(archive, data_dir))
+
+        assert not resolved, "the resolver must not run before the identity check refuses"
