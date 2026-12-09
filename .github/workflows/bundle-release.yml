@@ -1266,7 +1266,15 @@ jobs:
           # Sync the pinned backend env so the ONE trust-store implementation
           # (farna.launcher.manifest) verifies the published signature; a local
           # reimplementation would be a second, drifting verification path.
-          uv sync --frozen
+          # Keep the global --no-build supply-chain boundary (see the bundle
+          # build step): the only locked sdist-only dependencies are the three
+          # IBM COS packages and the pytest-bdd dev pin, so exclude the three
+          # and skip the dev group rather than execute those build backends.
+          # The verification below imports stdlib + cryptography only.
+          uv sync --frozen --no-dev --no-build \
+            --no-install-package ibm-cos-sdk \
+            --no-install-package ibm-cos-sdk-core \
+            --no-install-package ibm-cos-sdk-s3transfer
           uv run --no-build --no-sync python - <<'PY'
           import hashlib
           import json
