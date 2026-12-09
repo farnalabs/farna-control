@@ -151,7 +151,7 @@ def collect_git_range(repo_path: Path | str, from_ref: str, to_ref: str) -> list
         f"{from_ref}..{to_ref}",
     ]
     try:
-        completed = subprocess.run(command, check=False, capture_output=True, timeout=120)  # noqa: S603 - fixed argv, no shell
+        completed = subprocess.run(command, check=False, capture_output=True, timeout=120)  # noqa: S603 - fixed argv and no shell
     except (OSError, subprocess.SubprocessError) as exc:
         raise ReleaseRangeError(f"could not read git range {from_ref}..{to_ref}: {exc}") from exc
     if completed.returncode != 0:
