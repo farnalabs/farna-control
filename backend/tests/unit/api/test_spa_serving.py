@@ -8,17 +8,24 @@ runtime-config.js route, and the upload-limit / host-origin guardrails.
 FAR-2563 adds the producer/consumer contract half: the installed bundles export
 the names this module reads, and a bundle that exports a pre-rebrand spelling
 must not be broken by the rename gate.
+
+FAR-3054 scopes the index fallback: an unmatched ``/api`` path is answered with
+the application's JSON problem document (404), never the 200 SPA shell, while
+every non-API deep link still serves the shell.
 """
 
 import logging
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi import FastAPI
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Mount
 from starlette.testclient import TestClient
 
 from farna.api import main as main_module
+from farna.api.exception_handlers import http_exception_handler
 from farna.api.main import _init_once_mount_spa
 from farna.launcher import env_contract
 from tests.helpers.env_prefixes import retired_env_name
@@ -110,6 +117,57 @@ def test_api_routes_are_never_shadowed_by_the_spa_fallback(tmp_path: Path) -> No
     last_route = app.router.routes[-1]
     assert isinstance(last_route, Mount)
     assert last_route.name == "spa"
+
+
+# ---------------------------------------------------------------------------
+# FAR-3054: an unmatched /api path is a JSON 404, never the SPA shell
+# ---------------------------------------------------------------------------
+
+
+def _problem_404_client(dist: Path) -> TestClient:
+    """The real 404 seam: FastAPI plus the application's problem handler.
+
+    ``main`` registers ``http_exception_handler`` for every
+    ``StarletteHTTPException``, so re-raising the mount's 404 must surface the
+    same RFC 9457 body here as it does in production.
+    """
+    app = _plain_api_app()
+    app.add_exception_handler(StarletteHTTPException, http_exception_handler)  # type: ignore[arg-type]
+    _init_once_mount_spa(app, {"FARNA_CONTROL_SERVE_SPA": "1", "FARNA_CONTROL_FRONTEND_DIST": str(dist)})
+    return TestClient(app, base_url="http://127.0.0.1:18000")
+
+
+@pytest.mark.parametrize("path", ["/api", "/api/v1/library", "/api/v1/nonexistent-thing"])
+def test_unmatched_api_path_is_a_json_404_not_the_spa_shell(tmp_path: Path, path: str) -> None:
+    """Prove-the-fix: without the API guard each of these answered 200 text/html."""
+    dist = _dist(tmp_path)
+    client = _problem_404_client(dist)
+
+    response = client.get(path)
+
+    assert response.status_code == 404
+    assert response.headers["content-type"].startswith("application/json")
+    body = response.json()
+    assert body["type"] == "urn:problem:modulo:not_found"
+    assert body["status"] == 404
+    assert "SPA-SHELLO" not in response.text
+
+
+@pytest.mark.parametrize("path", ["/library", "/pipelines/unexisting-deep-link", "/apiary"])
+def test_non_api_paths_still_fall_back_to_the_spa_shell(tmp_path: Path, path: str) -> None:
+    """The guard is first-segment ``api`` only: everything else is a SPA route.
+
+    ``/apiary`` is the discriminator that pins exact-segment matching - a bare
+    ``startswith("api")`` would wrongly turn it into a JSON 404.
+    """
+    dist = _dist(tmp_path)
+    _, client = _spa_app(dist)
+
+    response = client.get(path)
+
+    assert response.status_code == 200
+    assert "SPA-SHELLO" in response.text
+    assert response.headers["content-type"].startswith("text/html")
 
 
 def test_runtime_config_route_serves_allowlisted_keys_only(tmp_path: Path, monkeypatch: Any) -> None:
