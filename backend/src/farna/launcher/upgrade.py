@@ -46,7 +46,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
-from typing import Any
+from typing import IO, Any
 
 from farna.launcher import manifest as manifest_module
 from farna.launcher.entry import APP_DB_NAME
@@ -2150,6 +2150,71 @@ def _bundled_boot_argv(install_root: Path, data_dir: Path) -> list[str]:
     return [str(launcher), "start", "--data-dir", str(data_dir)]
 
 
+def _spawn_boot(boot_argv: list[str]) -> tuple[subprocess.Popen[bytes], IO[bytes]]:
+    """Start the boot argv in its own process group; stderr is a temp FILE.
+
+    The file is a temp FILE (never a PIPE): a chatty child cannot fill a 64KB
+    pipe and deadlock while /healthz is never served. Both handles are returned
+    so the caller owns the process and can read the file for diagnostics.
+    """
+    launcher = Path(boot_argv[0])
+    stderr_file = tempfile.TemporaryFile(prefix="modulo-upgrade-boot-stderr-")  # noqa: SIM115 - the lifetime must span Popen + the poll loop
+    process = subprocess.Popen(  # noqa: S603 - pinned argv; synthesized trusted input
+        boot_argv,
+        cwd=str(launcher.parent),
+        stdout=subprocess.DEVNULL,
+        stderr=stderr_file,
+        start_new_session=(sys.platform != "win32"),
+    )
+    return process, stderr_file
+
+
+def _boot_healthy(health_url: str) -> bool:
+    """One health probe: True only on HTTP 200 with ``{"status": "ok"}``.
+
+    Any probe failure is a retryable state for the poll loop, so a
+    ValueError/OSError (urllib.error.URLError / HTTPError are OSError
+    subclasses) returns False with no logging.
+    """
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(health_url, timeout=2) as response:  # noqa: S310  # nosec - loopback health probe
+            if response.status == 200:
+                body = json.loads(response.read().decode("utf-8", errors="replace"))
+                if isinstance(body, dict) and body.get("status") == "ok":
+                    return True
+    except (ValueError, OSError):
+        pass
+    return False
+
+
+def _await_boot_health(
+    process: subprocess.Popen[bytes],
+    health_url: str,
+    *,
+    timeout: float,
+    poll_interval: float,
+) -> bool:
+    """Poll /healthz while the boot lives; True on healthy, False on timeout."""
+    started_at = time.monotonic()
+    while process.poll() is None:
+        if _boot_healthy(health_url):
+            return True
+        if time.monotonic() - started_at > timeout:
+            break
+        time.sleep(poll_interval)
+    return False
+
+
+def _boot_stderr_text(stderr_file: IO[bytes], allowance: int) -> str:
+    """Read up to *allowance* bytes of the boot stderr as (closed) text."""
+    stderr_file.seek(0)
+    stderr_text = stderr_file.read(allowance).decode("utf-8", errors="replace").strip()
+    stderr_file.close()
+    return stderr_text
+
+
 def run_boot(
     boot_argv: list[str],
     *,
@@ -2192,47 +2257,20 @@ def run_boot(
     A failing boot / no health inside *timeout* -> UpgradeError; the teardown
     runs on every exit path (timeout AND crash).
     """
-    import urllib.request
-
-    launcher = Path(boot_argv[0])
     stderr_allowance = 65536
-    stderr_file = tempfile.TemporaryFile(prefix="modulo-upgrade-boot-stderr-")  # noqa: SIM115 - the lifetime must span Popen + the poll loop
-    process = subprocess.Popen(  # noqa: S603 - pinned argv; synthesized trusted input
-        boot_argv,
-        cwd=str(launcher.parent),
-        stdout=subprocess.DEVNULL,
-        stderr=stderr_file,
-        start_new_session=(sys.platform != "win32"),
-    )
+    process, stderr_file = _spawn_boot(boot_argv)
     health_url = f"http://127.0.0.1:{api_port}/healthz"
-    started_at = time.monotonic()
     healthy = False
     teardown_error: UpgradeError | None = None
     try:
-        while process.poll() is None:
-            try:
-                with urllib.request.urlopen(health_url, timeout=2) as response:  # nosec - loopback health probe
-                    if response.status == 200:
-                        body = json.loads(response.read().decode("utf-8", errors="replace"))
-                        if isinstance(body, dict) and body.get("status") == "ok":
-                            healthy = True
-                            break
-            except (ValueError, OSError):
-                # urllib.error.URLError / HTTPError are OSError subclasses; the
-                # poll loop wants to retry any probe failure with no logging.
-                pass
-            if time.monotonic() - started_at > timeout:
-                break
-            time.sleep(poll_interval)
+        healthy = _await_boot_health(process, health_url, timeout=timeout, poll_interval=poll_interval)
     finally:
         try:
             _stop_boot_stack(process, boot_argv)
         except UpgradeError as exc:
             teardown_error = exc
         finally:
-            stderr_file.seek(0)
-            stderr_text = stderr_file.read(stderr_allowance).decode("utf-8", errors="replace").strip()
-            stderr_file.close()
+            stderr_text = _boot_stderr_text(stderr_file, stderr_allowance)
     if teardown_error is not None:
         # The boot is not safely stopped, so the boot's own health verdict is
         # secondary: surface the loud, holder-naming teardown failure instead
