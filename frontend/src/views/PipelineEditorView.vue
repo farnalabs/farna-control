@@ -5655,9 +5655,11 @@ async function loadOwnerTeams() {
       // FAR-3055: the teams endpoint is gated on the `identity` entitlement
       // (teams are a Team-tier capability). A 402 `feature_required` means the
       // plan does not include it — not that the request failed — so treat it as
-      // "not available" and never surface a banner for it. The entitlement gate
-      // below stops a Community plan reaching here at all; this only absorbs a
-      // race where the plan resolved after this request was issued.
+      // "not available" and never surface a banner for it. The request is only
+      // issued AFTER the plan snapshot settles, so this cannot guard a plan that
+      // raced the fetch; it covers the two orders that remain: the plan never
+      // settled (the gate fails open and asks anyway), and a plan that said
+      // `identity` is granted while the server still refuses it.
       if (isFeatureRequiredProblem(error, response)) return
       ownerTeamLoadError.value = formatApiError(error)
       return
@@ -5675,10 +5677,7 @@ async function loadOwnerTeams() {
 // resolve that snapshot ONCE and then decide once: firing now and again after
 // it resolves is exactly the double-load to avoid. `fetchPlan` is idempotent
 // (it shares AppLayout's in-flight promise) and always settles, even on error.
-let ownerTeamsLoadStarted = false
 async function loadOwnerTeamsIfEntitled() {
-  if (ownerTeamsLoadStarted) return
-  ownerTeamsLoadStarted = true
   if (!planStore.loaded) {
     await planStore.fetchPlan()
   }

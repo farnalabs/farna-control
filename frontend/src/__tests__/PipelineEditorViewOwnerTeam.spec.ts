@@ -2,7 +2,8 @@
 // the None (org-wide) option, the PATCH wire shapes (id / explicit null) and
 // loud failure on a refused write.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { flushPromises } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 
 const state = vi.hoisted(() => ({
@@ -11,6 +12,9 @@ const state = vi.hoisted(() => ({
   // FAR-3055: the licence the plan bootstrap reports. `team` grants the
   // `identity` entitlement (teams), `community` does not.
   plan: 'team' as 'team' | 'community',
+  // FAR-3055: model a plan source that settles WITHOUT a payload, so the
+  // editor cannot know the licence and must fail open.
+  planFails: false,
   teamsError: null as Record<string, unknown> | null,
   teamsRejects: false,
   teamsEmptyBody: false,
@@ -50,7 +54,14 @@ vi.mock('../lib/api/client', async () =>
     routes: [
       {
         match: '/api/v1/plan',
-        respond: () => Promise.resolve({ data: planBody(state.plan === 'team'), error: undefined }),
+        respond: () => {
+          if (state.planFails) {
+            // Settled without a payload (5xx / timeout shape): `loaded` stays
+            // false, so the editor cannot know the licence.
+            return Promise.resolve({ data: undefined, error: { status: 503, detail: 'plan unavailable' } })
+          }
+          return Promise.resolve({ data: planBody(state.plan === 'team'), error: undefined })
+        },
       },
       {
         match: '/api/v1/teams',
@@ -74,8 +85,14 @@ vi.mock('../lib/api/client', async () =>
 
 import { api } from '../lib/api/client'
 import enUS from '../locales/en-US.js'
+import PipelineEditorView from '../views/PipelineEditorView.vue'
+import { usePlanStore } from '../stores/planStore'
 import { useApiFns } from './helpers/pipelineEditorViewApi'
-import { mountPipelineEditor, setPipelineEditorRoute } from './helpers/pipelineEditorViewHarness'
+import {
+  mountPipelineEditor,
+  pipelineEditorRouter,
+  setPipelineEditorRoute,
+} from './helpers/pipelineEditorViewHarness'
 
 const MESSAGES = enUS as unknown as { views: { PipelineEditorView: Record<string, string> } }
 
@@ -101,6 +118,48 @@ function teamsGetCalls(): unknown[][] {
   return vi
     .mocked(api.GET)
     .mock.calls.filter((call) => String(call[0]).includes('/api/v1/teams'))
+}
+
+function planGetCalls(): unknown[][] {
+  return vi
+    .mocked(api.GET)
+    .mock.calls.filter((call) => String(call[0]).includes('/api/v1/plan'))
+}
+
+// Mount the editor on a Pinia whose plan snapshot is ALREADY loaded, so the
+// editor takes the "skip the plan fetch" arm of `loadOwnerTeamsIfEntitled`.
+// `mountPipelineEditor` always builds a fresh store (loaded=false), so this
+// arm cannot be reached through it.
+async function mountEditorWithLoadedPlan(options: { granted: boolean }) {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const store = usePlanStore()
+  store.currentTier = options.granted ? 'team' : 'community'
+  store.features = { pipeline_delete: true }
+  store.loaded = true
+  store.entitlements = [
+    {
+      key: 'identity',
+      name: 'Identity',
+      description: 'Single sign-on, SCIM provisioning and team RBAC',
+      granted: options.granted,
+      flags: ['sso', 'scim', 'team_rbac'],
+    },
+  ]
+  const wrapper = mount(PipelineEditorView, {
+    global: {
+      plugins: [pinia, pipelineEditorRouter],
+      stubs: {
+        VueFlow: { template: '<div><slot /></div>' },
+        Background: true,
+        Controls: true,
+      },
+    },
+  })
+  await flushPromises()
+  await nextTick()
+  await flushPromises()
+  return wrapper
 }
 
 // The owner-team control is the design-system AppSelect (PrimeVue Select), not
@@ -141,6 +200,7 @@ beforeEach(() => {
   state.pipeline = { id: 'test-pipeline-id', name: 'Test Pipeline', owner_team_id: null }
   state.teams = TEAMS
   state.plan = 'team'
+  state.planFails = false
   state.teamsError = null
   state.teamsRejects = false
   state.teamsEmptyBody = false
@@ -166,15 +226,49 @@ describe('PipelineEditorView - owner team selector', () => {
   it('requests the team list on a Team plan and populates the selector', async () => {
     const wrapper = await mountEditor()
 
-    expect(teamsGetCalls().length).toBeGreaterThan(0)
+    // Exactly one request: "a single fetch" is the property the gate
+    // guarantees, so a second load would fail this even though it populates.
+    expect(teamsGetCalls()).toHaveLength(1)
     expect(ownerTeamOptions(wrapper).map((o) => o.value)).toEqual(['', 'team-a', 'team-b'])
     wrapper.unmount()
   })
 
+  it('skips the plan fetch when the plan is already loaded, still loads the team list once', async () => {
+    const wrapper = await mountEditorWithLoadedPlan({ granted: true })
+
+    // The already-resolved snapshot must not trigger a second `/api/v1/plan`
+    // read from the editor (AppLayout owns the bootstrap).
+    expect(planGetCalls()).toHaveLength(0)
+    expect(teamsGetCalls()).toHaveLength(1)
+    expect(ownerTeamOptions(wrapper).map((o) => o.value)).toEqual(['', 'team-a', 'team-b'])
+    wrapper.unmount()
+  })
+
+  it('fails open when the plan never resolves: one team request, and a 402 stays silent', async () => {
+    // The plan settled WITHOUT a payload (5xx/timeout), so the licence is
+    // unknown. The editor must ask the endpoint anyway — exactly once — rather
+    // than leaving the selector permanently empty.
+    state.planFails = true
+    state.teamsError = {
+      type: 'urn:problem:modulo:feature_required',
+      title: 'Feature Not Available',
+      status: 402,
+      detail: 'identity entitlement required',
+    }
+    const wrapper = await mountEditor()
+
+    expect(planGetCalls()).toHaveLength(1)
+    expect(teamsGetCalls()).toHaveLength(1)
+    // The fail-open 402 means "not available", not a failure: no banner, None only.
+    expect(wrapper.find(ERROR).exists()).toBe(false)
+    expect(ownerTeamOptions(wrapper).map((o) => o.value)).toEqual([''])
+    wrapper.unmount()
+  })
+
   it('swallows a 402 feature_required from the team list without an error banner', async () => {
-    // Defensive arm: if the plan resolves AFTER the request goes out (the race
-    // the entitlement gate cannot see), a 402 means "not available", not a
-    // failure worth showing to someone choosing a team.
+    // The Teams plan grants `identity`, yet the server refuses the list with a
+    // 402 (a plan snapshot the backend no longer honours). That is "not
+    // available", not a failure worth showing to someone choosing a team.
     state.teamsError = {
       type: 'urn:problem:modulo:feature_required',
       title: 'Feature Not Available',
