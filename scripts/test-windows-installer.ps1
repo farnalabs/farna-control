@@ -620,6 +620,7 @@ end.
         @{ Name = "Product analytics opt-in writer"; Pattern = 'procedure WriteProductAnalyticsConfig' }
         @{ Name = "Product analytics endpoint"; Pattern = 'ANALYTICS_ENDPOINT_URL = ''https://telemetry\.farna\.dev''' }
         @{ Name = "Product analytics config directory"; Pattern = 'ANALYTICS_DATA_SUBDIR' }
+        @{ Name = "First-admin setup note"; Pattern = 'first administrator in your browser at \{#FARNA_CONTROL_URL\}/setup' }
     )
 
     $missingPatterns = @()
@@ -798,6 +799,48 @@ end.
         throw "Launcher validation script missing contract checks: $($missingLauncherPatterns -join ', ')"
     }
     Write-Output "PASS: launcher helper is inert without a binary, fails closed with -RequireBinary, and rejects non-.exe paths."
+
+    # --- Launcher environment contract (FAR-3085) ----------------------------
+    # The launcher's environment exports are what turn the bundle's capabilities
+    # on. This script also runs on Linux, where the C cannot be compiled, so the
+    # source is asserted here; the compiled binary is asserted whenever one is
+    # present. FAR-3085 makes the Windows bundle opt into browser first-run
+    # setup: the installer creates no account, and an install whose flag stays
+    # off has no way in at all.
+    Write-Output ""
+    Write-Output "=== Launcher environment contract (FAR-3085) ==="
+    $launcherSourcePath = [System.IO.Path]::Combine($repoRoot, 'scripts', 'windows', 'modulo-launcher.c')
+    if (-not (Test-Path -LiteralPath $launcherSourcePath -PathType Leaf)) {
+        throw "Cannot find scripts/windows/modulo-launcher.c under $repoRoot"
+    }
+    $launcherSource = Get-Content -LiteralPath $launcherSourcePath -Raw
+    # Anchored to the append call, whose fourth argument is the NAME: the
+    # inherited-env allowlist and comments mention names without writing them.
+    # The value must be "1": the settings field takes a boolean, and an empty
+    # value would leave the flag off. Comments are stripped first (the same
+    # treatment backend/tests/unit/launcher/test_env_contract.py applies) so
+    # prose that merely names the export cannot satisfy the check.
+    $launcherCode = [regex]::Replace($launcherSource, '(?s)/\*.*?\*/', '')
+    $launcherCode = [regex]::Replace($launcherCode, '(?m)//.*$', '')
+    $firstRunSetupPattern = 'append_environment_entry\([^,()]+,\s*[^,()]+,\s*[^,()]+,\s*L"FARNA_CONTROL_FIRST_RUN_SETUP",\s*L"1"\)'
+    if ($launcherCode -notmatch $firstRunSetupPattern) {
+        throw "Launcher source does not export FARNA_CONTROL_FIRST_RUN_SETUP=1, so the Windows bundle never offers browser first-run setup (FAR-3085)."
+    }
+    Write-Output "  PASS: the launcher source exports FARNA_CONTROL_FIRST_RUN_SETUP=1."
+
+    $builtLauncher = [System.IO.Path]::Combine($repoRoot, 'modulo.exe')
+    if (Test-Path -LiteralPath $builtLauncher -PathType Leaf) {
+        # A wide-string literal is UTF-16LE, so decode the bytes as Unicode; an
+        # ASCII byte search would never find it.
+        $launcherBytes = [System.IO.File]::ReadAllBytes($builtLauncher)
+        $launcherWideText = [System.Text.Encoding]::Unicode.GetString($launcherBytes)
+        if (-not $launcherWideText.Contains('FARNA_CONTROL_FIRST_RUN_SETUP')) {
+            throw "Built launcher $builtLauncher does not contain the FARNA_CONTROL_FIRST_RUN_SETUP wide-string literal."
+        }
+        Write-Output "  PASS: the built launcher binary contains FARNA_CONTROL_FIRST_RUN_SETUP."
+    } else {
+        Write-Output "  SKIP: no built launcher at $builtLauncher on this host; the source check above is all that could run."
+    }
 
     Write-Output ""
     if ($proofsRun.Count -eq 0) {

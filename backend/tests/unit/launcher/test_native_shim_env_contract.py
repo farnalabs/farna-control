@@ -38,6 +38,7 @@ definition.
 
 from __future__ import annotations
 
+import ast
 import re
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -58,6 +59,7 @@ _LINUX_BUNDLE = ".github/workflows/bundle-release.yml"
 _LINUX_INSTALLER = "scripts/install.sh"
 
 PYTHON_SOURCE_DIR = "backend/src"
+SETTINGS_MODULE = "backend/src/farna/settings.py"
 
 #: Shim-set names that legitimately have no Python reader. EVERY entry states
 #: why; the guard fails when an entry is no longer set anywhere (a stale entry
@@ -138,14 +140,46 @@ _SHIM_EXTRACTORS: dict[str, Callable[[str], set[str]]] = {
     _LINUX_INSTALLER: _names_set_by_linux_installer,
 }
 
-# Python read shapes: a literal passed to an env lookup, or a module-level
+# Python read shapes: a literal passed to an env lookup, a module-level
 # ``*_ENV`` constant whose value is a namespaced name AND which is consumed by
-# an env lookup somewhere in the source tree.
+# an env lookup somewhere in the source tree, or a pydantic ``Field`` alias
+# consumed by ``pydantic-settings``.
 _LITERAL_READ_PATTERNS: tuple[str, ...] = (
     rf'os\.environ\.get\(\s*"({_NAMESPACED})"',
     rf'os\.environ\[\s*"({_NAMESPACED})"\s*\]',
     rf'os\.getenv\(\s*"({_NAMESPACED})"',
 )
+
+
+def _settings_alias_reads() -> set[str]:
+    """Names ``farna.settings`` reads through a pydantic ``Field`` alias.
+
+    ``pydantic-settings`` reads a field's ``alias`` / ``validation_alias`` from
+    the environment, so such a name IS a Python read even though no
+    ``os.environ`` call names it. ``FARNA_CONTROL_FIRST_RUN_SETUP`` reaches the
+    app only this way (the Windows launcher sets it, ``farna.settings`` accepts
+    it as the field's validation alias). Without this shape the guard reports
+    that export as written-and-never-read - the drift it exists to catch,
+    inverted. The sibling ``test_env_contract.py`` models the same read through
+    its ``_settings_aliases()``.
+    """
+    tree = ast.parse(_text(SETTINGS_MODULE))
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        function = node.func
+        is_field = (isinstance(function, ast.Attribute) and function.attr == "Field") or (isinstance(function, ast.Name) and function.id == "Field")
+        if not is_field:
+            continue
+        for keyword in node.keywords:
+            if keyword.arg not in {"alias", "validation_alias"}:
+                continue
+            value = keyword.value
+            if isinstance(value, ast.Constant) and isinstance(value.value, str) and re.fullmatch(_NAMESPACED, value.value):
+                names.add(value.value)
+    return names
+
 
 # A declaration alone is NOT a read: the constant must be consumed by a lookup
 # (that is what a "read" means here, and it is what the drift removed).
@@ -208,7 +242,7 @@ def python_read_names() -> set[str]:
     assert sources, f"no Python sources found under {PYTHON_SOURCE_DIR}"
     corpus = "\n".join(sources)
     registry = _registry_bindings()
-    reads: set[str] = set()
+    reads: set[str] = _settings_alias_reads()
     for text in sources:
         for pattern in _LITERAL_READ_PATTERNS:
             reads |= set(re.findall(pattern, text))
@@ -269,8 +303,11 @@ def test_shim_extractors_find_the_shipped_names() -> None:
     }
     # FAR-2563: the Windows launcher sets the SPA pair too (a new capability -
     # before it, Windows exported no SPA name at all and never mounted the SPA).
+    # FAR-3085: it also opts the bundle into browser first-run setup, because
+    # the installer creates no account and a fresh install has no other way in.
     assert sets[_WINDOWS_LAUNCHER] == {
         "FARNA_CONTROL_BUNDLED_BIN_DIR",
+        "FARNA_CONTROL_FIRST_RUN_SETUP",
         "FARNA_CONTROL_FRONTEND_DIST",
         "FARNA_CONTROL_SERVE_SPA",
     }

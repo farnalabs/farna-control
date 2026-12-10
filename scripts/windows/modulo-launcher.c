@@ -142,6 +142,16 @@ static BOOL build_clean_environment(const wchar_t *bundle_root, const wchar_t *b
          * backend/tests/unit/launcher/test_env_contract.py is the contract
          * gate. */
         !append_environment_entry(block, ENVIRONMENT_BLOCK_LEN, &used, L"FARNA_CONTROL_SERVE_SPA", L"1") ||
+        /* The browser first-run setup flag (FAR-3085 / FAR-3080). The Windows
+         * installer creates no account, so a fresh install bootstraps its first
+         * administrator in the browser at /setup. The flag is off by default in
+         * farna.settings; the bundle is the one deployment that opts in, because
+         * it serves the SPA itself over loopback and has no other way in. The
+         * NAME must equal farna.launcher.env_contract.FIRST_RUN_SETUP_ENV, which
+         * is the settings field's validation_alias. ~34 wide chars is well
+         * inside ENVIRONMENT_BLOCK_LEN and append_environment_entry fails hard
+         * (never truncates) if the block would overflow. */
+        !append_environment_entry(block, ENVIRONMENT_BLOCK_LEN, &used, L"FARNA_CONTROL_FIRST_RUN_SETUP", L"1") ||
         !append_environment_entry(block, ENVIRONMENT_BLOCK_LEN, &used, L"FARNA_CONTROL_FRONTEND_DIST", frontend_dist_dir)) {
         free(block);
         return FALSE;
