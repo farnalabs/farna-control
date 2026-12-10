@@ -28,6 +28,14 @@ and this project adheres to
      file did not exist before then, and no historical entries are
      backfilled. -->
 
+## [0.4.8] — 2026-12-10
+
+### Fixes
+- [#4106](https://github.com/farnalabs/farna-control/pull/4106) — fix(FAR-3095): reap the old stack on stop and upgrade before the new one starts
+- [#4089](https://github.com/farnalabs/farna-control/pull/4089) — fix(FAR-348): make the first human account a system admin
+
+_Plus 16 internal changes and fixes._
+
 ## [0.4.7] — 2026-12-09
 
 ### Fixes
