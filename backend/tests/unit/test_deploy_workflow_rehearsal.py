@@ -474,6 +474,121 @@ def test_native_release_smoke_n_minus_one_upgrades_a_clean_previous_install() ->
     assert positions == sorted(positions)
 
 
+#: The N-1 leg's own lines, pinned by name so a test fails loudly when the
+#: leg is rewritten instead of silently matching nothing.
+_N1_PREDECESSOR_DERIVE = 'prev_ver="${N_MINUS_1#bundle-v}"'
+_N1_TARGET_DERIVE = 'target_ver="${TAG#bundle-v}"'
+_N1_PREDECESSOR_INSTALL = 'bash "${n1_dir}/install.sh" --from-file "${n1_dir}/${n1_tarball}"'
+_N1_LANDED_CHECK = 'if [ "${installed_link}" != "versions/${prev_ver}" ]; then'
+_N1_INSTALLED_VERSION = 'installed_version="$(farna-control --version)"'
+_N1_TARGET_UPGRADE_PASS1 = 'bash scripts/install.sh --from-file "${TARBALL}" > n1-upgrade-pass1.log'
+_N1_TARGET_UPGRADE_PASS2 = 'bash scripts/install.sh --from-file "${TARBALL}" --skip-backup'
+_N1_PLANNED_LINE = 'echo "N-1 upgrade leg: predecessor ${N_MINUS_1} (${prev_ver}) -> target ${TAG} (${target_ver})"'
+_N1_UPGRADED_LINE = 'echo "N-1 upgrade leg: upgraded ${prev_ver} -> ${target_ver} (${N_MINUS_1} -> ${TAG})"'
+_N1_STEP = "N-1 upgrade leg (canary leg only)"
+
+
+def test_native_release_smoke_n_minus_one_installs_the_resolved_predecessor_then_the_target() -> None:
+    """FAR-3112: the leg installs the release the RESOLVER returned, proves
+    that install landed, and only then upgrades it to the tag under test.
+
+    The reported failure was a leg that ran while its "predecessor" was
+    actually the tag under test, so the upgrade was 0.4.8 -> 0.4.8 and the
+    surviving stack then held the SAQ system worker's port.
+    """
+    script = _native_smoke_step("canary", _N1_STEP)["run"]
+
+    # The two releases are named separately, each derived from its own input.
+    assert _N1_PREDECESSOR_DERIVE in script
+    assert _N1_TARGET_DERIVE in script
+    # A predecessor equal to the tag under test has no cross-release upgrade to
+    # run, so the leg fails closed instead of upgrading a release to itself.
+    assert 'if [ "${N_MINUS_1}" = "${TAG}" ] || [ "${prev_ver}" = "${target_ver}" ]; then' in script
+    assert "is the tag under test - there is no cross-release upgrade to run" in script
+
+    # The predecessor's OWN artifact feeds the initial install...
+    assert _N1_PREDECESSOR_INSTALL in script
+    # ...and the installed bundle is asserted to BE it (symlink and reported
+    # version) before anything is upgraded.
+    assert _N1_LANDED_CHECK in script
+    assert _N1_INSTALLED_VERSION in script
+
+    # Ordering: install predecessor -> prove predecessor -> upgrade to target.
+    positions = [
+        script.index(_N1_PREDECESSOR_INSTALL),
+        script.index(_N1_LANDED_CHECK),
+        script.index(_N1_INSTALLED_VERSION),
+        script.index(_N1_TARGET_UPGRADE_PASS1),
+        script.index(_N1_TARGET_UPGRADE_PASS2),
+    ]
+    assert positions == sorted(positions)
+    # The final swap is asserted against the TARGET version, never the
+    # predecessor's.
+    assert 'if [ "$(readlink "${install_root}/current")" != "versions/${target_ver}" ]; then' in script
+
+
+def test_native_release_smoke_n_minus_one_prints_the_upgrade_as_two_distinct_versions() -> None:
+    """The leg must report the move it actually made - predecessor -> target."""
+    script = _native_smoke_step("canary", _N1_STEP)["run"]
+
+    assert _N1_PLANNED_LINE in script
+    assert _N1_UPGRADED_LINE in script
+    # The summary names the predecessor first and the target second; a
+    # single-version line ("0.4.8 -> 0.4.8") is the reported symptom.
+    assert _N1_UPGRADED_LINE.index("${prev_ver}") < _N1_UPGRADED_LINE.index("${target_ver}")
+    assert "${prev_ver} -> ${prev_ver}" not in script
+
+
+def _n1_block(script: str, *, start: str, stop: str) -> str:
+    """The leg's own lines from *start* to the line beginning with *stop*.
+
+    Extracting the shipped text (rather than a hand-written copy) is what makes
+    the behaviour test below prove the workflow's real guard.
+    """
+    lines = script.splitlines()
+    try:
+        first = next(index for index, line in enumerate(lines) if line.strip() == start)
+        last = next(index for index, line in enumerate(lines) if line.strip().startswith(stop))
+    except StopIteration as exc:
+        raise AssertionError(f"the N-1 leg no longer contains the {start!r}..{stop!r} block") from exc
+    assert first <= last
+    return "\n".join(lines[first : last + 1])
+
+
+@pytest.mark.posix_only
+def test_native_release_smoke_n_minus_one_version_guard_keeps_predecessor_and_target_apart() -> None:
+    """Run the leg's own release-derivation block: a real cross-release upgrade
+    is accepted and printed as two distinct versions, while the tag under test
+    as its own predecessor is rejected.
+    """
+    script = _native_smoke_step("canary", _N1_STEP)["run"]
+    derive = _n1_block(script, start=_N1_PREDECESSOR_DERIVE, stop='echo "N-1 upgrade leg: predecessor')
+    summary = _n1_block(script, start=_N1_UPGRADED_LINE, stop=_N1_UPGRADED_LINE)
+    bash = which("bash")
+    assert bash is not None
+
+    def run(predecessor: str, target: str) -> subprocess.CompletedProcess[str]:
+        body = f"set -euo pipefail\n{textwrap.dedent(derive)}\n{summary}\n"
+        return subprocess.run(  # noqa: S603 - executes the workflow's own extracted shell text
+            [bash, "-c", body],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**os.environ, "N_MINUS_1": predecessor, "TAG": target, "LC_ALL": "C"},
+            timeout=30,
+        )
+
+    accepted = run("bundle-v0.4.6", "bundle-v0.4.8")
+    assert accepted.returncode == 0, accepted.stderr
+    assert "predecessor bundle-v0.4.6 (0.4.6) -> target bundle-v0.4.8 (0.4.8)" in accepted.stdout
+    assert "upgraded 0.4.6 -> 0.4.8" in accepted.stdout
+    assert "upgraded 0.4.8 -> 0.4.8" not in accepted.stdout
+
+    self_upgrade = run("bundle-v0.4.8", "bundle-v0.4.8")
+    assert self_upgrade.returncode != 0
+    assert "is the tag under test" in self_upgrade.stdout + self_upgrade.stderr
+
+
 @pytest.mark.parametrize("job_id", ["release-smoke", "canary"])
 def test_native_release_smoke_upgrade_step_keeps_both_refusals_and_restarts(job_id: str) -> None:
     script = _native_smoke_step(job_id, "Upgrade refusal without a dump; upgrade success with the stack live")["run"]

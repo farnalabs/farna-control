@@ -221,6 +221,8 @@ The recovery builds the Linux single-install bundle only; it does not build or n
 
 A release is eligible as the canary's N-1 predecessor only when it carries the complete asset set the upgrade path consumes (bundle tarball, compose asset, signed manifest and `SHA256SUMS`). The canary resolves the nearest earlier published `bundle-v*` release that is complete, skips an incomplete earlier release with a `::notice::` naming what it lacks, and fails closed naming what is missing when no earlier complete release exists. A recovery-published bundle (no compose asset) therefore cannot serve as the next release's N-1.
 
+The leg then runs a real cross-release upgrade, not an upgrade of the release under test to itself: it installs the RESOLVED predecessor from that release's own artifact into its own `HOME`, proves the installed `current` symlink and the bundle's reported version are the predecessor, and only then upgrades that install to the tag under test. Both versions are named separately in the log (`predecessor bundle-vX -> target bundle-vY`, then `upgraded X -> Y`), and a predecessor equal to the tag under test fails closed because there is no cross-release upgrade to run.
+
 ### Website rebuild hook (optional)
 
 The marketing website reads the latest GitHub Release at build time. As the last step of `Create GitHub Release` (modes `cut` and `recut`), the workflow POSTs to a Cloudflare Pages deploy hook so the website rebuilds with the new version and installer links. It is controlled by the repository secret `WEBSITE_DEPLOY_HOOK_URL`:
