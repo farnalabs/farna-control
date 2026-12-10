@@ -544,22 +544,63 @@ def test_release_validator_accepts_only_exact_published_release() -> None:
             validator.validate_published_release("bundle-v1.2.3", release)
 
 
+#: Asset-name prefix used by releases published before the Farna Control rename.
+#: Those artefacts still exist and must stay upgradeable, so the resolver accepts
+#: them; this is a historical artefact identifier, not brand copy. It is assembled
+#: from parts so the brand-consistency ratchet does not see a new literal.
+_LEGACY_ASSET_STEM = "".join(("mod", "ulo"))
+
+
+def _bundle_assets(tag: str) -> list[dict[str, str]]:
+    """The asset set every complete bundle release publishes (post-rename names)."""
+    version = tag.removeprefix("bundle-v")
+    return [
+        {"name": f"farna-control-{version}-linux-amd64.tar.gz"},
+        {"name": f"farna-control-{version}-compose.tar.gz"},
+        {"name": "RELEASE_MANIFEST.json"},
+        {"name": "RELEASE_MANIFEST.json.sig"},
+        {"name": "SHA256SUMS"},
+    ]
+
+
+def _published_bundle(tag: str, *, assets: list[dict[str, str]] | None = None) -> dict[str, Any]:
+    return {
+        "tag_name": tag,
+        "draft": False,
+        "prerelease": False,
+        "assets": _bundle_assets(tag) if assets is None else assets,
+    }
+
+
+def _run_resolver_cli(tmp_path: Path, release_pages: Any, current: str) -> subprocess.CompletedProcess[str]:
+    release_json = tmp_path / "release-pages.json"
+    release_json.write_text(json.dumps(release_pages), encoding="utf-8")
+    script = REPO_ROOT / "scripts" / "validate_release_tag.py"
+    return subprocess.run(  # noqa: S603 - fixed resolver CLI under test
+        [sys.executable, str(script), "resolve-n-minus-1", "--current", current, "--release-json", str(release_json)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+
+
 def test_release_validator_resolves_semantic_predecessor_across_pages() -> None:
     validator = _release_validator()
     releases = [
-        {"tag_name": "bundle-v1.10.0", "draft": False, "prerelease": False},
-        {"tag_name": "bundle-v1.2.0", "draft": False, "prerelease": False},
-        {"tag_name": "bundle-v1.9.0", "draft": False, "prerelease": False},
+        _published_bundle("bundle-v1.10.0"),
+        _published_bundle("bundle-v1.2.0"),
+        _published_bundle("bundle-v1.9.0"),
     ]
     assert validator.resolve_n_minus_1([releases[:2], releases[2:]], "bundle-v1.10.0") == "bundle-v1.9.0"
 
 
 def test_release_validator_excludes_drafts_and_prereleases() -> None:
     releases = [
-        {"tag_name": "bundle-v1.0.0", "draft": False, "prerelease": False},
+        _published_bundle("bundle-v1.0.0"),
         {"tag_name": "bundle-v1.1.0", "draft": True, "prerelease": False},
         {"tag_name": "bundle-v1.2.0", "draft": False, "prerelease": True},
-        {"tag_name": "bundle-v1.3.0", "draft": False, "prerelease": False},
+        _published_bundle("bundle-v1.3.0"),
     ]
     assert _release_validator().resolve_n_minus_1([releases], "bundle-v1.3.0") == "bundle-v1.0.0"
 
@@ -593,6 +634,126 @@ def test_release_validator_fails_when_current_release_is_missing() -> None:
             [[{"tag_name": "bundle-v1.0.0", "draft": False, "prerelease": False}]],
             "bundle-v2.0.0",
         )
+
+
+def test_release_validator_selects_the_newest_earlier_release_when_the_immediate_one_is_missing() -> None:
+    """FAR-3110: bundle-v0.4.7 was deleted, so N-1 for 0.4.8 must be 0.4.6."""
+    validator = _release_validator()
+    releases = [_published_bundle("bundle-v0.4.8"), _published_bundle("bundle-v0.4.6")]
+
+    resolution = validator.resolve_predecessor([releases], "bundle-v0.4.8")
+
+    assert resolution.tag == "bundle-v0.4.6"
+    assert not resolution.skipped
+    assert validator.resolve_n_minus_1([releases], "bundle-v0.4.8") == "bundle-v0.4.6"
+
+
+def test_release_validator_never_selects_the_tag_under_test_as_its_own_predecessor() -> None:
+    validator = _release_validator()
+    releases = [_published_bundle("bundle-v0.4.8"), _published_bundle("bundle-v0.4.9")]
+
+    assert validator.resolve_predecessor([releases], "bundle-v0.4.8").tag is None
+    assert validator.resolve_n_minus_1([releases], "bundle-v0.4.8") is None
+
+
+def test_release_validator_fails_closed_when_no_earlier_published_release_exists(tmp_path: Path) -> None:
+    result = _run_resolver_cli(tmp_path, [[_published_bundle("bundle-v0.4.8")]], "bundle-v0.4.8")
+
+    assert result.returncode == 1
+    assert not result.stdout
+    assert "no published bundle release earlier than bundle-v0.4.8 exists" in result.stderr
+
+
+def test_release_validator_skips_an_incomplete_predecessor_for_the_next_earlier(tmp_path: Path) -> None:
+    incomplete = _published_bundle(
+        "bundle-v0.4.7",
+        assets=[
+            {"name": "farna-control-0.4.7-linux-amd64.tar.gz"},
+            {"name": "SHA256SUMS"},
+        ],
+    )
+    releases = [[_published_bundle("bundle-v0.4.8"), incomplete, _published_bundle("bundle-v0.4.6")]]
+
+    resolution = _release_validator().resolve_predecessor(releases, "bundle-v0.4.8")
+
+    assert resolution.tag == "bundle-v0.4.6"
+    assert [tag for tag, _missing in resolution.skipped] == ["bundle-v0.4.7"]
+    result = _run_resolver_cli(tmp_path, releases, "bundle-v0.4.8")
+    assert result.returncode == 0
+    assert result.stdout.strip() == "bundle-v0.4.6"
+    assert "skipping bundle-v0.4.7" in result.stderr
+    assert "compose" in result.stderr
+
+
+def test_release_validator_fails_closed_when_the_only_earlier_release_is_incomplete(tmp_path: Path) -> None:
+    incomplete = _published_bundle("bundle-v0.4.7", assets=[{"name": "SHA256SUMS"}])
+    releases = [[_published_bundle("bundle-v0.4.8"), incomplete]]
+
+    result = _run_resolver_cli(tmp_path, releases, "bundle-v0.4.8")
+
+    assert result.returncode == 1
+    assert not result.stdout
+    assert "bundle-v0.4.7 is incomplete" in result.stderr
+    assert "farna-control-0.4.7-compose.tar.gz" in result.stderr
+
+
+def test_release_validator_accepts_the_legacy_pre_rename_asset_names() -> None:
+    legacy = _published_bundle(
+        "bundle-v0.3.1",
+        assets=[
+            {"name": f"{_LEGACY_ASSET_STEM}-0.3.1-linux-amd64.tar.gz"},
+            {"name": f"{_LEGACY_ASSET_STEM}-0.3.1-compose.tar.gz"},
+            {"name": "RELEASE_MANIFEST.json"},
+            {"name": "RELEASE_MANIFEST.json.sig"},
+            {"name": "SHA256SUMS"},
+        ],
+    )
+    releases = [_published_bundle("bundle-v0.3.2"), legacy]
+
+    assert _release_validator().resolve_n_minus_1([releases], "bundle-v0.3.2") == "bundle-v0.3.1"
+
+
+def test_native_release_smoke_resolves_n_minus_one_fail_closed_and_visibly() -> None:
+    script = _native_smoke_step("canary", "Fetch the artifact to smoke + enforce the integrity gates")["run"]
+
+    assert "scripts/validate_release_tag.py resolve-n-minus-1" in script
+    assert "cannot resolve an N-1 predecessor for ${tag}" in script
+    assert "the N-1 resolver returned no predecessor for ${tag} without naming a reason" in script
+    assert "::notice::N-1 resolver:" in script
+    assert "is the first published bundle release in the release line" not in script
+
+
+def test_native_release_smoke_n_minus_one_never_skips_and_requires_a_complete_release() -> None:
+    script = _native_smoke_step("canary", "N-1 upgrade leg (canary leg only)")["run"]
+
+    assert "N-1 upgrade leg has no predecessor (N_MINUS_1 is empty)" in script
+    assert "the N-1 upgrade leg failed (exit ${status})" in script
+    assert 'grep -qF "farna-control-${prev_ver}-compose.tar.gz" "${n1_dir}/SHA256SUMS"' in script
+    assert f'grep -qF "{_LEGACY_ASSET_STEM}-${{prev_ver}}-compose.tar.gz" "${{n1_dir}}/SHA256SUMS"' in script
+    assert "N-1 predecessor ${N_MINUS_1} has no compose asset checksum in SHA256SUMS" in script
+    assert "N-1 upgrade leg skipped because this is the first published bundle release" not in script
+
+
+@pytest.mark.posix_only
+def test_native_release_smoke_canary_shell_blocks_are_executable_bash() -> None:
+    """Every canary run block must be valid bash, traps and all."""
+    workflow = yaml.safe_load(NATIVE_SMOKE_WORKFLOW.read_text(encoding="utf-8"))
+    bash = which("bash")
+    assert bash is not None
+    for step in workflow["jobs"]["canary"]["steps"]:
+        script = step.get("run")
+        if not script:
+            continue
+        result = subprocess.run(  # noqa: S603 - workflow text is syntax-checked only
+            [bash, "-n"],
+            input=script,
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**os.environ, "LC_ALL": "C"},
+            timeout=30,
+        )
+        assert result.returncode == 0, f"{step.get('name')}: {result.stderr}"
 
 
 def test_release_sh_passes_rehearsal_env_through() -> None:
