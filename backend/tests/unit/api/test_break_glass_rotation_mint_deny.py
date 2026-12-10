@@ -138,6 +138,10 @@ def test_normal_admin_can_rotate_key(client: TestClient) -> None:
     ):
         resp = client.post(_ROTATE_KEY_URL, json={"new_fernet_key": _VALID_FERNET_KEY})
     assert resp.status_code == 202
+    body = resp.json()
+    assert body["status"] == "accepted"
+    assert body["task_id"]
+    assert body["message"]
     admin_rotation._rotation_owner = None
 
 
@@ -247,6 +251,45 @@ async def test_run_rotation_background_uses_system_factory() -> None:
     assert captured_session.get("session") is fake_session, "rotate_all_encrypted_data did not run on the farna_control_system factory session"
     assert admin_rotation._last_rotation_result["status"] == "completed"
     admin_rotation._rotation_owner = None
+
+
+async def test_run_rotation_background_refuses_when_system_role_unprovisioned() -> None:
+    """The background task repeats the system-role guard and records ``failed``.
+
+    A role that disappears after the route-level check must not let the rotation
+    run as a zero-row no-op on the NOBYPASSRLS app role: the task refuses before
+    opening a session and records the refusal as its result.
+    """
+    from farna.api.routes import admin_rotation
+
+    rotate_called = False
+
+    async def fake_rotate(*args: object, **kwargs: object) -> object:
+        nonlocal rotate_called
+        rotate_called = True
+        raise AssertionError("rotation must not run without the system role")
+
+    settings = Settings(system_database_url="")
+    with (
+        patch.object(admin_rotation, "get_settings", return_value=settings),
+        patch.object(admin_rotation, "_make_system_session_factory") as factory,
+        patch.object(admin_rotation, "rotate_all_encrypted_data", side_effect=fake_rotate),
+        patch.object(admin_rotation, "_release_rotation_lock", new=AsyncMock()),
+    ):
+        await admin_rotation._run_rotation_background(
+            new_key=_VALID_32,
+            old_key="",
+            org_id=_ORG_ID,
+            actor_user_id=_USER_ID,
+            lock_owner="owner-token",
+        )
+
+    assert rotate_called is False
+    factory.assert_not_called()
+    result = admin_rotation._last_rotation_result
+    assert result is not None
+    assert result["status"] == "failed"
+    assert "FARNA_CONTROL_SYSTEM_DATABASE_URL" in result["error"]
 
 
 # ---------------------------------------------------------------------------

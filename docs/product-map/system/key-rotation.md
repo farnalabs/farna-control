@@ -16,7 +16,7 @@ unit-tests:
   - backend/tests/integration/test_fernet_rotation_triggers_jsonb_set.py
 bdd: []
 depends-on: [feat-core-secrets-backend]
-status: partial
+status: covered
 ---
 
 # Fernet Key Rotation
@@ -38,54 +38,54 @@ documented key-rotation procedure.
       `status: accepted`, a `task_id` and a message; re-encryption runs as a
       background task so the old key stays valid for reads while it runs
       (`api/routes/admin_rotation.py`; `docs/security/secret-management.md`).
-      <!-- behaviour: key-rotation-01 | tests: none -->
+      <!-- behaviour: key-rotation-01 | tests: backend/tests/unit/api/test_break_glass_rotation_mint_deny.py::test_normal_admin_can_rotate_key -->
 - [x] The old key is `old_fernet_key` when supplied and otherwise the running
       `settings.fernet_key`, so the previous key remains the read fallback until
       the rotation completes.
-      <!-- behaviour: key-rotation-02 | tests: none -->
+      <!-- behaviour: key-rotation-02 | tests: backend/tests/unit/core/test_fernet_rotation.py::test_old_key_builds_fallback_fernet, backend/tests/unit/core/test_fernet_rotation.py::test_old_key_empty_uses_no_fallback, backend/tests/unit/core/test_fernet_rotation.py::test_falls_back_to_old_fernet_on_invalid_token -->
 - [x] A new key shorter than 32 bytes is rejected with `422` before any write
       (`_validate_fernet_key`).
-      <!-- behaviour: key-rotation-03 | tests: none -->
+      <!-- behaviour: key-rotation-03 | tests: backend/tests/unit/api/test_admin_rotation_fernet_key.py::test_rotate_key_rejects_an_unconstructable_key_synchronously -->
 - [x] Access requires the system permission `system.config.manage`, and the
       route is additionally guarded by `deny_break_glass_mint`: a break-glass
       administrator may not mint a new instance-wide encryption key (403)
       (`api/routes/admin_rotation.py`, `api/dependencies.py`;
       `test_break_glass_rotation_mint_deny.py`, `test_break_glass_mint_deny.py`).
-      <!-- behaviour: key-rotation-04 | tests: backend/tests/unit/api/test_break_glass_rotation_mint_deny.py, backend/tests/unit/api/test_break_glass_mint_deny.py -->
+      <!-- behaviour: key-rotation-04 | tests: backend/tests/unit/api/test_break_glass_rotation_mint_deny.py::test_break_glass_cannot_rotate_key, backend/tests/unit/api/test_break_glass_rotation_mint_deny.py::test_denied_break_glass_cannot_rotate_key -->
 - [x] The start route is audited twice: the shared `audited()` dependency
       records the coarse `api_access_post` success/attempt event, and the
       handler appends `fernet_key_rotation_started` only AFTER the lock is held,
       so a request that loses the race cannot record a start for a rotation that
       never runs. A failed start-audit append releases the lock and fails the
       request (`core/audit_coverage.py`, `admin_rotation.py`).
-      <!-- behaviour: key-rotation-05 | tests: none -->
+      <!-- behaviour: key-rotation-05 | tests: backend/tests/unit/api/test_toctou_fixes.py::test_rotate_key_records_started_audit_after_acquiring_the_lock, backend/tests/unit/api/test_toctou_fixes.py::test_rotate_key_conflict_writes_no_started_audit_event -->
 - [x] Only one rotation may run at a time. With Redis configured the guard is a
       cross-process `SET NX` key carrying a unique owner token and a 30-minute
       TTL; without Redis an in-process owner token guarded by an `asyncio.Lock`
       spans the background task. An active rotation answers `409 Conflict`
       (`admin_rotation.py`; `TestRotationGuardRedisLock` in
       `test_toctou_fixes.py`).
-      <!-- behaviour: key-rotation-06 | tests: backend/tests/unit/api/test_toctou_fixes.py -->
+      <!-- behaviour: key-rotation-06 | tests: backend/tests/unit/api/test_toctou_fixes.py::test_acquire_lock_fails_when_held, backend/tests/unit/api/test_toctou_fixes.py::test_second_concurrent_rotate_key_without_redis_409 -->
 - [x] The lock acquisition fails CLOSED: a Redis error while acquiring answers
       `503` rather than letting two rotations run, and release deletes the key
       only when it still holds this rotation's owner token (atomic Lua compare
       and delete), so a rotation that outlived the TTL cannot delete a
       successor's lock.
-      <!-- behaviour: key-rotation-07 | tests: none -->
+      <!-- behaviour: key-rotation-07 | tests: backend/tests/unit/api/test_toctou_fixes.py::test_acquire_lock_redis_error_returns_503, backend/tests/unit/api/test_toctou_fixes.py::test_stale_owner_cannot_release_successors_lock, backend/tests/unit/api/test_toctou_fixes.py::test_release_lock_calls_lua_script -->
 - [x] The status read fails OPEN: `GET /api/v1/admin/rotation/status` answers
       `{rotation_in_progress, last_rotation_result}`, reads the Redis lock when
       configured and otherwise the in-process owner guard, and reports
       `rotation_in_progress: false` when Redis is unreachable (the acquire path,
       not the status read, is the authoritative gate). It needs the same
       `system.config.manage` permission.
-      <!-- behaviour: key-rotation-08 | tests: none -->
+      <!-- behaviour: key-rotation-08 | tests: backend/tests/unit/api/test_toctou_fixes.py::test_is_rotation_active_checks_redis, backend/tests/unit/api/test_toctou_fixes.py::test_is_rotation_active_reports_in_memory_guard, backend/tests/unit/api/test_toctou_fixes.py::test_is_rotation_active_fails_open_when_redis_unreachable -->
 - [x] Rotation is refused with `503` when
       `FARNA_CONTROL_SYSTEM_DATABASE_URL` is unset: without the cross-org
       `farna_control_system` (BYPASSRLS) role the RLS-scoped UPDATEs would
       silently match zero rows, so the route refuses loudly instead of reporting
       a hollow success. The background task repeats the guard and records a
       `failed` result if the role disappears before it runs.
-      <!-- behaviour: key-rotation-09 | tests: none -->
+      <!-- behaviour: key-rotation-09 | tests: backend/tests/unit/api/test_break_glass_rotation_mint_deny.py::test_rotate_key_refuses_when_system_role_unprovisioned, backend/tests/unit/api/test_break_glass_rotation_mint_deny.py::test_run_rotation_background_refuses_when_system_role_unprovisioned -->
 - [x] The background task runs on the cross-org system session factory and
       re-encrypts every encrypted store through
       `rotate_all_encrypted_data` (secrets, connector instances, model backends,
@@ -97,7 +97,7 @@ documented key-rotation procedure.
       (`core/fernet_rotation.py`, `admin_rotation.py`;
       `test_fernet_rotation.py`,
       `test_fernet_rotation_triggers_jsonb_set.py`).
-      <!-- behaviour: key-rotation-10 | tests: backend/tests/unit/core/test_fernet_rotation.py, backend/tests/integration/test_fernet_rotation_triggers_jsonb_set.py -->
+      <!-- behaviour: key-rotation-10 | tests: backend/tests/unit/api/test_break_glass_rotation_mint_deny.py::test_run_rotation_background_uses_system_factory, backend/tests/unit/api/test_toctou_fixes.py::test_background_task_releases_with_acquired_token, backend/tests/unit/core/test_fernet_rotation.py::test_rotates_all_stores_and_aggregates -->
 
 ## Known Gaps
 
@@ -122,6 +122,19 @@ documented key-rotation procedure.
   per-org rotation scope, matching the single-key `fernet` backend.
 
 ## QA History
+
+- 2026-12-10: **Improve Architecture product-map walk** - bound all ten ticked
+  behaviours to named proving tests (was: five unbound, three module-only
+  weak bindings). Added
+  `test_rotate_key_records_started_audit_after_acquiring_the_lock` and
+  `test_is_rotation_active_fails_open_when_redis_unreachable`
+  (`backend/tests/unit/api/test_toctou_fixes.py`) and
+  `test_run_rotation_background_refuses_when_system_role_unprovisioned`
+  (`backend/tests/unit/api/test_break_glass_rotation_mint_deny.py`), and
+  strengthened `test_normal_admin_can_rotate_key` to pin the `202` accepted
+  body. The entry now derives `covered` with no frozen baseline entries and
+  drops the three weak bindings from the ratchet; the honest limitations above
+  remain.
 
 - 2026-11-24: **Improve Architecture product-map walk** - entry added for a
   shipped but untracked system-administrator surface. The route, permission
