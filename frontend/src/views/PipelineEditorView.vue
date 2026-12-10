@@ -5648,18 +5648,12 @@ function syncOwnerTeamFromPipeline() {
   ownerTeamInput.value = stored ?? ''
 }
 
-async function loadOwnerTeams() {
+async function loadOwnerTeamsIfEntitled() {
+  if (!planStore.loaded) await planStore.fetchPlan()
+  if (planStore.loaded && !planStore.hasEntitlement('identity')) return
   try {
     const { data, error, response } = await api.GET('/api/v1/teams', { params: { query: { page_size: 100 } } })
     if (error) {
-      // FAR-3055: the teams endpoint is gated on the `identity` entitlement
-      // (teams are a Team-tier capability). A 402 `feature_required` means the
-      // plan does not include it — not that the request failed — so treat it as
-      // "not available" and never surface a banner for it. The request is only
-      // issued AFTER the plan snapshot settles, so this cannot guard a plan that
-      // raced the fetch; it covers the two orders that remain: the plan never
-      // settled (the gate fails open and asks anyway), and a plan that said
-      // `identity` is granted while the server still refuses it.
       if (isFeatureRequiredProblem(error, response)) return
       ownerTeamLoadError.value = formatApiError(error)
       return
@@ -5668,25 +5662,6 @@ async function loadOwnerTeams() {
   } catch (e: unknown) {
     ownerTeamLoadError.value = formatApiError(e)
   }
-}
-
-// FAR-3055: fetch the team list only when the plan grants the `identity`
-// entitlement, so a Community install never issues the request (it would 402
-// and log a console network error on every editor open). The entitlement is
-// UNKNOWN until the plan payload lands, so the simplest correct ordering is to
-// resolve that snapshot ONCE and then decide once: firing now and again after
-// it resolves is exactly the double-load to avoid. `fetchPlan` is idempotent
-// (it shares AppLayout's in-flight promise) and always settles, even on error.
-async function loadOwnerTeamsIfEntitled() {
-  if (!planStore.loaded) {
-    await planStore.fetchPlan()
-  }
-  // A plan that never resolved leaves the licence unknown; fail open and issue
-  // the request anyway (the endpoint is the only other source of truth) rather
-  // than leaving the selector permanently empty. A Community install whose
-  // plan DID resolve never reaches this point — its entitlements are known.
-  if (planStore.loaded && !planStore.hasEntitlement('identity')) return
-  void loadOwnerTeams()
 }
 void loadOwnerTeamsIfEntitled()
 
