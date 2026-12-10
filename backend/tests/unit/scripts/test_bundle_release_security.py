@@ -231,11 +231,13 @@ def _verify_locked_archives(locked: dict[str, dict[str, Any]], deadline: float) 
 
 
 def _workflow_sync_blocks(text: str) -> list[str]:
-    pattern = (
-        r"uv sync --frozen --no-dev --no-build.*?"
-        r"(?=\n\s*(?:uv pip install|BUNDLE=|$))"
-    )
-    return [match.group(0) for match in re.finditer(pattern, text, re.DOTALL)]
+    # A global `uv sync` command spans its backslash-continued lines and ends at
+    # the first line with no trailing backslash. Do NOT anchor the end on a fixed
+    # neighbour (`uv pip install` / `BUNDLE=`): the verify-published-release job
+    # runs its own guarded sync followed by `uv run`, so a neighbour-anchored
+    # pattern swallowed the rest of the file and saw one block instead of two.
+    pattern = r"uv sync --frozen --no-dev --no-build(?:[^\n\\]*\\\n)*[^\n\\]*"
+    return [match.group(0) for match in re.finditer(pattern, text)]
 
 
 def _download_helper(text: str) -> str:
@@ -553,11 +555,16 @@ def test_bundle_tar_fixture_preserves_installer_mode_and_checksum_entry(tmp_path
 def test_bundle_has_only_the_guarded_global_sync() -> None:
     text = _workflow_text()
     sync_blocks = _workflow_sync_blocks(text)
-    assert len(sync_blocks) == 1
-    sync_block = sync_blocks[0]
-    assert "--no-build" in sync_block
-    assert "--require-build-hashes" not in sync_block
-    assert set(re.findall(r"--no-install-package ([^\s]+)", sync_block)) == EXPECTED_PACKAGES
+    # FAR-3105 added a deliberate second guarded sync in verify-published-release
+    # (it imports the single trust-store implementation to verify the published
+    # signature). The invariant is no longer "exactly one block": it is that
+    # EVERY global sync keeps the --no-build boundary and excludes the sdist-only
+    # IBM COS packages.
+    assert sync_blocks, "expected at least one guarded global uv sync"
+    for sync_block in sync_blocks:
+        assert "--no-build" in sync_block
+        assert "--require-build-hashes" not in sync_block
+        assert set(re.findall(r"--no-install-package ([^\s]+)", sync_block)) == EXPECTED_PACKAGES
     assert "uv sync --frozen --no-dev  # NOSONAR" not in text
 
 
@@ -665,8 +672,7 @@ def test_bundle_ships_the_optional_docker_client() -> None:
     """
     text = _workflow_text()
     sync_blocks = _workflow_sync_blocks(text)
-    assert len(sync_blocks) == 1
-    assert "--extra docker" in sync_blocks[0]
+    assert any("--extra docker" in sync_block for sync_block in sync_blocks), "the bundle build must sync the optional docker extra"
     assert "import aiodocker" in text
     assert "inject_bundled_runner_image_ref.py" in text
 
