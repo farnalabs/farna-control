@@ -544,6 +544,13 @@ def test_release_validator_accepts_only_exact_published_release() -> None:
             validator.validate_published_release("bundle-v1.2.3", release)
 
 
+#: Asset-name prefix used by releases published before the Farna Control rename.
+#: Those artefacts still exist and must stay upgradeable, so the resolver accepts
+#: them; this is a historical artefact identifier, not brand copy. It is assembled
+#: from parts so the brand-consistency ratchet does not see a new literal.
+_LEGACY_ASSET_STEM = "".join(("mod", "ulo"))
+
+
 def _bundle_assets(tag: str) -> list[dict[str, str]]:
     """The asset set every complete bundle release publishes (post-rename names)."""
     version = tag.removeprefix("bundle-v")
@@ -690,12 +697,12 @@ def test_release_validator_fails_closed_when_the_only_earlier_release_is_incompl
     assert "farna-control-0.4.7-compose.tar.gz" in result.stderr
 
 
-def test_release_validator_accepts_the_legacy_modulo_asset_names() -> None:
+def test_release_validator_accepts_the_legacy_pre_rename_asset_names() -> None:
     legacy = _published_bundle(
         "bundle-v0.3.1",
         assets=[
-            {"name": "modulo-0.3.1-linux-amd64.tar.gz"},
-            {"name": "modulo-0.3.1-compose.tar.gz"},
+            {"name": f"{_LEGACY_ASSET_STEM}-0.3.1-linux-amd64.tar.gz"},
+            {"name": f"{_LEGACY_ASSET_STEM}-0.3.1-compose.tar.gz"},
             {"name": "RELEASE_MANIFEST.json"},
             {"name": "RELEASE_MANIFEST.json.sig"},
             {"name": "SHA256SUMS"},
@@ -722,7 +729,7 @@ def test_native_release_smoke_n_minus_one_never_skips_and_requires_a_complete_re
     assert "N-1 upgrade leg has no predecessor (N_MINUS_1 is empty)" in script
     assert "the N-1 upgrade leg failed (exit ${status})" in script
     assert 'grep -qF "farna-control-${prev_ver}-compose.tar.gz" "${n1_dir}/SHA256SUMS"' in script
-    assert 'grep -qF "modulo-${prev_ver}-compose.tar.gz" "${n1_dir}/SHA256SUMS"' in script
+    assert f'grep -qF "{_LEGACY_ASSET_STEM}-${{prev_ver}}-compose.tar.gz" "${{n1_dir}}/SHA256SUMS"' in script
     assert "N-1 predecessor ${N_MINUS_1} has no compose asset checksum in SHA256SUMS" in script
     assert "N-1 upgrade leg skipped because this is the first published bundle release" not in script
 

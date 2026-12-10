@@ -279,29 +279,43 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _print_predecessor(current: str, payload: Any) -> None:
+    """Print the N-1 predecessor, reporting each skipped release on stderr."""
+    resolution = resolve_predecessor(payload, current)
+    for skipped_tag, missing in resolution.skipped:
+        _print_stderr(f"skipping {skipped_tag}: missing {', '.join(missing)}")
+    if resolution.tag is None:
+        raise ReleaseValidationError(no_predecessor_message(current, resolution.skipped))
+    _print_stdout(resolution.tag)
+
+
+def _run_release_command(args: argparse.Namespace, payload: Any) -> None:
+    """Dispatch a command that consumes the release-history JSON payload."""
+    if args.command == "validate":
+        _print_stdout(validate_published_release(args.tag, payload))
+    elif args.command == "published-tags":
+        _print_stdout("\n".join(published_tags(payload)))
+    elif args.command == "resolve-n-minus-1":
+        _print_predecessor(args.current, payload)
+    else:
+        previous = resolve_previous_release(payload, args.current)
+        if previous is not None:
+            _print_stdout(previous)
+
+
+def _run_command(args: argparse.Namespace) -> None:
+    """Load the command's input JSON and dispatch to the matching handler."""
+    if args.command == "verify-image-digest":
+        payload = _load_json(args.attestation_json)
+        _print_stdout(verify_image_digest(args.image, args.digest, payload))
+        return
+    _run_release_command(args, _load_json(args.release_json))
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
-        if args.command == "verify-image-digest":
-            payload = _load_json(args.attestation_json)
-            _print_stdout(verify_image_digest(args.image, args.digest, payload))
-        else:
-            payload = _load_json(args.release_json)
-            if args.command == "validate":
-                _print_stdout(validate_published_release(args.tag, payload))
-            elif args.command == "published-tags":
-                _print_stdout("\n".join(published_tags(payload)))
-            elif args.command == "resolve-n-minus-1":
-                resolution = resolve_predecessor(payload, args.current)
-                for skipped_tag, missing in resolution.skipped:
-                    _print_stderr(f"skipping {skipped_tag}: missing {', '.join(missing)}")
-                if resolution.tag is None:
-                    raise ReleaseValidationError(no_predecessor_message(args.current, resolution.skipped))
-                _print_stdout(resolution.tag)
-            else:
-                previous = resolve_previous_release(payload, args.current)
-                if previous is not None:
-                    _print_stdout(previous)
+        _run_command(args)
         return 0
     except ReleaseValidationError as exc:
         _print_stderr(f"release validation failed: {exc}")
