@@ -556,8 +556,18 @@ jobs:
           fi
           jq -e --arg version "${version}" '.target_version == $version' "${DATA_DIR}/upgrade.json" > /dev/null \
             || { echo "::error::${DATA_DIR}/upgrade.json does not record the upgrade to ${version}"; exit 1; }
-          # With no service unit installed the upgrade leaves the stack stopped
-          # once its own boot has passed the health gate; the operator starts it.
+          # FAR-3112: the upgrade's own boot is torn down after its /healthz
+          # gate, but that teardown can leave the booted stack's SAQ system
+          # worker holding 127.0.0.1:8081 once the launcher itself has exited.
+          # A held worker port is non-transient, so the next start refuses
+          # (FAR-3095) - the nightly canary failed exactly there. Do what an
+          # operator does: stop whatever the upgrade left on this data dir,
+          # then start. `stop` waits (bounded) for that port to free and exits
+          # non-zero naming the holder if it does not, so a stack that will not
+          # go away fails HERE with the holder named, never one step later as a
+          # bare start refusal.
+          farna-control stop --data-dir "${DATA_DIR}" \
+            || { echo "::error::could not stop the stack the in-place upgrade left behind - the SAQ system worker may still hold 127.0.0.1:8081 (the holder is named above); refusing to start a second stack"; exit 1; }
           start_stack
           curl -fsS --retry 30 --retry-connrefused --retry-max-time 60 "${BASE}/healthz" > /dev/null  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
           farna-control doctor --json | tee doctor-upgrade.json > /dev/null \
@@ -1190,8 +1200,18 @@ jobs:
           fi
           jq -e --arg version "${version}" '.target_version == $version' "${DATA_DIR}/upgrade.json" > /dev/null \
             || { echo "::error::${DATA_DIR}/upgrade.json does not record the upgrade to ${version}"; exit 1; }
-          # With no service unit installed the upgrade leaves the stack stopped
-          # once its own boot has passed the health gate; the operator starts it.
+          # FAR-3112: the upgrade's own boot is torn down after its /healthz
+          # gate, but that teardown can leave the booted stack's SAQ system
+          # worker holding 127.0.0.1:8081 once the launcher itself has exited.
+          # A held worker port is non-transient, so the next start refuses
+          # (FAR-3095) - the nightly canary failed exactly there. Do what an
+          # operator does: stop whatever the upgrade left on this data dir,
+          # then start. `stop` waits (bounded) for that port to free and exits
+          # non-zero naming the holder if it does not, so a stack that will not
+          # go away fails HERE with the holder named, never one step later as a
+          # bare start refusal.
+          farna-control stop --data-dir "${DATA_DIR}" \
+            || { echo "::error::could not stop the stack the in-place upgrade left behind - the SAQ system worker may still hold 127.0.0.1:8081 (the holder is named above); refusing to start a second stack"; exit 1; }
           start_stack
           curl -fsS --retry 30 --retry-connrefused --retry-max-time 60 "${BASE}/healthz" > /dev/null  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
           farna-control doctor --json | tee doctor-upgrade.json > /dev/null \
