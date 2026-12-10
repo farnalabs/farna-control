@@ -233,7 +233,7 @@ def _verify_locked_archives(locked: dict[str, dict[str, Any]], deadline: float) 
 def _workflow_sync_blocks(text: str) -> list[str]:
     pattern = (
         r"uv sync --frozen --no-dev --no-build.*?"
-        r"(?=\n\s*(?:uv pip install|BUNDLE=|$))"
+        r"(?=\n\s*(?:uv pip install|uv run\b|BUNDLE=|$))"
     )
     return [match.group(0) for match in re.finditer(pattern, text, re.DOTALL)]
 
@@ -553,11 +553,15 @@ def test_bundle_tar_fixture_preserves_installer_mode_and_checksum_entry(tmp_path
 def test_bundle_has_only_the_guarded_global_sync() -> None:
     text = _workflow_text()
     sync_blocks = _workflow_sync_blocks(text)
-    assert len(sync_blocks) == 1
-    sync_block = sync_blocks[0]
-    assert "--no-build" in sync_block
-    assert "--require-build-hashes" not in sync_block
-    assert set(re.findall(r"--no-install-package ([^\s]+)", sync_block)) == EXPECTED_PACKAGES
+    # Every `uv sync` in the workflow (the bundle build and the
+    # verify-published-release job both hold one) must keep the global
+    # `--no-build` supply-chain boundary and exclude the sdist-only IBM COS
+    # packages, which are installed separately below with build hashes.
+    assert sync_blocks
+    for sync_block in sync_blocks:
+        assert "--no-build" in sync_block
+        assert "--require-build-hashes" not in sync_block
+        assert set(re.findall(r"--no-install-package ([^\s]+)", sync_block)) == EXPECTED_PACKAGES
     assert "uv sync --frozen --no-dev  # NOSONAR" not in text
 
 
@@ -665,8 +669,11 @@ def test_bundle_ships_the_optional_docker_client() -> None:
     """
     text = _workflow_text()
     sync_blocks = _workflow_sync_blocks(text)
-    assert len(sync_blocks) == 1
-    assert "--extra docker" in sync_blocks[0]
+    # The bundle build sync is the one that installs the shipped runtime; it
+    # must include the optional ``docker`` extra so ``aiodocker`` is importable.
+    docker_sync = next((block for block in sync_blocks if "--extra docker" in block), None)
+    assert docker_sync is not None
+    assert "--no-build" in docker_sync
     assert "import aiodocker" in text
     assert "inject_bundled_runner_image_ref.py" in text
 
