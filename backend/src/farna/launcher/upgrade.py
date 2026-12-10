@@ -55,13 +55,18 @@ from farna.launcher.env_safety import scrub_os_environment
 from farna.launcher.initdb import _binary
 from farna.launcher.manifest import ManifestSecurityError, ReleaseManifest
 from farna.launcher.platform import binary_name
+from farna.launcher.port_holder import find_port_holder, loopback_port_is_free
 from farna.launcher.supervisor import (
     RUNTIME_FILENAME,
     HeldSystemPort,
+    ProcessIdentity,
     _identity_is_current,
+    _kill_quietly,
     _lock_is_free,
     _read_lock_holder,
+    _signal_quietly,
     held_system_port_message,
+    read_proc_starttime,
     request_stop,
     snapshot_launcher_children,
     system_worker_port,
@@ -1418,6 +1423,20 @@ _BOOT_PORT_FREE_TIMEOUT_SECONDS = 15.0
 # How long the verified stop waits for the boot child itself to be reaped
 # before the process-group kill takes over as the FALLBACK (FAR-3115).
 _BOOT_CHILD_REAP_TIMEOUT_SECONDS = 5.0
+# A single "free" reading is not proof the boot left no system worker: the
+# supervisor spawns that worker through a shim in its OWN session, so a boot
+# stopped while the worker was still starting binds 127.0.0.1:8081 SECONDS
+# LATER (canary run 48652887969: `run_boot` reported success, then ~16s later
+# PID 100076 held the port). The teardown therefore settles on the port for
+# this window - it must STAY free - and reaps a holder that appears inside it.
+_BOOT_PORT_SETTLE_SECONDS = 5.0
+_BOOT_PORT_SETTLE_POLL_SECONDS = 0.2
+# A late-binding worker that appears during the settle window is one THIS boot
+# started, so it is reaped by identity: SIGTERM, this bounded grace, then an
+# identity-checked SIGKILL if it survives.
+_BOOT_REAP_GRACE_SECONDS = 3.0
+# After the SIGKILL, how long to wait for the kernel to release the port.
+_BOOT_REAP_SETTLE_SECONDS = 2.0
 _RELEASES_DOWNLOAD_BASE = "https://github.com/farnalabs/farna-control/releases/download"
 _RELEASE_MANIFEST_NAME = "RELEASE_MANIFEST.json"
 _LAUNCHER_NAME = "launcher"
@@ -2324,7 +2343,13 @@ def _stop_boot_stack(process: subprocess.Popen[bytes], boot_argv: list[str]) -> 
         _terminate_boot_process_group(process)
     if data_dir is None:
         return
-    held = wait_for_system_port_free(port=system_worker_port(), timeout=_BOOT_PORT_FREE_TIMEOUT_SECONDS)
+    port = system_worker_port()
+    held = wait_for_system_port_free(port=port, timeout=_BOOT_PORT_FREE_TIMEOUT_SECONDS)
+    if held is None:
+        # The wait above proves the port is free RIGHT NOW; it cannot prove the
+        # boot's system worker will not bind it moments later (FAR-3115), so
+        # settle on it - and reap a late binder - before reporting a clean stop.
+        held = _settle_system_worker_port(port)
     if held is not None:
         raise UpgradeError(_boot_teardown_port_message(held))
 
@@ -2361,6 +2386,70 @@ def _await_boot_child_exit(process: subprocess.Popen[bytes]) -> bool:
 def _boot_teardown_port_message(held: HeldSystemPort) -> str:
     """The loud, holder-naming text for a boot teardown that left an orphan."""
     return "the post-upgrade boot was stopped, but did not release the system worker it started - nothing was left safely stopped. " + held_system_port_message(held)
+
+
+def _settle_system_worker_port(port: int) -> HeldSystemPort | None:
+    """Confirm the boot's system-worker port STAYS free; reap a late binder.
+
+    A single free reading is what let nightly 48652887969 report a clean
+    upgrade while the system worker it had started was still booting: the
+    supervisor spawns that worker through a shim in its OWN session, so the
+    worker outlives the stopped supervisor and binds ``127.0.0.1:8081``
+    seconds later. The port must therefore stay free for a bounded settle
+    window; a holder that appears inside it is a process THIS boot started and
+    is reaped by identity (:func:`_reap_boot_system_worker`).
+
+    Returns None once the port has stayed free for the whole window, or the
+    still-held port (for the caller's loud failure) when a holder survives.
+    """
+    deadline = time.monotonic() + _BOOT_PORT_SETTLE_SECONDS
+    while True:
+        if not loopback_port_is_free(port):
+            held = _reap_boot_system_worker(port)
+            if held is not None:
+                return held
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(_BOOT_PORT_SETTLE_POLL_SECONDS)
+
+
+def _reap_boot_system_worker(port: int) -> HeldSystemPort | None:
+    """Reap a late-binding system worker on *port*, by identity.
+
+    The kill shape mirrors ``supervisor._signal_holder`` /
+    ``supervisor._escalate_holder`` (FAR-3095): the holder's start-time identity
+    token is captured BEFORE the signal, so a PID recycled between the lookup
+    and the signal is never signalled; SIGTERM gets a bounded grace and only a
+    STILL-current process is SIGKILLed. Returns None once the port is free,
+    else the still-held port.
+    """
+    holder = find_port_holder(port)
+    if holder is None:
+        # Bound but unnamed: nothing can be signalled safely, so give it the
+        # bounded grace in case it frees on its own, then report it as held.
+        return None if _await_boot_port_free(port, _BOOT_REAP_GRACE_SECONDS) else HeldSystemPort(port=port, holder=None)
+    identity = ProcessIdentity(pid=holder.pid, starttime=read_proc_starttime(holder.pid))
+    if _identity_is_current(identity):
+        _log.warning("upgrade.boot_late_system_worker_reaped port=%s pid=%s signal=SIGTERM", port, holder.pid)
+        _signal_quietly(holder.pid, signal.SIGTERM)
+        if _await_boot_port_free(port, _BOOT_REAP_GRACE_SECONDS):
+            return None
+        if _identity_is_current(identity):
+            _log.warning("upgrade.boot_late_system_worker_escalated port=%s pid=%s signal=SIGKILL", port, holder.pid)
+            _kill_quietly(holder.pid)
+    if _await_boot_port_free(port, _BOOT_REAP_SETTLE_SECONDS):
+        return None
+    return HeldSystemPort(port=port, holder=find_port_holder(port) or holder)
+
+
+def _await_boot_port_free(port: int, timeout: float) -> bool:
+    """True once *port* is free, polling up to *timeout* (False at the deadline)."""
+    deadline = time.monotonic() + timeout
+    while not loopback_port_is_free(port):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(_BOOT_PORT_SETTLE_POLL_SECONDS)
+    return True
 
 
 def _terminate_boot_process_group(process: subprocess.Popen[bytes]) -> None:
