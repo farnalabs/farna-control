@@ -69,6 +69,11 @@ concurrency:
 permissions:
   contents: read
 
+# Defined once so the release-metadata filename is not repeated as a literal
+# (SonarCloud githubactions:S1192). Referenced as $CHANGELOG_FILE in run steps.
+env:
+  CHANGELOG_FILE: CHANGELOG.md
+
 jobs:
   # ---------------------------------------------------------------------------
   # Single release target resolution (FAR-2752)
@@ -2915,10 +2920,9 @@ jobs:
                # The merge commit is on main; fetch it (and so the metadata
                # commit it carries) before proving the tag tree.
                git fetch origin main
-               if ! git cat-file -e "${CLOSED_MERGE_SHA}^{commit}" 2>/dev/null; then
-                 if ! git fetch origin "$CLOSED_MERGE_SHA" >/dev/null 2>&1; then
+               if ! git cat-file -e "${CLOSED_MERGE_SHA}^{commit}" 2>/dev/null \
+                 && ! git fetch origin "$CLOSED_MERGE_SHA" >/dev/null 2>&1; then
                    echo "::notice::Could not fetch ${CLOSED_MERGE_SHA} by SHA; the main fetch should already carry it."
-                 fi
                fi
                if ! git cat-file -e "${CLOSED_MERGE_SHA}^{commit}" 2>/dev/null; then
                  echo "::error::Could not fetch the merged promote commit ${CLOSED_MERGE_SHA}; refusing to publish."
@@ -2932,13 +2936,12 @@ jobs:
                RETRY_TAG_SHA=""
                MERGE_PARENT_COUNT="$(git rev-list --parents -n1 "$CLOSED_MERGE_SHA" | awk '{ print NF - 1 }')"
                if [ "$MERGE_PARENT_COUNT" = "1" ] && [ "$(git rev-parse "${CLOSED_MERGE_SHA}^")" = "$RC_SHA" ] \
-                  && [ "$(git diff --name-only "$RC_SHA" "$CLOSED_MERGE_SHA")" = "CHANGELOG.md" ]; then
+                  && [ "$(git diff --name-only "$RC_SHA" "$CLOSED_MERGE_SHA")" = "$CHANGELOG_FILE" ]; then
                  RETRY_TAG_SHA="$CLOSED_MERGE_SHA"
                elif [ -n "$CLOSED_HEAD_SHA" ]; then
-                 if ! git cat-file -e "${CLOSED_HEAD_SHA}^{commit}" 2>/dev/null; then
-                   if ! git fetch origin "$CLOSED_HEAD_SHA" >/dev/null 2>&1; then
+                 if ! git cat-file -e "${CLOSED_HEAD_SHA}^{commit}" 2>/dev/null \
+                   && ! git fetch origin "$CLOSED_HEAD_SHA" >/dev/null 2>&1; then
                      echo "::notice::Could not fetch ${CLOSED_HEAD_SHA} by SHA; the merge commit should already carry it."
-                   fi
                  fi
                  if ! git cat-file -e "${CLOSED_HEAD_SHA}^{commit}" 2>/dev/null; then
                    echo "::error::The merged promote PR #${CLOSED_PR} head ${CLOSED_HEAD_SHA} is not reachable; refusing to publish."
@@ -2963,7 +2966,7 @@ jobs:
                  exit 1
                fi
                RETRY_METADATA_FILES="$(git diff --name-only "$RC_SHA" "$RETRY_TAG_SHA")"
-               if [ "$RETRY_METADATA_FILES" != "CHANGELOG.md" ]; then
+               if [ "$RETRY_METADATA_FILES" != "$CHANGELOG_FILE" ]; then
                  echo "::error::Merged promote metadata commit ${RETRY_TAG_SHA} changes more than CHANGELOG.md from the validated commit ${RC_SHA} (changed: ${RETRY_METADATA_FILES:-none}); refusing to publish."
                  exit 1
                fi
@@ -3013,7 +3016,7 @@ jobs:
                 exit 1
               fi
               METADATA_FILES="$(git diff --name-only "$RC_SHA" "$METADATA_SHA")"
-              if [ "$METADATA_FILES" != "CHANGELOG.md" ]; then
+              if [ "$METADATA_FILES" != "$CHANGELOG_FILE" ]; then
                 echo "::error::The release-metadata commit ${METADATA_SHA} changes more than CHANGELOG.md from the validated commit ${RC_SHA} (changed: ${METADATA_FILES:-none}); refusing to publish."
                 exit 1
               fi
@@ -3085,7 +3088,7 @@ jobs:
               exit 1
             fi
             METADATA_FILES="$(git diff --name-only "$RC_SHA" "$METADATA_SHA")"
-            if [ "$METADATA_FILES" != "CHANGELOG.md" ]; then
+            if [ "$METADATA_FILES" != "$CHANGELOG_FILE" ]; then
               echo "::error::Promote PR #${PR_NUMBER} head ${METADATA_SHA} changes more than CHANGELOG.md from the validated commit ${RC_SHA} (changed: ${METADATA_FILES:-none}); refusing to publish."
               exit 1
             fi
@@ -3197,7 +3200,7 @@ jobs:
             exit 1
           fi
           GA_METADATA_FILES="$(git diff --name-only "$RC_SHA" "$METADATA_SHA")"
-          if [ "$GA_METADATA_FILES" != "CHANGELOG.md" ]; then
+          if [ "$GA_METADATA_FILES" != "$CHANGELOG_FILE" ]; then
             echo "::error::The GA tag tree would differ from the validated commit ${RC_SHA} in more than CHANGELOG.md (changed: ${GA_METADATA_FILES:-none}); refusing to tag GA."
             exit 1
           fi
