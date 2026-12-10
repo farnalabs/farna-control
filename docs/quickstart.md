@@ -126,9 +126,9 @@ RFC1918 private address, and a forwarded request is trusted only from the
 bundled loopback proxy (one forwarded hop, no public peer). This quickstart's
 `FARNA_CONTROL_USERS=admin:admin` seed is the equivalent scripted path and is
 what the rest of this guide signs in with. If you leave the flag off, or reach
-the API through a proxy, create the first admin with
-`farna-control users add <email> --admin` (or the `FARNA_CONTROL_USERS` seed)
-instead.
+the API through a public client or a non-loopback proxy, create the first admin
+with `farna-control users add <email> --admin` (or the `FARNA_CONTROL_USERS`
+seed) instead.
 
 ## 3b. Start the SAQ workers (required for pipeline execution + cron)
 

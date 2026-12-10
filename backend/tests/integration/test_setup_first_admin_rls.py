@@ -64,9 +64,9 @@ async def setup_admin_client(
         auth_rate_limit_enabled=False,
         redis_url="",
         admin_password="",
-        # FAR-3080: browser first-run setup is opt-in (default off); the create
-        # route's 403 gate now requires this flag as an additional AND on top of
-        # the loopback/private client check, so enable it for this fixture.
+        # The setup endpoints are gated on the default-off FARNA_CONTROL_FIRST_RUN_SETUP
+        # opt-in (an additional AND on top of the loopback/private client check);
+        # without it GET /status reports setup_allowed=False, so enable it here.
         first_run_setup=True,
     )
 

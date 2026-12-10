@@ -35,12 +35,36 @@ Then open: http://localhost:8080
 
 === Admin Access ===
 
-Create an admin user by setting FARNA_CONTROL_USERS in the backend env:
+The first admin is seeded from FARNA_CONTROL_USERS, supplied as a Kubernetes
+Secret — never a browser setup screen and never a plaintext value in the pod
+spec. Browser first-run setup is closed on the Kubernetes path.
+
+Preferred: point the chart at a Secret your secret manager already manages
+(External Secrets, Vault, SOPS, sealed-secrets). The Secret's
+FARNA_CONTROL_USERS value is "email:password" (or "email:$2b$12$bcrypt-hash"):
+
+  kubectl create secret generic farna-control-admin \
+    -n {{ include "farna-control.namespace" . }} \
+    --from-literal=FARNA_CONTROL_USERS='admin@example.com:your-strong-password'
 
   helm upgrade {{ .Release.Name }} ./deploy/helm/farna-control \
-    --set backend.env.FARNA_CONTROL_USERS="admin:$(openssl passwd -6 your-password)"
+    --set backend.admin.existingSecret=farna-control-admin
+  # Different key name inside the Secret? Add:
+  #   --set backend.admin.existingSecretKey=YOUR_KEY
 
-Or use existingSecret to reference a pre-created Kubernetes Secret.
+{{- if and .Values.backend.admin.users (not .Values.backend.admin.existingSecret) }}
+This release renders the admin credential from backend.admin.users into the
+chart's own Secret. Move it to backend.admin.existingSecret as soon as you can.
+{{- end }}
+
+Password guidance: a strong plaintext password is bcrypt-hashed at seed time,
+and a $2b$ bcrypt hash is also accepted. Do NOT use `openssl passwd -6` — that
+emits an sha512-crypt hash the seeder does not understand.
+
+The first seeded account is the organisation admin AND the system admin
+whatever its email (FAR-348). The first login already carries the system-admin
+claim. Until FAR-3094 lands, a token refresh drops that claim; a full sign-out
+and sign-in restores it.
 
 === Database ===
 

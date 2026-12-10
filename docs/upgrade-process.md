@@ -91,6 +91,10 @@ loaded after the unload; the scripted installer stops with an actionable error.
 Setting `FARNA_CONTROL_DATA_DIR` suppresses the migration because it names the
 data location explicitly (`FARNA_CONTROL_INSTALL_ROOT` alone does not).
 
+A macOS install from the Homebrew cask upgrades with `brew upgrade --cask
+farna-control`, then open the app. There is no in-app self-update on macOS and
+the package manager owns the app bytes, so do not hand-edit the installed `.app`.
+
 The native upgrade swaps the `current` symlink after a verified data
 snapshot; migrations run through the new bundle's boot lifespan. On macOS, install the signed/notarized DMG matching the host architecture:
 

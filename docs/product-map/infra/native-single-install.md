@@ -540,13 +540,16 @@ When the flag is on and the launcher opens the UI on the machine itself
 (`http://127.0.0.1:<port>/`, including `farna-control open`), an unauthenticated
 bootstrap asks `GET /api/v1/setup/status` and routes to `/setup`, where the
 operator creates the first administrator and is signed in to the dashboard. The
-create route is gated by client address in addition to the flag: the client must
-be loopback or an RFC1918 private address, and a forwarded request is trusted
-only from the bundled loopback proxy (exactly one forwarded hop). Behind any
-other reverse proxy the client is a non-loopback peer, so setup answers 403 and
-the login page names the CLI fallback. `FARNA_CONTROL_USERS` and the CLI remain
-the supported bootstrap for proxied or headless deployments. The installer copy
-that points at this screen is owned by FAR-3037.
+setup routes are opt-in: they require `FARNA_CONTROL_FIRST_RUN_SETUP=1` (default
+off), and in addition to that flag the create route is gated by client address:
+the client must be loopback or an RFC1918 private address, and a forwarded
+request is trusted only from the bundled loopback proxy (exactly one forwarded
+hop). Behind any other reverse proxy, a public client, or a multi-hop forwarded
+chain the client is a non-loopback peer, so setup answers 403 and the login page
+names the CLI fallback (`farna-control users add <email> --admin`).
+`FARNA_CONTROL_USERS` and the CLI remain the supported bootstrap for proxied or
+headless deployments. The installer copy that points at this screen is owned by
+FAR-3037.
 
 ## Known Gaps
 

@@ -198,6 +198,8 @@ an Intel (`macos-x86_64`) artifact. Rosetta is not required for the published
 Apple Silicon artifact. For any given release, the release assets are the
 authority on which platforms it covers.
 
+macOS is also installable from the Homebrew cask: `brew install --cask farnalabs/tap/farna-control`.
+
 On Linux, use the published `scripts/install.sh` bundle path.
 
 Check the public [installation
