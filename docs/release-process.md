@@ -219,6 +219,8 @@ The workflow is **idempotent**. Before building, it checks whether `bundle-v<VER
 
 The recovery builds the Linux single-install bundle only; it does not build or notarize the macOS DMGs or the `.deb` (those are separate cut-path jobs on `macos-15` / `ubuntu-22.04` and are not needed by the Linux canary). The `require_runner_image_pin` gate stays on: the build fails closed rather than shipping the all-zero runner placeholder. Re-running `scripts/publish_bundle_release.py` for a version whose bundle already published verifies rather than rebuilds.
 
+A release is eligible as the canary's N-1 predecessor only when it carries the complete asset set the upgrade path consumes (bundle tarball, compose asset, signed manifest and `SHA256SUMS`). The canary resolves the nearest earlier published `bundle-v*` release that is complete, skips an incomplete earlier release with a `::notice::` naming what it lacks, and fails closed naming what is missing when no earlier complete release exists. A recovery-published bundle (no compose asset) therefore cannot serve as the next release's N-1.
+
 ### Website rebuild hook (optional)
 
 The marketing website reads the latest GitHub Release at build time. As the last step of `Create GitHub Release` (modes `cut` and `recut`), the workflow POSTs to a Cloudflare Pages deploy hook so the website rebuilds with the new version and installer links. It is controlled by the repository secret `WEBSITE_DEPLOY_HOOK_URL`:

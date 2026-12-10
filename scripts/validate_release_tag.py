@@ -13,7 +13,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 
 def _print_stdout(msg: str) -> None:
@@ -76,30 +76,102 @@ def _history_pages(payload: Any) -> list[list[dict[str, Any]]]:
     return pages
 
 
-def published_tags(release_pages: Any) -> list[str]:
-    """Return all published bundle tags, validating every bundle history entry."""
+def _published_bundle_releases(release_pages: Any) -> dict[str, dict[str, Any]]:
+    """Return tag -> release for every published bundle entry, validating all pages."""
     pages = _history_pages(release_pages)
-    candidates: dict[str, tuple[int, int, int]] = {}
+    releases: dict[str, dict[str, Any]] = {}
     for page in pages:
         for release in page:
             tag = release.get("tag_name")
             if not isinstance(tag, str) or not tag.startswith("bundle-v"):
                 continue
-            version = _version(tag)
+            # Validate EVERY bundle history entry, drafts and prereleases
+            # included, so malformed history fails closed instead of being
+            # silently skipped.
+            _version(tag)
             if release.get("draft") is not False or release.get("prerelease") is not False:
                 continue
-            candidates[tag] = version
-    return sorted(candidates, key=lambda tag: candidates[tag])
+            releases[tag] = release
+    return releases
+
+
+def published_tags(release_pages: Any) -> list[str]:
+    """Return all published bundle tags, validating every bundle history entry."""
+    return sorted(_published_bundle_releases(release_pages), key=_version)
+
+
+class PredecessorResolution(NamedTuple):
+    """A resolved N-1 predecessor plus the earlier releases skipped as incomplete."""
+
+    tag: str | None
+    skipped: tuple[tuple[str, tuple[str, ...]], ...] = ()
+
+
+def _predecessor_asset_slots(version: str) -> tuple[tuple[str, ...], ...]:
+    """Asset-name groups the N-1 upgrade path consumes, one group per requirement.
+
+    A release is upgradeable only when every group is satisfied; names within a
+    group are alternatives because bundle releases predating the
+    farna-control/modulo rename legitimately carry the legacy prefix.
+    """
+    return (
+        (f"farna-control-{version}-linux-amd64.tar.gz", f"modulo-{version}-linux-amd64.tar.gz"),
+        (f"farna-control-{version}-compose.tar.gz", f"modulo-{version}-compose.tar.gz"),
+        ("RELEASE_MANIFEST.json",),
+        ("RELEASE_MANIFEST.json.sig",),
+        ("SHA256SUMS",),
+    )
+
+
+def missing_predecessor_assets(release: dict[str, Any], tag: str) -> tuple[str, ...]:
+    """Return the asset groups *release* lacks that the N-1 upgrade leg needs."""
+    assets = {asset.get("name") for asset in release.get("assets") or [] if isinstance(asset, dict) and isinstance(asset.get("name"), str)}
+    version = tag.removeprefix("bundle-v")
+    missing = [" or ".join(slot) for slot in _predecessor_asset_slots(version) if not assets.intersection(slot)]
+    return tuple(missing)
+
+
+def resolve_predecessor(release_pages: Any, current: str) -> PredecessorResolution:
+    """Resolve the nearest EARLIER published bundle release complete enough to upgrade from.
+
+    Candidates are ordered by semantic version, never by release-feed order, and
+    only releases strictly below *current* are eligible: the tag under test can
+    never be selected as its own predecessor. A release that is present but
+    missing one of the assets the upgrade path consumes is skipped in favour of
+    the next earlier candidate and reported in ``skipped`` so the caller can say
+    so; when no earlier release is complete the resolution's tag is ``None`` and
+    ``skipped`` names what was wrong with each candidate.
+    """
+    current_version = _version(current)
+    releases = _published_bundle_releases(release_pages)
+    if current not in releases:
+        raise ReleaseValidationError(f"current release is not published: {current}")
+    earlier = sorted(
+        (tag for tag in releases if _version(tag) < current_version),
+        key=_version,
+        reverse=True,
+    )
+    skipped: list[tuple[str, tuple[str, ...]]] = []
+    for candidate in earlier:
+        missing = missing_predecessor_assets(releases[candidate], candidate)
+        if missing:
+            skipped.append((candidate, missing))
+            continue
+        return PredecessorResolution(tag=candidate, skipped=tuple(skipped))
+    return PredecessorResolution(tag=None, skipped=tuple(skipped))
+
+
+def no_predecessor_message(current: str, skipped: tuple[tuple[str, tuple[str, ...]], ...]) -> str:
+    """Name what is missing when no earlier published release can be upgraded from."""
+    if not skipped:
+        return f"no published bundle release earlier than {current} exists in the release history - there is no N-1 predecessor to upgrade from"
+    detail = "; ".join(f"{tag} is incomplete (missing {', '.join(missing)})" for tag, missing in skipped)
+    return f"no published bundle release earlier than {current} is complete enough to upgrade from: {detail}"
 
 
 def resolve_n_minus_1(release_pages: Any, current: str) -> str | None:
     """Resolve the published semantic predecessor of *current* across all pages."""
-    _version(current)
-    ordered = published_tags(release_pages)
-    if current not in ordered:
-        raise ReleaseValidationError(f"current release is not published: {current}")
-    index = ordered.index(current)
-    return ordered[index - 1] if index else None
+    return resolve_predecessor(release_pages, current).tag
 
 
 def resolve_previous_release(release_pages: Any, current: str) -> str | None:
@@ -174,9 +246,7 @@ def verify_image_digest(image: str, resolved_digest: str, attestation: Any) -> s
         raise ReleaseValidationError(f"resolved image digest is invalid: {resolved_digest}")
     attested = _attested_digests(attestation)
     if resolved_digest not in attested:
-        raise ReleaseValidationError(
-            f"published provenance for {image} does not contain resolved digest {resolved_digest}"
-        )
+        raise ReleaseValidationError(f"published provenance for {image} does not contain resolved digest {resolved_digest}")
     return resolved_digest
 
 
@@ -222,9 +292,12 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "published-tags":
                 _print_stdout("\n".join(published_tags(payload)))
             elif args.command == "resolve-n-minus-1":
-                predecessor = resolve_n_minus_1(payload, args.current)
-                if predecessor is not None:
-                    _print_stdout(predecessor)
+                resolution = resolve_predecessor(payload, args.current)
+                for skipped_tag, missing in resolution.skipped:
+                    _print_stderr(f"skipping {skipped_tag}: missing {', '.join(missing)}")
+                if resolution.tag is None:
+                    raise ReleaseValidationError(no_predecessor_message(args.current, resolution.skipped))
+                _print_stdout(resolution.tag)
             else:
                 previous = resolve_previous_release(payload, args.current)
                 if previous is not None:
