@@ -16,6 +16,7 @@ from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -25,7 +26,12 @@ from farna.api.constants import MSG_CSRF_FAILED
 from farna.api.dependencies import _get_engine, get_db_session
 from farna.api.routes.auth import REFRESH_COOKIE
 from farna.api.routes.auth import router as auth_router
-from farna.auth.jwt import create_refresh_token, decode_refresh_token_claims
+from farna.auth.jwt import (
+    AuthenticatedPrincipal,
+    create_refresh_token,
+    decode_principal,
+    decode_refresh_token_claims,
+)
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
 
@@ -157,7 +163,7 @@ def _post_refresh(client: TestClient, *, with_csrf_header: bool = True) -> "obje
     return client.post("/api/v1/auth/refresh", headers=headers)
 
 
-def _make_refresh_token(org_id: str | None, sequence: int = 1) -> str:
+def _make_refresh_token(org_id: str | None, sequence: int = 1, *, is_system_admin: bool = False) -> str:
     settings = _make_settings()
     return create_refresh_token(
         str(_ACCOUNT_ID),
@@ -165,16 +171,18 @@ def _make_refresh_token(org_id: str | None, sequence: int = 1) -> str:
         organisation_id=org_id or "",
         account_id=str(_ACCOUNT_ID),
         org_role="admin",
+        is_system_admin=is_system_admin,
         token_family=_FAMILY_ID,
         token_sequence=sequence,
         client_kind="browser",
     )
 
 
-def _make_account(active: bool) -> MagicMock:
+def _make_account(active: bool, *, is_system_admin: bool = False) -> MagicMock:
     account = MagicMock()
     account.active = active
     account.email = "user@example.com"
+    account.is_system_admin = is_system_admin
     return account
 
 
@@ -203,6 +211,65 @@ def test_refresh_success_for_active_account(client: TestClient, mock_session: As
     advance.assert_awaited_once()
     # A successful refresh never touches the family blacklist.
     assert not _blacklist_update_sqls(mock_session)
+
+
+def _refresh_access_principal(resp: httpx.Response) -> AuthenticatedPrincipal:
+    """Decode the rotated access token through the product's principal decoder."""
+    return decode_principal(resp.json()["access_token"], _VALID_32)
+
+
+def _refresh_as_account(
+    client: TestClient,
+    account: MagicMock,
+    *,
+    token_is_system_admin: bool = False,
+) -> httpx.Response:
+    """Drive one successful refresh for ``account`` and return the response."""
+    with (
+        _patch_account(account),
+        patch("farna.api.routes.auth.resolve_role_from_membership", new=AsyncMock(return_value="admin")),
+        patch("farna.api.routes.auth.advance_sequence", new=AsyncMock(return_value=(2, False, False))),
+    ):
+        _set_refresh_cookie(
+            client,
+            _make_refresh_token(str(_ORG_ID), is_system_admin=token_is_system_admin),
+        )
+        return _post_refresh(client)
+
+
+def test_refresh_system_admin_keeps_is_system_admin_claim(client: TestClient) -> None:
+    """FAR-3094: a system admin's refresh re-mints is_system_admin=True.
+
+    Before the fix the rotated access token dropped the flag, so every system
+    admin lost system access ~15 minutes after login until a full re-login.
+    """
+    resp = _refresh_as_account(client, _make_account(True, is_system_admin=True))
+    assert resp.status_code == 200, resp.text
+    assert _refresh_access_principal(resp).is_system_admin is True
+
+
+def test_refresh_non_admin_keeps_is_system_admin_false(client: TestClient) -> None:
+    """FAR-3094: a non-admin's refresh stays is_system_admin=False."""
+    resp = _refresh_as_account(client, _make_account(True, is_system_admin=False))
+    assert resp.status_code == 200, resp.text
+    assert _refresh_access_principal(resp).is_system_admin is False
+
+
+def test_refresh_reads_live_system_admin_flag_not_refresh_token_claim(client: TestClient) -> None:
+    """FAR-3094: the LIVE account row is the source, not a cached claim.
+
+    The presented refresh token asserts ``is_system_admin=True`` but the account
+    row has been downgraded to ``False``. The rotated access token must follow
+    the live row, proving a revoked flag is lost on the next refresh (and
+    symmetrically that a granted flag is picked up).
+    """
+    resp = _refresh_as_account(
+        client,
+        _make_account(True, is_system_admin=False),
+        token_is_system_admin=True,
+    )
+    assert resp.status_code == 200, resp.text
+    assert _refresh_access_principal(resp).is_system_admin is False
 
 
 def test_refresh_without_cookie_denied_fail_closed(client: TestClient) -> None:
