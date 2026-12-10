@@ -437,6 +437,26 @@ def test_reject_graph_validation_issues_blocks_cap_and_redact() -> None:
     _reject_graph_validation_issues([benign])
 
 
+def test_reject_graph_validation_issues_blocks_sandbox_missing_command() -> None:
+    """FAR-3053: SANDBOX_MISSING_COMMAND is a hard-blocking save-time code.
+
+    The run path treats it as fatal, so the save path must too — otherwise a
+    graph that cannot dispatch (e.g. a script-mode node whose bound Agent
+    supplies ``agent_commands``) persists with a 200 and fails on its first
+    run. The detail is the issue MESSAGE (the same text the run path emits),
+    not a code prefix.
+    """
+    from farna.api.routes.pipelines import _reject_graph_validation_issues
+
+    issue = MagicMock()
+    issue.code = "SANDBOX_MISSING_COMMAND"
+    issue.message = "sandbox_agent node 'n1' has BOTH agent_commands and script_command — the two modes are mutually exclusive"
+    with pytest.raises(HTTPException) as excinfo:
+        _reject_graph_validation_issues([issue])
+    assert excinfo.value.status_code == 422
+    assert excinfo.value.detail == issue.message
+
+
 def test_schema_pin_rejects_non_concrete_versions() -> None:
     from farna.api.routes.pipelines import SchemaPin
 
