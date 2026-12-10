@@ -72,6 +72,13 @@ DEGRADED_BACKTRACE_RING = 10
 # covers only DEGRADED_EXIT_CODE, so this code is a deliberate child outcome,
 # not a launcher exit.
 NON_TRANSIENT_CHILD_EXIT_CODE = 76
+# Where the SAQ system worker binds its health/UI endpoint. Single-sourced
+# here because THREE surfaces need it: the worker itself, the stop/upgrade
+# teardown that must prove the port is free before reporting "stopped", and
+# the pre-start guard that refuses to boot a second worker into a held port
+# (FAR-3095). A hard-coded copy in any one of them would drift.
+SYSTEM_WORKER_HEALTH_HOST = "127.0.0.1"
+SYSTEM_WORKER_HEALTH_PORT = 8081
 # Post-upgrade degraded window (N = the crash-cap window): a degrade within
 # this many seconds of a recorded upgrade boot gets the refuse/restore
 # guidance attached to the degraded message (the upgrade machinery itself is
@@ -115,6 +122,8 @@ __all__ = [
     "SLIDING_CRASH_LIMIT",
     "SLIDING_RESTART_SLEEP_SECONDS",
     "SLIDING_WINDOW_SECONDS",
+    "SYSTEM_WORKER_HEALTH_HOST",
+    "SYSTEM_WORKER_HEALTH_PORT",
     "TEARDOWN_PRIORITY_POSTGRES",
     "TEARDOWN_PRIORITY_REDIS",
     "TEARDOWN_PRIORITY_SAQ",
