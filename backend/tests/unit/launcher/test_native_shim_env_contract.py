@@ -314,6 +314,7 @@ def test_shim_extractors_find_the_shipped_names() -> None:
     }
     assert sets[_LINUX_BUNDLE] == {
         "FARNA_CONTROL_BUNDLED_BIN_DIR",
+        "FARNA_CONTROL_FIRST_RUN_SETUP",
         "FARNA_CONTROL_FRONTEND_DIST",
         "FARNA_CONTROL_INSTALL_ROOT",
         "FARNA_CONTROL_SERVE_SPA",

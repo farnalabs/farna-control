@@ -243,6 +243,22 @@ class _RunState:
         self.monitor_stopper = supervisor.request_stop
 
 
+def _enable_browser_first_run_setup() -> None:
+    """Opt the native ``start`` path into the browser first-run /setup route.
+
+    FAR-3084: ``farna-control start`` runs the API in-process, so the app reads
+    this flag from the process environment - the same seam ``farna.api.main``
+    uses for the SPA pair. The Linux bundle wrapper exports it too; setting it
+    here covers a CLI/PATH-shim or wheel invocation with no wrapper in the way.
+    ``setdefault`` keeps an explicit ``FARNA_CONTROL_FIRST_RUN_SETUP=0`` an
+    opt-out rather than overriding the operator (FAR-3080 owns the flag and its
+    alias, this only flips it on for a native boot).
+    """
+    from farna.launcher.env_contract import FIRST_RUN_SETUP_ENV
+
+    os.environ.setdefault(FIRST_RUN_SETUP_ENV, "1")
+
+
 def run_start(
     data_dir: Path | None = None,
     *,
@@ -261,6 +277,9 @@ def run_start(
     """
     # FIRST ACTION — before any other modulo import (ADR 031 Decision 2).
     env_safety.scrub_os_environment()
+    # FAR-3084: the native start path offers the browser /setup screen on a fresh
+    # install; inherited by the detached fork because it runs before the fork.
+    _enable_browser_first_run_setup()
     effective_data_dir = data_dir if data_dir is not None else default_data_dir()
     if detach:
         return _start_detached(effective_data_dir, bin_dir, clear_degraded=clear_degraded)
