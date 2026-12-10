@@ -49,6 +49,7 @@ __all__ = [
     "PortHolder",
     "describe_port_holder",
     "find_port_holder",
+    "loopback_port_is_free",
     "port_holder_lookup_available",
 ]
 
@@ -104,6 +105,24 @@ def find_port_holder(port: int, *, timeout: float = _LSOF_TIMEOUT_SECONDS) -> Po
     if sys.platform == "darwin":
         return _lsof_port_holder(port, timeout=timeout)
     return None
+
+
+def loopback_port_is_free(port: int, *, host: str = "127.0.0.1") -> bool:
+    """True when a listener bind on ``host:port`` would succeed right now.
+
+    This is the AUTHORITATIVE "is the port free" probe: it asks the kernel the
+    same question the system worker's own bind asks, so it sees a wildcard or
+    loopback listener (the only listeners that collide), and it deliberately
+    omits ``SO_REUSEADDR`` — with it, a live listener would not be detected.
+    :func:`find_port_holder` only NAMES the culprit; its ``None`` cannot
+    distinguish "free" from "holder undeterminable", so it is never the probe.
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind((host, port))
+        except OSError:
+            return False
+    return True
 
 
 # ---------------------------------------------------------------------------
