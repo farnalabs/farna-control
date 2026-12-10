@@ -991,3 +991,51 @@ def test_logout_invalid_family_log_truncates_token_family(client: tuple[TestClie
     assert len(matching) == 1
     assert matching[0].__dict__["token_family"] == bad_family[:8]
     assert bad_family not in str(matching[0].__dict__)
+
+
+# ---------------------------------------------------------------------------
+# Password-change mint — FAR-3097 live-flag sourcing
+# ---------------------------------------------------------------------------
+
+
+def test_mint_password_change_response_reads_live_flag_not_stale_claim() -> None:
+    """FAR-3097: a password change mints the access token from the LIVE account
+    row, not the caller's (possibly stale) access-token ``is_system_admin`` claim.
+
+    The principal's claim says system admin; the freshly-loaded account row says
+    not. The new ACCESS token must follow the live row, and the refresh token
+    must carry no ``is_system_admin`` claim at all.
+    """
+    import http.cookies
+    import json
+
+    from farna.api.routes.auth import mint_password_change_response
+    from farna.auth.jwt import decode_principal, decode_refresh_token_claims
+
+    settings = _make_settings()
+    live_account = _make_account(is_system_admin=False)
+    stale_claim_principal = TenantPrincipal(
+        username="user@example.com",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="admin",
+        is_system_admin=True,
+        client_kind="browser",
+    )
+    family = MagicMock()
+    family.family_id = uuid.uuid4()
+
+    response = mint_password_change_response(
+        account=live_account,
+        current_user=stale_claim_principal,
+        family=family,
+        settings=settings,
+    )
+
+    body = json.loads(bytes(response.body))
+    assert decode_principal(body["access_token"], _VALID_32).is_system_admin is False
+
+    cookies: http.cookies.SimpleCookie = http.cookies.SimpleCookie()
+    for header in response.headers.getlist("set-cookie"):
+        cookies.load(header)
+    assert "is_system_admin" not in decode_refresh_token_claims(cookies[REFRESH_COOKIE].value, _VALID_32)

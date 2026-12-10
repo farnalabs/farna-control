@@ -950,6 +950,7 @@ class TestIssueSsoTokens:
         user.email = "user@example.com"
         user.organisation_id = uuid.uuid4()
         user.org_role = "runner"
+        user.is_system_admin = True
 
         token_family = MagicMock()
         token_family.family_id = uuid.uuid4()
@@ -968,10 +969,67 @@ class TestIssueSsoTokens:
             mock_upd.assert_awaited_once_with(session, user.id)
             mock_fam.assert_awaited_once_with(session, user.id, user.organisation_id)
             mock_at.assert_called_once()
+            # FAR-3097: the SSO access mint carries the LIVE account flag...
+            assert mock_at.call_args.kwargs["is_system_admin"] is True
             mock_rt.assert_called_once()
+            # ...and the refresh mint carries no such privilege at all.
+            assert "is_system_admin" not in mock_rt.call_args.kwargs
             assert result["access_token"] == "access-xyz"
             assert result["refresh_token"] == "refresh-xyz"
             assert result["token_type"] == "bearer"
+
+    async def test_system_admin_sso_login_mints_system_admin_access_token(self) -> None:
+        """FAR-3097: an SSO system admin's real ACCESS token decodes with
+        ``is_system_admin=True``, and the paired refresh token decodes WITHOUT
+        the claim."""
+        from farna.auth.jwt import decode_principal, decode_refresh_token_claims
+        from farna.auth.sso import issue_sso_tokens
+
+        settings = _override()
+        session = _mock_session()
+        user = MagicMock()
+        user.id = uuid.uuid4()
+        user.email = "admin@example.com"
+        user.organisation_id = uuid.uuid4()
+        user.org_role = "admin"
+        user.is_system_admin = True
+
+        token_family = MagicMock()
+        token_family.family_id = uuid.uuid4()
+        with (
+            patch("farna.auth.sso.update_last_login", new_callable=AsyncMock),
+            patch("farna.auth.sso.create_family", new_callable=AsyncMock) as mock_fam,
+        ):
+            mock_fam.return_value = token_family
+            result = await issue_sso_tokens(user, user.organisation_id, user.org_role, session, settings)
+
+        assert decode_principal(result["access_token"], settings.secret_key).is_system_admin is True
+        assert "is_system_admin" not in decode_refresh_token_claims(result["refresh_token"], settings.secret_key)
+
+    async def test_non_admin_sso_login_mints_non_admin_access_token(self) -> None:
+        """FAR-3097: a non-admin SSO login's ACCESS token stays is_system_admin=False."""
+        from farna.auth.jwt import decode_principal
+        from farna.auth.sso import issue_sso_tokens
+
+        settings = _override()
+        session = _mock_session()
+        user = MagicMock()
+        user.id = uuid.uuid4()
+        user.email = "user@example.com"
+        user.organisation_id = uuid.uuid4()
+        user.org_role = "admin"
+        user.is_system_admin = False
+
+        token_family = MagicMock()
+        token_family.family_id = uuid.uuid4()
+        with (
+            patch("farna.auth.sso.update_last_login", new_callable=AsyncMock),
+            patch("farna.auth.sso.create_family", new_callable=AsyncMock) as mock_fam,
+        ):
+            mock_fam.return_value = token_family
+            result = await issue_sso_tokens(user, user.organisation_id, user.org_role, session, settings)
+
+        assert decode_principal(result["access_token"], settings.secret_key).is_system_admin is False
 
 
 # ---------------------------------------------------------------------------

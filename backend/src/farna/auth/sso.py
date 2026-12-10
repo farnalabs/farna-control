@@ -659,6 +659,12 @@ async def issue_sso_tokens(account: Account, org_id: uuid.UUID, org_role: str, s
         organisation_id=str(org_id),
         account_id=str(account.id),
         org_role=org_role,
+        # FAR-3097: the SSO access token carries the LIVE account flag. Before
+        # this, an SSO system admin logged in without ``is_system_admin`` and was
+        # denied every strict system-admin surface. The refresh token below
+        # deliberately carries no such claim — the privilege is re-read on each
+        # refresh.
+        is_system_admin=account.is_system_admin,
         ttl_minutes=settings.access_token_minutes,
         # FAR-634: SSO completes a browser redirect flow — explicit browser
         # class, same as the password login mint.
