@@ -400,7 +400,8 @@ For the production launch checklist, see [`docs/public-launch-checklist.md`](./p
 | `DATABASE_URL` | **Yes** | – | `postgresql+asyncpg://user:pass@host:port/db` |
 | `SECRET_KEY` | **Yes** | – | 32+ byte random string for JWT signing |
 | `FERNET_KEY` | **Yes** | – | 44-char base64 Fernet key for credential encryption |
-| `FARNA_CONTROL_USERS` | No | – | Comma-separated `email:password` pairs for initial user seed (plaintext is bcrypt-hashed at seed time; `admin` gets the admin role). A fresh direct/loopback install can instead create the first admin in the browser at `/setup`; behind a reverse proxy that screen is refused (403), so seed this or use `farna-control users add`. Without either, no account exists and login returns `401`; see *Docker Compose* step 1 |
+| `FARNA_CONTROL_USERS` | No | – | Comma-separated `email:password` pairs for initial user seed (plaintext is bcrypt-hashed at seed time; `admin` gets the admin role). A fresh install whose UI is opened directly over loopback or an RFC1918 private address, with `FARNA_CONTROL_FIRST_RUN_SETUP=1`, can instead create the first admin in the browser at `/setup`; behind a TLS reverse proxy that screen is refused (403), so seed this or use `farna-control users add`. Without either, no account exists and login returns `401`; see *Docker Compose* step 1 |
+| `FARNA_CONTROL_FIRST_RUN_SETUP` | No | `false` | Opt-in for the browser first-run setup route. Off by default; the native bundle launchers set it to `1` for a fresh single-host install. It is an additional AND on top of the route's loopback/RFC1918 (or single loopback-proxy forward) client gate and browser-origin check, so it never weakens them. Leave it off for a TLS reverse-proxy deployment and bootstrap with the env seed or CLI. |
 | `FARNA_CONTROL_DB` | No | `postgres` | Supported: `postgres` only. `sqlite` is refused unless the test-only `FARNA_CONTROL_ALLOW_SQLITE=1` opt-in is also set (never an operator option, never a deployment backend). `mariadb` and `mysql` are rejected at startup. |
 | `FARNA_CONTROL_ALLOW_SQLITE` | No | `false` | **TEST-ONLY escape hatch, not an operator option.** Permits `FARNA_CONTROL_DB=sqlite` for the automated test suite, and only together with a SQLite `DATABASE_URL`. Never set it in a deployment. |
 | `REDIS_URL` | **Yes** | `redis://localhost:6379/0` | Redis URL for the SAQ broker, scheduling, event coordination, and rate limiting. The API refuses to boot when this is explicitly empty. |
@@ -474,12 +475,16 @@ Those five start the stack, but **none of them creates a login**: with no user
 in the database, `POST /api/v1/auth/login` answers **401** and a perfectly
 healthy deployment looks broken.
 
-On a fresh install whose UI is opened directly on the host (`127.0.0.1`), the
+On a fresh install whose UI is opened directly on the host (`127.0.0.1`) or from
+an RFC1918 private address, and with `FARNA_CONTROL_FIRST_RUN_SETUP=1`, the
 browser sends the operator to `/setup` to create the first administrator. That
-browser path is deliberately loopback-only, so it does not apply when the
-browser reaches the API through a reverse proxy (the compose/nginx path): the
-setup endpoint answers **403** there and the login page names the CLI fallback.
-For a proxied deployment, create the first account with one of:
+browser path is deliberately narrow: the client must be loopback or RFC1918 (a
+request forwarded through the bundled all-in-one proxy is trusted only when it
+carries exactly one forwarded hop and the peer is loopback; a multi-hop chain or
+a forwarding header from a non-loopback proxy fails closed). It therefore does
+not apply when the browser reaches the API through a TLS reverse proxy on a
+public hostname: setup answers **403** there and the login page names the CLI
+fallback. For a proxied deployment, create the first account with one of:
 
 - **Seed it at boot (simplest).** Add `FARNA_CONTROL_USERS=admin:<password>`
   to the compose env file you created in step 1, **before** step 2. The boot

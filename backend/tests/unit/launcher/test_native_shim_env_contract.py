@@ -312,8 +312,12 @@ def test_shim_extractors_find_the_shipped_names() -> None:
         "FARNA_CONTROL_FRONTEND_DIST",
         "FARNA_CONTROL_SERVE_SPA",
     }
+    # FAR-3085: the Linux bundle launcher opts into browser first-run setup too.
+    # Every bundle installer (macOS, Windows, Linux) creates no account, so each
+    # one must set the flag or a fresh install loses its in-browser bootstrap.
     assert sets[_LINUX_BUNDLE] == {
         "FARNA_CONTROL_BUNDLED_BIN_DIR",
+        "FARNA_CONTROL_FIRST_RUN_SETUP",
         "FARNA_CONTROL_FRONTEND_DIST",
         "FARNA_CONTROL_INSTALL_ROOT",
         "FARNA_CONTROL_SERVE_SPA",
@@ -355,6 +359,25 @@ def test_linux_launcher_serves_the_bundled_spa() -> None:
     assert exported is not None, launcher
 
     assert exported.group("dir") == staged.group("dir")
+
+
+def test_linux_launcher_enables_first_run_setup() -> None:
+    """The Linux bundle launcher must opt into browser first-run setup.
+
+    FAR-3085 regression: the Linux launcher exported the SPA contract but not
+    ``FARNA_CONTROL_FIRST_RUN_SETUP``, while the flag now defaults OFF. A fresh
+    Linux native install therefore answered ``setup_allowed=false`` (403 at
+    ``/setup``) and lost its documented in-browser first-admin path - every
+    bundle installer creates no account, so each launcher must set the flag.
+    Pin the exact export and the reader so the value cannot silently drift.
+    """
+    launcher = _linux_launcher_source(_text(_LINUX_BUNDLE))
+
+    assert "export FARNA_CONTROL_FIRST_RUN_SETUP=1\n" in launcher
+    # The comment must keep naming the Python reader, so the next reader can
+    # find the consumer without re-deriving it.
+    assert "farna.settings.first_run_setup" in launcher
+    assert "FIRST_RUN_SETUP_ENV" in launcher
 
 
 #: install.sh's own default install root: the per-user ``${HOME}/...`` tail of
