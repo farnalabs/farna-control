@@ -109,7 +109,7 @@ spec:
                   key: SAQ_AUTH_PASSWORD
             {{- end }}
             {{- range $key, $value := .Values.backend.env }}
-            {{- if and (ne $key "DATABASE_URL") (ne $key "DATABASE_ADMIN_URL") (ne $key "FARNA_CONTROL_SYSTEM_DATABASE_URL") (ne $key "REDIS_URL") (ne $key "SECRET_KEY") (ne $key "FERNET_KEY") (ne $key "FARNA_CONTROL_USERS") (ne $key "SAQ_AUTH_PASSWORD") }}
+            {{- if and (ne $key "DATABASE_URL") (ne $key "DATABASE_ADMIN_URL") (ne $key "FARNA_CONTROL_SYSTEM_DATABASE_URL") (ne $key "REDIS_URL") (ne $key "SECRET_KEY") (ne $key "FERNET_KEY") (ne $key "FARNA_CONTROL_USERS") (ne $key "FARNA_CONTROL_FIRST_RUN_SETUP") (ne $key "SAQ_AUTH_PASSWORD") }}
             - name: {{ $key }}
               value: {{ $value | quote }}
             {{- end }}

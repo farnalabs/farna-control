@@ -225,6 +225,23 @@ def test_backend_template_excludes_users_from_the_plain_env_range() -> None:
     assert '(ne $key "FARNA_CONTROL_USERS")' in text, "FARNA_CONTROL_USERS must never be rendered from the plain backend.env range"
 
 
+def test_backend_template_excludes_first_run_setup_from_the_plain_env_range() -> None:
+    text = _DEPLOYMENT_TEMPLATE.read_text(encoding="utf-8")
+
+    assert '(ne $key "FARNA_CONTROL_FIRST_RUN_SETUP")' in text, "FARNA_CONTROL_FIRST_RUN_SETUP must never be rendered from the plain backend.env range, or a value there would override the ConfigMap's closed gate"
+
+
+def test_first_run_setup_cannot_be_overridden_through_the_plain_env_range(tmp_path: Path) -> None:
+    values = _values(users="admin@example.com:s3cret-pass")
+    values["backend"]["env"]["FARNA_CONTROL_FIRST_RUN_SETUP"] = "true"
+
+    deployment = _render_ok(values, tmp_path, show_only="templates/backend-deployment.yaml")
+    container = deployment["spec"]["template"]["spec"]["containers"][0]
+    env = {entry["name"]: entry for entry in container["env"]}
+
+    assert "FARNA_CONTROL_FIRST_RUN_SETUP" not in env, "a backend.env value must not override the ConfigMap's FARNA_CONTROL_FIRST_RUN_SETUP=false"
+
+
 def test_secret_template_renders_users_only_without_an_existing_secret() -> None:
     text = _SECRET_TEMPLATE.read_text(encoding="utf-8")
 

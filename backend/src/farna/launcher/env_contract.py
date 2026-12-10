@@ -60,8 +60,11 @@ FRONTEND_DIST_ENV: Final = "FARNA_CONTROL_FRONTEND_DIST"
 #: The ``farna_control_system`` role URL used by cross-org system crons.
 SYSTEM_DATABASE_URL_ENV: Final = "FARNA_CONTROL_SYSTEM_DATABASE_URL"
 #: Explicit opt-in for the browser first-run setup route (FAR-3080). The native
-#: bundle launchers and the API settings must agree on this one spelling: the
-#: launcher sets it and the settings field reads it as its validation alias.
+#: bundle launchers set it in ``config.env`` for the single-user install (the
+#: default install boots with no human account and the installer opens the
+#: browser to finish setup), and the API settings reads the same spelling as its
+#: validation alias. Container/Kubernetes postures default it off and set it
+#: explicitly, so producer and consumer must agree on this one name.
 FIRST_RUN_SETUP_ENV: Final = "FARNA_CONTROL_FIRST_RUN_SETUP"
 #: Comma-separated LAN hostnames the Host/Origin allowlist accepts when the API
 #: serves the SPA itself.
