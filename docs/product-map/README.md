@@ -1545,6 +1545,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 - [feat-backup-restore](infra/backup-restore.md) => PRD N/A
 - [feat-container-deployment](infra/container-deployment.md) => PRD N/A
 - [feat-deployment-drain](infra/deployment-drain.md) => PRD N/A
+- [feat-homebrew-cask](infra/homebrew-cask.md) => PRD N/A
 - [feat-infra-health](infra/health-checks.md) => PRD N/A
 - [feat-native-single-install](infra/native-single-install.md) => PRD N/A
 - [feat-support](infra/support-diagnostics.md) => PRD N/A
