@@ -231,11 +231,15 @@ def _verify_locked_archives(locked: dict[str, dict[str, Any]], deadline: float) 
 
 
 def _workflow_sync_blocks(text: str) -> list[str]:
-    pattern = (
-        r"uv sync --frozen --no-dev --no-build.*?"
-        r"(?=\n\s*(?:uv pip install|uv run |BUNDLE=|$))"
-    )
-    return [match.group(0) for match in re.finditer(pattern, text, re.DOTALL)]
+    # A global `uv sync` command spans its backslash-continued lines and ends at
+    # the first line with no trailing backslash. Do NOT anchor the end on a fixed
+    # neighbour (`uv pip install` / `uv run` / `BUNDLE=`): the
+    # verify-published-release job runs its own guarded sync followed by `uv run`,
+    # so a neighbour-anchored pattern swallowed the rest of the file and saw one
+    # block instead of two. Matching the shell continuation directly is robust to
+    # whatever command follows each sync.
+    pattern = r"uv sync --frozen --no-dev --no-build(?:[^\n\\]*\\\n)*[^\n\\]*"
+    return [match.group(0) for match in re.finditer(pattern, text)]
 
 
 def _download_helper(text: str) -> str:
@@ -555,9 +559,12 @@ def test_every_bundle_sync_is_guarded() -> None:
     sync_blocks = _workflow_sync_blocks(text)
     # FAR-3105: two jobs sync the backend env from the lockfile - the bundle
     # build (``bundle``) and the published-release verification
-    # (``verify-published-release``). Both must keep the global --no-build
-    # supply-chain boundary and exclude the sdist-only IBM COS packages. A new
-    # sync point must be added here deliberately, never slip in unflagged.
+    # (``verify-published-release``, which imports the single trust-store
+    # implementation to verify the published signature). Both must keep the
+    # global --no-build supply-chain boundary and exclude the sdist-only IBM COS
+    # packages. The invariant is no longer "exactly one block": it is that EVERY
+    # global sync is guarded - but the count is pinned at two so a new sync point
+    # must be added here deliberately, never slip in unflagged.
     assert len(sync_blocks) == 2
     for sync_block in sync_blocks:
         assert "--no-build" in sync_block
