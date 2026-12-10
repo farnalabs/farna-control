@@ -393,7 +393,6 @@
     "post /api/v1/admin/users/{user_id}/deactivate",
     "post /api/v1/admin/users/{user_id}/reactivate",
     "post /api/v1/admin/users/{user_id}/reset-password",
-    "post /api/v1/agents",
     "post /api/v1/agents/{agent_id}/prompts/diff",
     "post /api/v1/agents/{agent_id}/prompts/{version}/apply",
     "post /api/v1/agents/{agent_id}/prompts/{version}/optimize",
