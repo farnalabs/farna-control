@@ -24,8 +24,8 @@ below).
 | Server host platform | v1 status |
 |----------------------|-----------|
 | **Linux** | Supported (native single-install and container paths) |
-| **macOS arm64** | Supported native single-install host (`FarnaControl-<version>-macos-arm64.dmg`, signed/notarized, macos-15 validation; Rosetta not required) |
-| **macOS x86_64 (Intel)** | Supported native single-install host (`FarnaControl-<version>-macos-x86_64.dmg`, signed/notarized, macos-15-intel validation; Rosetta not required) |
+| **macOS arm64** | Supported native single-install host (`FarnaControl-<version>-macos-arm64.dmg`, signed/notarized, macos-15 validation; Rosetta not required). Also installable via the Homebrew cask `brew install --cask farnalabs/tap/farna-control` |
+| **macOS x86_64 (Intel)** | Supported native single-install host (`FarnaControl-<version>-macos-x86_64.dmg`, signed/notarized, macos-15-intel validation; Rosetta not required). Also installable via the Homebrew cask `brew install --cask farnalabs/tap/farna-control` |
 | **Windows** | Beta scope, opt-in only: native installer built, signed (Azure Trusted Signing) and attested by the release pipeline when the Beta-only `include_windows` input is enabled (FAR-2337 / FAR-2338). Publication depends on a release run (no signed installer published yet); real-host validation (FAR-2250) is outstanding |
 
 Docker Desktop (see Development / Evaluation below) is a developer

@@ -44,10 +44,12 @@ _COLD_START_BOUND_SECONDS = 360
 _MAX_POST_STARTUP_LIVENESS_SECONDS = 90
 
 #: The chart renders its Secret through ``required``, so ``helm template`` needs
-#: both keys supplied. Test-only values - never a real secret.
+#: both keys supplied, and FAR-3082 makes a first admin required at render too.
+#: Test-only values - never a real secret.
 _HELM_SET_STRING = (
     "backend.env.SECRET_KEY=test-secret-key-012345678901234567890123",
     "backend.env.FERNET_KEY=test-fernet-key-012345678901234567890123",
+    "backend.admin.users=admin@example.com:test-password",
 )
 
 

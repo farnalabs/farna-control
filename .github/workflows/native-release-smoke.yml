@@ -528,7 +528,8 @@ jobs:
           # A restart may bind a different API port (the previous one can still be
           # held for a moment), so read it back after every start.
           start_stack() {
-            farna-control start --detach
+            farna-control start --detach \
+              || { echo "::error::farna-control start --detach failed while starting the stack"; exit 1; }
             local port
             port="$(farna-control status --json | jq -r '.api_port // empty')"
             [ -n "${port}" ] || { echo "::error::'farna-control status --json' published no api_port after start"; exit 1; }
@@ -546,17 +547,31 @@ jobs:
           curl -fsS "${BASE}/healthz" > /dev/null  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
           echo "upgrade refusal OK"
           # SUCCESS: the documented command, run while the stack is live.
-          farna-control upgrade "${TAG}" --from-file "${TARBALL}"
+          if ! farna-control upgrade "${TAG}" --from-file "${TARBALL}"; then
+            echo "::error::the documented in-place upgrade to ${TAG} failed; the output above names the reason"
+            exit 1
+          fi
           if [ "$(readlink "${root}/current")" != "versions/${version}" ] || ! compgen -G "${root}/versions/${version}.prev-*" > /dev/null; then
             echo "::error::upgrade exited 0 but did not swap the new bundle in under ${root}"; exit 1
           fi
           jq -e --arg version "${version}" '.target_version == $version' "${DATA_DIR}/upgrade.json" > /dev/null \
             || { echo "::error::${DATA_DIR}/upgrade.json does not record the upgrade to ${version}"; exit 1; }
-          # With no service unit installed the upgrade leaves the stack stopped
-          # once its own boot has passed the health gate; the operator starts it.
+          # FAR-3112: the upgrade's own boot is torn down after its /healthz
+          # gate, but that teardown can leave the booted stack's SAQ system
+          # worker holding 127.0.0.1:8081 once the launcher itself has exited.
+          # A held worker port is non-transient, so the next start refuses
+          # (FAR-3095) - the nightly canary failed exactly there. Do what an
+          # operator does: stop whatever the upgrade left on this data dir,
+          # then start. `stop` waits (bounded) for that port to free and exits
+          # non-zero naming the holder if it does not, so a stack that will not
+          # go away fails HERE with the holder named, never one step later as a
+          # bare start refusal.
+          farna-control stop --data-dir "${DATA_DIR}" \
+            || { echo "::error::could not stop the stack the in-place upgrade left behind - the SAQ system worker may still hold 127.0.0.1:8081 (the holder is named above); refusing to start a second stack"; exit 1; }
           start_stack
           curl -fsS --retry 30 --retry-connrefused --retry-max-time 60 "${BASE}/healthz" > /dev/null  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
-          farna-control doctor --json | tee doctor-upgrade.json > /dev/null
+          farna-control doctor --json | tee doctor-upgrade.json > /dev/null \
+            || { echo "::error::farna-control doctor is not green after the in-place upgrade to ${TAG}"; exit 1; }
           # Doctor does not look at the workers, and one that cannot come back
           # (its port still held after the upgrade) exits shortly after start.
           sleep 20
@@ -567,7 +582,8 @@ jobs:
           fi
           farna-control users list --data-dir "${DATA_DIR}" | grep -q 'admin@modulo.run' \
             || { echo "::error::the seeded admin did not survive the upgrade"; exit 1; }
-          farna-control stop
+          farna-control stop \
+            || { echo "::error::could not stop the launcher at the end of the in-place upgrade step"; exit 1; }
           echo "upgrade success OK"
 
   canary:
@@ -662,6 +678,10 @@ jobs:
           REQUESTED: ${{ inputs.canary_version }}
         run: |
           set -euo pipefail
+          # Any unguarded command failure names this step instead of ending the
+          # log on a bare "exit code 1" with no annotation.
+          report_failure() { local status=$?; echo "::error::fetching the canary artifact failed (exit ${status}) - the failing command is the last one in the output above"; exit "${status}"; }
+          trap report_failure ERR
           if [ -n "${CANARY:-}" ]; then
             # CANARY leg: the PUBLISHED artifact from its public URL. The releases
             # feed is the source of truth; nothing is rebuilt on the runner.
@@ -685,10 +705,20 @@ jobs:
             # canary-housekeeping can name it in the tracking issue body
             # (GITHUB_ENV above does not cross the job boundary).
             echo "tag=${tag}" >> "$GITHUB_OUTPUT"
-            # Resolve N-1 (the previous published bundle-v release) deterministically.
-            # --paginate is required: the API's default page is not a complete release
-            # history. Every bundle-v* history entry is validated before filtering, so
-            # malformed history fails closed instead of being sorted or selected.
+            # Resolve N-1 deterministically: the nearest EARLIER published
+            # bundle-v release, ordered by version and complete enough to
+            # upgrade from. The tag under test is never its own predecessor,
+            # and a present-but-incomplete release (missing the compose asset,
+            # the signed manifest, SHA256SUMS or the tarball) is skipped for the
+            # next earlier candidate rather than selected and then no-op'd.
+            # --paginate is required: the API's default page is not a complete
+            # release history. Every bundle-v* history entry is validated before
+            # filtering, so malformed history fails closed instead of being
+            # sorted or selected.
+            # The API and resolver calls below intentionally capture a non-zero
+            # status, so the failure trap is disarmed for them and re-armed
+            # afterwards.
+            trap - ERR
             set +e
             gh api "repos/${{ github.repository }}/releases?per_page=100" --paginate --slurp > release-pages.json 2>/tmp/n1-release-list-err
             release_list_rc=$?
@@ -697,22 +727,34 @@ jobs:
               release_list_rc=$?
             fi
             set -e
+            trap report_failure ERR
             if [ "${release_list_rc}" -ne 0 ]; then
-              echo "::error::cannot validate/list published bundle releases to resolve N-1 for ${tag} ($(tr -d '\n' </tmp/n1-release-list-err) $(tr -d '\n' </tmp/n1-resolver-err 2>/dev/null || true)) - refusing to skip the upgrade leg"
+              echo "::error::cannot resolve an N-1 predecessor for ${tag}: $(tr -d '\n' </tmp/n1-resolver-err 2>/dev/null || true) $(tr -d '\n' </tmp/n1-release-list-err) - refusing to skip the upgrade leg"
               exit 1
             fi
-            if [ -n "${release_list}" ]; then
-              echo "N_MINUS_1=${release_list}" >> "$GITHUB_ENV"
-              echo "resolved N-1 release: ${release_list} (published, non-prerelease, below ${tag})"
-            else
-              echo "::notice::${tag} is the first published bundle release in the release line; no N-1 upgrade leg applies"
+            # The resolver reports complete-but-earlier releases it skipped on
+            # stderr (stdout carries only the tag). Surface them so a skipped
+            # release is visible in the log rather than inferred.
+            if [ -s /tmp/n1-resolver-err ]; then
+              while IFS= read -r n1_note; do
+                echo "::notice::N-1 resolver: ${n1_note}"
+              done < /tmp/n1-resolver-err
             fi
+            if [ -z "${release_list}" ]; then
+              echo "::error::the N-1 resolver returned no predecessor for ${tag} without naming a reason - refusing to skip the upgrade leg"
+              exit 1
+            fi
+            echo "N_MINUS_1=${release_list}" >> "$GITHUB_ENV"
+            echo "resolved N-1 release: ${release_list} (published, non-prerelease, earlier than ${tag})"
             curl --proto '=https' -fsSL -o "${tarball}" \
               "https://github.com/${{ github.repository }}/releases/download/${tag}/${tarball}" \
               || { echo "::error::published artifact not downloadable at ${tag}"; exit 1; }
-            curl --proto '=https' -fsSL -o RELEASE_MANIFEST.json "https://github.com/${{ github.repository }}/releases/download/${tag}/RELEASE_MANIFEST.json"
-            curl --proto '=https' -fsSL -o RELEASE_MANIFEST.json.sig "https://github.com/${{ github.repository }}/releases/download/${tag}/RELEASE_MANIFEST.json.sig"
-            curl --proto '=https' -fsSL -o SHA256SUMS "https://github.com/${{ github.repository }}/releases/download/${tag}/SHA256SUMS"
+            curl --proto '=https' -fsSL -o RELEASE_MANIFEST.json "https://github.com/${{ github.repository }}/releases/download/${tag}/RELEASE_MANIFEST.json" \
+              || { echo "::error::canary release ${tag} publishes no downloadable RELEASE_MANIFEST.json"; exit 1; }
+            curl --proto '=https' -fsSL -o RELEASE_MANIFEST.json.sig "https://github.com/${{ github.repository }}/releases/download/${tag}/RELEASE_MANIFEST.json.sig" \
+              || { echo "::error::canary release ${tag} publishes no downloadable RELEASE_MANIFEST.json.sig"; exit 1; }
+            curl --proto '=https' -fsSL -o SHA256SUMS "https://github.com/${{ github.repository }}/releases/download/${tag}/SHA256SUMS" \
+              || { echo "::error::canary release ${tag} publishes no downloadable SHA256SUMS"; exit 1; }
             # FAIL-CLOSED attestation gate: SHA256SUMS alone does not protect
             # against a compromised release publisher; the artifact must carry a
             # verifiable SLSA build provenance generated by the unified release
@@ -759,17 +801,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # Any unguarded command failure names this step instead of ending the
+          # log on a bare "exit code 1" with no annotation.
+          trap 'status=$?; echo "::error::installing the canary artifact failed (exit ${status}) - the failing command is the last one in the output above"; exit "${status}"' ERR
           # Re-verify the exact artifact we are about to install (fail closed) so
           # the downloaded file is integrity-checked immediately before execution.
           gh attestation verify "${TARBALL}" --repo "${{ github.repository }}" || { echo "::error::no verifiable build-provenance attestation for ${TARBALL} - refusing to install (fail closed)"; exit 1; }
-          bash scripts/install.sh --from-file "${TARBALL}"  #NOSONAR install.sh is from the trusted checkout; the --from-file tarball is verified (ed25519 signature + sha256 + SLSA attestation) before this step
+          if ! bash scripts/install.sh --from-file "${TARBALL}"; then  #NOSONAR install.sh is from the trusted checkout; the --from-file tarball is verified (ed25519 signature + sha256 + SLSA attestation) before this step
+            echo "::error::the published installer failed for ${TARBALL}; the output above names the reason"; exit 1
+          fi
           export PATH="${HOME}/.local/bin:${PATH}"
-          farna-control --version
+          farna-control --version || { echo "::error::farna-control --version failed after installing ${TARBALL}"; exit 1; }
 
       - name: Boot the stack (detached) and resolve the API base
         if: steps.gate.outputs.skip != 'true'
         run: |
           set -euo pipefail
+          # Any unguarded command failure names this step instead of ending the
+          # log on a bare "exit code 1" with no annotation.
+          trap 'status=$?; echo "::error::booting the canary install failed (exit ${status}) - the failing command is the last one in the output above"; exit "${status}"' ERR
           export PATH="${HOME}/.local/bin:${PATH}"
           farna-control start --detach
           # Resolve the API port through the SUPPORTED CLI surface. Do NOT read
@@ -831,11 +881,15 @@ jobs:
           ADMIN_PASSWORD: ${{ secrets.SMOKE_ADMIN_PASSWORD }}
         run: |
           set -euo pipefail
+          # Any unguarded command failure names this step instead of ending the
+          # log on a bare "exit code 1" with no annotation.
+          trap 'status=$?; echo "::error::seeding the canary admin user failed (exit ${status})"; exit "${status}"' ERR
           export PATH="${HOME}/.local/bin:${PATH}"
           if [ -z "${ADMIN_PASSWORD}" ]; then
             echo "::error::precondition missing: SMOKE_ADMIN_PASSWORD secret is not set - refusing to run a partially-faked smoke"; exit 1
           fi
-          farna-control users add admin@modulo.run --admin --password "${ADMIN_PASSWORD}"
+          farna-control users add admin@modulo.run --admin --password "${ADMIN_PASSWORD}" \
+            || { echo "::error::could not seed the canary admin user (farna-control users add)"; exit 1; }
 
       - name: Endpoint smoke (health, SPA, authenticated API, MCP initialize, WS handshake)
         if: steps.gate.outputs.skip != 'true'
@@ -898,14 +952,21 @@ jobs:
         if: steps.gate.outputs.skip != 'true'
         run: |
           set -euo pipefail
+          # Any unguarded command failure names this step instead of ending the
+          # log on a bare "exit code 1" with no annotation.
+          trap 'status=$?; echo "::error::the canary doctor check failed (exit ${status})"; exit "${status}"' ERR
           export PATH="${HOME}/.local/bin:${PATH}"
-          farna-control doctor --json | tee doctor.json > /dev/null
+          farna-control doctor --json | tee doctor.json > /dev/null \
+            || { echo "::error::farna-control doctor is not green on the freshly installed canary release"; exit 1; }
           echo "doctor OK (exit 0, green)"
 
       - name: Zero-egress proof (doctor healthy with all non-loopback egress rejected)
         if: steps.gate.outputs.skip != 'true'
         run: |
           set -euo pipefail
+          # Any unguarded command failure names this step instead of ending the
+          # log on a bare "exit code 1" with no annotation.
+          trap 'status=$?; echo "::error::the canary zero-egress proof failed (exit ${status}) - the failing command is the last one in the output above"; exit "${status}"' ERR
           export PATH="${HOME}/.local/bin:${PATH}"
           # Farna Control is self-hosted with no phone-home: a booted install must
           # stay fully healthy with no route to any network except loopback (its
@@ -973,13 +1034,17 @@ jobs:
           # Loopback is untouched, which is what lets doctor verify the install
           # (bundled Postgres/Redis/migrations) instead of merely run.
           curl -fsS "${BASE}/healthz" > /dev/null  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
-          farna-control doctor --json | tee offline-doctor.json > /dev/null
+          farna-control doctor --json | tee offline-doctor.json > /dev/null \
+            || { echo "::error::farna-control doctor is not green with egress blocked"; exit 1; }
           echo "::notice::doctor exited 0 with all non-loopback egress rejected - zero-egress proof complete"
 
       - name: Backup -> wipe -> restore -> doctor green
         if: steps.gate.outputs.skip != 'true'
         run: |
           set -euo pipefail
+          # Any unguarded command failure names this step instead of ending the
+          # log on a bare "exit code 1" with no annotation.
+          trap 'status=$?; echo "::error::the canary backup/restore round-trip failed (exit ${status}) - the failing command is the last one in the output above"; exit "${status}"' ERR
           export PATH="${HOME}/.local/bin:${PATH}"
           # Documented native recovery (docs/operations/backup.md): the archive
           # is restored INTO this installation's data dir, which carries the
@@ -990,23 +1055,32 @@ jobs:
           # after it verifies the archive it DROPs and recreates the target's
           # public schema and replays the dump in one transaction.
           echo "backup/wipe/restore step 1/6: back up the serving install into smoke-backup"
-          farna-control backup --data-dir "${DATA_DIR}" --output-dir smoke-backup
+          farna-control backup --data-dir "${DATA_DIR}" --output-dir smoke-backup \
+            || { echo "::error::backup/wipe/restore step 1/6 failed (farna-control backup)"; exit 1; }
           echo "backup/wipe/restore step 2/6: verify the archive (dry run, no side effects)"
-          farna-control restore smoke-backup --data-dir "${DATA_DIR}" --dry-run
+          farna-control restore smoke-backup --data-dir "${DATA_DIR}" --dry-run \
+            || { echo "::error::backup/wipe/restore step 2/6 failed (restore --dry-run)"; exit 1; }
           echo "backup/wipe/restore step 3/6: stop the launcher and its bundled PostgreSQL"
-          farna-control stop
+          farna-control stop \
+            || { echo "::error::backup/wipe/restore step 3/6 failed (farna-control stop)"; exit 1; }
           echo "backup/wipe/restore step 4/6: restore - wipes the target schema and replays smoke-backup"
-          farna-control restore smoke-backup --data-dir "${DATA_DIR}" --yes
+          farna-control restore smoke-backup --data-dir "${DATA_DIR}" --yes \
+            || { echo "::error::backup/wipe/restore step 4/6 failed (farna-control restore)"; exit 1; }
           echo "backup/wipe/restore step 5/6: start the restored release"
-          farna-control start --detach
+          farna-control start --detach \
+            || { echo "::error::backup/wipe/restore step 5/6 failed (farna-control start)"; exit 1; }
           echo "backup/wipe/restore step 6/6: doctor"
-          farna-control doctor --json | tee doctor-restore.json > /dev/null
+          farna-control doctor --json | tee doctor-restore.json > /dev/null \
+            || { echo "::error::backup/wipe/restore step 6/6 failed (doctor is not green after the restore)"; exit 1; }
           echo "backup/wipe/restore round-trip OK"
 
       - name: Force-kill the process tree; orphans reaped; recovery health within 60s
         if: steps.gate.outputs.skip != 'true'
         run: |
           set -euo pipefail
+          # Any unguarded command failure names this step instead of ending the
+          # log on a bare "exit code 1" with no annotation.
+          trap 'status=$?; echo "::error::the canary kill-tree recovery check failed (exit ${status}) - the failing command is the last one in the output above"; exit "${status}"' ERR
           export PATH="${HOME}/.local/bin:${PATH}"
           lock_file="$(dirname "${DATA_DIR}")/data.lock"
           launcher_pid="$(grep -oE '"pid": *[0-9]+' "${lock_file}" | grep -oE '[0-9]+' | head -n1 || true)"
@@ -1032,16 +1106,24 @@ jobs:
         if: steps.gate.outputs.skip != 'true'
         run: |
           set -euo pipefail
+          # Any unguarded command failure names this step instead of ending the
+          # log on a bare "exit code 1" with no annotation.
+          report_failure() { local status=$?; echo "::error::the canary Ctrl-C clean-exit proof failed (exit ${status}) - the failing command is the last one in the output above"; exit "${status}"; }
+          trap report_failure ERR
           export PATH="${HOME}/.local/bin:${PATH}"
           farna-control stop || true
           farna-control start &
           pid=$!
           curl -fsS --retry 30 --retry-connrefused "${BASE}/healthz" > /dev/null  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
+          # The signal and the wait below intentionally produce a non-zero
+          # status, so the failure trap is disarmed for them.
+          trap - ERR
           set +e
           kill -INT "${pid}" 2>/dev/null
           wait "${pid}"
           code=$?
           set -e
+          trap report_failure ERR
           if [ "${code}" -ne 0 ]; then
             echo "::error::SIGINT did not exit cleanly (exit ${code}, expected 0)"; exit 1
           fi
@@ -1052,6 +1134,9 @@ jobs:
           ADMIN_PASSWORD: ${{ secrets.SMOKE_ADMIN_PASSWORD }}
         run: |
           set -euo pipefail
+          # Any unguarded command failure names this step instead of ending the
+          # log on a bare "exit code 1" with no annotation.
+          trap 'status=$?; echo "::error::the canary in-place upgrade step failed (exit ${status}) - the failing command is the last one in the output above"; exit "${status}"' ERR
           export PATH="${HOME}/.local/bin:${PATH}"
           # The installed release IS ${TAG}, so this upgrades it in place: the
           # whole command path (verify, preflight, stop, swap, boot, health) runs,
@@ -1087,7 +1172,8 @@ jobs:
           # A restart may bind a different API port (the previous one can still be
           # held for a moment), so read it back after every start.
           start_stack() {
-            farna-control start --detach
+            farna-control start --detach \
+              || { echo "::error::farna-control start --detach failed while starting the stack"; exit 1; }
             local port
             port="$(farna-control status --json | jq -r '.api_port // empty')"
             [ -n "${port}" ] || { echo "::error::'farna-control status --json' published no api_port after start"; exit 1; }
@@ -1105,17 +1191,31 @@ jobs:
           curl -fsS "${BASE}/healthz" > /dev/null  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
           echo "upgrade refusal OK"
           # SUCCESS: the documented command, run while the stack is live.
-          farna-control upgrade "${TAG}" --from-file "${TARBALL}"
+          if ! farna-control upgrade "${TAG}" --from-file "${TARBALL}"; then
+            echo "::error::the documented in-place upgrade to ${TAG} failed; the output above names the reason"
+            exit 1
+          fi
           if [ "$(readlink "${root}/current")" != "versions/${version}" ] || ! compgen -G "${root}/versions/${version}.prev-*" > /dev/null; then
             echo "::error::upgrade exited 0 but did not swap the new bundle in under ${root}"; exit 1
           fi
           jq -e --arg version "${version}" '.target_version == $version' "${DATA_DIR}/upgrade.json" > /dev/null \
             || { echo "::error::${DATA_DIR}/upgrade.json does not record the upgrade to ${version}"; exit 1; }
-          # With no service unit installed the upgrade leaves the stack stopped
-          # once its own boot has passed the health gate; the operator starts it.
+          # FAR-3112: the upgrade's own boot is torn down after its /healthz
+          # gate, but that teardown can leave the booted stack's SAQ system
+          # worker holding 127.0.0.1:8081 once the launcher itself has exited.
+          # A held worker port is non-transient, so the next start refuses
+          # (FAR-3095) - the nightly canary failed exactly there. Do what an
+          # operator does: stop whatever the upgrade left on this data dir,
+          # then start. `stop` waits (bounded) for that port to free and exits
+          # non-zero naming the holder if it does not, so a stack that will not
+          # go away fails HERE with the holder named, never one step later as a
+          # bare start refusal.
+          farna-control stop --data-dir "${DATA_DIR}" \
+            || { echo "::error::could not stop the stack the in-place upgrade left behind - the SAQ system worker may still hold 127.0.0.1:8081 (the holder is named above); refusing to start a second stack"; exit 1; }
           start_stack
           curl -fsS --retry 30 --retry-connrefused --retry-max-time 60 "${BASE}/healthz" > /dev/null  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
-          farna-control doctor --json | tee doctor-upgrade.json > /dev/null
+          farna-control doctor --json | tee doctor-upgrade.json > /dev/null \
+            || { echo "::error::farna-control doctor is not green after the in-place upgrade to ${TAG}"; exit 1; }
           # Doctor does not look at the workers, and one that cannot come back
           # (its port still held after the upgrade) exits shortly after start.
           sleep 20
@@ -1126,7 +1226,8 @@ jobs:
           fi
           farna-control users list --data-dir "${DATA_DIR}" | grep -q 'admin@modulo.run' \
             || { echo "::error::the seeded admin did not survive the upgrade"; exit 1; }
-          farna-control stop
+          farna-control stop \
+            || { echo "::error::could not stop the launcher at the end of the in-place upgrade step"; exit 1; }
           echo "upgrade success OK"
 
       - name: N-1 upgrade leg (canary leg only)
@@ -1136,13 +1237,36 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # The canary resolver sets N_MINUS_1 for every release after the first.
-          # The first published release is the only explicitly documented skip.
+          # A failing command must never end this step on a bare "exit code 1".
+          # Name the leg in an ::error annotation; commands that already print
+          # their own ::error are unaffected (a failing command inside an
+          # `if !` or `||` list does not reach the ERR trap).
+          report_failure() { local status=$?; echo "::error::the N-1 upgrade leg failed (exit ${status}) - the failing command is the last one in the output above"; exit "${status}"; }
+          trap report_failure ERR
+          # The canary resolver sets N_MINUS_1 to the nearest earlier published
+          # release that is complete enough to upgrade from. An empty value means
+          # the resolver did not run or returned nothing: that is a failure, not
+          # a skip - silently skipping is how the canary once passed with no
+          # upgrade exercised at all.
           if [ -z "${N_MINUS_1:-}" ]; then
-            echo "::notice::N-1 upgrade leg skipped because this is the first published bundle release"
-            exit 0
+            echo "::error::N-1 upgrade leg has no predecessor (N_MINUS_1 is empty) - refusing to skip the upgrade leg"
+            exit 1
           fi
+          if [ -z "${TAG:-}" ]; then
+            echo "::error::N-1 upgrade leg has no target release (TAG is empty) - refusing to upgrade to nothing"
+            exit 1
+          fi
+          # FAR-3112: this leg moves between TWO releases, and every command
+          # below names one of them explicitly so no step can silently use the
+          # other. `${N_MINUS_1}` is the RESOLVED predecessor (installed first);
+          # `${TAG}` is the release under test (upgraded to last).
           prev_ver="${N_MINUS_1#bundle-v}"
+          target_ver="${TAG#bundle-v}"
+          if [ "${N_MINUS_1}" = "${TAG}" ] || [ "${prev_ver}" = "${target_ver}" ]; then
+            echo "::error::the N-1 predecessor ${N_MINUS_1} is the tag under test - there is no cross-release upgrade to run"
+            exit 1
+          fi
+          echo "N-1 upgrade leg: predecessor ${N_MINUS_1} (${prev_ver}) -> target ${TAG} (${target_ver})"
           n1_dir="n1-artifact"
           mkdir -p "${n1_dir}"
           n1_base="https://github.com/${{ github.repository }}/releases/download/${N_MINUS_1}"
@@ -1167,6 +1291,16 @@ jobs:
             || { echo "::error::N-1 RELEASE_MANIFEST.json.sig is not downloadable at ${N_MINUS_1}"; exit 1; }
           curl --proto '=https' -fsSL -o "${n1_dir}/SHA256SUMS" "${n1_base}/SHA256SUMS" \
             || { echo "::error::N-1 SHA256SUMS is not downloadable at ${N_MINUS_1}"; exit 1; }
+          # A predecessor must be COMPLETE, not merely present: bundle-v0.4.7 was
+          # published by the recovery path without a compose asset and later
+          # deleted, and upgrading from a release like it is a no-op. SHA256SUMS
+          # is the release's own asset index, so require the compose asset's
+          # checksum entry (post-rename or legacy name).
+          if ! grep -qF "farna-control-${prev_ver}-compose.tar.gz" "${n1_dir}/SHA256SUMS" \
+            && ! grep -qF "modulo-${prev_ver}-compose.tar.gz" "${n1_dir}/SHA256SUMS"; then
+            echo "::error::N-1 predecessor ${N_MINUS_1} has no compose asset checksum in SHA256SUMS - refusing to upgrade from an incomplete release"
+            exit 1
+          fi
           expected="$(sha256sum "${n1_dir}/${n1_tarball}" | awk '{print $1}')"
           actual="$(grep -F "${n1_tarball}" "${n1_dir}/SHA256SUMS" | awk '{print $1}')"
           if [ -z "${actual}" ] || [ "${expected}" != "${actual}" ]; then
@@ -1190,22 +1324,50 @@ jobs:
           # which the older launcher does not use.
           tar -xzf "${n1_dir}/${n1_tarball}" -C "${n1_dir}" --strip-components=1 --wildcards '*/install.sh' \
             || { echo "::error::the N-1 tarball carries no install.sh"; exit 1; }
-          bash "${n1_dir}/install.sh" --from-file "${n1_dir}/${n1_tarball}"  #NOSONAR install.sh comes out of the N-1 tarball verified above (sha256 + SLSA attestation) and itself enforces the ed25519 manifest signature
-          farna-control start --detach
-          farna-control users add n1-seed@modulo.run --admin --password "${ADMIN_PASSWORD}"
+          if ! bash "${n1_dir}/install.sh" --from-file "${n1_dir}/${n1_tarball}"; then  #NOSONAR install.sh comes out of the N-1 tarball verified above (sha256 + SLSA attestation) and itself enforces the ed25519 manifest signature
+            echo "::error::installing the N-1 release ${N_MINUS_1} with its own installer failed; the output above names the reason"
+            exit 1
+          fi
+          # FAR-3112: prove the install that just ran IS the resolved
+          # predecessor before anything is upgraded. Without this the leg can
+          # "upgrade" the tag under test to itself, report a successful
+          # cross-release upgrade that never happened, and then fail far away
+          # (the remaining stack holds the SAQ system worker's port). Both the
+          # symlink and the bundle's own reported version are checked, because
+          # either can drift on its own.
+          installed_link="$(readlink "${install_root}/current")"
+          if [ "${installed_link}" != "versions/${prev_ver}" ]; then
+            echo "::error::the N-1 install did not land the resolved predecessor: ${install_root}/current is ${installed_link}, expected versions/${prev_ver} (${N_MINUS_1})"
+            exit 1
+          fi
+          installed_version="$(farna-control --version)"
+          case "${installed_version}" in
+            *" ${prev_ver}") : ;;
+            *) echo "::error::the installed bundle reports '${installed_version}', not the resolved predecessor ${N_MINUS_1}"; exit 1 ;;
+          esac
+          echo "N-1 upgrade leg: installed predecessor ${N_MINUS_1} (${prev_ver}); upgrading it to the target ${TAG} (${target_ver})"
+          farna-control start --detach \
+            || { echo "::error::the N-1 launcher did not start (farna-control start --detach)"; exit 1; }
+          farna-control users add n1-seed@modulo.run --admin --password "${ADMIN_PASSWORD}" \
+            || { echo "::error::could not seed the N-1 admin user (farna-control users add)"; exit 1; }
           n1_data_dir="$(farna-control status --json | jq -r '.data_dir // empty')"
           if [ -z "${n1_data_dir}" ]; then
             echo "::error::'farna-control status --json' published no data_dir for ${N_MINUS_1}"; exit 1
           fi
-          farna-control backup --data-dir "${n1_data_dir}" --output-dir canary-backup
-          farna-control doctor --json | tee canary-doctor.json > /dev/null
+          farna-control backup --data-dir "${n1_data_dir}" --output-dir canary-backup \
+            || { echo "::error::the N-1 backup failed (farna-control backup)"; exit 1; }
+          farna-control doctor --json | tee canary-doctor.json > /dev/null \
+            || { echo "::error::farna-control doctor is not green on the freshly installed N-1 release ${N_MINUS_1}"; exit 1; }
           # The documented upgrade (scripts/install.sh header). Pass 1 runs with
           # the stack live: it takes the pre-upgrade dump when a migration is
-          # pending, then refuses to swap under a running launcher.
+          # pending, then refuses to swap under a running launcher. The refusal
+          # is the expected outcome, so the failure trap is disarmed for it.
+          trap - ERR
           set +e
           bash scripts/install.sh --from-file "${TARBALL}" > n1-upgrade-pass1.log 2>&1  #NOSONAR install.sh is from the trusted checkout; the --from-file tarball is verified (ed25519 signature + sha256 + SLSA attestation) before this step
           pass1_code=$?
           set -e
+          trap report_failure ERR
           sed -e 's/^/  /' n1-upgrade-pass1.log
           if [ "${pass1_code}" -eq 0 ] || ! grep -q 'the data dir is locked' n1-upgrade-pass1.log; then
             echo "::error::the first installer run did not end at the data-dir lock refusal (exit ${pass1_code}) - see its output above"; exit 1
@@ -1220,20 +1382,33 @@ jobs:
             echo "::error::the refused installer run swapped the bundle anyway"; exit 1
           fi
           # Pass 2: stop, then re-run with --skip-backup.
-          farna-control stop
-          bash scripts/install.sh --from-file "${TARBALL}" --skip-backup  #NOSONAR install.sh is from the trusted checkout; the --from-file tarball is verified (ed25519 signature + sha256 + SLSA attestation) before this step
-          if [ "$(readlink "${install_root}/current")" != "versions/${TAG#bundle-v}" ]; then
+          farna-control stop \
+            || { echo "::error::could not stop the N-1 launcher before the --skip-backup install"; exit 1; }
+          if ! bash scripts/install.sh --from-file "${TARBALL}" --skip-backup; then  #NOSONAR install.sh is from the trusted checkout; the --from-file tarball is verified (ed25519 signature + sha256 + SLSA attestation) before this step
+            echo "::error::the --skip-backup upgrade from ${N_MINUS_1} to ${TAG} failed; the output above names the reason"
+            exit 1
+          fi
+          if [ "$(readlink "${install_root}/current")" != "versions/${target_ver}" ]; then
             echo "::error::the upgrade did not switch the install to ${TAG}"; exit 1
           fi
-          farna-control start --detach
-          farna-control doctor --json | tee canary-doctor2.json > /dev/null
+          upgraded_version="$(farna-control --version)"
+          case "${upgraded_version}" in
+            *" ${target_ver}") : ;;
+            *) echo "::error::the upgraded bundle reports '${upgraded_version}', not the target ${TAG}"; exit 1 ;;
+          esac
+          echo "N-1 upgrade leg: upgraded ${prev_ver} -> ${target_ver} (${N_MINUS_1} -> ${TAG})"
+          farna-control start --detach \
+            || { echo "::error::the upgraded launcher did not start (farna-control start --detach)"; exit 1; }
+          farna-control doctor --json | tee canary-doctor2.json > /dev/null \
+            || { echo "::error::farna-control doctor is not green after the upgrade to ${TAG}"; exit 1; }
           upgraded_data_dir="$(farna-control status --json | jq -r '.data_dir // empty')"
           if [ "${upgraded_data_dir}" != "${n1_data_dir}" ]; then
             echo "::error::the upgraded release moved to another data dir (${upgraded_data_dir:-none}, was ${n1_data_dir})"; exit 1
           fi
           farna-control users list --data-dir "${n1_data_dir}" | grep -q 'n1-seed@modulo.run' \
             || { echo "::error::seeded N-1 data did not survive the upgrade"; exit 1; }
-          farna-control stop
+          farna-control stop \
+            || { echo "::error::could not stop the upgraded launcher at the end of the N-1 leg"; exit 1; }
           echo "N-1 upgrade leg OK (data intact + doctor green)"
 
 

@@ -31,6 +31,7 @@ application-layer validation and audit logging**.
 |-----------|---------|
 | A pipeline run is stuck and `POST /api/v1/runs/{id}/cancel` cannot recover it | Follow `docs/operations/admin-bypass.md` |
 | An admin user forgot their password | **Reset via `farna-control users reset-password`** (§2) |
+| An existing install has no system admin (created before the first-admin change) | **Grant via `farna-control users grant-system-admin <email>`** (§2.5) |
 | `SECRET_KEY` was rotated and all sessions are invalid | Restart services – sessions re-negotiate (§3.1) |
 | `FERNET_KEY` was rotated and credentials fail to decrypt | Re-enter credentials under the new key; `farna-control restore --previous-fernet-key` does not recover a lost key (§3.2) |
 | Both `SECRET_KEY` and `FERNET_KEY` are lost | **You cannot recover encrypted data** – restore from backup (§4) |
@@ -114,6 +115,39 @@ WHERE id = '<admin-account-uuid>';
 > path signs out refresh-token families but does not revoke access JWTs that
 > have already been issued. If the reset is part of a security incident, rotate
 > `SECRET_KEY` and restart services to invalidate all outstanding JWTs (see §3.1).
+
+### 2.5 Grant the System-Admin Flag (existing install with no system admin)
+
+Farna Control makes the first human account on a new install a **system admin**
+(an instance-wide flag, independent of org role). Installs created before that
+change are not backfilled, so they can end up with no system admin at all. Use
+the supported CLI path to grant the flag to an existing human account:
+
+```bash
+# Native single-install: resolves the bundled database from the launcher data dir.
+farna-control users grant-system-admin admin@example.com
+
+# Docker Compose / self-hosted: resolves DATABASE_URL from the environment.
+DATABASE_URL=... farna-control users grant-system-admin admin@example.com
+```
+
+The command sets `accounts.is_system_admin` and records a `user_system_admin_granted`
+audit event on the org audit chain. It refuses an unknown email, service
+accounts (which can never hold the flag), and the demo user; it is idempotent
+(re-running on an existing system admin reports the state and records nothing
+new). It is **grant-only** — there is no revoke command, because revoking the
+last system admin would lock the install out. `farna-control users list` shows a
+`system_admin` column so you can confirm the state.
+
+The flag is read from the JWT at login. The operator's **current** token still
+carries `is_system_admin: false`, and a token refresh does not pick the change up
+either (FAR-3094), so the user must fully **sign out and sign back in** before
+the new privilege takes effect.
+
+If `FARNA_CONTROL_USERS` is set — the common Docker / bootstrap case — the
+command refuses before writing anything; pass `--force` to proceed, exactly as
+with `users add` and `users reset-password`. Add `--data-dir <dir>` when the
+launcher data dir is not the default.
 
 ---
 
