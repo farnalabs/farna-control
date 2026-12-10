@@ -1004,3 +1004,9 @@ backend/src/farna/core/continuous_improvement/content.py	1
 backend/tests/unit/scripts/test_rc_fuzz_checks.py	5
 docs/release-process.md	1
 scripts/rc_fuzz_checks.py	1
+
+# Added by FAR-3110 (release N-1 completeness check): the legacy `modulo-<version>-...`
+# release asset names this validator accepts as alternatives to the current
+# `farna-control-<version>-...` names, plus the rename it is documented against.
+# These are historical release artefacts, not brand copy.
+scripts/validate_release_tag.py	3

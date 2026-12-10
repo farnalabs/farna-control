@@ -46,7 +46,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
-from typing import Any
+from typing import IO, Any
 
 from farna.launcher import manifest as manifest_module
 from farna.launcher.entry import APP_DB_NAME
@@ -57,10 +57,12 @@ from farna.launcher.manifest import ManifestSecurityError, ReleaseManifest
 from farna.launcher.platform import binary_name
 from farna.launcher.supervisor import (
     RUNTIME_FILENAME,
+    HeldSystemPort,
     _identity_is_current,
     _lock_is_free,
     _read_lock_holder,
     held_system_port_message,
+    request_stop,
     snapshot_launcher_children,
     system_worker_port,
     wait_for_system_port_free,
@@ -1407,6 +1409,15 @@ _RETAINED_VERSIONS = 2
 _CACHE_PREFIXES = (".staging-", ".downloads-", ".current.new.")
 _DEFAULT_BOOT_TIMEOUT = 600.0
 _BOOT_POLL_INTERVAL = 0.5
+# How long the boot teardown waits for the SAQ system worker's health port to
+# come free once the booted launcher and its children are confirmed gone
+# (FAR-3115). A just-stopped listener releases its socket within milliseconds;
+# the window is bounded so a survivor FAILS the upgrade loudly rather than
+# hanging it.
+_BOOT_PORT_FREE_TIMEOUT_SECONDS = 15.0
+# How long the verified stop waits for the boot child itself to be reaped
+# before the process-group kill takes over as the FALLBACK (FAR-3115).
+_BOOT_CHILD_REAP_TIMEOUT_SECONDS = 5.0
 _RELEASES_DOWNLOAD_BASE = "https://github.com/farnalabs/farna-control/releases/download"
 _RELEASE_MANIFEST_NAME = "RELEASE_MANIFEST.json"
 _LAUNCHER_NAME = "launcher"
@@ -2139,6 +2150,71 @@ def _bundled_boot_argv(install_root: Path, data_dir: Path) -> list[str]:
     return [str(launcher), "start", "--data-dir", str(data_dir)]
 
 
+def _spawn_boot(boot_argv: list[str]) -> tuple[subprocess.Popen[bytes], IO[bytes]]:
+    """Start the boot argv in its own process group; stderr is a temp FILE.
+
+    The file is a temp FILE (never a PIPE): a chatty child cannot fill a 64KB
+    pipe and deadlock while /healthz is never served. Both handles are returned
+    so the caller owns the process and can read the file for diagnostics.
+    """
+    launcher = Path(boot_argv[0])
+    stderr_file = tempfile.TemporaryFile(prefix="modulo-upgrade-boot-stderr-")  # noqa: SIM115 - the lifetime must span Popen + the poll loop
+    process = subprocess.Popen(  # noqa: S603 - pinned argv; synthesized trusted input
+        boot_argv,
+        cwd=str(launcher.parent),
+        stdout=subprocess.DEVNULL,
+        stderr=stderr_file,
+        start_new_session=(sys.platform != "win32"),
+    )
+    return process, stderr_file
+
+
+def _boot_healthy(health_url: str) -> bool:
+    """One health probe: True only on HTTP 200 with ``{"status": "ok"}``.
+
+    Any probe failure is a retryable state for the poll loop, so a
+    ValueError/OSError (urllib.error.URLError / HTTPError are OSError
+    subclasses) returns False with no logging.
+    """
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(health_url, timeout=2) as response:  # noqa: S310  # nosec - loopback health probe
+            if response.status == 200:
+                body = json.loads(response.read().decode("utf-8", errors="replace"))
+                if isinstance(body, dict) and body.get("status") == "ok":
+                    return True
+    except (ValueError, OSError):
+        pass
+    return False
+
+
+def _await_boot_health(
+    process: subprocess.Popen[bytes],
+    health_url: str,
+    *,
+    timeout: float,
+    poll_interval: float,
+) -> bool:
+    """Poll /healthz while the boot lives; True on healthy, False on timeout."""
+    started_at = time.monotonic()
+    while process.poll() is None:
+        if _boot_healthy(health_url):
+            return True
+        if time.monotonic() - started_at > timeout:
+            break
+        time.sleep(poll_interval)
+    return False
+
+
+def _boot_stderr_text(stderr_file: IO[bytes], allowance: int) -> str:
+    """Read up to *allowance* bytes of the boot stderr as (closed) text."""
+    stderr_file.seek(0)
+    stderr_text = stderr_file.read(allowance).decode("utf-8", errors="replace").strip()
+    stderr_file.close()
+    return stderr_text
+
+
 def run_boot(
     boot_argv: list[str],
     *,
@@ -2149,11 +2225,22 @@ def run_boot(
     """Exec the NEW bundle's launch and gate on /healthz.
 
     subprocess.Popen the boot argv in its OWN process group
-    (``start_new_session=True``): the bundled postgres/redis/SAQ children
-    belong to the same group, so teardown never orphans them. stderr is a
-    temp FILE (never a PIPE): a chatty child cannot fill a 64KB pipe and
-    deadlock while /healthz is never served - a false timeout referral -
-    and the failure path reads the file for diagnostics.
+    (``start_new_session=True``), and stderr is a temp FILE (never a PIPE): a
+    chatty child cannot fill a 64KB pipe and deadlock while /healthz is never
+    served - a false timeout referral - and the failure path reads the file for
+    diagnostics.
+
+    The boot's bundled children are NOT in that group: the supervisor spawns
+    every child through a shim in its OWN session (``_default_spawner`` ->
+    ``start_new_session=True``), so a process-group signal reaches the launcher
+    only. Teardown therefore stops the boot through the verified stop path
+    (:func:`request_stop` for the ``--data-dir`` the boot was started against,
+    then a bounded wait for the SAQ system worker's health port to free), using
+    the process-group kill only as the FALLBACK - which is also the whole
+    teardown for a boot argv that carries no data dir (a synthetic boot, never
+    the real launcher argv). A port that is still held at the deadline FAILS
+    the upgrade, naming the holder: the previous flow reported success while a
+    leaked system worker (nightly 48621693578) blocked the next start.
 
     Health gate = an EXACT HTTP 200 whose body is ``{"status": "ok"}``:
     /healthz is the launcher's liveness endpoint (its migration gate - the
@@ -2167,56 +2254,125 @@ def run_boot(
     gate-restores the stack when the FAR-674 systemd unit exists (no
     systemd unit -> the flow leaves the stack stopped and says so).
 
-    A failing boot / no health inside *timeout* -> UpgradeError; the
-    teardown is a GROUP kill (SIGTERM to the group, escalated).
+    A failing boot / no health inside *timeout* -> UpgradeError; the teardown
+    runs on every exit path (timeout AND crash).
     """
-    import urllib.request
-
-    launcher = Path(boot_argv[0])
     stderr_allowance = 65536
-    stderr_file = tempfile.TemporaryFile(prefix="modulo-upgrade-boot-stderr-")  # noqa: SIM115 - the lifetime must span Popen + the poll loop
-    process = subprocess.Popen(  # noqa: S603 - pinned argv; synthesized trusted input
-        boot_argv,
-        cwd=str(launcher.parent),
-        stdout=subprocess.DEVNULL,
-        stderr=stderr_file,
-        start_new_session=(sys.platform != "win32"),
-    )
+    process, stderr_file = _spawn_boot(boot_argv)
     health_url = f"http://127.0.0.1:{api_port}/healthz"
-    started_at = time.monotonic()
     healthy = False
+    teardown_error: UpgradeError | None = None
     try:
-        while process.poll() is None:
-            try:
-                with urllib.request.urlopen(health_url, timeout=2) as response:  # nosec - loopback health probe
-                    if response.status == 200:
-                        body = json.loads(response.read().decode("utf-8", errors="replace"))
-                        if isinstance(body, dict) and body.get("status") == "ok":
-                            healthy = True
-                            break
-            except (ValueError, OSError):
-                # urllib.error.URLError / HTTPError are OSError subclasses; the
-                # poll loop wants to retry any probe failure with no logging.
-                pass
-            if time.monotonic() - started_at > timeout:
-                break
-            time.sleep(poll_interval)
+        healthy = _await_boot_health(process, health_url, timeout=timeout, poll_interval=poll_interval)
     finally:
-        _terminate_boot_process_group(process)
-        stderr_file.seek(0)
-        stderr_text = stderr_file.read(stderr_allowance).decode("utf-8", errors="replace").strip()
-        stderr_file.close()
+        try:
+            _stop_boot_stack(process, boot_argv)
+        except UpgradeError as exc:
+            teardown_error = exc
+        finally:
+            stderr_text = _boot_stderr_text(stderr_file, stderr_allowance)
+    if teardown_error is not None:
+        # The boot is not safely stopped, so the boot's own health verdict is
+        # secondary: surface the loud, holder-naming teardown failure instead
+        # of reporting a clean stop over a surviving system worker.
+        raise teardown_error
     if not healthy:
         raise UpgradeError(f"the NEW bundle's boot did not reach a healthy /healthz (child exit code {process.returncode}): {stderr_text[-400:] if stderr_text else '(no stderr)'}")
     return int(process.returncode or 0)
 
 
-def _terminate_boot_process_group(process: subprocess.Popen[bytes]) -> None:
-    """Ordered teardown of the boot child's WHOLE process group.
+def _boot_data_dir(boot_argv: list[str]) -> Path | None:
+    """The ``--data-dir`` the boot argv was started against (None = absent).
 
-    The bundled postgres/redis/SAQ children share the group, so the direct
-    child is never orphaned owning a live stack. SIGTERM first, a short
-    wait, then SIGKILL - on every exit path (timeout AND crash).
+    The argv is the only source: it is exactly what the booted launcher was
+    told to use, so the teardown stops the SAME data dir the boot wrote its
+    runtime manifest and lock into. A synthetic boot argv with no data dir is
+    not a launcher boot and gets the process-group teardown only.
+    """
+    for index, token in enumerate(boot_argv):
+        if token == "--data-dir":
+            following = boot_argv[index + 1] if index + 1 < len(boot_argv) else ""
+            return Path(following) if following else None
+        if token.startswith("--data-dir="):
+            value = token.split("=", 1)[1]
+            return Path(value) if value else None
+    return None
+
+
+def _stop_boot_stack(process: subprocess.Popen[bytes], boot_argv: list[str]) -> None:
+    """Stop the boot through the verified path, then PROVE the port is free.
+
+    Order (FAR-3115): the supervisor's :func:`request_stop` for the data dir
+    the boot was started against is the PRIMARY teardown - it is the verified
+    path (identity-checked signal, child snapshot from the runtime manifest,
+    descendant reaping) the ``farna-control stop`` command uses. The
+    process-group kill is the FALLBACK, for the legitimate states where the
+    verified path cannot own the boot: a synthetic argv with no data dir, a
+    boot that died before it wrote the runtime manifest / acquired the lock,
+    a boot that is not the launcher at all, and a launcher that ignored the
+    stop. Both are bounded.
+
+    Finally the system worker's health port is waited on (bounded) and a
+    still-held port raises :class:`UpgradeError` naming the holder - never a
+    silent success over an orphan that blocks the next start.
+    """
+    data_dir = _boot_data_dir(boot_argv)
+    verified_stopped = data_dir is not None and _request_boot_stop(data_dir)
+    if verified_stopped:
+        verified_stopped = _await_boot_child_exit(process)
+    if not verified_stopped:
+        _terminate_boot_process_group(process)
+    if data_dir is None:
+        return
+    held = wait_for_system_port_free(port=system_worker_port(), timeout=_BOOT_PORT_FREE_TIMEOUT_SECONDS)
+    if held is not None:
+        raise UpgradeError(_boot_teardown_port_message(held))
+
+
+def _request_boot_stop(data_dir: Path) -> bool:
+    """Ask the booted launcher to stop; False means the fallback must run.
+
+    A refusal here is a legitimate state (a boot that failed before the
+    manifest was written, a lock held mid-boot, or a non-POSIX host), so it is
+    logged and converted to False rather than aborting the teardown: the
+    process-group kill still has to run.
+    """
+    try:
+        code = request_stop(data_dir)
+    except Exception as exc:  # any refusal falls back to the group kill, loudly
+        _log.warning("upgrade.boot_verified_stop_refused data_dir=%s error=%s", data_dir, exc)
+        return False
+    if code != 0:
+        _log.warning("upgrade.boot_verified_stop_unconfirmed data_dir=%s exit=%s", data_dir, code)
+        return False
+    return True
+
+
+def _await_boot_child_exit(process: subprocess.Popen[bytes]) -> bool:
+    """Reap the boot child after the verified stop; False = the group kill must run."""
+    try:
+        process.wait(timeout=_BOOT_CHILD_REAP_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        _log.warning("upgrade.boot_child_survived_verified_stop pid=%s", process.pid)
+        return False
+    return True
+
+
+def _boot_teardown_port_message(held: HeldSystemPort) -> str:
+    """The loud, holder-naming text for a boot teardown that left an orphan."""
+    return "the post-upgrade boot was stopped, but did not release the system worker it started - nothing was left safely stopped. " + held_system_port_message(held)
+
+
+def _terminate_boot_process_group(process: subprocess.Popen[bytes]) -> None:
+    """Ordered FALLBACK teardown of the boot child's process group.
+
+    The boot's supervised children are NOT in this group - the supervisor
+    spawns each through a shim in its own session (``_default_spawner``) - so
+    this reaches the boot launcher and whatever stayed in its group, and can
+    only end the children indirectly (the launcher's own shutdown, or the
+    shim's parent-death watchdog). It is therefore the fallback behind
+    :func:`request_stop`, not the primary teardown (FAR-3115). SIGTERM first,
+    a bounded wait, then SIGKILL - on every exit path (timeout AND crash).
     """
     if process.poll() is not None:
         return
@@ -2593,10 +2749,11 @@ def perform_upgrade(
     6. Boot the new bundle's lifespan migrations via `launcher start`,
        gated on /healthz. After a HEALTHY gate the FAR-674 systemd unit is
        restarted (best-effort; without the unit the flow leaves the stack
-       stopped and the refusal/runbook wording says so) - the boot child's
-       own process group was torn down by the /healthz gate, so the resting
-       state is deliberately the systemd-managed service, never an orphaned
-       boot child.
+       stopped and the refusal/runbook wording says so) - the boot child is
+       stopped through the VERIFIED stop path (`request_stop` for its data
+       dir, then a bounded wait proving the system worker's port is free;
+       FAR-3115), so the resting state is deliberately the systemd-managed
+       service, never an orphaned boot child or its leaked worker.
     7. On failure: the hard refusal prints the snapshot path + the EXACT
        manual restore command restoring BOTH binary AND data (explicit
        forward-migrated-schema wording). NO automatic restore runs (the
