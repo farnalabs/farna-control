@@ -400,8 +400,7 @@ For the production launch checklist, see [`docs/public-launch-checklist.md`](./p
 | `DATABASE_URL` | **Yes** | – | `postgresql+asyncpg://user:pass@host:port/db` |
 | `SECRET_KEY` | **Yes** | – | 32+ byte random string for JWT signing |
 | `FERNET_KEY` | **Yes** | – | 44-char base64 Fernet key for credential encryption |
-| `FARNA_CONTROL_USERS` | No | – | Comma-separated `email:password` pairs for initial user seed (plaintext is bcrypt-hashed at seed time; `admin` gets the admin role). A fresh direct/loopback install with `FARNA_CONTROL_FIRST_RUN_SETUP=true` can instead create the first admin in the browser at `/setup` (the native installer sets the flag; the compose path defaults it off), so seed this or use `farna-control users add`. Behind a reverse proxy that screen is refused (403). Without either, no account exists and login returns `401`; see *Docker Compose* step 1 |
-| `FARNA_CONTROL_FIRST_RUN_SETUP` | No | `false` | Enable the browser first-run setup route (`/setup`). Off by default: the supported bootstrap is `FARNA_CONTROL_USERS`, `farna-control users add`, or the native launcher (which sets this on for the single-user install). The route still refuses non-loopback/RFC1918 clients and disallowed browser origins, so it is never reachable through a reverse proxy. |
+| `FARNA_CONTROL_USERS` | No | – | Comma-separated `email:password` pairs for initial user seed (plaintext is bcrypt-hashed at seed time; `admin` gets the admin role). A fresh install can instead create the first admin in the browser at `/setup`, but only when `FARNA_CONTROL_FIRST_RUN_SETUP=1` and the client is loopback or a private LAN address; a public client, a non-loopback reverse proxy, or a multi-hop forwarded chain is refused (403), so seed this or use `farna-control users add`. Without either, no account exists and login returns `401`; see *Docker Compose* step 1 |
 | `FARNA_CONTROL_DB` | No | `postgres` | Supported: `postgres` only. `sqlite` is refused unless the test-only `FARNA_CONTROL_ALLOW_SQLITE=1` opt-in is also set (never an operator option, never a deployment backend). `mariadb` and `mysql` are rejected at startup. |
 | `FARNA_CONTROL_ALLOW_SQLITE` | No | `false` | **TEST-ONLY escape hatch, not an operator option.** Permits `FARNA_CONTROL_DB=sqlite` for the automated test suite, and only together with a SQLite `DATABASE_URL`. Never set it in a deployment. |
 | `REDIS_URL` | **Yes** | `redis://localhost:6379/0` | Redis URL for the SAQ broker, scheduling, event coordination, and rate limiting. The API refuses to boot when this is explicitly empty. |
@@ -475,14 +474,15 @@ Those five start the stack, but **none of them creates a login**: with no user
 in the database, `POST /api/v1/auth/login` answers **401** and a perfectly
 healthy deployment looks broken.
 
-On a fresh native install whose UI is opened directly on the host
-(`127.0.0.1`), the launcher sets `FARNA_CONTROL_FIRST_RUN_SETUP=true` and the
-browser sends the operator to `/setup` to create the first administrator. The
-setup route is deliberately off by default and loopback/RFC1918-only, so it does
-not apply to these compose steps, nor when the browser reaches the API through a
-reverse proxy (the compose/nginx path): the setup endpoint answers **403** there
-and the login page names the CLI fallback. For a compose or proxied deployment,
-create the first account with one of:
+On a fresh install, the browser can alternatively create the first
+administrator at `/setup`. That route is opt-in: set
+`FARNA_CONTROL_FIRST_RUN_SETUP=1` and it accepts a loopback or RFC1918 (private
+LAN) client while no human account exists. The bundled all-in-one image serves
+through its own loopback nginx, so a browser on the host or the same private
+network reaches it through a single forwarded hop; a public client, a
+non-loopback reverse proxy, or a multi-hop forwarded chain still answers
+**403**, and the login page names the CLI fallback. Otherwise create the first
+account with one of:
 
 - **Seed it at boot (simplest).** Add `FARNA_CONTROL_USERS=admin:<password>`
   to the compose env file you created in step 1, **before** step 2. The boot

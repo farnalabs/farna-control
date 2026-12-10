@@ -207,6 +207,49 @@ class TestIsPrivateOrLoopbackHost:
         assert setup_routes.is_private_or_loopback_host(host) is False
 
 
+class TestSingleForwardedAddress:
+    @pytest.mark.parametrize(
+        "value",
+        [None, "", "   ", ","],
+        ids=["none", "empty", "whitespace-only", "empty-entry"],
+    )
+    def test_empty_or_missing_value_answers_none(self, value: str | None) -> None:
+        assert setup_routes._single_forwarded_address(value) is None
+
+    @pytest.mark.parametrize(
+        "value",
+        ["127.0.0.1, 10.0.0.5", "127.0.0.1,,10.0.0.5"],
+        ids=["two-hops", "empty-middle-entry"],
+    )
+    def test_a_forwarding_chain_or_empty_entry_answers_none(self, value: str) -> None:
+        assert setup_routes._single_forwarded_address(value) is None
+
+    def test_a_single_entry_is_returned_stripped(self) -> None:
+        assert setup_routes._single_forwarded_address(" 10.0.0.5 ") == "10.0.0.5"
+
+
+class TestIsAllowedOriginHost:
+    @pytest.mark.parametrize("hostname", ["localhost", "LOCALHOST"], ids=["lower", "upper"])
+    def test_localhost_is_allowed(self, hostname: str) -> None:
+        assert setup_routes._is_allowed_origin_host(hostname) is True
+
+    @pytest.mark.parametrize(
+        "hostname",
+        ["127.0.0.1", "::1", "10.0.0.5", "192.168.1.20"],
+        ids=["loopback-ipv4", "loopback-ipv6", "private-10", "private-192"],
+    )
+    def test_loopback_and_private_hosts_are_allowed(self, hostname: str) -> None:
+        assert setup_routes._is_allowed_origin_host(hostname) is True
+
+    @pytest.mark.parametrize(
+        "hostname",
+        [None, "8.8.8.8", "example.com"],
+        ids=["missing", "public-ip", "hostname"],
+    )
+    def test_missing_or_public_host_is_refused(self, hostname: str | None) -> None:
+        assert setup_routes._is_allowed_origin_host(hostname) is False
+
+
 class TestFirstAdminHelpers:
     @pytest.mark.parametrize(
         "email",

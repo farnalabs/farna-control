@@ -529,19 +529,18 @@ tracked as known residuals: the Helm frontend configmap
 
 ## First-run administrator
 
-A fresh native install boots with no human account. The launcher is the
-single-user install, so it writes `FARNA_CONTROL_FIRST_RUN_SETUP=1` into
-`config.env`, opting the browser first-run setup route in; the route still keeps
-its own loopback/RFC1918 and allowed-browser gates. When the launcher opens the
-UI on the machine itself (`http://127.0.0.1:<port>/`, including
-`farna-control open`), an unauthenticated bootstrap asks
-`GET /api/v1/setup/status` and routes to `/setup`, where the operator creates the
-first administrator and is signed in to the dashboard. The setup POST is
-loopback/RFC1918-only on the server: behind a reverse proxy the client is the
-proxy, so setup answers 403 and the login page names the CLI fallback. Seed
-`FARNA_CONTROL_USERS` or run `farna-control users add <email> --admin` for a
-proxied or headless deployment, or when the flag is turned off. The installer
-copy that points at this screen is owned by FAR-3037.
+A fresh native install has no human account, so the login page cannot sign
+anyone in. When the launcher opens the UI on the machine itself
+(`http://127.0.0.1:<port>/`, including `farna-control open`), an unauthenticated
+bootstrap asks `GET /api/v1/setup/status` and routes to `/setup`, where the
+operator creates the first administrator and is signed in to the dashboard. The
+setup routes are opt-in: they require `FARNA_CONTROL_FIRST_RUN_SETUP=1` (default
+off) and accept only a resolved loopback or RFC1918 (private LAN) client plus a
+first-party browser origin. A public client, a non-loopback reverse proxy, or a
+multi-hop forwarded chain answers 403, and the login page names the CLI fallback
+(`farna-control users add <email> --admin`). `FARNA_CONTROL_USERS` and the CLI
+remain the supported bootstrap for proxied or headless deployments. The
+installer copy that points at this screen is owned by FAR-3037.
 
 ## Known Gaps
 
