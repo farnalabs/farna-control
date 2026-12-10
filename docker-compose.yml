@@ -124,6 +124,10 @@ services:
       REDIS_URL: redis://redis:6379/0
       FARNA_CONTROL_PUBLIC_URL: http://localhost:8000
       FARNA_CONTROL_USERS: admin:admin
+      # FAR-3081: this dev stack seeds admin:admin via FARNA_CONTROL_USERS, so
+      # the browser first-run setup screen never appears; keep it explicitly off
+      # (this is also the Settings default - stated here so the intent is clear).
+      FARNA_CONTROL_FIRST_RUN_SETUP: "0"
       # Team licence: set BOTH in .env (empty means Community).
       FARNA_CONTROL_LICENSE_KEY: ${FARNA_CONTROL_LICENSE_KEY:-}
       FARNA_CONTROL_LICENSE_PUBLIC_KEY: ${FARNA_CONTROL_LICENSE_PUBLIC_KEY:-}

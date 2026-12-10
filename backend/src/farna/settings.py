@@ -243,6 +243,11 @@ class Settings(BaseSettings):
     admin_password: str = Field("", validation_alias="FARNA_CONTROL_ADMIN_PASSWORD")
     # Multi-user format: "user1:$2b$12$hash,user2:$2b$12$hash"
     users: str = Field("", validation_alias="FARNA_CONTROL_USERS")
+    # FAR-3080: explicit opt-in for the browser first-run setup route. Off by
+    # default: the env seed / CLI is the documented bootstrap, and a deployment
+    # reached through a proxy must opt in. The flag is an ADDITIONAL AND on top
+    # of the route's client + browser-origin gates, never a replacement for them.
+    first_run_setup: bool = Field(False, validation_alias="FARNA_CONTROL_FIRST_RUN_SETUP")
     # Gated demo-org seed framework (FAR-450). When True, the FastAPI boot
     # lifespan seeds the organisations listed in
     # ``farna.core.seed_data.demo_data.DEMO_ORGS`` with per-org signed licenses.
