@@ -2506,7 +2506,7 @@ import {
   codePointLength,
   findLegacyHitlDescriptionIssues as findLegacyHitlDescriptionIssuesImpl,
 } from '../composables/legacyHitlIssues'
-import { formatApiError, throwOnError } from '../lib/api/formatError'
+import { formatApiError, isFeatureRequiredProblem, throwOnError } from '../lib/api/formatError'
 import { usePlanStore } from '../stores/planStore'
 
 import FormDialog from '../components/shared/FormDialog.vue'
@@ -5650,8 +5650,15 @@ function syncOwnerTeamFromPipeline() {
 
 async function loadOwnerTeams() {
   try {
-    const { data, error } = await api.GET('/api/v1/teams', { params: { query: { page_size: 100 } } })
+    const { data, error, response } = await api.GET('/api/v1/teams', { params: { query: { page_size: 100 } } })
     if (error) {
+      // FAR-3055: the teams endpoint is gated on the `identity` entitlement
+      // (teams are a Team-tier capability). A 402 `feature_required` means the
+      // plan does not include it — not that the request failed — so treat it as
+      // "not available" and never surface a banner for it. The entitlement gate
+      // below stops a Community plan reaching here at all; this only absorbs a
+      // race where the plan resolved after this request was issued.
+      if (isFeatureRequiredProblem(error, response)) return
       ownerTeamLoadError.value = formatApiError(error)
       return
     }
@@ -5660,7 +5667,29 @@ async function loadOwnerTeams() {
     ownerTeamLoadError.value = formatApiError(e)
   }
 }
-void loadOwnerTeams()
+
+// FAR-3055: fetch the team list only when the plan grants the `identity`
+// entitlement, so a Community install never issues the request (it would 402
+// and log a console network error on every editor open). The entitlement is
+// UNKNOWN until the plan payload lands, so the simplest correct ordering is to
+// resolve that snapshot ONCE and then decide once: firing now and again after
+// it resolves is exactly the double-load to avoid. `fetchPlan` is idempotent
+// (it shares AppLayout's in-flight promise) and always settles, even on error.
+let ownerTeamsLoadStarted = false
+async function loadOwnerTeamsIfEntitled() {
+  if (ownerTeamsLoadStarted) return
+  ownerTeamsLoadStarted = true
+  if (!planStore.loaded) {
+    await planStore.fetchPlan()
+  }
+  // A plan that never resolved leaves the licence unknown; fail open and issue
+  // the request anyway (the endpoint is the only other source of truth) rather
+  // than leaving the selector permanently empty. A Community install whose
+  // plan DID resolve never reaches this point — its entitlements are known.
+  if (planStore.loaded && !planStore.hasEntitlement('identity')) return
+  void loadOwnerTeams()
+}
+void loadOwnerTeamsIfEntitled()
 
 function ownerTeamLabelForId(id: string): string {
   return ownerTeams.value.find((tm) => tm.id === id)?.name ?? id

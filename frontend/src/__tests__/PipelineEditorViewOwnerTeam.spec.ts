@@ -8,10 +8,32 @@ import { nextTick } from 'vue'
 const state = vi.hoisted(() => ({
   pipeline: {} as Record<string, unknown> | null,
   teams: [] as Array<{ id: string; name: string }>,
-  teamsError: null as { detail?: string } | null,
+  // FAR-3055: the licence the plan bootstrap reports. `team` grants the
+  // `identity` entitlement (teams), `community` does not.
+  plan: 'team' as 'team' | 'community',
+  teamsError: null as Record<string, unknown> | null,
   teamsRejects: false,
   teamsEmptyBody: false,
 }))
+
+// FAR-3055: the single plan bootstrap payload the editor resolves before it
+// may touch the entitlement-gated team list. `granted=false` models Community.
+function planBody(granted: boolean) {
+  return {
+    license: { tier: granted ? 'team' : 'community', expires_at: null, org_id: 'org-1' },
+    dev_mode: false,
+    flags: [],
+    entitlements: [
+      {
+        key: 'identity',
+        name: 'Identity',
+        description: 'Single sign-on, SCIM provisioning and team RBAC',
+        granted,
+        flags: ['sso', 'scim', 'team_rbac'],
+      },
+    ],
+  }
+}
 
 vi.mock('../composables/useApi', async () =>
   (await import('./helpers/pipelineEditorViewApi')).useApiMock(),
@@ -23,8 +45,13 @@ vi.mock('../composables/useCurrentUser', async () =>
 
 vi.mock('../lib/api/client', async () =>
   (await import('./helpers/pipelineEditorViewApi')).apiClientMock({
-    // The team list, ahead of the default routing: the selector's own source.
+    // The plan bootstrap the view resolves before deciding whether the team
+    // list is even available (FAR-3055).
     routes: [
+      {
+        match: '/api/v1/plan',
+        respond: () => Promise.resolve({ data: planBody(state.plan === 'team'), error: undefined }),
+      },
       {
         match: '/api/v1/teams',
         respond: () => {
@@ -64,7 +91,16 @@ async function mountEditor() {
   const wrapper = mountPipelineEditor({ tier: null, features: null })
   await flushPromises()
   await nextTick()
+  // The editor resolves the plan snapshot before it may request the team list
+  // (FAR-3055), so give both async legs a settle before assertions run.
+  await flushPromises()
   return wrapper
+}
+
+function teamsGetCalls(): unknown[][] {
+  return vi
+    .mocked(api.GET)
+    .mock.calls.filter((call) => String(call[0]).includes('/api/v1/teams'))
 }
 
 // The owner-team control is the design-system AppSelect (PrimeVue Select), not
@@ -104,6 +140,7 @@ beforeEach(() => {
   useApiFns.post.mockResolvedValue({})
   state.pipeline = { id: 'test-pipeline-id', name: 'Test Pipeline', owner_team_id: null }
   state.teams = TEAMS
+  state.plan = 'team'
   state.teamsError = null
   state.teamsRejects = false
   state.teamsEmptyBody = false
@@ -111,6 +148,46 @@ beforeEach(() => {
 })
 
 describe('PipelineEditorView - owner team selector', () => {
+  // FAR-3055: the team-list endpoint is gated on the `identity` entitlement, so
+  // a Community plan must not issue the request at all (it would 402 and log a
+  // console network error opening the editor). This is the prove-the-fix case:
+  // the old unconditional fetch calls `/api/v1/teams` here.
+  it('does not request the team list on a Community plan (no identity entitlement)', async () => {
+    state.plan = 'community'
+    const wrapper = await mountEditor()
+
+    expect(teamsGetCalls()).toHaveLength(0)
+    // The selector still renders, with only None: no teams exist to choose.
+    expect(ownerTeamOptions(wrapper).map((o) => o.value)).toEqual([''])
+    expect(wrapper.find(ERROR).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('requests the team list on a Team plan and populates the selector', async () => {
+    const wrapper = await mountEditor()
+
+    expect(teamsGetCalls().length).toBeGreaterThan(0)
+    expect(ownerTeamOptions(wrapper).map((o) => o.value)).toEqual(['', 'team-a', 'team-b'])
+    wrapper.unmount()
+  })
+
+  it('swallows a 402 feature_required from the team list without an error banner', async () => {
+    // Defensive arm: if the plan resolves AFTER the request goes out (the race
+    // the entitlement gate cannot see), a 402 means "not available", not a
+    // failure worth showing to someone choosing a team.
+    state.teamsError = {
+      type: 'urn:problem:modulo:feature_required',
+      title: 'Feature Not Available',
+      status: 402,
+      detail: 'identity entitlement required',
+    }
+    const wrapper = await mountEditor()
+
+    expect(wrapper.find(ERROR).exists()).toBe(false)
+    expect(ownerTeamOptions(wrapper).map((o) => o.value)).toEqual([''])
+    wrapper.unmount()
+  })
+
   it('lists the visible teams after the None (org-wide) option', async () => {
     const wrapper = await mountEditor()
 
