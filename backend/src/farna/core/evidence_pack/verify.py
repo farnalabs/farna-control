@@ -162,6 +162,7 @@ def verify_evidence_pack(pack: Mapping[str, Any], *, public_key_pem: str) -> Off
         pack,
         signature=signature,
         manifest=manifest,
+        files=files,
         public_key_pem=public_key_pem,
         manifest_ok=manifest_ok,
         authorship_ok=authorship_ok,
@@ -185,6 +186,7 @@ def _classify_outcome(
     *,
     signature: Mapping[str, Any],
     manifest: Mapping[str, Any],
+    files: Mapping[str, Any],
     public_key_pem: str,
     manifest_ok: bool,
     authorship_ok: bool,
@@ -202,7 +204,7 @@ def _classify_outcome(
     """
     if not _has_signature_value(pack):
         return OUTCOME_UNSIGNED
-    if not _can_verify(pack, signature, manifest, public_key_pem):
+    if not _can_verify(pack, signature, manifest, files, public_key_pem):
         return OUTCOME_UNCHECKED
     if not manifest_ok:
         return OUTCOME_UNCHECKED
@@ -215,7 +217,13 @@ def _classify_outcome(
     return OUTCOME_TAMPERED
 
 
-def _can_verify(pack: Mapping[str, Any], signature: Mapping[str, Any], manifest: Mapping[str, Any], public_key_pem: str) -> bool:
+def _can_verify(
+    pack: Mapping[str, Any],
+    signature: Mapping[str, Any],
+    manifest: Mapping[str, Any],
+    files: Mapping[str, Any],
+    public_key_pem: str,
+) -> bool:
     """Whether verification could actually be carried out on this artefact.
 
     False means the input (or the supplied key) is unusable, unsupported,
@@ -232,7 +240,7 @@ def _can_verify(pack: Mapping[str, Any], signature: Mapping[str, Any], manifest:
         return False
     if _embedded_key_unusable(pack):
         return False
-    return not _has_oversize_file(pack)
+    return not _has_oversize_file(manifest, files)
 
 
 def _chain_declares_valid(manifest: Mapping[str, Any]) -> bool:
@@ -554,7 +562,7 @@ def _blob_oversize(files: Mapping[str, Any], path: str) -> bool:
     return isinstance(content_b64, str) and len(content_b64) > _MAX_BASE64_CHARS
 
 
-def _has_oversize_file(pack: Mapping[str, Any]) -> bool:
+def _has_oversize_file(manifest: Mapping[str, Any], files: Mapping[str, Any]) -> bool:
     """Whether a manifest-LISTED bundle file exceeds the decode ceiling.
 
     Only listed files are ever decoded, so only they can force a large
@@ -562,10 +570,6 @@ def _has_oversize_file(pack: Mapping[str, Any]) -> bool:
     rather than ``verified``. An unlisted oversize blob is never read and stays
     a plain unlisted-file contradiction.
     """
-    manifest = pack.get("manifest")
-    files = pack.get("files")
-    if not isinstance(manifest, Mapping):
-        return False
     entries = manifest.get("files")
     if not isinstance(entries, list):
         return False

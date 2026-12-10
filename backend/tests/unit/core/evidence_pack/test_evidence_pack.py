@@ -992,6 +992,46 @@ class TestVerifyOutcomeVocabulary:
         assert result.outcome == OUTCOME_UNCHECKED
         assert result.valid is False
 
+    def test_a_negative_declared_size_reads_unchecked(self) -> None:
+        pack, public_pem = self._pack_and_key()
+        pack["manifest"]["files"][0]["size"] = -1
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_UNCHECKED
+        assert result.valid is False
+        assert result.manifest_ok is False
+
+    def test_a_non_mapping_manifest_files_section_reads_unchecked(self) -> None:
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        pack["manifest"]["files"] = "not-a-list"
+        pack["signature"] = sign_manifest(pack["manifest"], private_pem)
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_UNCHECKED
+        assert result.valid is False
+        assert result.manifest_ok is False
+
+    def test_a_non_mapping_embedded_key_is_ignored(self) -> None:
+        pack, public_pem = self._pack_and_key()
+        pack["verification_key"] = "not-a-mapping"
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        # The embedded key is informational; a non-mapping value is ignored and
+        # the same-key signature still verifies.
+        assert result.outcome == OUTCOME_VERIFIED
+        assert result.valid is True
+
+    def test_an_oversize_blob_is_never_decoded(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(verify_module, "_MAX_BASE64_CHARS", 4)
+
+        decoded = verify_module._file_bytes({"p": {"content_b64": "AAAAAAAA"}}, "p")
+
+        assert decoded is None
+
     def test_the_outcome_is_serialised(self) -> None:
         pack, public_pem = self._pack_and_key()
 
