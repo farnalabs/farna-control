@@ -71,7 +71,7 @@ import pytest_asyncio
 from httpx import AsyncClient
 from sqlalchemy import text
 
-from farna.auth.jwt import create_access_token
+from farna.auth.jwt import create_access_token, decode_principal
 from farna.core.evidence_pack import EvidenceSigningError
 
 # The live case calls the REAL app through ``integration_client`` (an httpx
@@ -138,6 +138,10 @@ _RERUN_ROUTE_PATH = "/api/v1/runs/{run_id}/rerun"
 #: The HMAC secret the live webhook sample stores on its trigger (plaintext
 #: legacy value, accepted by the shared resolver's dated shim) and signs with.
 _WEBHOOK_HMAC_SECRET = "contract-hmac-secret"
+
+#: The password the refresh sample sets on the ``write_org`` account so it can
+#: log in through the real API and obtain a genuine ``modulo_refresh`` cookie.
+_REFRESH_SESSION_PASSWORD = "contract-roundtrip-refresh-123"
 
 #: A single flat ``manual`` node (no agent_id) - enough for
 #: ``create_snapshot_from_live_graph`` and the input validation on rerun.
@@ -327,6 +331,20 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
             "recipients": ["ops@example.com"],
         },
         "expected_status": 201,
+    },
+    {
+        # FAR-3094 changed ``refresh`` (the rotated access token now carries the
+        # LIVE ``is_system_admin`` flag re-read on rotation). Its only credential
+        # is the httpOnly ``modulo_refresh`` cookie a real password login mints,
+        # so ``seed`` logs in through the same API first; the route declares an
+        # inline ``unknown`` success body, so the access-token shape is asserted
+        # semantically in the live test below.
+        "path": "/api/v1/auth/refresh",
+        "method": "post",
+        "operation_id": "refresh_api_v1_auth_refresh_post",
+        "seed": "refresh_session",
+        "no_request_body": True,
+        "expected_status": 200,
     },
 )
 
@@ -814,6 +832,12 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "created_at": "2026-01-02T03:04:05Z",
         "is_system_admin": False,
         "must_change_password": False,
+    },
+    # The refresh route declares an inline ``unknown`` 200 body; the rotated
+    # access token (a JWT) is the whole success payload.
+    "/api/v1/auth/refresh": {
+        "access_token": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl",
+        "token_type": "bearer",
     },
     "/api/v1/me/settings": {},
     # FAR-2938: an empty window records a well-formed zero-row metric, so
@@ -3136,6 +3160,31 @@ async def _seed_run_start(
     return url.replace("{batch_id}", fired.json()["batch_id"])
 
 
+async def _seed_refresh_session(client: AsyncClient, db_engine: Any, account_id: uuid.UUID) -> None:
+    """Log in through the real API to mint a genuine ``modulo_refresh`` cookie.
+
+    The refresh route reads its only credential from the httpOnly cookie a
+    password login issues, so the live case cannot forge it. The ``write_org``
+    account is seeded with a literal ``'hash'`` placeholder that cannot
+    authenticate, so stamp a real bcrypt hash first, then log in and set the
+    issued cookie on the client (the recommended path; per-request ``cookies=``
+    is deprecated) for the refresh call to carry.
+    """
+    from farna.auth.passwords import hash_password
+
+    async with db_engine.connect() as conn, conn.begin():
+        email = (await conn.execute(text("SELECT email FROM accounts WHERE id = :id"), {"id": str(account_id)})).scalar_one()
+        await conn.execute(
+            text("UPDATE accounts SET password_hash = :hash WHERE id = :id"),
+            {"hash": hash_password(_REFRESH_SESSION_PASSWORD), "id": str(account_id)},
+        )
+    login = await client.post("/api/v1/auth/login", json={"email": email, "password": _REFRESH_SESSION_PASSWORD})
+    assert login.status_code == 200, f"seed POST /api/v1/auth/login -> {login.status_code}: {login.text}"
+    refresh_token = login.cookies.get("modulo_refresh")
+    assert refresh_token, "login did not set the modulo_refresh cookie"
+    client.cookies.set("modulo_refresh", refresh_token)
+
+
 @pytest.mark.parametrize("sample", SAMPLED_ROUTES, ids=[route["operation_id"] for route in SAMPLED_ROUTES])
 async def test_live_response_matches_openapi_and_generated_type(
     sample: dict[str, Any],
@@ -3184,6 +3233,10 @@ async def test_live_response_matches_openapi_and_generated_type(
         url = await _seed_tier_backend_mapping_install(url, db_engine, org_id, account_id)
     elif sample.get("seed") == "webhook_trigger":
         url = await _seed_webhook_trigger(url, db_engine, org_id, account_id)
+    elif sample.get("seed") == "refresh_session":
+        # The refresh credential is the httpOnly cookie a real password login
+        # mints; log in through the same API so the client carries that cookie.
+        await _seed_refresh_session(integration_client, db_engine, account_id)
     elif "seed" in sample:
         url = await _seed_run_start(sample["seed"], url, integration_client, db_engine, org_id, account_id, headers)
     params = sample.get("params")
@@ -3257,6 +3310,20 @@ async def test_live_response_matches_openapi_and_generated_type(
         # the wire/OpenAPI checks cannot assert.
         assert body["manifest"]["run_record_file"] == "run-record.json"
         assert "run-record.json" in body["files"]
+
+    if sample["path"] == "/api/v1/auth/refresh":
+        # The route's success body is inline ``unknown`` in the contract, so the
+        # generic wire checks above accept anything. The rotated access token IS
+        # the round-trip (FAR-3094): assert its shape and that it decodes to a
+        # real access token for the account that logged in, carrying the LIVE
+        # ``is_system_admin`` flag rather than a stale refresh-token claim.
+        access_token = body.get("access_token")
+        assert isinstance(access_token, str), f"refresh body carries no access_token: {body!r}"
+        assert access_token.count(".") == 2, f"access_token is not a JWT: {access_token!r}"
+        assert body.get("token_type") == "bearer", body
+        principal = decode_principal(access_token, _VALID_32)
+        assert principal.account_id == account_id, f"rotated token is for {principal.account_id}, not {account_id}"
+        assert principal.is_system_admin is False, "the sample account is not a system admin"
 
 
 async def test_verification_key_not_configured_is_a_rendered_problem_detail(
