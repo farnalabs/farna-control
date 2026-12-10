@@ -140,14 +140,16 @@ _SHIM_EXTRACTORS: dict[str, Callable[[str], set[str]]] = {
     _LINUX_INSTALLER: _names_set_by_linux_installer,
 }
 
-# Python read shapes: a literal passed to an env lookup, or a module-level
+# Python read shapes: a literal passed to an env lookup, a module-level
 # ``*_ENV`` constant whose value is a namespaced name AND which is consumed by
-# an env lookup somewhere in the source tree.
+# an env lookup somewhere in the source tree, or a pydantic ``Field`` alias
+# consumed by ``pydantic-settings``.
 _LITERAL_READ_PATTERNS: tuple[str, ...] = (
     rf'os\.environ\.get\(\s*"({_NAMESPACED})"',
     rf'os\.environ\[\s*"({_NAMESPACED})"\s*\]',
     rf'os\.getenv\(\s*"({_NAMESPACED})"',
 )
+
 
 # A declaration alone is NOT a read: the constant must be consumed by a lookup
 # (that is what a "read" means here, and it is what the drift removed).
@@ -302,8 +304,11 @@ def test_shim_extractors_find_the_shipped_names() -> None:
     }
     # FAR-2563: the Windows launcher sets the SPA pair too (a new capability -
     # before it, Windows exported no SPA name at all and never mounted the SPA).
+    # FAR-3085: it also opts the bundle into browser first-run setup, because
+    # the installer creates no account and a fresh install has no other way in.
     assert sets[_WINDOWS_LAUNCHER] == {
         "FARNA_CONTROL_BUNDLED_BIN_DIR",
+        "FARNA_CONTROL_FIRST_RUN_SETUP",
         "FARNA_CONTROL_FRONTEND_DIST",
         "FARNA_CONTROL_SERVE_SPA",
     }
