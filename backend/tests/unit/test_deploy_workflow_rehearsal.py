@@ -597,12 +597,122 @@ def test_native_release_smoke_upgrade_step_keeps_both_refusals_and_restarts(job_
     assert r"expect_refusal 'snapshot\|backup\|dump\|resume'" in script
     assert "expect_refusal 'no verified pre-upgrade snapshot' --skip-backup" in script
     assert "--skip-backup" not in success
-    # The upgrade leaves the stack stopped when no service unit is installed.
+    # The start follows the upgrade; FAR-3112 puts the explicit post-upgrade
+    # stop between the two, pinned by the ordering test below.
     assert success.index('farna-control upgrade "${TAG}"') < success.index("start_stack") < success.index('"${BASE}/healthz"')
     # Health and doctor do not cover the workers, so every component is checked.
     assert "components not running after the upgrade" in success
     # A restart can move the API port, so the base URL is read back each time.
     assert 'BASE="http://127.0.0.1:${port}"' in script
+
+
+_UPGRADE_STEP = "Upgrade refusal without a dump; upgrade success with the stack live"
+
+#: FAR-3112's post-upgrade teardown, pinned exactly: the step ran the start
+#: immediately after the in-place upgrade, whose own boot could leave the SAQ
+#: system worker holding 127.0.0.1:8081, so the start refused (FAR-3095).
+_FAR3112_UPGRADE_LINE = 'farna-control upgrade "${TAG}" --from-file "${TARBALL}"'
+_FAR3112_STOP_LINE = 'farna-control stop --data-dir "${DATA_DIR}" \\'
+_FAR3112_STOP_GUARD = '|| { echo "::error::could not stop the stack the in-place upgrade left behind'
+
+
+def _shipped_block(script: str, *, start: str, stop: str) -> str:
+    """The workflow's own lines from *start* (inclusive) to the first line
+    beginning with *stop*.
+
+    Extracting the shipped text (rather than a hand-written copy) is what makes
+    the behaviour tests below prove the step's real guard.
+    """
+    lines = script.splitlines()
+    try:
+        first = next(index for index, line in enumerate(lines) if line.strip() == start)
+        last = next(index for index, line in enumerate(lines) if line.strip().startswith(stop))
+    except StopIteration as exc:
+        raise AssertionError(f"the upgrade step no longer contains the {start!r}..{stop!r} block") from exc
+    assert first <= last
+    return "\n".join(lines[first : last + 1])
+
+
+@pytest.mark.parametrize("job_id", ["release-smoke", "canary"])
+def test_native_release_smoke_stops_the_post_upgrade_stack_before_starting_again(job_id: str) -> None:
+    """FAR-3112: the step stops whatever the in-place upgrade left running,
+    and only then starts the stack.
+
+    The reported failure was the opposite order - the start ran straight after
+    the upgrade, whose boot teardown had left a system worker holding
+    127.0.0.1:8081, so the start refused (FAR-3095) and the nightly canary never
+    reached the N-1 leg.
+    """
+    script = _native_smoke_step(job_id, _UPGRADE_STEP)["run"]
+    success = script[script.index("# SUCCESS") :]
+
+    assert _FAR3112_STOP_LINE in success
+    # The teardown is the product's own operator stop on THIS data dir (bounded,
+    # and it exits non-zero naming the holder when the port will not free).
+    assert _FAR3112_STOP_GUARD in success
+    # Ordering: upgrade -> stop what it left -> start.
+    upgrade_index = success.index(_FAR3112_UPGRADE_LINE)
+    stop_index = success.index(_FAR3112_STOP_LINE)
+    start_index = success.index("start_stack")
+    assert upgrade_index < stop_index
+    assert stop_index < start_index
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("job_id", ["release-smoke", "canary"])
+def test_native_release_smoke_post_upgrade_stop_targets_the_launcher_data_dir(tmp_path: Path, job_id: str) -> None:
+    """Execute the shipped stop block: it invokes the operator stop on the data
+    dir the launcher published, and a clean stop lets the step carry on."""
+    script = _native_smoke_step(job_id, _UPGRADE_STEP)["run"]
+    block = _shipped_block(script, start=_FAR3112_STOP_LINE, stop=_FAR3112_STOP_GUARD)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "calls.log"
+    _write_executable(
+        bin_dir / "farna-control",
+        f"""#!/usr/bin/env bash
+set -e
+printf 'farna-control %s\\n' "$*" >> {shlex.quote(str(log))}
+exit 0
+""",
+    )
+    data_dir = tmp_path / "data"
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "DATA_DIR": str(data_dir)}
+
+    result = _run_bash(f"set -euo pipefail\n{block}\n", cwd=tmp_path, env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert log.read_text(encoding="utf-8").splitlines() == [f"farna-control stop --data-dir {data_dir}"]
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("job_id", ["release-smoke", "canary"])
+def test_native_release_smoke_post_upgrade_stop_fails_loudly_when_the_worker_port_stays_held(tmp_path: Path, job_id: str) -> None:
+    """Execute the shipped stop block against a stop that reports the worker
+    port still held: the step must fail with an ::error naming the port rather
+    than falling through to a start that would collide with the holder."""
+    script = _native_smoke_step(job_id, _UPGRADE_STEP)["run"]
+    block = _shipped_block(script, start=_FAR3112_STOP_LINE, stop=_FAR3112_STOP_GUARD)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _write_executable(
+        bin_dir / "farna-control",
+        """#!/usr/bin/env bash
+set -e
+printf 'Farna Control did NOT stop cleanly: the SAQ system worker health port 127.0.0.1:8081 is still held by PID 4321 (python3).\\n' >&2
+exit 1
+""",
+    )
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "DATA_DIR": str(tmp_path / "data")}
+
+    result = _run_bash(f"set -euo pipefail\n{block}\n", cwd=tmp_path, env=env)
+
+    output = result.stdout + result.stderr
+    assert result.returncode != 0
+    assert "::error::could not stop the stack the in-place upgrade left behind" in output
+    assert "127.0.0.1:8081" in output
+    # The product's own holder message is passed through, not swallowed.
+    assert "still held by PID 4321" in output
 
 
 def test_native_release_smoke_takes_the_data_dir_from_the_launcher() -> None:
