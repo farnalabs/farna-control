@@ -487,3 +487,8 @@ minimumReleaseAgeExclude:
   - '@rollup/rollup-win32-x64-msvc@4.70.0'
   - 'vue-tsc@3.4.0'
   - '@vue/language-core@3.4.0'
+  - '@datadog/browser-core@7.20.0'
+  - '@datadog/browser-logs@7.20.0'
+  - '@datadog/browser-rum-core@7.20.0'
+  - '@datadog/browser-rum@7.20.0'
+  - '@datadog/js-core@0.0.24'
