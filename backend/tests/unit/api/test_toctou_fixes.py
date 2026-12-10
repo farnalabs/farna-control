@@ -379,6 +379,78 @@ def test_rotate_key_conflict_writes_no_started_audit_event() -> None:
         admin_rotation._rotation_owner = None
 
 
+def test_rotate_key_records_started_audit_after_acquiring_the_lock() -> None:
+    """The handler appends ``fernet_key_rotation_started`` once the lock is held.
+
+    The 202 body carries the accepted shape, and the started event is written
+    exactly once, proving the second audit arm fires only after the rotation
+    actually owns the lock.
+    """
+    from farna.api.routes import admin_rotation
+
+    admin_rotation._rotation_owner = None
+
+    def _settings() -> Settings:
+        return Settings(
+            database_url="postgresql+asyncpg://localhost/test",
+            secret_key=_VALID_32,
+            fernet_key=_VALID_32,
+            admin_password="testpass",
+            system_database_url="postgresql+asyncpg://localhost/system",
+            redis_url="",
+        )
+
+    async def override_session() -> AsyncGenerator[AsyncMock, None]:
+        yield _make_mock_session()
+
+    app.dependency_overrides[get_settings] = _settings
+    app.dependency_overrides[get_db_session] = override_session
+    app.dependency_overrides[_get_engine] = lambda: MagicMock()
+    app.dependency_overrides[get_current_user] = lambda: _principal(is_system_admin=True)
+    mock_plan = MagicMock()
+    mock_plan.feature_enabled.return_value = True
+    app.dependency_overrides[get_plan_context] = lambda: mock_plan
+    try:
+        tc = TestClient(app)
+        with (
+            patch("farna.api.routes.admin_rotation.append_audit_event", new=AsyncMock()) as mock_audit,
+            patch("farna.api.routes.admin_rotation._run_rotation_background", new=AsyncMock()) as mock_bg,
+        ):
+            resp = tc.post(
+                "/api/v1/admin/rotation/rotate-key",
+                json={"new_fernet_key": _VALID_FERNET_KEY},
+            )
+        assert resp.status_code == 202, resp.text
+        body = resp.json()
+        assert body["status"] == "accepted"
+        assert body["task_id"]
+        assert body["message"]
+        assert mock_audit.await_count == 1
+        assert mock_audit.await_args.kwargs["event_type"] == "fernet_key_rotation_started"
+        mock_bg.assert_called_once()
+    finally:
+        app.dependency_overrides.clear()
+        admin_rotation._rotation_owner = None
+
+
+@pytest.mark.asyncio
+@patch("farna.api.routes.admin_rotation.aioredis.Redis")
+async def test_is_rotation_active_fails_open_when_redis_unreachable(
+    mock_redis_cls: MagicMock,
+) -> None:
+    """The status read fails open (``False``) when the lock store is unreachable.
+
+    A Redis blip must not wedge the status endpoint; the acquire path, not the
+    status read, is the authoritative in-progress gate.
+    """
+    from farna.api.routes.admin_rotation import _is_rotation_active
+
+    mock_redis_cls.from_url.side_effect = ConnectionError("redis down")
+
+    settings = _make_settings()
+    assert await _is_rotation_active(settings) is False
+
+
 class _FakeRedisStore:
     """In-memory emulation of the SET NX + Lua compare-and-delete semantics."""
 

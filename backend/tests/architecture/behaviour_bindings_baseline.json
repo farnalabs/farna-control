@@ -449,34 +449,6 @@
       "entry": "docs/product-map/hitl/hitl-gates.md",
       "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
     },
-    "key-rotation-01": {
-      "entry": "docs/product-map/system/key-rotation.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "key-rotation-02": {
-      "entry": "docs/product-map/system/key-rotation.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "key-rotation-03": {
-      "entry": "docs/product-map/system/key-rotation.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "key-rotation-05": {
-      "entry": "docs/product-map/system/key-rotation.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "key-rotation-07": {
-      "entry": "docs/product-map/system/key-rotation.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "key-rotation-08": {
-      "entry": "docs/product-map/system/key-rotation.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "key-rotation-09": {
-      "entry": "docs/product-map/system/key-rotation.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "library-collections-02": {
       "entry": "docs/product-map/library/library-collections.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
@@ -1200,9 +1172,6 @@
     "health-checks-25",
     "health-checks-26",
     "hitl-gates-03",
-    "key-rotation-04",
-    "key-rotation-06",
-    "key-rotation-10",
     "library-08",
     "library-09",
     "library-collections-01",
