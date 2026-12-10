@@ -255,15 +255,10 @@ def test_release_identity_step_passes_gh_token_to_its_gh_api_calls() -> None:
     assert step["env"]["GH_TOKEN"] == "${{ github.token }}"
 
 
-#: Caller job id -> called reusable workflow, relative to the repo root.
-_INSTALLER_CALLS = (
-    ("windows-native-artifacts", "./.github/workflows/windows-artifacts.yml"),
-    ("windows-installer", "./.github/workflows/windows-installer.yml"),
-    ("macos-installer", "./.github/workflows/macos-installer.yml"),
-)
-
 #: GitHub permission levels, weakest to strongest. ``none`` declares no access.
-_PERMISSION_RANK = {"none": 0, "read": 1, "write": 2}
+_PERMISSION_RANK: dict[str, int] = {"none": 0, "read": 1, "write": 2}
+
+_WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 
 
 def _declared_permissions(workflow: dict[str, Any]) -> dict[str, str]:
@@ -286,26 +281,70 @@ def _declared_permissions(workflow: dict[str, Any]) -> dict[str, str]:
     return {permission: level for permission, level in declared.items() if _PERMISSION_RANK[level] > 0}
 
 
-def test_release_installer_callers_grant_permissions_their_jobs_require() -> None:
-    """Every installer caller must grant >= what its called workflow declares.
+def _granted_permissions(caller_workflow: dict[str, Any], caller_job: dict[str, Any]) -> dict[str, str]:
+    """The permission ceiling a reusable-workflow caller job grants its callee.
 
-    A hardcoded expected-permissions dict only pins today's values; this parses
-    the called workflow so the gate fails if EITHER side moves out of step —
-    a caller under-granting, or a newly added job declaring a permission the
-    caller never granted (the failure a real cut/recut surfaces, not a dry-run).
+    A job-level ``permissions`` block wins; otherwise the job inherits the
+    caller workflow's workflow-level ``permissions`` block, which is exactly what
+    GitHub passes across the reusable-workflow boundary.
     """
-    workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    job_permissions = caller_job.get("permissions")
+    if job_permissions is not None:
+        return cast("dict[str, str]", job_permissions)
+    return cast("dict[str, str]", caller_workflow.get("permissions") or {})
 
-    for caller_job_id, called_relative_path in _INSTALLER_CALLS:
-        caller = workflow["jobs"][caller_job_id]
-        assert caller["uses"] == called_relative_path, f"{caller_job_id} calls an unexpected workflow"
 
+def _reusable_call_edges() -> list[tuple[str, str, str]]:
+    """Every ``uses: ./.github/workflows/...`` job-level call edge in the repo.
+
+    Derived from the workflow files on disk rather than a hardcoded pairing
+    list, so a newly added call edge - or a callee that grows its permissions -
+    is covered without editing this test. Each entry is
+    ``(caller_workflow_file, caller_job_id, called_relative_path)``.
+    """
+    calls: list[tuple[str, str, str]] = []
+    for workflow_path in sorted(_WORKFLOWS_DIR.glob("*.yml")):
+        caller_file = workflow_path.relative_to(REPO_ROOT).as_posix()
+        workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+        for job_id, job in (workflow.get("jobs") or {}).items():
+            uses = job.get("uses")
+            if isinstance(uses, str) and uses.startswith("./.github/workflows/"):
+                calls.append((caller_file, job_id, uses))
+    return calls
+
+
+def test_reusable_workflow_callers_grant_permissions_their_jobs_require() -> None:
+    """Every reusable-workflow caller job must grant >= its callee's maximum.
+
+    GitHub validates a called workflow's *declared* job permissions against the
+    caller job's grant at run-graph construction, and permissions cannot be
+    elevated across that boundary: a callee job requesting more than the caller
+    granted fails the whole run as a ``startup_failure`` with ZERO jobs and no
+    log (FAR-3108 - bundle-release.yml grew contents/id-token/attestations write
+    while its callers still granted only contents: read).
+
+    A hardcoded expected-permissions dict only pins today's values; this walks
+    EVERY call edge in the repo and parses each callee, so the gate fails if
+    EITHER side moves out of step - a caller under-granting, or a callee adding
+    a job permission the caller never granted (the failure a real cut/recut
+    surfaces, not a dry-run).
+    """
+    calls = _reusable_call_edges()
+    assert calls, "expected at least one reusable-workflow call edge in the repo"
+
+    violations: list[str] = []
+    for caller_file, caller_job_id, called_relative_path in calls:
+        caller_workflow = yaml.safe_load((REPO_ROOT / caller_file).read_text(encoding="utf-8"))
+        caller = caller_workflow["jobs"][caller_job_id]
         called = yaml.safe_load((REPO_ROOT / called_relative_path).read_text(encoding="utf-8"))
-        granted = caller.get("permissions") or {}
+        granted = _granted_permissions(caller_workflow, caller)
 
         for permission, required_level in sorted(_declared_permissions(called).items()):
-            assert permission in granted, f"{caller_job_id} does not grant '{permission}', which {called_relative_path} declares"
-            assert _PERMISSION_RANK[granted[permission]] >= _PERMISSION_RANK[required_level], f"{caller_job_id} grants '{permission}: {granted[permission]}' but {called_relative_path} declares '{permission}: {required_level}'"
+            granted_level = granted.get(permission, "none")
+            if _PERMISSION_RANK.get(granted_level, 0) < _PERMISSION_RANK[required_level]:
+                violations.append(f"{caller_file}::{caller_job_id} -> {called_relative_path} grants '{permission}: {granted_level}' but the callee declares '{permission}: {required_level}'")
+
+    assert not violations, "Permissions cannot be elevated across a reusable-workflow boundary; each caller job must grant its callee's maximum:\n" + "\n".join(violations)
 
 
 def test_release_attests_bundle_tarball_and_sbom_subjects() -> None:

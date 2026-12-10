@@ -1183,6 +1183,16 @@ jobs:
     name: Rehearse bundle build (no publish)
     needs: [preflight, resolve-target]
     if: inputs.mode == 'dry-run'
+    # bundle-release.yml declares contents: write, actions: read,
+    # attestations: write and id-token: write on its publish/verify jobs (the
+    # publish_release path). Permissions cannot be elevated across a
+    # reusable-workflow boundary, so the caller must grant the callee's maximum
+    # even though this rehearsal leaves publish_release at its false default.
+    permissions:
+      contents: write
+      actions: read
+      attestations: write
+      id-token: write
     uses: ./.github/workflows/bundle-release.yml
     with:
       version: ${{ inputs.version }}
@@ -1207,6 +1217,16 @@ jobs:
     name: Rehearse .deb package + validation (no publish)
     needs: [dry-run-bundle]
     if: inputs.mode == 'dry-run'
+    # linux-deb.yml's build-bundle job declares the permissions its own
+    # bundle-release.yml call requires. Permissions cannot be elevated across a
+    # reusable-workflow boundary, so the caller must grant that maximum; this
+    # rehearsal never reaches the build-bundle job but the ceiling is validated
+    # at run-graph construction regardless of the job-level `if`.
+    permissions:
+      contents: write
+      actions: read
+      attestations: write
+      id-token: write
     uses: ./.github/workflows/linux-deb.yml
     with:
       version: ${{ inputs.version }}
@@ -4243,6 +4263,17 @@ jobs:
       (inputs.mode == 'cut' || inputs.mode == 'recut') &&
       needs.release.result == 'success' &&
       inputs.resume != true
+    # bundle-release.yml declares contents: write, actions: read,
+    # attestations: write and id-token: write on its publish/verify jobs (the
+    # publish_release path). Permissions cannot be elevated across a
+    # reusable-workflow boundary, so the caller must grant the callee's maximum
+    # even though the cut/recut path only builds and leaves publish_release
+    # false.
+    permissions:
+      contents: write
+      actions: read
+      attestations: write
+      id-token: write
     uses: ./.github/workflows/bundle-release.yml
     with:
       version: ${{ inputs.version }}
@@ -4274,6 +4305,14 @@ jobs:
       needs.release.result == 'success' &&
       needs.bundle.result == 'success' &&
       inputs.resume != true
+    # linux-deb.yml's build-bundle job declares the permissions its own
+    # bundle-release.yml call requires. Permissions cannot be elevated across a
+    # reusable-workflow boundary, so the caller must grant that maximum.
+    permissions:
+      contents: write
+      actions: read
+      attestations: write
+      id-token: write
     uses: ./.github/workflows/linux-deb.yml
     with:
       version: ${{ inputs.version }}
