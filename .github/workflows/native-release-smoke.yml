@@ -1232,7 +1232,21 @@ jobs:
             echo "::error::N-1 upgrade leg has no predecessor (N_MINUS_1 is empty) - refusing to skip the upgrade leg"
             exit 1
           fi
+          if [ -z "${TAG:-}" ]; then
+            echo "::error::N-1 upgrade leg has no target release (TAG is empty) - refusing to upgrade to nothing"
+            exit 1
+          fi
+          # FAR-3112: this leg moves between TWO releases, and every command
+          # below names one of them explicitly so no step can silently use the
+          # other. `${N_MINUS_1}` is the RESOLVED predecessor (installed first);
+          # `${TAG}` is the release under test (upgraded to last).
           prev_ver="${N_MINUS_1#bundle-v}"
+          target_ver="${TAG#bundle-v}"
+          if [ "${N_MINUS_1}" = "${TAG}" ] || [ "${prev_ver}" = "${target_ver}" ]; then
+            echo "::error::the N-1 predecessor ${N_MINUS_1} is the tag under test - there is no cross-release upgrade to run"
+            exit 1
+          fi
+          echo "N-1 upgrade leg: predecessor ${N_MINUS_1} (${prev_ver}) -> target ${TAG} (${target_ver})"
           n1_dir="n1-artifact"
           mkdir -p "${n1_dir}"
           n1_base="https://github.com/${{ github.repository }}/releases/download/${N_MINUS_1}"
@@ -1294,6 +1308,24 @@ jobs:
             echo "::error::installing the N-1 release ${N_MINUS_1} with its own installer failed; the output above names the reason"
             exit 1
           fi
+          # FAR-3112: prove the install that just ran IS the resolved
+          # predecessor before anything is upgraded. Without this the leg can
+          # "upgrade" the tag under test to itself, report a successful
+          # cross-release upgrade that never happened, and then fail far away
+          # (the remaining stack holds the SAQ system worker's port). Both the
+          # symlink and the bundle's own reported version are checked, because
+          # either can drift on its own.
+          installed_link="$(readlink "${install_root}/current")"
+          if [ "${installed_link}" != "versions/${prev_ver}" ]; then
+            echo "::error::the N-1 install did not land the resolved predecessor: ${install_root}/current is ${installed_link}, expected versions/${prev_ver} (${N_MINUS_1})"
+            exit 1
+          fi
+          installed_version="$(farna-control --version)"
+          case "${installed_version}" in
+            *" ${prev_ver}") : ;;
+            *) echo "::error::the installed bundle reports '${installed_version}', not the resolved predecessor ${N_MINUS_1}"; exit 1 ;;
+          esac
+          echo "N-1 upgrade leg: installed predecessor ${N_MINUS_1} (${prev_ver}); upgrading it to the target ${TAG} (${target_ver})"
           farna-control start --detach \
             || { echo "::error::the N-1 launcher did not start (farna-control start --detach)"; exit 1; }
           farna-control users add n1-seed@modulo.run --admin --password "${ADMIN_PASSWORD}" \
@@ -1336,9 +1368,15 @@ jobs:
             echo "::error::the --skip-backup upgrade from ${N_MINUS_1} to ${TAG} failed; the output above names the reason"
             exit 1
           fi
-          if [ "$(readlink "${install_root}/current")" != "versions/${TAG#bundle-v}" ]; then
+          if [ "$(readlink "${install_root}/current")" != "versions/${target_ver}" ]; then
             echo "::error::the upgrade did not switch the install to ${TAG}"; exit 1
           fi
+          upgraded_version="$(farna-control --version)"
+          case "${upgraded_version}" in
+            *" ${target_ver}") : ;;
+            *) echo "::error::the upgraded bundle reports '${upgraded_version}', not the target ${TAG}"; exit 1 ;;
+          esac
+          echo "N-1 upgrade leg: upgraded ${prev_ver} -> ${target_ver} (${N_MINUS_1} -> ${TAG})"
           farna-control start --detach \
             || { echo "::error::the upgraded launcher did not start (farna-control start --detach)"; exit 1; }
           farna-control doctor --json | tee canary-doctor2.json > /dev/null \
