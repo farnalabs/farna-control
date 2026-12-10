@@ -957,7 +957,7 @@ export default {
       "sign_in_with": "Sign in with {provider}",
       "used_last_time": "Used last time",
       "setup_required_title": "No account exists yet",
-      "setup_required_body": "Create the first administrator from a browser on the server itself, or run this on the server:"
+      "setup_required_body": "Create the first administrator in a browser on the server itself, seed one with the FARNA_CONTROL_USERS environment variable, or run farna-control users add on the server. The first account becomes the organisation admin and the instance system administrator."
     },
     "SetupView": {
       "title": "Set up Farna Control",

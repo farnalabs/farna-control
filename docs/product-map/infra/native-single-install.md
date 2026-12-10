@@ -4,6 +4,8 @@ prd: N/A
 adr: [ADR 031 (single-install native distribution)]
 code:
   - scripts/install.sh
+  - backend/src/farna/api/routes/setup.py
+  - backend/src/farna/launcher/env_contract.py
   - backend/src/farna/launcher/upgrade.py
   - backend/src/farna/launcher/manifest.py
   - backend/src/farna/launcher/entry.py
@@ -530,15 +532,31 @@ tracked as known residuals: the Helm frontend configmap
 ## First-run administrator
 
 A fresh native install has no human account, so the login page cannot sign
-anyone in. When the launcher opens the UI on the machine itself
-(`http://127.0.0.1:<port>/`, including `farna-control open`), an unauthenticated
-bootstrap asks `GET /api/v1/setup/status` and routes to `/setup`, where the
-operator creates the first administrator and is signed in to the dashboard. The
-setup POST is loopback-only on the server: behind a reverse proxy the client is
-the proxy, so setup answers 403 and the login page names the CLI fallback
-(`farna-control users add <email> --admin`). `FARNA_CONTROL_USERS` and the CLI
-remain the supported bootstrap for proxied or headless deployments. The
-installer copy that points at this screen is owned by FAR-3037.
+anyone in. All three native bundles opt the launcher into the browser first-run
+setup route: the Linux bundle wrapper and the macOS bundle export
+`FARNA_CONTROL_FIRST_RUN_SETUP=1`, the Windows launcher appends the same value to
+its environment block, and `farna-control start` sets it in-process via
+`setdefault`, so an explicit `=0` stays an opt-out. When the launcher opens the
+UI on the machine itself (`http://127.0.0.1:<port>/`, including
+`farna-control open`), an unauthenticated bootstrap asks
+`GET /api/v1/setup/status` and routes to `/setup`, where the operator creates the
+first administrator and is signed in to the dashboard.
+
+The setup route is an additional gate, not a replacement for the client and
+origin checks: it requires the flag AND zero human accounts AND a loopback or
+RFC1918 client AND a passing browser-origin check. A forwarded request is trusted
+only from the bundled loopback proxy, and only a single forwarded hop is
+accepted; behind a reverse proxy the client the API sees is the proxy, so setup
+answers 403. An https `Origin` is refused by design, so a TLS-proxied private
+host also uses the seed. The setup POST and the env seed share the same creation
+path, so the first human account becomes the organisation admin and the instance
+system administrator regardless of its email; a later account keeps the legacy
+rule, and the demo account is created without the flag.
+
+`FARNA_CONTROL_USERS` and `farna-control users add <email> --admin` remain the
+supported bootstrap for proxied, TLS-fronted or headless deployments. The macOS
+and Linux installers print the `/setup` path for a fresh local install, and the
+Windows finished page carries the same first-administrator note.
 
 ## Known Gaps
 
