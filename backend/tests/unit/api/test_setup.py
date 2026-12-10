@@ -207,6 +207,39 @@ class TestIsPrivateOrLoopbackHost:
         assert setup_routes.is_private_or_loopback_host(host) is False
 
 
+class TestSingleForwardedAddress:
+    @pytest.mark.parametrize("value", [None, ""], ids=["none", "empty"])
+    def test_fails_closed_on_an_absent_value(self, value: str | None) -> None:
+        # An empty/absent forwarded value is not an address; the caller fails
+        # closed. Covered directly because the header-present-but-empty case is
+        # not reachable through ``_forwarded_client_ip`` on its own.
+        assert setup_routes._single_forwarded_address(value) is None
+
+    @pytest.mark.parametrize("value", ["192.168.1.20", " 192.168.1.20 "], ids=["plain", "surrounding-space"])
+    def test_returns_the_single_hop(self, value: str) -> None:
+        assert setup_routes._single_forwarded_address(value) == "192.168.1.20"
+
+    @pytest.mark.parametrize("value", ["192.168.1.20, 10.0.0.5", "   "], ids=["chain", "blank"])
+    def test_fails_closed_on_a_chain_or_blank_entry(self, value: str) -> None:
+        assert setup_routes._single_forwarded_address(value) is None
+
+
+class TestIsAllowedOriginHost:
+    def test_rejects_a_missing_hostname(self) -> None:
+        # ``Origin`` that parses to no hostname (e.g. ``http://``) must fail
+        # closed; not reachable through ``_is_allowed_browser_request`` with a
+        # normal header, so pinned directly.
+        assert setup_routes._is_allowed_origin_host(None) is False
+
+    @pytest.mark.parametrize("hostname", ["localhost", "127.0.0.1", "10.0.0.5", "192.168.1.20"])
+    def test_accepts_localhost_and_private_literals(self, hostname: str) -> None:
+        assert setup_routes._is_allowed_origin_host(hostname) is True
+
+    @pytest.mark.parametrize("hostname", ["evil.example", "8.8.8.8"], ids=["hostname", "public-ip"])
+    def test_rejects_public_hosts(self, hostname: str) -> None:
+        assert setup_routes._is_allowed_origin_host(hostname) is False
+
+
 class TestFirstAdminHelpers:
     @pytest.mark.parametrize(
         "email",

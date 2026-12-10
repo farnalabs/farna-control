@@ -64,6 +64,7 @@ async def setup_admin_client(
         auth_rate_limit_enabled=False,
         redis_url="",
         admin_password="",
+        first_run_setup=True,
     )
 
     async def _session() -> AsyncIterator[AsyncSession]:
