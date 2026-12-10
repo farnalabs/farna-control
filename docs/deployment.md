@@ -621,8 +621,9 @@ installer downloads the latest bundle unless `VERSION` is set (its usage text:
 `VERSION=<tag>  Install a specific bundle tag (default: latest release)`). The
 `version=X.Y.Z` maps to the release tag `bundle-v<X.Y.Z>`; any other version
 shape is refused with `400` rather than silently falling back to the default
-branch. The Helm frontend configmap and `deploy/nginx/default.conf` do not yet
-carry the entry point.
+branch. The Helm frontend configmap
+(`deploy/helm/farna-control/templates/frontend-nginx-configmap.yaml`) and
+`deploy/nginx/default.conf` carry the same entry point.
 
 | Component | How it runs |
 |---|---|

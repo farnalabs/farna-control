@@ -35,6 +35,8 @@ code:
   - deploy/caddy/README.md
   - deploy/fly/nginx.conf
   - deploy/nginx/all-in-one.conf
+  - deploy/nginx/default.conf
+  - deploy/helm/farna-control/templates/frontend-nginx-configmap.yaml
   - .github/workflows/bundle-release.yml
   - .github/workflows/macos-installer.yml
   - .github/workflows/macos-staple-retry.yml
@@ -97,10 +99,15 @@ path:
 
 - the bundled Caddy config (`deploy/caddy/Caddyfile`),
 - the Fly nginx ingress (`deploy/fly/nginx.conf`), which fronts `control.farna.dev`
-  and staging, and
-- the all-in-one self-hosted image (`deploy/nginx/all-in-one.conf`).
+  and staging,
+- the all-in-one self-hosted image (`deploy/nginx/all-in-one.conf`),
+- the reference nginx config (`deploy/nginx/default.conf`), read by the RC
+  validation fuzz filter and pinned by the runtime-config architecture gate, and
+- the Helm frontend configmap
+  (`deploy/helm/farna-control/templates/frontend-nginx-configmap.yaml`), whose
+  embedded `default.conf` is a YAML block scalar.
 
-All three expose the same two forms: the installer at a stable URL, and the
+All five expose the same two forms: the installer at a stable URL, and the
 installer as it shipped in a specific release.
 
 ```bash
@@ -149,14 +156,6 @@ curl -sI https://<your-domain>/install.sh | grep -i '^location:.*/main/scripts/i
 curl -sI 'https://<your-domain>/install.sh?version=<X.Y.Z>' | grep -i '^location:.*/bundle-v<X.Y.Z>/scripts/install.sh'
 curl -s -o /dev/null -w '%{http_code}\n' 'https://<your-domain>/install.sh?version=nope'   # 400
 ```
-
-**Deployment scope:** the entry point now ships in the Fly nginx ingress
-(`deploy/fly/nginx.conf`, the surface behind `control.farna.dev`) and the
-all-in-one nginx image (`deploy/nginx/all-in-one.conf`), in addition to the
-bundled Caddy config. Two nginx surfaces still do **not** carry it and are
-tracked as known residuals: the Helm frontend configmap
-(`deploy/helm/farna-control/templates/frontend-nginx-configmap.yaml`) and
-`deploy/nginx/default.conf`.
 
 ## Behaviors
 
