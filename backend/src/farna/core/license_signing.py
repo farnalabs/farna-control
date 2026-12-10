@@ -137,7 +137,7 @@ def _resolve_term_base(
 
 
 def build_team_payload(
-    org_name: str,
+    _org_name: str,
     term_months: int = 12,
     *,
     org_id: str | None = None,
@@ -155,7 +155,9 @@ def build_team_payload(
     organisation level. When it is omitted the claim is EMPTY, which means
     instance-wide: the signer cannot know a buyer's organisation id, and an
     invented one matches no organisation, so the key would be ignored where it
-    was installed (FAR-3073). ``org_name`` is not signed into the key.
+    was installed (FAR-3073). The organisation name parameter is accepted for
+    call-site stability but is intentionally NOT signed into the key, so it is
+    named ``_org_name`` to mark that deliberate non-use.
 
     FAR-2075 renewal claims, emitted on every newly-minted key:
 

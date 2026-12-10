@@ -277,10 +277,41 @@ def split_engine_sslmode(url: str) -> tuple[str, str | bool | None]:
     return split_postgres_sslmode(url)
 
 
+def derive_database_url_with_role(url: str, role: str) -> str | None:
+    """Return *url* with its userinfo username replaced by *role*.
+
+    THE one role swap (FAR-3088). Every caller that derives a sibling role's
+    connection URL from another role's URL — the system role for the boot path
+    (:func:`derive_system_database_url`), the cluster owner for a bundled
+    restore (:func:`farna.cli.backup._derive_owner_url`) — routes through this
+    function, so the parsing rules cannot drift between them.
+
+    Everything except the username is preserved: the password (the launcher
+    composes every bundled role against one cluster with one shared password),
+    the host/port, the scheme and any query params.
+
+    Returns ``None`` when the netloc has no ``@`` separator (no userinfo), when
+    the userinfo has no password, or when the password is explicitly empty
+    (``user:@host``). There is no credential to preserve in those cases, so a
+    URL with a swapped role could never authenticate (the role bootstrap would
+    generate a different password). The caller decides whether that is "cannot
+    derive" (``""``) or "not this cluster" (``None``).
+    """
+    parts = urlsplit(url)
+    userinfo, sep, hostport = parts.netloc.rpartition("@")
+    if not sep:
+        return None
+    _user, _colon, password = userinfo.partition(":")
+    if not password:
+        return None
+    return urlunsplit(parts._replace(netloc=f"{role}:{password}@{hostport}"))
+
+
 def derive_system_database_url(runtime_url: str) -> str:
     """Derive the ``farna_control_system`` URL from the runtime DATABASE_URL.
 
-    Swaps the username to :data:`SYSTEM_ROLE`, preserving the password (so
+    Swaps the username to :data:`SYSTEM_ROLE` via
+    :func:`derive_database_url_with_role`, preserving the password (so
     ``farna.db.bootstrap_role`` can create the role with the same
     credential), the host/port, the scheme, and any query params. Returns an
     empty string when the netloc has no ``@`` separator (no userinfo), when
@@ -290,12 +321,4 @@ def derive_system_database_url(runtime_url: str) -> str:
     never match the role bootstrap would create (it seeds
     ``secrets.token_urlsafe`` when the URL carries no password).
     """
-    parts = urlsplit(runtime_url)
-    userinfo, sep, hostport = parts.netloc.rpartition("@")
-    if sep:
-        _, _, password = userinfo.partition(":")
-        if password:
-            new_userinfo = f"{SYSTEM_ROLE}:{password}"
-            parts = parts._replace(netloc=f"{new_userinfo}@{hostport}")
-            return urlunsplit(parts)
-    return ""
+    return derive_database_url_with_role(runtime_url, SYSTEM_ROLE) or ""

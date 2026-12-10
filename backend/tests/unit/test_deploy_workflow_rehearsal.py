@@ -17,6 +17,7 @@ import shlex
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import textwrap
@@ -254,15 +255,10 @@ def test_release_identity_step_passes_gh_token_to_its_gh_api_calls() -> None:
     assert step["env"]["GH_TOKEN"] == "${{ github.token }}"
 
 
-#: Caller job id -> called reusable workflow, relative to the repo root.
-_INSTALLER_CALLS = (
-    ("windows-native-artifacts", "./.github/workflows/windows-artifacts.yml"),
-    ("windows-installer", "./.github/workflows/windows-installer.yml"),
-    ("macos-installer", "./.github/workflows/macos-installer.yml"),
-)
-
 #: GitHub permission levels, weakest to strongest. ``none`` declares no access.
-_PERMISSION_RANK = {"none": 0, "read": 1, "write": 2}
+_PERMISSION_RANK: dict[str, int] = {"none": 0, "read": 1, "write": 2}
+
+_WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 
 
 def _declared_permissions(workflow: dict[str, Any]) -> dict[str, str]:
@@ -285,26 +281,70 @@ def _declared_permissions(workflow: dict[str, Any]) -> dict[str, str]:
     return {permission: level for permission, level in declared.items() if _PERMISSION_RANK[level] > 0}
 
 
-def test_release_installer_callers_grant_permissions_their_jobs_require() -> None:
-    """Every installer caller must grant >= what its called workflow declares.
+def _granted_permissions(caller_workflow: dict[str, Any], caller_job: dict[str, Any]) -> dict[str, str]:
+    """The permission ceiling a reusable-workflow caller job grants its callee.
 
-    A hardcoded expected-permissions dict only pins today's values; this parses
-    the called workflow so the gate fails if EITHER side moves out of step —
-    a caller under-granting, or a newly added job declaring a permission the
-    caller never granted (the failure a real cut/recut surfaces, not a dry-run).
+    A job-level ``permissions`` block wins; otherwise the job inherits the
+    caller workflow's workflow-level ``permissions`` block, which is exactly what
+    GitHub passes across the reusable-workflow boundary.
     """
-    workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    job_permissions = caller_job.get("permissions")
+    if job_permissions is not None:
+        return cast("dict[str, str]", job_permissions)
+    return cast("dict[str, str]", caller_workflow.get("permissions") or {})
 
-    for caller_job_id, called_relative_path in _INSTALLER_CALLS:
-        caller = workflow["jobs"][caller_job_id]
-        assert caller["uses"] == called_relative_path, f"{caller_job_id} calls an unexpected workflow"
 
+def _reusable_call_edges() -> list[tuple[str, str, str]]:
+    """Every ``uses: ./.github/workflows/...`` job-level call edge in the repo.
+
+    Derived from the workflow files on disk rather than a hardcoded pairing
+    list, so a newly added call edge - or a callee that grows its permissions -
+    is covered without editing this test. Each entry is
+    ``(caller_workflow_file, caller_job_id, called_relative_path)``.
+    """
+    calls: list[tuple[str, str, str]] = []
+    for workflow_path in sorted(_WORKFLOWS_DIR.glob("*.yml")):
+        caller_file = workflow_path.relative_to(REPO_ROOT).as_posix()
+        workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+        for job_id, job in (workflow.get("jobs") or {}).items():
+            uses = job.get("uses")
+            if isinstance(uses, str) and uses.startswith("./.github/workflows/"):
+                calls.append((caller_file, job_id, uses))
+    return calls
+
+
+def test_reusable_workflow_callers_grant_permissions_their_jobs_require() -> None:
+    """Every reusable-workflow caller job must grant >= its callee's maximum.
+
+    GitHub validates a called workflow's *declared* job permissions against the
+    caller job's grant at run-graph construction, and permissions cannot be
+    elevated across that boundary: a callee job requesting more than the caller
+    granted fails the whole run as a ``startup_failure`` with ZERO jobs and no
+    log (FAR-3108 - bundle-release.yml grew contents/id-token/attestations write
+    while its callers still granted only contents: read).
+
+    A hardcoded expected-permissions dict only pins today's values; this walks
+    EVERY call edge in the repo and parses each callee, so the gate fails if
+    EITHER side moves out of step - a caller under-granting, or a callee adding
+    a job permission the caller never granted (the failure a real cut/recut
+    surfaces, not a dry-run).
+    """
+    calls = _reusable_call_edges()
+    assert calls, "expected at least one reusable-workflow call edge in the repo"
+
+    violations: list[str] = []
+    for caller_file, caller_job_id, called_relative_path in calls:
+        caller_workflow = yaml.safe_load((REPO_ROOT / caller_file).read_text(encoding="utf-8"))
+        caller = caller_workflow["jobs"][caller_job_id]
         called = yaml.safe_load((REPO_ROOT / called_relative_path).read_text(encoding="utf-8"))
-        granted = caller.get("permissions") or {}
+        granted = _granted_permissions(caller_workflow, caller)
 
         for permission, required_level in sorted(_declared_permissions(called).items()):
-            assert permission in granted, f"{caller_job_id} does not grant '{permission}', which {called_relative_path} declares"
-            assert _PERMISSION_RANK[granted[permission]] >= _PERMISSION_RANK[required_level], f"{caller_job_id} grants '{permission}: {granted[permission]}' but {called_relative_path} declares '{permission}: {required_level}'"
+            granted_level = granted.get(permission, "none")
+            if _PERMISSION_RANK.get(granted_level, 0) < _PERMISSION_RANK[required_level]:
+                violations.append(f"{caller_file}::{caller_job_id} -> {called_relative_path} grants '{permission}: {granted_level}' but the callee declares '{permission}: {required_level}'")
+
+    assert not violations, "Permissions cannot be elevated across a reusable-workflow boundary; each caller job must grant its callee's maximum:\n" + "\n".join(violations)
 
 
 def test_release_attests_bundle_tarball_and_sbom_subjects() -> None:
@@ -2816,7 +2856,7 @@ def test_release_promote_fails_closed_without_the_release_marker_token(tmp_path:
     assert not git_log.read_text(encoding="utf-8"), "the guard must refuse before any git command runs"
 
 
-def test_release_promote_uses_a_single_protected_pr_and_exact_merged_sha() -> None:
+def test_release_promote_uses_a_single_protected_pr_and_exact_release_metadata_commit() -> None:
     script = _promote_step()["run"]
 
     assert "git push origin main" not in script
@@ -2831,18 +2871,24 @@ def test_release_promote_uses_a_single_protected_pr_and_exact_merged_sha() -> No
     assert "sleep 15" in script
     assert 'MERGED_SHA="$(jq -r \'.mergeCommit.oid // empty\' <<<"$PR_JSON")"' in script
     assert 'git fetch origin "$MERGED_SHA"' in script
-    assert 'git checkout --detach "$MERGED_SHA"' in script
+    # FAR-3090: the GA tag is created at the release-metadata commit (a direct
+    # child of the validated RC and only CHANGELOG.md different), never at the
+    # promote-PR merge commit.
+    assert 'git checkout --detach "$METADATA_SHA"' in script
+    assert 'git checkout --detach "$MERGED_SHA"' not in script
     assert 'git tag -a "$GA_TAG"' in script
     assert 'git push origin "$GA_TAG"' in script
+    assert 'git rev-parse "${METADATA_SHA}^")" != "$RC_SHA"' in script
+    assert 'git diff --name-only "$RC_SHA" "$METADATA_SHA"' in script
     release_script = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["release"]["steps"]
     release_step = next(step for step in release_script if step.get("name") == "Update CHANGELOG.md and GitHub Release for GA")
-    assert release_step["env"]["MERGED_SHA"] == "${{ steps.promote.outputs.promote_sha }}"
-    assert 'gh release edit "$GA_TAG" --target "$MERGED_SHA"' in release_step["run"]
-    assert 'gh release create "$GA_TAG" --target "$MERGED_SHA"' in release_step["run"]
+    assert release_step["env"]["GA_SHA"] == "${{ steps.promote.outputs.promote_sha }}"
+    assert 'gh release edit "$GA_TAG" --target "$GA_SHA"' in release_step["run"]
+    assert 'gh release create "$GA_TAG" --target "$GA_SHA"' in release_step["run"]
     assert "release-freeze remains active until all publication steps finish" in script
 
     assert "release-freeze" in script
-    assert "promote_sha=$MERGED_SHA" in script
+    assert "promote_sha=$METADATA_SHA" in script
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -2859,7 +2905,7 @@ def _git(cwd: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
-def _promote_harness(tmp_path: Path, *, scenario: str, ci_sha: str | None = None) -> tuple[subprocess.CompletedProcess[str], Path, str, str, dict[str, str]]:
+def _promote_harness(tmp_path: Path, *, scenario: str, ci_sha: str | None = None, main_ahead: bool = False) -> tuple[subprocess.CompletedProcess[str], Path, str, str, dict[str, str]]:
     root = tmp_path / "repo"
     origin = tmp_path / "origin.git"
     root.mkdir(parents=True)
@@ -2882,6 +2928,14 @@ def _promote_harness(tmp_path: Path, *, scenario: str, ci_sha: str | None = None
     # A real release checkout has no local release-freeze branch: the marker
     # lives only on the remote until the promote step re-establishes it.
     _git(root, "push", "origin", f"{rc_sha}:refs/heads/release-freeze")
+    if main_ahead:
+        # FAR-3090: advance origin/main past the validated RC. Promotion must
+        # still publish the validated commit, not this newer main tip.
+        (root / "after-rc.txt").write_text("merged after the RC\n", encoding="utf-8")
+        _git(root, "add", "after-rc.txt")
+        _git(root, "commit", "-m", "chore: commit that landed on main after the RC (#999)")
+        _git(root, "push", "origin", "main")
+        _git(root, "checkout", "-q", "main")
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -2909,9 +2963,22 @@ case "${1:-}" in
     case "${2:-}" in
       list)
         if [[ "$*" == *"--state open"* ]]; then
-          [[ "${SCENARIO}" == valid ]] && printf '\\n' || printf '42\\n'
+          case "${SCENARIO}" in
+            valid|merged-retry|closed-unmerged) printf '\\n' ;;
+            *) printf '42\\n' ;;
+          esac
         else
-          printf '\\n'
+          case "${SCENARIO}" in
+            merged-retry)
+              printf '[{"number":42,"state":"MERGED","mergedAt":"2026-01-01T00:00:00Z","mergeCommit":{"oid":"%s"},"headRefOid":"%s","headRefName":"release/promote-1.2.3","baseRefName":"main"}]\\n' "$SQUASH_SHA" "$(branch_sha)"
+              ;;
+            closed-unmerged)
+              printf '[{"number":42,"state":"CLOSED","mergedAt":null,"mergeCommit":null,"headRefOid":"%s","headRefName":"release/promote-1.2.3","baseRefName":"main"}]\\n' "$(branch_sha)"
+              ;;
+            *)
+              printf '[]\\n'
+              ;;
+          esac
         fi
         ;;
       view)
@@ -2942,7 +3009,7 @@ case "${1:-}" in
             '"headRefOid":"'"$current_sha"'","mergeCommit":{"oid":"'"$merged"'"}}'
         fi
         ;;
-      create) printf 'https://github.example/pull/42\\n' ;;
+      create) printf 'pr-create\\n' >> "$HARNESS_DIR/pr-create-markers"; printf 'https://github.example/pull/42\\n' ;;
     esac
     ;;
    api) branch_sha ;;
@@ -3089,6 +3156,9 @@ esac
     helm.chmod(0o755)
 
     python3 = bin_dir / "python3"
+    # Run the real generator under the interpreter executing the test, not the
+    # host's /usr/bin/python3: on macOS that is 3.9, which cannot import
+    # datetime.UTC and fails every promote scenario for an environmental reason.
     python3.write_text(
         """#!/usr/bin/env bash
 set -euo pipefail
@@ -3099,7 +3169,7 @@ git -C "$ROOT" rev-parse -q --verify refs/heads/release-freeze >/dev/null 2>&1 |
 }
 printf 'freeze-present:notes\\n' >> "$HARNESS_DIR/publication-markers"
 exec /usr/bin/python3 "$@"
-""",
+""".replace("/usr/bin/python3", shlex.quote(sys.executable)),
         encoding="utf-8",
     )
     python3.chmod(0o755)
@@ -3118,6 +3188,8 @@ exec /usr/bin/python3 "$@"
         "SCENARIO": scenario,
         "ROOT": str(root),
         "RC_SHA": rc_sha,
+        # FAR-3090: the validated target resolve-target would hand this job.
+        "TARGET_SHA": rc_sha,
         "BRANCH_SHA": rc_sha,
         "PR_SHA": rc_sha,
         "GIT_DIR": str(root / ".git"),
@@ -3146,6 +3218,15 @@ exec /usr/bin/python3 "$@"
         env["PR_SHA"] = rc_sha
     if scenario == "mismatch":
         env["PR_SHA"] = rc_sha
+    if scenario == "merged-retry":
+        # Model the squash merge a timed-out promote PR produced: a new
+        # single-parent commit on main carrying the metadata tree, so the merge
+        # commit itself is the validated tree plus CHANGELOG.md only.
+        tree = _git(root, "rev-parse", f"{env['BRANCH_SHA']}^{{tree}}")
+        squash = _git(root, "commit-tree", tree, "-p", rc_sha, "-m", "changelog: v1.2.3 (#42)")
+        _git(root, "push", "origin", f"{squash}:refs/heads/main")
+        _git(root, "update-ref", "refs/heads/main", squash)
+        env["SQUASH_SHA"] = squash
     if ci_sha is not None:
         env["CI_SHA"] = ci_sha
     (root / "scripts").mkdir()
@@ -3176,6 +3257,15 @@ exec /usr/bin/python3 "$@"
     return result, root, rc_sha, env["PR_SHA"], env
 
 
+def _promote_release_sha(root: Path) -> str:
+    """The GA commit a promote run published: the release-metadata commit.
+
+    FAR-3090: the GA tag is created at the CHANGELOG.md metadata commit (the
+    promote branch head), not at the promote-PR merge commit.
+    """
+    return _git(root, "rev-parse", "refs/remotes/origin/release/promote-1.2.3")
+
+
 def _run_release_block(
     root: Path,
     env: dict[str, str],
@@ -3189,9 +3279,10 @@ def _run_release_block(
     script = next(step["run"] for step in steps if step.get("name") == name)
     script = script.replace("${{ steps.promote.outputs.rc_tag }}", '"$RC_TAG"')
     script = script.replace("${{ steps.promote.outputs.ga_tag }}", '"$GA_TAG"')
-    script = script.replace("${{ steps.promote.outputs.promote_sha }}", '"$PROMOTE_SHA"')
+    script = script.replace("${{ steps.promote.outputs.promote_sha }}", '"$GA_SHA"')
     if omit_target:
-        script = script.replace(' --target "$MERGED_SHA"', "")
+        script = script.replace(' --target "$GA_SHA"', "")
+    release_sha = _promote_release_sha(root)
     block_env = {
         **env,
         "FAIL_PUBLICATION_BLOCK": "" if failure is None else failure,
@@ -3200,9 +3291,10 @@ def _run_release_block(
         "IMAGE_NAMESPACE": "example/repo",
         "RC_TAG": "v1.2.3-rc1",
         "GA_TAG": "v1.2.3",
-        "PROMOTE_SHA": _git(root, "rev-parse", "refs/remotes/origin/merge-result"),
+        "GA_SHA": release_sha,
+        "PROMOTE_SHA": release_sha,
         "MERGED_SHA": _git(root, "rev-parse", "refs/remotes/origin/merge-result"),
-        "EXPECTED_RELEASE_SHA": expected_release_sha or _git(root, "rev-parse", "refs/remotes/origin/merge-result"),
+        "EXPECTED_RELEASE_SHA": expected_release_sha or release_sha,
         "HARNESS_DIR": env["HARNESS_DIR"],
         "GITHUB_OUTPUT": str(root / "publication-output.txt"),
     }
@@ -3232,7 +3324,7 @@ def _run_publication_sequence(root: Path, env: dict[str, str], *, failure: str |
     workflow_steps = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["release"]["steps"]
     for block_name in block_names:
         script = next(step["run"] for step in workflow_steps if step.get("name") == block_name)
-        blocks.append(script.replace("${{ steps.promote.outputs.rc_tag }}", '"$RC_TAG"').replace("${{ steps.promote.outputs.ga_tag }}", '"$GA_TAG"').replace("${{ steps.promote.outputs.promote_sha }}", '"$PROMOTE_SHA"').replace("set -euo pipefail", "set -uo pipefail", 1))
+        blocks.append(script.replace("${{ steps.promote.outputs.rc_tag }}", '"$RC_TAG"').replace("${{ steps.promote.outputs.ga_tag }}", '"$GA_TAG"').replace("${{ steps.promote.outputs.promote_sha }}", '"$GA_SHA"').replace("set -euo pipefail", "set -uo pipefail", 1))
     recovery = _release_step("Re-establish release freeze after failed GA publication")["run"]
     lift = _freeze_lift_script()
     block_commands = [f"if bash -eo pipefail -c {shlex.quote(block)}; then :; else failure=1; fi" for block in blocks]
@@ -3255,9 +3347,10 @@ def _run_publication_sequence(root: Path, env: dict[str, str], *, failure: str |
         "IMAGE_NAMESPACE": "example/repo",
         "RC_TAG": "v1.2.3-rc1",
         "GA_TAG": "v1.2.3",
-        "PROMOTE_SHA": _git(root, "rev-parse", "refs/remotes/origin/merge-result"),
+        "GA_SHA": _promote_release_sha(root),
+        "PROMOTE_SHA": _promote_release_sha(root),
         "MERGED_SHA": _git(root, "rev-parse", "refs/remotes/origin/merge-result"),
-        "EXPECTED_RELEASE_SHA": _git(root, "rev-parse", "refs/remotes/origin/merge-result"),
+        "EXPECTED_RELEASE_SHA": _promote_release_sha(root),
         "HARNESS_DIR": env["HARNESS_DIR"],
         "GITHUB_OUTPUT": str(root / "publication-output.txt"),
     }
@@ -3277,7 +3370,7 @@ def test_release_promote_successfully_publishes_exact_tag_target_and_lifts_freez
     result, root, _rc_sha, _pr_sha, env = _promote_harness(tmp_path, scenario="valid")
     assert result.returncode == 0, result.stderr + result.stdout
     env["HARNESS_DIR"] = str(root.parent)
-    env["EXPECTED_RELEASE_SHA"] = _git(root, "rev-parse", "refs/remotes/origin/merge-result")
+    env["EXPECTED_RELEASE_SHA"] = _promote_release_sha(root)
     assert "GA tag v1.2.3 published at" in result.stdout
     assert "release-freeze remains active" in result.stdout
     markers_path = root.parent / "publication-markers"
@@ -3285,11 +3378,19 @@ def test_release_promote_successfully_publishes_exact_tag_target_and_lifts_freez
     publication = _run_publication_sequence(root, env)
     assert publication.returncode == 0, publication.stderr + publication.stdout
     markers = (Path(env["HARNESS_DIR"]) / "publication-markers").read_text(encoding="utf-8").splitlines()
-    promote_sha = _git(root, "rev-parse", "refs/remotes/origin/merge-result")
+    promote_sha = _promote_release_sha(root)
+    merge_sha = _git(root, "rev-parse", "refs/remotes/origin/merge-result")
     commands = (Path(env["HARNESS_DIR"]) / "release-metadata").read_text(encoding="utf-8")
     assert "tag=v1.2.3" in commands
     assert "title=Farna Control v1.2.3" in commands
     assert f"target={promote_sha}" in commands
+    # FAR-3090: the GA tag is the release-metadata commit, NOT the merge commit
+    # the promote PR produced. The metadata commit's only difference from the
+    # validated RC is CHANGELOG.md.
+    assert promote_sha != merge_sha
+    assert _git(root, "rev-parse", "v1.2.3^{commit}") == promote_sha
+    assert _git(root, "rev-parse", "v1.2.3^{commit}^") == _rc_sha
+    assert _git(root, "diff", "--name-only", _rc_sha, promote_sha) == "CHANGELOG.md"
     assert "## [1.2.3]" in (root.parent / "release-notes").read_text(encoding="utf-8")
     assert "Release change" in (root.parent / "release-notes").read_text(encoding="utf-8")
     assert markers.count("freeze-present:docker") >= 1
@@ -3301,21 +3402,49 @@ def test_release_promote_successfully_publishes_exact_tag_target_and_lifts_freez
     assert output_values == {
         "ga_tag": "v1.2.3",
         "rc_tag": "v1.2.3-rc1",
-        "promote_sha": _git(root, "rev-parse", "refs/remotes/origin/merge-result"),
+        "promote_sha": promote_sha,
     }
 
     assert "freeze lifted" in publication.stdout
     remote_tag_object = _git(root, "ls-remote", "origin", "refs/tags/v1.2.3").split()[0]
     remote_ga_sha = _git(root, "cat-file", "tag", remote_tag_object).splitlines()[0].split()[1]
-    assert remote_ga_sha == _git(root, "rev-parse", "v1.2.3^{commit}")
+    assert remote_ga_sha == promote_sha
     assert not _git(root, "ls-remote", "origin", "refs/heads/release-freeze")
+
+
+@pytest.mark.posix_only
+def test_release_promote_publishes_the_validated_commit_when_main_has_advanced(tmp_path: Path) -> None:
+    """FAR-3090: with origin/main ahead of the validated RC, promote still
+    targets and publishes the validated commit (plus CHANGELOG.md only).
+
+    The pre-fix workflow resolved origin/main and tagged the promote-PR merge
+    commit, so the GA tag described main's later commits - on 0.4.6 four of
+    them - and shipped a tree the RC validation never proved.
+    """
+    result, root, rc_sha, _pr_sha, _env = _promote_harness(tmp_path, scenario="valid", main_ahead=True)
+    assert result.returncode == 0, result.stderr + result.stdout
+
+    main_tip = _git(root, "rev-parse", "refs/remotes/origin/main")
+    merge_sha = _git(root, "rev-parse", "refs/remotes/origin/merge-result")
+    ga_sha = _git(root, "rev-parse", "v1.2.3^{commit}")
+    assert main_tip != rc_sha, "the harness must have advanced origin/main past the validated RC"
+    # The published commit is the validated RC plus the CHANGELOG.md metadata
+    # commit - not the advanced main and not the promote-PR merge commit.
+    assert ga_sha != main_tip
+    assert ga_sha != merge_sha
+    assert _git(root, "rev-parse", f"{ga_sha}^") == rc_sha
+    assert _git(root, "diff", "--name-only", rc_sha, ga_sha) == "CHANGELOG.md"
+
+    outputs = dict(line.split("=", 1) for line in (root / "github-output.txt").read_text(encoding="utf-8").splitlines())
+    assert outputs["promote_sha"] == ga_sha
+    assert outputs["ga_tag"] == "v1.2.3"
 
 
 @pytest.mark.posix_only
 def test_release_publication_rejects_missing_or_wrong_target(tmp_path: Path) -> None:
     result, root, _rc_sha, _pr_sha, env = _promote_harness(tmp_path, scenario="valid")
     assert result.returncode == 0, result.stderr + result.stdout
-    expected = _git(root, "rev-parse", "refs/remotes/origin/merge-result")
+    expected = _promote_release_sha(root)
     missing = _run_release_block(
         root,
         env,
@@ -3377,6 +3506,48 @@ def test_release_promote_rejects_old_ci_head(tmp_path: Path) -> None:
     output = result.stderr + result.stdout
     assert result.returncode != 0
     assert "did not succeed for exact promote PR head" in output
+
+
+@pytest.mark.posix_only
+def test_release_promote_retries_after_its_metadata_pr_merged(tmp_path: Path) -> None:
+    """FAR-3100: a re-dispatch after the metadata PR merged continues from tagging.
+
+    A promote that times out waiting for its own metadata PR leaves a MERGED PR
+    behind. The old guard treated that as a closed duplicate and refused, so a
+    validated RC could never be promoted. The retry proves the merged commit is
+    the validated tree plus CHANGELOG.md only and tags GA at it.
+    """
+    result, root, rc_sha, _pr_sha, env = _promote_harness(tmp_path, scenario="merged-retry")
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert "already merged; the metadata stage passed" in result.stdout
+
+    squash_sha = env["SQUASH_SHA"]
+    ga_sha = _git(root, "rev-parse", "v1.2.3^{commit}")
+    # The GA tag is the validated tree plus CHANGELOG.md only, created at the
+    # merged metadata commit the retry resolved - never at main's later commits.
+    assert ga_sha == squash_sha
+    assert _git(root, "rev-parse", f"{ga_sha}^") == rc_sha
+    assert _git(root, "diff", "--name-only", rc_sha, ga_sha) == "CHANGELOG.md"
+    outputs = dict(line.split("=", 1) for line in (root / "github-output.txt").read_text(encoding="utf-8").splitlines())
+    assert outputs["ga_tag"] == "v1.2.3"
+    assert outputs["promote_sha"] == ga_sha
+    # The retry never creates a duplicate PR and re-establishes the freeze at
+    # the tag it published.
+    assert not (tmp_path / "pr-create-markers").exists()
+    assert _git(root, "ls-remote", "origin", "refs/heads/release-freeze").split()[0] == ga_sha
+
+
+@pytest.mark.posix_only
+def test_release_promote_still_refuses_a_closed_unmerged_pr(tmp_path: Path) -> None:
+    """FAR-3100: a PR closed WITHOUT merging keeps the duplicate guard."""
+    result, root, _rc_sha, _pr_sha, _env = _promote_harness(tmp_path, scenario="closed-unmerged")
+    output = result.stderr + result.stdout
+    assert result.returncode != 0
+    assert "closed without merging" in output
+    assert "refusing to create a duplicate" in output
+    # Nothing was tagged.
+    assert not _git(root, "tag", "--list", "v1.2.3")
+    assert not _git(root, "ls-remote", "origin", "refs/tags/v1.2.3")
 
 
 @pytest.mark.posix_only
@@ -3472,8 +3643,8 @@ def test_release_promote_has_no_bypass_or_silent_fallback() -> None:
     assert "closed PR" in script
     assert "closed without merging" in script
     assert "Timed out waiting for promote PR" in script
-    assert 'if [ "$(git rev-parse HEAD)" != "$MERGED_SHA" ]; then' in script
-    assert 'if [ "$TAG_SHA" != "$MERGED_SHA" ]; then' in script
+    assert 'if [ "$(git rev-parse HEAD)" != "$METADATA_SHA" ]; then' in script
+    assert 'if [ "$TAG_SHA" != "$METADATA_SHA" ]; then' in script
 
 
 def test_release_promote_wait_budget_fits_release_job_timeout() -> None:
@@ -5661,3 +5832,285 @@ def test_early_freeze_finalizer_leaves_a_freeze_it_did_not_create(tmp_path: Path
     assert "is not the commit this run froze" in result.stdout
     freeze = _git(repo, "ls-remote", "origin", "refs/heads/release-freeze")
     assert freeze.split()[0] == first_sha, "a freeze this run did not record must be left alone"
+
+
+# ---------------------------------------------------------------------------
+# FAR-3105: the documented post-hoc bundle recovery is executed, not just read.
+# A recovery command ships only when a test runs it (see the 2026-11-23 lesson).
+# ---------------------------------------------------------------------------
+BUNDLE_STATE_SCRIPT = REPO_ROOT / "scripts" / "bundle_release_state.py"
+BUNDLE_RECOVERY_SCRIPT = REPO_ROOT / "scripts" / "publish_bundle_release.py"
+
+_RUNNER_DIGEST = "sha256:" + "a1" * 32
+_RUNNER_IMAGE_REF = f"ghcr.io/farnalabs/farna-control/runner-opencode@{_RUNNER_DIGEST}"
+
+
+def _write_stub(path: Path, body: str) -> None:
+    path.write_text("#!/bin/sh\nset -eu\n" + body, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def _stub_toolchain(tmp_path: Path) -> tuple[Path, Path]:
+    """A PATH with stubbed git/gh/docker; returns (bin dir, gh call log)."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "gh-calls.log"
+    calls.write_text("", encoding="utf-8")
+
+    _write_stub(
+        bin_dir / "git",
+        'if [ "$1" = "ls-remote" ]; then\n'
+        "  printf '%s\\t%s\\n' " + "b" * 40 + " refs/tags/v0.4.7\n"
+        "  printf '%s\\t%s\\n' " + "c" * 40 + " refs/tags/v0.4.7-rc1\n"
+        "  printf '%s\\t%s\\n' " + "d" * 40 + " refs/tags/v0.4.7-rc2\n"
+        "  printf '%s\\t%s\\n' " + "e" * 40 + " refs/tags/v0.4.6\n"
+        "  exit 0\n"
+        "fi\n"
+        'echo "unexpected git invocation: $*" >&2; exit 2\n',
+    )
+    _write_stub(
+        bin_dir / "docker",
+        f'printf \'"%s"\\n\' "{_RUNNER_DIGEST}"\n',
+    )
+    _write_stub(
+        bin_dir / "gh",
+        'printf "%s\\n" "$*" >> "$GH_CALLS"\n'
+        'cmd="$1"; shift\n'
+        'case "$cmd" in\n'
+        "  api)\n"
+        '    if [ "${GH_RELEASE_STATE:-absent}" = "exists" ]; then exit 0; fi\n'
+        '    if [ "${GH_RELEASE_STATE:-absent}" = "unknown" ]; then echo "gh: HTTP 500" >&2; exit 1; fi\n'
+        '    echo "gh: Not Found (HTTP 404)" >&2; exit 1\n'
+        "    ;;\n"
+        "  release)\n"
+        '    dir=""; prev=""\n'
+        '    for arg in "$@"; do\n'
+        '      [ "$prev" = "--dir" ] && dir="$arg"\n'
+        '      prev="$arg"\n'
+        "    done\n"
+        '    cp "$GH_FIXTURES"/* "$dir"/\n'
+        "    ;;\n"
+        "  attestation) exit 0 ;;\n"
+        "  workflow) exit 0 ;;\n"
+        "  *) exit 0 ;;\n"
+        "esac\n",
+    )
+    return bin_dir, calls
+
+
+def _env_with_stubs(bin_dir: Path, calls: Path) -> dict[str, str]:
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    env["GH_CALLS"] = str(calls)
+    return env
+
+
+def _write_bundle_release_fixtures(tmp_path: Path, version: str = "0.4.7") -> tuple[Path, str]:
+    """Build a published-bundle asset set with a REAL ed25519-signed manifest.
+
+    The manifest is signed by TEST key material under the trust store's CURRENT
+    key id, so the CLI's real verification path (read the ``.sig``, verify the
+    ed25519 signature, assert it is the current key id) is genuinely exercised.
+    The id comes from ``manifest._KEY_ID_CURRENT`` rather than a literal, so the
+    brand gate sees no new occurrence.
+    """
+    from farna.launcher import manifest as manifest_module
+
+    fixtures = tmp_path / "fixtures"
+    fixtures.mkdir()
+    tarball_name = f"farna-control-{version}-linux-amd64.tar.gz"
+    payload = b"bundle-bytes\n"
+    (fixtures / tarball_name).write_bytes(payload)
+    digest = hashlib.sha256(payload).hexdigest()
+    (fixtures / "SHA256SUMS").write_text(f"{digest}  {tarball_name}\n", encoding="utf-8")
+    manifest_body = {
+        "manifest_version": manifest_module.MANIFEST_SCHEMA_VERSION,
+        "release": f"bundle-v{version}",
+        "platform": "linux-amd64",
+        "generated_at": "c" * 40,
+        "components": {"python": "3.12"},
+        "artifacts": [{"name": tarball_name, "sha256": digest, "version": version}],
+    }
+    manifest_payload = json.dumps(manifest_body, indent=2, sort_keys=True).encode("utf-8")
+    signature = manifest_module.sign_release_bytes(
+        manifest_payload,
+        key_id=manifest_module._KEY_ID_CURRENT,
+        private_key_hex=_BUNDLE_TEST_SIGNING_KEY_HEX,
+    )
+    (fixtures / "RELEASE_MANIFEST.json").write_bytes(manifest_payload)
+    (fixtures / "RELEASE_MANIFEST.json.sig").write_text(json.dumps(signature), encoding="utf-8")
+    return fixtures, tarball_name
+
+
+#: Test-only ed25519 keypair (private hex ships in tests only) whose PUBLIC half
+#: is injected as the trust store the recovery test verifies against. It is an
+#: independent test pair, never the shipped production key.
+_BUNDLE_TEST_SIGNING_KEY_HEX = "101acdeda0cd35fdb51f4dae6eff9838b2d07c97641e41a09deb72a2a1a2254d"
+_BUNDLE_TEST_PUBLIC_KEY_HEX = "f2c4702958fb649e4114bec4c895b0ff908b0f463669b4cc1c50d42bf01ff734"
+
+
+def _bundle_test_trust_store() -> dict[str, Any]:
+    """The injected trust store keyed by the CURRENT id over the test keypair."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    from farna.launcher import manifest as manifest_module
+
+    return {manifest_module._KEY_ID_CURRENT: Ed25519PublicKey.from_public_bytes(bytes.fromhex(_BUNDLE_TEST_PUBLIC_KEY_HEX))}
+
+
+def _import_recovery_module() -> Any:
+    """Import ``scripts.publish_bundle_release`` for an in-process (trust-store-injecting) test."""
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    import scripts.publish_bundle_release as recovery
+
+    return recovery
+
+
+def _recording_run(calls: list[list[str]], *, release_exists: bool, fixtures: Path) -> Any:
+    """A ``run`` stub that answers the git/gh calls ``publish`` makes."""
+
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(list(command))
+        if command[:3] == ["git", "ls-remote", "--tags"]:
+            tags = (("b" * 40, "v0.4.7"), ("c" * 40, "v0.4.7-rc1"), ("d" * 40, "v0.4.7-rc2"), ("e" * 40, "v0.4.6"))
+            stdout = "".join(f"{sha}\trefs/tags/{tag}\n" for sha, tag in tags)
+            return subprocess.CompletedProcess(command, 0, stdout, "")
+        if command[:2] == ["gh", "api"]:
+            if release_exists:
+                return subprocess.CompletedProcess(command, 0, "", "")
+            return subprocess.CompletedProcess(command, 1, "", "gh: Not Found (HTTP 404)")
+        if command[:3] == ["gh", "release", "download"]:
+            dest = Path(command[command.index("--dir") + 1])
+            for item in fixtures.iterdir():
+                shutil.copy(item, dest / item.name)
+            return subprocess.CompletedProcess(command, 0, "", "")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    return run
+
+
+def test_bundle_recovery_resolves_the_promoted_rc_and_ga_refs(tmp_path: Path) -> None:
+    bin_dir, calls = _stub_toolchain(tmp_path)
+    env = _env_with_stubs(bin_dir, calls)
+
+    result = subprocess.run(  # noqa: S603 - test-owned stub PATH and repository-owned script
+        [sys.executable, str(BUNDLE_RECOVERY_SCRIPT), "--version", "0.4.7", "--dry-run"],
+        check=False,
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "GA tag:           v0.4.7" in result.stdout
+    assert "validated RC tag: v0.4.7-rc2" in result.stdout
+    assert "build ref:        v0.4.7-rc2" in result.stdout
+    assert f"runner image:     {_RUNNER_IMAGE_REF}" in result.stdout
+    assert "-f version=0.4.7" in result.stdout
+    assert "-f rc_tag=v0.4.7-rc2" in result.stdout
+    assert "-f ref=v0.4.7-rc2" in result.stdout
+    assert "-f require_runner_image_pin=true" in result.stdout
+    assert "-f publish_release=true" in result.stdout
+
+
+def test_bundle_recovery_verifies_an_existing_release_without_dispatching_a_rebuild(tmp_path: Path) -> None:
+    recovery = _import_recovery_module()
+    fixtures, _ = _write_bundle_release_fixtures(tmp_path)
+    calls: list[list[str]] = []
+
+    result = recovery.publish(
+        "0.4.7",
+        repo="farnalabs/farna-control",
+        workflow_ref="main",
+        rc_tag=None,
+        ref=None,
+        runner_image_ref=None,
+        dry_run=False,
+        wait=False,
+        run=_recording_run(calls, release_exists=True, fixtures=fixtures),
+        trust_store=_bundle_test_trust_store(),
+    )
+
+    assert result == 0
+    assert not any(call[:2] == ["gh", "workflow"] for call in calls), "an existing release must never be rebuilt or re-dispatched"
+    assert any(call[:2] == ["gh", "attestation"] for call in calls)
+
+
+def test_bundle_recovery_rejects_a_manifest_whose_signature_does_not_match(tmp_path: Path) -> None:
+    """A valid-but-unsigned edit must be refused: proves the signature is checked.
+
+    Without signature verification the tampered body (same release and artifact
+    digest, only ``generated_at`` changed) would pass, so this test fails if the
+    trust-store verification is ever dropped.
+    """
+    recovery = _import_recovery_module()
+    fixtures, _ = _write_bundle_release_fixtures(tmp_path)
+    tampered = json.loads((fixtures / "RELEASE_MANIFEST.json").read_text(encoding="utf-8"))
+    tampered["generated_at"] = "e" * 40
+    (fixtures / "RELEASE_MANIFEST.json").write_text(json.dumps(tampered, indent=2, sort_keys=True), encoding="utf-8")
+
+    with pytest.raises(recovery.BundleStateError, match="does not verify"):
+        recovery.publish(
+            "0.4.7",
+            repo="farnalabs/farna-control",
+            workflow_ref="main",
+            rc_tag=None,
+            ref=None,
+            runner_image_ref=None,
+            dry_run=False,
+            wait=False,
+            run=_recording_run([], release_exists=True, fixtures=fixtures),
+            trust_store=_bundle_test_trust_store(),
+        )
+
+
+@pytest.mark.posix_only
+def test_bundle_recovery_dispatches_when_the_release_is_absent(tmp_path: Path) -> None:
+    bin_dir, calls = _stub_toolchain(tmp_path)
+    env = _env_with_stubs(bin_dir, calls)
+    env["GH_RELEASE_STATE"] = "absent"
+
+    result = subprocess.run(  # noqa: S603 - test-owned stub PATH and repository-owned script
+        [sys.executable, str(BUNDLE_RECOVERY_SCRIPT), "--version", "0.4.7"],
+        check=False,
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+    assert result.returncode == 0, result.stderr
+    invocation = calls.read_text(encoding="utf-8")
+    assert "workflow run bundle-release.yml" in invocation
+    assert "version=0.4.7" in invocation
+    assert "rc_tag=v0.4.7-rc2" in invocation
+    assert "publish_release=true" in invocation
+
+
+@pytest.mark.posix_only
+def test_bundle_release_state_detection_is_fail_closed(tmp_path: Path) -> None:
+    bin_dir, calls = _stub_toolchain(tmp_path)
+    base_env = _env_with_stubs(bin_dir, calls)
+    command = [sys.executable, str(BUNDLE_STATE_SCRIPT), "detect", "--repo", "farnalabs/farna-control", "--version", "0.4.7"]
+
+    exists_env = dict(base_env)
+    exists_env["GH_RELEASE_STATE"] = "exists"
+    exists = subprocess.run(command, check=False, cwd=REPO_ROOT, env=exists_env, capture_output=True, text=True, timeout=300)  # noqa: S603
+    assert exists.returncode == 0
+    assert exists.stdout.strip() == "exists=true"
+
+    absent_env = dict(base_env)
+    absent_env["GH_RELEASE_STATE"] = "absent"
+    absent = subprocess.run(command, check=False, cwd=REPO_ROOT, env=absent_env, capture_output=True, text=True, timeout=300)  # noqa: S603
+    assert absent.returncode == 0
+    assert absent.stdout.strip() == "exists=false"
+
+    unknown_env = dict(base_env)
+    unknown_env["GH_RELEASE_STATE"] = "unknown"
+    unknown = subprocess.run(command, check=False, cwd=REPO_ROOT, env=unknown_env, capture_output=True, text=True, timeout=300)  # noqa: S603
+    assert unknown.returncode != 0
+    assert "could not determine the bundle release state" in unknown.stderr

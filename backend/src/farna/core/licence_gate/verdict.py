@@ -163,7 +163,12 @@ class GateVerdict:
 def _classify(dependency: Dependency, policy: LicencePolicy) -> Finding:
     licence = dependency.licence.strip()
     forbidden = bool(licence) and policy.is_forbidden(licence)
-    severity = "critical" if forbidden else policy.severity_for(licence) if licence else policy.unknown_licence_severity
+    if forbidden:
+        severity = "critical"
+    elif licence:
+        severity = policy.severity_for(licence)
+    else:
+        severity = policy.unknown_licence_severity
     if forbidden:
         rule = RULE_FORBIDDEN
     elif severity in policy.blocking_severities:

@@ -114,9 +114,11 @@ _RETENTION_MAX_AGE_DAYS = 90
 _RETENTION_AUDIT_LOG_KEY = "saq.retention_cleanup.audit_failed"
 
 
-# Web UI bind (F8): fly ssh only.
-_SYSTEM_WEB_HOST = "127.0.0.1"
-_SYSTEM_WEB_PORT = 8081
+# Web UI bind (F8): fly ssh only. The address is single-sourced from
+# ``launcher.policy`` (FAR-3095): the stop/upgrade teardown and the pre-start
+# guard must agree with the worker on exactly which port has to be free.
+_SYSTEM_WEB_HOST = policy.SYSTEM_WORKER_HEALTH_HOST
+_SYSTEM_WEB_PORT = policy.SYSTEM_WORKER_HEALTH_PORT
 
 
 class SystemWorkerBindError(RuntimeError):

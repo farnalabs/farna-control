@@ -4211,7 +4211,7 @@ function applyGeneratedLayoutIfUnplaced(): void {
 }
 
 /** Explicit Arrange graph: replace the arrangement and restore generated ownership. */
-async function arrangeGraph(): Promise<void> {
+function arrangeGraph(): void {
   if (graphReadOnly.value || rawNodes.value.length === 0) return
   // Capture the pre-Arrange generated layout and provenance for incremental undo
   const preArrangeGeneratedLayout = { ...lastGeneratedLayout.value }
@@ -4845,7 +4845,7 @@ function runCanvasCommand(commandId: string): void {
       startKeyboardConnect()
       break
     case 'arrange':
-      void arrangeGraph()
+      arrangeGraph()
       announceCanvas(t('views.PipelineEditorView.canvas_arranged'))
       break
     case 'fit':

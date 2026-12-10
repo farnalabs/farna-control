@@ -508,7 +508,7 @@ async function loadTierMappingBackends(): Promise<void> {
  */
 async function openTierMapping(install: CollectionInstall): Promise<void> {
   tierMappingInstallId.value = install.install_id
-  tierMappingDraft.value = { ...(installMapping(install) ?? {}) }
+  tierMappingDraft.value = { ...installMapping(install) }
   tierMappingError.value = null
   tierMappingSaved.value = false
   tierMappingOpen.value = true

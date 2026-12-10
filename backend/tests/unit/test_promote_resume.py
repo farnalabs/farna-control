@@ -2,10 +2,9 @@
 
 ``promote`` pushes the GA tag ``v<X.Y.Z>`` before the rest of the GA publication
 chain runs. A failure after that point cannot be completed by re-dispatching a
-plain promote: safety 2 refuses because the tag exists, and safety 4 requires
-``origin/main`` to equal the RC commit, which is false once the promote PR has
-squash-merged. This suite pins the explicit ``resume`` input and the two code
-paths it adds:
+plain promote: safety 2 refuses because the tag exists, and once the promote PR
+has merged the release metadata has moved on. This suite pins the explicit
+``resume`` input and the two code paths it adds:
 
 * the ``resolve-target`` resume branch that resolves the release target from the
   frozen GA tag instead of ``origin/main``; and

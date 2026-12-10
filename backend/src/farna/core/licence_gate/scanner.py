@@ -37,7 +37,12 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-_REQUIREMENT_NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?\s*(.*)$")
+#: Possessive quantifiers keep this a single pass over each requirement line:
+#: every quantified run here ends on a character its next token cannot consume
+#: (whitespace before an alphanumeric name, a name before ``[``/whitespace, an
+#: extra block before ``]``), so giving characters back is never needed and the
+#: expression cannot backtrack super-linearly (python:S8786).
+_REQUIREMENT_NAME = re.compile(r"^\s*+([A-Za-z0-9][A-Za-z0-9._-]*+)(?:\[[^\]]*+\])?\s*+(.*)$")
 
 #: The canonical inventory filename and its US-spelling alias.
 _LICENCE_INVENTORY_FILENAME = "licence-inventory.json"

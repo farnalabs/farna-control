@@ -28,6 +28,13 @@ and this project adheres to
      file did not exist before then, and no historical entries are
      backfilled. -->
 
+## [0.4.7] — 2026-12-09
+
+### Fixes
+- [#4088](https://github.com/farnalabs/farna-control/pull/4088) — fix(FAR-3088): resolve the backup database URL from the data dir
+
+_Plus 2 internal changes and fixes._
+
 ## [0.4.6] — 2026-12-09
 
 ### Fixes

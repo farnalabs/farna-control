@@ -125,11 +125,10 @@ def licence_alternatives(raw: str) -> tuple[str, ...]:
     arm).
     """
     normalised = normalise_licence(raw)
-    if not normalised:
-        return ()
-    if " OR " in f" {normalised} ":
-        return tuple(part.strip() for part in normalised.split(" OR "))
-    return (normalised,)
+    alternatives: tuple[str, ...] = ()
+    if normalised:
+        alternatives = tuple(part.strip() for part in normalised.split(" OR ")) if " OR " in f" {normalised} " else (normalised,)
+    return alternatives
 
 
 @dataclass(frozen=True)

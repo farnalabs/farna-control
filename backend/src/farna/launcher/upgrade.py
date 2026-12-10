@@ -55,7 +55,19 @@ from farna.launcher.env_safety import scrub_os_environment
 from farna.launcher.initdb import _binary
 from farna.launcher.manifest import ManifestSecurityError, ReleaseManifest
 from farna.launcher.platform import binary_name
-from farna.launcher.supervisor import _read_lock_holder
+from farna.launcher.supervisor import (
+    RUNTIME_FILENAME,
+    _identity_is_current,
+    _lock_is_free,
+    _read_lock_holder,
+    held_system_port_message,
+    snapshot_launcher_children,
+    system_worker_port,
+    wait_for_system_port_free,
+)
+from farna.launcher.supervisor import (
+    _pid_alive as _pid_alive,  # noqa: PLC0414 - explicit re-export (farna.cli.backup imports it from here)
+)
 
 _log = logging.getLogger(__name__)
 
@@ -169,11 +181,11 @@ class SnapshotRef:
 # the installer's printed command keep working unchanged.
 PreUpgradeSnapshot = SnapshotRef
 
-
-def _pid_alive(pid: int) -> bool:
-    # /proc exists only on Linux (P1a); elsewhere the holder reads as gone,
-    # and the Windows branch of the caller refuses before reaching here.
-    return Path(f"/proc/{pid}").exists()
+# ``_pid_alive`` is the ONE zombie-aware liveness predicate, imported from the
+# supervisor (FAR-3095). A local copy that only checked the /proc entry's
+# existence counted a ZOMBIE as alive, so a stop/upgrade that SIGKILLed a
+# wedged (or already-exited) launcher could still see it "alive", refuse the
+# destructive step, and skip reaping its children.
 
 
 def assert_not_held(data_dir: Path) -> None:
@@ -1907,21 +1919,57 @@ def stop_running_stack(data_dir: Path, *, unit_file: Path | None = None) -> None
     foreground holder), then the SIGTERM via the supervisor's stop;
     refuses with the holder PID when the stack is STILL live afterwards.
 
+    One teardown with ``farna-control stop`` (FAR-3095): the supervisor's
+    ``request_stop`` owns the identity-checked signal, the SIGKILL escalation
+    for a launcher that ignores SIGTERM, and the descendant reaping. The
+    recorded children are snapshotted HERE, while the launcher is still alive,
+    because the service-unit stop below kills it first — after which the
+    children are reparented and ownership can no longer be proven, so they
+    would be left running (the old system worker still holding its port was
+    exactly the post-upgrade failure).
+
     A systemctl-stop timeout is handled (logged loudly, never a traceback):
-    the supervisor's own request_stop still runs, and any residual holder
-    produces the refusal path below.
+    the supervisor's own request_stop still runs. A residual live holder, a
+    still-held data-dir lock, a captured child that survived, and a system
+    worker port that is STILL held each refuse loudly — the destructive swap
+    and the new boot must never run over a stack that did not actually stop.
     """
     from farna.launcher import service as service_module
     from farna.launcher.supervisor import request_stop
 
+    lock_path = data_dir.parent / (data_dir.name + ".lock")
+    holder_before = _read_lock_holder(lock_path)
+    was_running = holder_before is not None and _pid_alive(holder_before.pid)
+    captured = snapshot_launcher_children(data_dir) if was_running else []
     unit_path = unit_file if unit_file is not None else service_module.default_unit_path()
     if unit_path.is_file():
         _stop_service(unit_path)
-    request_stop(data_dir)
-    holder = _read_lock_holder(data_dir.parent / (data_dir.name + ".lock"))
+    # Hand the live-launcher snapshot in; when none was taken, let request_stop
+    # take its own (it only does so under a verified live holder).
+    request_stop(data_dir, children=captured if was_running else None)
+    # Verify the RESULT rather than the supervisor's printed outcome: the flock
+    # is the ground truth for "the launcher is gone", and the captured
+    # identities prove a child died. Either failure refuses the destructive
+    # phase (FAR-3095).
+    holder = _read_lock_holder(lock_path)
     if holder is not None and _pid_alive(holder.pid):
         _restart_unit_best_effort(why="post-stop abort: restoring the stopped service")
         raise UpgradeError(f"Refusing: the data dir {data_dir} is STILL locked by a live launcher (holder PID {holder.pid}) - stop it first: farna-control stop")
+    if not _lock_is_free(lock_path):
+        _restart_unit_best_effort(why="post-stop abort: the stack did not stop cleanly")
+        raise UpgradeError(f"Refusing: the data dir {data_dir} is still LOCKED after `farna-control stop` and the holder could not be identified - nothing was swapped or rebooted. Inspect the lock ({lock_path}) and retry (the snapshot survives; pass --skip-backup on the re-run).")
+    survivors = [identity for identity in captured if _identity_is_current(identity)]
+    if survivors:
+        _restart_unit_best_effort(why="post-stop abort: the stack did not stop cleanly")
+        listed = ", ".join(f"PID {identity.pid}" for identity in survivors)
+        raise UpgradeError(
+            f"Refusing: `farna-control stop` left supervised process(es) running for {data_dir} ({listed}), so the next stack's system worker would collide with them. Nothing was swapped or rebooted; stop them and re-run the upgrade (the snapshot survives; pass --skip-backup on the re-run)."
+        )
+    if was_running or captured or (data_dir / RUNTIME_FILENAME).is_file():
+        held = wait_for_system_port_free(port=system_worker_port())
+        if held is not None:
+            _restart_unit_best_effort(why="post-stop abort: the system worker port is still held")
+            raise UpgradeError(held_system_port_message(held))
 
 
 def _restart_unit_best_effort(*, why: str) -> None:

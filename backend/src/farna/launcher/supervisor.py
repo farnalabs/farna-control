@@ -138,6 +138,7 @@ from typing import IO, Any, Protocol, Self
 from farna.launcher import policy
 from farna.launcher.initdb import _sweep_stale_tmp_dirs
 from farna.launcher.platform import binary_name, supports_posix_file_locking, supports_posix_process_groups
+from farna.launcher.port_holder import PortHolder, describe_port_holder, find_port_holder, loopback_port_is_free
 from farna.launcher.state import STATE_FILENAME
 
 _log = logging.getLogger(__name__)
@@ -219,6 +220,7 @@ __all__ = [
     "CrashRecord",
     "DataDirLock",
     "DataDirLockError",
+    "HeldSystemPort",
     "LauncherError",
     "ProbeOutcome",
     "RestoreWindowState",
@@ -231,6 +233,7 @@ __all__ = [
     "clear_degraded_record",
     "clear_restore_window_pidfile",
     "collect_status",
+    "held_system_port_message",
     "inspect_restore_window_postmaster",
     "knobs_from_env",
     "launcher_is_running",
@@ -245,6 +248,10 @@ __all__ = [
     "reconcile_orphans",
     "request_stop",
     "rotate_log",
+    "snapshot_launcher_children",
+    "system_port_held",
+    "system_worker_port",
+    "wait_for_system_port_free",
     "write_degraded_record",
     "write_restore_window_pidfile",
     "write_runtime_manifest",
@@ -925,6 +932,24 @@ def _await_lock_release(lock_path: Path, pid: int, timeout: float) -> int:
     return 1
 
 
+def _escalate_holder(holder: LockHolder, lock_path: Path) -> int:
+    """SIGKILL a VERIFIED launcher that ignored the ordered-stop grace.
+
+    A launcher that does not act on SIGTERM (observed: a stop that printed
+    ``stop.unconfirmed`` for the full window while every child stayed up, and
+    the stack only died after SIGKILL) would otherwise leave the whole stack
+    running. Only a holder whose start-time identity STILL matches is
+    signalled — a recycled PID, or a legacy record with no identity token, is
+    never SIGKILLed. Returns 0 once the lock clears, else 1.
+    """
+    identity = ProcessIdentity(pid=holder.pid, starttime=holder.starttime)
+    if not _identity_is_current(identity):
+        return 0 if _lock_is_free(lock_path) else 1
+    _log.warning("stop.escalating pid=%s signal=SIGKILL", holder.pid)
+    _kill_quietly(holder.pid)
+    return _await_lock_release(lock_path, holder.pid, STOP_ESCALATION_TIMEOUT_SECONDS)
+
+
 @dataclass(frozen=True)
 class ProcessIdentity:
     """A PID plus its start-time identity token (None = identity unreadable).
@@ -954,6 +979,113 @@ STOP_CHILD_REAP_TIMEOUT_SECONDS = 15.0
 # cover the scheduler's wake-up.
 _STOP_CHILD_KILL_SETTLE_SECONDS = 2.0
 _STOP_CHILD_POLL_SECONDS = 0.2
+# A launcher that ignored the ordered-stop grace is SIGKILLed (identity-checked:
+# only a VERIFIED holder — PID + start time — is ever signalled). SIGKILL is
+# immediate, so this only has to cover the kernel releasing the flock and the
+# process becoming a reapable zombie.
+STOP_ESCALATION_TIMEOUT_SECONDS = 5.0
+# How long a stop waits for the system worker's health port to be FREE after
+# the children are reaped (FAR-3095). A just-killed listener releases its
+# socket within milliseconds; the window is bounded so a survivor fails loudly
+# rather than hanging the stop.
+STOP_PORT_FREE_TIMEOUT_SECONDS = 15.0
+STOP_PORT_POLL_SECONDS = 0.2
+
+
+def system_worker_port() -> int:
+    """The port the SAQ system worker binds (the single source is policy)."""
+    return policy.SYSTEM_WORKER_HEALTH_PORT
+
+
+@dataclass(frozen=True)
+class HeldSystemPort:
+    """The system worker's health port is in use (``holder`` may be unknown).
+
+    ``holder is None`` means the port is bound but the owning process could not
+    be identified on this host — the port is still NOT usable, so the caller
+    must fail loudly either way; naming the PID is what makes it actionable.
+    """
+
+    port: int
+    holder: PortHolder | None
+
+
+def system_port_held(port: int | None = None) -> HeldSystemPort | None:
+    """The held system-worker port right now, or None when it is free.
+
+    The bind probe is authoritative (it asks the kernel what the worker's own
+    bind asks); the holder lookup only names the culprit.
+    """
+    resolved = system_worker_port() if port is None else port
+    if loopback_port_is_free(resolved):
+        return None
+    return HeldSystemPort(port=resolved, holder=find_port_holder(resolved))
+
+
+def wait_for_system_port_free(
+    *,
+    port: int | None = None,
+    timeout: float | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> HeldSystemPort | None:
+    """Wait up to *timeout* for the system worker's port to be free.
+
+    Returns None when it became free, or a :class:`HeldSystemPort` naming the
+    holder when it is STILL held at the deadline. A held port is
+    non-transient: the next stack's system worker would exit immediately, so
+    the caller must fail loudly instead of reporting a clean stop/start.
+    """
+    resolved = system_worker_port() if port is None else port
+    wait_seconds = STOP_PORT_FREE_TIMEOUT_SECONDS if timeout is None else timeout
+    deadline = time.monotonic() + wait_seconds
+    while not loopback_port_is_free(resolved):
+        if time.monotonic() >= deadline:
+            return HeldSystemPort(port=resolved, holder=find_port_holder(resolved))
+        sleep(STOP_PORT_POLL_SECONDS)
+    return None
+
+
+def _held_system_port_detail(held: HeldSystemPort) -> str:
+    """What the held-port message says about the holder (named, or unknown)."""
+    if held.holder is not None:
+        return f"is still held by {describe_port_holder(held.holder)}."
+    return f"is still held and the holder could not be identified on this host; find it with `lsof -nP -iTCP:{held.port} -sTCP:LISTEN` (macOS) or `ss -ltnp 'sport = :{held.port}'` (Linux)."
+
+
+def held_system_port_message(held: HeldSystemPort, *, context: str = "stop") -> str:
+    """The loud, actionable text for a system port that is still held.
+
+    *context* is ``"stop"`` or ``"start"`` so the sentence names the action the
+    operator just took. The holder PID is named when it could be determined;
+    when it could not, the message says so and gives the lookup command —
+    never a false "a port is busy" with no way forward.
+    """
+    address = f"{policy.SYSTEM_WORKER_HEALTH_HOST}:{held.port}"
+    detail = _held_system_port_detail(held)
+    if context == "start":
+        lead = "Farna Control cannot start: the SAQ system worker health port"
+        tail = "A second system worker would exit immediately, so nothing was started. Stop the holder and retry."
+    else:
+        lead = "Farna Control did NOT stop cleanly: the SAQ system worker health port"
+        tail = "The next stack cannot start while that port is held, so this stop is not reported as complete. Stop the holder and re-run `farna-control stop`."
+    return f"{lead} {address} {detail} {tail}"
+
+
+def snapshot_launcher_children(data_dir: Path) -> list[ProcessIdentity]:
+    """Snapshot the live launcher's recorded children BEFORE any signal.
+
+    The upgrade path stops a systemd/launchd unit FIRST, and that stop kills
+    the launcher — after which the child is reparented and its ownership can no
+    longer be proven, so a snapshot taken later would refuse to reap it and
+    leave the system worker holding its port (FAR-3095). Taking the snapshot
+    while the launcher is still live keeps the parent-link identity check that
+    makes the later kill safe. Returns [] when no verified live launcher holds
+    the data dir.
+    """
+    holder = _read_lock_holder(data_dir.parent / (data_dir.name + LOCK_SUFFIX))
+    if holder is None or not _pid_alive(holder.pid):
+        return []
+    return _stop_child_snapshot(data_dir, launcher_pid=holder.pid)
 
 
 def _stop_child_snapshot(data_dir: Path, *, launcher_pid: int) -> list[ProcessIdentity]:
@@ -1051,6 +1183,7 @@ def request_stop(
     timeout: float = STOP_CONFIRM_TIMEOUT_SECONDS,
     child_timeout: float = STOP_CHILD_REAP_TIMEOUT_SECONDS,
     sleep: Callable[[float], None] = time.sleep,
+    children: list[ProcessIdentity] | None = None,
 ) -> int:
     """Ask the launcher holding *data_dir* to stop (the ``farna-control stop`` path).
 
@@ -1061,16 +1194,25 @@ def request_stop(
     launcher stopped (or no live holder exists), 1 when it could not be
     confirmed stopped.
 
+    A launcher that ignores SIGTERM for the whole confirmation window is
+    SIGKILLed (identity-checked) and awaited once more, so a wedged stack
+    cannot survive a stop with every child still up (FAR-3095).
+
     "Stopped" also requires the supervised children to be GONE (FAR-3069): the
     runtime manifest is snapshotted before the signal, and any recorded child
     still alive after the lock clears is reaped and, failing that, reported on
     stderr with its PID and a non-zero exit — never a "stopped" message over an
     orphan that still holds the system worker's health port.
+
+    *children* lets a caller that must stop a service unit FIRST hand in a
+    snapshot taken while the launcher was still alive (:func:`snapshot_launcher_children`):
+    the unit stop reparents the children, after which their ownership can no
+    longer be proven and they would be left running (FAR-3095).
     """
     if not supports_posix_file_locking():
         raise LauncherError("farna-control stop requires a Windows service-control implementation and installer validation (FAR-2229); refusing to signal an unverified Windows launcher")
     lock_path = data_dir.parent / (data_dir.name + LOCK_SUFFIX)
-    children: list[ProcessIdentity] = []
+    captured: list[ProcessIdentity] = list(children or [])
     holder = _read_lock_holder(lock_path)
     if holder is None:
         code = _stop_with_no_holder(data_dir, lock_path)
@@ -1080,12 +1222,15 @@ def request_stop(
         # Only a VERIFIED live launcher licenses reaping its recorded children:
         # the snapshot trusts the parent-pid link, which a stale record cannot
         # prove once the launcher is gone.
-        children = _stop_child_snapshot(data_dir, launcher_pid=holder.pid)
+        if children is None:
+            captured = _stop_child_snapshot(data_dir, launcher_pid=holder.pid)
         signalled = _signal_holder(holder, lock_path, timeout)
         code = signalled if signalled is not None else _await_lock_release(lock_path, holder.pid, timeout)
+        if code != 0 and _holder_identity_matches(holder) is True:
+            code = _escalate_holder(holder, lock_path)
     if code != 0:
         return code
-    survivors = _await_child_exit(children, timeout=child_timeout, sleep=sleep)
+    survivors = _await_child_exit(captured, timeout=child_timeout, sleep=sleep)
     if survivors:
         message = _stop_orphan_message(data_dir, survivors)
         _log.error("stop.orphan_children_survived data_dir=%s pids=%s", data_dir, [identity.pid for identity in survivors])

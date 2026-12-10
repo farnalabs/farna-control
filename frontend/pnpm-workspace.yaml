@@ -31,11 +31,11 @@ overrides:
   # FAR-646: @redocly/openapi-core pins js-yaml 4.3.1 exactly (its adapter reads
   # the `types` export that js-yaml 5.x removed). Remove this scoped pin once
   # openapi-typescript upgrades to @redocly/openapi-core 2.x (js-yaml ^5.2.2).
-  "@redocly/openapi-core>js-yaml": "4.3.2"
+  "@redocly/openapi-core>js-yaml": "4.3.3"
   "postcss>nanoid": "^6.0.0"
   rollup: "4.70.0"
-  "@tanstack/query-core": "5.108.5"
-  "@tanstack/vue-query": "5.108.5"
+  "@tanstack/query-core": "5.108.6"
+  "@tanstack/vue-query": "5.108.6"
   # GHSA-mrhx-c7xc-m3w5 (CVE-2023-54404): zod <4.6.6 affected. Scoped to its
   # only consumer (mutation-server-protocol, dev-only Stryker toolchain) and
   # capped to the 4.x major. Remove once mutation-server-protocol ships zod
@@ -487,3 +487,8 @@ minimumReleaseAgeExclude:
   - '@rollup/rollup-win32-x64-msvc@4.70.0'
   - 'vue-tsc@3.4.0'
   - '@vue/language-core@3.4.0'
+  - '@datadog/browser-core@7.20.0'
+  - '@datadog/browser-logs@7.20.0'
+  - '@datadog/browser-rum-core@7.20.0'
+  - '@datadog/browser-rum@7.20.0'
+  - '@datadog/js-core@0.0.24'

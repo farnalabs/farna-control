@@ -233,7 +233,7 @@ def _verify_locked_archives(locked: dict[str, dict[str, Any]], deadline: float) 
 def _workflow_sync_blocks(text: str) -> list[str]:
     pattern = (
         r"uv sync --frozen --no-dev --no-build.*?"
-        r"(?=\n\s*(?:uv pip install|BUNDLE=|$))"
+        r"(?=\n\s*(?:uv pip install|uv run |BUNDLE=|$))"
     )
     return [match.group(0) for match in re.finditer(pattern, text, re.DOTALL)]
 
@@ -550,14 +550,19 @@ def test_bundle_tar_fixture_preserves_installer_mode_and_checksum_entry(tmp_path
     assert f"{digest}  install.sh" in (extract / bundle.name / "SHA256SUMS").read_text(encoding="utf-8")
 
 
-def test_bundle_has_only_the_guarded_global_sync() -> None:
+def test_every_bundle_sync_is_guarded() -> None:
     text = _workflow_text()
     sync_blocks = _workflow_sync_blocks(text)
-    assert len(sync_blocks) == 1
-    sync_block = sync_blocks[0]
-    assert "--no-build" in sync_block
-    assert "--require-build-hashes" not in sync_block
-    assert set(re.findall(r"--no-install-package ([^\s]+)", sync_block)) == EXPECTED_PACKAGES
+    # FAR-3105: two jobs sync the backend env from the lockfile - the bundle
+    # build (``bundle``) and the published-release verification
+    # (``verify-published-release``). Both must keep the global --no-build
+    # supply-chain boundary and exclude the sdist-only IBM COS packages. A new
+    # sync point must be added here deliberately, never slip in unflagged.
+    assert len(sync_blocks) == 2
+    for sync_block in sync_blocks:
+        assert "--no-build" in sync_block
+        assert "--require-build-hashes" not in sync_block
+        assert set(re.findall(r"--no-install-package ([^\s]+)", sync_block)) == EXPECTED_PACKAGES
     assert "uv sync --frozen --no-dev  # NOSONAR" not in text
 
 
@@ -665,8 +670,11 @@ def test_bundle_ships_the_optional_docker_client() -> None:
     """
     text = _workflow_text()
     sync_blocks = _workflow_sync_blocks(text)
-    assert len(sync_blocks) == 1
-    assert "--extra docker" in sync_blocks[0]
+    # FAR-3045: the ``docker`` extra belongs on the bundle build sync, not on
+    # the verify-published-release sync (which only imports stdlib +
+    # cryptography). Exactly one sync must carry it.
+    docker_blocks = [block for block in sync_blocks if "--extra docker" in block]
+    assert len(docker_blocks) == 1
     assert "import aiodocker" in text
     assert "inject_bundled_runner_image_ref.py" in text
 

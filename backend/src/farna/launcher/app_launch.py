@@ -232,7 +232,7 @@ def legacy_data_root() -> Path:
 def _run_bounded(argv: list[str]) -> subprocess.CompletedProcess[str] | None:
     """Run a bounded system command, or return ``None`` when it cannot run."""
     try:
-        return subprocess.run(argv, check=False, capture_output=True, text=True, timeout=COMMAND_TIMEOUT_SECONDS)  # noqa: S603 - fixed argv, no shell
+        return subprocess.run(argv, check=False, capture_output=True, text=True, timeout=COMMAND_TIMEOUT_SECONDS)  # noqa: S603 - fixed argv and no shell
     except (OSError, subprocess.TimeoutExpired):
         return None
 
@@ -462,7 +462,7 @@ def _ensure_service(
             unit_path=default_launchd_plist_path(),
             data_dir=data_dir,
         )
-    except (LaunchError, OSError, RuntimeError) as exc:
+    except (OSError, RuntimeError) as exc:
         raise LaunchError(f"could not start the Farna Control service: {exc}") from exc
     return True
 

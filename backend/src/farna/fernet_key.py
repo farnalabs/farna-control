@@ -19,7 +19,6 @@ bytes identical, so already-encrypted ciphertext still decrypts.
 from __future__ import annotations
 
 import base64
-import binascii
 
 from cryptography.fernet import Fernet
 
@@ -35,7 +34,7 @@ def canonicalise_fernet_key(value: str) -> str:
     """
     try:
         raw = base64.b64decode(value, altchars=b"-_", validate=False)
-    except (binascii.Error, ValueError):
+    except ValueError:
         return value
     if len(raw) != 32:
         return value
@@ -52,6 +51,6 @@ def validate_fernet_key(value: str) -> str:
     canonical = canonicalise_fernet_key(value)
     try:
         Fernet(canonical.encode())
-    except (binascii.Error, ValueError) as exc:
+    except ValueError as exc:
         raise ValueError(f"not a valid Fernet key: {exc}") from exc
     return canonical

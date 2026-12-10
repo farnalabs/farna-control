@@ -808,7 +808,7 @@ const {
 const tierMappingFixTarget = computed(() => {
   const item = selectedInstallableItem.value
   const readiness = wizardState.materialisedReadiness
-  if (!item || item.primitive_type !== 'library_collection' || !readiness) return null
+  if (item?.primitive_type !== 'library_collection' || !readiness) return null
   if (!(readiness.unmet ?? []).some((requirement) => requirement.code === 'tier_backend.unmapped')) return null
   return { name: 'library-collection-detail', params: { id: item.id } }
 })

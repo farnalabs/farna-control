@@ -19,7 +19,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from farna.db.seed import rehash_existing_user, seed_modulo_user, seed_modulo_users
+from farna.db.seed import rehash_existing_user, seed_modulo_users
+from farna.db.seed import seed_modulo_user as _seed_user
 from farna.settings import Settings
 
 _VALID_32 = "a" * 32
@@ -219,7 +220,7 @@ async def test_seed_modulo_user_admin_email_gets_admin_role(monkeypatch: pytest.
     org = SimpleNamespace(id=uuid.uuid4())
     session = _creation_session(human_count=1)
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
-    await seed_modulo_user(session, org, "admin:secret1")
+    await _seed_user(session, org, "admin:secret1")
     added_membership = session.add.call_args_list[1].args[0]
     assert added_membership.role == "admin"
 
@@ -229,7 +230,7 @@ async def test_seed_modulo_user_runner_role(monkeypatch: pytest.MonkeyPatch) -> 
     org = SimpleNamespace(id=uuid.uuid4())
     session = _creation_session(human_count=1)
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
-    await seed_modulo_user(session, org, "user@example.com:secret1")
+    await _seed_user(session, org, "user@example.com:secret1")
     added_membership = session.add.call_args_list[1].args[0]
     assert added_membership.role == "runner"
 
@@ -238,9 +239,9 @@ async def test_seed_modulo_user_runner_role(monkeypatch: pytest.MonkeyPatch) -> 
 async def test_seed_modulo_user_skips_entries_without_colon() -> None:
     org = SimpleNamespace(id=uuid.uuid4())
     session = _mock_session(_result(scalar_one_or_none=None))
-    await seed_modulo_user(session, org, "no-colon-entry")
-    await seed_modulo_user(session, org, ":password-only")
-    await seed_modulo_user(session, org, "   ")
+    await _seed_user(session, org, "no-colon-entry")
+    await _seed_user(session, org, ":password-only")
+    await _seed_user(session, org, "   ")
     assert session.add.call_count == 0
 
 
@@ -249,7 +250,7 @@ async def test_seed_modulo_user_existing_hashed_noop() -> None:
     org = SimpleNamespace(id=uuid.uuid4())
     existing = SimpleNamespace(id=uuid.uuid4(), password_hash="$2b$12$alreadyhashed")
     session = _mock_session(_result(scalar_one_or_none=existing))
-    await seed_modulo_user(session, org, "user@example.com:secret1")
+    await _seed_user(session, org, "user@example.com:secret1")
     assert session.add.call_count == 0
 
 
@@ -258,7 +259,7 @@ async def test_seed_modulo_user_plaintext_gets_hashed(monkeypatch: pytest.Monkey
     org = SimpleNamespace(id=uuid.uuid4())
     session = _creation_session(human_count=1)
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: f"$2b$12$hashed({pw})")
-    await seed_modulo_user(session, org, "admin:secret1")
+    await _seed_user(session, org, "admin:secret1")
     added_account = session.add.call_args_list[0].args[0]
     assert added_account.password_hash.startswith("$2b$12$hashed(secret1)")
 
@@ -268,7 +269,7 @@ async def test_seed_modulo_user_bcrypt_hash_passthrough() -> None:
     org = SimpleNamespace(id=uuid.uuid4())
     session = _creation_session(human_count=1)
     pw_hash = "$2b$12$alreadyhashedvalue"
-    await seed_modulo_user(session, org, f"user@example.com:{pw_hash}")
+    await _seed_user(session, org, f"user@example.com:{pw_hash}")
     added_account = session.add.call_args_list[0].args[0]
     assert added_account.password_hash == pw_hash
 
@@ -289,7 +290,7 @@ async def test_first_human_is_admin_and_system_admin_regardless_of_email(monkeyp
     session = _creation_session(human_count=0)
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
 
-    await seed_modulo_user(session, org, "operator@example.com:secret1")
+    await _seed_user(session, org, "operator@example.com:secret1")
 
     account = session.add.call_args_list[0].args[0]
     membership = session.add.call_args_list[1].args[0]
@@ -304,7 +305,7 @@ async def test_subsequent_human_is_runner_and_not_system_admin(monkeypatch: pyte
     session = _creation_session(human_count=1)
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
 
-    await seed_modulo_user(session, org, "operator@example.com:secret1")
+    await _seed_user(session, org, "operator@example.com:secret1")
 
     account = session.add.call_args_list[0].args[0]
     membership = session.add.call_args_list[1].args[0]
@@ -320,7 +321,7 @@ async def test_second_human_admin_email_is_admin_but_not_system_admin(monkeypatc
     session = _creation_session(human_count=1)
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
 
-    await seed_modulo_user(session, org, "admin@modulo.run:secret1")
+    await _seed_user(session, org, "admin@modulo.run:secret1")
 
     account = session.add.call_args_list[0].args[0]
     assert account.is_system_admin is False
@@ -337,7 +338,7 @@ async def test_first_human_audit_records_the_system_admin_grant(
     session = _creation_session(human_count=0)
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
 
-    await seed_modulo_user(session, org, "operator@example.com:secret1")
+    await _seed_user(session, org, "operator@example.com:secret1")
 
     audit_append_spy.assert_awaited_once()
     kwargs = audit_append_spy.await_args.kwargs
@@ -356,7 +357,7 @@ async def test_subsequent_human_audit_records_no_system_admin_grant(
     session = _creation_session(human_count=1)
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
 
-    await seed_modulo_user(session, org, "operator@example.com:secret1")
+    await _seed_user(session, org, "operator@example.com:secret1")
 
     payload = audit_append_spy.await_args.kwargs["payload_json"]
     assert payload["is_system_admin"] is False
@@ -384,7 +385,7 @@ async def test_rehash_existing_user_never_promotes_to_system_admin(monkeypatch: 
     )
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$rehashed")
 
-    await seed_modulo_user(session, org, "operator@example.com:newsecret")
+    await _seed_user(session, org, "operator@example.com:newsecret")
 
     assert existing.password_hash == "$2b$12$rehashed"
     assert membership.role == "runner"
@@ -450,7 +451,7 @@ def test_main_seam_aliases_are_the_promoted_functions() -> None:
     """The API wrappers are the promoted functions themselves (zero drift)."""
     import farna.api.main as main_module
 
-    assert main_module._seed_modulo_user is seed_modulo_user
+    assert main_module._seed_modulo_user is _seed_user
     assert main_module._rehash_existing_user is rehash_existing_user
 
 
@@ -502,7 +503,7 @@ async def test_seed_modulo_user_records_system_actor_audit(audit_append_spy: Asy
     session = _creation_session(human_count=1)
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
 
-    await seed_modulo_user(session, org, "admin:secret1")
+    await _seed_user(session, org, "admin:secret1")
 
     audit_append_spy.assert_awaited_once()
     kwargs = audit_append_spy.await_args.kwargs
@@ -524,7 +525,7 @@ async def test_seed_modulo_user_records_runner_grant_as_runner_role(audit_append
     session = _creation_session(human_count=1)
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
 
-    await seed_modulo_user(session, org, "user@example.com:secret1")
+    await _seed_user(session, org, "user@example.com:secret1")
 
     audit_append_spy.assert_awaited_once()
     assert audit_append_spy.await_args.kwargs["payload_json"]["role"] == "runner"
@@ -537,7 +538,7 @@ async def test_seed_modulo_user_existing_account_records_nothing(audit_append_sp
     existing = SimpleNamespace(id=uuid.uuid4(), password_hash="$2b$12$alreadyhashed")
     session = _mock_session(_result(scalar_one_or_none=existing))
 
-    await seed_modulo_user(session, org, "user@example.com:secret1")
+    await _seed_user(session, org, "user@example.com:secret1")
 
     audit_append_spy.assert_not_awaited()
 
@@ -628,7 +629,7 @@ async def test_audit_failure_never_fails_the_seed(audit_append_spy: AsyncMock, m
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
 
     with caplog.at_level("ERROR"):
-        await seed_modulo_user(session, org, "admin:secret1")
+        await _seed_user(session, org, "admin:secret1")
 
     assert session.add.call_count == 2  # account + membership, unharmed
     assert any("db.seed.boot_user_audit_failed" in record.message for record in caplog.records)
@@ -644,7 +645,7 @@ async def test_audit_cancellation_is_never_swallowed(audit_append_spy: AsyncMock
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
 
     with pytest.raises(asyncio.CancelledError):
-        await seed_modulo_user(session, org, "admin:secret1")
+        await _seed_user(session, org, "admin:secret1")
 
 
 @pytest.mark.anyio

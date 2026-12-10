@@ -246,6 +246,30 @@ def _resolve_data_dir(data_dir: Path | None) -> Path:
         raise click.ClickException(f"{exc} (pass --data-dir explicitly)") from exc
 
 
+def _data_dir_has_install_state(data_dir: Path) -> bool:
+    """True once this data dir has been bootstrapped (a stack has run here).
+
+    Gates the pre-start port guard so a genuinely fresh install (an empty dir,
+    whose first boot CREATES these files) is not refused for a port some
+    unrelated process happens to hold; after any run the guard applies.
+    """
+    from farna.launcher.supervisor import RUNTIME_FILENAME
+
+    return any((data_dir / name).is_file() for name in ("state.json", "secrets.json", RUNTIME_FILENAME))
+
+
+def _stop_involved_a_stack(data_dir: Path, was_running: bool) -> bool:
+    """Did this stop act on a stack (so the port must be proven free)?
+
+    A live launcher was signalled, or a previous run left its child manifest
+    behind. An empty data dir never ran a stack, so a foreign process on the
+    worker's port is not this stop's to report.
+    """
+    from farna.launcher.supervisor import RUNTIME_FILENAME
+
+    return was_running or (data_dir / RUNTIME_FILENAME).is_file()
+
+
 def _redact_url_credentials(url: str) -> str:
     return _CREDENTIAL_IN_URL_RE.sub(r"\1" + _REDACTED + "@", url)
 
@@ -320,12 +344,25 @@ def start(ctx: click.Context, data_dir: Path | None, detach: bool, clear_degrade
 
     from farna.launcher import upgrade as upgrade_module
     from farna.launcher.entry import run_start
+    from farna.launcher.supervisor import held_system_port_message, launcher_is_running, system_port_held
 
     if data_dir is None:
         with contextlib.suppress(Exception):
             repaired = upgrade_module.repair_current_symlink(upgrade_module.default_install_root())
             if repaired:
                 click.echo(f"repaired the dangling `current` symlink (-> versions/{repaired})")
+
+    # A held system-worker port is NON-TRANSIENT: the worker this start would
+    # spawn exits immediately, so booting anyway only produces a stack that
+    # looks up while saq-system is dead (FAR-3095). Refuse here, naming the
+    # holder, instead of spawning a worker we know cannot bind. Skipped while
+    # THIS data dir's launcher already runs: that case is the lock's to refuse,
+    # and the port is then legitimately held by our own worker.
+    resolved_dir = _resolve_data_dir(data_dir)
+    if _data_dir_has_install_state(resolved_dir) and not launcher_is_running(resolved_dir):
+        held = system_port_held()
+        if held is not None:
+            raise click.ClickException(held_system_port_message(held, context="start"))
 
     # One progress line on stderr BEFORE the (possibly slow) first boot; the
     # ready URL is printed once the stack is usable (foreground) or once the
@@ -351,13 +388,28 @@ def start(ctx: click.Context, data_dir: Path | None, detach: bool, clear_degrade
 def stop(ctx: click.Context, data_dir: Path | None) -> None:
     """Stop the launcher holding the data dir (SIGTERM, ordered teardown)."""
     _scrub_for_launcher_command()
-    from farna.launcher.supervisor import request_stop
+    from farna.launcher.supervisor import (
+        held_system_port_message,
+        launcher_is_running,
+        request_stop,
+        wait_for_system_port_free,
+    )
 
     resolved = _resolve_data_dir(data_dir)
+    was_running = launcher_is_running(resolved)
     try:
         code = request_stop(resolved)
     except RuntimeError as exc:
         raise click.ClickException(str(exc)) from exc
+    if code == 0 and _stop_involved_a_stack(resolved, was_running):
+        # "Stopped" also requires the system worker's health port to be FREE
+        # (FAR-3095): a leftover worker holding it would make the next start's
+        # worker exit immediately. Fail loudly naming the holder rather than
+        # reporting a clean stop over a partial one.
+        held = wait_for_system_port_free()
+        if held is not None:
+            click.echo(held_system_port_message(held), err=True)
+            ctx.exit(1)
     if code == 0:
         click.echo("Farna Control stopped.")
     ctx.exit(code)

@@ -3711,6 +3711,17 @@ class TestBundledClusterWindowInternals:
         # back to this process) — exactly how the window spawns its postmaster —
         # with "postgres" as its last argv entry, which is what the identity gate
         # reads: the record is only honoured for a process that is still postgres.
+        if sys.platform == "darwin":
+            # macOS reads the process's EXECUTABLE PATH (libproc's proc_pidpath),
+            # not its argv, so a test interpreter named "postgres" still resolves
+            # to the real Python binary and cannot impersonate a postmaster. The
+            # Darwin executable-identity backend is covered directly by
+            # tests/unit/launcher/test_supervisor_platform.py; this test pins the
+            # restore window's stop-by-identity (pid + start time + data dir),
+            # which stays real here.
+            from farna.launcher import supervisor as supervisor_module
+
+            monkeypatch.setattr(supervisor_module, "_is_postgres_process", lambda _pid: True)
         launcher = "import subprocess, sys; print(subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)', 'postgres'], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)"
         orphan_pid = int(subprocess.check_output([sys.executable, "-c", launcher], text=True, timeout=30).strip())  # noqa: S603 - fixed argv, test-controlled
         time.sleep(0.5)  # let the orphan bind its cmdline before it is inspected

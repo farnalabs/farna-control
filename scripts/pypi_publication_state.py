@@ -50,7 +50,7 @@ USER_AGENT = "farna-pypi-publication-state/1.0"
 #: The simple index renders one anchor per distribution file. The anchor text is
 #: normally the filename; the href path's basename is a fallback in case the
 #: anchor text is ever changed to a label.
-_SIMPLE_ANCHOR = re.compile(r"<a\b[^>]*href=[\"']([^\"']+)[\"'][^>]*>(.*?)</a>", re.IGNORECASE | re.DOTALL)
+_SIMPLE_ANCHOR = re.compile(r"<a\b[^>]*href=[\"']([^\"']+)[\"'][^>]*>(.*?)</a>", re.IGNORECASE | re.DOTALL)  # NOSONAR python:S8786 — runs once per trusted PyPI simple-index page (bounded, no user input); rewrite to an atomic/possessive form would change multi-attribute anchor matching
 _TAG_RE = re.compile(r"<[^>]+>")
 _DISTRIBUTION_EXTENSIONS = (".tar.gz", ".tar.bz2", ".tar.xz", ".whl", ".zip")
 
@@ -92,7 +92,7 @@ def _name_prefixes(package: str) -> tuple[str, ...]:
     raw = package.strip()
     # A wheel filename uses the PEP 503 normalized name (``farna_control``); an
     # older sdist may use dashes (``farna-control``). Accept both shapes.
-    return tuple({raw.lower(), raw.replace("-", "_").lower(), raw.replace("_", "-").lower()})
+    return tuple(dict.fromkeys((raw.lower(), raw.replace("-", "_").lower(), raw.replace("_", "-").lower())))
 
 
 def _strip_distribution_extension(filename: str) -> tuple[str, str]:
@@ -153,11 +153,11 @@ def fetch_json(package: str, version: str, *, timeout: float = DEFAULT_TIMEOUT_S
             raw = response.read()
     except urllib.error.HTTPError as exc:
         return EndpointResult(status=exc.code)
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+    except OSError as exc:
         return EndpointResult(status=None, error=f"json endpoint request failed: {exc}")
     try:
         payload = json.loads(raw)
-    except (ValueError, UnicodeDecodeError) as exc:
+    except ValueError as exc:
         return EndpointResult(status=200, error=f"json endpoint returned undecodable body: {exc}")
     urls = payload.get("urls") if isinstance(payload, dict) else None
     if not isinstance(urls, list):
@@ -178,7 +178,7 @@ def fetch_simple(package: str, version: str, *, timeout: float = DEFAULT_TIMEOUT
             raw = response.read()
     except urllib.error.HTTPError as exc:
         return EndpointResult(status=exc.code)
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+    except OSError as exc:
         return EndpointResult(status=None, error=f"simple index request failed: {exc}")
     html = raw.decode(charset, errors="replace")
     return EndpointResult(status=200, files=files_for_version(html, package, version))

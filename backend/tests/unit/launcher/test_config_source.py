@@ -8,6 +8,7 @@ refusal.
 """
 
 import ast
+import json
 import os
 import subprocess
 import sys
@@ -25,6 +26,7 @@ from farna.launcher.config_source import (
     LauncherConfigError,
     LauncherConfigSource,
     compose_config,
+    compose_existing_config,
     export_analytics_env,
     load_launcher_config_inputs,
     render_env_file,
@@ -451,6 +453,81 @@ def test_source_refuses_unbootstrapped_data_dir(tmp_path: Path) -> None:
 def test_load_inputs_refuses_missing_state(tmp_path: Path) -> None:
     with pytest.raises(LauncherConfigError, match="not bootstrapped"):
         load_launcher_config_inputs(tmp_path / "data")
+
+
+# ---------------------------------------------------------------------------
+# compose_existing_config — the READ-ONLY composition used by backup/restore
+# ---------------------------------------------------------------------------
+
+
+def _write_secrets_file(path: Path, secrets: LauncherSecrets) -> None:
+    path.write_text(
+        json.dumps(
+            {
+                "postgres_password": secrets.postgres_password,
+                "redis_password": secrets.redis_password,
+                "state_hmac_key": secrets.state_hmac_key.hex(),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_compose_existing_config_matches_the_boot_composition(tmp_path: Path) -> None:
+    """The read-only composition cannot drift from what the launcher boots with."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    save_state(_state(), data_dir / "state.json", _secrets().state_hmac_key)
+    _write_secrets_file(data_dir / "secrets.json", _secrets())
+
+    composed = compose_existing_config(data_dir)
+
+    assert composed == compose_config(_state(), _secrets())
+    assert composed["DATABASE_ADMIN_URL"] == "postgresql+asyncpg://farna_control:pg-pw@127.0.0.1:15432/farna_control"
+
+
+def test_compose_existing_config_never_creates_a_secrets_file(tmp_path: Path) -> None:
+    """A backup of a data dir must never mint credentials it did not have."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    save_state(_state(), data_dir / "state.json", _secrets().state_hmac_key)
+
+    with pytest.raises(LauncherConfigError, match=r"no secrets\.json"):
+        compose_existing_config(data_dir)
+
+    assert not (data_dir / "secrets.json").exists()
+
+
+def test_compose_existing_config_refuses_a_missing_state(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    _write_secrets_file(data_dir / "secrets.json", _secrets())
+
+    with pytest.raises(LauncherConfigError, match="not bootstrapped"):
+        compose_existing_config(data_dir)
+
+
+def test_compose_existing_config_refuses_a_tampered_state(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    save_state(_state(), data_dir / "state.json", _secrets().state_hmac_key)
+    _write_secrets_file(data_dir / "secrets.json", _secrets())
+    envelope = json.loads((data_dir / "state.json").read_text(encoding="utf-8"))
+    envelope["payload"]["postgres_port"] = 25555
+    (data_dir / "state.json").write_text(json.dumps(envelope), encoding="utf-8")
+
+    with pytest.raises(LauncherConfigError, match="cannot be verified"):
+        compose_existing_config(data_dir)
+
+
+def test_compose_existing_config_refuses_an_unreadable_secrets_file(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    save_state(_state(), data_dir / "state.json", _secrets().state_hmac_key)
+    (data_dir / "secrets.json").write_text("{}", encoding="utf-8")
+
+    with pytest.raises(LauncherConfigError, match=r"secrets\.json"):
+        compose_existing_config(data_dir)
 
 
 # ---------------------------------------------------------------------------

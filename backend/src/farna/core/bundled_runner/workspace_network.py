@@ -153,7 +153,7 @@ def _not_applicable_reason() -> str | None:
     return docker_endpoint_skip_reason()
 
 
-async def _open_boundary(boundary: Any | None) -> tuple[Any, bool]:
+def _open_boundary(boundary: Any | None) -> tuple[Any, bool]:
     """Return ``(boundary, owns_boundary)`` for an injected or new boundary."""
     if boundary is not None:
         return boundary, False
@@ -175,7 +175,7 @@ async def inspect_workspace_network(
     if reason is not None:
         return WorkspaceNetworkReport(network=network, state="not_applicable", detail=reason)
     try:
-        engine, owns_engine = await _open_boundary(boundary)
+        engine, owns_engine = _open_boundary(boundary)
     except Exception as exc:
         # No usable engine client at all (an endpoint that cannot be resolved,
         # a TLS gate refusal): the same class as an unreachable engine, and NOT
@@ -210,7 +210,7 @@ async def ensure_workspace_network(
     if reason is not None:
         return WorkspaceNetworkReport(network=network, state="not_applicable", detail=reason)
     try:
-        engine, owns_engine = await _open_boundary(boundary)
+        engine, owns_engine = _open_boundary(boundary)
     except Exception as exc:
         # No usable engine client at all (an endpoint that cannot be resolved,
         # a TLS gate refusal): the same class as an unreachable engine, and NOT

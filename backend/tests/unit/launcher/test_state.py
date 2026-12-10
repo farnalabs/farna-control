@@ -398,9 +398,10 @@ def test_reconcile_ports_repicks_a_busy_stored_port() -> None:
 
         reconciled = reconcile_ports(stored)
 
+        assert isinstance(reconciled, LauncherState)
         assert reconciled.postgres_port != busy
         assert reconciled.postgres_port > busy
-        # replace() preserves the metadata exactly.
+        # The explicit reconstruction carries the metadata over exactly.
         assert reconciled.schema_version == SCHEMA_VERSION_WITH_LAST_BACKUP
         assert reconciled.last_backup_at == "2026-01-01T00:00:00Z"
     finally:

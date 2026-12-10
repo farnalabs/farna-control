@@ -294,6 +294,25 @@ determined, find the holder with `lsof -nP -iTCP:8081 -sTCP:LISTEN` (macOS) or
 `ss -ltnp 'sport = :8081'` (Linux). `farna-control status` keeps reporting the
 stopped worker and its recorded cause until a start succeeds.
 
+### A stop or upgrade refuses because the system port is still held
+
+`farna-control stop` reports "stopped" only when the launcher is gone AND the
+system worker's health port is free. If a worker survives the stop (for example
+a service that outlived its shim, or a launcher that ignored SIGTERM until it
+was escalated), the command exits non-zero and names the holder PID. It never
+claims a clean stop over a process that will collide with the next start.
+
+`farna-control upgrade` runs the same teardown and refuses before the bundle
+swap and the new boot when the port is still held: nothing is swapped or
+started, and the message names the holder. Stop the named process and re-run
+the upgrade — the pre-upgrade snapshot survives, so pass `--skip-backup` on the
+re-run.
+
+`farna-control start` performs the same port check before booting an
+already-initialised data dir, so a foreign holder on `127.0.0.1:8081` is
+reported with its PID instead of producing a stack whose `saq-system` worker
+exits immediately.
+
 ### Service removal when the binary was deleted
 
 If the bundle directory or the `current` symlink was deleted while a

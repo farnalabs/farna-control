@@ -361,7 +361,12 @@ def _licence_email_text(
     active_now: bool = False,
     renewal_mode: str = DEFAULT_RENEWAL_MODE,
 ) -> str:
-    start_sentence = " It is active now." if active_now else (f" It becomes active on {starts_at}." if starts_at else "")
+    if active_now:
+        start_sentence = " It is active now."
+    elif starts_at:
+        start_sentence = f" It becomes active on {starts_at}."
+    else:
+        start_sentence = ""
     return (
         "Thank you for purchasing Farna Control Team License.\n\n"
         "Your license key and the public key that verifies it are:\n\n"

@@ -216,6 +216,63 @@
       ],
       "automerge": false,
       "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Do not propose runner-image major bumps for ubuntu runners (22.04/24.04 -> 26.04). The shipped Linux bundle is built on an ubuntu-22.04 runner (glibc 2.35) so the bundled Python venv, PostgreSQL and Redis binaries stay within a glibc 2.35 floor and run on Ubuntu 22.04/24.04 and Debian 12+ - see scripts/bundle-versions.env and the explicit guard comment at .github/workflows/bundle-release.yml (\"Ubuntu 22.04 (glibc 2.35) build baseline ... Do NOT change without re-checking the glibc floor\"). Renovate's grouped 'GitHub Actions majors' PR (#4095) ignored that guard. This rule matches the github-runners datasource (extracted from workflow runs-on by the github-actions manager) and sits after the github-actions major hold so it wins and the runner bump is never proposed. Remove only after re-checking the glibc floor.",
+      "matchDatasources": [
+        "github-runners"
+      ],
+      "matchPackageNames": [
+        "ubuntu"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Do not propose runner-image major bumps for macos runners (macos-15 -> macos-26). The macOS installer and stub/notarisation jobs are pinned to the macos-15 image; a macos-26 major is bundled into the same grouped 'GitHub Actions majors' PR (#4095) and must not ride along with the safe action-version bumps, it needs its own macOS-runner validation. This rule matches the github-runners datasource and sits after the github-actions major hold so it wins.",
+      "matchDatasources": [
+        "github-runners"
+      ],
+      "matchPackageNames": [
+        "macos"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Do not propose major bumps for an ubuntu image used as a workflow container: (22.04/24.04 -> 26.04). Scoped to .github/workflows/** via matchFileNames so a future Dockerfile FROM ubuntu is unaffected. The glibc-baseline packaging jobs (bundle-release.yml, linux-deb.yml) package inside an ubuntu:22.04 container to hold the glibc 2.35 floor - see scripts/bundle-versions.env and the bundle-release.yml guard comment. This rule matches the docker datasource and sits after the github-actions major hold so it wins.",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "ubuntu"
+      ],
+      "matchFileNames": [
+        ".github/workflows/**"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Durable pin: keep the glibc 2.35 baseline on the Ubuntu 22.04 line regardless of any future general 26.04 adoption. Any ubuntu runner (github-runners) or ubuntu container (docker) update in .github/workflows/bundle-release.yml and .github/workflows/linux-deb.yml is disabled, so the bundle build runner (bundle-release.yml) and the packaging container (bundle-release.yml, linux-deb.yml) can never drift off 22.04 and break the glibc 2.35 floor documented in scripts/bundle-versions.env and guarded by the comment at .github/workflows/bundle-release.yml (\"Ubuntu 22.04 (glibc 2.35) build baseline ... Do NOT change without re-checking the glibc floor\"). enabled:false is chosen over allowedVersions to 22.04 because it freezes every update type in exactly these two files - including linux-deb.yml's ubuntu-24.04 runner, where a 22.04 allowedVersions would read as a downgrade - and it cannot drift. This rule is last so it wins over every earlier rule.",
+      "matchDatasources": [
+        "github-runners",
+        "docker"
+      ],
+      "matchPackageNames": [
+        "ubuntu"
+      ],
+      "matchFileNames": [
+        ".github/workflows/bundle-release.yml",
+        ".github/workflows/linux-deb.yml"
+      ],
+      "enabled": false
     }
   ]
 }

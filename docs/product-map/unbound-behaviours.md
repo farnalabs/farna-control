@@ -10,7 +10,7 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 663 of 945 ticked behaviours (272 node, 149 feature, 242 module strength).
+Bound today: 669 of 945 ticked behaviours (278 node, 149 feature, 242 module strength).
 Weak bindings (module-only): 242. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/product-analytics.md
@@ -22,23 +22,6 @@ Derived status: `partial`
 - `product-analytics-09` - Identity and transparency endpoints disclose collection state and allow opt-out
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `product-analytics-14` - The frontend event-capture composable is initialized in the app root
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
-## docs/product-map/auth/oidc-integration.md
-
-Derived status: `partial`
-
-- `oidc-integration-01` - Provider `jwks_uri` is discovered from the OpenID Connect discovery document
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `oidc-integration-02` - JWKS is fetched over HTTPS and cached in-memory with a 1-hour TTL
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `oidc-integration-03` - `id_token` JWT signature is verified against the matching JWK
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `oidc-integration-04` - `iss` must match the provider issuer; `aud` must match the client id; `exp`
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `oidc-integration-05` - `alg` is restricted to an allowlist (`none` is rejected); key-type / algorithm
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `oidc-integration-06` - OIDC SSO callback exchanges the authorization code and issues a JWT pair
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/auth/saml-integration.md
@@ -785,7 +768,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 272  Feature: 149  Module (weak): 242
+Node: 278  Feature: 149  Module (weak): 242
 
 ### Weak (module-only) bindings
 

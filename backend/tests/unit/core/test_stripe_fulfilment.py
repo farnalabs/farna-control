@@ -856,3 +856,25 @@ class TestPublicKeyDerivationFailure:
         assert raised.value.reason == REASON_LICENCE_EMAIL_FAILED
         _, text_body = await _fulfil_and_capture("evt_derive")
         assert "FARNA_CONTROL_LICENSE_PUBLIC_KEY=" in text_body
+
+
+class TestLicenceEmailStartSentence:
+    """The start-sentence seam is a three-way choice: active now, starts later, or absent."""
+
+    @pytest.mark.parametrize(
+        ("active_now", "starts_at", "expected"),
+        [
+            (True, None, "It is active now."),
+            (True, "2026-06-01", "It is active now."),
+            (False, "2026-06-01", "It becomes active on 2026-06-01."),
+            (False, None, None),
+        ],
+    )
+    def test_start_sentence_variants(self, active_now: bool, starts_at: str | None, expected: str | None) -> None:
+        text = _licence_email_text("KEY", "PUB", "2027-01-01", starts_at, active_now=active_now)
+
+        if expected is None:
+            assert "It is active now." not in text
+            assert "It becomes active on" not in text
+        else:
+            assert expected in text
