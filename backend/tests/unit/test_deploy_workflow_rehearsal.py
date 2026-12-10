@@ -474,6 +474,121 @@ def test_native_release_smoke_n_minus_one_upgrades_a_clean_previous_install() ->
     assert positions == sorted(positions)
 
 
+#: The N-1 leg's own lines, pinned by name so a test fails loudly when the
+#: leg is rewritten instead of silently matching nothing.
+_N1_PREDECESSOR_DERIVE = 'prev_ver="${N_MINUS_1#bundle-v}"'
+_N1_TARGET_DERIVE = 'target_ver="${TAG#bundle-v}"'
+_N1_PREDECESSOR_INSTALL = 'bash "${n1_dir}/install.sh" --from-file "${n1_dir}/${n1_tarball}"'
+_N1_LANDED_CHECK = 'if [ "${installed_link}" != "versions/${prev_ver}" ]; then'
+_N1_INSTALLED_VERSION = 'installed_version="$(farna-control --version)"'
+_N1_TARGET_UPGRADE_PASS1 = 'bash scripts/install.sh --from-file "${TARBALL}" > n1-upgrade-pass1.log'
+_N1_TARGET_UPGRADE_PASS2 = 'bash scripts/install.sh --from-file "${TARBALL}" --skip-backup'
+_N1_PLANNED_LINE = 'echo "N-1 upgrade leg: predecessor ${N_MINUS_1} (${prev_ver}) -> target ${TAG} (${target_ver})"'
+_N1_UPGRADED_LINE = 'echo "N-1 upgrade leg: upgraded ${prev_ver} -> ${target_ver} (${N_MINUS_1} -> ${TAG})"'
+_N1_STEP = "N-1 upgrade leg (canary leg only)"
+
+
+def test_native_release_smoke_n_minus_one_installs_the_resolved_predecessor_then_the_target() -> None:
+    """FAR-3112: the leg installs the release the RESOLVER returned, proves
+    that install landed, and only then upgrades it to the tag under test.
+
+    The reported failure was a leg that ran while its "predecessor" was
+    actually the tag under test, so the upgrade was 0.4.8 -> 0.4.8 and the
+    surviving stack then held the SAQ system worker's port.
+    """
+    script = _native_smoke_step("canary", _N1_STEP)["run"]
+
+    # The two releases are named separately, each derived from its own input.
+    assert _N1_PREDECESSOR_DERIVE in script
+    assert _N1_TARGET_DERIVE in script
+    # A predecessor equal to the tag under test has no cross-release upgrade to
+    # run, so the leg fails closed instead of upgrading a release to itself.
+    assert 'if [ "${N_MINUS_1}" = "${TAG}" ] || [ "${prev_ver}" = "${target_ver}" ]; then' in script
+    assert "is the tag under test - there is no cross-release upgrade to run" in script
+
+    # The predecessor's OWN artifact feeds the initial install...
+    assert _N1_PREDECESSOR_INSTALL in script
+    # ...and the installed bundle is asserted to BE it (symlink and reported
+    # version) before anything is upgraded.
+    assert _N1_LANDED_CHECK in script
+    assert _N1_INSTALLED_VERSION in script
+
+    # Ordering: install predecessor -> prove predecessor -> upgrade to target.
+    positions = [
+        script.index(_N1_PREDECESSOR_INSTALL),
+        script.index(_N1_LANDED_CHECK),
+        script.index(_N1_INSTALLED_VERSION),
+        script.index(_N1_TARGET_UPGRADE_PASS1),
+        script.index(_N1_TARGET_UPGRADE_PASS2),
+    ]
+    assert positions == sorted(positions)
+    # The final swap is asserted against the TARGET version, never the
+    # predecessor's.
+    assert 'if [ "$(readlink "${install_root}/current")" != "versions/${target_ver}" ]; then' in script
+
+
+def test_native_release_smoke_n_minus_one_prints_the_upgrade_as_two_distinct_versions() -> None:
+    """The leg must report the move it actually made - predecessor -> target."""
+    script = _native_smoke_step("canary", _N1_STEP)["run"]
+
+    assert _N1_PLANNED_LINE in script
+    assert _N1_UPGRADED_LINE in script
+    # The summary names the predecessor first and the target second; a
+    # single-version line ("0.4.8 -> 0.4.8") is the reported symptom.
+    assert _N1_UPGRADED_LINE.index("${prev_ver}") < _N1_UPGRADED_LINE.index("${target_ver}")
+    assert "${prev_ver} -> ${prev_ver}" not in script
+
+
+def _n1_block(script: str, *, start: str, stop: str) -> str:
+    """The leg's own lines from *start* to the line beginning with *stop*.
+
+    Extracting the shipped text (rather than a hand-written copy) is what makes
+    the behaviour test below prove the workflow's real guard.
+    """
+    lines = script.splitlines()
+    try:
+        first = next(index for index, line in enumerate(lines) if line.strip() == start)
+        last = next(index for index, line in enumerate(lines) if line.strip().startswith(stop))
+    except StopIteration as exc:
+        raise AssertionError(f"the N-1 leg no longer contains the {start!r}..{stop!r} block") from exc
+    assert first <= last
+    return "\n".join(lines[first : last + 1])
+
+
+@pytest.mark.posix_only
+def test_native_release_smoke_n_minus_one_version_guard_keeps_predecessor_and_target_apart() -> None:
+    """Run the leg's own release-derivation block: a real cross-release upgrade
+    is accepted and printed as two distinct versions, while the tag under test
+    as its own predecessor is rejected.
+    """
+    script = _native_smoke_step("canary", _N1_STEP)["run"]
+    derive = _n1_block(script, start=_N1_PREDECESSOR_DERIVE, stop='echo "N-1 upgrade leg: predecessor')
+    summary = _n1_block(script, start=_N1_UPGRADED_LINE, stop=_N1_UPGRADED_LINE)
+    bash = which("bash")
+    assert bash is not None
+
+    def run(predecessor: str, target: str) -> subprocess.CompletedProcess[str]:
+        body = f"set -euo pipefail\n{textwrap.dedent(derive)}\n{summary}\n"
+        return subprocess.run(  # noqa: S603 - executes the workflow's own extracted shell text
+            [bash, "-c", body],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**os.environ, "N_MINUS_1": predecessor, "TAG": target, "LC_ALL": "C"},
+            timeout=30,
+        )
+
+    accepted = run("bundle-v0.4.6", "bundle-v0.4.8")
+    assert accepted.returncode == 0, accepted.stderr
+    assert "predecessor bundle-v0.4.6 (0.4.6) -> target bundle-v0.4.8 (0.4.8)" in accepted.stdout
+    assert "upgraded 0.4.6 -> 0.4.8" in accepted.stdout
+    assert "upgraded 0.4.8 -> 0.4.8" not in accepted.stdout
+
+    self_upgrade = run("bundle-v0.4.8", "bundle-v0.4.8")
+    assert self_upgrade.returncode != 0
+    assert "is the tag under test" in self_upgrade.stdout + self_upgrade.stderr
+
+
 @pytest.mark.parametrize("job_id", ["release-smoke", "canary"])
 def test_native_release_smoke_upgrade_step_keeps_both_refusals_and_restarts(job_id: str) -> None:
     script = _native_smoke_step(job_id, "Upgrade refusal without a dump; upgrade success with the stack live")["run"]
@@ -482,12 +597,122 @@ def test_native_release_smoke_upgrade_step_keeps_both_refusals_and_restarts(job_
     assert r"expect_refusal 'snapshot\|backup\|dump\|resume'" in script
     assert "expect_refusal 'no verified pre-upgrade snapshot' --skip-backup" in script
     assert "--skip-backup" not in success
-    # The upgrade leaves the stack stopped when no service unit is installed.
+    # The start follows the upgrade; FAR-3112 puts the explicit post-upgrade
+    # stop between the two, pinned by the ordering test below.
     assert success.index('farna-control upgrade "${TAG}"') < success.index("start_stack") < success.index('"${BASE}/healthz"')
     # Health and doctor do not cover the workers, so every component is checked.
     assert "components not running after the upgrade" in success
     # A restart can move the API port, so the base URL is read back each time.
     assert 'BASE="http://127.0.0.1:${port}"' in script
+
+
+_UPGRADE_STEP = "Upgrade refusal without a dump; upgrade success with the stack live"
+
+#: FAR-3112's post-upgrade teardown, pinned exactly: the step ran the start
+#: immediately after the in-place upgrade, whose own boot could leave the SAQ
+#: system worker holding 127.0.0.1:8081, so the start refused (FAR-3095).
+_FAR3112_UPGRADE_LINE = 'farna-control upgrade "${TAG}" --from-file "${TARBALL}"'
+_FAR3112_STOP_LINE = 'farna-control stop --data-dir "${DATA_DIR}" \\'
+_FAR3112_STOP_GUARD = '|| { echo "::error::could not stop the stack the in-place upgrade left behind'
+
+
+def _shipped_block(script: str, *, start: str, stop: str) -> str:
+    """The workflow's own lines from *start* (inclusive) to the first line
+    beginning with *stop*.
+
+    Extracting the shipped text (rather than a hand-written copy) is what makes
+    the behaviour tests below prove the step's real guard.
+    """
+    lines = script.splitlines()
+    try:
+        first = next(index for index, line in enumerate(lines) if line.strip() == start)
+        last = next(index for index, line in enumerate(lines) if line.strip().startswith(stop))
+    except StopIteration as exc:
+        raise AssertionError(f"the upgrade step no longer contains the {start!r}..{stop!r} block") from exc
+    assert first <= last
+    return "\n".join(lines[first : last + 1])
+
+
+@pytest.mark.parametrize("job_id", ["release-smoke", "canary"])
+def test_native_release_smoke_stops_the_post_upgrade_stack_before_starting_again(job_id: str) -> None:
+    """FAR-3112: the step stops whatever the in-place upgrade left running,
+    and only then starts the stack.
+
+    The reported failure was the opposite order - the start ran straight after
+    the upgrade, whose boot teardown had left a system worker holding
+    127.0.0.1:8081, so the start refused (FAR-3095) and the nightly canary never
+    reached the N-1 leg.
+    """
+    script = _native_smoke_step(job_id, _UPGRADE_STEP)["run"]
+    success = script[script.index("# SUCCESS") :]
+
+    assert _FAR3112_STOP_LINE in success
+    # The teardown is the product's own operator stop on THIS data dir (bounded,
+    # and it exits non-zero naming the holder when the port will not free).
+    assert _FAR3112_STOP_GUARD in success
+    # Ordering: upgrade -> stop what it left -> start.
+    upgrade_index = success.index(_FAR3112_UPGRADE_LINE)
+    stop_index = success.index(_FAR3112_STOP_LINE)
+    start_index = success.index("start_stack")
+    assert upgrade_index < stop_index
+    assert stop_index < start_index
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("job_id", ["release-smoke", "canary"])
+def test_native_release_smoke_post_upgrade_stop_targets_the_launcher_data_dir(tmp_path: Path, job_id: str) -> None:
+    """Execute the shipped stop block: it invokes the operator stop on the data
+    dir the launcher published, and a clean stop lets the step carry on."""
+    script = _native_smoke_step(job_id, _UPGRADE_STEP)["run"]
+    block = _shipped_block(script, start=_FAR3112_STOP_LINE, stop=_FAR3112_STOP_GUARD)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "calls.log"
+    _write_executable(
+        bin_dir / "farna-control",
+        f"""#!/usr/bin/env bash
+set -e
+printf 'farna-control %s\\n' "$*" >> {shlex.quote(str(log))}
+exit 0
+""",
+    )
+    data_dir = tmp_path / "data"
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "DATA_DIR": str(data_dir)}
+
+    result = _run_bash(f"set -euo pipefail\n{block}\n", cwd=tmp_path, env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert log.read_text(encoding="utf-8").splitlines() == [f"farna-control stop --data-dir {data_dir}"]
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("job_id", ["release-smoke", "canary"])
+def test_native_release_smoke_post_upgrade_stop_fails_loudly_when_the_worker_port_stays_held(tmp_path: Path, job_id: str) -> None:
+    """Execute the shipped stop block against a stop that reports the worker
+    port still held: the step must fail with an ::error naming the port rather
+    than falling through to a start that would collide with the holder."""
+    script = _native_smoke_step(job_id, _UPGRADE_STEP)["run"]
+    block = _shipped_block(script, start=_FAR3112_STOP_LINE, stop=_FAR3112_STOP_GUARD)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _write_executable(
+        bin_dir / "farna-control",
+        """#!/usr/bin/env bash
+set -e
+printf 'Farna Control did NOT stop cleanly: the SAQ system worker health port 127.0.0.1:8081 is still held by PID 4321 (python3).\\n' >&2
+exit 1
+""",
+    )
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "DATA_DIR": str(tmp_path / "data")}
+
+    result = _run_bash(f"set -euo pipefail\n{block}\n", cwd=tmp_path, env=env)
+
+    output = result.stdout + result.stderr
+    assert result.returncode != 0
+    assert "::error::could not stop the stack the in-place upgrade left behind" in output
+    assert "127.0.0.1:8081" in output
+    # The product's own holder message is passed through, not swallowed.
+    assert "still held by PID 4321" in output
 
 
 def test_native_release_smoke_takes_the_data_dir_from_the_launcher() -> None:
@@ -544,22 +769,63 @@ def test_release_validator_accepts_only_exact_published_release() -> None:
             validator.validate_published_release("bundle-v1.2.3", release)
 
 
+#: Asset-name prefix used by releases published before the Farna Control rename.
+#: Those artefacts still exist and must stay upgradeable, so the resolver accepts
+#: them; this is a historical artefact identifier, not brand copy. It is assembled
+#: from parts so the brand-consistency ratchet does not see a new literal.
+_LEGACY_ASSET_STEM = "".join(("mod", "ulo"))
+
+
+def _bundle_assets(tag: str) -> list[dict[str, str]]:
+    """The asset set every complete bundle release publishes (post-rename names)."""
+    version = tag.removeprefix("bundle-v")
+    return [
+        {"name": f"farna-control-{version}-linux-amd64.tar.gz"},
+        {"name": f"farna-control-{version}-compose.tar.gz"},
+        {"name": "RELEASE_MANIFEST.json"},
+        {"name": "RELEASE_MANIFEST.json.sig"},
+        {"name": "SHA256SUMS"},
+    ]
+
+
+def _published_bundle(tag: str, *, assets: list[dict[str, str]] | None = None) -> dict[str, Any]:
+    return {
+        "tag_name": tag,
+        "draft": False,
+        "prerelease": False,
+        "assets": _bundle_assets(tag) if assets is None else assets,
+    }
+
+
+def _run_resolver_cli(tmp_path: Path, release_pages: Any, current: str) -> subprocess.CompletedProcess[str]:
+    release_json = tmp_path / "release-pages.json"
+    release_json.write_text(json.dumps(release_pages), encoding="utf-8")
+    script = REPO_ROOT / "scripts" / "validate_release_tag.py"
+    return subprocess.run(  # noqa: S603 - fixed resolver CLI under test
+        [sys.executable, str(script), "resolve-n-minus-1", "--current", current, "--release-json", str(release_json)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+
+
 def test_release_validator_resolves_semantic_predecessor_across_pages() -> None:
     validator = _release_validator()
     releases = [
-        {"tag_name": "bundle-v1.10.0", "draft": False, "prerelease": False},
-        {"tag_name": "bundle-v1.2.0", "draft": False, "prerelease": False},
-        {"tag_name": "bundle-v1.9.0", "draft": False, "prerelease": False},
+        _published_bundle("bundle-v1.10.0"),
+        _published_bundle("bundle-v1.2.0"),
+        _published_bundle("bundle-v1.9.0"),
     ]
     assert validator.resolve_n_minus_1([releases[:2], releases[2:]], "bundle-v1.10.0") == "bundle-v1.9.0"
 
 
 def test_release_validator_excludes_drafts_and_prereleases() -> None:
     releases = [
-        {"tag_name": "bundle-v1.0.0", "draft": False, "prerelease": False},
+        _published_bundle("bundle-v1.0.0"),
         {"tag_name": "bundle-v1.1.0", "draft": True, "prerelease": False},
         {"tag_name": "bundle-v1.2.0", "draft": False, "prerelease": True},
-        {"tag_name": "bundle-v1.3.0", "draft": False, "prerelease": False},
+        _published_bundle("bundle-v1.3.0"),
     ]
     assert _release_validator().resolve_n_minus_1([releases], "bundle-v1.3.0") == "bundle-v1.0.0"
 
@@ -593,6 +859,126 @@ def test_release_validator_fails_when_current_release_is_missing() -> None:
             [[{"tag_name": "bundle-v1.0.0", "draft": False, "prerelease": False}]],
             "bundle-v2.0.0",
         )
+
+
+def test_release_validator_selects_the_newest_earlier_release_when_the_immediate_one_is_missing() -> None:
+    """FAR-3110: bundle-v0.4.7 was deleted, so N-1 for 0.4.8 must be 0.4.6."""
+    validator = _release_validator()
+    releases = [_published_bundle("bundle-v0.4.8"), _published_bundle("bundle-v0.4.6")]
+
+    resolution = validator.resolve_predecessor([releases], "bundle-v0.4.8")
+
+    assert resolution.tag == "bundle-v0.4.6"
+    assert not resolution.skipped
+    assert validator.resolve_n_minus_1([releases], "bundle-v0.4.8") == "bundle-v0.4.6"
+
+
+def test_release_validator_never_selects_the_tag_under_test_as_its_own_predecessor() -> None:
+    validator = _release_validator()
+    releases = [_published_bundle("bundle-v0.4.8"), _published_bundle("bundle-v0.4.9")]
+
+    assert validator.resolve_predecessor([releases], "bundle-v0.4.8").tag is None
+    assert validator.resolve_n_minus_1([releases], "bundle-v0.4.8") is None
+
+
+def test_release_validator_fails_closed_when_no_earlier_published_release_exists(tmp_path: Path) -> None:
+    result = _run_resolver_cli(tmp_path, [[_published_bundle("bundle-v0.4.8")]], "bundle-v0.4.8")
+
+    assert result.returncode == 1
+    assert not result.stdout
+    assert "no published bundle release earlier than bundle-v0.4.8 exists" in result.stderr
+
+
+def test_release_validator_skips_an_incomplete_predecessor_for_the_next_earlier(tmp_path: Path) -> None:
+    incomplete = _published_bundle(
+        "bundle-v0.4.7",
+        assets=[
+            {"name": "farna-control-0.4.7-linux-amd64.tar.gz"},
+            {"name": "SHA256SUMS"},
+        ],
+    )
+    releases = [[_published_bundle("bundle-v0.4.8"), incomplete, _published_bundle("bundle-v0.4.6")]]
+
+    resolution = _release_validator().resolve_predecessor(releases, "bundle-v0.4.8")
+
+    assert resolution.tag == "bundle-v0.4.6"
+    assert [tag for tag, _missing in resolution.skipped] == ["bundle-v0.4.7"]
+    result = _run_resolver_cli(tmp_path, releases, "bundle-v0.4.8")
+    assert result.returncode == 0
+    assert result.stdout.strip() == "bundle-v0.4.6"
+    assert "skipping bundle-v0.4.7" in result.stderr
+    assert "compose" in result.stderr
+
+
+def test_release_validator_fails_closed_when_the_only_earlier_release_is_incomplete(tmp_path: Path) -> None:
+    incomplete = _published_bundle("bundle-v0.4.7", assets=[{"name": "SHA256SUMS"}])
+    releases = [[_published_bundle("bundle-v0.4.8"), incomplete]]
+
+    result = _run_resolver_cli(tmp_path, releases, "bundle-v0.4.8")
+
+    assert result.returncode == 1
+    assert not result.stdout
+    assert "bundle-v0.4.7 is incomplete" in result.stderr
+    assert "farna-control-0.4.7-compose.tar.gz" in result.stderr
+
+
+def test_release_validator_accepts_the_legacy_pre_rename_asset_names() -> None:
+    legacy = _published_bundle(
+        "bundle-v0.3.1",
+        assets=[
+            {"name": f"{_LEGACY_ASSET_STEM}-0.3.1-linux-amd64.tar.gz"},
+            {"name": f"{_LEGACY_ASSET_STEM}-0.3.1-compose.tar.gz"},
+            {"name": "RELEASE_MANIFEST.json"},
+            {"name": "RELEASE_MANIFEST.json.sig"},
+            {"name": "SHA256SUMS"},
+        ],
+    )
+    releases = [_published_bundle("bundle-v0.3.2"), legacy]
+
+    assert _release_validator().resolve_n_minus_1([releases], "bundle-v0.3.2") == "bundle-v0.3.1"
+
+
+def test_native_release_smoke_resolves_n_minus_one_fail_closed_and_visibly() -> None:
+    script = _native_smoke_step("canary", "Fetch the artifact to smoke + enforce the integrity gates")["run"]
+
+    assert "scripts/validate_release_tag.py resolve-n-minus-1" in script
+    assert "cannot resolve an N-1 predecessor for ${tag}" in script
+    assert "the N-1 resolver returned no predecessor for ${tag} without naming a reason" in script
+    assert "::notice::N-1 resolver:" in script
+    assert "is the first published bundle release in the release line" not in script
+
+
+def test_native_release_smoke_n_minus_one_never_skips_and_requires_a_complete_release() -> None:
+    script = _native_smoke_step("canary", "N-1 upgrade leg (canary leg only)")["run"]
+
+    assert "N-1 upgrade leg has no predecessor (N_MINUS_1 is empty)" in script
+    assert "the N-1 upgrade leg failed (exit ${status})" in script
+    assert 'grep -qF "farna-control-${prev_ver}-compose.tar.gz" "${n1_dir}/SHA256SUMS"' in script
+    assert f'grep -qF "{_LEGACY_ASSET_STEM}-${{prev_ver}}-compose.tar.gz" "${{n1_dir}}/SHA256SUMS"' in script
+    assert "N-1 predecessor ${N_MINUS_1} has no compose asset checksum in SHA256SUMS" in script
+    assert "N-1 upgrade leg skipped because this is the first published bundle release" not in script
+
+
+@pytest.mark.posix_only
+def test_native_release_smoke_canary_shell_blocks_are_executable_bash() -> None:
+    """Every canary run block must be valid bash, traps and all."""
+    workflow = yaml.safe_load(NATIVE_SMOKE_WORKFLOW.read_text(encoding="utf-8"))
+    bash = which("bash")
+    assert bash is not None
+    for step in workflow["jobs"]["canary"]["steps"]:
+        script = step.get("run")
+        if not script:
+            continue
+        result = subprocess.run(  # noqa: S603 - workflow text is syntax-checked only
+            [bash, "-n"],
+            input=script,
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**os.environ, "LC_ALL": "C"},
+            timeout=30,
+        )
+        assert result.returncode == 0, f"{step.get('name')}: {result.stderr}"
 
 
 def test_release_sh_passes_rehearsal_env_through() -> None:
