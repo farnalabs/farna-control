@@ -140,7 +140,7 @@ _RERUN_ROUTE_PATH = "/api/v1/runs/{run_id}/rerun"
 _WEBHOOK_HMAC_SECRET = "contract-hmac-secret"
 
 #: The password the refresh sample sets on the ``write_org`` account so it can
-#: log in through the real API and obtain a genuine ``modulo_refresh`` cookie.
+#: log in through the real API and obtain a genuine refresh cookie.
 _REFRESH_SESSION_PASSWORD = "contract-roundtrip-refresh-123"
 
 #: A single flat ``manual`` node (no agent_id) - enough for
@@ -335,7 +335,7 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
     {
         # FAR-3094 changed ``refresh`` (the rotated access token now carries the
         # LIVE ``is_system_admin`` flag re-read on rotation). Its only credential
-        # is the httpOnly ``modulo_refresh`` cookie a real password login mints,
+        # is the httpOnly refresh cookie a real password login mints,
         # so ``seed`` logs in through the same API first; the route declares an
         # inline ``unknown`` success body, so the access-token shape is asserted
         # semantically in the live test below.
@@ -3161,7 +3161,7 @@ async def _seed_run_start(
 
 
 async def _seed_refresh_session(client: AsyncClient, db_engine: Any, account_id: uuid.UUID) -> None:
-    """Log in through the real API to mint a genuine ``modulo_refresh`` cookie.
+    """Log in through the real API to mint a genuine refresh cookie.
 
     The refresh route reads its only credential from the httpOnly cookie a
     password login issues, so the live case cannot forge it. The ``write_org``
@@ -3170,6 +3170,7 @@ async def _seed_refresh_session(client: AsyncClient, db_engine: Any, account_id:
     issued cookie on the client (the recommended path; per-request ``cookies=``
     is deprecated) for the refresh call to carry.
     """
+    from farna.api.routes.auth import REFRESH_COOKIE
     from farna.auth.passwords import hash_password
 
     async with db_engine.connect() as conn, conn.begin():
@@ -3180,9 +3181,9 @@ async def _seed_refresh_session(client: AsyncClient, db_engine: Any, account_id:
         )
     login = await client.post("/api/v1/auth/login", json={"email": email, "password": _REFRESH_SESSION_PASSWORD})
     assert login.status_code == 200, f"seed POST /api/v1/auth/login -> {login.status_code}: {login.text}"
-    refresh_token = login.cookies.get("modulo_refresh")
-    assert refresh_token, "login did not set the modulo_refresh cookie"
-    client.cookies.set("modulo_refresh", refresh_token)
+    refresh_token = login.cookies.get(REFRESH_COOKIE)
+    assert refresh_token, f"login did not set the {REFRESH_COOKIE} cookie"
+    client.cookies.set(REFRESH_COOKIE, refresh_token)
 
 
 @pytest.mark.parametrize("sample", SAMPLED_ROUTES, ids=[route["operation_id"] for route in SAMPLED_ROUTES])
