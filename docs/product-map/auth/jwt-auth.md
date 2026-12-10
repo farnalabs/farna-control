@@ -42,7 +42,7 @@ authenticated API route through `auth/dependencies.py`.
       <!-- behaviour: jwt-auth-03 | tests: backend/tests/bdd/features/auth/jwt_auth_crypto.feature, backend/tests/unit/auth/test_jwt.py::test_none_algorithm_rejected -->
 - [x] Refresh tokens carry a `refresh` purpose and issue a new access token via
       `refresh_access_token`
-      <!-- behaviour: jwt-auth-04 | tests: backend/tests/bdd/features/auth/jwt_auth_crypto.feature, backend/tests/unit/auth/test_jwt.py::test_refresh_token_has_refresh_purpose, backend/tests/unit/auth/test_jwt.py::test_refresh_access_token_returns_valid_access_token -->
+      <!-- behaviour: jwt-auth-04 | tests: backend/tests/bdd/features/auth/jwt_auth_crypto.feature, backend/tests/unit/auth/test_jwt.py::test_refresh_token_has_refresh_purpose, backend/tests/unit/auth/test_jwt.py::test_refresh_access_token_returns_valid_access_token, backend/tests/unit/auth/test_jwt.py::test_create_refresh_token_omits_is_system_admin_claim, backend/tests/unit/auth/test_jwt.py::test_refresh_access_token_never_grants_system_admin -->
 - [x] The JWT WebSocket-token helper (`auth/jwt.py` `create_ws_token`) stamps
       `purpose: "ws"` and is accepted only under that purpose; the production
       run-WebSocket credential is instead the opaque single-use Redis token
@@ -60,6 +60,28 @@ authenticated API route through `auth/dependencies.py`.
       guards the purpose-scoped token families rather than every request
       <!-- behaviour: jwt-auth-08 | tests: backend/tests/bdd/features/auth/jwt_auth_crypto.feature, backend/tests/unit/auth/test_jwt.py::test_decode_principal_rejects_access_token_for_ws_purpose, backend/tests/unit/auth/test_jwt.py::test_decode_principal_rejects_refresh_token_for_ws_purpose, backend/tests/unit/auth/test_jwt.py::test_decode_principal_accepts_ws_token_with_allowed_purpose -->
 
+## Token-claim contract (FAR-3097)
+
+The `is_system_admin` flag is a privilege, not identity, and this is where it is
+allowed to live:
+
+- An **access token** carries `is_system_admin` as minted from the **live account
+  row** at issuance. Every production access mint reads `Account.is_system_admin`
+  at that moment: password login, demo login, SSO (`auth/sso.py::issue_sso_tokens`),
+  password change (`auth.py::mint_password_change_response`) and refresh rotation
+  (`auth.py::_advance_refresh_sequence`). A revoked flag is therefore lost at the
+  next mint, and a stale token claim cannot re-grant it.
+- A **refresh token** carries **no** `is_system_admin` claim at all
+  (`create_refresh_token` does not accept or emit it). Rotation re-reads the live
+  account row and stamps the privilege onto the rotated access token only; the
+  privilege never rides the longer-lived refresh credential.
+- No helper may mint the flag from a refresh claim. The test-only
+  `refresh_access_token` rotation seam deliberately ignores any
+  `is_system_admin` in the presented refresh claims, so a hand-crafted refresh
+  token asserting the privilege cannot produce an admin access token. Production
+  refresh goes through the route, which reads the live row.
+- API-key / non-human credential paths never carry the flag (`is_system_admin=False`).
+
 ## Known Gaps
 
 None acknowledged: the token-utility contract (mint/decode, purpose isolation,
@@ -70,6 +92,15 @@ covered by `jwt_security.feature`.
 
 ## QA History
 
+- 2026-12-10: **FAR-3097 token-mint sweep** - the system-admin flag now has one
+  rule: every access mint reads it from the live account row, and a refresh token
+  never carries it. SSO (`issue_sso_tokens`) now passes `account.is_system_admin`
+  to the access-token mint (an SSO system admin previously logged in without the
+  flag). `create_refresh_token` no longer accepts or emits `is_system_admin`, and
+  the test-only rotation helper `refresh_access_token` no longer copies it from
+  the refresh claims (a hand-crafted admin refresh cannot escalate). Password
+  change mints from the live `account.is_system_admin`, not the caller's token
+  claim. Bindings for `jwt-auth-04` extended with the two new proving tests.
 - 2026-11-28: **Improve Architecture product-map walk** - bound all eight
   `feat-auth-jwt-auth` behaviours (`jwt-auth-01` to `jwt-auth-08`) to their
   proving tests, which had shipped but carried `tests: none` since bindings were

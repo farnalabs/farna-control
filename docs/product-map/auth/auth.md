@@ -115,7 +115,18 @@ clients.
       `_advance_refresh_sequence`, `backend/src/farna/db/crud/org_membership.py`)
       <!-- behaviour: auth-14 | tests: backend/tests/bdd/features/personas/marcus-ciso.feature, backend/tests/unit/api/test_auth_routes_coverage.py::test_refresh_inactive_account_returns_401, backend/tests/unit/api/test_auth_routes_coverage.py::test_refresh_missing_membership_returns_401, backend/tests/unit/api/test_auth_routes_coverage.py::test_ws_token_removed_member_denied -->
 
+## Token-claim contract (FAR-3097)
+
+`is_system_admin` is sourced from the live account row at every access-token
+mint (password login, demo login, SSO, password change and refresh rotation), and
+a refresh token never carries the claim. Token rotation re-reads the live row and
+stamps the privilege onto the rotated access token only. The full contract lives
+in `auth/jwt-auth.md` (§ Token-claim contract).
+
 ## QA History
+- 2026-12-10: **FAR-3097 token-mint sweep** - documented the access/refresh
+  `is_system_admin` contract; password change and SSO now mint from the live
+  account row, and refresh tokens carry no privilege.
 - 2026-12-02: **Improve Architecture product-map walk**: bound the ten ticked
   auth behaviours that carried `tests: none` to the proving tests that already
   exercise them - demo auto-login's short TTL / no-refresh-token / stealth-404

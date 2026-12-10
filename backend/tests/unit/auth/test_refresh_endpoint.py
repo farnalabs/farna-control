@@ -17,6 +17,7 @@ from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
+import jwt as pyjwt
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -165,17 +166,24 @@ def _post_refresh(client: TestClient, *, with_csrf_header: bool = True) -> "obje
 
 def _make_refresh_token(org_id: str | None, sequence: int = 1, *, is_system_admin: bool = False) -> str:
     settings = _make_settings()
-    return create_refresh_token(
+    token = create_refresh_token(
         str(_ACCOUNT_ID),
         settings.secret_key,
         organisation_id=org_id or "",
         account_id=str(_ACCOUNT_ID),
         org_role="admin",
-        is_system_admin=is_system_admin,
         token_family=_FAMILY_ID,
         token_sequence=sequence,
         client_kind="browser",
     )
+    if not is_system_admin:
+        return token
+    # FAR-3097: a real refresh token never carries ``is_system_admin``. To prove
+    # the refresh path ignores a forged privilege, hand-craft a claims body that
+    # asserts it and re-sign it.
+    claims = decode_refresh_token_claims(token, settings.secret_key)
+    claims["is_system_admin"] = True
+    return str(pyjwt.encode(claims, settings.secret_key, algorithm="HS256"))
 
 
 def _make_account(active: bool, *, is_system_admin: bool = False) -> MagicMock:
@@ -253,6 +261,19 @@ def test_refresh_non_admin_keeps_is_system_admin_false(client: TestClient) -> No
     resp = _refresh_as_account(client, _make_account(True, is_system_admin=False))
     assert resp.status_code == 200, resp.text
     assert _refresh_access_principal(resp).is_system_admin is False
+
+
+def test_rotated_refresh_token_omits_is_system_admin_claim(client: TestClient) -> None:
+    """FAR-3097: the rotated refresh token carries NO system-admin privilege.
+
+    The rotated ACCESS token carries the live flag (above); the rotated REFRESH
+    token must not — otherwise the privilege would ride a long-lived credential.
+    """
+    resp = _refresh_as_account(client, _make_account(True, is_system_admin=True))
+    assert resp.status_code == 200, resp.text
+    rotated_refresh = resp.cookies.get(REFRESH_COOKIE)
+    assert rotated_refresh is not None
+    assert "is_system_admin" not in decode_refresh_token_claims(rotated_refresh, _VALID_32)
 
 
 def test_refresh_reads_live_system_admin_flag_not_refresh_token_claim(client: TestClient) -> None:
