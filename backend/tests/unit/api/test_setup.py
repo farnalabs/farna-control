@@ -353,6 +353,20 @@ class TestBrowserGuard:
     def test_accepts_a_non_browser_request(self) -> None:
         assert setup_routes._is_allowed_browser_request(self._request({})) is True
 
+    def test_rejects_an_origin_with_no_hostname(self) -> None:
+        # ``urlsplit("http://")`` yields scheme "http" but a ``None`` hostname;
+        # an origin that names no host must fail closed rather than be trusted.
+        assert setup_routes._is_allowed_browser_request(self._request({"Origin": "http://"})) is False
+
+
+class TestForwardedAddressHelpers:
+    @pytest.mark.parametrize("value", ["", None], ids=["empty-string", "none"])
+    def test_single_forwarded_address_fails_closed_on_a_missing_value(self, value: str | None) -> None:
+        assert setup_routes._single_forwarded_address(value) is None
+
+    def test_single_forwarded_address_returns_a_lone_entry(self) -> None:
+        assert setup_routes._single_forwarded_address(" 192.168.1.20 ") == "192.168.1.20"
+
 
 class TestStatus:
     async def test_status_runs_inside_a_transaction_on_the_apps_autobegin_disabled_session(

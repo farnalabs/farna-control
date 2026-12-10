@@ -64,6 +64,11 @@ async def setup_admin_client(
         auth_rate_limit_enabled=False,
         redis_url="",
         admin_password="",
+        # FAR-3080: the browser first-run setup route is opt-in. This fixture
+        # presents a loopback ASGITransport client and exercises the successful
+        # bootstrap, so it opts in exactly as an operator enabling the screen
+        # would; the RLS guard under test is independent of this flag.
+        first_run_setup=True,
     )
 
     async def _session() -> AsyncIterator[AsyncSession]:
