@@ -296,6 +296,19 @@ def _is_allowed_browser_request(request: Request) -> bool:
     return True
 
 
+def _client_may_setup(request: Request, settings: Settings, client_ip: str) -> bool:
+    """Whether a resolved client may use the first-run setup endpoints.
+
+    The single definition of the enforced gate: the operator opt-in is on, the
+    client is loopback or RFC1918, and the browser-origin check passes. Both the
+    create route and ``GET /status`` (which reports this same gate as
+    ``setup_allowed``) call it so the advertised and enforced policies cannot
+    drift. ``client_ip`` is the already-resolved address and is never ``None``
+    here; an untrusted forwarded request is rejected before this is called.
+    """
+    return settings.first_run_setup and is_private_or_loopback_host(client_ip) and _is_allowed_browser_request(request)
+
+
 async def _human_account_count(session: AsyncSession) -> int:
     """Count human principals only — service accounts never suppress setup."""
     result = await session.execute(select(func.count()).select_from(Account).where(Account.kind == KIND_HUMAN))
@@ -444,7 +457,7 @@ async def setup_status(
     async with session.begin():
         requires_setup = await _human_account_count(session) == 0
     client_ip = resolve_client_ip(request)
-    setup_allowed = requires_setup and settings.first_run_setup and client_ip is not None and (is_loopback_host(client_ip) or is_rfc1918_host(client_ip)) and _is_allowed_browser_request(request)
+    setup_allowed = requires_setup and client_ip is not None and _client_may_setup(request, settings, client_ip)
     return SetupStatusResponse(requires_setup=requires_setup, setup_allowed=setup_allowed)
 
 
@@ -470,7 +483,7 @@ async def create_first_admin(
     slot.
     """
     client_ip = resolve_client_ip(request)
-    if not settings.first_run_setup or client_ip is None or not (is_loopback_host(client_ip) or is_rfc1918_host(client_ip)) or not _is_allowed_browser_request(request):
+    if client_ip is None or not _client_may_setup(request, settings, client_ip):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_MSG_NOT_SETUP)
     ip = client_ip
 
