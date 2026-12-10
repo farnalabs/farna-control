@@ -38,6 +38,7 @@ definition.
 
 from __future__ import annotations
 
+import ast
 import re
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -58,6 +59,7 @@ _LINUX_BUNDLE = ".github/workflows/bundle-release.yml"
 _LINUX_INSTALLER = "scripts/install.sh"
 
 PYTHON_SOURCE_DIR = "backend/src"
+SETTINGS_MODULE = f"{PYTHON_SOURCE_DIR}/farna/settings.py"
 
 #: Shim-set names that legitimately have no Python reader. EVERY entry states
 #: why; the guard fails when an entry is no longer set anywhere (a stale entry
@@ -138,14 +140,16 @@ _SHIM_EXTRACTORS: dict[str, Callable[[str], set[str]]] = {
     _LINUX_INSTALLER: _names_set_by_linux_installer,
 }
 
-# Python read shapes: a literal passed to an env lookup, or a module-level
+# Python read shapes: a literal passed to an env lookup, a module-level
 # ``*_ENV`` constant whose value is a namespaced name AND which is consumed by
-# an env lookup somewhere in the source tree.
+# an env lookup somewhere in the source tree, or a pydantic ``Field`` alias
+# consumed by ``pydantic-settings``.
 _LITERAL_READ_PATTERNS: tuple[str, ...] = (
     rf'os\.environ\.get\(\s*"({_NAMESPACED})"',
     rf'os\.environ\[\s*"({_NAMESPACED})"\s*\]',
     rf'os\.getenv\(\s*"({_NAMESPACED})"',
 )
+
 
 # A declaration alone is NOT a read: the constant must be consumed by a lookup
 # (that is what a "read" means here, and it is what the drift removed).
@@ -202,6 +206,35 @@ def shim_set_names() -> dict[str, set[str]]:
     return {relative_path: extractor(_text(relative_path)) for relative_path, extractor in _SHIM_EXTRACTORS.items()}
 
 
+def _settings_alias_names() -> set[str]:
+    """Env names ``farna.settings`` declares as a ``Field`` alias.
+
+    ``Field(..., validation_alias="FARNA_CONTROL_...")`` IS a read: pydantic-
+    settings resolves that alias from the environment when the settings object
+    is constructed. The literal and registry extractors above model an
+    ``os.environ`` lookup only, so without this a shim that sets a knob the
+    settings class genuinely consumes - the FAR-3080 first-run setup flag - is
+    reported as unread and fails the guard for the wrong reason.
+    """
+    tree = ast.parse(_text(SETTINGS_MODULE))
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        is_field = (isinstance(func, ast.Attribute) and func.attr == "Field") or (isinstance(func, ast.Name) and func.id == "Field")
+        if not is_field:
+            continue
+        for keyword in node.keywords:
+            if keyword.arg not in {"alias", "validation_alias"}:
+                continue
+            if not isinstance(keyword.value, ast.Constant) or not isinstance(keyword.value.value, str):
+                continue
+            if re.fullmatch(_NAMESPACED, keyword.value.value):
+                names.add(keyword.value.value)
+    return names
+
+
 def python_read_names() -> set[str]:
     """Every namespaced env name the real Python sources read."""
     sources = [path.read_text(encoding="utf-8") for path in sorted((REPO_ROOT / PYTHON_SOURCE_DIR).rglob("*.py"))]
@@ -218,6 +251,7 @@ def python_read_names() -> set[str]:
         for identifier, name in _registry_aliases(text, registry).items():
             if _has_consuming_reference(identifier, corpus):
                 reads.add(name)
+    reads |= _settings_alias_names()
     return reads
 
 
@@ -264,18 +298,23 @@ def test_shim_extractors_find_the_shipped_names() -> None:
 
     assert sets[_MACOS_BUNDLE] == {
         "FARNA_CONTROL_BUNDLED_BIN_DIR",
+        "FARNA_CONTROL_FIRST_RUN_SETUP",
         "FARNA_CONTROL_FRONTEND_DIST",
         "FARNA_CONTROL_SERVE_SPA",
     }
     # FAR-2563: the Windows launcher sets the SPA pair too (a new capability -
     # before it, Windows exported no SPA name at all and never mounted the SPA).
+    # FAR-3085: it also opts the bundle into browser first-run setup, because
+    # the installer creates no account and a fresh install has no other way in.
     assert sets[_WINDOWS_LAUNCHER] == {
         "FARNA_CONTROL_BUNDLED_BIN_DIR",
+        "FARNA_CONTROL_FIRST_RUN_SETUP",
         "FARNA_CONTROL_FRONTEND_DIST",
         "FARNA_CONTROL_SERVE_SPA",
     }
     assert sets[_LINUX_BUNDLE] == {
         "FARNA_CONTROL_BUNDLED_BIN_DIR",
+        "FARNA_CONTROL_FIRST_RUN_SETUP",
         "FARNA_CONTROL_FRONTEND_DIST",
         "FARNA_CONTROL_INSTALL_ROOT",
         "FARNA_CONTROL_SERVE_SPA",

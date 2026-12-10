@@ -597,6 +597,11 @@ jobs:
           # SPA's root URL answers with API JSON and the web UI never loads.
           export FARNA_CONTROL_SERVE_SPA=1
           export FARNA_CONTROL_FRONTEND_DIST="$BUNDLE_ROOT/frontend-dist"
+          # FAR-3084: offer the browser first-run /setup screen on a fresh
+          # install. farna.settings reads this name as its validation alias; the
+          # API only exposes /setup when zero human accounts exist, so it is the
+          # one way the first administrator is created without a CLI seed.
+          export FARNA_CONTROL_FIRST_RUN_SETUP=1
 
           exec "$BUNDLE_ROOT/runtime/bin/python3" -c \
             'from farna.cli.main import cli; cli()' "$@"

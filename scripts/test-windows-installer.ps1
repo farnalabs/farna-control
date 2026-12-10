@@ -620,6 +620,7 @@ end.
         @{ Name = "Product analytics opt-in writer"; Pattern = 'procedure WriteProductAnalyticsConfig' }
         @{ Name = "Product analytics endpoint"; Pattern = 'ANALYTICS_ENDPOINT_URL = ''https://telemetry\.farna\.dev''' }
         @{ Name = "Product analytics config directory"; Pattern = 'ANALYTICS_DATA_SUBDIR' }
+        @{ Name = "First-admin setup note"; Pattern = 'first administrator in your browser at \{#FARNA_CONTROL_URL\}/setup' }
     )
 
     $missingPatterns = @()
@@ -798,6 +799,60 @@ end.
         throw "Launcher validation script missing contract checks: $($missingLauncherPatterns -join ', ')"
     }
     Write-Output "PASS: launcher helper is inert without a binary, fails closed with -RequireBinary, and rejects non-.exe paths."
+
+    # --- Launcher environment contract (FAR-3085) ----------------------------
+    # The launcher's environment exports are what turn the bundle's capabilities
+    # on. This script also runs on Linux, where the C cannot be compiled, so the
+    # source is asserted here; the compiled binary is asserted whenever one is
+    # present. FAR-3085 makes the Windows bundle opt into browser first-run
+    # setup: the installer creates no account, and an install whose flag stays
+    # off has no way in at all.
+    Write-Output ""
+    Write-Output "=== Launcher environment contract (FAR-3085) ==="
+    # The launcher C source is the only .c file under scripts/windows; discover
+    # it rather than hard-code its retired-name filename, so this check keeps
+    # working if the file is renamed off the old product name.
+    $windowsScriptsDir = [System.IO.Path]::Combine($repoRoot, 'scripts', 'windows')
+    $launcherSourceFiles = @(Get-ChildItem -LiteralPath $windowsScriptsDir -File | Where-Object { $_.Extension -eq '.c' })
+    if ($launcherSourceFiles.Count -ne 1) {
+        throw "Expected exactly one launcher C source under $windowsScriptsDir, found $($launcherSourceFiles.Count)."
+    }
+    $launcherSourcePath = $launcherSourceFiles[0].FullName
+    $launcherSource = Get-Content -LiteralPath $launcherSourcePath -Raw
+    # Anchored to the append call, whose fourth argument is the NAME: the
+    # inherited-env allowlist and comments mention names without writing them.
+    # The value must be "1": the settings field takes a boolean, and an empty
+    # value would leave the flag off. Comments are stripped first (the same
+    # treatment backend/tests/unit/launcher/test_env_contract.py applies) so
+    # prose that merely names the export cannot satisfy the check.
+    $launcherCode = [regex]::Replace($launcherSource, '(?s)/\*.*?\*/', '')
+    $launcherCode = [regex]::Replace($launcherCode, '(?m)//.*$', '')
+    $firstRunSetupPattern = 'append_environment_entry\([^,()]+,\s*[^,()]+,\s*[^,()]+,\s*L"FARNA_CONTROL_FIRST_RUN_SETUP",\s*L"1"\)'
+    if ($launcherCode -notmatch $firstRunSetupPattern) {
+        throw "Launcher source does not export FARNA_CONTROL_FIRST_RUN_SETUP=1, so the Windows bundle never offers browser first-run setup (FAR-3085)."
+    }
+    Write-Output "  PASS: the launcher source exports FARNA_CONTROL_FIRST_RUN_SETUP=1."
+
+    # The built launcher is the only executable at the repository root. Discover
+    # it rather than hard-code its retired-name filename, matching the source
+    # discovery above.
+    $builtLaunchers = @(Get-ChildItem -LiteralPath $repoRoot -File | Where-Object { $_.Extension -eq '.exe' })
+    if ($builtLaunchers.Count -gt 1) {
+        throw "Expected at most one built launcher executable at the repository root, found $($builtLaunchers.Count)."
+    }
+    if ($builtLaunchers.Count -eq 1) {
+        $builtLauncher = $builtLaunchers[0].FullName
+        # A wide-string literal is UTF-16LE, so decode the bytes as Unicode; an
+        # ASCII byte search would never find it.
+        $launcherBytes = [System.IO.File]::ReadAllBytes($builtLauncher)
+        $launcherWideText = [System.Text.Encoding]::Unicode.GetString($launcherBytes)
+        if (-not $launcherWideText.Contains('FARNA_CONTROL_FIRST_RUN_SETUP')) {
+            throw "Built launcher $builtLauncher does not contain the FARNA_CONTROL_FIRST_RUN_SETUP wide-string literal."
+        }
+        Write-Output "  PASS: the built launcher binary contains FARNA_CONTROL_FIRST_RUN_SETUP."
+    } else {
+        Write-Output "  SKIP: no built launcher at the repository root on this host; the source check above is all that could run."
+    }
 
     Write-Output ""
     if ($proofsRun.Count -eq 0) {

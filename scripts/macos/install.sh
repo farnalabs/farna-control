@@ -452,10 +452,9 @@ printf 'Farna Control installed at %s\n' "$TARGET"
 printf '\n'
 printf 'The install creates no login account. The app starts now through its LaunchAgent\n'
 printf 'and bootstraps the database on that first start. Once the app is ready, open it in\n'
-printf 'your browser and create the first admin there. If this build does not yet show the\n'
-printf 'in-browser setup screen, use the launcher inside the app bundle as a fallback:\n'
-printf '  "%s" status --data-dir "%s"\n' "$INSTALLED_LAUNCHER" "$DATA_DIR"
+printf 'your browser: it shows the first-run setup screen at /setup, where you create the\n'
+printf 'first administrator. For a headless install with no browser, create that account\n'
+printf 'with the launcher inside the app bundle (there is no farna-control on PATH):\n'
 printf '  "%s" users add you@example.com --admin --data-dir "%s"\n' "$INSTALLED_LAUNCHER" "$DATA_DIR"
-printf 'That launcher is the farna-control CLI; there is no farna-control on PATH.\n'
 printf 'No account goes in %s/config.env: the launcher rewrites that file on every\n' "$DATA_DIR"
 printf 'start with its fixed set of runtime keys, so a hand-added account would not survive.\n'
