@@ -87,6 +87,7 @@ from farna.db.models.team import Team
 from farna.db.repositories.generic import GenericRepository
 from farna.db.repositories.postgres import PostgresRepository
 from farna.db.rls import _inject_tenant_filter, set_rls_org
+from tests.helpers.org_models import org_scoped_models
 
 # The soft-delete filter is registered by an IMPORT SIDE EFFECT of
 # ``farna.db.session``. Registering it here (idempotent) guarantees the
@@ -107,21 +108,10 @@ _TEAM_A = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 def _org_scoped_models() -> list[type[Any]]:
     """Every concrete mapped model that carries an ``organisation_id`` column.
 
-    Derived from the live SQLAlchemy registry, never a hand-maintained list, so a
-    newly-added org-scoped model joins the sweep automatically.
+    Delegates to the shared helper so this sweep and the architecture gate derive
+    the org-scoped set identically and cannot drift.
     """
-    models: list[type[Any]] = []
-    for mapper in Base.registry.mappers:
-        cls = mapper.class_
-        # Own-dict check, matching how SQLAlchemy decides to register a mapper
-        # (``OrgScoped`` sets ``__abstract__`` in its own dict; concrete
-        # subclasses inherit it and must not be skipped).
-        if cls.__dict__.get("__abstract__"):
-            continue
-        column_keys = {attr.key for attr in mapper.column_attrs}
-        if "organisation_id" in column_keys:
-            models.append(cls)
-    return models
+    return org_scoped_models()
 
 
 _ORG_SCOPED_MODELS = _org_scoped_models()
@@ -201,7 +191,14 @@ def test_select_is_scoped_for_every_org_scoped_model(model: type[Any], org_id: u
 )
 @given(model=st.sampled_from(_ORG_SCOPED_MODELS))
 def test_select_is_unscoped_without_an_org_context(model: type[Any]) -> None:
-    """No org context ⇒ no predicate: deny-by-default, never a silent cross-org read."""
+    """No org context ⇒ no predicate injected: an UNGUARDED read on the generic backend.
+
+    With no ``org_id`` in ``session.info``, ``_inject_tenant_filter`` returns early
+    and adds no predicate, so the generic (test-only) backend reads every
+    organisation's rows — a genuine silent cross-org read. This is safe ONLY
+    because production runs on Postgres, where RLS fails closed at the database;
+    it is never a deny-by-default guarantee in the Python layer.
+    """
     state = _select_execute_state(model, None)
     original = state.statement
 
@@ -301,8 +298,11 @@ def _seed_daily_counts(session: AsyncSession) -> None:
             OrgDailyRunCount(organisation_id=_ORG_A, run_date=date(2026, 1, 1), team_id=None, run_count=5, total_spend_usd=Decimal(10)),
             OrgDailyRunCount(organisation_id=_ORG_A, run_date=date(2026, 1, 1), team_id=_TEAM_A, run_count=3, total_spend_usd=Decimal(2)),
             # Org B: an independent organisation's ledger that must never surface.
+            # Distinct run_dates: production's ``uq_org_daily_run_counts`` is
+            # NULLS NOT DISTINCT, so two ``team_id IS NULL`` rows for one org on a
+            # single date cannot exist — this fixture must stay representative.
             OrgDailyRunCount(organisation_id=_ORG_B, run_date=date(2026, 1, 1), team_id=None, run_count=7, total_spend_usd=Decimal(20)),
-            OrgDailyRunCount(organisation_id=_ORG_B, run_date=date(2026, 1, 1), team_id=None, run_count=2, total_spend_usd=Decimal(4)),
+            OrgDailyRunCount(organisation_id=_ORG_B, run_date=date(2026, 1, 2), team_id=None, run_count=2, total_spend_usd=Decimal(4)),
         ]
     )
 
@@ -359,7 +359,7 @@ async def test_org_level_total_excludes_team_rows_and_foreign_org() -> None:
             assert len(rows) == 2
 
 
-async def test_bulk_update_and_delete_are_tenant_scoped_on_the_generic_backend() -> None:
+async def test_bulk_update_and_delete_are_not_tenant_scoped_on_the_generic_backend() -> None:
     """KNOWN LIMITATION: the generic ORM filter does NOT scope Core bulk DML.
 
     ``_inject_tenant_filter``'s update/delete arm probes
