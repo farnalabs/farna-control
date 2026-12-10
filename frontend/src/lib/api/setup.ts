@@ -4,9 +4,10 @@
  * `GET /api/v1/setup/status` is public and is fetched once per unauthenticated
  * bootstrap, then cached for the life of the tab: the router guard and the
  * login hint must agree on one answer, and every navigation must not re-query
- * the account table. `POST /api/v1/setup/admin` is public but loopback-only on
- * the server; the client does not decide the security policy, it only reports
- * the server's verdict.
+ * the account table. `POST /api/v1/setup/admin` is public but opt-in
+ * (`FARNA_CONTROL_FIRST_RUN_SETUP`) and server-gated to a loopback or RFC1918
+ * client; the client does not decide the security policy, it only reports the
+ * server's verdict.
  */
 
 export interface SetupStatus {
