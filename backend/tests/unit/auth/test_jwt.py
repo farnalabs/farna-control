@@ -456,12 +456,12 @@ def test_create_refresh_token_omits_is_system_admin_claim() -> None:
 
 def test_refresh_access_token_never_grants_system_admin() -> None:
     """FAR-3097: a hand-crafted refresh token asserting ``is_system_admin=true``
-    cannot mint an admin access token.
+    is rejected outright.
 
-    The guarded rotation helper deliberately does not copy the privilege from
-    the refresh claims; the live account row is the only source (production
-    refresh route re-reads it). This proves a tampered/forged refresh claim is
-    inert.
+    A legitimate refresh token never carries the claim (``create_refresh_token``
+    omits it and the live account row is the only privilege source), so the
+    guarded rotation helper treats its presence as a forged/tampered credential
+    and refuses to rotate it at all.
     """
     now = datetime.now(UTC)
     claims = {
@@ -478,9 +478,8 @@ def test_refresh_access_token_never_grants_system_admin() -> None:
         "exp": now + timedelta(hours=1),
     }
     forged = str(pyjwt.encode(claims, _KEY, algorithm=_ALGORITHM))
-    new_access = refresh_access_token(forged, _KEY)
-    principal = decode_principal(new_access, _KEY)
-    assert principal.is_system_admin is False
+    with pytest.raises(JWTError):
+        refresh_access_token(forged, _KEY)
 
 
 # ---------------------------------------------------------------------------
