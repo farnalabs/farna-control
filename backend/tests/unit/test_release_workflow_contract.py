@@ -3902,11 +3902,14 @@ def test_recreate_release_instance_bad_inputs_report_dispatched_false(tmp_path: 
 
 
 # ---------------------------------------------------------------------------
-# FAR-3105: promote publishes the single-install bundle, and the bundle
-# workflow becomes an idempotent dispatch target for an already-promoted
-# version.
+# FAR-3105 / FAR-3108: the bundle workflow is a dispatch target for an
+# already-promoted version. The promote-publishes-bundle wiring added by
+# FAR-3105 (#4102) was reverted under FAR-3108 because it stopped
+# release-unified.yml from starting, so promote no longer publishes the bundle
+# and the publish is performed by scripts/publish_bundle_release.py instead.
 # ---------------------------------------------------------------------------
 BUNDLE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "bundle-release.yml"
+BUNDLE_PUBLISH_SCRIPT = REPO_ROOT / "scripts" / "publish_bundle_release.py"
 
 
 def _bundle_workflow() -> dict[str, Any]:
@@ -3918,40 +3921,40 @@ def _triggers(workflow: dict[str, Any]) -> dict[str, Any]:
     return workflow["on"] if "on" in workflow else workflow[True]
 
 
-def test_promote_publishes_the_single_install_bundle() -> None:
+def test_release_unified_does_not_publish_the_bundle_on_promote() -> None:
+    # FAR-3108: #4102 added a `promote-bundle` reusable-workflow job (and the
+    # `promote_rc_tag`/`promote_sha` release outputs) that made
+    # release-unified.yml fail to start with a startup_failure. It was reverted
+    # to the last known-good version so releases can resume; the wiring is being
+    # restored separately. Until then, promote publishes no bundle, the reusable
+    # bundle callers stay cut/recut build-only, and the post-promote publish is
+    # the scripted path.
     workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
 
-    # The promote step's resolved validated RC tag is exported so the bundle job
-    # builds from the tree rc-validate proved, never a moving main.
-    release_outputs = workflow["jobs"]["release"]["outputs"]
-    assert release_outputs["promote_rc_tag"] == "${{ steps.promote.outputs.rc_tag }}"
-    assert release_outputs["promote_sha"] == "${{ steps.promote.outputs.promote_sha }}"
+    # No reusable promotion job, and none of the release-job outputs for one.
+    assert "promote-bundle" not in jobs
+    release_outputs = jobs["release"]["outputs"]
+    assert "promote_rc_tag" not in release_outputs
+    assert "promote_sha" not in release_outputs
 
-    job = workflow["jobs"]["promote-bundle"]
-    assert job["uses"] == "./.github/workflows/bundle-release.yml"
-    condition = " ".join(str(job["if"]).split())
-    assert "inputs.mode == 'promote'" in condition
-    assert "needs.release.result == 'success'" in condition
-    assert "needs.release.outputs.promote_rc_tag != ''" in condition
-    assert job["needs"] == ["release"]
+    # The remaining reusable bundle calls are the cut/dry-run build callers; none
+    # publishes the bundle (they leave `publish_release` at its workflow_call
+    # default of false, so they neither rebuild nor republish a release).
+    for job_id, job in jobs.items():
+        uses = str(job.get("uses", ""))
+        if uses.endswith("bundle-release.yml"):
+            publish = (job.get("with") or {}).get("publish_release")
+            assert publish is not True, f"{job_id} must not publish the bundle on this reverted workflow"
 
-    with_ = job["with"]
-    assert with_["version"] == "${{ inputs.version }}"
-    assert with_["rc_tag"] == "${{ needs.release.outputs.promote_rc_tag }}"
-    assert with_["ref"] == "${{ needs.release.outputs.promote_rc_tag }}"
-    assert with_["runner_image_ref"] == "${{ needs.release.outputs.runner_image_ref }}"
-    # A real release must never ship the all-zero runner placeholder.
-    assert with_["require_runner_image_pin"] is True
-    assert with_["publish_release"] is True
+    # The direct-dispatch publish path stays available on bundle-release.yml...
+    dispatch = _triggers(_bundle_workflow())["workflow_dispatch"]["inputs"]
+    for name in ("version", "rc_tag", "ref", "runner_image_ref", "require_runner_image_pin", "publish_release"):
+        assert name in dispatch
 
-    permissions = job["permissions"]
-    assert permissions["contents"] == "write"
-    assert permissions["id-token"] == "write"
-    assert permissions["attestations"] == "write"
-
-    secrets = job["secrets"]
-    assert secrets["BUNDLE_MANIFEST_SIGNING_KEY"] == "${{ secrets.BUNDLE_MANIFEST_SIGNING_KEY }}"
-    assert secrets["GH_TOKEN"] == "${{ github.token }}"
+    # ...and that post-promote publish is performed by the recovery script.
+    assert BUNDLE_PUBLISH_SCRIPT.is_file(), "the post-promote bundle publish script must exist"
+    assert "bundle-release.yml" in BUNDLE_PUBLISH_SCRIPT.read_text(encoding="utf-8")
 
 
 def test_bundle_release_is_dispatchable_and_verifies_an_existing_release() -> None:

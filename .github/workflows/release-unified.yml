@@ -1251,14 +1251,6 @@ jobs:
       target_sha: ${{ steps.rc-output.outputs.target_sha }}
       target_pinned: ${{ steps.rc-output.outputs.target_pinned }}
       ga_tag: ${{ steps.promote.outputs.ga_tag }}
-      # FAR-3105: the validated RC tag the promote step resolved (empty for
-      # cut/recut/dry-run). The promote-path bundle build is sourced from this
-      # immutable validated ref, so the single-install artefact is built from
-      # the tree rc-validate proved.
-      promote_rc_tag: ${{ steps.promote.outputs.rc_tag }}
-      # FAR-3105: the GA tag's commit (validated tree + CHANGELOG.md only),
-      # recorded for the bundle release notes.
-      promote_sha: ${{ steps.promote.outputs.promote_sha }}
       all_in_one_digest: ${{ steps.publish_images.outputs.all_in_one_digest || steps.resume_images.outputs.all_in_one_digest || steps.retag_images.outputs.all_in_one_digest }}
       backend_digest: ${{ steps.publish_images.outputs.backend_digest || steps.resume_images.outputs.backend_digest || steps.retag_images.outputs.backend_digest }}
       frontend_digest: ${{ steps.publish_images.outputs.frontend_digest || steps.resume_images.outputs.frontend_digest || steps.retag_images.outputs.frontend_digest }}
@@ -5936,51 +5928,6 @@ jobs:
               sys.exit(f"::error::published GA manifest failed verification: {exc}")
           print(f"published GA manifest on v{os.environ['VERSION']} verifies under {expected_key_id}")
           PY
-
-  # ---------------------------------------------------------------------------
-  # Single-install bundle publication on promote (FAR-3105)
-  #
-  # The cut path builds and publishes the bundle; promote used to publish only
-  # the GA compose assets, so a version whose cut was cancelled before its
-  # bundle published had no bundle-v<version> release at all and the nightly
-  # canary failed on every leg. The promote path now ends with the bundle
-  # published, built from the validated RC ref (`promote_rc_tag`) with the same
-  # pinned runner-opencode digest the cut used.
-  #
-  # This delegates to bundle-release.yml (the single build implementation) via
-  # workflow_call; it never duplicates the build. The called workflow is
-  # idempotent: when bundle-v<version> already exists it verifies the published
-  # bytes (tag, SHA256SUMS, signed manifest, build-provenance attestation)
-  # instead of rebuilding or overwriting them. The build itself is Linux
-  # (ubuntu-22.04); no macOS job is involved here.
-  # ---------------------------------------------------------------------------
-  promote-bundle:
-    name: Publish the promoted single-install bundle
-    needs: [release]
-    if: >-
-      inputs.mode == 'promote' &&
-      needs.release.result == 'success' &&
-      needs.release.outputs.promote_rc_tag != ''
-    # The called workflow's publish job attests the tarball and writes the
-    # repository release, so it needs these grants; permissions cannot be
-    # elevated across a reusable-workflow boundary.
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
-    uses: ./.github/workflows/bundle-release.yml
-    with:
-      version: ${{ inputs.version }}
-      rc_tag: ${{ needs.release.outputs.promote_rc_tag }}
-      # Build from the immutable validated RC tree, never a moving main.
-      ref: ${{ needs.release.outputs.promote_rc_tag }}
-      runner_image_ref: ${{ needs.release.outputs.runner_image_ref }}
-      # A real release never ships the all-zero runner placeholder.
-      require_runner_image_pin: true
-      publish_release: true
-    secrets:
-      BUNDLE_MANIFEST_SIGNING_KEY: ${{ secrets.BUNDLE_MANIFEST_SIGNING_KEY }}
-      GH_TOKEN: ${{ github.token }}
 
   # ---------------------------------------------------------------------------
   # PyPI package publish (promote only). This is the repository's sole live
