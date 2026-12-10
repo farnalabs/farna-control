@@ -3177,6 +3177,9 @@ exec /usr/bin/python3 "$@"
     env = {
         **os.environ,
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        # Mirror the workflow-level `env:` block, which GitHub Actions injects
+        # into every `run:` step but a raw extracted step does not inherit.
+        "CHANGELOG_FILE": "CHANGELOG.md",
         "GITHUB_REPOSITORY": "example/repo",
         "GH_TOKEN": "test-release-pr-token",
         "RELEASE_MARKER_TOKEN": _MARKER_TOKEN,
