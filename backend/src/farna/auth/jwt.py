@@ -231,6 +231,14 @@ def refresh_access_token(refresh_token: str, secret_key: str) -> str:
     production code — use the route above, which reads the live row.
     """
     principal: AuthenticatedPrincipal = decode_principal(refresh_token, secret_key, allowed_purposes=["refresh"])
+    # FAR-3097 structural backstop: a legitimate refresh token NEVER carries an
+    # ``is_system_admin`` claim (``create_refresh_token`` omits it and the live
+    # account row is the only privilege source). A hand-crafted or tampered
+    # refresh token that asserts the claim is therefore rejected outright rather
+    # than silently ignored, so a forged privilege cannot even reach the mint
+    # below.
+    if "is_system_admin" in jwt.decode(refresh_token, secret_key, algorithms=[_ALGORITHM]):
+        raise JWTError("A refresh token must not carry an is_system_admin claim")
     return create_access_token(
         principal.username,
         secret_key,
