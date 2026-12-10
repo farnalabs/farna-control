@@ -36,7 +36,7 @@ import json
 import logging
 import os
 import socket
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -198,21 +198,21 @@ def reconcile_ports(state: LauncherState) -> LauncherState:
     in this pass so the three bundled services stay distinct. A port that is
     still free is unchanged; a busy one moves to the next free port above it.
 
-    ``schema_version`` and ``last_backup_at`` are preserved exactly via
-    :func:`dataclasses.replace`. The SAME object is returned when nothing moved.
+    ``schema_version`` and ``last_backup_at`` are carried over exactly in the
+    explicit reconstruction. The SAME object is returned when nothing moved.
     """
     postgres_port = find_free_port(state.postgres_port)
     redis_port = find_free_port(state.redis_port, exclude={postgres_port})
     api_port = find_free_port(state.api_port, exclude={postgres_port, redis_port})
     if (postgres_port, redis_port, api_port) == (state.postgres_port, state.redis_port, state.api_port):
         return state
-    reconciled: LauncherState = replace(
-        state,
+    return LauncherState(
         postgres_port=postgres_port,
         redis_port=redis_port,
         api_port=api_port,
+        schema_version=state.schema_version,
+        last_backup_at=state.last_backup_at,
     )
-    return reconciled
 
 
 def save_state(state: LauncherState, path: Path, hmac_key: bytes) -> None:

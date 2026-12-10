@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shared release-identity resolver for the single-install bundle (FAR-3105).
+"""Shared release identity resolver for the single-install bundle (FAR-3105).
 
 The ``bundle-v<version>`` GitHub Release is normally created by the cut path.
 The promote path and the documented post-hoc recovery need two answers that
@@ -49,7 +49,7 @@ _COMMIT_SHA = re.compile(r"^[0-9a-f]{40}$")
 
 
 class BundleStateError(RuntimeError):
-    """A release-identity query failed closed."""
+    """A release identity query failed closed."""
 
 
 @dataclass(frozen=True)
