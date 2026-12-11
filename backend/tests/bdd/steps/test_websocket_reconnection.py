@@ -1,19 +1,39 @@
-"""Step definitions for WebSocket reconnection and event replay (PRD §5.3).
+"""Step definitions for WebSocket reconnection and durable event replay (FAR-3134).
 
-Tests the RunEventBroker contract directly — subscribe, publish, replay_since,
-ring buffer eviction, terminal-run handling, invalid-seq rejection, and
-concurrent subscribers.
+Tests the RunEventBroker LIVE contract and the durable store's replay contract —
+subscribe, publish, durable replay, cursor expiry, terminal-run handling,
+invalid-seq rejection, and concurrent subscribers. History never comes from the
+broker any more.
 """
 
 import asyncio
 import contextlib
 import uuid
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
 
 from farna.core.pipeline_engine.event_broker import RunEventBroker
+from farna.core.pipeline_engine.event_store import ReplayPage, RunEvent, RunEventStore
+
+
+class _FakeLog(RunEventStore):
+    """Process-independent durable log double (no database)."""
+
+    def __init__(self) -> None:
+        self.rows: list[RunEvent] = []
+
+    async def append_batch(self, events: Sequence[RunEvent]) -> None:  # type: ignore[override]
+        self.rows.extend(events)
+
+    async def read_since(self, run_id: uuid.UUID, since_seq: int, *, limit: int = 1000, event_types=None, node_id=None) -> ReplayPage:
+        rows = [row for row in self.rows if row.run_id == run_id and row.seq > since_seq]
+        oldest = min((row.seq for row in self.rows if row.run_id == run_id), default=None)
+        expired = (oldest > since_seq + 1) if oldest is not None else since_seq > 0
+        return ReplayPage(events=rows[:limit], cursor_expired=expired, oldest_seq=oldest, has_more=False)
+
 
 with contextlib.suppress(FileNotFoundError, OSError):
     scenarios("../features/operations/websocket_reconnection.feature")
@@ -81,6 +101,16 @@ def _given_subscribe(name: str, request: Any) -> None:
     ctx["received_events"] = []
 
 
+@given(parsers.parse('run "{name}" has a durable log retaining events from seq {first:d}'))
+def _given_durable_log_from(name: str, first: int, request: Any) -> None:
+    ctx = _ctx(request)
+    run_id = _run_id(name)
+    ctx["run_id"] = run_id
+    log = _FakeLog()
+    log.rows = [RunEvent(seq=seq, event_type="node_started", run_id=run_id, payload={"node_id": "n1"}) for seq in range(first, first + 3)]
+    ctx["log"] = log
+
+
 @given(parsers.parse("I have consumed events up to seq {seq:d}"))
 def _given_consumed_up_to(seq: int, request: Any) -> None:
     ctx = _ctx(request)
@@ -88,6 +118,10 @@ def _given_consumed_up_to(seq: int, request: Any) -> None:
     if broker is not None:
         for _ in range(seq):
             broker.publish("generic_event", {})
+    # The durable log is the authoritative history; seed it with the same run.
+    log = _FakeLog()
+    log.rows = [RunEvent(seq=n, event_type="generic_event", run_id=ctx["run_id"], payload={}) for n in range(1, seq + 1)]
+    ctx["log"] = log
     ctx["seq_received"] = seq
     q = ctx.get("queue")
     if q is not None:
@@ -136,9 +170,11 @@ def _when_publish_n(count: int, request: Any) -> None:
     ctx = _ctx(request)
     broker = ctx.get("broker")
     assert broker is not None, "No active broker"
+    last = None
     for _ in range(count):
-        event = broker.publish("generic_event", {})
-    ctx["last_seq"] = event.seq
+        last = broker.publish("generic_event", {})
+    assert last is not None
+    ctx["last_seq"] = last.seq
 
 
 @when(parsers.parse("the broker publishes 2 more events"))
@@ -148,23 +184,25 @@ def _when_publish_two_more(request: Any) -> None:
     assert broker is not None, "No active broker"
     broker.publish("event_a", {"missed": True})
     broker.publish("event_b", {"missed": True})
+    log = ctx.get("log")
+    if log is not None:
+        log.rows.extend(
+            [
+                RunEvent(seq=4, event_type="event_a", run_id=ctx["run_id"], payload={"missed": True}),
+                RunEvent(seq=5, event_type="event_b", run_id=ctx["run_id"], payload={"missed": True}),
+            ]
+        )
 
 
-@when(parsers.parse("I call replay_since({seq:d})"))
-def _when_replay_since(seq: int, request: Any) -> None:
+@when(parsers.parse("I read the durable log since {seq:d}"))
+def _when_read_durable(seq: int, request: Any) -> None:
     ctx = _ctx(request)
-    broker = ctx.get("broker")
-    assert broker is not None, "No active broker"
-    ctx["replayed_events"] = broker.replay_since(seq)
-
-
-@when(parsers.parse("the broker publishes 105 events"))
-def _when_publish_105(request: Any) -> None:
-    ctx = _ctx(request)
-    broker = ctx.get("broker")
-    assert broker is not None, "No active broker"
-    for _ in range(105):
-        broker.publish("ev", {})
+    log = ctx.get("log")
+    assert log is not None, "No durable log"
+    page = asyncio.run(log.read_since(ctx["run_id"], seq))
+    ctx["replayed_events"] = page.events
+    ctx["cursor_expired"] = page.cursor_expired
+    ctx["oldest_seq"] = page.oldest_seq
 
 
 @when(parsers.parse("the run_websocket handler processes the connection"))
@@ -253,35 +291,11 @@ def _then_missed_events(a: int, b: int, request: Any) -> None:
     assert seqs == [a, b], f"Expected seq [{a}, {b}], got {seqs}"
 
 
-@then("the ring buffer contains exactly 100 events")
-def _then_buffer_size(request: Any) -> None:
+@then(parsers.parse("the durable read reports an expired cursor with oldest seq {oldest:d}"))
+def _then_expired(oldest: int, request: Any) -> None:
     ctx = _ctx(request)
-    broker = ctx.get("broker")
-    assert broker is not None
-    assert broker.buffered_count == 100, f"Expected buffer size 100, got {broker.buffered_count}"
-
-
-@then("the oldest buffered event has seq 6")
-def _then_oldest_seq_6(request: Any) -> None:
-    ctx = _ctx(request)
-    broker = ctx.get("broker")
-    assert broker is not None
-    assert broker._buffer[0].seq == 6, f"Expected oldest seq 6, got {broker._buffer[0].seq}"
-
-
-@then("no events are returned")
-def _then_no_replayed(request: Any) -> None:
-    ctx = _ctx(request)
-    assert not ctx.get("replayed_events"), f"Expected empty replay, got {ctx.get('replayed_events')}"
-
-
-@then("seq 1 has been evicted from the buffer")
-def _then_seq_1_evicted(request: Any) -> None:
-    ctx = _ctx(request)
-    broker = ctx.get("broker")
-    assert broker is not None
-    seqs = [e.seq for e in broker._buffer]
-    assert 1 not in seqs, f"Seq 1 found in buffer: {seqs[:5]}..."
+    assert ctx.get("cursor_expired") is True, "Expected an expired cursor"
+    assert ctx.get("oldest_seq") == oldest, f"Expected oldest seq {oldest}, got {ctx.get('oldest_seq')}"
 
 
 @then('it sends a JSON message with status "terminal"')

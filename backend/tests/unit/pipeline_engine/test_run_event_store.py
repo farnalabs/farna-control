@@ -1,0 +1,284 @@
+"""Durable run-event store and broker write-behind (FAR-3134).
+
+These are the executable form of the continuity invariant: a run's events are
+replayable from durable storage after the producing process is gone, the cursor
+is meaningful across processes, and an expired cursor is an explicit signal.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
+
+from farna.core.pipeline_engine.event_broker import BrokerRegistry, RunEventBroker
+from farna.core.pipeline_engine.event_store import RunEvent, RunEventStore
+from farna.db.crud.run_events import RUN_EVENT_RETENTION_DAYS, purge_expired_run_events
+from farna.db.models.base import Base
+from farna.db.models.run import Run
+from farna.db.models.run_event import RunEventRecord
+
+
+def _db_url(tmp_path: Path) -> str:
+    return f"sqlite+aiosqlite:///{tmp_path / 'run_events.db'}"
+
+
+async def _close_and_wait(broker: RunEventBroker) -> None:
+    """Close a write-behind broker and await its drained writer task."""
+    broker.close()
+    task = broker._writer_task
+    if task is not None:
+        await task
+
+
+async def _create_schema(engine: AsyncEngine) -> None:
+    async with engine.begin() as conn:
+        await conn.run_sync(lambda c: Base.metadata.create_all(c, tables=[Run.__table__, RunEventRecord.__table__]))
+
+
+async def _insert_run(engine: AsyncEngine, *, status: str, created_at: datetime | None = None) -> uuid.UUID:
+    """Insert the minimal runs row the retention join needs."""
+    run_id = uuid.uuid4()
+    async with async_sessionmaker(engine, expire_on_commit=False)() as session, session.begin():
+        session.add(
+            Run(
+                id=run_id,
+                organisation_id=uuid.uuid4(),
+                pipeline_id=uuid.uuid4(),
+                snapshot_id=uuid.uuid4(),
+                trigger_type="manual",
+                status=status,
+                run_number=1,
+                input_hash="a" * 64,
+                langgraph_thread_id=f"org:run-{run_id}",
+                created_at=created_at or datetime.now(UTC),
+            )
+        )
+    return run_id
+
+
+def _event(run_id: uuid.UUID, seq: int, payload: dict | None = None) -> RunEvent:
+    return RunEvent(seq=seq, event_type="node.stdout_chunk", run_id=run_id, payload=payload or {"node_id": "n1", "chunk": str(seq)})
+
+
+@pytest.fixture
+async def engine(tmp_path: Path) -> AsyncEngine:
+    eng = create_async_engine(_db_url(tmp_path))
+    await _create_schema(eng)
+    yield eng
+    await eng.dispose()
+
+
+@pytest.fixture
+def store(engine: AsyncEngine) -> RunEventStore:
+    return RunEventStore(async_sessionmaker(engine, expire_on_commit=False))
+
+
+# ---------------------------------------------------------------------------
+# Durable replay survives the process
+# ---------------------------------------------------------------------------
+
+
+async def test_replay_after_process_death_returns_same_sequence_and_payloads(tmp_path: Path) -> None:
+    """Write through the producing broker, drop everything in memory, re-read."""
+    url = _db_url(tmp_path)
+    first_engine = create_async_engine(url)
+    await _create_schema(first_engine)
+    first_store = RunEventStore(async_sessionmaker(first_engine, expire_on_commit=False))
+    run_id = uuid.uuid4()
+
+    broker = RunEventBroker(run_id, event_store=first_store)
+    for i in range(1, 6):
+        broker.publish("node.stdout_chunk", {"node_id": "n1", "chunk": f"chunk-{i}"})
+    await broker.flush()
+    await _close_and_wait(broker)
+
+    # Simulated process death: the engine (and every in-memory broker) is gone.
+    await first_engine.dispose()
+
+    second_engine = create_async_engine(url)
+    try:
+        second_store = RunEventStore(async_sessionmaker(second_engine, expire_on_commit=False))
+        page = await second_store.read_since(run_id, 0)
+    finally:
+        await second_engine.dispose()
+
+    assert not page.cursor_expired
+    assert [event.seq for event in page.events] == [1, 2, 3, 4, 5]
+    assert [event.payload["chunk"] for event in page.events] == [f"chunk-{i}" for i in range(1, 6)]
+    assert all(event.event_type == "node.stdout_chunk" for event in page.events)
+
+
+async def test_replay_since_cursor_returns_only_newer_events(store: RunEventStore) -> None:
+    run_id = uuid.uuid4()
+    await store.append_batch([_event(run_id, seq) for seq in range(1, 5)])
+
+    page = await store.read_since(run_id, 2)
+
+    assert [event.seq for event in page.events] == [3, 4]
+    assert not page.cursor_expired
+
+
+# ---------------------------------------------------------------------------
+# Cursor expiry is an explicit signal, not an empty success
+# ---------------------------------------------------------------------------
+
+
+async def test_cursor_older_than_retention_reports_expired(store: RunEventStore) -> None:
+    run_id = uuid.uuid4()
+    # Retention kept only seq 5..8; the client last saw seq 3.
+    await store.append_batch([_event(run_id, seq) for seq in range(5, 9)])
+
+    page = await store.read_since(run_id, 3)
+
+    assert page.cursor_expired
+    assert page.oldest_seq == 5
+    assert [event.seq for event in page.events] == [5, 6, 7, 8]
+
+
+async def test_cursor_at_oldest_retained_is_not_expired(store: RunEventStore) -> None:
+    run_id = uuid.uuid4()
+    await store.append_batch([_event(run_id, seq) for seq in range(5, 9)])
+
+    page = await store.read_since(run_id, 4)
+
+    assert not page.cursor_expired
+    assert [event.seq for event in page.events] == [5, 6, 7, 8]
+
+
+async def test_expired_entirely_for_a_client_with_a_cursor(store: RunEventStore) -> None:
+    """No retained rows + a non-zero cursor means retention removed them all."""
+    page = await store.read_since(uuid.uuid4(), 9)
+
+    assert page.cursor_expired
+    assert page.oldest_seq is None
+    assert not page.events
+
+
+async def test_first_connection_with_no_events_is_not_expired(store: RunEventStore) -> None:
+    page = await store.read_since(uuid.uuid4(), 0)
+
+    assert not page.cursor_expired
+    assert not page.events
+
+
+# ---------------------------------------------------------------------------
+# Ordering under concurrent publishes
+# ---------------------------------------------------------------------------
+
+
+async def test_concurrent_publishes_are_monotonic_and_unique(engine: AsyncEngine, store: RunEventStore) -> None:
+    """One writer per run: concurrent publish calls still yield 1..N once each."""
+    run_id = uuid.uuid4()
+    broker = RunEventBroker(run_id, event_store=store)
+
+    async def _publish(i: int) -> None:
+        broker.publish("node.stdout_chunk", {"node_id": "n1", "chunk": f"c-{i}"})
+        await asyncio.sleep(0)
+
+    await asyncio.gather(*(_publish(i) for i in range(40)))
+    await broker.flush()
+
+    page = await store.read_since(run_id, 0, limit=1000)
+    seqs = [event.seq for event in page.events]
+    assert seqs == list(range(1, 41))
+    assert len(set(seqs)) == len(seqs)
+
+
+async def test_resumed_writer_continues_the_cursor(store: RunEventStore) -> None:
+    """A restarted writer seeds from MAX(seq) instead of resetting to 1."""
+    run_id = uuid.uuid4()
+    await store.append_batch([_event(run_id, seq) for seq in range(1, 4)])
+
+    start_seq = await store.max_seq(run_id)
+    resumed = RunEventBroker(run_id, event_store=store, start_seq=start_seq)
+    resumed.publish("node.stdout_chunk", {"node_id": "n1", "chunk": "after-restart"})
+    await resumed.flush()
+    await _close_and_wait(resumed)
+
+    page = await store.read_since(run_id, 0)
+    assert [event.seq for event in page.events] == [1, 2, 3, 4]
+    assert page.events[-1].payload["chunk"] == "after-restart"
+
+
+# ---------------------------------------------------------------------------
+# Delivery and failure surfaces
+# ---------------------------------------------------------------------------
+
+
+async def test_subscriber_receives_event_after_it_is_persisted(store: RunEventStore) -> None:
+    run_id = uuid.uuid4()
+    broker = RunEventBroker(run_id, event_store=store)
+    queue = broker.subscribe()
+
+    broker.publish("node_started", {"node_id": "n1"})
+    received = await asyncio.wait_for(queue.get(), timeout=2.0)
+
+    assert received.event_type == "node_started"
+    page = await store.read_since(run_id, 0)
+    assert [event.seq for event in page.events] == [received.seq]
+    await _close_and_wait(broker)
+
+
+async def test_write_failure_is_surfaced_and_does_not_kill_delivery(engine: AsyncEngine, caplog: pytest.LogCaptureFixture) -> None:
+    class _FailingStore(RunEventStore):
+        async def append_batch(self, events):  # type: ignore[override]
+            raise RuntimeError("db down")
+
+    run_id = uuid.uuid4()
+    broker = RunEventBroker(run_id, event_store=_FailingStore(async_sessionmaker(engine, expire_on_commit=False)))
+    queue = broker.subscribe()
+
+    with caplog.at_level("ERROR", logger="farna.core.pipeline_engine.event_broker"):
+        broker.publish("node_started", {"node_id": "n1"})
+        received = await asyncio.wait_for(queue.get(), timeout=2.0)
+        await _close_and_wait(broker)
+
+    assert received.seq == 1
+    messages = [record.message for record in caplog.records]
+    assert "event_broker.persistence_failed" in messages
+    assert "event_broker.closed_with_write_failures" in messages
+
+
+async def test_registry_keeps_the_write_side_store(store: RunEventStore) -> None:
+    run_id = uuid.uuid4()
+    registry = BrokerRegistry()
+    writer_broker = registry.get_or_create(run_id, event_store=store, start_seq=5)
+    reader_broker = registry.get_or_create(run_id)
+
+    assert reader_broker is writer_broker
+    assert writer_broker.publish("node_started", {"node_id": "n1"}).seq == 6
+    await writer_broker.flush()
+    await _close_and_wait(writer_broker)
+
+
+# ---------------------------------------------------------------------------
+# Retention
+# ---------------------------------------------------------------------------
+
+
+async def test_purge_removes_only_old_terminal_run_events(engine: AsyncEngine, store: RunEventStore) -> None:
+    old = datetime.now(UTC) - timedelta(days=RUN_EVENT_RETENTION_DAYS + 1)
+    terminal_run = await _insert_run(engine, status="complete", created_at=old)
+    running_run = await _insert_run(engine, status="running", created_at=old)
+
+    async with async_sessionmaker(engine, expire_on_commit=False)() as session, session.begin():
+        session.add_all(
+            [
+                RunEventRecord(run_id=terminal_run, seq=1, event_type="node_started", payload={}, event_timestamp=old, created_at=old),
+                RunEventRecord(run_id=running_run, seq=1, event_type="node_started", payload={}, event_timestamp=old, created_at=old),
+            ]
+        )
+
+    async with async_sessionmaker(engine, expire_on_commit=False)() as session, session.begin():
+        deleted = await purge_expired_run_events(session)
+
+    assert deleted == 1
+    terminal_page = await store.read_since(terminal_run, 0)
+    running_page = await store.read_since(running_run, 0)
+    assert not terminal_page.events
+    assert [event.seq for event in running_page.events] == [1]

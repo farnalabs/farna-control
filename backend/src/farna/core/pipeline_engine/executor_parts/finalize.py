@@ -39,6 +39,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from farna.core.cost_controller.finalize import FinalizeMetricSink
+from farna.core.pipeline_engine.event_broker import RunEventBroker
 from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.run import Run
 
@@ -445,6 +446,14 @@ class FinalizeMixin(TelemetryMixin, _ExecutorHost):
             return final_run
         finally:
             if defer_close:
+                # FAR-3134: the terminal event is queued on the broker's durable
+                # write-behind. Wait for it to be persisted (and delivered) before
+                # closing, so a reconnect can always replay the run's last event.
+                broker = _ref("get_registry")().get(run_id)
+                if isinstance(broker, RunEventBroker):
+                    # Only a real broker has a write-behind to drain; tests and
+                    # any alternate registry double must not be awaited on.
+                    await broker.flush()
                 _ref("get_registry")().close(run_id)
 
     @staticmethod

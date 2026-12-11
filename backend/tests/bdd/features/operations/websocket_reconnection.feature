@@ -17,25 +17,17 @@ Feature: WebSocket Reconnection and Event Replay
     When the broker publishes 3 events
     Then I receive 3 events with seq 1, 2, 3 in order
 
-  Scenario: Reconnect with since_event_seq replays missed events
+  Scenario: Reconnect with since_event_seq replays missed events from the durable log
     Given I subscribe to run "test-run-1"
     And I have consumed events up to seq 3
     When the broker publishes 2 more events
-    And I call replay_since(3)
+    And I read the durable log since 3
     Then I receive the 2 missed events with seq 4 and 5
 
-  Scenario: Ring buffer retains last 100 events
-    Given I subscribe to run "test-run-1"
-    When the broker publishes 105 events
-    Then the ring buffer contains exactly 100 events
-    And the oldest buffered event has seq 6
-
-  Scenario: Evicted sequence numbers are not available for replay
-    Given I subscribe to run "test-run-1"
-    When the broker publishes 105 events
-    And I call replay_since(1)
-    Then no events are returned
-    And seq 1 has been evicted from the buffer
+  Scenario: A cursor older than the retained window is reported expired
+    Given run "test-run-1" has a durable log retaining events from seq 5
+    When I read the durable log since 1
+    Then the durable read reports an expired cursor with oldest seq 5
 
   Scenario: Terminal run sends terminal status and closes
     Given run "test-run-1" has status "complete"

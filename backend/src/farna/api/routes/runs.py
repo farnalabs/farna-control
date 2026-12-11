@@ -77,7 +77,7 @@ from farna.core.pipeline_engine.error_codes import (
     present_error,
     sanitize_error_text,
 )
-from farna.core.pipeline_engine.event_broker import get_registry
+from farna.core.pipeline_engine.event_store import RunEventStore
 from farna.core.pipeline_engine.recovery import (
     ConcurrentRecoveryError,
     GuardrailOverrideError,
@@ -3415,6 +3415,18 @@ class RunEventsResponse(BaseModel):
     events: list[RunEventItem]
 
 
+#: The event types this endpoint has always served (live node output plus node
+#: lifecycle). Kept as a filter over the durable log so the wire shape and the
+#: endpoint's purpose are unchanged by FAR-3134.
+_RUN_EVENT_STREAM_TYPES: tuple[str, ...] = (
+    "node.stdout_chunk",
+    "node.stderr_chunk",
+    "node_started",
+    "node_completed",
+    "node_failed",
+)
+
+
 @router.get("/{run_id}/events")
 @handle_db_errors("runs.get_run_events")
 async def get_run_events(
@@ -3426,39 +3438,56 @@ async def get_run_events(
 ) -> RunEventsResponse:
     """Return live events for a run since a sequence number.
 
+    FAR-3134: reads the DURABLE event log (``run_events``), not an in-process
+    ring buffer, so a run executed by a worker process — or by another instance,
+    or by the previous release — serves the same stream. ``since_seq`` is the
+    cursor the client echoes back; the sequence is per run and monotonic.
+
     Returns ``node.stdout_chunk`` / ``node.stderr_chunk`` (the live-output
     surface published by sandbox_agent nodes) plus the node lifecycle events
     ``node_started`` / ``node_completed`` / ``node_failed``. Optionally filter
     to a single ``node_id``. The run's org-scoped existence is validated first
     so callers can never observe another org's run events.
+
+    When ``since_seq`` is older than the retained window, the response is
+    ``410 Gone`` with a ``cursor_expired`` detail object: the client must
+    refetch the run rather than treat the gap as a complete stream. See
+    ``docs/operations/run-event-continuity.md`` for the wire contract.
     """
     try:
         run = await _run_with_retry(lambda: _do_get_run(factory, principal, run_id))
     except RunNotFoundError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND) from None
-    broker = get_registry().get(run.id)
-    events: list[RunEventItem] = []
-    if broker is not None:
-        for evt in broker.replay_since(since_seq):
-            if evt.event_type not in (
-                "node.stdout_chunk",
-                "node.stderr_chunk",
-                "node_started",
-                "node_completed",
-                "node_failed",
-            ):
-                continue
-            if node_id is not None and evt.payload.get("node_id") != node_id:
-                continue
-            events.append(
-                RunEventItem(
-                    seq=evt.seq,
-                    event_type=evt.event_type,
-                    payload=evt.payload,
-                    ts=evt.timestamp.isoformat(),
-                )
+    page = await RunEventStore(factory).read_since(
+        run.id,
+        since_seq,
+        event_types=_RUN_EVENT_STREAM_TYPES,
+        node_id=node_id,
+    )
+    if page.cursor_expired:
+        # RFC 9457 problem body: ``error`` becomes the machine-readable ``code``
+        # extension member (see api/models/problem.py), so a client branches on
+        # ``code == "cursor_expired"`` and refetches the run state. The requested
+        # and oldest retained sequences stay in the human detail.
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail={
+                "error": "cursor_expired",
+                "detail": (f"Cursor {since_seq} is older than the retained run-event window (oldest retained seq {page.oldest_seq}). Refetch the run state."),
+            },
+        )
+    return RunEventsResponse(
+        run_id=run.id,
+        events=[
+            RunEventItem(
+                seq=evt.seq,
+                event_type=evt.event_type,
+                payload=evt.payload,
+                ts=evt.timestamp.isoformat(),
             )
-    return RunEventsResponse(run_id=run.id, events=events)
+            for evt in page.events
+        ],
+    )
 
 
 # ---------------------------------------------------------------------------
