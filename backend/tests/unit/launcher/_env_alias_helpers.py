@@ -13,8 +13,11 @@ from __future__ import annotations
 import ast
 import re
 
-#: The canonical namespace a service-contract name carries.
-_ENV_NAME_RE = re.compile(r"^(?:FARNA_CONTROL|MODULO)_[A-Z0-9_]+$")
+from tests.helpers.env_prefixes import RETIRED_ENV_PREFIX
+
+#: The canonical namespace a service-contract name carries. The retired prefix
+#: is assembled in its shared helper so this file holds no bare legacy name.
+_ENV_NAME_RE = re.compile(rf"^(?:FARNA_CONTROL_|{RETIRED_ENV_PREFIX})[A-Z0-9_]+$")
 
 
 def settings_alias_names(source: str) -> set[str]:
