@@ -406,3 +406,106 @@ def test_map_lg_event_unknown_event_kind_returns_none():
         {"node-a"},
     )
     assert result is None
+
+
+# ---------------------------------------------------------------------------
+# Write-behind edge cases (FAR-3134)
+# ---------------------------------------------------------------------------
+
+
+def test_publish_without_a_running_loop_skips_persistence_and_delivers(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A sync publish cannot run the writer task; it logs and still fans out."""
+    store = _RecordingStore()
+    broker = RunEventBroker(uuid.uuid4(), event_store=store)
+    queue = broker.subscribe()
+
+    with caplog.at_level(logging.WARNING, logger="farna.core.pipeline_engine.event_broker"):
+        event = broker.publish("node_started", {"node_id": "n1"})
+
+    assert event.seq == 1
+    assert not store.batches
+    assert broker._writer_task is None
+    assert queue.get_nowait() is event
+    assert any("persistence_skipped" in record.message for record in caplog.records)
+
+
+async def test_flush_without_a_writer_returns_immediately() -> None:
+    """The flush fast-path must not await an idle event that no task will set."""
+    live_only = RunEventBroker(uuid.uuid4())
+    live_only._idle.clear()
+    await asyncio.wait_for(live_only.flush(), timeout=0.2)
+    assert live_only._writer_task is None
+
+    store = _RecordingStore()
+    unstarted = RunEventBroker(uuid.uuid4(), event_store=store)
+    unstarted._idle.clear()
+    await asyncio.wait_for(unstarted.flush(), timeout=0.2)
+    assert unstarted._writer_task is None
+    assert not store.batches
+
+
+async def test_writer_cancellation_propagates_and_is_not_swallowed() -> None:
+    class _CancellingStore(RunEventStore):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def append_batch(self, events) -> None:  # type: ignore[override]
+            self.calls += 1
+            raise asyncio.CancelledError
+
+    store = _CancellingStore()
+    broker = RunEventBroker(uuid.uuid4(), event_store=store)
+    queue = broker.subscribe()
+    broker.publish("node_started", {"node_id": "n1"})
+    task = broker._writer_task
+    assert task is not None
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert store.calls == 1
+    assert not broker.is_closed
+    # A cancelled write must not deliver the batch as though it were persisted.
+    assert queue.empty()
+
+
+async def test_writer_batches_at_the_size_limit() -> None:
+    """A burst is split into a full batch plus a remainder, in order."""
+    store = _RecordingStore()
+    broker = RunEventBroker(uuid.uuid4(), event_store=store)
+    queue = broker.subscribe()
+    for _ in range(60):
+        broker.publish("node_started", {"node_id": "n1"})
+
+    await broker.flush()
+
+    assert [len(batch) for batch in store.batches] == [50, 10]
+    received = []
+    while not queue.empty():
+        received.append(queue.get_nowait())
+    assert [event.seq for event in received] == list(range(1, 61))
+    await _close_and_wait(broker)
+
+
+async def test_writer_cancelled_while_open_does_not_signal_terminal() -> None:
+    """Cancelling a writer on a still-open broker must not end live subscribers."""
+    store = _RecordingStore()
+    broker = RunEventBroker(uuid.uuid4(), event_store=store)
+    queue = broker.subscribe()
+    broker.publish("node_started", {"node_id": "n1"})
+    await broker.flush()
+    task = broker._writer_task
+    assert task is not None
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert not broker.is_closed
+    items = []
+    while not queue.empty():
+        items.append(queue.get_nowait())
+    assert [event.seq for event in items] == [1]
+    assert all(item is not None for item in items)

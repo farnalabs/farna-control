@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from typing import Self
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -18,10 +19,15 @@ from starlette.websockets import WebSocketState
 
 from farna.api.routes.run_ws import (
     _consume_run_ws_token,
+    _drain_durable,
     _forward_run_events,
+    _load_run_with_rls,
+    _read_run_status,
+    _replay_durable,
     _sanitize_event,
     run_websocket,
 )
+from farna.auth.jwt import AuthenticatedPrincipal
 from farna.core.pipeline_engine.event_store import ReplayPage, RunEvent
 
 # ---------------------------------------------------------------------------
@@ -606,3 +612,161 @@ async def test_ws_default_since_event_seq_zero():
 
     assert store.requested[0] == 0
     assert ws.sent[0]["payload"]["step"] == "ok"
+
+
+# ---------------------------------------------------------------------------
+# Session-scoped helpers: run load and status reads
+# ---------------------------------------------------------------------------
+
+
+class _BeginCM:
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, *exc: object) -> bool:
+        return False
+
+
+class _StatusSession:
+    def __init__(self, status: str | None) -> None:
+        self.status = status
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *exc: object) -> bool:
+        return False
+
+    def begin(self) -> _BeginCM:
+        return _BeginCM()
+
+    async def scalar(self, stmt: object) -> str | None:
+        return self.status
+
+
+class _StatusFactory:
+    def __init__(self, session: _StatusSession) -> None:
+        self.session = session
+        self.calls = 0
+
+    def __call__(self) -> _StatusSession:
+        self.calls += 1
+        return self.session
+
+
+def _principal() -> AuthenticatedPrincipal:
+    return AuthenticatedPrincipal(
+        username="u",
+        organisation_id=uuid.uuid4(),
+        account_id=uuid.uuid4(),
+        org_role="admin",
+    )
+
+
+@pytest.mark.asyncio
+async def test_load_run_with_rls_scopes_the_session_and_returns_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    principal = _principal()
+    run = _FakeRun("running")
+    session = _StatusSession("running")
+    factory = _StatusFactory(session)
+    scope = AsyncMock(return_value=run)
+    rls = AsyncMock()
+    monkeypatch.setattr("farna.api.routes.run_ws.set_rls_org", rls)
+    monkeypatch.setattr("farna.api.routes.run_ws.load_run_in_scope", scope)
+
+    result = await _load_run_with_rls(factory, principal, uuid.uuid4())  # type: ignore[arg-type]
+
+    assert result is run
+    assert factory.calls == 1
+    assert rls.await_args.args == (session, principal.organisation_id)
+    assert scope.await_args.args[0] is session
+    assert scope.await_args.args[1] is principal
+
+
+@pytest.mark.asyncio
+async def test_read_run_status_without_an_org_returns_none_without_a_session() -> None:
+    session = _StatusSession("complete")
+    factory = _StatusFactory(session)
+
+    result = await _read_run_status(factory, None, uuid.uuid4())  # type: ignore[arg-type]
+
+    assert result is None
+    assert factory.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_read_run_status_scopes_the_session_and_returns_the_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = _StatusSession("complete")
+    factory = _StatusFactory(session)
+    rls = AsyncMock()
+    monkeypatch.setattr("farna.api.routes.run_ws.set_rls_org", rls)
+    run_id = uuid.uuid4()
+    organisation_id = uuid.uuid4()
+
+    result = await _read_run_status(factory, organisation_id, run_id)  # type: ignore[arg-type]
+
+    assert result == "complete"
+    assert rls.await_args.args == (session, organisation_id)
+
+
+# ---------------------------------------------------------------------------
+# Durable replay pagination
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_replay_durable_reads_a_second_page_when_has_more() -> None:
+    ev1 = _event({"node": "a"}, seq=1)
+    ev2 = _event({"node": "b"}, seq=2)
+    store = _FakeStore([_page([ev1], has_more=True), _page([ev2], has_more=False)])
+    ws = _FakeWebSocket()
+
+    last_seq, saw_terminal = await _replay_durable(ws, store, uuid.uuid4(), 0)
+
+    assert (last_seq, saw_terminal) == (2, False)
+    assert store.requested == [0, 1]
+    assert [frame["seq"] for frame in ws.sent] == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_drain_durable_reads_a_second_page_when_has_more() -> None:
+    ev1 = _event({"node": "a"}, seq=1)
+    ev2 = _event({"node": "b"}, seq=2)
+    store = _FakeStore([_page([ev1], has_more=True), _page([ev2], has_more=False)])
+    ws = _FakeWebSocket()
+
+    last_seq, saw_terminal = await _drain_durable(ws, store, uuid.uuid4(), 0)
+
+    assert (last_seq, saw_terminal) == (2, False)
+    assert store.requested == [0, 1]
+    assert [frame["seq"] for frame in ws.sent] == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_route_status_poll_ends_the_stream(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The route's status closure runs when no live broker ever closes."""
+    monkeypatch.setattr("farna.api.routes.run_ws._POLL_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr("farna.api.routes.run_ws._STATUS_POLL_EVERY", 1)
+    ws = _FakeWebSocket()
+    run_id = uuid.uuid4()
+    payload = _ws_payload()
+    store = _FakeStore([])
+    fake_broker = _FakeBroker([])
+    read_status = AsyncMock(return_value="complete")
+
+    with (
+        patch("farna.api.routes.run_ws._consume_run_ws_token", new_callable=AsyncMock, return_value=payload),
+        patch("farna.api.routes.run_ws._load_run_with_rls", new_callable=AsyncMock, return_value=_FakeRun("running")),
+        patch("farna.api.routes.run_ws.RunEventStore", return_value=store),
+        patch("farna.api.routes.run_ws._read_run_status", read_status),
+        patch("farna.api.routes.run_ws.get_registry") as mock_get_reg,
+    ):
+        mock_reg = MagicMock()
+        mock_reg.get_or_create.return_value = fake_broker
+        mock_get_reg.return_value = mock_reg
+        await run_websocket(ws, run_id, token="tok")
+
+    assert read_status.await_args.args[1] == uuid.UUID(payload["org_id"])
+    assert read_status.await_args.args[2] == run_id
+    assert ws.sent[-1] == {"status": "terminal", "run_status": "complete", "run_id": str(run_id)}
+    assert ws.close_code == 1000
