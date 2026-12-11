@@ -2,7 +2,7 @@
 
 import uuid
 from datetime import UTC, datetime, timedelta
-from unittest.mock import ANY, AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -13,6 +13,7 @@ from farna.core.hitl_manager import (
     GateNotFoundError,
     HITLManager,
 )
+from farna.core.hitl_manager.evidence import RUN_EVIDENCE_EVENT_TYPE
 from farna.db.models.hitl_claim import HitlClaim
 
 from .conftest import _session_decide
@@ -62,7 +63,11 @@ def _gate(
 
 
 async def test_approve_logs_output_delivered_audit_event():
-    """Approving a claim creates a hitl.output_delivered audit event."""
+    """Approving a claim creates a hitl.output_delivered audit event.
+
+    FAR-3152: it ALSO records the run-scoped ``hitl.gate_decided`` evidence event
+    first, so the decision lands in the run's signed evidence pack.
+    """
     future = datetime.now(UTC) + timedelta(minutes=5)
     gate = _gate(account_id=_USER, claim_token="good-token", expires_at=future, required_team_id=_TEAM)
     gate_decided = _gate(
@@ -86,20 +91,25 @@ async def test_approve_logs_output_delivered_audit_event():
         )
 
     assert result.decision == "approved"
-    mock_audit.assert_awaited_once_with(
-        session,
-        org_id=_ORG,
-        event_type="hitl.output_delivered",
-        actor_user_id=_USER,
-        resource_type="hitl_claim",
-        resource_id=gate_decided.id,
-        payload_json={
+    assert mock_audit.await_count == 2
+    evidence_call, delivered_call = mock_audit.await_args_list
+    assert evidence_call.kwargs["event_type"] == RUN_EVIDENCE_EVENT_TYPE
+    assert evidence_call.kwargs["resource_type"] == "run"
+    assert evidence_call.kwargs["resource_id"] == _RUN
+    assert delivered_call.args == (session,)
+    assert delivered_call.kwargs == {
+        "org_id": _ORG,
+        "event_type": "hitl.output_delivered",
+        "actor_user_id": _USER,
+        "resource_type": "hitl_claim",
+        "resource_id": gate_decided.id,
+        "payload_json": {
             "pipeline_run_id": str(_RUN),
             "node_id": _GATE,
             "decision": "approved",
             "team_id": str(_TEAM),
         },
-    )
+    }
 
 
 async def test_approve_without_actor_id_omits_actor_in_audit():
@@ -119,15 +129,19 @@ async def test_approve_without_actor_id_omits_actor_in_audit():
             claim_token="tok",
         )
 
-    mock_audit.assert_awaited_once_with(
-        session,
-        org_id=_ORG,
-        event_type="hitl.output_delivered",
-        actor_user_id=None,
-        resource_type="hitl_claim",
-        resource_id=gate_decided.id,
-        payload_json=ANY,
-    )
+    assert mock_audit.await_count == 2
+    delivered_call = next(c for c in mock_audit.await_args_list if c.kwargs["event_type"] == "hitl.output_delivered")
+    assert delivered_call.args == (session,)
+    assert delivered_call.kwargs["org_id"] == _ORG
+    assert delivered_call.kwargs["actor_user_id"] is None
+    assert delivered_call.kwargs["resource_type"] == "hitl_claim"
+    assert delivered_call.kwargs["resource_id"] == gate_decided.id
+    assert delivered_call.kwargs["payload_json"] == {
+        "pipeline_run_id": str(_RUN),
+        "node_id": _GATE,
+        "decision": "approved",
+        "team_id": None,
+    }
 
 
 async def test_approve_team_id_none_in_audit_payload():
@@ -169,9 +183,12 @@ async def test_reject_logs_reason_in_audit_payload():
             reason="output is off topic",
         )
 
-    mock_audit.assert_awaited_once()
-    call_kwargs = mock_audit.await_args.kwargs
-    assert call_kwargs["event_type"] == "hitl.output_rejected"
+    rejected_calls = [c for c in mock_audit.await_args_list if c.kwargs["event_type"] == "hitl.output_rejected"]
+    # Total call count: the run-scoped evidence event PLUS the rejection event.
+    # A filtered len==1 alone would let an extra event on reject pass silently.
+    assert mock_audit.await_count == 2
+    assert len(rejected_calls) == 1
+    call_kwargs = rejected_calls[0].kwargs
     assert call_kwargs["actor_user_id"] == _USER
     payload = call_kwargs["payload_json"]
     assert payload["decision"] == "rejected"
@@ -189,7 +206,8 @@ async def test_reject_without_reason_omits_key():
         mgr = HITLManager()
         await mgr.reject(session, run_id=_RUN, review_id=_GATE, org_id=_ORG, claim_token="tok", actor_id=_USER)
 
-    payload = mock_audit.await_args.kwargs["payload_json"]
+    rejected_call = next(c for c in mock_audit.await_args_list if c.kwargs["event_type"] == "hitl.output_rejected")
+    payload = rejected_call.kwargs["payload_json"]
     assert "reason" not in payload
 
 
@@ -293,8 +311,10 @@ async def test_delivery_failure_propagates():
     """When append_audit_event raises, the exception propagates through _log_audit_and_deliver.
 
     The hitl.output_delivery_failed fallback described in the docstring is NOT
-    implemented — when the primary audit event fails, the whole decision rolls back
-    with the active transaction. This test documents the current behaviour.
+    implemented — when an audit event fails, the whole decision rolls back
+    with the active transaction. This test documents the current behaviour: the
+    run-scoped evidence event is appended first (succeeds here), then the
+    ``hitl.output_delivered`` event fails and takes the decision down with it.
     """
     future = datetime.now(UTC) + timedelta(minutes=5)
     gate = _gate(account_id=_USER, claim_token="good-token", expires_at=future)
@@ -305,7 +325,7 @@ async def test_delivery_failure_propagates():
         patch(
             "farna.core.hitl_manager.append_audit_event",
             new_callable=AsyncMock,
-            side_effect=[RuntimeError("audit db down")],
+            side_effect=[MagicMock(), RuntimeError("audit db down")],
         ) as mock_audit,
         patch.object(session, "flush", new_callable=AsyncMock),
     ):
@@ -313,17 +333,17 @@ async def test_delivery_failure_propagates():
         with pytest.raises(RuntimeError, match="audit db down"):
             await mgr.approve(session, run_id=_RUN, review_id=_GATE, org_id=_ORG, claim_token="good-token", actor_id=_USER)
 
-        # Only the primary event is attempted — no fallback dispatch
-        assert mock_audit.await_count == 1
-
-        first_call = mock_audit.await_args_list[0]
-        assert first_call.kwargs["event_type"] == "hitl.output_delivered"
-        assert first_call.kwargs["actor_user_id"] == _USER
-        assert first_call.kwargs["resource_type"] == "hitl_claim"
-        assert first_call.kwargs["resource_id"] == gate_decided.id
-        assert first_call.kwargs["payload_json"]["pipeline_run_id"] == str(_RUN)
-        assert first_call.kwargs["payload_json"]["node_id"] == _GATE
-        assert first_call.kwargs["payload_json"]["decision"] == "approved"
+        # The run-scoped evidence event then the primary event — no fallback dispatch.
+        assert mock_audit.await_count == 2
+        first_call, failed_call = mock_audit.await_args_list
+        assert first_call.kwargs["event_type"] == RUN_EVIDENCE_EVENT_TYPE
+        assert failed_call.kwargs["event_type"] == "hitl.output_delivered"
+        assert failed_call.kwargs["actor_user_id"] == _USER
+        assert failed_call.kwargs["resource_type"] == "hitl_claim"
+        assert failed_call.kwargs["resource_id"] == gate_decided.id
+        assert failed_call.kwargs["payload_json"]["pipeline_run_id"] == str(_RUN)
+        assert failed_call.kwargs["payload_json"]["node_id"] == _GATE
+        assert failed_call.kwargs["payload_json"]["decision"] == "approved"
 
 
 async def test_delivery_failure_does_not_set_delivered_at():

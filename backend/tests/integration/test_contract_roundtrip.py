@@ -726,6 +726,17 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "create_agent_endpoint_api_v1_agents_post",
         "status": "201",
     },
+    {
+        # FAR-3152 changed ``submit_manual_output`` (the run-scoped
+        # ``hitl.gate_decided`` evidence). A live call needs a seeded run paused
+        # at a claimed manual node plus a working resume executor, which a
+        # fixed-sample harness cannot seed without a per-route fixture, so the
+        # inline ``{status, run_id}`` success wire shape is pinned
+        # deterministically here.
+        "path": "/api/v1/runs/{run_id}/manual/{review_id}/submit",
+        "method": "post",
+        "operation_id": "submit_manual_output_api_v1_runs__run_id__manual__review_id__submit_post",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -861,6 +872,12 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/auth/refresh": {
         "access_token": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl",
         "token_type": "bearer",
+    },
+    # FAR-3152 ``submit_manual_output`` declares an inline ``{ [key: string]:
+    # string }`` 200 body; the success payload is the status and run id.
+    "/api/v1/runs/{run_id}/manual/{review_id}/submit": {
+        "status": "submitted",
+        "run_id": "00000000-0000-0000-0000-0000000000b4",
     },
     "/api/v1/me/settings": {},
     # FAR-2938: an empty window records a well-formed zero-row metric, so

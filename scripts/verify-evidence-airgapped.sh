@@ -19,8 +19,10 @@
 #
 #   (that signature is defined in backend/src/farna/cli/evidence.py -
 #    @evidence.command("verify"), the `pack` argument plus the required
-#    `--public-key` option; the command exits 0 when the pack is valid, 1
-#    otherwise.)
+#    `--public-key` option. The command's exit code follows its verification
+#    outcome: 0 verified, 1 tampered, 2 unchecked, 3 unsigned, 4 not verified;
+#    a Click usage error also exits 2, before verification runs. This script
+#    requires 0 and treats any other code as a failed run.)
 #
 # USAGE
 #   scripts/verify-evidence-airgapped.sh <pack.json> <verification-key.pem>
@@ -42,7 +44,7 @@
 #   The pack's SHA-256 is recorded before and after the run and must not change.
 #   Safe to run repeatedly.
 #
-# EXIT CODES
+# EXIT CODES (the script's own; the CLI's outcome codes are collapsed to 1)
 #   0  the pack verified with no network, and the pack was not modified
 #   1  the pack did not verify, the network was reachable, or the pack changed
 #   2  usage error
@@ -227,7 +229,9 @@ run_inner() {
 
     printf '\n== farna-control evidence verify ==\n'
     # The command signature is backend/src/farna/cli/evidence.py: verify PACK
-    # --public-key <pem>; exit 0 valid, 1 invalid.
+    # --public-key <pem>. Its exit code follows the verification outcome (0
+    # verified, 1 tampered, 2 unchecked, 3 unsigned, 4 not verified; a Click
+    # usage error also exits 2 before verification); this script requires 0.
     output="$("$CLI" evidence verify "$pack" --public-key "$key" 2>&1)" && status=0 || status=$?
     printf '%s\n' "$output"
 
