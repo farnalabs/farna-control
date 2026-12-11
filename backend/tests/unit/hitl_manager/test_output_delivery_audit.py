@@ -184,6 +184,9 @@ async def test_reject_logs_reason_in_audit_payload():
         )
 
     rejected_calls = [c for c in mock_audit.await_args_list if c.kwargs["event_type"] == "hitl.output_rejected"]
+    # Total call count: the run-scoped evidence event PLUS the rejection event.
+    # A filtered len==1 alone would let an extra event on reject pass silently.
+    assert mock_audit.await_count == 2
     assert len(rejected_calls) == 1
     call_kwargs = rejected_calls[0].kwargs
     assert call_kwargs["actor_user_id"] == _USER

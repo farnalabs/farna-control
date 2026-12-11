@@ -43,6 +43,11 @@ from farna.auth.jwt import create_claim_token as _create_claim_jwt
 from farna.auth.jwt import decode_claim_token as _decode_claim_jwt
 from farna.core.audit_logger import append_audit_event
 from farna.core.hitl_manager.evidence import (
+    OUTCOME_APPROVED,
+    OUTCOME_DELIVER_MANUAL,
+    OUTCOME_MANUAL_OUTPUT_SUBMITTED,
+    OUTCOME_REJECTED,
+    REQUIRED_APPROVALS,
     RUN_EVIDENCE_EVENT_TYPE,
     gate_decision_evidence_payload,
     resolve_actor_display_name,
@@ -850,6 +855,10 @@ class HITLManager:
                 ("hitl.output_delivered", self._base_audit_payload(gate, client_type=client_type, modified=True)),
             ],
             client_type=client_type,
+            # FAR-3152: an approve-with-modification is an approval outcome, but
+            # the pack must be able to tell it apart from a plain approve.
+            outcome=OUTCOME_APPROVED,
+            output_modified=True,
         )
         # FAR-611: approve-sweep anomaly alarm — failure-isolated so a broken
         # alarm can never fail the committed decision.
@@ -869,8 +878,19 @@ class HITLManager:
         decision_payload: dict[str, Any] | None = None,
         client_type: str | None = None,
         answer: dict[str, Any] | None = None,
+        manual_output: bool = False,
     ) -> HitlClaim:
         """Record approval and log a ``hitl.output_delivered`` audit event.
+
+        ``manual_output`` (FAR-3152) is the EXPLICIT signal that this decision is
+        a manual-input node OUTPUT SUBMISSION, not a gate approval. The submit
+        route shares the approve write path, but recording it as an approval in
+        the run's evidence pack would be false: the human authored the output at
+        a manual node, there is no gate and no approval count. When set, the
+        run-scoped evidence records ``outcome="manual_output_submitted"`` and a
+        null ``required_approvals``. It is threaded explicitly from the submit
+        path rather than inferred from a missing ``gate_config_json`` (legacy
+        gates share that shape).
 
         ``client_type`` (FAR-611): the caller's credential kind recorded on
         the audit event when known (``"browser"`` / ``"api_key"`` /
@@ -909,6 +929,10 @@ class HITLManager:
             actor_id=actor_id,
             events=[("hitl.output_delivered", self._base_audit_payload(gate, client_type=client_type, **audit_kwargs))],
             client_type=client_type,
+            # FAR-3152: the terminal OUTCOME is explicit; a manual-output
+            # submission is not a gate approval and carries no approval count.
+            outcome=OUTCOME_MANUAL_OUTPUT_SUBMITTED if manual_output else OUTCOME_APPROVED,
+            required_approvals=None if manual_output else REQUIRED_APPROVALS,
         )
         # FAR-611: approve-sweep anomaly alarm — failure-isolated so a broken
         # alarm can never fail the committed decision.
@@ -966,6 +990,7 @@ class HITLManager:
             actor_id=actor_id,
             events=[("hitl.output_rejected", self._base_audit_payload(gate, client_type=client_type, **extra))],
             client_type=client_type,
+            outcome=OUTCOME_REJECTED,
         )
 
         return gate
@@ -1034,6 +1059,7 @@ class HITLManager:
                 )
             ],
             client_type=client_type,
+            outcome=OUTCOME_DELIVER_MANUAL,
         )
         # FAR-611: approve-sweep anomaly alarm — failure-isolated so a broken
         # alarm can never fail the committed decision. A pure manual-delivery
@@ -1558,16 +1584,25 @@ class HITLManager:
         org_id: uuid.UUID,
         actor_id: uuid.UUID | None,
         client_type: str | None,
+        outcome: str,
+        output_modified: bool = False,
+        required_approvals: int | None = REQUIRED_APPROVALS,
     ) -> None:
         """Append the run-scoped ``hitl.gate_decided`` evidence event (FAR-3152).
 
         This is the single emission point for the human decision outcomes
         (approve / approve-with-modification / reject / deliver-manual all route
-        the audit write through ``_log_audit_and_deliver``; submit-manual routes
-        through approve). The event is scoped
-        to the RUN (``resource_type="run"``, ``resource_id=gate.run_id``) so it
-        lands in the run's signed evidence pack -- unlike the existing
-        ``hitl_claim``-scoped events, which the run pack never collected.
+        the audit write through ``_log_audit_and_deliver``; the manual-output
+        submit path routes through approve with an explicit ``manual_output``
+        signal). The event is scoped to the RUN (``resource_type="run"``,
+        ``resource_id=gate.run_id``) so it lands in the run's signed evidence
+        pack -- unlike the existing ``hitl_claim``-scoped events, which the run
+        pack never collected.
+
+        ``outcome``, ``output_modified`` and ``required_approvals`` are supplied
+        EXPLICITLY by the call site: the claim row records a decision, not the
+        terminal outcome (a manual-output submission is an ``approved`` row with
+        a ``manual_output_submitted`` outcome and no approval count).
 
         Appended inside the decision transaction beside the existing events: a
         failure here rolls the decision back with the rest (fail closed), so the
@@ -1579,10 +1614,12 @@ class HITLManager:
         actor_display_name = await resolve_actor_display_name(session, actor_id)
         payload = gate_decision_evidence_payload(
             gate,
-            decision=gate.decision,
+            outcome=outcome,
+            output_modified=output_modified,
             actor_account_id=actor_id,
             actor_display_name=actor_display_name,
             credential_class=client_type,
+            required_approvals=required_approvals,
         )
         await append_audit_event(
             session,
@@ -1603,6 +1640,9 @@ class HITLManager:
         actor_id: uuid.UUID | None,
         events: list[tuple[str, dict[str, Any]]],
         client_type: str | None = None,
+        outcome: str,
+        output_modified: bool = False,
+        required_approvals: int | None = REQUIRED_APPROVALS,
     ) -> None:
         """Log audit events, mark delivered, and flush.
 
@@ -1611,13 +1651,18 @@ class HITLManager:
 
         FAR-3152: the run-scoped ``hitl.gate_decided`` evidence event is appended
         FIRST (so its account-id/display-name lookup never perturbs the per-
-        decision event ordering) and rides the same decision transaction.
+        decision event ordering) and rides the same decision transaction. Its
+        terminal ``outcome``, modification flag and approval count are supplied
+        explicitly by the caller.
 
         On failure, the original session transaction is in a broken state,
         so the decision rolls back along with the audit events — preventing
-        half-completed operations.  The failure is logged with enough context
-        for operators to investigate.
+        half-completed operations.  The failure is logged with the event type
+        that failed, for operators to investigate.
         """
+        # The run-scoped evidence event is appended first; if it is the one that
+        # fails, that is the event type the rollback log must name.
+        failing_event_type = RUN_EVIDENCE_EVENT_TYPE
         try:
             await self._append_run_scoped_decision_evidence(
                 session,
@@ -1625,8 +1670,12 @@ class HITLManager:
                 org_id=org_id,
                 actor_id=actor_id,
                 client_type=client_type,
+                outcome=outcome,
+                output_modified=output_modified,
+                required_approvals=required_approvals,
             )
             for event_type, payload in events:
+                failing_event_type = event_type
                 await append_audit_event(
                     session,
                     org_id=org_id,
@@ -1642,5 +1691,5 @@ class HITLManager:
         except asyncio.CancelledError:
             raise
         except Exception:
-            _log.exception("Failed to log audit event for claim %s", gate.id)
+            _log.exception("Failed to log audit event %s for claim %s", failing_event_type, gate.id)
             raise

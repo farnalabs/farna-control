@@ -112,11 +112,13 @@ class TestEvidencePackRoute:
         assert not result.errors
 
     async def test_run_scoped_hitl_decision_event_travels_in_the_pack(self) -> None:
-        """FAR-3152: a run-scoped ``hitl.gate_decided`` event is exported and verifies.
+        """FAR-3152: the pack's FILTER keeps a run-scoped ``hitl.gate_decided`` event.
 
-        The event is appended by the HITL manager on ``resource_type="run"`` /
-        ``resource_id=<run_id>``; the pack must collect it and the run-scoped
-        chain must still verify offline.
+        This guards the pack route's scoping, not the manager that emits the
+        event: given a run-scoped event of this type in the audit stream, the
+        pack collects it and the run-scoped chain still verifies offline. (The
+        manager's own emission is proven in the hitl_manager unit tests and the
+        integration end-to-end.)
         """
         private_pem, public_pem = generate_keypair()
         gate_event = _event("evt-hitl-decision")

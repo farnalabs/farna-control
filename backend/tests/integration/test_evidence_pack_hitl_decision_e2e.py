@@ -103,7 +103,7 @@ async def _seed(db_engine: AsyncEngine) -> dict[str, uuid.UUID]:
                 run_id=run_id,
                 review_id=_REVIEW_ID,
                 pipeline_id=pipeline_id,
-                expires_at=_BASE_TIME + timedelta(days=1),
+                expires_at=datetime.now(UTC) + timedelta(days=1),
                 claim_token=_CLAIM_TOKEN,
                 account_id=account_id,
                 decision=None,
@@ -128,9 +128,9 @@ def _settings(db_url: str) -> Settings:
     )
 
 
-async def _drive_approval(db_engine: AsyncEngine, seeded: dict[str, uuid.UUID]) -> None:
-    """Run the real decision path so production code emits the evidence event."""
-    factory = async_sessionmaker(db_engine, expire_on_commit=False, autobegin=False)
+async def _drive_approval(engine: AsyncEngine, seeded: dict[str, uuid.UUID]) -> None:
+    """Run the real decision path under the production (non-superuser) role."""
+    factory = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
     async with factory() as session, session.begin():
         await set_rls_org(session, seeded["org_id"])
         await HITLManager().approve(
@@ -145,9 +145,15 @@ async def _drive_approval(db_engine: AsyncEngine, seeded: dict[str, uuid.UUID]) 
 
 
 @pytest.mark.asyncio
-async def test_hitl_decision_is_in_the_run_pack_and_verifies_offline(db_url: str, db_engine: AsyncEngine) -> None:
+async def test_hitl_decision_is_in_the_run_pack_and_verifies_offline(
+    db_url: str,
+    db_engine: AsyncEngine,
+    app_engine: AsyncEngine,
+) -> None:
+    # Seed as the owner; drive the composed decision + export under the
+    # production (non-superuser) role so RLS is genuinely exercised.
     seeded = await _seed(db_engine)
-    await _drive_approval(db_engine, seeded)
+    await _drive_approval(app_engine, seeded)
 
     principal = TenantPrincipal(
         username="evidence-admin",
@@ -155,7 +161,7 @@ async def test_hitl_decision_is_in_the_run_pack_and_verifies_offline(db_url: str
         account_id=seeded["account_id"],
         org_role="admin",
     )
-    export_factory = async_sessionmaker(db_engine, expire_on_commit=False, autobegin=False)
+    export_factory = async_sessionmaker(app_engine, expire_on_commit=False, autobegin=False)
     with patch.object(audit_route, "_audit_session_factory", return_value=export_factory):
         pack = await audit_route.evidence_pack_endpoint(
             run_id=str(seeded["run_id"]),
@@ -176,6 +182,8 @@ async def test_hitl_decision_is_in_the_run_pack_and_verifies_offline(db_url: str
     assert payload["node_id"] == "release-node"
     assert payload["gate_label"] == _GATE_LABEL
     assert payload["decision"] == "approved"
+    assert payload["outcome"] == "approved"
+    assert payload["output_modified"] is False
     assert payload["actor_account_id"] == str(seeded["account_id"])
     assert payload["actor_display_name"] == _ACTOR_NAME
     assert payload["credential_class"] == "browser"
