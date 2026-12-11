@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Report retry-masked integration flakes from junit artifacts (FAR-3159).
 
-The three integration surfaces (merge train, deploy gate, main-integration)
-write per-attempt junit XML. On an attempt-1 failure of a retrying shard they
-copy that XML to a ``flake-*.xml`` file uploaded as an artifact named
-``integration-flake-shard-<n>`` (merge train / main-integration) or
+Two integration surfaces retry a failed shard and preserve the attempt-1 junit
+XML as flake evidence: the merge train (``merge-validate.yml``, run from the
+merge queue) and the deploy gate (``deploy.yml``). On an attempt-1 failure of a
+retrying shard they copy that XML to a ``flake-*.xml`` file uploaded as an
+artifact named ``integration-flake-shard-<n>`` (merge train) or
 ``deploy-integration-flake-shard-<n>`` (deploy gate). Those artifacts are the
-raw evidence this script turns into a measurable report.
+raw evidence this script turns into a measurable report. The main-integration
+workflow does not retry, so it uploads only ``junit-integration-main`` and never
+produces flake evidence.
 
 Classification
 --------------
@@ -17,6 +20,16 @@ Classification
   retry did not save it: those test ids are reported separately as **attempt-1
   failures in a failed run**, never as a flake.
 
+Granularity
+-----------
+``run_conclusion`` is the conclusion of the *whole workflow run* that produced
+the artifact, not of the individual shard job. For the deploy gate that run is
+the deploy workflow; the merge train (``merge-validate.yml``) is a reusable
+workflow run inside the merge-queue run, so its conclusion aggregates every job
+in that queue run. A retry-masked flake in a train that failed for an unrelated
+reason is therefore classified as an attempt-1 failure in a failed run, not as a
+flake: a known granularity limitation of the run (not job) conclusion.
+
 Inputs
 ------
 ``--inputs`` is a JSON array of objects::
@@ -26,9 +39,11 @@ Inputs
       "run_created_at": "2026-12-11T12:20:10Z"}]
 
 ``--artifacts-root/<artifact_id>/`` holds the downloaded XML files (any
-filenames). Missing directories, missing or malformed XML, and malformed input
-entries are tolerated: each contributes nothing and is counted in an
-``unreadable`` tally printed at the end.
+filenames). Missing directories, missing or malformed XML, malformed input
+entries, and entries whose ``run_conclusion`` is unknown or could not be resolved
+are tolerated: each contributes nothing and is counted in an ``unreadable``
+tally printed at the end (so a transient API/rate-limit failure is visible,
+never silently dropped).
 
 Output is a short markdown block (also appended to ``--summary-file`` when
 given, for ``$GITHUB_STEP_SUMMARY``). Exit 0 on any non-crash outcome, including
@@ -48,7 +63,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 FLAKE_PREFIXES = ("integration-flake-shard-", "deploy-integration-flake-shard-")
 DEPLOY_PREFIX = "deploy-integration-flake-shard-"
@@ -89,7 +104,7 @@ def _parse_timestamp(value: Any) -> datetime | None:
     return parsed
 
 
-def _is_flake_artifact(name: Any) -> bool:
+def _is_flake_artifact(name: Any) -> TypeGuard[str]:
     """True when an artifact name is flake evidence (never any other artifact)."""
     return isinstance(name, str) and name.startswith(FLAKE_PREFIXES)
 
@@ -134,9 +149,9 @@ class _Selection:
 def _select_entry(entry: Any, artifacts_root: Path, cutoff: datetime) -> tuple[_Selection | None, int]:
     """Resolve one input entry into a selection plus its unreadable tally delta.
 
-    A ``None`` selection means the entry is ignored (not flake evidence, outside
-    the window, or an unknown conclusion); a delta of 1 means the entry was
-    malformed or its artifact directory is missing.
+    A ``None`` selection means the entry is ignored (not flake evidence or
+    outside the window); a delta of 1 means the entry was malformed, had an
+    unclassifiable conclusion, or its artifact directory is missing.
     """
     if not isinstance(entry, dict):
         return None, 1
@@ -151,8 +166,10 @@ def _select_entry(entry: Any, artifacts_root: Path, cutoff: datetime) -> tuple[_
         return None, 0
     classification = _classify(entry.get("run_conclusion"))
     if classification is None:
-        # An unknown conclusion is neither a flake nor a failed-run failure.
-        return None, 0
+        # An unknown or unresolved conclusion (the workflow stores "" when the
+        # gh api lookup fails) cannot be classified: count it as unreadable so a
+        # transient API/rate-limit error is visible, never silently under-counted.
+        return None, 1
     artifact_dir = artifacts_root / str(entry.get("artifact_id"))
     if not artifact_dir.is_dir():
         return None, 1
@@ -223,6 +240,8 @@ def _collect(
     unreadable = 0
     cutoff = now - timedelta(days=window_days)
 
+    # ``entry["run_conclusion"]`` is the producing run's conclusion, not the
+    # shard job's (see the Granularity note in the module docstring).
     for entry in inputs:
         selection, delta = _select_entry(entry, artifacts_root, cutoff)
         unreadable += delta

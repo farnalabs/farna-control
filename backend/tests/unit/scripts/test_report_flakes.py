@@ -187,3 +187,50 @@ def test_missing_artifacts_root_exits_two(capsys: pytest.CaptureFixture[str], tm
 
     assert code == 2
     assert "does not exist" in capsys.readouterr().err
+
+
+def test_summary_file_gets_the_block_appended(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    """--summary-file appends the report block without clobbering existing content."""
+    artifacts_root = tmp_path / "artifacts"
+    artifacts_root.mkdir()
+    _make_artifact(artifacts_root, 1, "tests.test_e::test_summary")
+    inputs = [_entry(1, "integration-flake-shard-1", 40, "sha1", "success")]
+    inputs_path = tmp_path / "inputs.json"
+    inputs_path.write_text(json.dumps(inputs), encoding="utf-8")
+    summary_file = tmp_path / "summary.md"
+    summary_file.write_text("existing line\n", encoding="utf-8")
+
+    code = report_flakes.main(
+        [
+            "--inputs",
+            str(inputs_path),
+            "--artifacts-root",
+            str(artifacts_root),
+            "--summary-file",
+            str(summary_file),
+        ]
+    )
+
+    assert code == 0
+    captured = capsys.readouterr().out
+    contents = summary_file.read_text(encoding="utf-8")
+    # Existing content is preserved and the rendered block is appended after it.
+    assert contents.startswith("existing line\n")
+    assert "Retry-masked integration flakes" in contents
+    assert "tests.test_e::test_summary" in contents
+    assert captured.strip() in contents
+
+
+def test_unresolved_conclusion_is_counted_unreadable(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    """An empty (unresolved) run conclusion is tallied, never silently ignored."""
+    artifacts_root = tmp_path / "artifacts"
+    artifacts_root.mkdir()
+    _make_artifact(artifacts_root, 1, "tests.test_f::test_unknown")
+    inputs = [_entry(1, "integration-flake-shard-1", 50, "sha1", "")]
+
+    code, out = _run(capsys, tmp_path, artifacts_root, inputs)
+
+    assert code == 0
+    assert "No retry-masked integration flakes were recorded in the window." in out
+    assert "Unreadable inputs skipped: 1" in out
+    assert "tests.test_f::test_unknown" not in out

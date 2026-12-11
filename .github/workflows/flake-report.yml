@@ -1,15 +1,17 @@
 name: "Flake report: retry-masked integration flakes"
 
 # FAR-3159 phase 2: turn the per-attempt junit evidence written by the merge
-# train, deploy gate and main-integration runs into a weekly, measurable report
-# of retry-masked integration flakes.
+# train and the deploy gate into a weekly, measurable report of retry-masked
+# integration flakes.
 #
-# Phase 1 makes each integration surface upload a `*-flake-shard-<n>` artifact
-# ONLY when a shard failed attempt 1 and was retried. This job collects those
-# artifacts for the look-back window, resolves each producing run's conclusion
-# (success => retry-masked flake; failure/cancelled/timed_out => attempt-1
-# failure in a failed run), downloads the XML, and renders a markdown summary
-# that is also appended to the job summary.
+# Phase 1 makes each retrying integration surface (merge train, deploy gate)
+# upload a `*-flake-shard-<n>` artifact ONLY when a shard failed attempt 1 and
+# was retried. (main-integration does not retry, so it uploads only
+# `junit-integration-main` and produces no flake evidence.) This job collects
+# those artifacts for the look-back window, resolves each producing run's
+# conclusion (success => retry-masked flake; failure/cancelled/timed_out =>
+# attempt-1 failure in a failed run), downloads the XML, and renders a markdown
+# summary that is also appended to the job summary.
 #
 # Read-only and Docker-free: plain ubuntu-latest plus the stdlib-only python3
 # script scripts/report_flakes.py.
@@ -108,7 +110,11 @@ jobs:
                       text=True,
                       check=False,
                   )
-                  conclusions[run_id] = proc.stdout.strip() if proc.returncode == 0 else ""
+                  if proc.returncode == 0:
+                      conclusions[run_id] = proc.stdout.strip()
+                  else:
+                      print(f"::warning::could not resolve conclusion for run {run_id} (gh api exit {proc.returncode}); its flake evidence is counted as unreadable")
+                      conclusions[run_id] = ""
               entries.append(
                   {
                       "artifact_id": int(artifact_id),
