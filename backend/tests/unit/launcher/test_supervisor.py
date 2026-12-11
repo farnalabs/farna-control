@@ -1616,6 +1616,12 @@ def _restore_shim_signal_handlers() -> Iterator[None]:
         signal.signal(sig, handler)
 
 
+@pytest.fixture(autouse=True)
+def _never_arm_the_test_runner(monkeypatch: pytest.MonkeyPatch) -> None:
+    """child_shim_main arms PDEATHSIG in-process; never arm the test runner itself."""
+    monkeypatch.setattr(supervisor_module.parent_liveness, "arm_parent_death_signal_or_exit", lambda *_a, **_k: False)
+
+
 def test_child_shim_main_rejects_empty_child_argv(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

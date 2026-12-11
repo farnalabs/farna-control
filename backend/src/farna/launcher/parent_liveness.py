@@ -15,9 +15,16 @@ the parent is gone (or has been replaced) it terminates its own process group,
 service included, and exits non-zero. It is deliberately tiny and portable: the
 only primitives are ``os.getppid``, ``os.kill(pid, 0)``, ``os.getsid`` and
 ``os.killpg``, each of which exists on Linux and macOS. The Linux-only
-``PR_SET_PDEATHSIG`` backstop (set by the spawner, see
-:mod:`farna.launcher.supervisor`) covers a SIGKILL of the parent that leaves no
-scheduled poll; it never replaces this watcher.
+``PR_SET_PDEATHSIG`` backstop, armed from *inside* the child by
+:func:`arm_parent_death_signal_or_exit`, covers a SIGKILL of the parent that
+leaves no scheduled poll; it never replaces this watcher.
+
+The parent-death signal is armed by each spawned entry point itself (the shim
+arms against the supervisor, the service arms against the shim), never through
+``preexec_fn`` at the spawn seam. ``preexec_fn`` is documented as unsafe in a
+multi-threaded parent — the child can inherit a lock another thread holds and
+deadlock before ``exec`` — and the supervisor spawns from its monitor thread,
+so arming inside the child is the only race-safe placement.
 
 Contract:
 
@@ -30,23 +37,33 @@ Contract:
   the process group and returns a non-zero code. It only kills a group it can
   prove it owns (this process is the session leader); otherwise it logs and
   returns non-zero without a blind group signal.
+* :func:`set_parent_death_signal` sets the kernel guard and never raises;
+  :func:`arm_parent_death_signal_or_exit` is the entry-point wrapper that also
+  exits immediately if the parent already died (reparented to init).
 """
 
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import logging
 import os
 import signal
+import sys
 import time
 from collections.abc import Callable
 
 __all__ = [
     "DEFAULT_POLL_SECONDS",
+    "arm_parent_death_signal_or_exit",
     "parent_is_alive",
+    "set_parent_death_signal",
     "terminate_own_process_group",
     "watch_parent",
 ]
+
+#: ``PR_SET_PDEATHSIG`` prctl option number (Linux ``<sys/prctl.h>``).
+PR_SET_PDEATHSIG = 1
 
 _log = logging.getLogger(__name__)
 
@@ -91,6 +108,46 @@ def parent_is_alive(expected_ppid: int) -> bool:
     except OSError:
         return False
     return True
+
+
+def set_parent_death_signal(signal_number: int = int(signal.SIGKILL)) -> bool:
+    """Set ``PR_SET_PDEATHSIG`` on the current process (Linux only; never raises).
+
+    The kernel backstop for a SIGKILLed parent: the kernel signals this process
+    the moment its parent dies, with no scheduled poll to miss. It is Linux-only
+    — every other platform has no such facility (macOS relies on
+    :func:`watch_parent` alone) — and a missing ``libc.so.6`` or ``prctl``
+    symbol reports False so the caller falls back to the watcher rather than
+    failing startup. Returning False is never an error at a call site: it means
+    "the kernel guard was not available", which the portable watcher covers.
+    """
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        result = libc.prctl(PR_SET_PDEATHSIG, signal_number)
+    except (OSError, AttributeError):
+        return False
+    return int(result) == 0
+
+
+def arm_parent_death_signal_or_exit(signal_number: int = int(signal.SIGKILL)) -> bool:
+    """Arm the parent-death signal from inside a child we spawned ourselves.
+
+    Call as one of a spawned entry point's first actions: the shim arms itself
+    against the supervisor, the service arms itself against the shim. This is
+    race-safe in the way that matters — at this instant the parent is still the
+    process that spawned us, and if it already died then ``getppid()`` is 1,
+    the signal will never fire, so exit immediately with a non-zero code rather
+    than run on as an orphan.
+
+    Returns True when the signal was armed (Linux); False elsewhere, where
+    :func:`watch_parent` is the only guard. A False return is not a failure.
+    """
+    armed = set_parent_death_signal(signal_number)
+    if armed and os.getppid() == 1:
+        os._exit(PARENT_GONE_EXIT_CODE)
+    return armed
 
 
 def terminate_own_process_group(*, signal_number: int = signal.SIGKILL) -> bool:

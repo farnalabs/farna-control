@@ -1,14 +1,18 @@
-"""Parent-liveness watcher and the Linux spawn backstop (FAR-3115).
+"""Parent-liveness watcher and the Linux parent-death backstop (FAR-3115).
 
 The class under test: a spawned worker that survives its supervisor because the
 supervisor was stopped while the worker was still starting. The watcher a child
-runs is the portable fix; ``PR_SET_PDEATHSIG`` at the spawn seam is the Linux
-backstop. Both are mutation-proved in the session that landed them:
+runs is the portable fix; ``PR_SET_PDEATHSIG`` is the Linux backstop. The
+backstop is armed from INSIDE each child (the shim against the supervisor, the
+service against the shim) as the entry point's first action — never through
+``preexec_fn`` at the spawn seam, which is unsafe from the supervisor's monitor
+thread. Both are mutation-proved:
 
 * neutering :func:`parent_liveness.parent_is_alive` to always return True makes
   the changed-ppid unit test and the real-process test fail;
 * removing the watcher call from the real current means the killed-parent test
-  never sees its sentinel.
+  never sees its sentinel;
+* removing the arm call from an entry point makes its call-asserted test fail.
 
 The real-process test is the one that proves the class is closed: it kills a
 child's actual parent and waits, bounded, for the child to take itself down.
@@ -307,7 +311,7 @@ def test_watcher_child_exits_when_its_parent_is_killed(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Linux PR_SET_PDEATHSIG backstop at the spawn seam
+# Linux PR_SET_PDEATHSIG backstop, armed from inside the child
 # ---------------------------------------------------------------------------
 
 
@@ -321,14 +325,8 @@ class _FakePopen:
         self.stderr = None
 
 
-def test_spawn_preexec_is_set_only_on_linux(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(sys, "platform", "linux")
-    assert supervisor_module._spawn_preexec() is supervisor_module._set_pdeathsig
-    monkeypatch.setattr(sys, "platform", "darwin")
-    assert supervisor_module._spawn_preexec() is None
-
-
-def test_spawner_passes_pdeathsig_preexec_on_linux(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_default_spawner_never_passes_a_preexec_hook(monkeypatch: pytest.MonkeyPatch) -> None:
+    """preexec_fn is unsafe from the monitor thread; the seam must not use it."""
     captured: list[_FakePopen] = []
 
     def _fake_popen(argv, **kwargs):
@@ -336,69 +334,134 @@ def test_spawner_passes_pdeathsig_preexec_on_linux(monkeypatch: pytest.MonkeyPat
         captured.append(proc)
         return proc
 
-    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(supervisor_module.subprocess, "Popen", _fake_popen)
     supervisor_module._default_spawner(["redis-server"], None)
-    assert captured[0].kwargs["preexec_fn"] is supervisor_module._set_pdeathsig
+    assert "preexec_fn" not in captured[0].kwargs
 
 
-def test_spawner_passes_no_preexec_off_linux(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured: list[_FakePopen] = []
-
-    def _fake_popen(argv, **kwargs):
-        proc = _FakePopen(argv, **kwargs)
-        captured.append(proc)
-        return proc
+def test_set_parent_death_signal_is_false_off_linux(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _forbidden(*_args, **_kwargs):
+        raise AssertionError("libc must not be touched off Linux")
 
     monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setattr(supervisor_module.subprocess, "Popen", _fake_popen)
-    supervisor_module._default_spawner(["redis-server"], None)
-    assert captured[0].kwargs["preexec_fn"] is None
+    monkeypatch.setattr(parent_liveness.ctypes, "CDLL", _forbidden)
+    assert parent_liveness.set_parent_death_signal(int(signal.SIGKILL)) is False
 
 
-def test_set_pdeathsig_sets_the_signal_on_linux(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Assert the prctl call, not its kernel effect (it cannot run in-process)."""
-    calls: list[int] = []
-    monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr(supervisor_module, "_prctl_set_pdeathsig", lambda sig: calls.append(sig) or True)
-    # Never let the post-prctl race check think the parent is init (that exits).
-    monkeypatch.setattr(os, "getppid", lambda: os.getpid())
-    supervisor_module._set_pdeathsig()
-    assert calls == [int(signal.SIGKILL)]
-
-
-def test_set_pdeathsig_does_nothing_off_linux(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[int] = []
-    monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setattr(supervisor_module, "_prctl_set_pdeathsig", lambda sig: calls.append(sig) or True)
-    supervisor_module._set_pdeathsig()
-    assert not calls
-
-
-def test_prctl_set_pdeathsig_returns_false_when_libc_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_set_parent_death_signal_returns_false_when_libc_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
     def _missing(*_args, **_kwargs):
         raise OSError("no libc.so.6")
 
-    monkeypatch.setattr(supervisor_module.ctypes, "CDLL", _missing)
-    assert supervisor_module._prctl_set_pdeathsig(int(signal.SIGKILL)) is False
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(parent_liveness.ctypes, "CDLL", _missing)
+    assert parent_liveness.set_parent_death_signal(int(signal.SIGKILL)) is False
 
 
 class _FakeLibc:
     def __init__(self, result: int) -> None:
         self.result = result
+        self.calls: list[tuple[int, ...]] = []
 
-    def prctl(self, *_args) -> int:
+    def prctl(self, *args: int) -> int:
+        self.calls.append(args)
         return self.result
 
 
-def test_prctl_set_pdeathsig_true_when_libc_accepts(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(supervisor_module.ctypes, "CDLL", lambda *_args, **_kwargs: _FakeLibc(0))
-    assert supervisor_module._prctl_set_pdeathsig(int(signal.SIGKILL)) is True
+def test_set_parent_death_signal_true_when_libc_accepts(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(parent_liveness.ctypes, "CDLL", lambda *_args, **_kwargs: _FakeLibc(0))
+    assert parent_liveness.set_parent_death_signal(int(signal.SIGKILL)) is True
 
 
-def test_prctl_set_pdeathsig_false_when_libc_rejects(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(supervisor_module.ctypes, "CDLL", lambda *_args, **_kwargs: _FakeLibc(-1))
-    assert supervisor_module._prctl_set_pdeathsig(int(signal.SIGKILL)) is False
+def test_set_parent_death_signal_false_when_libc_rejects(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(parent_liveness.ctypes, "CDLL", lambda *_args, **_kwargs: _FakeLibc(-1))
+    assert parent_liveness.set_parent_death_signal(int(signal.SIGKILL)) is False
+
+
+def test_arm_parent_death_signal_sets_sigkill_and_does_not_exit_when_parent_lives(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Assert the exact prctl call, not its kernel effect (it cannot run here)."""
+    fake = _FakeLibc(0)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(parent_liveness.ctypes, "CDLL", lambda *_args, **_kwargs: fake)
+    # Never let the post-prctl race check think the parent is init (that exits).
+    monkeypatch.setattr(parent_liveness.os, "getppid", lambda: os.getpid())
+    assert parent_liveness.arm_parent_death_signal_or_exit() is True
+    assert fake.calls == [(parent_liveness.PR_SET_PDEATHSIG, int(signal.SIGKILL))]
+
+
+def test_arm_parent_death_signal_exits_immediately_when_parent_already_gone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fork/prctl race branch: a parent that died before the arm means exit now."""
+    exited: list[int] = []
+
+    def _record_exit(code: int) -> None:
+        exited.append(code)
+        raise SystemExit(code)
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(parent_liveness.ctypes, "CDLL", lambda *_args, **_kwargs: _FakeLibc(0))
+    monkeypatch.setattr(parent_liveness.os, "getppid", lambda: 1)
+    monkeypatch.setattr(parent_liveness.os, "_exit", _record_exit)
+    with pytest.raises(SystemExit):
+        parent_liveness.arm_parent_death_signal_or_exit()
+    assert exited == [PARENT_GONE_EXIT_CODE]
+
+
+def test_arm_parent_death_signal_is_a_noop_off_linux(monkeypatch: pytest.MonkeyPatch) -> None:
+    """macOS (and any non-Linux platform) returns False and never exits."""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(parent_liveness.os, "getppid", lambda: 1)
+    assert parent_liveness.arm_parent_death_signal_or_exit() is False
+
+
+@requires_posix
+def test_child_shim_main_arms_the_parent_death_signal_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shim's first startup action is arming PDEATHSIG against the supervisor."""
+    armed: list[bool] = []
+    monkeypatch.setattr(
+        supervisor_module.parent_liveness,
+        "arm_parent_death_signal_or_exit",
+        lambda *_a, **_k: armed.append(True) or True,
+    )
+    monkeypatch.setattr(supervisor_module.subprocess, "Popen", lambda argv, **kwargs: _FakeChild(exit_code=0))
+    monkeypatch.setattr(supervisor_module, "_shim_watch_loop", lambda *_a, **_k: 0)
+    argv = [
+        "modulo-child-shim",
+        "--parent-pid",
+        str(os.getpid()),
+        "--parent-starttime",
+        "1",
+        "--",
+        sys.executable,
+        "-c",
+        "pass",
+    ]
+    saved = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        assert supervisor_module.child_shim_main(argv) == 0
+    finally:
+        for sig, handler in saved.items():
+            signal.signal(sig, handler)
+    assert armed == [True]
+
+
+def test_system_worker_entry_arms_the_parent_death_signal_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The SAQ system worker (the shim's service) arms before it starts serving."""
+    from farna.core import saq_worker
+
+    order: list[str] = []
+    monkeypatch.setattr(
+        saq_worker.parent_liveness,
+        "arm_parent_death_signal_or_exit",
+        lambda *_a, **_k: order.append("arm") or True,
+    )
+    monkeypatch.setattr(saq_worker, "run_system_web", lambda: order.append("serve"))
+    saq_worker.main()
+    assert order == ["arm", "serve"]
 
 
 # ---------------------------------------------------------------------------

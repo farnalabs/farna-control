@@ -71,7 +71,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from farna.core.cron_helpers import CRON_LIVENESS_STATS_TTL_SECONDS, SAQ_TASK_FIRE_SUITE_RUN
 from farna.core.logging_config import org_id_var
-from farna.launcher import policy
+from farna.launcher import parent_liveness, policy
 from farna.launcher.port_holder import describe_port_holder, find_port_holder
 from farna.settings import get_settings, resolve_instance_identity
 
@@ -3387,7 +3387,15 @@ def run_system_web() -> None:
 
 
 def main() -> None:
-    """Entry point for ``python -m farna.core.saq_worker`` (system worker)."""
+    """Entry point for ``python -m farna.core.saq_worker`` (system worker).
+
+    Arms ``PR_SET_PDEATHSIG`` on itself as the first action (Linux), so a
+    SIGKILL of the child shim that carried this process takes the service with
+    it in the kernel instead of leaving it to bind the health port as an
+    orphan (FAR-3115). The arm is a no-op off Linux and never raises; the
+    portable parent watcher is the cross-platform guard.
+    """
+    parent_liveness.arm_parent_death_signal_or_exit()
     run_system_web()
 
 
