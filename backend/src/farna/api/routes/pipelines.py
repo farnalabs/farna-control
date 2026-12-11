@@ -475,6 +475,16 @@ def _reject_graph_validation_issues(issues: list[Any]) -> None:
     write model rejects both, so the validator issue is the save-time gate that
     keeps a REST/MCP write from persisting an un-runnable graph.
 
+    ``SANDBOX_MISSING_COMMAND`` (FAR-3053) is hard-blocking: a sandbox node
+    with no/incompatible mode-scoped command cannot run, so accepting the save
+    authors a graph guaranteed to fail its first dispatch. The run path treats
+    this code as fatal (``validate_for_run`` blocks on any error), and the
+    validator now evaluates the SAME node a run will dispatch — including a
+    bound Agent's ``agent_commands`` overlaid onto the node — so the save-time
+    rejection matches the run-time one, message and all. (Before this the code
+    was advisory on save and the snapshot-introduced conflict only surfaced at
+    run time.)
+
     Everything else stays advisory on purpose: a pre-existing inactive connector
     or a legacy topology issue must not block an unrelated edit of a live
     pipeline (the editor surfaces those separately).
@@ -487,6 +497,7 @@ def _reject_graph_validation_issues(issues: list[Any]) -> None:
             "CONNECTOR_MISSING_OPERATIONS",
             "EDGE_RETRY_COMPENSATION_EXCLUSIVE",
             "COMPENSATION_TARGET_NOT_FOUND",
+            "SANDBOX_MISSING_COMMAND",
         ):
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
