@@ -85,14 +85,6 @@
       "entry": "docs/product-map/infra/container-deployment.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "dashboard-02": {
-      "entry": "docs/product-map/build/dashboard.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "dashboard-05": {
-      "entry": "docs/product-map/build/dashboard.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "deployment-drain-11": {
       "entry": "docs/product-map/infra/deployment-drain.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
@@ -1139,8 +1131,6 @@
     "costs-11",
     "costs-14",
     "costs-15",
-    "dashboard-01",
-    "dashboard-03",
     "db-abstraction-core-07",
     "deployment-drain-07",
     "environments-01",
