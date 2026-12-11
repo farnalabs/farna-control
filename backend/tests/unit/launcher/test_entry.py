@@ -146,64 +146,6 @@ def test_run_start_really_scrubs_hostile_variables(monkeypatch: pytest.MonkeyPat
 
 
 # ---------------------------------------------------------------------------
-# Browser first-run setup opt-in (FAR-3084)
-# ---------------------------------------------------------------------------
-
-
-def test_run_start_enables_browser_first_run_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """FAR-3084: ``start`` opts the native boot into the browser /setup route.
-
-    The in-process API reads the flag from the process environment, so a CLI or
-    PATH-shim ``farna-control start`` must set it even though the Linux bundle
-    wrapper would also export it. ``delenv`` makes monkeypatch own the teardown,
-    so the value the code sets cannot leak into a sibling test.
-    """
-    from farna.launcher.env_contract import FIRST_RUN_SETUP_ENV
-
-    monkeypatch.delenv(FIRST_RUN_SETUP_ENV, raising=False)
-    monkeypatch.setattr(entry_module, "default_data_dir", lambda: tmp_path)
-    monkeypatch.setattr(entry_module, "_run_foreground", lambda *_a, **_k: _raise_boot_error("stop-here"))
-    with pytest.raises(BootError, match="stop-here"):
-        run_start()
-
-    assert os.environ[FIRST_RUN_SETUP_ENV] == "1"
-
-
-def test_run_start_respects_an_explicit_first_run_setup_opt_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """An operator's explicit ``=0`` disables the browser setup, not overridden."""
-    from farna.launcher.env_contract import FIRST_RUN_SETUP_ENV
-
-    monkeypatch.setenv(FIRST_RUN_SETUP_ENV, "0")
-    monkeypatch.setattr(entry_module, "default_data_dir", lambda: tmp_path)
-    monkeypatch.setattr(entry_module, "_run_foreground", lambda *_a, **_k: _raise_boot_error("stop-here"))
-    with pytest.raises(BootError, match="stop-here"):
-        run_start()
-
-    assert os.environ[FIRST_RUN_SETUP_ENV] == "0"
-
-
-def test_run_start_respects_a_persisted_first_run_setup_opt_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A persisted ``config.env`` opt-out survives the injected process default.
-
-    Regression for the FAR-3084 review: the injected default must not outrank a
-    value the operator persisted, because ``resolve_pinned_runtime_keys`` gives
-    the process environment precedence over ``config.env``.
-    """
-    from farna.launcher.config_source import CONFIG_ENV_FILENAME
-    from farna.launcher.env_contract import FIRST_RUN_SETUP_ENV
-
-    monkeypatch.delenv(FIRST_RUN_SETUP_ENV, raising=False)
-    (tmp_path / CONFIG_ENV_FILENAME).write_text(f"{FIRST_RUN_SETUP_ENV}=0\n", encoding="utf-8")
-    monkeypatch.setattr(entry_module, "default_data_dir", lambda: tmp_path)
-    monkeypatch.setattr(entry_module, "_run_foreground", lambda *_a, **_k: _raise_boot_error("stop-here"))
-    with pytest.raises(BootError, match="stop-here"):
-        run_start()
-
-    # No process-environment value is injected, so config.env's explicit 0 wins.
-    assert FIRST_RUN_SETUP_ENV not in os.environ
-
-
-# ---------------------------------------------------------------------------
 # Boot-order smoke test (mocked children, real supervisor)
 # ---------------------------------------------------------------------------
 

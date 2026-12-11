@@ -81,7 +81,6 @@ import pytest
 
 from farna.launcher import env_contract
 from tests.helpers.env_prefixes import RETIRED_ENV_PREFIX
-from tests.unit.launcher._env_alias_helpers import settings_alias_names
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 PYTHON_SOURCE_ROOT = REPO_ROOT / "backend" / "src" / "farna"
@@ -367,22 +366,18 @@ def test_the_sweep_covers_the_windows_producer() -> None:
     the names Python reads, and the default Alpha release path skips
     ``windows-native-artifacts`` / ``windows-installer`` unless
     ``include_windows=true``, so nothing packages or boots the Windows bundle
-    there. The anchored pattern must therefore see exactly the four
-    service-contract appends the launcher writes (the bundled bin dir, the
-    browser first-run setup flag and the SPA pair) AND must not count the
-    inherited-env allowlist (``L"SYSTEMROOT"`` and friends are names, but they
-    are not writes).
+    there. The anchored pattern must therefore see exactly the two SPA names
+    the launcher appends AND must not count the inherited-env allowlist
+    (``L"SYSTEMROOT"`` and friends are names, but they are not writes).
     """
     launcher = (REPO_ROOT / "scripts" / "windows" / "modulo-launcher.c").read_text(encoding="utf-8")
     written = _matched_names(launcher, _pattern(C_APPEND_ENV_WRITE), relative_path="scripts/windows/modulo-launcher.c")
 
-    # Exactly the four service-contract appends: the inherited-env allowlist
+    # Exactly the three service-contract appends: the inherited-env allowlist
     # (L"SYSTEMROOT" and friends) is not a write, and the name class excludes
-    # PATH/PYTHONPATH/PYTHONHOME. FAR-3085 adds the browser first-run setup flag,
-    # which the Windows installer needs because it creates no account.
+    # PATH/PYTHONPATH/PYTHONHOME.
     assert written == {
         "FARNA_CONTROL_BUNDLED_BIN_DIR",
-        env_contract.FIRST_RUN_SETUP_ENV,
         env_contract.SERVE_SPA_ENV,
         env_contract.FRONTEND_DIST_ENV,
     }, written
@@ -1001,7 +996,20 @@ def _documented_env_knobs() -> set[str]:
 
 def _settings_aliases() -> set[str]:
     """The env-name literals ``farna.settings`` declares as aliases."""
-    return settings_alias_names(SETTINGS_MODULE.read_text(encoding="utf-8"))
+    tree = ast.parse(SETTINGS_MODULE.read_text(encoding="utf-8"))
+    aliases: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            is_field = (isinstance(func, ast.Attribute) and func.attr == "Field") or (isinstance(func, ast.Name) and func.id == "Field")
+            if not is_field:
+                continue
+            for keyword in node.keywords:
+                if keyword.arg in {"alias", "validation_alias"}:
+                    name = _literal_env_name(keyword.value)
+                    if name:
+                        aliases.add(name)
+    return aliases
 
 
 def _accepted_knobs() -> set[str]:

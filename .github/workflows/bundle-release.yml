@@ -597,16 +597,6 @@ jobs:
           # SPA's root URL answers with API JSON and the web UI never loads.
           export FARNA_CONTROL_SERVE_SPA=1
           export FARNA_CONTROL_FRONTEND_DIST="$BUNDLE_ROOT/frontend-dist"
-          # FAR-3085: a fresh Linux bundle also opts into the browser first-run
-          # setup route so an install offers /setup instead of requiring an
-          # administrator to be seeded out of band. farna.settings.first_run_setup
-          # reads this name (its validation_alias, FIRST_RUN_SETUP_ENV); the
-          # default stays off for every other deployment. The bundle serves the
-          # SPA itself over loopback and creates no account at install time, so
-          # without this the fresh install has no in-browser way in. The anchored
-          # contract sweep in backend/tests/unit/launcher/
-          # test_native_shim_env_contract.py holds the name against the reader.
-          export FARNA_CONTROL_FIRST_RUN_SETUP=1
 
           exec "$BUNDLE_ROOT/runtime/bin/python3" -c \
             'from farna.cli.main import cli; cli()' "$@"
