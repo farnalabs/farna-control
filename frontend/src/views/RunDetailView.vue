@@ -2475,16 +2475,30 @@ function applyLiveEvent(
 // blocks upgrades, no WebSocket support) the composable falls back to the same
 // REST events endpoint the old 3s poll used. The run-state refresh below stays
 // on its cadence so status/heartbeat/cost keep updating exactly as before.
+function streamRunId(): string | null {
+  return (route.params.id as string) || null
+}
+
+function streamRefetchRun(): Promise<void> | void {
+  return run.value ? fetchRunData(run.value.run_id) : Promise.resolve()
+}
+
+function streamIsTerminal(): boolean {
+  return run.value != null && isTerminalStatus(run.value.status)
+}
+
+function streamOnTerminal(): void {
+  stopPolling()
+  const runId = route.params.id as string
+  if (runId) void fetchRunData(runId)
+}
+
 const runEventStream = useRunEventStream({
-  getRunId: () => (route.params.id as string) || null,
+  getRunId: streamRunId,
   onEvent: (evt) => applyLiveEvent(evt, liveOutput.value, liveNodeStates.value),
-  refetchRun: () => (run.value ? fetchRunData(run.value.run_id) : Promise.resolve()),
-  isTerminal: () => run.value != null && isTerminalStatus(run.value.status),
-  onTerminal: () => {
-    stopPolling()
-    const runId = route.params.id as string
-    if (runId) void fetchRunData(runId)
-  },
+  refetchRun: streamRefetchRun,
+  isTerminal: streamIsTerminal,
+  onTerminal: streamOnTerminal,
 })
 
 /** Live-output events now arrive over the stream; this refreshes run state. */

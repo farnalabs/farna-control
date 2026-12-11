@@ -3918,3 +3918,201 @@ describe('RunDetailView agent-reported provenance badges', () => {
     wrapper.unmount()
   })
 })
+
+// ─────────────────────────────────────────────────────────────────────
+// FAR-3134: the wired live run-event stream. These mount the real view (the
+// real composable, no injected seam) with a controllable WebSocket + fetch, so
+// the view's own stream callbacks (getRunId / onEvent / refetchRun /
+// onTerminal) and the run-refresh interval are executed.
+// ─────────────────────────────────────────────────────────────────────
+describe('RunDetailView — live run-event stream wiring (FAR-3134)', () => {
+  class ViewSocket {
+    onopen: ((ev: unknown) => void) | null = null
+    onmessage: ((ev: { data: unknown }) => void) | null = null
+    onerror: ((ev: unknown) => void) | null = null
+    onclose: ((ev: { code?: number }) => void) | null = null
+    closed = false
+    constructor(public readonly url: string) {}
+    close(): void {
+      this.closed = true
+    }
+    open(): void {
+      this.onopen?.({})
+    }
+    deliver(frame: Record<string, unknown>): void {
+      this.onmessage?.({ data: JSON.stringify(frame) })
+    }
+  }
+
+  let sockets: ViewSocket[] = []
+  let runGetCount = 0
+  let runStatus = 'running'
+
+  async function mountLiveView() {
+    router.push('/runs/test-run-id')
+    await router.isReady()
+    const wrapper = createWrapper()
+    await nextTick()
+    await flushPromises()
+    await nextTick()
+    return wrapper
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    })
+    sockets = []
+    runGetCount = 0
+    runStatus = 'running'
+
+    vi.stubGlobal('WebSocket', function (url: string) {
+      const socket = new ViewSocket(url)
+      sockets.push(socket)
+      return socket
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url === '/api/v1/auth/ws-token') {
+          return Promise.resolve({ ok: true, status: 200, json: async () => ({ ws_token: 'tok' }) })
+        }
+        if (typeof url === 'string' && url.includes('/events')) {
+          return Promise.resolve({ ok: true, status: 200, json: async () => ({ events: [] }) })
+        }
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({}) })
+      }),
+    )
+
+    ;(api.GET as unknown as ReturnType<typeof vi.fn>).mockImplementation((url: string) => {
+      if (url === '/api/v1/runs/{run_id}') {
+        runGetCount += 1
+        return Promise.resolve({
+          data: {
+            ...baseDetail(),
+            run_id: 'test-run-id',
+            status: runStatus,
+            node_token_usage: { 'node-a': {} },
+          },
+          error: undefined,
+        })
+      }
+      if (url === '/api/v1/runs/{run_id}/io') {
+        return Promise.resolve({ data: { outputs_json: { 'node-a': {} } }, error: undefined })
+      }
+      if (url === '/api/v1/runs/{run_id}/hitl/pending') {
+        return Promise.resolve({ data: { reviews: [] }, error: undefined })
+      }
+      if (url === '/api/v1/pipelines/{pipeline_id}/graph') {
+        return Promise.resolve({ data: { nodes: [], edges: [] }, error: undefined })
+      }
+      return Promise.resolve({ data: null, error: undefined })
+    })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('applies WebSocket events and refetches the run once on the terminal frame', async () => {
+    const wrapper = await mountLiveView()
+    expect(sockets).toHaveLength(1)
+
+    sockets[0].open()
+    sockets[0].deliver({ seq: 1, type: 'node_started', payload: { node_id: 'node-a' } })
+    await nextTick()
+    const chip = wrapper.find('[data-testid="run-detail-node-progress-node-a"]')
+    expect(chip.exists()).toBe(true)
+    expect(chip.text()).toContain('running')
+
+    const before = runGetCount
+    sockets[0].deliver({ status: 'terminal', run_status: 'complete' })
+    await flushPromises()
+    await nextTick()
+    expect(runGetCount).toBe(before + 1)
+    wrapper.unmount()
+  })
+
+  it('refetches the run on cursor_expired through the wired refetchRun', async () => {
+    const wrapper = await mountLiveView()
+    sockets[0].open()
+
+    const before = runGetCount
+    sockets[0].deliver({ status: 'cursor_expired', oldest_seq: 5 })
+    await flushPromises()
+    expect(runGetCount).toBe(before + 1)
+    wrapper.unmount()
+  })
+
+  it('covers the getRunId and onTerminal edge arms of the stream wiring', async () => {
+    const wrapper = await mountLiveView()
+    const vm = wrapper.vm as unknown as Record<string, unknown>
+    expect(typeof vm.streamRunId).toBe('function')
+
+    expect((vm.streamRunId as () => string | null)()).toBe('test-run-id')
+
+    const params = testRoute.params as { id: string }
+    const originalId = params.id
+    params.id = ''
+    expect((vm.streamRunId as () => string | null)()).toBeNull()
+
+    // onTerminal with no run id: stop the poller but do not fetch.
+    const before = runGetCount
+    ;(vm.streamOnTerminal as () => void)()
+    await flushPromises()
+    expect(runGetCount).toBe(before)
+    params.id = originalId
+
+    wrapper.unmount()
+  })
+
+  it('keeps a single run-refresh interval and stops it on a terminal tick', async () => {
+    const wrapper = await mountLiveView()
+    const vm = wrapper.vm as unknown as Record<string, unknown>
+
+    const firstInterval = vm.pollInterval
+    expect(firstInterval).not.toBeNull()
+    ;(vm.startPolling as (runId: string) => void)('test-run-id')
+    expect(vm.pollInterval).toBe(firstInterval)
+
+    runStatus = 'complete'
+    ;(vm.run as { status: string }).status = 'complete'
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(vm.pollInterval).toBeNull()
+
+    // Leaving the interval's terminal branch re-executes stopPolling.
+    ;(vm.stopPolling as () => void)()
+    wrapper.unmount()
+  })
+
+  it('resolves streamRefetchRun without a fetch when no run is loaded', async () => {
+    const wrapper = await mountLiveView()
+    const vm = wrapper.vm as unknown as Record<string, unknown>
+    const before = runGetCount
+    const savedRun = vm.run
+
+    vm.run = null
+    await (vm.streamRefetchRun as () => Promise<void> | void)()
+    expect(runGetCount).toBe(before)
+    vm.run = savedRun
+
+    wrapper.unmount()
+  })
+
+  it('reads the terminal state from the loaded run (including a null run)', async () => {
+    const wrapper = await mountLiveView()
+    const vm = wrapper.vm as unknown as Record<string, unknown>
+    expect((vm.streamIsTerminal as () => boolean)()).toBe(false)
+
+    const savedRun = vm.run as { status: string }
+    vm.run = null
+    expect((vm.streamIsTerminal as () => boolean)()).toBe(false)
+    vm.run = savedRun
+
+    savedRun.status = 'complete'
+    expect((vm.streamIsTerminal as () => boolean)()).toBe(true)
+
+    wrapper.unmount()
+  })
+})
