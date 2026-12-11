@@ -406,3 +406,80 @@ def test_map_lg_event_unknown_event_kind_returns_none():
         {"node-a"},
     )
     assert result is None
+
+
+# ---------------------------------------------------------------------------
+# Write-behind edge cases (FAR-3134 coverage)
+# ---------------------------------------------------------------------------
+
+
+def test_publish_with_store_without_running_loop_fails_open(caplog: pytest.LogCaptureFixture) -> None:
+    """Sync publish away from an event loop must persist-fail-open with a log.
+
+    No loop means the writer task cannot start; the event is still returned and
+    delivered live, and the skip is surfaced (never silent).
+    """
+    store = _RecordingStore()
+    broker = RunEventBroker(uuid.uuid4(), event_store=store)
+    with caplog.at_level(logging.WARNING, logger="farna.core.pipeline_engine.event_broker"):
+        event = broker.publish("node_started", {"node_id": "a"})
+    assert event.seq == 1
+    assert store.batches == []
+    assert any("persistence_skipped" in record.message for record in caplog.records)
+
+
+async def test_flush_without_event_store_is_a_noop() -> None:
+    """A reader-side broker (no store/writer) flushes as a no-op."""
+    broker = RunEventBroker(uuid.uuid4())
+    await broker.flush()
+
+
+async def test_attach_store_keeps_existing_store_and_raises_cursor() -> None:
+    """Attaching to a broker that already has a store keeps it and never lowers seq."""
+    existing = _RecordingStore()
+    broker = RunEventBroker(uuid.uuid4(), event_store=existing, start_seq=3)
+    broker.attach_store(_RecordingStore(), start_seq=9)
+    assert broker._event_store is existing
+    assert broker.publish("node_started", {}).seq == 10
+    await _close_and_wait(broker)
+
+
+async def test_large_burst_is_written_in_multiple_batches() -> None:
+    """A burst over the batch size exercises the mid-drain and batch-full branches."""
+    from farna.core.pipeline_engine.event_broker import _WRITER_BATCH_SIZE
+
+    store = _RecordingStore()
+    broker = RunEventBroker(uuid.uuid4(), event_store=store)
+    total = _WRITER_BATCH_SIZE + 10
+    for i in range(total):
+        broker.publish("node.stdout_chunk", {"i": i})
+    await _close_and_wait(broker)
+    assert sum(len(batch) for batch in store.batches) == total
+
+
+async def test_cancelled_writer_without_close_keeps_stream_open() -> None:
+    """A writer task cancelled by loop shutdown (not close) must not end the stream."""
+    broker = RunEventBroker(uuid.uuid4(), event_store=_RecordingStore())
+    broker.publish("node_started", {})
+    task = broker._writer_task
+    assert task is not None
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not broker.is_closed
+
+
+async def test_persist_batch_reraises_cancelled_error() -> None:
+    """Cancellation of a durable write must propagate, never be swallowed as a failure."""
+
+    class _CancelStore(RunEventStore):
+        def __init__(self) -> None:
+            pass
+
+        async def append_batch(self, events) -> None:  # type: ignore[override]
+            raise asyncio.CancelledError
+
+    broker = RunEventBroker(uuid.uuid4(), event_store=_CancelStore())
+    event = RunEvent(seq=1, event_type="node_started", run_id=uuid.uuid4(), payload={})
+    with pytest.raises(asyncio.CancelledError):
+        await broker._persist_batch([event])

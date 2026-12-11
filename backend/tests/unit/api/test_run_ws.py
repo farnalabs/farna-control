@@ -606,3 +606,96 @@ async def test_ws_default_since_event_seq_zero():
 
     assert store.requested[0] == 0
     assert ws.sent[0]["payload"]["step"] == "ok"
+
+
+# ---------------------------------------------------------------------------
+# Durable-status read and has_more paging (FAR-3134 coverage)
+# ---------------------------------------------------------------------------
+
+
+def _fake_session_factory(status: str):
+    """Return a session factory whose session.scalar yields *status*."""
+
+    class _FakeSession:
+        def __init__(self) -> None:
+            self.info: dict = {}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc) -> bool:
+            return False
+
+        def begin(self):
+            return self
+
+        async def scalar(self, stmt):
+            return status
+
+    return lambda: _FakeSession()
+
+
+async def test_read_run_status_returns_none_without_organisation() -> None:
+    """A principal with no organisation is never read unscoped."""
+    from farna.api.routes.run_ws import _read_run_status
+
+    def _factory():
+        raise AssertionError("session factory must not be used when organisation_id is None")
+
+    assert await _read_run_status(_factory, None, uuid.uuid4()) is None
+
+
+async def test_read_run_status_reads_the_scoped_status() -> None:
+    """A principal with an organisation reads the run status under its RLS scope."""
+    from farna.api.routes.run_ws import _read_run_status
+
+    with patch("farna.api.routes.run_ws.set_rls_org", new_callable=AsyncMock) as set_rls:
+        status = await _read_run_status(_fake_session_factory("running"), uuid.uuid4(), uuid.uuid4())
+    assert status == "running"
+    set_rls.assert_awaited_once()
+
+
+async def test_forward_replay_follows_has_more_pages() -> None:
+    """Replay keeps reading while a page reports has_more instead of returning."""
+    ws = _FakeWebSocket()
+    store = _FakeStore([_page([_event({"step": "a"}, seq=1)], has_more=True), _page([], has_more=False)])
+    await _forward_run_events(ws, store, None, uuid.uuid4(), 0, "complete", _no_status)
+    payload_steps = [msg.get("payload", {}).get("step") for msg in ws.sent if "payload" in msg]
+    assert payload_steps == ["a"]
+    assert ws.sent[-1]["status"] == "terminal"
+
+
+async def test_drain_durable_follows_has_more_pages() -> None:
+    """The durable drain keeps reading while a page reports has_more."""
+    from farna.api.routes.run_ws import _drain_durable
+
+    ws = _FakeWebSocket()
+    store = _FakeStore([_page([_event({"step": "a"}, seq=1)], has_more=True), _page([], has_more=False)])
+    last_seq, saw_terminal = await _drain_durable(ws, store, uuid.uuid4(), 0)
+    assert last_seq == 1
+    assert saw_terminal is False
+
+
+async def test_ws_polls_run_status_through_the_route_closure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The route's status-reader closure is reached on an idle status poll."""
+    monkeypatch.setattr("farna.api.routes.run_ws._POLL_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr("farna.api.routes.run_ws._STATUS_POLL_EVERY", 1)
+    ws = _FakeWebSocket()
+    store = _FakeStore([])
+    fake_broker = _FakeBroker([])  # no live items: each pump tick times out, then polls
+
+    with (
+        patch("farna.api.routes.run_ws._consume_run_ws_token", new_callable=AsyncMock, return_value=_ws_payload()),
+        patch("farna.api.routes.run_ws._load_run_with_rls", new_callable=AsyncMock, return_value=_FakeRun("running")),
+        patch("farna.api.routes.run_ws.RunEventStore", return_value=store),
+        patch("farna.api.routes.run_ws.get_registry") as mock_get_reg,
+        patch("farna.api.routes.run_ws._read_run_status", new_callable=AsyncMock, return_value="complete") as read_status,
+    ):
+        mock_reg = MagicMock()
+        mock_reg.get_or_create.return_value = fake_broker
+        mock_get_reg.return_value = mock_reg
+        await run_websocket(ws, uuid.uuid4(), token="tok")
+
+    read_status.assert_awaited()
+    assert ws.sent[-1]["status"] == "terminal"
+    assert ws.close_code == 1000
