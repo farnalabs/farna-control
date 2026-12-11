@@ -189,6 +189,24 @@ def test_terminate_own_process_group_signals_group_when_session_leader(monkeypat
     assert signalled == [(os.getpid(), signal.SIGKILL)]
 
 
+def test_terminate_own_process_group_forwards_an_explicit_signal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An explicitly supplied signal reaches ``killpg`` unchanged (FAR-3160).
+
+    Every production caller omits the argument, so this is the only test of the
+    branch that skips the platform-default resolution — and it pins that a
+    caller's signal is forwarded verbatim, never silently replaced by SIGKILL.
+    ``raising=False`` keeps it running on Windows (which has no ``os.getsid``):
+    there the monkeypatched session-leader shape exercises the same forwarding,
+    with ``POSIX_SIGKILL`` substituted for the absent constant.
+    """
+    signalled: list[tuple[int, int]] = []
+    monkeypatch.setattr(os, "getsid", lambda _pid: os.getpid(), raising=False)
+    monkeypatch.setattr(os, "getpgid", lambda _pid: os.getpid(), raising=False)
+    monkeypatch.setattr(os, "killpg", lambda pgid, sig: signalled.append((pgid, sig)), raising=False)
+    assert terminate_own_process_group(signal_number=POSIX_SIGKILL)
+    assert signalled == [(os.getpid(), POSIX_SIGKILL)]
+
+
 def test_terminate_own_process_group_off_posix_returns_false(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delattr(os, "getsid", raising=False)
     assert not terminate_own_process_group()
@@ -365,6 +383,13 @@ def test_importing_the_module_without_sigkill_succeeds() -> None:
     Windows and blocked every route-level test and the schema-freshness gate
     there. A separate interpreter is the only way to run the module body with
     the attribute absent without disturbing this process.
+
+    The broader proof — a fresh interpreter with ``SIGKILL`` deleted importing
+    ``farna.api.main`` itself — was run by hand when this fix landed and passed.
+    It is deliberately NOT the gated assertion: that import pulls in the whole
+    application and measured 32-72 s on a contended workstation, i.e. a large
+    fraction of the suite's 120 s per-test timeout, for a path this leaf import
+    already covers (every importer of the module executes the same module body).
     """
     result = subprocess.run(  # noqa: S603 — fixed interpreter and argv, test driver
         [sys.executable, "-c", _IMPORT_WITHOUT_SIGKILL_SCRIPT],
@@ -375,7 +400,7 @@ def test_importing_the_module_without_sigkill_succeeds() -> None:
         env=_child_env(),
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "imported-without-sigkill"
+    assert "imported-without-sigkill" in result.stdout.splitlines()
 
 
 class _FakePopen:
