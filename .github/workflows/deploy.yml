@@ -684,7 +684,7 @@ jobs:
 
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         with:
-          version: 12.28.0
+          version: 12.29.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
@@ -942,11 +942,23 @@ jobs:
             # never ships to production (`uv sync --no-dev` in the Dockerfile) and semgrep
             # pins `wcmatch~=8.3`, so the fixed 11.2 cannot be installed. Reviewed exception
             # documented in docs/security/dependency-policy.md (Approved CVE Override List).
-            # PYSEC-2026-4403..4406: orjson 3.13.0 (latest upstream release; no fixed
-            # version exists) carries four memory-safety advisories, tracked as a known
-            # exception in the ticket for it. Delete these flags when orjson is removed
-            # or upgraded past the advisories.
-            uv run --no-build --project backend --no-sync pip-audit --ignore-vuln GHSA-53pm-wgxf-c6qf --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404 --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406 2>&1 | tee "$LOG"
+            #
+            # PYSEC-2026-4403/-4404/-4405/-4406: four advisories against orjson 3.13.0
+            # (key-cache hash-collision auth bypass, two serializer heap overflows and a
+            # released-memoryview use-after-free). No fixed release exists upstream: 3.13.0
+            # is both the newest version on PyPI and the advisories' `last_affected`. orjson
+            # is transitive (langgraph-sdk / langsmith / langgraph-checkpoint-postgres) and
+            # is not imported directly by farna-control. Unfixed upstream, so it is carried
+            # on the Approved CVE Override List (docs/security/dependency-policy.md) pending
+            # a patched release and suppressed here so the gate stays meaningful for every
+            # other package. Tracked in FAR-3143.
+            uv run --no-build --project backend --no-sync pip-audit \
+              --ignore-vuln GHSA-53pm-wgxf-c6qf \
+              --ignore-vuln PYSEC-2026-4403 \
+              --ignore-vuln PYSEC-2026-4404 \
+              --ignore-vuln PYSEC-2026-4405 \
+              --ignore-vuln PYSEC-2026-4406 \
+              2>&1 | tee "$LOG"
             RC=${PIPESTATUS[0]}
             set -e
             if [ "$RC" -eq 0 ]; then
@@ -2745,7 +2757,7 @@ jobs:
           fi
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         with:
-          version: 12.28.0
+          version: 12.29.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
@@ -4369,7 +4381,7 @@ jobs:
           fi
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         with:
-          version: 12.28.0
+          version: 12.29.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"

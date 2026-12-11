@@ -246,6 +246,28 @@ def test_release_publishers_dispatch_the_refresh(workflow: Path) -> None:
     assert 'gh workflow run apt-repo.yml --repo "$REPO" --ref main' in script
 
 
+@pytest.mark.parametrize("workflow", [RELEASE_UNIFIED, STAPLE_RETRY], ids=["release-unified", "macos-staple-retry"])
+def test_release_publishers_fail_closed_when_the_apt_refresh_cannot_be_dispatched(workflow: Path) -> None:
+    """FAR-3128: a failed apt-repo dispatch must fail the run, not warn (both sites).
+
+    apt-repo.yml has no scheduled backstop, so a silently failed dispatch - from
+    either the release run or a held-publication staple retry - leaves the apt
+    index stale until a human notices. The dispatch job is found by id and the
+    step by its ``gh workflow run`` command, so a rename fails the test instead
+    of passing vacuously.
+    """
+    job = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["dispatch-apt-repo"]
+    dispatch = next(step for step in job["steps"] if "gh workflow run apt-repo.yml" in str(step.get("run", "")))
+    script = str(dispatch["run"])
+    lines = [line.strip() for line in script.strip().splitlines() if line.strip()]
+    assert lines[-1] == "exit 1", "the dispatch step must end in a hard failure, not exit 0"
+    assert "::error::" in script, "the failure must be announced loudly"
+    assert "${VERSION}" in script, "the loud error must name the version it failed for"
+    assert "::warning::Could not dispatch apt-repo.yml" not in script, "a stale apt index must not be a warning"
+    assert "continue-on-error" not in job
+    assert all("continue-on-error" not in step for step in job["steps"])
+
+
 # --- builder, executed -------------------------------------------------------
 
 _TOOLS = ("bash", "gpg", "gpgv", "gpgconf", "apt-ftparchive", "dpkg-deb")

@@ -963,8 +963,15 @@ def _add_saq_children(supervisor: Any, settings: Any, composed: dict[str, str]) 
                 env[key] = composed[key]
         return env
 
+    # The runs worker is launched through saq_supervised: `python -m saq` owns
+    # its own __main__, so it is the only worker that cannot arm the kernel
+    # parent-death guard at its entry (FAR-3115). The wrapper arms against the
+    # declared shim parent (the shim sets SUPERVISED_PARENT_ENV for it) and then
+    # execs the exact SAQ argv. The system worker arms itself and stays direct.
+    from farna.core.saq_supervised import RUNS_SETTINGS_MODULE
+
     for name, module_argv in (
-        ("saq-runs", [sys.executable, "-B", "-m", "saq", "farna.core.saq_worker.runs_settings"]),
+        ("saq-runs", [sys.executable, "-B", "-m", "farna.core.saq_supervised", RUNS_SETTINGS_MODULE]),
         ("saq-system", [sys.executable, "-B", "-m", "farna.core.saq_worker"]),
     ):
 
