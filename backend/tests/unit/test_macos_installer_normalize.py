@@ -1388,14 +1388,24 @@ def test_macos_bundle_build_gate_fails_when_a_required_binary_is_missing(tmp_pat
 # compiled source and holds them against the shared registry, exactly as the
 # FAR-2554 gate does for the bundled bin dir.
 
-_LAUNCHER_SERVE_SPA_ENV = r'setenv\("([A-Za-z_][A-Za-z0-9_]*)", "1", 1\)'
+# FAR-3083/FAR-3085: the launcher exports the single-port SPA serve flag with
+# the literal "1". The browser first-run setup flag is deliberately NOT exported
+# any more: it is composed into config.env (config_source.compose_config) so an
+# operator's persisted or exported value can win, so the one-flags set is the
+# serve flag alone.
+_LAUNCHER_ONE_FLAGS_ENVS = r'setenv\("([A-Za-z_][A-Za-z0-9_]*)", "1", 1\)'
 _LAUNCHER_FRONTEND_DIST_ENV = r'setenv\("([A-Za-z_][A-Za-z0-9_]*)", frontend_dist, 1\)'
 _LAUNCHER_FRONTEND_DIST_FORMAT = r'snprintf\(frontend_dist, sizeof\(frontend_dist\), "([^"]*)", bundle\)'
 
 _SPA_PRODUCER_CONSUMER_CONTRACT = [
-    # producer: the macOS bundle's compiled launcher.
-    ("scripts/macos/build-native-bundle.sh", _LAUNCHER_SERVE_SPA_ENV, env_contract.SERVE_SPA_ENV),
-    ("scripts/macos/build-native-bundle.sh", _LAUNCHER_FRONTEND_DIST_ENV, env_contract.FRONTEND_DIST_ENV),
+    # producer: the macOS bundle's compiled launcher. It exports the SPA serve
+    # flag as "1"; the first-run setup flag is composed into config.env instead.
+    (
+        "scripts/macos/build-native-bundle.sh",
+        _LAUNCHER_ONE_FLAGS_ENVS,
+        frozenset({env_contract.SERVE_SPA_ENV}),
+    ),
+    ("scripts/macos/build-native-bundle.sh", _LAUNCHER_FRONTEND_DIST_ENV, frozenset({env_contract.FRONTEND_DIST_ENV})),
 ]
 
 
@@ -1418,15 +1428,15 @@ def _run_spa_env_contract(tmp_path: Path, c_source: str) -> subprocess.Completed
 @pytest.mark.parametrize(
     ("relative_path", "pattern", "expected"),
     _SPA_PRODUCER_CONSUMER_CONTRACT,
-    ids=[f"{relative_path}::{expected}" for relative_path, _pattern, expected in _SPA_PRODUCER_CONSUMER_CONTRACT],
+    ids=[f"{relative_path}::" + ",".join(sorted(expected)) for relative_path, _pattern, expected in _SPA_PRODUCER_CONSUMER_CONTRACT],
 )
-def test_spa_env_name_agrees_across_producers_and_consumers(relative_path: str, pattern: str, expected: str) -> None:
+def test_spa_env_name_agrees_across_producers_and_consumers(relative_path: str, pattern: str, expected: frozenset[str]) -> None:
     """FAR-2563: the export and the read must be the SAME name."""
     text = (REPO_ROOT / relative_path).read_text(encoding="utf-8")
     names = set(re.findall(pattern, text, re.MULTILINE))
 
     assert names, f"no SPA env name found in {relative_path}"
-    assert names == {expected}, relative_path
+    assert names == set(expected), relative_path
 
 
 def test_the_spa_consumer_reads_the_shared_registry_not_its_own_literals() -> None:
@@ -1462,7 +1472,8 @@ def test_macos_bundle_spa_env_gate_passes_for_the_shipped_producer_contract(tmp_
     result = _run_spa_env_contract(tmp_path, _launcher_c_source(_bundle_build_script()))
 
     assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
-    assert f"spa env contract: serve={env_contract.SERVE_SPA_ENV}" in result.stdout
+    expected_flags = sorted({env_contract.SERVE_SPA_ENV})
+    assert f"spa env contract: one-flags={expected_flags}" in result.stdout
     assert f"dist={env_contract.FRONTEND_DIST_ENV}" in result.stdout
 
 
@@ -1480,7 +1491,7 @@ def test_macos_bundle_spa_env_gate_fails_on_a_pre_rebrand_export_name(tmp_path: 
     result = _run_spa_env_contract(tmp_path, drifted)
 
     assert result.returncode != 0
-    assert "but the API reads" in result.stderr
+    assert f'launcher does not set {env_contract.SERVE_SPA_ENV!r} to "1"' in result.stderr
     assert env_contract.SERVE_SPA_ENV in result.stderr
 
 
