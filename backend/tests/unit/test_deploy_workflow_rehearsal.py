@@ -715,6 +715,73 @@ exit 1
     assert "still held by PID 4321" in output
 
 
+_FAR3115_DIAGNOSTIC_STEP = "Capture 8081 holder provenance (FAR-3115 diagnostic)"
+
+
+@pytest.mark.parametrize("job_id", ["release-smoke", "canary"])
+def test_native_release_smoke_captures_the_8081_holder_on_failure(job_id: str) -> None:
+    """FAR-3115: the nightly canary failed because ``farna-control stop`` could
+    not reap a python3 PID holding 127.0.0.1:8081 - a holder that is NOT in that
+    data dir's runtime manifest, so a DIFFERENT stack (another HOME and data
+    dir) spawned it. Both jobs that perform the in-place upgrade must capture
+    the holder's provenance when they fail, without changing how they fail.
+    """
+    step = _native_smoke_step(job_id, _FAR3115_DIAGNOSTIC_STEP)
+    script = step["run"]
+
+    # Evidence only: it runs after a failure and gates nothing on a green run.
+    assert step["if"] == "failure()"
+    # The port under investigation and both listener tools.
+    assert "8081" in script
+    assert "ss -ltnp" in script
+    assert "lsof -nP -iTCP:8081 -sTCP:LISTEN" in script
+    # Everything that identifies which stack spawned the holder.
+    for field in (
+        "/proc/{pid}/cmdline",
+        "/proc/{pid}/cwd",
+        "/proc/{pid}/environ",
+        "/proc/{pid}/stat",
+        "/proc/{pid}/status",
+        "VmRSS",
+        "Threads",
+        "starttime",
+    ):
+        assert field in script
+    # The environment filter names HOME, the product's own variables and the
+    # data-dir variables a second stack would differ on.
+    for prefix in ("HOME=", "FARNA_CONTROL_", "PWD=", "DATA_DIR=", "XDG_DATA_HOME="):
+        assert prefix in script
+    # The launcher's real manifest filename, read from the launcher-published
+    # data dir and from every runtime.json the job's other HOME created.
+    assert "runtime.json" in script
+    assert "${DATA_DIR:-}" in script
+    assert "n1-home" in script
+    # A stack started under a different HOME is visible in the process table.
+    assert "ps -eo pid,ppid,pgid,sid,etime,args" in script
+    # Bounded evidence, never a new failure mode.
+    assert "set +e" in script
+    assert script.rstrip().endswith("exit 0")
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("job_id", ["release-smoke", "canary"])
+def test_native_release_smoke_8081_diagnostic_is_executable_bash(job_id: str) -> None:
+    """The holder-provenance diagnostic is heredocs and all, so syntax-check it."""
+    script = _native_smoke_step(job_id, _FAR3115_DIAGNOSTIC_STEP)["run"]
+    bash = which("bash")
+    assert bash is not None
+    result = subprocess.run(  # noqa: S603 - workflow text is syntax-checked only
+        [bash, "-n"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "LC_ALL": "C"},
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_native_release_smoke_takes_the_data_dir_from_the_launcher() -> None:
     """The default data dir differs between releases, so no path is written down."""
     text = NATIVE_SMOKE_WORKFLOW.read_text(encoding="utf-8")
