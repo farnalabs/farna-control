@@ -242,7 +242,7 @@ def _recover_token_usage_from_raw_output(raw_output: str | None) -> dict[str, in
     this recovers them.
 
     FAR-1914 M2: the parse itself lives in the langgraph-free leaf
-    :func:`modulo.core.agent_event_evidence.parse_step_finish_evidence` — ONE
+    :func:`farna.core.agent_event_evidence.parse_step_finish_evidence` — ONE
     implementation shared with the cost finalizer (which is reachable from the
     API and must not import this module). The shipped CLI nests both ``tokens``
     and ``cost`` under ``part``; the leaf reads that shape only.
@@ -384,7 +384,7 @@ def _e2b_rate_runtime() -> float:
 def _compute_sandbox_cost(elapsed_seconds: float, output_json: Any) -> float:
     """Estimate the USD cost of a sandbox_agent dispatch.
 
-    Combines Modulo's own sandbox uptime estimate (wall-clock seconds at the
+    Combines Farna Control's own sandbox uptime estimate (wall-clock seconds at the
     RUNTIME Settings E2B hourly rate) with the agent's self-reported cost
     estimate (``cost_estimate_usd`` in its structured output contract, written
     by the agent to /home/user/output.json). Non-finite estimates (NaN/inf) are
