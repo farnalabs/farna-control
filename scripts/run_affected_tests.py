@@ -169,12 +169,39 @@ def _is_collectable_test(name: str) -> bool:
     return name.startswith("test_") or name.endswith("_test.py")
 
 
+def _tests_reading_script(script_path: str) -> set[str]:
+    """Test modules that mention *script_path*'s filename (repo-relative).
+
+    A change under ``scripts/`` never touches ``backend/``, so the backend-only
+    selection below picked nothing for it and a stale pin in a test could pass
+    the PR-tier gate green (FAR-3084 review: ``scripts/*`` text edits skipped the
+    very tests that pin them). Match on the script's basename, because every test
+    that reads or pins the script mentions its filename in some form. Over-
+    selection is bounded by ``--max-files`` and is far safer than a silent miss.
+    Paths are relative so the unit tests can exercise this against a scratch tree.
+    """
+    name = Path(script_path).name
+    if not name:
+        return set()
+    hits: set[str] = set()
+    for match in sorted(Path("backend/tests").rglob("test_*.py")):
+        try:
+            if name in match.read_text(encoding="utf-8"):
+                hits.add(match.as_posix())
+        except OSError:
+            continue
+    return hits
+
+
 def _select_test_files(changed: list[str]) -> list[str]:
     """Derive the set of test file paths (repo-relative) to run."""
     selected: set[str] = set()
     backend_root = Path("backend")
 
     for f in changed:
+        if f.startswith("scripts/"):
+            selected.update(_tests_reading_script(f))
+            continue
         if not f.startswith("backend/"):
             continue
         name = Path(f).name
