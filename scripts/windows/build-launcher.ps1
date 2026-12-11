@@ -182,6 +182,129 @@ function Test-WindowsStagedRuntime {
     return $true
 }
 
+function Test-WindowsFirstRunSetupRoute {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$StagePath
+    )
+
+    # Proves the shipped app's public first-run setup contract on the staged
+    # Windows runtime. The native Windows launcher cannot boot the stack yet
+    # (the data-dir lock, detach and stop seams are POSIX-only TODOs), so this
+    # sends a REAL HTTP GET /api/v1/setup/status through the ASGI app with only
+    # the DB dependency overridden to a fake zero-account session: requires_setup
+    # must be true (no human account yet) and setup_allowed must be true (loopback
+    # client, first-run flag on). The macOS and Linux smokes exercise the same
+    # route against a fully booted stack.
+    $ErrorActionPreference = 'Stop'
+    $pythonExe = Join-Path $StagePath 'runtime/bin/python3.exe'
+    $sitePackages = Join-Path $StagePath 'runtime/python/Lib/site-packages'
+    $backendSrc = Join-Path $StagePath 'backend/src'
+    foreach ($required in @($pythonExe, $sitePackages, $backendSrc)) {
+        if (-not (Test-Path -LiteralPath $required)) { throw "Staged bundle missing required path for the setup proof: $required" }
+    }
+
+    $pythonHome = Join-Path $StagePath 'runtime/python'
+    $pythonPath = @($backendSrc, $sitePackages, (Join-Path $StagePath 'runtime/Lib')) -join [System.IO.Path]::PathSeparator
+
+    $previousHome = $env:PYTHONHOME
+    $previousPath = $env:PATH
+    $previousPythonPath = $env:PYTHONPATH
+    $previousSecret = $env:SECRET_KEY
+    $previousFernet = $env:FERNET_KEY
+    $previousDb = $env:DATABASE_URL
+    $previousUsers = $env:FARNA_CONTROL_USERS
+    $previousFirstRun = $env:FARNA_CONTROL_FIRST_RUN_SETUP
+    $scriptPath = Join-Path ([System.IO.Path]::GetTempPath()) ("farna-setup-route-" + [guid]::NewGuid().ToString('N') + ".py")
+    try {
+        # Mirror the launcher's environment (PYTHONHOME + runtime\bin on PATH),
+        # then add the bundle's own source/site-packages so the real route module
+        # imports. The values below are non-secret placeholders: enough for
+        # Settings() to construct; only the route's client gate is under test.
+        $env:PYTHONHOME = $pythonHome
+        $env:PATH = (Join-Path $StagePath 'runtime/bin') + [System.IO.Path]::PathSeparator + $env:PATH
+        $env:PYTHONPATH = $pythonPath
+        $env:SECRET_KEY = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+        $env:FERNET_KEY = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
+        $env:DATABASE_URL = 'postgresql+asyncpg://localhost/test'
+        $env:FARNA_CONTROL_USERS = ''
+        $env:FARNA_CONTROL_FIRST_RUN_SETUP = '1'
+        $script = @'
+import json
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from farna.api.dependencies import get_db_session
+from farna.api.routes import setup as setup_module
+from farna.settings import Settings, get_settings
+
+
+class _ZeroAccountsResult:
+    def scalar_one(self) -> int:
+        return 0
+
+
+class _ZeroAccounts:
+    def begin(self):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_exc):
+        return False
+
+    async def execute(self, *_args, **_kwargs):
+        return _ZeroAccountsResult()
+
+
+def _main():
+    app = FastAPI()
+    app.include_router(setup_module.router)
+    settings = Settings()
+    app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_db_session] = lambda: _ZeroAccounts()
+    with TestClient(app, client=("127.0.0.1", 54321)) as client:
+        response = client.get("/api/v1/setup/status")
+    print("setup/status: " + str(response.status_code) + " " + response.text)
+    payload = response.json() if response.status_code == 200 else {}
+    problems = []
+    if response.status_code != 200:
+        problems.append("GET /api/v1/setup/status returned " + str(response.status_code) + ", expected 200")
+    if payload.get("requires_setup") is not True:
+        problems.append("requires_setup is " + repr(payload.get("requires_setup")) + ", expected true on a fresh install")
+    if payload.get("setup_allowed") is not True:
+        problems.append("setup_allowed is " + repr(payload.get("setup_allowed")) + ", expected true for the loopback client with the first-run flag on")
+    if problems:
+        raise SystemExit("; ".join(problems))
+
+
+_main()
+'@
+        [System.IO.File]::WriteAllText($scriptPath, $script, (New-Object System.Text.UTF8Encoding($false)))
+        $output = & $pythonExe $scriptPath 2>&1
+        $exitCode = [int]$LASTEXITCODE
+        if ($exitCode -ne 0) {
+            throw "staged runtime could not prove the first-run setup route (exit $exitCode): $(($output | Out-String).Trim())"
+        }
+        Write-Output ("  " + (($output | Out-String).Trim()))
+    } finally {
+        Remove-Item -LiteralPath $scriptPath -Force -ErrorAction SilentlyContinue
+        # Windows PowerShell 5.1 and pwsh differ on assigning $null to an env
+        # var, so remove an originally-unset variable explicitly.
+        if ($null -eq $previousHome) { Remove-Item -Path Env:PYTHONHOME -ErrorAction SilentlyContinue } else { $env:PYTHONHOME = $previousHome }
+        if ($null -eq $previousPath) { Remove-Item -Path Env:PATH -ErrorAction SilentlyContinue } else { $env:PATH = $previousPath }
+        if ($null -eq $previousPythonPath) { Remove-Item -Path Env:PYTHONPATH -ErrorAction SilentlyContinue } else { $env:PYTHONPATH = $previousPythonPath }
+        if ($null -eq $previousSecret) { Remove-Item -Path Env:SECRET_KEY -ErrorAction SilentlyContinue } else { $env:SECRET_KEY = $previousSecret }
+        if ($null -eq $previousFernet) { Remove-Item -Path Env:FERNET_KEY -ErrorAction SilentlyContinue } else { $env:FERNET_KEY = $previousFernet }
+        if ($null -eq $previousDb) { Remove-Item -Path Env:DATABASE_URL -ErrorAction SilentlyContinue } else { $env:DATABASE_URL = $previousDb }
+        if ($null -eq $previousUsers) { Remove-Item -Path Env:FARNA_CONTROL_USERS -ErrorAction SilentlyContinue } else { $env:FARNA_CONTROL_USERS = $previousUsers }
+        if ($null -eq $previousFirstRun) { Remove-Item -Path Env:FARNA_CONTROL_FIRST_RUN_SETUP -ErrorAction SilentlyContinue } else { $env:FARNA_CONTROL_FIRST_RUN_SETUP = $previousFirstRun }
+    }
+    return $true
+}
+
 function Invoke-WindowsLauncherBuild {
     $sourceFile = Join-Path $PSScriptRoot 'modulo-launcher.c'
     if (-not (Test-Path -LiteralPath $sourceFile -PathType Leaf)) { throw "Source file not found: $sourceFile" }
