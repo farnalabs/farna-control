@@ -66,7 +66,9 @@ Contract:
 * :func:`set_parent_death_signal` sets the kernel guard and never raises;
   :func:`arm_parent_death_signal_or_exit` is the entry-point wrapper that is a
   no-op without a declared parent and exits only when ``getppid()`` has moved
-  away from it.
+  away from it. Both default their signal to ``SIGKILL``, resolved at CALL
+  time: Windows has no ``signal.SIGKILL``, so importing this module must not
+  touch it (FAR-3160).
 """
 
 from __future__ import annotations
@@ -85,6 +87,7 @@ from farna.launcher import env_contract
 __all__ = [
     "DEFAULT_POLL_SECONDS",
     "arm_parent_death_signal_or_exit",
+    "parent_death_signal",
     "parent_is_alive",
     "set_parent_death_signal",
     "supervised_parent_from_env",
@@ -140,7 +143,21 @@ def parent_is_alive(expected_ppid: int) -> bool:
     return True
 
 
-def set_parent_death_signal(signal_number: int = int(signal.SIGKILL)) -> bool:
+def parent_death_signal() -> int | None:
+    """The signal a parent death delivers, or None where the platform has none.
+
+    ``SIGKILL`` on every platform that defines it. Resolved at CALL time and
+    never as a default argument: Windows has no ``signal.SIGKILL``, and a
+    default argument is evaluated once at import, so it made importing this
+    module (and therefore ``farna.api.main``) raise ``AttributeError`` there
+    (FAR-3160). ``None`` means the platform offers neither the kernel guard nor
+    a group kill, so the callers report "not available" rather than raising.
+    """
+    resolved = getattr(signal, "SIGKILL", None)
+    return resolved if isinstance(resolved, int) else None
+
+
+def set_parent_death_signal(signal_number: int | None = None) -> bool:
     """Set ``PR_SET_PDEATHSIG`` on the current process (Linux only; never raises).
 
     The kernel backstop for a SIGKILLed parent: the kernel signals this process
@@ -150,9 +167,17 @@ def set_parent_death_signal(signal_number: int = int(signal.SIGKILL)) -> bool:
     symbol reports False so the caller falls back to the watcher rather than
     failing startup. Returning False is never an error at a call site: it means
     "the kernel guard was not available", which the portable watcher covers.
+
+    ``signal_number`` defaults to :func:`parent_death_signal` (``SIGKILL``);
+    a platform without it returns False before any libc call.
     """
     if not sys.platform.startswith("linux"):
         return False
+    if signal_number is None:
+        resolved = parent_death_signal()
+        if resolved is None:
+            return False
+        signal_number = resolved
     try:
         libc = ctypes.CDLL("libc.so.6", use_errno=True)
         result = libc.prctl(PR_SET_PDEATHSIG, signal_number)
@@ -187,7 +212,7 @@ def supervised_parent_from_env(environ: Mapping[str, str] | None = None) -> int 
     return value
 
 
-def arm_parent_death_signal_or_exit(expected_parent: int | None, signal_number: int = int(signal.SIGKILL)) -> bool:
+def arm_parent_death_signal_or_exit(expected_parent: int | None, signal_number: int | None = None) -> bool:
     """Arm the parent-death signal for a child the supervisor explicitly spawned.
 
     Supervision is DECLARED, never inferred. The supervisor writes
@@ -217,7 +242,7 @@ def arm_parent_death_signal_or_exit(expected_parent: int | None, signal_number: 
     return armed
 
 
-def terminate_own_process_group(*, signal_number: int = signal.SIGKILL) -> bool:
+def terminate_own_process_group(*, signal_number: int | None = None) -> bool:
     """SIGKILL this process's group (service + descendants), if we own it.
 
     A group signal is only safe when the group is private to this child, which
@@ -229,10 +254,17 @@ def terminate_own_process_group(*, signal_number: int = signal.SIGKILL) -> bool:
 
     SIGKILL is deliberate: the supervisor is already gone, so there is nobody
     left to coordinate a graceful drain, and the bound on an orphan's lifetime
-    is contractual. Returns True when the group was signalled.
+    is contractual. Returns True when the group was signalled. ``signal_number``
+    defaults to :func:`parent_death_signal` (``SIGKILL``); a platform without it
+    returns False rather than passing an unavailable signal to ``killpg``.
     """
     if not hasattr(os, "getsid"):
         return False
+    if signal_number is None:
+        resolved = parent_death_signal()
+        if resolved is None:
+            return False
+        signal_number = resolved
     with contextlib.suppress(OSError):
         if os.getsid(0) != os.getpid():
             return False

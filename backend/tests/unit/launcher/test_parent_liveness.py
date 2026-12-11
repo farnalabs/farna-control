@@ -63,6 +63,11 @@ from farna.launcher.parent_liveness import (
 POSIX = sys.platform != "win32"
 requires_posix = pytest.mark.skipif(not POSIX, reason="POSIX-only process-group mechanics")
 
+#: ``signal.SIGKILL`` where the platform defines it (POSIX). Windows has no such
+#: signal, so the number is substituted there purely to pin the forwarding
+#: contract of the simulated-Linux tests; production code never hard-codes it.
+POSIX_SIGKILL = getattr(signal, "SIGKILL", 9)
+
 
 def _wait_until(predicate, *, timeout_seconds: float = 5.0, interval_seconds: float = 0.05) -> bool:
     """True when *predicate* holds before the deadline; bounded, constant poll."""
@@ -195,9 +200,9 @@ def test_terminate_own_process_group_returns_false_when_the_signal_fails(monkeyp
     def _boom(*_args, **_kwargs):
         raise OSError("EPERM")
 
-    monkeypatch.setattr(os, "getsid", lambda _pid: os.getpid())
-    monkeypatch.setattr(os, "getpgid", lambda _pid: os.getpid())
-    monkeypatch.setattr(os, "killpg", _boom)
+    monkeypatch.setattr(os, "getsid", lambda _pid: os.getpid(), raising=False)
+    monkeypatch.setattr(os, "getpgid", lambda _pid: os.getpid(), raising=False)
+    monkeypatch.setattr(os, "killpg", _boom, raising=False)
     assert not terminate_own_process_group()
 
 
@@ -336,6 +341,43 @@ def test_watcher_child_exits_when_its_parent_is_killed(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+#: Import the module in a fresh interpreter where ``signal.SIGKILL`` is absent —
+#: the Windows shape — and prove the import succeeds (FAR-3160).
+_IMPORT_WITHOUT_SIGKILL_SCRIPT = """
+import signal
+
+if hasattr(signal, "SIGKILL"):
+    del signal.SIGKILL
+
+from farna.launcher import parent_liveness
+
+assert parent_liveness.parent_death_signal() is None
+assert parent_liveness.set_parent_death_signal() is False
+print("imported-without-sigkill")
+"""
+
+
+def test_importing_the_module_without_sigkill_succeeds() -> None:
+    """The module must import where the platform defines no ``SIGKILL``.
+
+    A default argument evaluated ``signal.SIGKILL`` at import, so ``import
+    farna.api.main`` (which reaches this module) raised ``AttributeError`` on
+    Windows and blocked every route-level test and the schema-freshness gate
+    there. A separate interpreter is the only way to run the module body with
+    the attribute absent without disturbing this process.
+    """
+    result = subprocess.run(  # noqa: S603 — fixed interpreter and argv, test driver
+        [sys.executable, "-c", _IMPORT_WITHOUT_SIGKILL_SCRIPT],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+        env=_child_env(),
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "imported-without-sigkill"
+
+
 class _FakePopen:
     """Minimal Popen stand-in so `_default_spawner` can be inspected."""
 
@@ -366,7 +408,7 @@ def test_set_parent_death_signal_is_false_off_linux(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(parent_liveness.ctypes, "CDLL", _forbidden)
-    assert parent_liveness.set_parent_death_signal(int(signal.SIGKILL)) is False
+    assert parent_liveness.set_parent_death_signal(POSIX_SIGKILL) is False
 
 
 def test_set_parent_death_signal_returns_false_when_libc_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -375,7 +417,7 @@ def test_set_parent_death_signal_returns_false_when_libc_is_unavailable(monkeypa
 
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(parent_liveness.ctypes, "CDLL", _missing)
-    assert parent_liveness.set_parent_death_signal(int(signal.SIGKILL)) is False
+    assert parent_liveness.set_parent_death_signal(POSIX_SIGKILL) is False
 
 
 class _FakeLibc:
@@ -391,13 +433,52 @@ class _FakeLibc:
 def test_set_parent_death_signal_true_when_libc_accepts(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(parent_liveness.ctypes, "CDLL", lambda *_args, **_kwargs: _FakeLibc(0))
-    assert parent_liveness.set_parent_death_signal(int(signal.SIGKILL)) is True
+    assert parent_liveness.set_parent_death_signal(POSIX_SIGKILL) is True
+
+
+def test_parent_death_signal_is_sigkill_where_the_platform_defines_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The POSIX resolution is ``SIGKILL``, never a different signal."""
+    monkeypatch.setattr(parent_liveness.signal, "SIGKILL", POSIX_SIGKILL, raising=False)
+    assert parent_liveness.parent_death_signal() == POSIX_SIGKILL
+
+
+def test_set_parent_death_signal_defaults_to_sigkill(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no explicit signal, the kernel guard is armed with SIGKILL."""
+    fake = _FakeLibc(0)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(parent_liveness.signal, "SIGKILL", POSIX_SIGKILL, raising=False)
+    monkeypatch.setattr(parent_liveness.ctypes, "CDLL", lambda *_args, **_kwargs: fake)
+    assert parent_liveness.set_parent_death_signal() is True
+    assert fake.calls == [(parent_liveness.PR_SET_PDEATHSIG, POSIX_SIGKILL)]
+
+
+def test_set_parent_death_signal_is_false_without_a_sigkill_to_arm(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Linux-shaped platform with no ``SIGKILL`` reports unavailable, never raises."""
+
+    def _forbidden(*_args, **_kwargs):
+        raise AssertionError("libc must not be touched without a signal to arm")
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delattr(parent_liveness.signal, "SIGKILL", raising=False)
+    monkeypatch.setattr(parent_liveness.ctypes, "CDLL", _forbidden)
+    assert parent_liveness.set_parent_death_signal() is False
+
+
+def test_terminate_own_process_group_is_false_without_a_sigkill(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No ``SIGKILL`` means no signal to send: refuse rather than call killpg."""
+    signalled: list[tuple[int, int]] = []
+    monkeypatch.setattr(os, "getsid", lambda _pid: os.getpid(), raising=False)
+    monkeypatch.setattr(os, "getpgid", lambda _pid: os.getpid(), raising=False)
+    monkeypatch.setattr(os, "killpg", lambda pgid, sig: signalled.append((pgid, sig)), raising=False)
+    monkeypatch.delattr(parent_liveness.signal, "SIGKILL", raising=False)
+    assert not terminate_own_process_group()
+    assert not signalled
 
 
 def test_set_parent_death_signal_false_when_libc_rejects(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(parent_liveness.ctypes, "CDLL", lambda *_args, **_kwargs: _FakeLibc(-1))
-    assert parent_liveness.set_parent_death_signal(int(signal.SIGKILL)) is False
+    assert parent_liveness.set_parent_death_signal(POSIX_SIGKILL) is False
 
 
 def test_supervised_parent_from_env_is_none_when_unset(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -452,11 +533,12 @@ def test_arm_parent_death_signal_sets_sigkill_and_does_not_exit_when_parent_live
     fake = _FakeLibc(0)
     exited: list[int] = []
     monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(parent_liveness.signal, "SIGKILL", POSIX_SIGKILL, raising=False)
     monkeypatch.setattr(parent_liveness.ctypes, "CDLL", lambda *_args, **_kwargs: fake)
     monkeypatch.setattr(parent_liveness.os, "getppid", lambda: 4242)
     monkeypatch.setattr(parent_liveness.os, "_exit", lambda code: exited.append(code))
     assert parent_liveness.arm_parent_death_signal_or_exit(4242) is True
-    assert fake.calls == [(parent_liveness.PR_SET_PDEATHSIG, int(signal.SIGKILL))]
+    assert fake.calls == [(parent_liveness.PR_SET_PDEATHSIG, POSIX_SIGKILL)]
     assert not exited
 
 
@@ -469,6 +551,7 @@ def test_arm_parent_death_signal_exits_when_a_declared_parent_changed(monkeypatc
         raise SystemExit(code)
 
     monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(parent_liveness.signal, "SIGKILL", POSIX_SIGKILL, raising=False)
     monkeypatch.setattr(parent_liveness.ctypes, "CDLL", lambda *_args, **_kwargs: _FakeLibc(0))
     monkeypatch.setattr(parent_liveness.os, "getppid", lambda: 9999)
     monkeypatch.setattr(parent_liveness.os, "_exit", _record_exit)
@@ -696,7 +779,7 @@ def test_shim_watch_loop_uses_the_portable_check_and_kills_the_group(monkeypatch
     """A session-leader shim whose watched pid is its parent takes the group down."""
     child = _FakeChild()
     terminated: list[bool] = []
-    monkeypatch.setattr(os, "getsid", lambda _pid: os.getpid())
+    monkeypatch.setattr(os, "getsid", lambda _pid: os.getpid(), raising=False)
     monkeypatch.setattr(os, "getppid", lambda: os.getpid())
     monkeypatch.setattr(parent_liveness, "parent_is_alive", lambda _pid: False)
     monkeypatch.setattr(parent_liveness, "terminate_own_process_group", lambda: terminated.append(True) or True)
@@ -722,7 +805,7 @@ def test_shim_watch_loop_keeps_running_while_the_parent_is_alive(monkeypatch: py
         return None if polls["count"] == 1 else 0
 
     monkeypatch.setattr(child, "poll", _poll)
-    monkeypatch.setattr(os, "getsid", lambda _pid: os.getpid())
+    monkeypatch.setattr(os, "getsid", lambda _pid: os.getpid(), raising=False)
     monkeypatch.setattr(os, "getppid", lambda: os.getpid())
     monkeypatch.setattr(parent_liveness, "DEFAULT_POLL_SECONDS", 0.0)
     monkeypatch.setattr(parent_liveness, "parent_is_alive", lambda _pid: True)
