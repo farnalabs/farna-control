@@ -38,6 +38,7 @@ definition.
 
 from __future__ import annotations
 
+import ast
 import re
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -46,7 +47,6 @@ import pytest
 
 from farna.launcher import upgrade as upgrade_module
 from tests.helpers.env_prefixes import retired_env_name
-from tests.unit.launcher._env_alias_helpers import settings_alias_names
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -207,8 +207,32 @@ def shim_set_names() -> dict[str, set[str]]:
 
 
 def _settings_alias_names() -> set[str]:
-    """Env names ``farna.settings`` declares as a ``Field`` alias (shared scan)."""
-    return settings_alias_names(_text(SETTINGS_MODULE))
+    """Env names ``farna.settings`` declares as a ``Field`` alias.
+
+    ``Field(..., validation_alias="FARNA_CONTROL_...")`` IS a read: pydantic-
+    settings resolves that alias from the environment when the settings object
+    is constructed. The literal and registry extractors above model an
+    ``os.environ`` lookup only, so without this a shim that sets a knob the
+    settings class genuinely consumes - the FAR-3080 first-run setup flag - is
+    reported as unread and fails the guard for the wrong reason.
+    """
+    tree = ast.parse(_text(SETTINGS_MODULE))
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        is_field = (isinstance(func, ast.Attribute) and func.attr == "Field") or (isinstance(func, ast.Name) and func.id == "Field")
+        if not is_field:
+            continue
+        for keyword in node.keywords:
+            if keyword.arg not in {"alias", "validation_alias"}:
+                continue
+            if not isinstance(keyword.value, ast.Constant) or not isinstance(keyword.value.value, str):
+                continue
+            if re.fullmatch(_NAMESPACED, keyword.value.value):
+                names.add(keyword.value.value)
+    return names
 
 
 def python_read_names() -> set[str]:
@@ -288,6 +312,9 @@ def test_shim_extractors_find_the_shipped_names() -> None:
         "FARNA_CONTROL_FRONTEND_DIST",
         "FARNA_CONTROL_SERVE_SPA",
     }
+    # FAR-3085: the Linux bundle launcher opts into browser first-run setup too.
+    # Every bundle installer (macOS, Windows, Linux) creates no account, so each
+    # one must set the flag or a fresh install loses its in-browser bootstrap.
     assert sets[_LINUX_BUNDLE] == {
         "FARNA_CONTROL_BUNDLED_BIN_DIR",
         "FARNA_CONTROL_FIRST_RUN_SETUP",
@@ -332,6 +359,25 @@ def test_linux_launcher_serves_the_bundled_spa() -> None:
     assert exported is not None, launcher
 
     assert exported.group("dir") == staged.group("dir")
+
+
+def test_linux_launcher_enables_first_run_setup() -> None:
+    """The Linux bundle launcher must opt into browser first-run setup.
+
+    FAR-3085 regression: the Linux launcher exported the SPA contract but not
+    ``FARNA_CONTROL_FIRST_RUN_SETUP``, while the flag now defaults OFF. A fresh
+    Linux native install therefore answered ``setup_allowed=false`` (403 at
+    ``/setup``) and lost its documented in-browser first-admin path - every
+    bundle installer creates no account, so each launcher must set the flag.
+    Pin the exact export and the reader so the value cannot silently drift.
+    """
+    launcher = _linux_launcher_source(_text(_LINUX_BUNDLE))
+
+    assert "export FARNA_CONTROL_FIRST_RUN_SETUP=1\n" in launcher
+    # The comment must keep naming the Python reader, so the next reader can
+    # find the consumer without re-deriving it.
+    assert "farna.settings.first_run_setup" in launcher
+    assert "FIRST_RUN_SETUP_ENV" in launcher
 
 
 #: install.sh's own default install root: the per-user ``${HOME}/...`` tail of
