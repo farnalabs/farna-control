@@ -518,7 +518,6 @@
     "post /api/v1/runs/{run_id}/hitl/{review_id}/claim",
     "post /api/v1/runs/{run_id}/hitl/{review_id}/deliver-manual",
     "post /api/v1/runs/{run_id}/hitl/{review_id}/reject",
-    "post /api/v1/runs/{run_id}/manual/{review_id}/submit",
     "post /api/v1/runs/{run_id}/nodes/{node_id}/observe",
     "post /api/v1/runs/{run_id}/nodes/{node_id}/prompt/reveal",
     "post /api/v1/schema-folders",
