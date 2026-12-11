@@ -1098,9 +1098,9 @@ def test_the_committed_baseline_parses():
 
     assert "farna.db.rls" in baseline.kill_rate
     assert "farna.core.graph_validator" in baseline.kill_rate
-    # FAR-3174: the committed reviewed-equivalent register parses and exempts the
-    # provably-equivalent RLS mutant (the exact instance the deadlock was found on).
-    assert "farna.db.rls.x__inject_from_mapper_classes__mutmut_10" in baseline.equivalents
+    # FAR-3174: the committed reviewed-equivalent register parses and names the
+    # provably-equivalent RLS mutant (id re-derived after FAR-3142's rewrite).
+    assert "farna.db.rls.x__inject_from_mapper_classes__mutmut_4" in baseline.equivalents
 
 
 # ---------------------------------------------------------------------------
