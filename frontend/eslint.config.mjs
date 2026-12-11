@@ -17,7 +17,11 @@ export default withVueTs(
       '@typescript-eslint/no-unused-vars': 'off',
       // Preserve the legacy config contract; these are tracked by vue-tsc or are
       // intentionally used at API and test boundaries throughout the codebase.
-      '@typescript-eslint/no-explicit-any': 'off',
+      // `no-explicit-any` is an error; the existing casts are held by the
+      // ESLint bulk suppressions baseline (eslint-suppressions.json), and
+      // scripts/check-eslint-suppressions.mjs ratchets the count so the
+      // baseline can only shrink (FAR-3170).
+      '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/ban-ts-comment': 'warn',
       '@typescript-eslint/no-this-alias': 'warn',
       'vue/component-api-style': ['error', ['script-setup']],

@@ -731,8 +731,9 @@ jobs:
         run: uv run --no-build --no-sync pytest tests/architecture/ -q --tb=short --timeout=300 -n auto -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
 
   frontend-lint:
-    # The PR-tier frontend gate: ESLint, vue-tsc, and the two cheap ratchet
-    # guards (the complexity budget and the design-system baseline). Everything
+    # The PR-tier frontend gate: ESLint, vue-tsc, and the cheap ratchet
+    # guards (the no-explicit-any suppression baseline, the complexity budget
+    # and the design-system baseline). Everything
     # else the frontend needs (the full vitest suite with coverage, WCAG
     # contrast, the production build) runs in merge-validate.yml on the composed
     # train branch.
@@ -772,6 +773,12 @@ jobs:
         if: needs.changes.outputs.frontend == 'true'
       - run: pnpm run lint
         if: needs.changes.outputs.frontend == 'true'
+      - name: ESLint suppression ratchet (no-explicit-any baseline)
+        # The rule is an error; the pre-existing casts are held by ESLint's bulk
+        # suppressions file. This fails when that baseline grows, so a new
+        # explicit `any` cannot be grandfathered in (FAR-3170).
+        if: needs.changes.outputs.frontend == 'true'
+        run: pnpm run lint:suppressions
       - run: pnpm run type-check
         if: needs.changes.outputs.frontend == 'true'
       - name: Frontend architecture guards (complexity budget + design system)
