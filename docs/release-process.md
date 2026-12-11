@@ -384,7 +384,7 @@ A push or a release made with `GITHUB_TOKEN` creates no run for any other workfl
 
 Two reference shapes do this:
 
-- `.github/workflows/apt-repo.yml` runs on `release` and on `workflow_dispatch`. Its `verify` job installs the repository from scratch on ubuntu 22.04, ubuntu 24.04 and debian 12 in the same run, after `deploy`, and `release-unified.yml`'s `dispatch-apt-repo` job dispatches it once `publish-release` succeeds. If that dispatch cannot be issued after its retries it fails the release run, because `apt-repo.yml` has no scheduled backstop: the release stays published, but a silent failure would leave the apt index stale until someone reruns it by hand.
+- `.github/workflows/apt-repo.yml` runs on `release` and on `workflow_dispatch`. Its `verify` job installs the repository from scratch on ubuntu 22.04, ubuntu 24.04 and debian 12 in the same run, after `deploy`, and `release-unified.yml`'s `dispatch-apt-repo` job dispatches it once `publish-release` succeeds. `macos-staple-retry.yml` carries the same `dispatch-apt-repo` job for the held-publication path (its cron runs with `publish_release=false`, so it never re-dispatches apt). In both, if the dispatch cannot be issued after its retries it fails the run, because `apt-repo.yml` has no scheduled backstop: the release stays published, but a silent failure would leave the apt index stale until someone reruns it by hand.
 - The `farnalabs/homebrew-tap` repository's `bump-cask.yml` commits the cask bump with the workflow token and then dispatches its own `validate.yml` against `main` for the new head, which is why `validate.yml` declares `workflow_dispatch`.
 
 ## Running a release
