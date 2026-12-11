@@ -462,18 +462,11 @@ jobs:
             # never ships to production (`uv sync --no-dev` in the Dockerfile) and semgrep
             # pins `wcmatch~=8.3`, so the fixed 11.2 cannot be installed. Reviewed exception
             # documented in docs/security/dependency-policy.md (Approved CVE Override List).
-            # PYSEC-2026-4403/4404/4405/4406: orjson 3.13.0 advisories with NO fixed release
-            # upstream (PyPI latest is 3.13.0, which `last_affected` covers). orjson is a
-            # runtime transitive dep of langgraph-checkpoint-postgres/langgraph-sdk; no
-            # upgrade or downgrade path exists without breaking langgraph. Reviewed, dated
-            # exception with an SLA in docs/security/dependency-policy.md; remove these
-            # ignores and upgrade the moment orjson > 3.13.0 ships.
-            uv run --no-build --no-sync pip-audit \
-              --ignore-vuln GHSA-53pm-wgxf-c6qf \
-              --ignore-vuln PYSEC-2026-4403 \
-              --ignore-vuln PYSEC-2026-4404 \
-              --ignore-vuln PYSEC-2026-4405 \
-              --ignore-vuln PYSEC-2026-4406 2>&1 | tee "$LOG"
+            # PYSEC-2026-4403..4406: orjson 3.13.0 (latest upstream release; no fixed
+            # version exists) carries four memory-safety advisories, tracked as a known
+            # exception in the ticket for it. Delete these flags when orjson is removed
+            # or upgraded past the advisories.
+            uv run --no-build --no-sync pip-audit --ignore-vuln GHSA-53pm-wgxf-c6qf --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404 --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406 2>&1 | tee "$LOG"
             RC=${PIPESTATUS[0]}
             set -e
             if [ "$RC" -eq 0 ]; then
