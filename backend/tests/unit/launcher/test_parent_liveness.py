@@ -207,6 +207,47 @@ def test_terminate_own_process_group_forwards_an_explicit_signal(monkeypatch: py
     assert signalled == [(os.getpid(), POSIX_SIGKILL)]
 
 
+def test_terminate_own_process_group_is_false_when_the_platform_has_no_signal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No resolvable default signal means no group signal is attempted (FAR-3160).
+
+    The platform resolver is patched directly, so this covers the refusal on
+    every host. Deleting ``signal.SIGKILL`` instead (as
+    :func:`test_terminate_own_process_group_is_false_without_a_sigkill` does)
+    only reaches it where ``os.getsid`` exists, because the off-POSIX guard
+    returns first on Windows; patching the resolver keeps the session-leader
+    shape in play so the refusal is the signal guard, not the platform guard.
+    """
+    signalled: list[tuple[int, int]] = []
+    monkeypatch.setattr(parent_liveness, "parent_death_signal", lambda: None)
+    monkeypatch.setattr(os, "getsid", lambda _pid: os.getpid(), raising=False)
+    monkeypatch.setattr(os, "getpgid", lambda _pid: os.getpid(), raising=False)
+    monkeypatch.setattr(os, "killpg", lambda pgid, sig: signalled.append((pgid, sig)), raising=False)
+    assert not terminate_own_process_group()
+    assert not signalled
+
+
+def test_terminate_own_process_group_forwards_the_resolved_default_signal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The resolved platform default is the signal the group receives (FAR-3160).
+
+    The other side of the same guard: with no explicit argument and a resolver
+    that DOES answer, its value is assigned and forwarded. That path needs a
+    resolvable default, which Windows never has (no ``signal.SIGKILL``), so
+    patching the resolver keeps this covered on every host instead of relying
+    on the POSIX-only test that reaches it through the real default.
+    """
+    signalled: list[tuple[int, int]] = []
+    monkeypatch.setattr(parent_liveness, "parent_death_signal", lambda: POSIX_SIGKILL)
+    monkeypatch.setattr(os, "getsid", lambda _pid: os.getpid(), raising=False)
+    monkeypatch.setattr(os, "getpgid", lambda _pid: os.getpid(), raising=False)
+    monkeypatch.setattr(os, "killpg", lambda pgid, sig: signalled.append((pgid, sig)), raising=False)
+    assert terminate_own_process_group()
+    assert signalled == [(os.getpid(), POSIX_SIGKILL)]
+
+
 def test_terminate_own_process_group_off_posix_returns_false(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delattr(os, "getsid", raising=False)
     assert not terminate_own_process_group()
