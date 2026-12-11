@@ -38,6 +38,7 @@ definition.
 
 from __future__ import annotations
 
+import ast
 import re
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -58,6 +59,7 @@ _LINUX_BUNDLE = ".github/workflows/bundle-release.yml"
 _LINUX_INSTALLER = "scripts/install.sh"
 
 PYTHON_SOURCE_DIR = "backend/src"
+SETTINGS_MODULE = f"{PYTHON_SOURCE_DIR}/farna/settings.py"
 
 #: Shim-set names that legitimately have no Python reader. EVERY entry states
 #: why; the guard fails when an entry is no longer set anywhere (a stale entry
@@ -138,14 +140,16 @@ _SHIM_EXTRACTORS: dict[str, Callable[[str], set[str]]] = {
     _LINUX_INSTALLER: _names_set_by_linux_installer,
 }
 
-# Python read shapes: a literal passed to an env lookup, or a module-level
+# Python read shapes: a literal passed to an env lookup, a module-level
 # ``*_ENV`` constant whose value is a namespaced name AND which is consumed by
-# an env lookup somewhere in the source tree.
+# an env lookup somewhere in the source tree, or a pydantic ``Field`` alias
+# consumed by ``pydantic-settings``.
 _LITERAL_READ_PATTERNS: tuple[str, ...] = (
     rf'os\.environ\.get\(\s*"({_NAMESPACED})"',
     rf'os\.environ\[\s*"({_NAMESPACED})"\s*\]',
     rf'os\.getenv\(\s*"({_NAMESPACED})"',
 )
+
 
 # A declaration alone is NOT a read: the constant must be consumed by a lookup
 # (that is what a "read" means here, and it is what the drift removed).
@@ -202,6 +206,35 @@ def shim_set_names() -> dict[str, set[str]]:
     return {relative_path: extractor(_text(relative_path)) for relative_path, extractor in _SHIM_EXTRACTORS.items()}
 
 
+def _settings_alias_names() -> set[str]:
+    """Env names ``farna.settings`` declares as a ``Field`` alias.
+
+    ``Field(..., validation_alias="FARNA_CONTROL_...")`` IS a read: pydantic-
+    settings resolves that alias from the environment when the settings object
+    is constructed. The literal and registry extractors above model an
+    ``os.environ`` lookup only, so without this a shim that sets a knob the
+    settings class genuinely consumes - the FAR-3080 first-run setup flag - is
+    reported as unread and fails the guard for the wrong reason.
+    """
+    tree = ast.parse(_text(SETTINGS_MODULE))
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        is_field = (isinstance(func, ast.Attribute) and func.attr == "Field") or (isinstance(func, ast.Name) and func.id == "Field")
+        if not is_field:
+            continue
+        for keyword in node.keywords:
+            if keyword.arg not in {"alias", "validation_alias"}:
+                continue
+            if not isinstance(keyword.value, ast.Constant) or not isinstance(keyword.value.value, str):
+                continue
+            if re.fullmatch(_NAMESPACED, keyword.value.value):
+                names.add(keyword.value.value)
+    return names
+
+
 def python_read_names() -> set[str]:
     """Every namespaced env name the real Python sources read."""
     sources = [path.read_text(encoding="utf-8") for path in sorted((REPO_ROOT / PYTHON_SOURCE_DIR).rglob("*.py"))]
@@ -218,6 +251,7 @@ def python_read_names() -> set[str]:
         for identifier, name in _registry_aliases(text, registry).items():
             if _has_consuming_reference(identifier, corpus):
                 reads.add(name)
+    reads |= _settings_alias_names()
     return reads
 
 
@@ -269,11 +303,18 @@ def test_shim_extractors_find_the_shipped_names() -> None:
     }
     # FAR-2563: the Windows launcher sets the SPA pair too (a new capability -
     # before it, Windows exported no SPA name at all and never mounted the SPA).
+    # FAR-3085: the first-run setup flag is deliberately NOT set by any shim -
+    # it is composed into config.env by config_source so an operator's value
+    # wins (see test_bundle_launchers_do_not_hard_lock_first_run_setup below).
     assert sets[_WINDOWS_LAUNCHER] == {
         "FARNA_CONTROL_BUNDLED_BIN_DIR",
         "FARNA_CONTROL_FRONTEND_DIST",
         "FARNA_CONTROL_SERVE_SPA",
     }
+    # FAR-3085: the Linux bundle launcher serves the SPA and states its install
+    # root. It must NOT export the first-run setup flag: the launcher opts the
+    # bundle in via config.env, and a process export would outrank a persisted
+    # or operator-supplied value.
     assert sets[_LINUX_BUNDLE] == {
         "FARNA_CONTROL_BUNDLED_BIN_DIR",
         "FARNA_CONTROL_FRONTEND_DIST",
@@ -317,6 +358,39 @@ def test_linux_launcher_serves_the_bundled_spa() -> None:
     assert exported is not None, launcher
 
     assert exported.group("dir") == staged.group("dir")
+
+
+def test_bundle_launchers_do_not_hard_lock_first_run_setup() -> None:
+    """The first-run setup flag is a default, not a lock - no shim may force it.
+
+    FAR-3085 originally had every bundle launcher export
+    ``FARNA_CONTROL_FIRST_RUN_SETUP=1``. That is a hard lock, not a default:
+    ``farna.launcher.config_source.resolve_pinned_runtime_keys`` applies the
+    process environment ABOVE the persisted ``config.env`` value, so the export
+    re-enabled /setup on the next boot even after an operator set it to 0 - and
+    ``write_pinned_env_file`` then rewrote ``config.env`` back to 1. The launcher
+    opts the bundle in by composing the value into ``config.env`` instead
+    (``compose_config``), which leaves an operator's persisted or exported value
+    winning. Assert the flag appears in no shim, and that the composed default
+    still exists so a fresh install keeps its in-browser bootstrap.
+    """
+    from farna.launcher.config_source import compose_config
+    from farna.launcher.env_contract import FIRST_RUN_SETUP_ENV
+    from farna.launcher.secrets_file import LauncherSecrets
+    from farna.launcher.state import LauncherState
+
+    sets = shim_set_names()
+    hard_locked = {relative_path: names for relative_path, names in sets.items() if FIRST_RUN_SETUP_ENV in names}
+
+    assert not hard_locked, f"bundle launchers hard-lock {FIRST_RUN_SETUP_ENV}: {sorted(hard_locked)}"
+
+    # The default must still come from the launcher - via config.env, not a
+    # process export - or a fresh native install loses its documented /setup.
+    composed = compose_config(
+        LauncherState(postgres_port=15432, redis_port=16379, api_port=18000),
+        LauncherSecrets(postgres_password="pg-pw", redis_password="redis-pw", state_hmac_key=bytes(range(32))),
+    )
+    assert composed[FIRST_RUN_SETUP_ENV] == "1"
 
 
 #: install.sh's own default install root: the per-user ``${HOME}/...`` tail of
