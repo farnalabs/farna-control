@@ -1157,7 +1157,7 @@ async def test_admin_password_alone_does_not_demote_the_setup_warning(
 ) -> None:
     """FAR-3085 review: ADMIN_PASSWORD has no seeder, so it is still a dead end.
 
-    ``seed_modulo_users`` reads only ``settings.users``; ``settings.admin_password``
+    The boot user-seeder reads only ``settings.users``; ``settings.admin_password``
     is consumed by nothing that creates an account. A deployment with only
     ``FARNA_CONTROL_ADMIN_PASSWORD`` and zero human accounts has no way in, so
     the message must stay a loud ERROR - demoting it on a field with no runtime
