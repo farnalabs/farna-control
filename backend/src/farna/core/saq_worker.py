@@ -3389,13 +3389,16 @@ def run_system_web() -> None:
 def main() -> None:
     """Entry point for ``python -m farna.core.saq_worker`` (system worker).
 
-    Arms ``PR_SET_PDEATHSIG`` on itself as the first action (Linux), so a
-    SIGKILL of the child shim that carried this process takes the service with
-    it in the kernel instead of leaving it to bind the health port as an
-    orphan (FAR-3115). The arm is a no-op off Linux and never raises; the
-    portable parent watcher is the cross-platform guard.
+    Arms ``PR_SET_PDEATHSIG`` on itself as the first action (Linux) ONLY when a
+    supervisor DECLARED supervision (``FARNA_CONTROL_SUPERVISED_PARENT`` names
+    this worker's parent — the child shim); a direct launch carries no such
+    variable and never arms. The arm ties this process's lifetime to the shim in
+    the kernel, so a SIGKILL of the shim takes the service with it instead of
+    leaving it to bind the health port as an orphan (FAR-3115). It is a no-op
+    off Linux and never raises; the portable parent watcher is the
+    cross-platform guard.
     """
-    parent_liveness.arm_parent_death_signal_or_exit()
+    parent_liveness.arm_parent_death_signal_or_exit(parent_liveness.supervised_parent_from_env())
     run_system_web()
 
 

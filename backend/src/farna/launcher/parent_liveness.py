@@ -14,17 +14,32 @@ This module closes that class from the child side. A child that owns a service
 the parent is gone (or has been replaced) it terminates its own process group,
 service included, and exits non-zero. It is deliberately tiny and portable: the
 only primitives are ``os.getppid``, ``os.kill(pid, 0)``, ``os.getsid`` and
-``os.killpg``, each of which exists on Linux and macOS. The Linux-only
-``PR_SET_PDEATHSIG`` backstop, armed from *inside* the child by
-:func:`arm_parent_death_signal_or_exit`, covers a SIGKILL of the parent that
-leaves no scheduled poll; it never replaces this watcher.
+``os.killpg``, each of which exists on Linux and macOS.
 
-The parent-death signal is armed by each spawned entry point itself (the shim
-arms against the supervisor, the service arms against the shim), never through
+Supervision is DECLARED, never guessed. The process that spawns a child writes
+``FARNA_CONTROL_SUPERVISED_PARENT=<its own pid>`` into the child's environment
+(:attr:`farna.launcher.env_contract.SUPERVISED_PARENT_ENV`); the supervisor does
+this for the shim, and the shim does it for its service. A child with no such
+variable is a DIRECT launch: it never arms the kernel guard, never runs the
+watcher and never exits. That matters because a process legitimately parented by
+PID 1 (an all-in-one image, supervisord, a Fly entrypoint) is indistinguishable
+from a reparented orphan, so ``getppid() == 1`` is never read as death on its
+own — only a change away from the DECLARED parent is.
+
+The Linux-only ``PR_SET_PDEATHSIG`` backstop is armed from *inside* the child by
+:func:`arm_parent_death_signal_or_exit` only when a parent is declared, and it
+covers a SIGKILL of the parent that leaves no scheduled poll; it never replaces
+the watcher. It is armed by each spawned entry point itself (the shim arms
+against the supervisor, the SAQ worker arms against the shim), never through
 ``preexec_fn`` at the spawn seam. ``preexec_fn`` is documented as unsafe in a
 multi-threaded parent — the child can inherit a lock another thread holds and
-deadlock before ``exec`` — and the supervisor spawns from its monitor thread,
-so arming inside the child is the only race-safe placement.
+deadlock before ``exec`` — and the supervisor spawns from its monitor thread, so
+arming inside the child is the only race-safe placement, and it stays out.
+
+The kernel guard therefore exists only for the processes that arm themselves
+(the shim and the SAQ system worker). External binaries (postgres, redis) are
+not Python entry points and never arm it: they keep the shim's watcher and the
+supervisor's FAR-3069 teardown (descendant capture + identity-checked SIGKILL).
 
 Contract:
 
@@ -32,14 +47,18 @@ Contract:
   parent and still signalable". A changed ``getppid()`` is parent death even
   when the PID is now signalable, because reparenting to init is precisely the
   failure this guards.
+* :func:`supervised_parent_from_env` reads the declared parent pid, or None for
+  a direct launch; a malformed or non-positive value is treated as absent and
+  logged, never guessed.
 * :func:`watch_parent` never returns while the parent is alive; on death it
   logs why it is exiting (an opaque orphan exit is worse than a crash), kills
   the process group and returns a non-zero code. It only kills a group it can
   prove it owns (this process is the session leader); otherwise it logs and
   returns non-zero without a blind group signal.
 * :func:`set_parent_death_signal` sets the kernel guard and never raises;
-  :func:`arm_parent_death_signal_or_exit` is the entry-point wrapper that also
-  exits immediately if the parent already died (reparented to init).
+  :func:`arm_parent_death_signal_or_exit` is the entry-point wrapper that is a
+  no-op without a declared parent and exits only when ``getppid()`` has moved
+  away from it.
 """
 
 from __future__ import annotations
@@ -51,13 +70,16 @@ import os
 import signal
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+
+from farna.launcher import env_contract
 
 __all__ = [
     "DEFAULT_POLL_SECONDS",
     "arm_parent_death_signal_or_exit",
     "parent_is_alive",
     "set_parent_death_signal",
+    "supervised_parent_from_env",
     "terminate_own_process_group",
     "watch_parent",
 ]
@@ -131,21 +153,58 @@ def set_parent_death_signal(signal_number: int = int(signal.SIGKILL)) -> bool:
     return int(result) == 0
 
 
-def arm_parent_death_signal_or_exit(signal_number: int = int(signal.SIGKILL)) -> bool:
-    """Arm the parent-death signal from inside a child we spawned ourselves.
+def supervised_parent_from_env(environ: Mapping[str, str] | None = None) -> int | None:
+    """Read the supervisor-declared expected parent pid, or None when unset.
 
-    Call as one of a spawned entry point's first actions: the shim arms itself
-    against the supervisor, the service arms itself against the shim. This is
-    race-safe in the way that matters — at this instant the parent is still the
-    process that spawned us, and if it already died then ``getppid()`` is 1,
-    the signal will never fire, so exit immediately with a non-zero code rather
-    than run on as an orphan.
-
-    Returns True when the signal was armed (Linux); False elsewhere, where
-    :func:`watch_parent` is the only guard. A False return is not a failure.
+    A process is supervised only when its supervisor DECLARED it, by writing
+    ``FARNA_CONTROL_SUPERVISED_PARENT=<supervisor pid>`` into the child's
+    environment at the spawn seam (:attr:`~farna.launcher.env_contract.SUPERVISED_PARENT_ENV`).
+    A direct launch carries no such variable and is left untouched: it never
+    arms and never watches. A malformed or non-positive value is treated as
+    absent (and logged) rather than guessed — a bad value must never arm a
+    guard against the wrong pid.
     """
+    source = os.environ if environ is None else environ
+    raw = env_contract.read_env(source, env_contract.SUPERVISED_PARENT_ENV)
+    if not raw:
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        _log.warning("launcher.parent_liveness.supervised_parent_malformed value=%r — treating as unsupervised", raw)
+        return None
+    if value <= 0:
+        _log.warning("launcher.parent_liveness.supervised_parent_nonpositive value=%r — treating as unsupervised", raw)
+        return None
+    return value
+
+
+def arm_parent_death_signal_or_exit(expected_parent: int | None, signal_number: int = int(signal.SIGKILL)) -> bool:
+    """Arm the parent-death signal for a child the supervisor explicitly spawned.
+
+    Supervision is DECLARED, never inferred. The supervisor writes
+    :attr:`~farna.launcher.env_contract.SUPERVISED_PARENT_ENV` (its own pid)
+    into the shim's environment, and the shim writes its own pid into the
+    service's, so each child knows the exact parent it should see; callers pass
+    :func:`supervised_parent_from_env` here.
+
+    ``expected_parent is None`` means a direct launch with no declared
+    supervisor: this is a NO-OP — the process does not arm and never exits. A
+    bare ``getppid() == 1`` is not treated as death, because a process
+    legitimately parented by PID 1 is indistinguishable from a reparented
+    orphan.
+
+    When a parent IS declared, arm ``PR_SET_PDEATHSIG`` on Linux (a no-op
+    elsewhere) and then exit non-zero only if ``os.getppid() != expected_parent``:
+    a changed parent proves the supervisor is gone, closing the fork/prctl race.
+    Returns whether the kernel guard was armed (Linux); False is never an error
+    a caller should branch on, because :func:`watch_parent` is the portable
+    guard.
+    """
+    if expected_parent is None:
+        return False
     armed = set_parent_death_signal(signal_number)
-    if armed and os.getppid() == 1:
+    if armed and os.getppid() != expected_parent:
         os._exit(PARENT_GONE_EXIT_CODE)
     return armed
 

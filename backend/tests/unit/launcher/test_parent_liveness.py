@@ -2,17 +2,30 @@
 
 The class under test: a spawned worker that survives its supervisor because the
 supervisor was stopped while the worker was still starting. The watcher a child
-runs is the portable fix; ``PR_SET_PDEATHSIG`` is the Linux backstop. The
-backstop is armed from INSIDE each child (the shim against the supervisor, the
-service against the shim) as the entry point's first action — never through
+runs is the portable fix; ``PR_SET_PDEATHSIG`` is the Linux backstop.
+
+Supervision is DECLARED, never inferred: the spawn seam writes
+``FARNA_CONTROL_SUPERVISED_PARENT=<supervisor pid>`` into the shim's
+environment, and the shim writes its own pid into the service's. The backstop is
+armed from INSIDE each child as the entry point's first action — never through
 ``preexec_fn`` at the spawn seam, which is unsafe from the supervisor's monitor
-thread. Both are mutation-proved:
+thread. The tests here prove the deployment semantics that matter:
+
+* no supervision env var -> the process does not arm and does not exit, even
+  when its parent is PID 1 (a direct launch, all-in-one or supervisord shape);
+* a declared parent that changed -> the process exits (reparenting == death);
+* a declared parent still unchanged -> the process arms and lives;
+* the supervisor declares its own pid for the shim, and the shim declares its
+  own pid for the service.
+
+They are mutation-proved:
 
 * neutering :func:`parent_liveness.parent_is_alive` to always return True makes
   the changed-ppid unit test and the real-process test fail;
-* removing the watcher call from the real current means the killed-parent test
-  never sees its sentinel;
-* removing the arm call from an entry point makes its call-asserted test fail.
+* removing the watcher call from the shim's watch loop means the killed-parent
+  real-process test never sees its sentinel;
+* removing the env-gated arm call from an entry point makes its call-asserted
+  test fail.
 
 The real-process test is the one that proves the class is closed: it kills a
 child's actual parent and waits, bounded, for the child to take itself down.
@@ -32,6 +45,7 @@ import pytest
 
 import farna.launcher.parent_liveness as parent_liveness
 import farna.launcher.supervisor as supervisor_module
+from farna.launcher import env_contract
 from farna.launcher.parent_liveness import (
     PARENT_GONE_EXIT_CODE,
     parent_is_alive,
@@ -379,23 +393,68 @@ def test_set_parent_death_signal_false_when_libc_rejects(monkeypatch: pytest.Mon
     assert parent_liveness.set_parent_death_signal(int(signal.SIGKILL)) is False
 
 
+def test_supervised_parent_from_env_is_none_when_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A direct launch carries no declared parent."""
+    monkeypatch.delenv(env_contract.SUPERVISED_PARENT_ENV, raising=False)
+    assert parent_liveness.supervised_parent_from_env() is None
+
+
+def test_supervised_parent_from_env_reads_the_declared_pid(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(env_contract.SUPERVISED_PARENT_ENV, "4321")
+    assert parent_liveness.supervised_parent_from_env() == 4321
+
+
+def test_supervised_parent_from_env_treats_a_malformed_value_as_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(env_contract.SUPERVISED_PARENT_ENV, "not-a-pid")
+    assert parent_liveness.supervised_parent_from_env() is None
+
+
+def test_supervised_parent_from_env_treats_a_nonpositive_value_as_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    """kill(0, ...) targets the caller's group, so 0 must never reach the guard."""
+    monkeypatch.setenv(env_contract.SUPERVISED_PARENT_ENV, "0")
+    assert parent_liveness.supervised_parent_from_env() is None
+
+
+def test_arm_parent_death_signal_is_a_noop_without_a_declared_parent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No supervision env var => no arm and no exit, even with a PID-1 parent.
+
+    A process legitimately parented by PID 1 (all-in-one image, supervisord, a
+    Fly entrypoint) must not be mistaken for a reparented orphan.
+    """
+    armed: list[int] = []
+    exited: list[int] = []
+    monkeypatch.delenv(env_contract.SUPERVISED_PARENT_ENV, raising=False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(parent_liveness, "set_parent_death_signal", lambda *_a, **_k: armed.append(1) or True)
+    monkeypatch.setattr(parent_liveness.os, "getppid", lambda: 1)
+    monkeypatch.setattr(parent_liveness.os, "_exit", lambda code: exited.append(code))
+    declared = parent_liveness.supervised_parent_from_env()
+    assert declared is None
+    assert parent_liveness.arm_parent_death_signal_or_exit(declared) is False
+    assert not armed
+    assert not exited
+
+
 def test_arm_parent_death_signal_sets_sigkill_and_does_not_exit_when_parent_lives(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Assert the exact prctl call, not its kernel effect (it cannot run here)."""
+    """A declared parent still unchanged: arm the exact prctl call and live.
+
+    Assert the prctl call, not its kernel effect (it cannot run here).
+    """
     fake = _FakeLibc(0)
+    exited: list[int] = []
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(parent_liveness.ctypes, "CDLL", lambda *_args, **_kwargs: fake)
-    # Never let the post-prctl race check think the parent is init (that exits).
-    monkeypatch.setattr(parent_liveness.os, "getppid", lambda: os.getpid())
-    assert parent_liveness.arm_parent_death_signal_or_exit() is True
+    monkeypatch.setattr(parent_liveness.os, "getppid", lambda: 4242)
+    monkeypatch.setattr(parent_liveness.os, "_exit", lambda code: exited.append(code))
+    assert parent_liveness.arm_parent_death_signal_or_exit(4242) is True
     assert fake.calls == [(parent_liveness.PR_SET_PDEATHSIG, int(signal.SIGKILL))]
+    assert not exited
 
 
-def test_arm_parent_death_signal_exits_immediately_when_parent_already_gone(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The fork/prctl race branch: a parent that died before the arm means exit now."""
+def test_arm_parent_death_signal_exits_when_a_declared_parent_changed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A changed parent proves the supervisor is gone: exit now (the race window)."""
     exited: list[int] = []
 
     def _record_exit(code: int) -> None:
@@ -404,33 +463,57 @@ def test_arm_parent_death_signal_exits_immediately_when_parent_already_gone(
 
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(parent_liveness.ctypes, "CDLL", lambda *_args, **_kwargs: _FakeLibc(0))
-    monkeypatch.setattr(parent_liveness.os, "getppid", lambda: 1)
+    monkeypatch.setattr(parent_liveness.os, "getppid", lambda: 9999)
     monkeypatch.setattr(parent_liveness.os, "_exit", _record_exit)
     with pytest.raises(SystemExit):
-        parent_liveness.arm_parent_death_signal_or_exit()
+        parent_liveness.arm_parent_death_signal_or_exit(4242)
     assert exited == [PARENT_GONE_EXIT_CODE]
 
 
 def test_arm_parent_death_signal_is_a_noop_off_linux(monkeypatch: pytest.MonkeyPatch) -> None:
     """macOS (and any non-Linux platform) returns False and never exits."""
+    exited: list[int] = []
     monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setattr(parent_liveness.os, "getppid", lambda: 1)
-    assert parent_liveness.arm_parent_death_signal_or_exit() is False
+    monkeypatch.setattr(parent_liveness.os, "getppid", lambda: 9999)
+    monkeypatch.setattr(parent_liveness.os, "_exit", lambda code: exited.append(code))
+    assert parent_liveness.arm_parent_death_signal_or_exit(4242) is False
+    assert not exited
+
+
+def test_default_spawner_declares_supervision_with_the_supervisor_pid(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The supervisor names its OWN pid as the parent the shim should see."""
+    captured: list[_FakePopen] = []
+
+    def _fake_popen(argv, **kwargs):
+        proc = _FakePopen(argv, **kwargs)
+        captured.append(proc)
+        return proc
+
+    monkeypatch.setattr(supervisor_module.subprocess, "Popen", _fake_popen)
+    supervisor_module._default_spawner(["redis-server"], None)
+    assert captured[0].kwargs["env"][env_contract.SUPERVISED_PARENT_ENV] == str(os.getpid())
 
 
 @requires_posix
-def test_child_shim_main_arms_the_parent_death_signal_first(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The shim's first startup action is arming PDEATHSIG against the supervisor."""
-    armed: list[bool] = []
+def test_child_shim_main_declares_the_parent_and_redeclares_for_the_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shim arms with the declared supervisor pid and re-declares itself for the service."""
+    armed: list[int | None] = []
+    captured: dict[str, dict[str, str]] = {}
+
+    def _fake_popen(argv, **kwargs):
+        captured["env"] = kwargs["env"]
+        return _FakeChild(exit_code=0)
+
+    monkeypatch.setenv(env_contract.SUPERVISED_PARENT_ENV, "4321")
     monkeypatch.setattr(
         supervisor_module.parent_liveness,
         "arm_parent_death_signal_or_exit",
-        lambda *_a, **_k: armed.append(True) or True,
+        lambda expected, *_a, **_k: armed.append(expected) or False,
     )
-    monkeypatch.setattr(supervisor_module.subprocess, "Popen", lambda argv, **kwargs: _FakeChild(exit_code=0))
+    monkeypatch.setattr(supervisor_module.subprocess, "Popen", _fake_popen)
     monkeypatch.setattr(supervisor_module, "_shim_watch_loop", lambda *_a, **_k: 0)
     argv = [
-        "modulo-child-shim",
+        "farna-child-shim",
         "--parent-pid",
         str(os.getpid()),
         "--parent-starttime",
@@ -446,22 +529,44 @@ def test_child_shim_main_arms_the_parent_death_signal_first(monkeypatch: pytest.
     finally:
         for sig, handler in saved.items():
             signal.signal(sig, handler)
-    assert armed == [True]
+    assert armed == [4321]
+    assert captured["env"][env_contract.SUPERVISED_PARENT_ENV] == str(os.getpid())
 
 
-def test_system_worker_entry_arms_the_parent_death_signal_first(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The SAQ system worker (the shim's service) arms before it starts serving."""
+def test_system_worker_entry_arms_with_the_declared_parent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The SAQ system worker (the shim's service) arms against the declared parent first."""
     from farna.core import saq_worker
 
     order: list[str] = []
+    seen: list[int | None] = []
+    monkeypatch.setenv(env_contract.SUPERVISED_PARENT_ENV, "5555")
     monkeypatch.setattr(
         saq_worker.parent_liveness,
         "arm_parent_death_signal_or_exit",
-        lambda *_a, **_k: order.append("arm") or True,
+        lambda expected, *_a, **_k: seen.append(expected) or order.append("arm") or False,
     )
     monkeypatch.setattr(saq_worker, "run_system_web", lambda: order.append("serve"))
     saq_worker.main()
     assert order == ["arm", "serve"]
+    assert seen == [5555]
+
+
+def test_system_worker_entry_passes_no_parent_for_a_direct_launch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A direct launch has no declared parent, so the worker passes None (no arm)."""
+    from farna.core import saq_worker
+
+    order: list[str] = []
+    seen: list[int | None] = []
+    monkeypatch.delenv(env_contract.SUPERVISED_PARENT_ENV, raising=False)
+    monkeypatch.setattr(
+        saq_worker.parent_liveness,
+        "arm_parent_death_signal_or_exit",
+        lambda expected, *_a, **_k: seen.append(expected) or order.append("arm") or False,
+    )
+    monkeypatch.setattr(saq_worker, "run_system_web", lambda: order.append("serve"))
+    saq_worker.main()
+    assert order == ["arm", "serve"]
+    assert seen == [None]
 
 
 # ---------------------------------------------------------------------------
@@ -519,6 +624,7 @@ def test_shim_watch_loop_uses_the_portable_check_and_kills_the_group(monkeypatch
         parent_pid=os.getpid(),
         recorded_starttime=0,
         shutting_down=threading.Event(),
+        expected_parent=os.getpid(),
     )
     assert result == 2
     assert child.killed
@@ -545,6 +651,7 @@ def test_shim_watch_loop_keeps_running_while_the_parent_is_alive(monkeypatch: py
         parent_pid=os.getpid(),
         recorded_starttime=7,
         shutting_down=threading.Event(),
+        expected_parent=os.getpid(),
     )
     assert result == 0
     assert not child.killed
