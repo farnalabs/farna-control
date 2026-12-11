@@ -328,6 +328,100 @@ def test_report_renders_each_assertion_and_the_verdict() -> None:
     assert "All expectations matched: True" in report
 
 
+def test_final_evidence_redacts_matrix_and_report(tmp_path: Path) -> None:
+    """matrix.json/report.txt are uploaded artifacts, so they must be redacted too."""
+    secret = "minted-api-key-UNIQUE-evidence"
+    evidence_dir = tmp_path / "evidence"
+    evidence_dir.mkdir()
+    meta = {"from_image": "a", "from_version": "1", "to_image": "b", "to_version": "2", "compose_file": "c", "project_name": "p", "from_port": 1, "to_port": 2, "host": "h"}
+    assertion = _assertion("A-from-serves", "pass", "PASS")
+    assertion.detail = f"captured body = {{'api_key': '{secret}'}}"
+    matrix = render_matrix([assertion], meta)
+    matrix["step_error"] = f"RehearsalError: upstream said {{'api_key': '{secret}'}}"
+
+    report = module._write_final_evidence(evidence_dir, matrix, {secret})
+
+    assert secret not in (evidence_dir / "matrix.json").read_text(encoding="utf-8")
+    assert secret not in (evidence_dir / "report.txt").read_text(encoding="utf-8")
+    assert secret not in report
+
+
+# --------------------------------------------------------------------------
+# A-from-readiness: consistency with the gating-only aggregate (FAR-3129)
+# --------------------------------------------------------------------------
+
+
+def _readiness_body(*, aggregate: str, migrations: str, extra: dict[str, str] | None = None) -> dict[str, Any]:
+    checks: dict[str, Any] = {
+        "database": {"status": "ok"},
+        "redis": {"status": "ok"},
+        "checkpointer": {"status": "ok"},
+        "migrations": {"status": migrations},
+        "saq_workers": {"status": "ok"},
+        "system_crons": {"status": "ok"},
+    }
+    for name, value in (extra or {}).items():
+        checks[name] = {"status": value}
+    return {"status": aggregate, "checks": checks}
+
+
+def _readiness_rehearsal(tmp_path: Path, *, http: int, body: dict[str, Any]) -> Any:
+    rehearsal = _base_rehearsal(tmp_path)
+    rehearsal._curl = lambda *a, **k: (http, body, "")  # type: ignore[method-assign]
+    return rehearsal
+
+
+def test_from_readiness_passes_when_only_advisory_checks_degrade(tmp_path: Path) -> None:
+    """The aggregate is gating-only; always-degraded advisory checks must not fail it.
+
+    break_glass is always degraded in this stack and the sweep checks never run,
+    so re-deriving the expectation from every body check would fail the
+    rehearsal spuriously even though the product's own aggregate is ``ok``.
+    """
+    body = _readiness_body(
+        aggregate="ok",
+        migrations="ok",
+        extra={"break_glass": "degraded", "event_loop_lag": "degraded", "stale_run_recovery": "degraded"},
+    )
+    rehearsal = _readiness_rehearsal(tmp_path, http=200, body=body)
+    rehearsal.assert_from_readiness()
+    assert rehearsal.result[-1].status == "PASS"
+
+
+def test_from_readiness_passes_when_migrations_degrade(tmp_path: Path) -> None:
+    body = _readiness_body(aggregate="degraded", migrations="degraded", extra={"break_glass": "degraded"})
+    rehearsal = _readiness_rehearsal(tmp_path, http=200, body=body)
+    rehearsal.assert_from_readiness()
+    assert rehearsal.result[-1].status == "PASS"
+
+
+def test_from_readiness_fails_when_http_disagrees_with_aggregate(tmp_path: Path) -> None:
+    body = _readiness_body(aggregate="ok", migrations="ok")
+    rehearsal = _readiness_rehearsal(tmp_path, http=503, body=body)
+    rehearsal.assert_from_readiness()
+    assert rehearsal.result[-1].status == "FAIL"
+
+
+def test_from_readiness_fails_when_migrations_unavailable(tmp_path: Path) -> None:
+    body = _readiness_body(aggregate="unavailable", migrations="unavailable")
+    rehearsal = _readiness_rehearsal(tmp_path, http=503, body=body)
+    rehearsal.assert_from_readiness()
+    assert rehearsal.result[-1].status == "FAIL"
+
+
+def test_from_readiness_fails_when_the_body_has_no_checks(tmp_path: Path) -> None:
+    rehearsal = _readiness_rehearsal(tmp_path, http=200, body={"status": "ok", "checks": {}})
+    rehearsal.assert_from_readiness()
+    assert rehearsal.result[-1].status == "FAIL"
+
+
+def test_from_readiness_fails_on_an_unknown_aggregate(tmp_path: Path) -> None:
+    body = _readiness_body(aggregate="sideways", migrations="ok")
+    rehearsal = _readiness_rehearsal(tmp_path, http=200, body=body)
+    rehearsal.assert_from_readiness()
+    assert rehearsal.result[-1].status == "FAIL"
+
+
 # --------------------------------------------------------------------------
 # Argument / env parsing
 # --------------------------------------------------------------------------
