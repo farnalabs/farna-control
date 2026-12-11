@@ -435,7 +435,7 @@ def test_bundled_quickstart_documents_creating_the_first_admin() -> None:
     md = _bundled_files()["quickstart.md"]
 
     assert "FARNA_CONTROL_USERS" in md, "the quickstart never sets FARNA_CONTROL_USERS, so a fresh install has no login"
-    assert "admin role" in md, "the quickstart must explain that only the built-in admin email gets the admin role"
+    assert "admin role" in md, "the quickstart must explain that the first human account becomes the organisation admin role and system admin"
     assert "POST /api/v1/auth/login" in md, "the quickstart does not show how to verify the login"
     assert "401" in md, "the quickstart must say a 401 means no account exists or the password is wrong"
     assert "200" in md, "the quickstart must say a 200 means the login works"
@@ -446,10 +446,29 @@ def test_bundled_env_example_carries_the_first_admin_variable() -> None:
     env = _bundled_files()[".env.example"]
 
     assert "FARNA_CONTROL_USERS" in env, "the packaged .env.example never mentions FARNA_CONTROL_USERS"
-    assert "admin role" in env, "the packaged .env.example must carry the admin-role caveat"
+    assert "admin role" in env, "the packaged .env.example must explain the first-human admin role and system-admin grant"
     # It ships commented so no literal credential is baked into the published asset.
     commented = [line for line in env.splitlines() if line.lstrip().startswith("# FARNA_CONTROL_USERS=")]
     assert commented, "FARNA_CONTROL_USERS must ship as commented guidance, not a literal value"
+
+
+def test_bundled_artifacts_enable_browser_first_run_setup() -> None:
+    """FAR-3081: the SHIPPED bundle, not just the source, enables browser setup.
+
+    ``transform_compose_content`` rewrites the compose for the release and
+    ``generate_quickstart_md`` writes the operator instructions, so a regression
+    in either would drop the setup path from what an operator actually
+    downloads. Pin the transformed/bundled artifacts directly.
+    """
+    files = _bundled_files()
+
+    compose = yaml.safe_load(files["docker-compose.yml"])
+    environment = compose["services"][_APP_SERVICE]["environment"]
+    assert environment.get("FARNA_CONTROL_FIRST_RUN_SETUP") == "1", 'the packaged docker-compose.yml dropped FARNA_CONTROL_FIRST_RUN_SETUP: "1" from the app service - transform_compose_content altered it, so a fresh install would have no browser setup path'
+
+    md = files["quickstart.md"]
+    assert "first-run setup" in md.lower(), "the generated quickstart does not mention the browser first-run setup screen"
+    assert "FARNA_CONTROL_FIRST_RUN_SETUP" in md, "the generated quickstart does not name the flag that enables browser setup"
 
 
 def test_bundle_ships_the_all_in_one_executor_overlay() -> None:

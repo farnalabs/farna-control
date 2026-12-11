@@ -53,6 +53,10 @@ The gates above are the ones that actually stop a change: `pip-audit` fails on a
 | CVE / ID | Package | Reason | Reviewer | Date |
 |----------|---------|--------|----------|------|
 | GHSA-53pm-wgxf-c6qf | wcmatch | Dev-only polynomial ReDoS when matching an attacker-controlled filename against a multi-star pattern. wcmatch is transitive via `semgrep` and is excluded from production (`uv sync --no-dev` in the Dockerfile); semgrep pins `wcmatch~=8.3`, so the fixed 11.2 cannot be installed. Suppressed in the CI `Lint (Backend)` and deploy `pip-audit` gates. | Branch Fixer Bot | 2026-11-21 |
+| PYSEC-2026-4403 | orjson | Unfixed upstream (auth bypass via the 64-bit key-cache hash collision in `orjson.loads()`). No patched release exists: 3.13.0 is both the newest version on PyPI and the advisory's `last_affected`. orjson is a transitive dependency (`langgraph-sdk` / `langsmith` / `langgraph-checkpoint-postgres`) and is not imported directly by farna-control, so there is no version to pin to. Carried on this override list and suppressed in the CI `Lint (Backend)` and deploy `pip-audit` gates pending an upstream fix; re-audit on the next dependency sweep. Tracked in FAR-3143. | Branch Fixer Bot | 2026-12-10 |
+| PYSEC-2026-4404 | orjson | Unfixed upstream (heap buffer overflow in `orjson.dumps()` when serializing strings followed by numbers, CVE-2026-111186). Same no-fixed-release and transitive-dependency context as PYSEC-2026-4403; tracked in FAR-3143. | Branch Fixer Bot | 2026-12-10 |
+| PYSEC-2026-4405 | orjson | Unfixed upstream (use-after-free in `orjson.loads()` when decoding a released memoryview, CVE-2026-111189). Same no-fixed-release and transitive-dependency context as PYSEC-2026-4403; tracked in FAR-3143. | Branch Fixer Bot | 2026-12-10 |
+| PYSEC-2026-4406 | orjson | Unfixed upstream (heap buffer overflow in `orjson.dumps()` when closing nested arrays, CVE-2026-120506). Same no-fixed-release and transitive-dependency context as PYSEC-2026-4403; tracked in FAR-3143. | Branch Fixer Bot | 2026-12-10 |
 
 ## Dependency Update Workflow
 

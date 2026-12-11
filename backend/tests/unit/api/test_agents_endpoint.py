@@ -596,6 +596,72 @@ def test_rollback_prompt_foreign_org_returns_404(client: TestClient) -> None:
     assert resp.status_code == 404
 
 
+# ── FAR-3056: template_id is a UUID FK, never a silently-nulled string ─────
+
+
+def test_create_agent_with_non_uuid_template_id_is_rejected(client: TestClient) -> None:
+    """A free-form template_id must be a loud 422, not a silent NULL.
+
+    ``agents.template_id`` is a UUID FK to ``composite_templates.id``. It used
+    to be typed ``str`` on the request model, so "opencode" passed validation
+    and was downgraded to NULL by the CRUD's lenient ``coerce_uuid`` — the
+    caller saw 201 with ``template_id: null`` and never learned the write was
+    dropped.
+    """
+    body = {**_AGENT_BODY, "template_id": "opencode"}
+    with patch(f"{_AGENT_PATCH_PREFIX}create_agent") as mock_create:
+        resp = client.post("/api/v1/agents", json=body)
+    assert resp.status_code == 422, resp.text
+    assert "template_id" in resp.text
+    assert not mock_create.called
+
+
+def test_create_agent_with_uuid_template_id_round_trips(client: TestClient) -> None:
+    """A real template UUID reaches the CRUD and comes back on the response."""
+    template_id = uuid.uuid4()
+    agent = _make_agent()
+    agent.template_id = template_id
+    body = {**_AGENT_BODY, "template_id": str(template_id)}
+    with (
+        patch(f"{_AGENT_PATCH_PREFIX}create_agent", return_value=agent) as mock_create,
+        patch(f"{_AGENT_PATCH_PREFIX}set_rls_org"),
+    ):
+        resp = client.post("/api/v1/agents", json=body)
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["template_id"] == str(template_id)
+    _, kwargs = mock_create.call_args
+    assert kwargs["template_id"] == str(template_id)
+
+
+def test_update_agent_with_non_uuid_template_id_is_rejected(client: TestClient) -> None:
+    """PATCH rejects a malformed template_id before it can null the column."""
+    with patch(f"{_AGENT_PATCH_PREFIX}update_agent") as mock_update:
+        resp = client.patch(
+            f"/api/v1/agents/{_AGENT_ID}",
+            json={**_UPDATE_BODY, "template_id": "opencode"},
+        )
+    assert resp.status_code == 422, resp.text
+    assert "template_id" in resp.text
+    assert not mock_update.called
+
+
+def test_update_agent_with_uuid_template_id_rebinds(client: TestClient) -> None:
+    """PATCH forwards a validated template UUID to the write path unchanged."""
+    template_id = uuid.uuid4()
+    with (
+        patch(f"{_AGENT_PATCH_PREFIX}get_agent", return_value=_make_agent()),
+        patch(f"{_AGENT_PATCH_PREFIX}update_agent", return_value=_make_agent()) as mock_update,
+        patch(f"{_AGENT_PATCH_PREFIX}set_rls_org"),
+    ):
+        resp = client.patch(
+            f"/api/v1/agents/{_AGENT_ID}",
+            json={**_UPDATE_BODY, "template_id": str(template_id)},
+        )
+    assert resp.status_code == 200, resp.text
+    updates = mock_update.call_args[0][2]
+    assert updates["template_id"] == template_id
+
+
 # ── FAR-900: schema_profile persists through agent creation ────────────────
 
 

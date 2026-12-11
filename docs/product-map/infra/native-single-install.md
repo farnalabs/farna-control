@@ -35,6 +35,8 @@ code:
   - deploy/caddy/README.md
   - deploy/fly/nginx.conf
   - deploy/nginx/all-in-one.conf
+  - deploy/nginx/default.conf
+  - deploy/helm/farna-control/templates/frontend-nginx-configmap.yaml
   - .github/workflows/bundle-release.yml
   - .github/workflows/macos-installer.yml
   - .github/workflows/macos-staple-retry.yml
@@ -97,10 +99,15 @@ path:
 
 - the bundled Caddy config (`deploy/caddy/Caddyfile`),
 - the Fly nginx ingress (`deploy/fly/nginx.conf`), which fronts `control.farna.dev`
-  and staging, and
-- the all-in-one self-hosted image (`deploy/nginx/all-in-one.conf`).
+  and staging,
+- the all-in-one self-hosted image (`deploy/nginx/all-in-one.conf`),
+- the reference nginx config (`deploy/nginx/default.conf`), read by the RC
+  validation fuzz filter and pinned by the runtime-config architecture gate, and
+- the Helm frontend configmap
+  (`deploy/helm/farna-control/templates/frontend-nginx-configmap.yaml`), whose
+  embedded `default.conf` is a YAML block scalar.
 
-All three expose the same two forms: the installer at a stable URL, and the
+All five expose the same two forms: the installer at a stable URL, and the
 installer as it shipped in a specific release.
 
 ```bash
@@ -149,14 +156,6 @@ curl -sI https://<your-domain>/install.sh | grep -i '^location:.*/main/scripts/i
 curl -sI 'https://<your-domain>/install.sh?version=<X.Y.Z>' | grep -i '^location:.*/bundle-v<X.Y.Z>/scripts/install.sh'
 curl -s -o /dev/null -w '%{http_code}\n' 'https://<your-domain>/install.sh?version=nope'   # 400
 ```
-
-**Deployment scope:** the entry point now ships in the Fly nginx ingress
-(`deploy/fly/nginx.conf`, the surface behind `control.farna.dev`) and the
-all-in-one nginx image (`deploy/nginx/all-in-one.conf`), in addition to the
-bundled Caddy config. Two nginx surfaces still do **not** carry it and are
-tracked as known residuals: the Helm frontend configmap
-(`deploy/helm/farna-control/templates/frontend-nginx-configmap.yaml`) and
-`deploy/nginx/default.conf`.
 
 ## Behaviors
 
@@ -530,15 +529,28 @@ tracked as known residuals: the Helm frontend configmap
 ## First-run administrator
 
 A fresh native install has no human account, so the login page cannot sign
-anyone in. When the launcher opens the UI on the machine itself
+anyone in. The native launcher enables browser first-run setup for every
+single-user native install — macOS, Linux and the Windows Beta launcher — by
+writing `FARNA_CONTROL_FIRST_RUN_SETUP=1` into the `config.env` it composes on
+start (FAR-3080/FAR-3082). That default is not a lock: an operator's exported
+`FARNA_CONTROL_FIRST_RUN_SETUP`, or a persisted `config.env` value, wins, and
+setting it to `0` leaves the operator to bootstrap with `FARNA_CONTROL_USERS` or
+`farna-control users add <email> --admin`.
+
+When the flag is on and the launcher opens the UI on the machine itself
 (`http://127.0.0.1:<port>/`, including `farna-control open`), an unauthenticated
 bootstrap asks `GET /api/v1/setup/status` and routes to `/setup`, where the
 operator creates the first administrator and is signed in to the dashboard. The
-setup POST is loopback-only on the server: behind a reverse proxy the client is
-the proxy, so setup answers 403 and the login page names the CLI fallback
-(`farna-control users add <email> --admin`). `FARNA_CONTROL_USERS` and the CLI
-remain the supported bootstrap for proxied or headless deployments. The
-installer copy that points at this screen is owned by FAR-3037.
+setup routes are opt-in: they require `FARNA_CONTROL_FIRST_RUN_SETUP=1` (default
+off), and in addition to that flag the create route is gated by client address:
+the client must be loopback or an RFC1918 private address, and a forwarded
+request is trusted only from the bundled loopback proxy (exactly one forwarded
+hop). Behind any other reverse proxy, a public client, or a multi-hop forwarded
+chain the client is a non-loopback peer, so setup answers 403 and the login page
+names the CLI fallback (`farna-control users add <email> --admin`).
+`FARNA_CONTROL_USERS` and the CLI remain the supported bootstrap for proxied or
+headless deployments. The installer copy that points at this screen is owned by
+FAR-3037.
 
 ## Known Gaps
 

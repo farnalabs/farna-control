@@ -4008,3 +4008,69 @@ def test_bundle_release_is_dispatchable_and_verifies_an_existing_release() -> No
     attest = next(step for name, step in steps.items() if "attest-build-provenance" in str(step.get("uses", "")))
     assert attest["with"]["subject-path"] == "release-artefacts/farna-control-${{ inputs.version }}-linux-amd64.tar.gz"
     assert publish["permissions"]["attestations"] == "write"
+
+
+# ---------------------------------------------------------------------------
+# FAR-3128: the apt repository refresh dispatch fails closed.
+#
+# apt-repo.yml has no scheduled backstop, so a silently failed dispatch leaves
+# the apt index stale until a human notices. The dispatch job must therefore
+# fail the run rather than warn and fall through to success.
+# ---------------------------------------------------------------------------
+def test_dispatch_apt_repo_fails_closed_when_the_refresh_cannot_be_issued() -> None:
+    """A failed apt-repo dispatch must end the step with `exit 1`, not `exit 0`.
+
+    The job is found by id and the dispatch step by its `gh workflow run`
+    command, so a rename fails the test instead of passing vacuously.
+    """
+    workflow = yaml.safe_load(_release_workflow_text())
+    job = workflow["jobs"]["dispatch-apt-repo"]
+    dispatch = next(step for step in job["steps"] if "gh workflow run apt-repo.yml" in str(step.get("run", "")))
+    script = str(dispatch["run"])
+    assert "exit 1" in script
+    assert "::error::" in script
+    assert "${VERSION}" in script
+    assert "::warning::Could not dispatch apt-repo.yml" not in script
+    assert "continue-on-error" not in job
+    assert all("continue-on-error" not in step for step in job["steps"])
+
+
+# ---------------------------------------------------------------------------
+# FAR-3114: an automated channel publication validates in the same run.
+#
+# A push or release made with GITHUB_TOKEN creates no run for any other
+# workflow. A workflow whose only publication trigger is `release` therefore
+# cannot be dispatched to validate the publication it just performed, so every
+# release-triggered workflow must also declare `workflow_dispatch`.
+# ---------------------------------------------------------------------------
+WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
+
+
+def _trigger_names(workflow: dict[str, Any]) -> set[str]:
+    """Return the trigger names whether the `on:` value is a string, a list or a mapping."""
+    raw = _triggers(workflow)
+    if isinstance(raw, str):
+        return {raw}
+    return {str(name) for name in raw}
+
+
+def test_every_release_triggered_workflow_also_declares_workflow_dispatch() -> None:
+    """A `release`-triggered workflow must be dispatchable by its channel publisher.
+
+    A publication made with `GITHUB_TOKEN` starts no workflow run, so a workflow
+    that only listens for `release` can never be dispatched to validate the
+    publication it performed. The scan covers every workflow file, asserts it
+    found the real workflow set and at least one release trigger, so a wrong
+    path fails here instead of passing silently.
+    """
+    paths = sorted(WORKFLOWS_DIR.glob("*.yml"))
+    assert len(paths) > 10, f"expected more than 10 workflows under {WORKFLOWS_DIR}"
+    release_triggered: list[str] = []
+    for path in paths:
+        workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+        triggers = _trigger_names(workflow)
+        if "release" not in triggers:
+            continue
+        release_triggered.append(path.name)
+        assert "workflow_dispatch" in triggers, f"{path.name} runs on release but declares no workflow_dispatch"
+    assert release_triggered, f"no release-triggered workflow was found under {WORKFLOWS_DIR}"

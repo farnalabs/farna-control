@@ -80,6 +80,10 @@ from tests.helpers.pipeline_graph import (
 # SQLite harness: tables needed by the real service layer + snapshot
 # ---------------------------------------------------------------------------
 
+#: FAR-3053: an Agent seeded WITH ``agent_commands`` so a bound sandbox node
+#: inherits them at snapshot time (the save-vs-run divergence under test).
+_COMMANDED_AGENT_ID = uuid.UUID("00000000-0000-0000-0000-0000000000c1")
+
 _TABLE_NAMES = {
     "accounts",
     "agents",
@@ -143,6 +147,20 @@ async def seeded_db(session: AsyncSession) -> None:
             account_id=_ACCOUNT_ID,
             name="Roundtrip Agent",
             prompt_template="You are a helpful assistant.",
+        )
+    )
+
+    # FAR-3053: an Agent that carries non-NULL ``agent_commands``. A bound
+    # sandbox node inherits these at snapshot time, so binding one is how a
+    # save can introduce a mode conflict the request body alone does not show.
+    session.add(
+        Agent(
+            id=_COMMANDED_AGENT_ID,
+            organisation_id=_ORG_ID,
+            account_id=_ACCOUNT_ID,
+            name="Commanded Roundtrip Agent",
+            prompt_template="You are a helpful assistant.",
+            agent_commands=["opencode run --from-agent"],
         )
     )
 
@@ -775,6 +793,116 @@ class TestEdgeFailurePolicyRoundtrip:
         assert resp.status_code == 422, resp.text
         assert missing_node in resp.text
         assert "does not match any node id" in resp.text
+
+
+class TestSandboxCommandSaveGuard:
+    """FAR-3053: the save path validates the SAME node a run dispatches.
+
+    A run validates an immutable snapshot in which the bound Agent's
+    ``agent_commands`` is overlaid onto the node. Validating the raw save body
+    missed a mode conflict the snapshot introduces, so a script-mode node bound
+    to an Agent with ``agent_commands`` saved with a 200 and then failed its
+    first run with ``SANDBOX_MISSING_COMMAND``. These tests pin the save-time
+    rejection (and the two legitimate variants that must still save) through the
+    real route handlers, persistence layer and GraphValidator.
+    """
+
+    _MANUAL_NODE_ID = "00000000-0000-0000-0000-0000000000f1"
+    _SANDBOX_NODE_ID = "00000000-0000-0000-0000-0000000000f2"
+    _EDGE_ID = "00000000-0000-0000-0000-0000000000f3"
+
+    @pytest.fixture(autouse=True)
+    def _apply_patches(self):
+        lock_patch, release_patch, role_patch = _patch_snapshot_and_role()
+        with lock_patch, release_patch, role_patch:
+            yield
+
+    def _payload(self, sandbox: dict[str, Any]) -> dict[str, Any]:
+        """A minimal, topologically valid manual -> sandbox_agent graph.
+
+        Two nodes only: the standard ``_build_graph_payload`` is 8 nodes deep,
+        which trips TOPOLOGY_NESTING_EXCEEDED and makes ``validate_definition``
+        return BEFORE the sandbox check — so it cannot exercise this guard.
+        """
+        return {
+            "nodes": [
+                {
+                    "id": self._MANUAL_NODE_ID,
+                    "node_type": "manual",
+                    "position": {"x": 0.0, "y": 0.0},
+                    "label": "Start",
+                    "output_schema_json": {"type": "object"},
+                },
+                {
+                    "id": self._SANDBOX_NODE_ID,
+                    "node_type": "sandbox_agent",
+                    "position": {"x": 100.0, "y": 0.0},
+                    "label": "Sandbox",
+                    "template_id": "opencode",
+                    "agent_prompt": "Do the thing",
+                    **sandbox,
+                },
+            ],
+            "edges": [
+                {
+                    "id": self._EDGE_ID,
+                    "source_node_id": self._MANUAL_NODE_ID,
+                    "target_node_id": self._SANDBOX_NODE_ID,
+                    "edge_type": "normal",
+                }
+            ],
+        }
+
+    async def test_save_rejects_script_node_bound_to_an_agent_with_commands(
+        self,
+        asgi_client: AsyncClient,
+    ) -> None:
+        """The request body carries only ``script_command``; the conflict only
+        exists once the run snapshot overlays the Agent's ``agent_commands``.
+        The save must reject with the SAME message the run path emits."""
+        sandbox = {
+            "mode": "script",
+            "script_command": "python3 main.py",
+            "agent_id": str(_COMMANDED_AGENT_ID),
+        }
+        resp = await asgi_client.put(
+            f"/api/v1/pipelines/{_PIPELINE_ID}/graph",
+            json=self._payload(sandbox),
+        )
+
+        assert resp.status_code == 422, resp.text
+        detail = resp.json()["detail"]
+        assert "has BOTH agent_commands and script_command" in detail
+        assert self._SANDBOX_NODE_ID in detail
+
+    async def test_save_accepts_script_node_without_an_agent(
+        self,
+        asgi_client: AsyncClient,
+    ) -> None:
+        """A script-mode node that references NO Agent has no ``agent_commands``
+        to inherit, so it saves."""
+        sandbox = {"mode": "script", "script_command": "python3 main.py"}
+        resp = await asgi_client.put(
+            f"/api/v1/pipelines/{_PIPELINE_ID}/graph",
+            json=self._payload(sandbox),
+        )
+
+        assert resp.status_code == 200, resp.text
+
+    async def test_save_accepts_agent_bound_node_without_script_command(
+        self,
+        asgi_client: AsyncClient,
+    ) -> None:
+        """An agent-bound llm-mode node with its own ``agent_commands`` (and no
+        ``script_command``) still saves — the overlay only adds the conflicting
+        command in script mode."""
+        sandbox = {"agent_id": str(_COMMANDED_AGENT_ID), "agent_commands": ["opencode run"]}
+        resp = await asgi_client.put(
+            f"/api/v1/pipelines/{_PIPELINE_ID}/graph",
+            json=self._payload(sandbox),
+        )
+
+        assert resp.status_code == 200, resp.text
 
 
 class TestEdgeFailurePolicyNoOp:

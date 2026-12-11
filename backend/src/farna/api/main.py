@@ -595,6 +595,36 @@ async def _boot_seed(name: str, coro: Awaitable[Any]) -> None:
         logger.exception("startup.seed_failed", extra={"seed": name})
 
 
+async def _warn_if_first_run_setup_unavailable(settings: Settings) -> None:
+    """Log a loud, non-fatal ERROR when a fresh install has no browser bootstrap.
+
+    With ``FARNA_CONTROL_FIRST_RUN_SETUP`` off (the default) and zero human
+    accounts, the setup route answers 403 and the login page has nobody to admit.
+    Name BOTH remedies and never let this observability check block the boot
+    (FAR-3080). When the flag is on the browser route is the bootstrap, so no
+    warning is emitted.
+    """
+    if settings.first_run_setup:
+        return
+    from sqlalchemy import func, select
+
+    from farna.db.models.account import KIND_HUMAN, Account
+
+    try:
+        engine = dependencies.get_or_create_engine(settings)
+        factory = dependencies.get_or_create_session_factory(engine)
+        async with factory() as session, session.begin():
+            humans = int((await session.execute(select(func.count()).select_from(Account).where(Account.kind == KIND_HUMAN))).scalar_one())
+    except Exception:
+        logger.warning("startup.first_run_setup_check_failed", exc_info=True)
+        return
+    if humans > 0:
+        return
+    message = "startup.first_run_setup_unavailable: no human account exists and FARNA_CONTROL_FIRST_RUN_SETUP is off, so browser first-run setup is disabled. Seed an admin with FARNA_CONTROL_USERS or run `farna-control users add <email> --admin`."
+    logger.error(message)
+    print(f"[boot] {message}", flush=True)  # noqa: T201
+
+
 async def _seed_modulo_users(settings: Settings) -> None:
     """Boot wrapper over the promoted seeder (farna.db.seed.seed_modulo_users).
 
@@ -1004,6 +1034,12 @@ async def _run_boot_guards_and_seeds(settings: Settings) -> None:
     # Seed FARNA_CONTROL_USERS env var entries into the user table (idempotent).
     # Non-fatal: if tables are missing, seeding is retried on next restart.
     await _boot_seed("users", _seed_modulo_users(settings))
+
+    # FAR-3080: a fresh install with the browser setup flag off and no human
+    # account has no bootstrap at all. Warn loudly (never crash); the operator
+    # gets both remedies named. Runs after the user seed so a seeded account is
+    # already present.
+    await _warn_if_first_run_setup_unavailable(settings)
 
     # Seed SSO providers from deprecated env vars into the DB table (idempotent).
     await _boot_seed("sso_providers", _seed_sso_providers(settings))
@@ -1613,14 +1649,39 @@ class _AllowHeaderStaticFiles(StaticFiles):
             raise StarletteHTTPException(status_code=405, detail=exc.detail, headers=headers) from exc
 
 
+def _is_api_path(path: str) -> bool:
+    """True when a SPA-mount-relative ``path`` is on the API surface (FAR-3054).
+
+    The mount lives at ``/`` and Starlette hands ``get_response`` the remainder
+    of the request path with the leading slash already stripped (``api/v1/...``
+    on the pinned Starlette), but that shape is a dependency detail, so the
+    check normalises before comparing. Classification is by FIRST path segment:
+    only ``api`` and ``api/...`` are the API surface. ``/apiary`` is a frontend
+    deep link, not an API path, and must keep falling back to the shell.
+    """
+    return path.lstrip("/").split("/", 1)[0] == "api"
+
+
 class _SpaFallbackStaticFiles(_AllowHeaderStaticFiles):
-    """StaticFiles whose 404s fall back to index.html (SPA deep links)."""
+    """StaticFiles whose 404s fall back to index.html (SPA deep links).
+
+    The fallback is scoped to the SPA's own path space. ``/api`` is the
+    application's JSON surface, so an unmatched API path must NOT be answered
+    with the SPA shell: re-raising lets the application's HTTP-exception handler
+    render the RFC 9457 problem document (``urn:problem:modulo:not_found``),
+    which is what makes a client typo visibly a 404 instead of a 200 success
+    (FAR-3054). The mount's own 405 decision is untouched - ``_AllowHeaderStaticFiles``
+    raises it before the fallback is reached, and non-404 statuses still
+    propagate.
+    """
 
     async def get_response(self, path: str, scope: MutableMapping[str, Any]) -> Response:
         try:
             return await super().get_response(path, scope)
         except StarletteHTTPException as exc:
             if exc.status_code != 404:
+                raise
+            if _is_api_path(path):
                 raise
         return await super().get_response("index.html", scope)
 

@@ -64,6 +64,10 @@ async def setup_admin_client(
         auth_rate_limit_enabled=False,
         redis_url="",
         admin_password="",
+        # The setup endpoints are gated on the default-off FARNA_CONTROL_FIRST_RUN_SETUP
+        # opt-in (an additional AND on top of the loopback/private client check);
+        # without it GET /status reports setup_allowed=False, so enable it here.
+        first_run_setup=True,
     )
 
     async def _session() -> AsyncIterator[AsyncSession]:

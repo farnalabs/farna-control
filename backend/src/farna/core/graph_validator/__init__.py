@@ -571,6 +571,41 @@ def _check_agent_capabilities(
         )
 
 
+async def _load_bound_sandbox_agent_commands(
+    graph_json: dict[str, Any],
+    session: AsyncSession,
+) -> dict[uuid.UUID, list[str]]:
+    """Map each bound Agent id to its ``agent_commands`` for the save overlay.
+
+    A run reads an immutable SNAPSHOT in which ``_apply_agent_fields`` overlays
+    a bound Agent's ``agent_commands`` onto the node (the FAR-2008 ownership
+    contract). Validating the RAW save body would therefore miss a mode
+    conflict the snapshot introduces: a ``mode="script"`` sandbox node bound to
+    an Agent whose ``agent_commands`` is non-NULL has only ``script_command`` in
+    the body, so ``_check_sandbox_command`` passes on save — then the run
+    materialises BOTH commands into the snapshot and fails with
+    ``SANDBOX_MISSING_COMMAND`` (FAR-3053). Overlaying the same field before the
+    save-time check makes the save path and the run path agree.
+
+    Only ``agent_commands`` is carried: it is the sole Agent-authoritative field
+    (FAR-2008) that affects the sandbox command check. Returns an empty map —
+    and issues NO query — when no ``sandbox_agent`` node carries a parseable
+    ``agent_id``.
+    """
+    agent_ids: set[uuid.UUID] = set()
+    for node in graph_json.get("nodes", []):
+        if not isinstance(node, dict) or node.get("node_type") != "sandbox_agent":
+            continue
+        raw_agent_id = node.get("agent_id")
+        parsed = try_parse_uuid(raw_agent_id)
+        if parsed is not None:
+            agent_ids.add(parsed)
+    if not agent_ids:
+        return {}
+    rows = (await session.execute(select(Agent).where(Agent.id.in_(agent_ids)))).scalars().all()
+    return {row.id: list(row.agent_commands) for row in rows if isinstance(getattr(row, "agent_commands", None), list) and row.agent_commands}
+
+
 def _check_sandbox_command(node: dict[str, Any], nid: str, result: ValidationResult) -> None:
     """Sandbox check 1: the mode-scoped command must be non-empty.
 
@@ -1661,12 +1696,20 @@ class GraphValidator:
         # (unverified_registry_ok) — mint (fail-closed, D3) and run-start
         # validation (bake-only) enforce the real facts; a save must never
         # lock authors out the way a broken registry must never lock saves.
+        #
+        # FAR-3053: a run validates a SNAPSHOT in which the bound Agent's
+        # ``agent_commands`` is overlaid onto the node. Overlay the same field
+        # here so a mode conflict the snapshot introduces (script_command +
+        # an Agent-provided agent_commands) is rejected on SAVE, through this
+        # same shared check, rather than surfacing at run time.
+        bound_agent_commands = await _load_bound_sandbox_agent_commands(graph_json, session)
         self._check_sandbox_agent_config(
             graph_json,
             result,
             pipeline_name=pipeline_name,
             unverified_registry_ok=True,
             environment_profile_id=environment_profile_id,
+            bound_agent_commands=bound_agent_commands,
         )
         self._check_node_idempotent(graph_json, result)
         self._check_failure_and_retry(graph_json, result)
@@ -3319,8 +3362,15 @@ class GraphValidator:
         pipeline_name: str | None = None,
         unverified_registry_ok: bool = False,
         environment_profile_id: uuid.UUID | None = None,
+        bound_agent_commands: dict[uuid.UUID, list[str]] | None = None,
     ) -> None:
         """Validate sandbox_agent node configurations.
+
+        *bound_agent_commands*, when provided, overlays a bound Agent's
+        ``agent_commands`` onto its sandbox node before the checks run —
+        reproducing the run-snapshot materialisation so a mode conflict the
+        snapshot introduces is caught on SAVE (FAR-3053). The run path passes
+        nothing because its snapshot already carries the overlay.
 
         Checks:
         1. agent_commands (llm mode) / script_command (script mode) is non-empty,
@@ -3358,9 +3408,19 @@ class GraphValidator:
         _reserved_env_prefixes = ("FARNA_CONTROL_", "OPENCODE_API_KEY")
 
         _check_sandbox_policy_fields_only_on_sandbox_nodes(graph_json, result)
-        for node in graph_json.get("nodes", []):
-            if node.get("node_type") != "sandbox_agent":
+        for raw_node in graph_json.get("nodes", []):
+            if raw_node.get("node_type") != "sandbox_agent":
                 continue
+            node = raw_node
+            # FAR-3053: a bound Agent's ``agent_commands`` is overlaid onto the
+            # node at snapshot time; reproduce that overlay here (only on the
+            # save path, where it is supplied) so the checks below see the SAME
+            # node the run will dispatch. Never mutates the caller's dict.
+            if bound_agent_commands:
+                raw_agent_id = raw_node.get("agent_id")
+                parsed_agent_id = try_parse_uuid(raw_agent_id)
+                if parsed_agent_id is not None and parsed_agent_id in bound_agent_commands:
+                    node = {**raw_node, "agent_commands": bound_agent_commands[parsed_agent_id]}
             nid = _string_or_default(node.get("id"))
             _check_sandbox_command(node, nid, result)
             _check_sandbox_jinja(node, nid, result)

@@ -111,6 +111,35 @@ def test_compose_config_derives_all_bundled_endpoints() -> None:
     assert system_url.startswith("postgresql+asyncpg://farna_control_system:pg-pw@127.0.0.1:15432/farna_control")
 
 
+def test_compose_config_enables_browser_first_run_setup_for_the_native_install() -> None:
+    """FAR-3080/FAR-3082: the native single-user install opts the setup route IN.
+
+    The launcher boots with no human account and the installer opens the browser
+    to finish setup, so with the flag left at its default-off the screen would
+    answer 403 and the operator would be locked out. The launcher must write the
+    flag (not merely declare the constant), so this pins the composed value.
+    """
+    from farna.launcher.env_contract import FIRST_RUN_SETUP_ENV
+
+    assert compose_config(_state(), _secrets())[FIRST_RUN_SETUP_ENV] == "1"
+
+
+def test_first_run_setup_persists_and_an_operator_env_value_still_wins(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The launcher default is a default, not a lock: env/config.env outrank it."""
+    from farna.launcher.env_contract import FIRST_RUN_SETUP_ENV
+
+    monkeypatch.delenv(FIRST_RUN_SETUP_ENV, raising=False)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+
+    path = write_pinned_env_file(data_dir, _state(), _secrets())
+    assert f"{FIRST_RUN_SETUP_ENV}=1\n" in path.read_text(encoding="utf-8")
+
+    monkeypatch.setenv(FIRST_RUN_SETUP_ENV, "0")
+    resolved = resolve_pinned_runtime_keys(dict(compose_config(_state(), _secrets())), path)
+    assert resolved[FIRST_RUN_SETUP_ENV] == "0"
+
+
 def test_compose_config_separates_application_from_owner_role() -> None:
     """FAR-2570: the app role is NOT the initdb superuser / owner role.
 

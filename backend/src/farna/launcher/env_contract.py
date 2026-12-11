@@ -59,6 +59,10 @@ SERVE_SPA_ENV: Final = "FARNA_CONTROL_SERVE_SPA"
 FRONTEND_DIST_ENV: Final = "FARNA_CONTROL_FRONTEND_DIST"
 #: The ``farna_control_system`` role URL used by cross-org system crons.
 SYSTEM_DATABASE_URL_ENV: Final = "FARNA_CONTROL_SYSTEM_DATABASE_URL"
+#: Explicit opt-in for the browser first-run setup route (FAR-3080). The native
+#: bundle launchers and the API settings must agree on this one spelling: the
+#: launcher sets it and the settings field reads it as its validation alias.
+FIRST_RUN_SETUP_ENV: Final = "FARNA_CONTROL_FIRST_RUN_SETUP"
 #: Comma-separated LAN hostnames the Host/Origin allowlist accepts when the API
 #: serves the SPA itself.
 LAN_ORIGINS_ENV: Final = "FARNA_CONTROL_LAN_ORIGINS"
@@ -66,6 +70,12 @@ LAN_ORIGINS_ENV: Final = "FARNA_CONTROL_LAN_ORIGINS"
 INSTALL_ROOT_ENV: Final = "FARNA_CONTROL_INSTALL_ROOT"
 INSTALL_BIN_DIR_ENV: Final = "FARNA_CONTROL_BIN_DIR"
 DATA_DIR_ENV: Final = "FARNA_CONTROL_DATA_DIR"
+#: The exact parent PID a supervised child should see (the supervisor for the
+#: shim, the shim for its service). Set only by the process that supervises a
+#: child; a direct launch carries no such variable and never arms a
+#: parent-death guard, because a bare ``getppid() == 1`` cannot tell a
+#: legitimately PID-1-parented process from a reparented orphan (FAR-3115).
+SUPERVISED_PARENT_ENV: Final = "FARNA_CONTROL_SUPERVISED_PARENT"
 #: Path of the legacy ``/usr/local/bin/modulo`` shim the installer renames aside.
 LEGACY_SHIM_PATH_ENV: Final = "FARNA_CONTROL_LEGACY_SHIM_PATH"
 

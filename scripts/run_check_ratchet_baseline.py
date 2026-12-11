@@ -34,6 +34,7 @@ test_test_suite_quality.py EXCLUDED_PACKAGES an added package
 .trivyignore                                 an added entry
 .semgrepignore                               an added entry
 sonar-project.properties coverage.exclusions an added pattern
+sonar-issue-baseline.json                    a RAISED unresolved-issue count
 read_credential_jwt_only_allowlist.txt       an added route, or a changed kind
 backend/tests/architecture/transport_policy_baseline.json
                                              an added violation fingerprint
@@ -799,6 +800,48 @@ def _parse_sonar_coverage_exclusions(text: str, source: str) -> frozenset[str]:
     return found
 
 
+_SONAR_ISSUE_KEYS = ("bug", "vulnerability", "code_smell")
+
+
+def _parse_sonar_issue_baseline(text: str, source: str) -> dict[str, int]:
+    """The committed unresolved-issue count per type; a count may only shrink.
+
+    ``sonar-issue-baseline.json`` stores one count per issue type. Whether the
+    wired gate is the PR-scoped ``--pull-request`` check reading this baseline
+    or a project-total read, raising a count is what makes the gate tolerate
+    more issues, so a PR must not be able to lift it in the same change to make
+    itself green. A missing key, an unknown key or a non-integer count fails
+    closed so a malformed file can never silently disable the comparison.
+    """
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise RatchetError(f"{source}: not valid JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise RatchetError(f"{source}: expected a JSON object")
+    unknown = sorted(set(payload) - set(_SONAR_ISSUE_KEYS))
+    if unknown:
+        raise RatchetError(f"{source}: unexpected key(s) {unknown}; expected only {list(_SONAR_ISSUE_KEYS)}")
+    counts: dict[str, int] = {}
+    for key in _SONAR_ISSUE_KEYS:
+        value = payload.get(key)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise RatchetError(f"{source}: {key!r} must be a non-negative integer, got {value!r}")
+        counts[key] = value
+    return counts
+
+
+def _sonar_issue_loosenings(base: dict[str, int], current: dict[str, int]) -> list[str]:
+    """A raised unresolved-issue count is a loosening; a lower one is a tightening."""
+    findings: list[str] = []
+    for key in _SONAR_ISSUE_KEYS:
+        base_count = base.get(key, 0)
+        current_count = current.get(key, 0)
+        if current_count > base_count:
+            findings.append(f"{key}: baseline raised from {base_count} to {current_count} (raising the tolerated issue count is looser)")
+    return findings
+
+
 _COMPLEXITY_BUDGET_DIMENSIONS = frozenset({"lines", "maxFunctionComplexity"})
 
 
@@ -1319,6 +1362,13 @@ RATCHETS: tuple[Ratchet, ...] = (
         "sonar coverage exclusions (add = looser)",
         _parse_sonar_coverage_exclusions,
         _added_set_loosenings,
+    ),
+    Ratchet(
+        "sonar-issue-baseline",
+        "sonar-issue-baseline.json",
+        "unresolved Sonar issue counts per type (raise = looser)",
+        _parse_sonar_issue_baseline,
+        _sonar_issue_loosenings,
     ),
     Ratchet(
         "complexity-budget",
