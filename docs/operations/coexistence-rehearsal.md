@@ -1,0 +1,220 @@
+# Coexistence rehearsal (previous and next release on one database)
+
+This runbook proves the one window the zero-downtime claim rests on: a previous
+release and the next release both serving the **same** Postgres database and the
+**same** Redis run queue at the same time. The [`upgrade-rehearsal.md`](upgrade-rehearsal.md)
+runbook proves a single-release cutover and the rollback/recovery path; it does
+**not** prove this window, because in that rehearsal only one release is ever
+serving. This is the falsifier for the coexistence assumption, and its failing
+assertions set the delivery order for the rest of the HA work (FAR-3129, under
+FAR-2421).
+
+Release discipline adopted alongside this work (Duncan, 2026-12-10): **expand and
+contract**. Pre-deploy migrations may only add; removals land a later release; a
+release that must break compatibility is a declared upgrade stop. This rehearsal
+does not change that policy or any migration — it observes whether the shipped
+pair actually coexists.
+
+## What it runs
+
+`scripts/verify_compose_coexistence.py` drives a purpose-built two-version
+Compose stack, `deploy/compose/docker-compose.coexistence.yml`: one Postgres, one
+Redis, and two copies of the all-in-one application image (`from-app`, `to-app`)
+against the same data on two loopback ports. The stacked `[FROM_TAG, TO_TAG]`
+defaults are a previous published release and the **current HEAD build**.
+
+The harness:
+
+1. Brings up the previous release (`FROM`) and waits for `/healthz/ready`.
+2. Seeds real state through the FROM REST API: the organisation, a schema, a
+   pipeline with a single `manual` node, one **completed** run, one **in-flight**
+   run parked at the human gate, and an organisation API key. No model is called.
+3. Reads the in-flight run's event stream from FROM (this is the "connected"
+   client) and takes a pre-migration `pg_dump`.
+4. Migrates the database to TO's single Alembic head with the product's own
+   runner, `alembic upgrade heads`, while FROM keeps serving. That runner holds
+   the product's migration advisory lock (`backend/src/farna/db/migrations/env.py`),
+   so this is the same path a real rollout uses, not a bespoke `ALTER`.
+5. Brings up TO alongside FROM, against the same database and Redis.
+6. Asserts A–D below and writes a machine-readable and human-readable matrix.
+
+| Id | Assertion | Expected |
+|---|---|---|
+| A-from-serves | FROM serves reads (GET pipeline) and writes (POST schema) against the new schema, through real endpoints. | pass |
+| A-from-readiness | FROM's readiness body is internally consistent with its own checks (a database ahead of the image is expected to report `migrations: degraded`, not to crash). | pass |
+| B-handover | A run FROM started and left parked is handed over and completed by TO, with exactly one review (no duplicate side effect). | pass |
+| B-queue-shared | The FROM runs worker is frozen (`SIGSTOP`, proven by `/proc/<pid>/stat` state `T`); a run enqueued by FROM is then drained by TO on the shared Redis queue, exactly once. | pass |
+| C-events-across-reconnect | A client that read run events from FROM, disconnected, then reconnected to TO receives the run's events across the gap. | **fail (today)** |
+| D-seeded-data | The seeded organisation, pipeline, completed run and API key survive the migration and are correct through both releases, plus an application-independent probe row. | pass |
+
+Exit status is 0 when every assertion matches its expectation and 1 otherwise.
+C's expected-red status is part of the matrix, so a green scheduled run does not
+mean C passed — read `matrix.json`.
+
+## Commands
+
+Default (previous release = latest published tag, next release = build the
+current checkout as the all-in-one image):
+
+```sh
+python3 scripts/verify_compose_coexistence.py \
+  --from-tag v0.4.8 \
+  --evidence-dir /path/to/evidence \
+  --timeout 180
+```
+
+`--to-tag head` (the default) builds `deploy/docker/Dockerfile.all-in-one` from
+the checkout and tags it `ghcr.io/farnalabs/farna-control:coexistence-head`.
+Pass `--to-tag <published>` (or `--to-image <ref>`) with `--no-build` to rehearse
+two already-published releases instead — faster, and it is how the baseline below
+was recorded.
+
+The harness always tears its Compose project down (`docker compose down
+--volumes --remove-orphans`) in a `finally` block, and it generates its secrets
+and Compose environment into a temp directory outside the uploaded evidence.
+On a shared host it uses a project name derived from the worktree and PID and
+free loopback ports, so it cannot collide with another stack.
+
+## Baseline (observed 2026-12-10 on `dev-1`)
+
+The baseline used two already-cached published images so the rehearsal exercised
+a real migration pair without an expensive HEAD rebuild on a shared host. It is
+the same command the default runs, with explicit images:
+
+```sh
+python3 scripts/verify_compose_coexistence.py \
+  --from-tag v0.3.335-rc2 --to-tag v0.4.0-rc1 --no-build \
+  --evidence-dir /tmp/opencode/coexist-evidence-v4 --timeout 180
+```
+
+Observed inputs and outcome:
+
+```text
+from release : ghcr.io/farnalabs/farna-control:v0.3.335-rc2 (v0.3.335-rc2)
+to release   : ghcr.io/farnalabs/farna-control:v0.4.0-rc1 (v0.4.0-rc1)
+host         : dev-1 (Linux-6.8.0-147-generic-x86_64-with-glibc2.39)
+migrations   : 0373_licence_gate -> 0374_continuous_improvement -> 0375_eval_collection_pins
+elapsed      : ~237s end to end (B-queue-shared observed 3.5s this run; 156s on an earlier identical run, see blockers)
+exit         : 0
+```
+
+Pass/fail matrix (verbatim from `matrix.json`):
+
+```text
+PASS  A-from-serves            0.2s  GET pipeline and POST schema both succeeded through FROM after migration
+PASS  A-from-readiness         0.2s  HTTP 200, aggregate 'degraded', migrations 'degraded', degraded=['break_glass','migrations'], unavailable=[]
+PASS  B-handover               1.7s  the parked run was resumed and completed by TO with one review and no duplicate
+PASS  B-queue-shared            3.5s  the run was drained to the human gate with exactly one review (FROM runs worker frozen: /proc/<pid>/stat = T)
+FAIL  C-events-across-reconnect 0.1s  FROM events=0 (last seq 0), TO events after reconnect=0
+PASS  D-seeded-data            0.7s  the seeded objects and API key were readable and correct through both releases
+```
+
+Supporting evidence recorded by the run:
+
+- Database before migration `0373_licence_gate`; TO image head
+  `0375_eval_collection_pins`; database after migration `0375_eval_collection_pins`.
+- FROM readiness after migration: HTTP 200, aggregate `degraded`; the only
+  degraded checks are `migrations` (image revision lag, expected for a database
+  ahead of the image) and `break_glass` (advisory when no break-glass secrets are
+  configured). No check is `unavailable`, so readiness stays HTTP 200.
+- Seeded state: the completed run is still `complete` through both releases, the
+  pipeline keeps its `organisation_id`, the pre-migration API key still
+  authenticates (`GET /api/v1/pipelines` → 200), and the probe row still reads
+  `survives-the-migration`.
+- The B-handover run was created and parked by FROM
+  (`e8300851-…` in an earlier identical run) and completed by TO with exactly one
+  review.
+
+## Ranked blockers (the delivery order for the rest of the HA work)
+
+1. **Run events do not cross a process or release boundary (assertion C, the top
+   blocker).**
+   - `backend/src/farna/core/pipeline_engine/event_broker.py`: `BrokerRegistry`
+     is a module-level singleton per process, and each `RunEventBroker` buffers
+     its replay ring in a process-local `deque(maxlen=100)`. `configure_registry`
+     (the hook that would attach a Redis broker to the registry) has **no
+     production caller**.
+   - `backend/src/farna/api/routes/run_ws.py` (`run_websocket`) and
+     `backend/src/farna/api/routes/runs.py::get_run_events` both read
+     `get_registry()` in the **web** process. A run is executed by the **SAQ
+     `runs` worker** process, so its events never reach the web process even
+     within one release, let alone across a FROM→TO reconnect.
+   - Behaviour: a client reconnecting to a different instance (or the same
+     release after a restart) receives no events for the gap. A rolling upgrade
+     necessarily moves clients between instances, so zero downtime cannot be
+     claimed until run events are shared (Redis relay wired, or the ring/state
+     persisted and replayable across processes).
+2. **There is no decided readiness skew policy for a database ahead of the image
+   (assertion A).** FROM keeps serving and stays HTTP 200, but reports
+   `migrations: degraded` (`backend/src/farna/api/routes/health.py::_migration_image_lag_detail`).
+   Meanwhile a *restarted* FROM instance is refused outright at startup by
+   `backend/src/farna/db/alignment.py` (exit `78`). So "the old release can serve
+   the new schema" is true only for an instance that is already running; the skew
+   policy for readiness during the window is blocked on the skew ADR ticket
+   named in FAR-3129. Until then a rolling upgrade cannot gate readiness on a
+   skew-tolerant signal.
+3. **Run takeover latency varies with the dispatch path (assertion B, 3.5s–156s
+   observed).** With the FROM runs worker frozen, a run enqueued by FROM reached
+   the human gate in ~3.5s on one run and ~156s on another identical run. The
+   fast path is a direct enqueue; the slow path is a queued run waiting on the
+   system worker's `dispatcher_reconcile` cron (60s cadence) and the TO worker's
+   poll. That variability bounds how fast a new release actually takes over
+   queued work during a rollout; it is not a correctness failure, but it sets
+   the interruption budget and is worth measuring per release.
+4. **This pair is additive-only, which is why A passes.** The migration pair
+   `0374_continuous_improvement` (new tables) and `0375_eval_collection_pins`
+   (widened CHECK constraint) adds only, exactly as the expand/contract policy
+   requires. The rehearsal is only as strong as the pair it is pinned to; re-run
+   it at every release boundary, and treat any pair that adds a `NOT NULL`
+   column without a default, renames a column the old release reads, or removes
+   anything as an expected assertion-A failure and a declared upgrade stop.
+
+## The kind leg (follow-up, not delivered here)
+
+The ticket asks for a second leg on a `kind` cluster against the Helm chart "if
+time allows". It does not fit this delivery, and it is left as a clearly-marked
+follow-up rather than scaffolded code that does not run:
+
+- A real kind leg needs a two-release install against an **external** Postgres
+  and Redis (the chart ships neither as a production dependency), a second
+  release's Deployment alongside the first pointed at the same services, and a
+  Service/Ingress split so a client can connect to a chosen release. That is a
+  materially different fixture from the Compose leg, not a re-use of it.
+- The Compose leg is the required deliverable and it fully exercises A–D; the
+  kind leg is the GA-shape proof (zero downtime on the Kubernetes shape), which
+  is a follow-on once blocker 1 is fixed — proving the Kubernetes shape while
+  run events cannot cross instances would report the same red for a different
+  reason.
+
+Follow-up shape for the kind leg: a new harness directory under `deploy/` that creates the
+cluster, installs Postgres/Redis (or uses host services), installs release N-1
+via the chart, seeds the same state through the same REST calls, migrates to N
+with the same `alembic upgrade heads` runner, installs N alongside, and re-runs
+the same A–D assertions through the two Services. The assertion logic in
+`verify_compose_coexistence.py` is transport-agnostic enough to reuse; the
+cluster/install/port-forward plumbing is the new work.
+
+## CI
+
+`.github/workflows/coexistence-rehearsal.yml` runs the Compose leg weekly
+(`cron: 17 5 * * 1`) and on `workflow_dispatch`, resolving the previous release
+from the newest stable `v*` tag (or an input), building the current checkout as
+TO, and uploading `matrix.json`/`report.txt`/the transcript/the `pg_dump` as an
+artifact. It is deliberately **not** a required per-PR check: it needs Docker,
+builds the all-in-one image, and takes several minutes. A green run means the
+expectation set held (C is still expected red); read the matrix, not the colour.
+
+## Caveats
+
+- **Not a deployment.** The coexistence stack is a rehearsal artifact: both app
+  copies publish on `127.0.0.1` only, on caller-chosen ports, with one shared set
+  of volumes. Never point it at a real deployment.
+- **Shared hosts.** Always let the harness pick the project name and ports (the
+  defaults), or pass a unique `--project-name`/`--from-port`/`--to-port`.
+- **Images.** The default builds HEAD, which needs a working Docker build of
+  `deploy/docker/Dockerfile.all-in-one` and a few GB of disk. `--no-build` with
+  explicit tags avoids that and is how the recorded baseline was taken.
+- **Secrets.** The harness generates its own DB password, `SECRET_KEY`,
+  `FERNET_KEY`, SAQ password and admin password into a temp directory outside the
+  evidence, and redacts them (and the minted API key / access tokens) from every
+  recorded command, stdout and stderr.

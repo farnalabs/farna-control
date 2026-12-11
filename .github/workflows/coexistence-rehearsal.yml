@@ -1,0 +1,116 @@
+# Coexistence rehearsal (FAR-3129).
+#
+# This is the scheduled falsifier for the zero-downtime claim: it runs a
+# previous published release and the current checkout against ONE database at
+# the same time and records which coexistence assertions hold. It is NOT a
+# required per-PR check: it needs Docker, builds the all-in-one image from the
+# checkout, and takes several minutes. It runs on a schedule and on demand.
+#
+# The uploaded artifact is the rehearsal evidence: matrix.json (machine
+# readable), report.txt (human readable), commands.jsonl (redacted transcript)
+# and the pre-migration pg_dump. A green run means every assertion matched its
+# expectation; the run event-broker assertion (C) is expected to be red today
+# and its expected-red status is recorded in the matrix, so green does NOT mean
+# C passed - read matrix.json.
+name: Coexistence rehearsal
+
+on:
+  schedule:
+    # Weekly, well away from the delivery peak. The rehearsal is slow and builds
+    # its own images; it deliberately does not gate PRs.
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+    inputs:
+      from_tag:
+        description: "Previous published release tag (blank = latest v* tag)"
+        required: false
+        default: ""
+      evidence_retention_days:
+        description: "Days to keep the evidence artifact"
+        required: false
+        default: "30"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coexistence-rehearsal
+  cancel-in-progress: false
+
+jobs:
+  compose-coexistence:
+    name: Compose coexistence rehearsal
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 120
+    steps:
+      - name: Check out the repository (with tags)
+        uses: actions/checkout@v4
+        with:
+          # Tags are needed to resolve the previous published release.
+          fetch-depth: 0
+
+      - name: Resolve the previous release tag
+        id: resolve
+        shell: bash
+        env:
+          INPUT_FROM_TAG: ${{ inputs.from_tag }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_FROM_TAG:-}" ]; then
+            from_tag="$INPUT_FROM_TAG"
+          else
+            # Latest published release tag, ignoring RC/prerelease-shaped tags
+            # only when a stable tag exists; otherwise the newest v* tag.
+            from_tag="$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)"
+            if [ -z "$from_tag" ]; then
+              from_tag="$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.' | head -n1 || true)"
+            fi
+          fi
+          if [ -z "$from_tag" ]; then
+            echo "::error::could not resolve a previous release tag; pass from_tag"
+            exit 1
+          fi
+          echo "from_tag=$from_tag" >> "$GITHUB_OUTPUT"
+          echo "Using previous release: $from_tag"
+
+      - name: Rehearse coexistence
+        shell: bash
+        env:
+          # Pass the resolved tag through the environment, never interpolated
+          # into the shell script (template-injection avoidance).
+          FROM_RELEASE_TAG: ${{ steps.resolve.outputs.from_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          # Default TO is the current checkout, built as the all-in-one image by
+          # the harness. The harness tears down its compose project in a finally
+          # block, so a failure still cleans up.
+          python3 scripts/verify_compose_coexistence.py \
+            --from-tag "$FROM_RELEASE_TAG" \
+            --evidence-dir evidence \
+            --timeout 180
+
+      - name: Upload the evidence artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coexistence-evidence
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: ${{ inputs.evidence_retention_days || 30 }}
+
+      - name: Summarise the matrix
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f evidence/report.txt ]; then
+            {
+              echo "## Coexistence rehearsal"
+              echo '```'
+              cat evidence/report.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::the rehearsal produced no report.txt; see the artifact and job log"
+          fi
