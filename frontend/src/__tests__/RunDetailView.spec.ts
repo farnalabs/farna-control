@@ -1205,7 +1205,8 @@ describe('RunDetailView', () => {
     await flushPromises()
     await nextTick()
 
-    // Let the 3s polling interval fire once so fetchLiveOutput ingests the event.
+    // FAR-3134: the ws-token mint fails against this fetch stub, so the stream
+    // falls back to the REST events poll; one 3s tick ingests the event.
     await vi.advanceTimersByTimeAsync(3000)
     await flushPromises()
     await nextTick()
