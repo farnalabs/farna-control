@@ -139,24 +139,21 @@ class RunEventStore:
         """
         async with self._session_factory() as session:
             oldest_seq = await session.scalar(select(func.min(RunEventRecord.seq)).where(RunEventRecord.run_id == run_id))
+            # Expiry is judged from the run's WHOLE retained stream, before any
+            # filter narrows the rows, so a filtered read cannot mask a gap —
+            # including the empty-filter early return below.
+            oldest = _optional_int(oldest_seq)
+            cursor_expired = oldest > since_seq + 1 if oldest is not None else since_seq > 0
             stmt = select(RunEventRecord).where(RunEventRecord.run_id == run_id, RunEventRecord.seq > since_seq)
             if event_types is not None:
                 types = tuple(event_types)
                 if not types:
-                    oldest = _optional_int(oldest_seq)
-                    return ReplayPage(
-                        events=[],
-                        cursor_expired=_cursor_expired(oldest, since_seq),
-                        oldest_seq=oldest,
-                        has_more=False,
-                    )
+                    return ReplayPage(events=[], cursor_expired=cursor_expired, oldest_seq=oldest, has_more=False)
                 stmt = stmt.where(RunEventRecord.event_type.in_(types))
             if node_id is not None:
                 stmt = stmt.where(RunEventRecord.payload["node_id"].as_string() == node_id)
             rows = (await session.execute(stmt.order_by(RunEventRecord.seq).limit(limit))).scalars().all()
 
-        oldest = _optional_int(oldest_seq)
-        cursor_expired = _cursor_expired(oldest, since_seq)
         events = [
             RunEvent(
                 seq=row.seq,
@@ -180,17 +177,3 @@ def _optional_int(value: Any) -> int | None:
     if value is None:
         return None
     return int(value)
-
-
-def _cursor_expired(oldest_seq: int | None, since_seq: int) -> bool:
-    """Is *since_seq* older than what retention kept?
-
-    A gap before the first retained row means the cursor predates retention; a
-    client with a cursor and no retained rows at all means retention removed the
-    whole stream. A first-ever connection (``since_seq == 0``) with no rows is a
-    normal empty page. Applies to filtered reads too: the expiry check considers
-    the run's whole retained stream, never just the filtered subset.
-    """
-    if oldest_seq is not None:
-        return oldest_seq > since_seq + 1
-    return since_seq > 0

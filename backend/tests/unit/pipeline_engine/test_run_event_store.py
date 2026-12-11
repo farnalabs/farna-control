@@ -170,6 +170,23 @@ async def test_first_connection_with_no_events_is_not_expired(store: RunEventSto
     assert not page.events
 
 
+async def test_empty_event_type_filter_cannot_mask_an_expired_cursor(store: RunEventStore) -> None:
+    """A filtered read still reports a pre-retention gap (docstring contract).
+
+    The empty-``event_types`` early return used to hard-code
+    ``cursor_expired=False``; expiry is now judged from the WHOLE retained
+    stream before the filter narrows the rows.
+    """
+    run_id = uuid.uuid4()
+    await store.append_batch([_event(run_id, 12)])
+
+    page = await store.read_since(run_id, 3, event_types=())
+
+    assert page.cursor_expired
+    assert page.oldest_seq == 12
+    assert not page.events
+
+
 # ---------------------------------------------------------------------------
 # Ordering under concurrent publishes
 # ---------------------------------------------------------------------------
@@ -258,6 +275,48 @@ async def test_registry_keeps_the_write_side_store(store: RunEventStore) -> None
     assert writer_broker.publish("node_started", {"node_id": "n1"}).seq == 6
     await writer_broker.flush()
     await _close_and_wait(writer_broker)
+
+
+async def test_registry_upgrades_reader_first_broker_to_write_side(store: RunEventStore) -> None:
+    """Reader-first ordering must not permanently disable durability (FAR-3134).
+
+    A WebSocket handler can create the run's broker before the executor (e.g. a
+    HITL resume inside the API process). The reader creates it live-only with no
+    store and ``start_seq=0``; when the executor later asks for the same run's
+    broker it must gain the store and continue from the persisted cursor — not
+    stay live-only (so ``publish`` never persists) and not restart at 1.
+    """
+    run_id = uuid.uuid4()
+    await store.append_batch([_event(run_id, 1), _event(run_id, 2)])
+
+    registry = BrokerRegistry()
+    reader_broker = registry.get_or_create(run_id)
+    assert reader_broker._event_store is None
+
+    writer_broker = registry.get_or_create(run_id, event_store=store, start_seq=await store.max_seq(run_id))
+
+    assert writer_broker is reader_broker
+    assert reader_broker._event_store is store
+    published = reader_broker.publish("node_started", {"node_id": "n1"})
+    assert published.seq == 3
+    await reader_broker.flush()
+    page = await store.read_since(run_id, 2)
+    assert [event.seq for event in page.events] == [3]
+    await _close_and_wait(reader_broker)
+
+
+async def test_registry_never_lowers_an_advanced_cursor(store: RunEventStore) -> None:
+    """A later write-side attach never rewinds a broker whose ``seq`` advanced."""
+    run_id = uuid.uuid4()
+    registry = BrokerRegistry()
+    broker = registry.get_or_create(run_id)
+    broker.publish("node_started", {"node_id": "n1"})
+    assert broker._seq == 1
+
+    registry.get_or_create(run_id, event_store=store, start_seq=0)
+
+    assert broker._seq == 1
+    await _close_and_wait(broker)
 
 
 # ---------------------------------------------------------------------------

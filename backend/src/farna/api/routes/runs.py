@@ -3427,7 +3427,14 @@ _RUN_EVENT_STREAM_TYPES: tuple[str, ...] = (
 )
 
 
-@router.get("/{run_id}/events")
+@router.get(
+    "/{run_id}/events",
+    responses={
+        status.HTTP_410_GONE: {
+            "description": ("`since_seq` is older than the retained run-event window. RFC 9457 problem body with `code: cursor_expired`; the client must refetch the run state."),
+        }
+    },
+)
 @handle_db_errors("runs.get_run_events")
 async def get_run_events(
     run_id: uuid.UUID,
@@ -3444,9 +3451,6 @@ async def get_run_events(
     # ``410 Gone`` (RFC 9457 ``code: cursor_expired``), and the client refetches
     # the run rather than treating the gap as a complete stream. See
     # ``docs/operations/run-event-continuity.md`` for the wire contract.
-    # (Kept OUT of the docstring: the docstring is the OpenAPI operation
-    # description, and changing it would regenerate ``frontend/src/lib/api/
-    # schema.ts`` — a separate frontend slice.)
     """Return live events for a run since a sequence number.
 
     Returns ``node.stdout_chunk`` / ``node.stderr_chunk`` (the live-output
@@ -3454,6 +3458,11 @@ async def get_run_events(
     ``node_started`` / ``node_completed`` / ``node_failed``. Optionally filter
     to a single ``node_id``. The run's org-scoped existence is validated first
     so callers can never observe another org's run events.
+
+    When ``since_seq`` is older than the retained run-event window, returns
+    ``410 Gone`` with the RFC 9457 problem body and ``code: cursor_expired``;
+    the client must refetch the run state rather than treat the gap as a
+    complete stream.
     """
     try:
         run = await _run_with_retry(lambda: _do_get_run(factory, principal, run_id))
