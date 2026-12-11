@@ -467,6 +467,36 @@ class TestSeededOrganisation:
         assert entry.detail["human_only_scan_truncated"] is False
         assert entry.detail["human_only_counts_are_lower_bounds"] is False
 
+    async def test_run_scoped_hitl_decision_event_does_not_double_count(self, session: AsyncSession) -> None:
+        """FAR-3152: the new run-scoped evidence event never inflates the count.
+
+        The index still counts DECISIONS from the ``hitl_claims`` rows (one
+        decision = one row). The extra ``hitl.gate_decided`` audit event that now
+        rides the run's evidence pack must not be counted a second time.
+        """
+        seeded = await _seed_full_org(session)
+        await session.commit()
+
+        before = _by_type(await build_evidence_index(session, seeded["org_id"]))[ARTIFACT_HITL_DECISION]
+        session.add(
+            AuditEvent(
+                id=uuid.uuid4(),
+                organisation_id=seeded["org_id"],
+                event_type="hitl.gate_decided",
+                resource_type="run",
+                resource_id=seeded["run_id"],
+                payload_json={"decision": "approved", "required_approvals": 1},
+                created_at=_BASE_TIME + timedelta(hours=5),
+            )
+        )
+        await session.commit()
+
+        after = _by_type(await build_evidence_index(session, seeded["org_id"]))[ARTIFACT_HITL_DECISION]
+
+        assert before.record_count == 4
+        assert after.record_count == before.record_count
+        assert after.detail["decisions_by_outcome"] == before.detail["decisions_by_outcome"]
+
     async def test_eval_entry_reports_pass_and_fail_counts(self, session: AsyncSession) -> None:
         seeded = await _seed_full_org(session)
         await session.commit()
