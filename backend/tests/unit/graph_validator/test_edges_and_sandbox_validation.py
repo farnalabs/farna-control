@@ -390,6 +390,90 @@ async def test_sandbox_command_overlay_matches_the_snapshot_for_a_cleared_agent(
     assert str(exc_info.value) == save_message
 
 
+async def test_sandbox_command_overlay_treats_an_absent_nodes_key_as_empty():
+    """FAR-3144: a graph JSON with no ``nodes`` key is an empty graph, not a crash.
+
+    The overlay loop's default (``get("nodes", [])``) is what makes an absent
+    key iterate as nothing. Defaulting to ``None`` would raise ``TypeError``
+    from the ``for`` before a single node is examined, so a write that omits
+    the (optional) key would 500 instead of saving.
+    """
+    from unittest.mock import AsyncMock
+
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+
+    session = AsyncMock()
+
+    result = await validate_sandbox_command_overlay({"edges": []}, session)
+
+    assert result.is_valid
+    assert not result.issues
+    session.execute.assert_not_awaited()
+
+
+async def test_sandbox_command_overlay_skips_a_non_dict_node_and_checks_later_nodes():
+    """FAR-3144: a malformed (non-dict) node is skipped, never dereferenced.
+
+    The skip predicate must test ``isinstance`` FIRST. Written with ``and`` it
+    dereferences ``.get`` on the non-dict entry; written with ``break`` it
+    abandons every node after the malformed one. Either way the valid sandbox
+    node that follows loses its check.
+    """
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+    from tests.unit.graph_validator._helpers import session_returning
+
+    broken = _sandbox_node(agent_commands=None)
+    graph = {"nodes": ["not-a-node-dict", broken], "edges": []}
+
+    result = await validate_sandbox_command_overlay(graph, session_returning([]))
+
+    assert len(result.issues) == 1
+    issue = result.issues[0]
+    assert issue.code == "SANDBOX_MISSING_COMMAND"
+    assert issue.severity == "error"
+    assert issue.node_id == broken["id"]
+
+
+async def test_sandbox_command_overlay_skips_a_non_sandbox_node_without_validating_it():
+    """FAR-3144: a dict node that is not a ``sandbox_agent`` is passed over.
+
+    The predicate must skip it on ``node_type`` alone. An ``and`` falls through
+    and runs the sandbox command check against the unrelated node, emitting an
+    issue the real save path never produces.
+    """
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+    from tests.unit.graph_validator._helpers import session_returning
+
+    unrelated = {"id": "plain-agent", "node_type": "agent", "agent_commands": [""]}
+    broken = _sandbox_node(agent_commands=None)
+    graph = {"nodes": [unrelated, broken], "edges": []}
+
+    result = await validate_sandbox_command_overlay(graph, session_returning([]))
+
+    assert [issue.node_id for issue in result.issues] == [broken["id"]]
+    assert result.issues[0].code == "SANDBOX_MISSING_COMMAND"
+
+
+async def test_sandbox_command_overlay_reports_the_node_id_on_each_issue():
+    """FAR-3144: each issue carries that node's own id, in node order.
+
+    The MCP error surfaces ``node_id`` to the caller, so a check that reports
+    ``None`` or ``"?"`` (a dropped argument, a wrong ``get`` key) points the
+    operator at nothing.
+    """
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+    from tests.unit.graph_validator._helpers import session_returning
+
+    no_commands = _sandbox_node(id="node-one", agent_commands=None)
+    no_prompt = _sandbox_node(id="node-two", agent_prompt=None)
+    graph = {"nodes": [no_commands, no_prompt], "edges": []}
+
+    result = await validate_sandbox_command_overlay(graph, session_returning([]))
+
+    assert [issue.code for issue in result.issues] == ["SANDBOX_MISSING_COMMAND", "SANDBOX_MISSING_COMMAND"]
+    assert [issue.node_id for issue in result.issues] == ["node-one", "node-two"]
+
+
 def test_sandbox_invalid_mode_error():
     """FAR-296: an unknown mode value is a hard error."""
     node = _sandbox_node(mode="docker")
