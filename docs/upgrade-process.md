@@ -466,6 +466,77 @@ Migrations run automatically on backend startup:
 
 The advisory lock prevents concurrent migrations across multiple replicas. The lock key (`72001, 1`) must not conflict with other applications sharing the same Postgres instance.
 
+### Expand-only in the deploy window (pre-deploy migration rule)
+
+A rolling upgrade runs the new release's migrations first, then drains the
+previous release. The previous release keeps serving the newer schema for that
+window (ADR 072). That only works while the pre-deploy `upgrade` path is purely
+additive: the moment a migration drops, renames, narrows or rewrites something,
+a still-running previous release breaks. Contraction is therefore a **later
+release**, behind a declared upgrade stop; it is never part of the deploy-window
+migration.
+
+The rule is enforced by a CI gate, not by review memory. It classifies only the
+migration files a pull request **adds**, relative to the last published
+`bundle-vX.Y.Z` release tag, and rejects anything that is not expand-only.
+
+| Permitted in the pre-deploy (`upgrade`) path | Forbidden in the pre-deploy (`upgrade`) path |
+|---|---|
+| Add a nullable column | Drop a table, column, index or constraint |
+| Add a table (with its indexes and constraints) | Rename a table, column, schema, index or constraint |
+| Add an index `CONCURRENTLY` | A type change that narrows or rewrites the table |
+| Add a constraint `NOT VALID`, then `VALIDATE` it | `SET NOT NULL` |
+| A bounded, idempotent data backfill | A column with a volatile server default (`gen_random_uuid()`, `clock_timestamp()`, `nextval()`) |
+| Widen a type where PostgreSQL does not rewrite the table (written as an annotated `op.execute`; a bare `alter_column` type change fails closed) | A non-concurrent index on a populated table |
+| | Any DDL the classifier cannot resolve (for example a `DO`/`EXECUTE` block) |
+
+**Raw SQL needs an explicit classification.** A gate cannot reliably parse SQL,
+so `op.execute` with a raw string or a `sa.text` clause must carry a
+`# migration-gate:` comment on the call line or on the contiguous comment block
+directly above it. An unannotated statement fails closed. Two categories exist:
+
+```python
+op.execute("UPDATE t SET x = 1 WHERE x IS NULL")  # migration-gate: data-only
+# migration-gate: additive-sql
+op.execute(_CREATE_IF_MISSING_SQL)
+```
+
+| Category | Means | Rejected when |
+|---|---|---|
+| `data-only` | Bounded, idempotent DML that starts with `INSERT`, `UPDATE`, `DELETE`, `WITH`, `SELECT` or `MERGE` | The statement starts with DDL/DCL, or is otherwise not DML |
+| `additive-sql` | Additive DDL/DCL or a read-only diagnostic the object classifier cannot model (`CREATE ... IF NOT EXISTS`, `ALTER TABLE ... ADD CONSTRAINT ... NOT VALID`, `VALIDATE CONSTRAINT`, `GRANT`) | The text contains a contraction token: `DROP <object>`, `RENAME`, `SET NOT NULL`, `ALTER COLUMN ... TYPE`, `TRUNCATE` |
+
+**Which signal the gate reads.** It imports each added migration and runs
+`upgrade()` against a recording stand-in for `alembic.op`, so it reads the
+structured Alembic operation objects with their resolved arguments
+(`postgresql_concurrently`, `postgresql_not_valid`, the live `sa.Column`'s
+`nullable` and `server_default`), including operations produced inside helper
+functions and loops. A shadow-database schema diff was rejected: it needs live
+databases, sees only the end state (a rename and a drop-and-add look identical),
+and cannot express intent. The gate needs **no database** and runs in seconds.
+
+**The false-positive cost, stated plainly.** Every raw `op.execute` needs one
+annotation; a file of many backfill statements needs many. An operation outside
+the modelled set fails closed and must be expressed as an annotated
+`op.execute` or added to the gate - never waived. `alter_column` is rejected as a
+whole, including a no-rewrite type widening the classifier cannot prove, so a
+widening must be written as an annotated `op.execute` and reviewed as such. An
+atomic `DROP POLICY IF EXISTS` then re-create is contraction (it can change
+behaviour for the previous release) and fails closed.
+
+**Scope and history.** The gate is prospective. It does not walk the whole
+chain, so the historical violations that predate it - 0359 renames a column in
+`upgrade`, 0362 renames a schema and a table in `upgrade` - do not flag
+forever and turn the gate into a rubber stamp. They are recorded as violations
+when a historical release pair is re-checked, and are not retro-fixed here.
+Editing a shipped migration remains forbidden by the migration guide.
+
+**CI wiring.** The `migration-gate` job in
+`.github/workflows/migration-gate.yml` runs on pull requests that touch
+`backend/src/farna/db/migrations/**` (and on `workflow_dispatch`). The
+`workflow_dispatch` inputs `base` and `head` re-check a historical pair, for
+example `base=bundle-v0.3.328 head=bundle-v0.3.329`.
+
 ### The legacy `owner` org role on an upgraded database
 
 Current releases have no `owner` org role: the CHECK constraint on
