@@ -100,5 +100,5 @@
         "vitest": "^5.0.0",
         "vue-tsc": "^3.3.7"
     },
-    "packageManager": "pnpm@12.28.0"
+    "packageManager": "pnpm@12.29.0"
 }

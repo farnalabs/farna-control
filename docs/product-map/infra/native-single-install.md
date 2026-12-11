@@ -537,7 +537,10 @@ That default is not a lock: a persisted `config.env` value wins, and on macOS
 and Linux an operator's exported `FARNA_CONTROL_FIRST_RUN_SETUP` wins too (the
 Windows launcher builds a clean child environment, so set it in `config.env`
 there). Setting it to `0` leaves the operator to bootstrap with
-`FARNA_CONTROL_USERS` or `farna-control users add <email> --admin`.
+`FARNA_CONTROL_USERS` or `farna-control users add <email> --admin`. A deployment
+that does not use a native bundle keeps the flag off (browser setup is opt-in via
+`FARNA_CONTROL_FIRST_RUN_SETUP`, default off) and bootstraps the same way, unless
+it sets the flag explicitly.
 
 When the flag is on and the launcher opens the UI on the machine itself
 (`http://127.0.0.1:<port>/`, including `farna-control open`), an unauthenticated

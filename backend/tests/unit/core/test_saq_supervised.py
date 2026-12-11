@@ -129,3 +129,12 @@ def test_module_entry_point_execs_saq_via_the_main_guard(
             "environ": saq_supervised.os.environ,
         }
     ]
+
+
+def test_saq_argv_keeps_the_no_bytecode_flag_and_defaults_to_the_runs_settings_module() -> None:
+    """A bare invocation execs `python -B -m saq <RUNS_SETTINGS_MODULE>`."""
+    expected_bare = ["/usr/bin/python3", "-B", "-m", "saq", saq_supervised.RUNS_SETTINGS_MODULE]
+    assert saq_supervised.saq_argv([], executable="/usr/bin/python3") == expected_bare
+    explicit = ["farna.core.saq_worker.runs_settings"]
+    expected_explicit = ["/usr/bin/python3", "-B", "-m", "saq", *explicit]
+    assert saq_supervised.saq_argv(explicit, executable="/usr/bin/python3") == expected_explicit

@@ -3,7 +3,7 @@
 import base64
 import json
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import jwt as pyjwt
 import pytest
@@ -39,8 +39,6 @@ def test_create_access_token_and_decode_principal_roundtrip() -> None:
 
 
 def test_create_access_token_respects_custom_ttl() -> None:
-    from datetime import timedelta
-
     token = create_access_token(
         "alice",
         _KEY,
@@ -434,6 +432,54 @@ def test_refresh_access_token_carries_context() -> None:
     assert str(principal.organisation_id) == org_id
     assert str(principal.account_id) == account_id
     assert principal.org_role == "operator"
+
+
+def test_create_refresh_token_omits_is_system_admin_claim() -> None:
+    """FAR-3097: a refresh token carries NO system-admin privilege.
+
+    The claim is deliberately absent (not merely False), so nothing downstream
+    can read a privilege out of a refresh credential.
+    """
+    token = create_refresh_token(
+        "alice",
+        _KEY,
+        organisation_id=_ORG,
+        account_id=_ACCOUNT,
+        org_role="admin",
+        token_family="f",
+        token_sequence=1,
+        client_kind="browser",
+    )
+    payload = decode_refresh_token_claims(token, _KEY)
+    assert "is_system_admin" not in payload
+
+
+def test_refresh_access_token_never_grants_system_admin() -> None:
+    """FAR-3097: a hand-crafted refresh token asserting ``is_system_admin=true``
+    is rejected outright.
+
+    A legitimate refresh token never carries the claim (``create_refresh_token``
+    omits it and the live account row is the only privilege source), so the
+    guarded rotation helper treats its presence as a forged/tampered credential
+    and refuses to rotate it at all.
+    """
+    now = datetime.now(UTC)
+    claims = {
+        "sub": "alice",
+        "org_id": _ORG,
+        "account_id": _ACCOUNT,
+        "org_role": "admin",
+        "is_system_admin": True,
+        "purpose": "refresh",
+        "token_family": "f",
+        "token_sequence": 1,
+        "client_kind": "browser",
+        "iat": now,
+        "exp": now + timedelta(hours=1),
+    }
+    forged = str(pyjwt.encode(claims, _KEY, algorithm=_ALGORITHM))
+    with pytest.raises(JWTError):
+        refresh_access_token(forged, _KEY)
 
 
 # ---------------------------------------------------------------------------

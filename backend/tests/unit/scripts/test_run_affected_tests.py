@@ -84,6 +84,28 @@ def test_changed_test_files_still_selected_directly(tmp_path, monkeypatch):
     assert test_file in selected
 
 
+def test_scripts_change_selects_the_tests_that_read_that_script(tmp_path, monkeypatch):
+    """A ``scripts/*`` text change must run the tests that pin it (FAR-3084).
+
+    ``scripts/`` edits never touch ``backend/``, so the backend-only selector used
+    to pick nothing and a stale text pin could pass the PR-tier gate green. The
+    selector now maps a changed script to the test modules that reference its
+    filename, and leaves unrelated test modules out.
+    """
+    _make_backend_tree(tmp_path)
+    (tmp_path / "scripts" / "macos").mkdir(parents=True)
+    (tmp_path / "scripts" / "macos" / "install.sh").write_text("echo hi\n", encoding="utf-8")
+    pinning = tmp_path / "backend" / "tests" / "unit" / "test_macos_installer_normalize.py"
+    pinning.write_text('installer = REPO_ROOT / "scripts" / "macos" / "install.sh"\n', encoding="utf-8")
+    unrelated = tmp_path / "backend" / "tests" / "unit" / "test_unrelated.py"
+    unrelated.write_text("pass\n", encoding="utf-8")
+
+    monkeypatch.chdir(tmp_path)
+    selected = mod._select_test_files(["scripts/macos/install.sh"])
+
+    assert sorted(Path(p).name for p in selected) == ["test_macos_installer_normalize.py"]
+
+
 def test_is_collectable_test_matches_pytest_defaults():
     assert mod._is_collectable_test("test_foo.py")
     assert mod._is_collectable_test("foo_test.py")

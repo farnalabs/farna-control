@@ -37,10 +37,10 @@
 ; ON switch.
 ;
 ; Browser first-run setup (FAR-3085): the installer creates NO login account, and
-; a fresh install has no human account to log in with. The bundled launcher
-; therefore exports FARNA_CONTROL_FIRST_RUN_SETUP=1 (off by default elsewhere),
-; and a fresh install creates its first administrator in the browser at
-; <FARNA_CONTROL_URL>/setup. The finished-page message below says so, scoped to
+; a fresh install has no human account to log in with. The launcher's on-start
+; config.env composition writes FARNA_CONTROL_FIRST_RUN_SETUP=1 (off by default
+; elsewhere), and a fresh install creates its first administrator in the browser
+; at <FARNA_CONTROL_URL>/setup. The finished-page message below says so, scoped to
 ; a new installation, so it stays true on an upgrade over an existing install.
 ; Build example:
 ;   iscc /DVERSION_NUM=0.4.0 /DBUNDLE_ARCH=amd64 /DBUNDLE_DIR=C:\bundle modulo.iss
