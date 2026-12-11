@@ -340,3 +340,104 @@ async def test_full_graph_write_rejection_rolls_back_the_agent_row_sync():
     assert not session.committed
     assert not agent_row.agent_commands
     replace_mock.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# FAR-3144 (review FAIL): the PUBLIC tool path must surface the rejection as the
+# REST-parity ``validation_failed`` envelope. The tests above drive
+# ``_replace_pipeline_graph_txn`` directly and assert the RAISED exception; none
+# exercised ``_update_pipeline_graph_impl``'s ``except
+# SandboxOverlayValidationError`` handler (pipelines.py:1900), so the envelope
+# the caller actually receives was never asserted. This drives the public
+# ``update_pipeline_graph`` through the REAL transaction double to the raise and
+# back out through the handler.
+# ---------------------------------------------------------------------------
+
+
+def _set_mcp_ctx() -> None:
+    from farna.api.mcp_server import _ctx_auth_token, _ctx_auth_type, _ctx_org_id, _ctx_role, _ctx_user_id
+
+    _ctx_org_id.set(_ORG_ID)
+    _ctx_role.set("operator")
+    _ctx_user_id.set(uuid.UUID("00000000-0000-0000-0000-000000000002"))
+    _ctx_auth_token.set("mk_testprefix_testsecretkey1234567890abc")
+    _ctx_auth_type.set("api_key")
+
+
+def _clear_mcp_ctx() -> None:
+    from farna.api.mcp_server import _ctx_auth_token, _ctx_auth_type, _ctx_org_id, _ctx_role, _ctx_user_id
+
+    _ctx_org_id.set(None)
+    _ctx_role.set(None)
+    _ctx_user_id.set(None)
+    _ctx_auth_token.set(None)
+    _ctx_auth_type.set(None)
+
+
+async def test_public_tool_returns_the_rest_parity_envelope_on_sandbox_overlay_rejection():
+    """FAR-3144 review FAIL prove-the-fix: ``update_pipeline_graph`` (the public
+    MCP tool) maps the raised ``SandboxOverlayValidationError`` to the SAME
+    ``validation_failed`` envelope REST's save validation returns, with
+    ``field == "nodes"`` and the shared mode-check message as ``detail``.
+
+    Without the handler at pipelines.py:1900 the exception would escape the
+    impl; the tool wrapper's generic ``except Exception`` would then answer
+    ``server_error`` instead of an actionable validation refusal.
+    """
+    from unittest.mock import AsyncMock, patch
+
+    from farna.api.mcp_server import update_pipeline_graph
+    from farna.core.pipeline_engine.sandbox_mode import _validate_sandbox_mode_config
+
+    _set_mcp_ctx()
+    try:
+        agent_id = uuid.uuid4()
+        pipeline_id = uuid.uuid4()
+        node = {
+            "id": str(uuid.uuid4()),
+            "node_type": "sandbox_agent",
+            "mode": "script",
+            "script_command": "python3 main.py",
+            "agent_id": str(agent_id),
+            "template_id": "opencode",
+            "position": {"x": 0, "y": 0},
+        }
+        agent_row = MagicMock()
+        agent_row.id = agent_id
+        # Non-empty Agent commands: the snapshot overlay would turn this script
+        # node into "both command kinds present", so the save must refuse it.
+        agent_row.agent_commands = ["opencode run"]
+        pipeline_row = SimpleNamespace(
+            id=pipeline_id,
+            owner_team_id=None,
+            graph_nodes_json=[],
+            run_context_defaults=None,
+        )
+        session = _GraphWriteSession(pipeline_row, [agent_row])
+
+        with (
+            patch("farna.api.mcp_server.validate_current_auth", AsyncMock(return_value=True)),
+            patch("farna.api.mcp_server._session", MagicMock(return_value=session)),
+            patch("farna.db.crud.pipeline.get_pipeline", AsyncMock(return_value=pipeline_row)),
+            patch("farna.db.crud.pipeline.replace_pipeline_graph", AsyncMock()) as replace_mock,
+            patch("farna.core.team_visibility.find_connector_team_mismatches", AsyncMock(return_value=[])),
+        ):
+            result = await update_pipeline_graph(
+                pipeline_id=str(pipeline_id),
+                nodes=[node],
+                edges=[],
+            )
+
+        # The same message REST's save validation surfaces for the OVERLAID node.
+        with pytest.raises(ValueError, match="mutually exclusive") as exc_info:
+            _validate_sandbox_mode_config({**node, "agent_commands": ["opencode run"]})
+
+        assert result == {
+            "error": "validation_failed",
+            "field": "nodes",
+            "detail": str(exc_info.value),
+        }
+        # The graph write was never reached: the raise unwound the transaction.
+        replace_mock.assert_not_awaited()
+    finally:
+        _clear_mcp_ctx()
