@@ -133,10 +133,17 @@ def register_rls_context_tripwire() -> None:
 
 
 def _target_tables(execute_state: ORMExecuteState) -> set[str]:
-    """The table names an ORM statement targets (SELECT/UPDATE/DELETE)."""
+    """The table names an ORM statement targets (SELECT/UPDATE/DELETE).
+
+    ``all_mappers`` is the SQLAlchemy 2.1 API the listener reads: for a Core bulk
+    ``UPDATE``/``DELETE`` it is ``[bind_mapper]`` (the two statement kinds that
+    have no ``column_descriptions``), so reading it is what lets the tripwire see
+    bulk DML at all. The previous code read ``all_mapper_classes``, an attribute
+    SQLAlchemy no longer exposes, so this loop silently saw nothing for DML.
+    """
     names: set[str] = set()
 
-    for mapper in getattr(execute_state, "all_mapper_classes", None) or ():
+    for mapper in execute_state.all_mappers:
         table = getattr(mapper.class_, "__table__", None)
         if table is not None:
             names.add(str(table.name))
