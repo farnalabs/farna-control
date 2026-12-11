@@ -2506,7 +2506,7 @@ import {
   codePointLength,
   findLegacyHitlDescriptionIssues as findLegacyHitlDescriptionIssuesImpl,
 } from '../composables/legacyHitlIssues'
-import { formatApiError, throwOnError } from '../lib/api/formatError'
+import { formatApiError, isFeatureRequiredProblem, throwOnError } from '../lib/api/formatError'
 import { usePlanStore } from '../stores/planStore'
 
 import FormDialog from '../components/shared/FormDialog.vue'
@@ -5648,10 +5648,13 @@ function syncOwnerTeamFromPipeline() {
   ownerTeamInput.value = stored ?? ''
 }
 
-async function loadOwnerTeams() {
+async function loadOwnerTeamsIfEntitled() {
+  if (!planStore.loaded) await planStore.fetchPlan()
+  if (planStore.loaded && !planStore.hasEntitlement('identity')) return
   try {
-    const { data, error } = await api.GET('/api/v1/teams', { params: { query: { page_size: 100 } } })
+    const { data, error, response } = await api.GET('/api/v1/teams', { params: { query: { page_size: 100 } } })
     if (error) {
+      if (isFeatureRequiredProblem(error, response)) return
       ownerTeamLoadError.value = formatApiError(error)
       return
     }
@@ -5660,7 +5663,7 @@ async function loadOwnerTeams() {
     ownerTeamLoadError.value = formatApiError(e)
   }
 }
-void loadOwnerTeams()
+void loadOwnerTeamsIfEntitled()
 
 function ownerTeamLabelForId(id: string): string {
   return ownerTeams.value.find((tm) => tm.id === id)?.name ?? id
