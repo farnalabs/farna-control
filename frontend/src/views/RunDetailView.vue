@@ -2470,22 +2470,12 @@ function applyLiveEvent(
   return true
 }
 
-// FAR-3134: one live transport for the run's events. The WebSocket replays from
-// the durable log and streams live; if it cannot be used at all (a proxy that
-// blocks upgrades, no WebSocket support) the composable falls back to the same
-// REST events endpoint the old 3s poll used. The run-state refresh below stays
-// on its cadence so status/heartbeat/cost keep updating exactly as before.
-function streamRunId(): string | null {
-  return (route.params.id as string) || null
-}
-
-function streamRefetchRun(): Promise<void> | void {
-  return run.value ? fetchRunData(run.value.run_id) : Promise.resolve()
-}
-
-function streamIsTerminal(): boolean {
-  return run.value != null && isTerminalStatus(run.value.status)
-}
+// FAR-3134: one live transport for the run's events (WebSocket, with the REST
+// events endpoint as a fallback). Run-state refresh keeps its own cadence below.
+const streamRunId = (): string | null => (route.params.id as string) || null
+const streamRefetchRun = (): Promise<void> | void =>
+  run.value ? fetchRunData(run.value.run_id) : Promise.resolve()
+const streamIsTerminal = (): boolean => run.value != null && isTerminalStatus(run.value.status)
 
 function streamOnTerminal(): void {
   stopPolling()
