@@ -140,9 +140,10 @@ def test_ci_workflow_routes_every_uv_sync_through_the_wrapper() -> None:
     # merge-validate.yml (the merge tier owns the heavy dependency installs),
     # plus 2 for the FAR-2702 transport-policy and contract-roundtrip jobs,
     # plus the PR-tier backend-architecture job that runs the architecture suite
-    # on every backend PR (FAR-3925). Every backend job must route uv through
-    # the retry wrapper.
-    assert ci.count("uv_sync_with_retry.sh") == 9
+    # on every backend PR (FAR-3925), plus the FAR-3157 workflow-contract job
+    # that runs the pipeline-heartbeat and workflow-contract tests. Every
+    # backend job must route uv through the retry wrapper.
+    assert ci.count("uv_sync_with_retry.sh") == 10
 
 
 def test_merge_validate_workflow_routes_every_uv_sync_through_the_wrapper() -> None:
