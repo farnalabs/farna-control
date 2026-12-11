@@ -222,7 +222,7 @@ async def test_egress_allowlist_none_returns_none():
 
 
 def test_compute_sandbox_cost_non_finite_total_returns_zero(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(nr, "_e2b_rate_runtime", lambda: 0.13)
+    monkeypatch.setattr("farna.core.pipeline_engine.node_cost._e2b_rate_runtime", lambda: 0.13)
     assert nr._compute_sandbox_cost(float("inf"), None) == 0.0
 
 
