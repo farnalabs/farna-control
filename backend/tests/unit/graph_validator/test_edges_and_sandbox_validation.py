@@ -210,6 +210,123 @@ def test_sandbox_both_commands_error():
     assert not result.is_valid
 
 
+def test_sandbox_script_mode_with_bound_agent_commands_overlay_errors():
+    """FAR-3053: a script-mode node bound to an Agent whose ``agent_commands``
+    is non-NULL is rejected on SAVE — the overlay reproduces the run-snapshot
+    materialisation, so both commands are present and the shared validator
+    fires instead of the conflict only surfacing at run time."""
+    agent_id = uuid.uuid4()
+    node = _sandbox_node(agent_id=str(agent_id), mode="script", script_command="python3 main.py")
+    node.pop("agent_commands")
+    graph = {"nodes": [node], "edges": []}
+    result = ValidationResult()
+    GraphValidator._check_sandbox_agent_config(
+        graph,
+        result,
+        bound_agent_commands={agent_id: ["opencode run"]},
+    )
+    assert "SANDBOX_MISSING_COMMAND" in _codes(result)
+    assert not result.is_valid
+    issue = next(i for i in result.issues if i.code == "SANDBOX_MISSING_COMMAND")
+    assert "BOTH agent_commands and script_command" in issue.message
+
+
+def test_sandbox_script_mode_without_bound_commands_is_valid():
+    """FAR-3053 negative: a script-mode node that references no Agent (so no
+    ``agent_commands`` can be overlaid) still saves clean."""
+    node = _sandbox_node(mode="script", script_command="python3 main.py")
+    node.pop("agent_commands")
+    graph = {"nodes": [node], "edges": []}
+    result = ValidationResult()
+    GraphValidator._check_sandbox_agent_config(graph, result, bound_agent_commands={})
+    assert "SANDBOX_MISSING_COMMAND" not in _codes(result)
+    assert result.is_valid
+
+
+def test_sandbox_llm_mode_agent_bound_without_own_commands_is_valid():
+    """FAR-3053 negative: an llm-mode node that relies on the bound Agent's
+    ``agent_commands`` (none declared on the node itself) still saves."""
+    agent_id = uuid.uuid4()
+    node = _sandbox_node(agent_id=str(agent_id))
+    node.pop("agent_commands")
+    graph = {"nodes": [node], "edges": []}
+    result = ValidationResult()
+    GraphValidator._check_sandbox_agent_config(
+        graph,
+        result,
+        bound_agent_commands={agent_id: ["opencode run"]},
+    )
+    assert "SANDBOX_MISSING_COMMAND" not in _codes(result)
+    assert result.is_valid
+
+
+def test_sandbox_overlay_ignores_unknown_and_invalid_agent_ids():
+    """FAR-3053: the overlay applies only to a bound Agent id it actually
+    carries; an unknown or unparseable ``agent_id`` leaves the node untouched."""
+    unknown_agent_id = uuid.uuid4()
+    node_unknown = _sandbox_node(agent_id=str(uuid.uuid4()))
+    node_invalid = _sandbox_node(agent_id="not-a-uuid")
+    graph = {"nodes": [node_unknown, node_invalid], "edges": []}
+    result = ValidationResult()
+    GraphValidator._check_sandbox_agent_config(
+        graph,
+        result,
+        bound_agent_commands={unknown_agent_id: ["opencode run"]},
+    )
+    assert "SANDBOX_MISSING_COMMAND" not in _codes(result)
+    assert result.is_valid
+
+
+async def test_load_bound_sandbox_agent_commands_collects_only_command_bearing_agents():
+    """FAR-3053: only sandbox nodes' bound Agents that carry a real
+    ``agent_commands`` list are returned; non-dict/non-sandbox nodes, a node
+    with no/invalid ``agent_id``, and Agents with an empty/None command map to
+    nothing."""
+    from unittest.mock import MagicMock
+
+    from farna.core.graph_validator import _load_bound_sandbox_agent_commands
+    from tests.unit.graph_validator._helpers import session_returning
+
+    commanded, empty, none_commands = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    rows = []
+    for agent_id, commands in ((commanded, ["opencode run"]), (empty, []), (none_commands, None)):
+        row = MagicMock()
+        row.id = agent_id
+        row.agent_commands = commands
+        rows.append(row)
+    graph = {
+        "nodes": [
+            "not-a-node-dict",
+            {"id": "agent-node", "node_type": "agent", "agent_id": str(commanded)},
+            {"id": "no-agent", "node_type": "sandbox_agent"},
+            {"id": "bad-agent", "node_type": "sandbox_agent", "agent_id": "not-a-uuid"},
+            {"id": "cmd", "node_type": "sandbox_agent", "agent_id": str(commanded)},
+            {"id": "empty", "node_type": "sandbox_agent", "agent_id": str(empty)},
+            {"id": "none", "node_type": "sandbox_agent", "agent_id": str(none_commands)},
+        ],
+        "edges": [],
+    }
+
+    loaded = await _load_bound_sandbox_agent_commands(graph, session_returning(rows))
+
+    assert loaded == {commanded: ["opencode run"]}
+
+
+async def test_load_bound_sandbox_agent_commands_skips_the_query_without_bound_sandbox():
+    """FAR-3053: no sandbox node carries an ``agent_id`` → no Agent query."""
+    from unittest.mock import AsyncMock
+
+    from farna.core.graph_validator import _load_bound_sandbox_agent_commands
+
+    session = AsyncMock()
+    graph = {"nodes": [{"id": "a", "node_type": "agent", "agent_id": str(uuid.uuid4())}], "edges": []}
+
+    loaded = await _load_bound_sandbox_agent_commands(graph, session)
+
+    assert loaded == {}
+    session.execute.assert_not_awaited()
+
+
 def test_sandbox_invalid_mode_error():
     """FAR-296: an unknown mode value is a hard error."""
     node = _sandbox_node(mode="docker")
