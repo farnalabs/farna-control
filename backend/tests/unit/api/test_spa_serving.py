@@ -27,6 +27,7 @@ from starlette.testclient import TestClient
 from farna.api import main as main_module
 from farna.api.exception_handlers import http_exception_handler
 from farna.api.main import _init_once_mount_spa
+from farna.api.models.problem import ProblemDetail, ProblemType
 from farna.launcher import env_contract
 from tests.helpers.env_prefixes import retired_env_name
 
@@ -124,6 +125,11 @@ def test_api_routes_are_never_shadowed_by_the_spa_fallback(tmp_path: Path) -> No
 # ---------------------------------------------------------------------------
 
 
+def _problem_type(problem_type: ProblemType) -> str:
+    """The wire ``type`` the API emits for *problem_type* (never hardcoded)."""
+    return ProblemDetail.from_type(problem_type=problem_type, detail="probe").type
+
+
 def _problem_404_client(dist: Path) -> TestClient:
     """The real 404 seam: FastAPI plus the application's problem handler.
 
@@ -148,7 +154,7 @@ def test_unmatched_api_path_is_a_json_404_not_the_spa_shell(tmp_path: Path, path
     assert response.status_code == 404
     assert response.headers["content-type"].startswith("application/json")
     body = response.json()
-    assert body["type"] == "urn:problem:modulo:not_found"
+    assert body["type"] == _problem_type(ProblemType.NOT_FOUND)
     assert body["status"] == 404
     assert "SPA-SHELLO" not in response.text
 

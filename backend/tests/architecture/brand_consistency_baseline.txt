@@ -978,11 +978,6 @@ backend/src/farna/core/library/branch_fixer.py	1
 # HITL metric test.
 backend/tests/integration/test_contract_roundtrip.py	2
 backend/tests/unit/hitl_manager/test_hitl_manager.py	1
-# Added by FAR-3054 (unmatched /api paths return the JSON 404): the test pins
-# the same frozen ``urn:problem:modulo:not_found`` RFC 9457 problem-type
-# namespace as FAR-2992 - an internal identifier the API contract emits, not
-# brand copy.
-backend/tests/unit/api/test_spa_serving.py	1
 # The auth-web-locks spec sets the real shared ``modulo_refresh`` cookie; that
 # cookie name is an internal identifier, not brand copy.
 frontend/src/__tests__/auth-web-locks.spec.ts	1
