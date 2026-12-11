@@ -1,0 +1,74 @@
+"""Supervised entry point for the SAQ ``runs`` worker (FAR-3115).
+
+The runs worker is launched as ``python -m saq <settings>`` (see the module
+docstring in :mod:`farna.core.saq_worker`), so it cannot arm the kernel backstop
+at its own entry: SAQ owns ``__main__``. Only the SAQ system worker
+(``python -m farna.core.saq_worker``) arms itself today. This module gives the
+runs worker the same kernel backstop by running BEFORE SAQ:
+
+* when a parent is DECLARED — the launcher's child shim wrote
+  ``FARNA_CONTROL_SUPERVISED_PARENT`` into this process's environment — it calls
+  :func:`farna.launcher.parent_liveness.arm_parent_death_signal_or_exit` and then
+  replaces its own image with SAQ via ``os.execve``, so the ``PR_SET_PDEATHSIG``
+  guard arms on the process that BECOMES the worker (the kernel preserves the
+  parent-death signal across a normal ``execve``);
+* with no declared parent — a direct launch — it arms nothing and simply execs
+  SAQ, so the process is byte-for-byte what it is today.
+
+The exec target is the exact SAQ CLI argv the launcher's child shim passes:
+``python -B -m saq <settings>``. The interpreter flags are preserved (``-B``
+stops bytecode writes, so the re-exec behaves exactly like the launcher's own
+launch and writes nothing to disk). A bare invocation (no arguments) falls back
+to :data:`RUNS_SETTINGS_MODULE`, the same settings module the shim passes, so
+the two entry paths can never disagree. The launcher builds its shim argv from
+that constant (:func:`farna.launcher.entry._add_saq_children`).
+
+Both the launcher child, and every plain container/Fly entry that runs
+``python -m saq ...`` directly, keep their current behaviour; only the native
+launcher's shim routes the runs worker through here.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+
+from farna.launcher import parent_liveness
+
+__all__ = ["RUNS_SETTINGS_MODULE", "main", "saq_argv"]
+
+#: The SAQ settings module the runs worker runs. The launcher's child shim
+#: passes this same value in its argv, so the wrapper's no-argument default
+#: mirrors the shim rather than inventing a second source of truth.
+RUNS_SETTINGS_MODULE = "farna.core.saq_worker.runs_settings"
+
+
+def saq_argv(args: list[str], *, executable: str) -> list[str]:
+    """Return the ``python -B -m saq ...`` argv this wrapper execs for *args*.
+
+    The interpreter flags are carried through byte-for-byte: ``-B`` (no
+    bytecode) matches the argv the launcher launched this wrapper with, so the
+    exec'd SAQ process writes nothing to disk. A bare invocation (no arguments)
+    falls back to :data:`RUNS_SETTINGS_MODULE` — the exact settings module the
+    launcher's shim passes — so the two entry paths cannot drift.
+    """
+    return [executable, "-B", "-m", "saq", *(args or [RUNS_SETTINGS_MODULE])]
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Arm the declared parent-death signal (if any), then exec SAQ unchanged.
+
+    Reads ``FARNA_CONTROL_SUPERVISED_PARENT`` through
+    :func:`farna.launcher.parent_liveness.supervised_parent_from_env`, which is
+    the one canonical reader of that name. A declared parent arms the kernel
+    guard; a direct launch arms nothing and is unchanged.
+    """
+    args = list(sys.argv[1:] if argv is None else argv)
+    expected_parent = parent_liveness.supervised_parent_from_env()
+    if expected_parent is not None:
+        parent_liveness.arm_parent_death_signal_or_exit(expected_parent)
+    os.execvpe(sys.executable, saq_argv(args, executable=sys.executable), os.environ)  # noqa: S606 — argv built here, never a shell
+
+
+if __name__ == "__main__":
+    main()

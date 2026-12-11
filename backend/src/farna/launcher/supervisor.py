@@ -33,8 +33,28 @@ Contracts locked by tests (``tests/unit/launcher/test_supervisor.py``):
   PID-reuse safe — and kills the child when the parent is gone. The identity
   comes from ``/proc/<ppid>/stat`` STARTTIME (field 22) on Linux and from
   libproc's ``proc_pidinfo(PROC_PIDTBSDINFO)`` start time on macOS (one
-  platform seam, :func:`_process_backend`). On Linux the child additionally
-  carries PDEATHSIG (pre-exec) as a belt-and-braces optimisation. A platform
+  platform seam, :func:`_process_backend`). On top of that the shim checks the
+  portable ``getppid()``/``kill(0)`` liveness every second
+  (:mod:`farna.launcher.parent_liveness`), so reparenting is noticed even
+  before the next start-time sample — the fix for a worker whose supervisor
+  was stopped mid-start (FAR-3115). Supervision is DECLARED, never inferred:
+  the spawn seam writes ``FARNA_CONTROL_SUPERVISED_PARENT`` (the supervisor
+  pid) into the shim's environment, and the shim writes its own pid into the
+  service's, so each child knows the exact parent it should see and a bare
+  ``getppid() == 1`` is never read as death. A direct launch carries no such
+  variable and is untouched (no arm, no watcher, no exit). The shim deliberately
+  does NOT arm ``PR_SET_PDEATHSIG`` against the supervisor: the kernel would
+  SIGKILL the shim the instant the supervisor died, before its one-second poll
+  could run, so the portable group kill that reaches a non-self-arming service
+  (postgres, redis) would never fire and the service would outlive its dead
+  supervisor. The shim therefore survives a dead supervisor by ~one poll, then
+  its watcher takes down its private group (service included) and exits. Only
+  the SAQ workers arm the kernel guard, each against the shim that spawned it
+  (never via ``preexec_fn`` at the spawn seam, which is unsafe from the monitor
+  thread), and their death cannot strand another process. When the shim is
+  itself SIGKILLed, the non-self-arming postgres/redis fall back to the FAR-3069
+  teardown reaper and boot-time orphan reconciliation — a documented residual.
+  A platform
   (or a backend that cannot read the launcher's identity) passes the argv
   through UNWRAPPED, because a wrapped shim would kill its child on the
   first watchdog tick; on Linux that sentinel is preserved exactly
@@ -135,7 +155,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any, Protocol, Self
 
-from farna.launcher import policy
+from farna.launcher import env_contract, parent_liveness, policy
 from farna.launcher.initdb import _sweep_stale_tmp_dirs
 from farna.launcher.platform import binary_name, supports_posix_file_locking, supports_posix_process_groups
 from farna.launcher.port_holder import PortHolder, describe_port_holder, find_port_holder, loopback_port_is_free
@@ -1733,24 +1753,6 @@ def _child_shim_env(env: dict[str, str] | None) -> dict[str, str]:
     return shim_env
 
 
-def _set_pdeathsig() -> None:  # pragma: no cover - runs in the forked child
-    """Pre-exec hook: PR_SET_PDEATHSIG (Linux) — kernel-side orphan guard.
-
-    Belt-and-braces on top of the shim's STARTTIME watchdog: if the shim dies
-    the kernel SIGKILLs the service immediately. Re-checks the parent after
-    setting the signal to close the classic pre-exec race.
-    """
-    if sys.platform != "linux":
-        return
-    import ctypes
-
-    libc = ctypes.CDLL("libc.so.6", use_errno=True)
-    pr_set_pdeathsig = 1
-    libc.prctl(pr_set_pdeathsig, signal.SIGKILL)
-    if os.getppid() == 1:
-        os._exit(2)
-
-
 def _shim_should_abandon(
     *,
     recorded_starttime: int,
@@ -1816,29 +1818,171 @@ def _drain_shim_child(child_proc: subprocess.Popen[bytes]) -> int:
         return child_proc.wait(timeout=5)
 
 
+def _abandon_orphaned_shim(
+    child_proc: subprocess.Popen[bytes],
+    *,
+    parent_pid: int,
+    kill_group: bool,
+) -> int:
+    """The supervisor is gone: kill + reap the service, then leave.
+
+    The portable parent check and the start-time watchdog share this exit so
+    the service teardown is identical either way. Only the portable branch
+    kills the shim's process group: that branch proves the watched pid was
+    this shim's real parent (see :func:`_shim_watch_loop`), so the group is
+    private and taking it down reaches any service descendants. The start-time
+    watchdog keeps its original contract — reap the direct service, return 2 —
+    because it also serves a harness that hands the shim a synthetic watched
+    pid whose group the shim does not own.
+    """
+    _log.warning(
+        "supervisor.shim_parent_gone parent_pid=%s actual_ppid=%s — killing service and exiting",
+        parent_pid,
+        os.getppid(),
+    )
+    code = _kill_child_and_abandon(child_proc)
+    if kill_group:
+        parent_liveness.terminate_own_process_group()
+    return code
+
+
+@dataclass
+class _ShimWatch:
+    """Mutable deadline state for :func:`_shim_watch_loop`.
+
+    ``watch_liveness`` is True only for a DECLARED supervision (the shim's
+    environment names the supervisor pid) when this shim owns its process
+    group, so a direct launch, or a harness handing the shim a stand-in pid,
+    never runs the portable branch.
+    """
+
+    watch_liveness: bool
+    next_liveness: float = 0.0
+    next_watchdog: float = 0.0
+
+
+def _shim_owns_process_group() -> bool:
+    """True when this shim is its own session leader (a private group to kill)."""
+    return hasattr(os, "getsid") and os.getsid(0) == os.getpid()
+
+
+def _shim_liveness_exit(
+    child_proc: subprocess.Popen[bytes],
+    *,
+    parent_pid: int,
+    expected_parent: int,
+) -> int | None:
+    """Abandon if the DECLARED parent is gone or was replaced; else None."""
+    if parent_liveness.parent_is_alive(expected_parent):
+        return None
+    return _abandon_orphaned_shim(child_proc, parent_pid=parent_pid, kill_group=True)
+
+
+def _shim_watchdog_exit(
+    child_proc: subprocess.Popen[bytes],
+    *,
+    parent_pid: int,
+    recorded_starttime: int,
+) -> int | None:
+    """Abandon on the PID-reuse-safe STARTTIME watchdog firing; else None."""
+    current_starttime = read_proc_starttime(parent_pid)
+    if not _shim_should_abandon(recorded_starttime=recorded_starttime, current_starttime=current_starttime):
+        return None
+    return _abandon_orphaned_shim(child_proc, parent_pid=parent_pid, kill_group=False)
+
+
+def _shim_liveness_step(
+    child_proc: subprocess.Popen[bytes],
+    state: _ShimWatch,
+    *,
+    parent_pid: int,
+    expected_parent: int | None,
+    now: float,
+) -> int | None:
+    """Run the portable liveness check when it is due; return an exit code or None."""
+    if expected_parent is None or not state.watch_liveness or now < state.next_liveness:
+        return None
+    state.next_liveness = now + parent_liveness.DEFAULT_POLL_SECONDS
+    return _shim_liveness_exit(child_proc, parent_pid=parent_pid, expected_parent=expected_parent)
+
+
+def _shim_watchdog_step(
+    child_proc: subprocess.Popen[bytes],
+    state: _ShimWatch,
+    *,
+    parent_pid: int,
+    recorded_starttime: int,
+    now: float,
+) -> int | None:
+    """Run the STARTTIME watchdog when it is due; return an exit code or None."""
+    if now < state.next_watchdog:
+        return None
+    state.next_watchdog = now + SHIM_POLL_SECONDS
+    return _shim_watchdog_exit(child_proc, parent_pid=parent_pid, recorded_starttime=recorded_starttime)
+
+
+def _shim_watch_step(
+    child_proc: subprocess.Popen[bytes],
+    state: _ShimWatch,
+    *,
+    parent_pid: int,
+    expected_parent: int | None,
+    recorded_starttime: int,
+    shutting_down: threading.Event,
+) -> int | None:
+    """One non-blocking supervision tick; return an exit code or None to continue."""
+    code = child_proc.poll()
+    if code is not None:
+        return code
+    now = time.monotonic()
+    liveness_exit = _shim_liveness_step(child_proc, state, parent_pid=parent_pid, expected_parent=expected_parent, now=now)
+    if liveness_exit is not None:
+        return liveness_exit
+    watchdog_exit = _shim_watchdog_step(child_proc, state, parent_pid=parent_pid, recorded_starttime=recorded_starttime, now=now)
+    if watchdog_exit is not None:
+        return watchdog_exit
+    if shutting_down.is_set():
+        return _drain_shim_child(child_proc)
+    return None
+
+
 def _shim_watch_loop(
     child_proc: subprocess.Popen[bytes],
     *,
     parent_pid: int,
     recorded_starttime: int,
     shutting_down: threading.Event,
+    expected_parent: int | None = None,
 ) -> int:
-    """Poll the launcher STARTTIME / child exit until the shim should return."""
-    next_watchdog = 0.0
+    """Poll the launcher's liveness / STARTTIME / child exit until return.
+
+    Two launcher signals are checked:
+
+    * the portable ``getppid``/``kill(0)`` check every second
+      (:mod:`farna.launcher.parent_liveness`) — immediate on reparenting, and
+      the reason a shim whose supervisor was stopped mid-start cannot leave a
+      service behind. It runs only for a DECLARED supervision
+      (``expected_parent`` is not None, i.e. the supervisor set the env var) when
+      this shim owns its process group — the supervisor's spawn shape. A direct
+      launch, or a harness that hands the shim a stand-in pid (the
+      ``test_orphan_is_reaped_when_its_launcher_dies`` shape), has no declared
+      parent to check and is covered by the STARTTIME watchdog;
+    * the PID-reuse-safe STARTTIME comparison every couple of seconds, the
+      original ADR 031 watchdog, which covers both the harness shape and a
+      parent that died before this loop's first tick.
+    """
+    state = _ShimWatch(watch_liveness=expected_parent is not None and _shim_owns_process_group())
     while True:
-        code = child_proc.poll()
-        if code is not None:
-            return code
-        now = time.monotonic()
-        if now >= next_watchdog:
-            next_watchdog = now + SHIM_POLL_SECONDS
-            if _shim_should_abandon(
-                recorded_starttime=recorded_starttime,
-                current_starttime=read_proc_starttime(parent_pid),
-            ):
-                return _kill_child_and_abandon(child_proc)
-        if shutting_down.is_set():
-            return _drain_shim_child(child_proc)
+        exit_code = _shim_watch_step(
+            child_proc,
+            state,
+            parent_pid=parent_pid,
+            expected_parent=expected_parent,
+            recorded_starttime=recorded_starttime,
+            shutting_down=shutting_down,
+        )
+        if exit_code is not None:
+            return exit_code
         time.sleep(0.05)
 
 
@@ -1847,13 +1991,31 @@ def child_shim_main(argv: list[str]) -> int:
 
     Behaviour (ADR 031 Decision 5):
 
-    * spawns the service with PDEATHSIG (Linux) and does NOT swallow group
-      signals: the launcher signals the shim's process group, so both shim
-      and service receive it; the shim stays alive just long enough to reap
-      the service and propagates its exit code (a lone SIGTERM to the shim
-      pid is forwarded to the service for the direct-kill edge);
+    * spawns the service and does NOT swallow group signals: the launcher
+      signals the shim's process group, so both shim and service receive it;
+      the shim stays alive just long enough to reap the service and propagates
+      its exit code (a lone SIGTERM to the shim pid is forwarded to the
+      service for the direct-kill edge);
+    * deliberately does NOT arm ``PR_SET_PDEATHSIG`` against the supervisor. If it
+      did, a SIGKILL of the supervisor would take the shim down in the kernel
+      before the portable watcher below could run, and the service's group kill
+      — the only teardown that reaches the non-self-arming children (postgres,
+      redis) — would never fire, so a spawned service would survive its dead
+      supervisor. The shim therefore outlives a dead supervisor by ~one poll,
+      then its watcher killpgs the private group (service included) and exits.
+      The self-arm lives only in the SAQ children, which arm against this shim,
+      so their kernel death cannot strand another process. The spawn seam
+      deliberately does NOT use ``preexec_fn`` (unsafe from a multi-threaded
+      parent);
+    * re-declares the same variable as its OWN pid for the service it spawns,
+      so the service arms against the shim rather than guessing from
+      ``getppid()``;
     * polls the launcher's STARTTIME at most every 2 s; a missing or changed
       STARTTIME (parent death or PID reuse) kills the service and exits;
+    * polls the portable parent-liveness check (``getppid``/``kill(0)``) every
+      second while it owns this session AND a parent is declared, so a
+      supervisor stopped mid-start cannot leave the service bound to its port
+      (FAR-3115);
     * exits with the service's exit code so the supervisor's crash bookkeeping
       sees the real failure.
     """
@@ -1861,18 +2023,19 @@ def child_shim_main(argv: list[str]) -> int:
     if not child_argv:
         _log.error("shim.no_child_argv")
         return 2
+    expected_parent = parent_liveness.supervised_parent_from_env()
     shutting_down = threading.Event()
     child_holder: list[subprocess.Popen[bytes]] = []
     signal.signal(signal.SIGTERM, _make_forward_signal(shutting_down, child_holder))
     signal.signal(signal.SIGINT, _make_forward_signal(shutting_down, child_holder))
-    preexec = _set_pdeathsig if sys.platform == "linux" else None
     child_env = dict(os.environ)
     if not child_argv or not Path(child_argv[0]).name.startswith("python"):
         child_env.pop("PYTHONPATH", None)
+    # Declare supervision for the service: it should see THIS shim as parent.
+    child_env[env_contract.SUPERVISED_PARENT_ENV] = str(os.getpid())
     child_proc = subprocess.Popen(  # noqa: S603 — argv built by the supervisor, never shell  # NOSONAR — supervisor-built argv, not user input
         child_argv,
         env=child_env,
-        preexec_fn=preexec,
     )
     child_holder.append(child_proc)
     return _shim_watch_loop(
@@ -1880,6 +2043,7 @@ def child_shim_main(argv: list[str]) -> int:
         parent_pid=ns.parent_pid,
         recorded_starttime=ns.parent_starttime,
         shutting_down=shutting_down,
+        expected_parent=expected_parent,
     )
 
 
@@ -2349,11 +2513,13 @@ class Supervisor:
 
         ``child.process`` is the shim, so waiting on it only proves the shim
         exited. The shim's own grace clock (30s) can outlast the supervisor's,
-        and on macOS there is no PDEATHSIG: killing the shim then leaves the
-        service running as an orphan — which is how the SAQ system worker kept
-        holding 127.0.0.1:8081 after a stop printed "stopped". The service
-        descendants are therefore captured BEFORE signalling and any that
-        outlive the shim are killed here and waited for.
+        and the shim no longer arms ``PR_SET_PDEATHSIG`` (see
+        :func:`child_shim_main`): a SIGKILLed shim leaves its non-self-arming
+        service (postgres, redis) running as an orphan — which is how the SAQ
+        system worker kept holding 127.0.0.1:8081 after a stop printed
+        "stopped". The service descendants are therefore captured BEFORE
+        signalling and any that outlive the shim are killed here and waited for,
+        with boot-time orphan reconciliation as the residual backstop.
         """
         process = child.process
         if process is None:
@@ -2555,11 +2721,18 @@ def _default_spawner(argv: list[str], env: dict[str, str] | None) -> ChildProces
     (:class:`_TailProcess`) so a crash's real traceback survives into the
     degraded record; stdout stays inherited (service output belongs in the
     launcher log, unbuffered by us).
+
+    The supervisor DECLARES supervision here: it writes its own pid into
+    ``FARNA_CONTROL_SUPERVISED_PARENT`` so the shim arms its parent-death guard
+    against exactly this process. It is never inferred from ``getppid()`` — a
+    child legitimately parented by PID 1 must not be mistaken for an orphan.
     """
     shim_argv = child_shim_argv(argv)
+    shim_env = _child_shim_env(env)
+    shim_env[env_contract.SUPERVISED_PARENT_ENV] = str(os.getpid())
     proc = subprocess.Popen(  # noqa: S603 — argv fully constructed by the supervisor
         shim_argv,
-        env=_child_shim_env(env),
+        env=shim_env,
         stderr=subprocess.PIPE,
         start_new_session=sys.platform != "win32",
     )

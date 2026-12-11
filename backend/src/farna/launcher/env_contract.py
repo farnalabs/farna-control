@@ -70,6 +70,12 @@ LAN_ORIGINS_ENV: Final = "FARNA_CONTROL_LAN_ORIGINS"
 INSTALL_ROOT_ENV: Final = "FARNA_CONTROL_INSTALL_ROOT"
 INSTALL_BIN_DIR_ENV: Final = "FARNA_CONTROL_BIN_DIR"
 DATA_DIR_ENV: Final = "FARNA_CONTROL_DATA_DIR"
+#: The exact parent PID a supervised child should see (the supervisor for the
+#: shim, the shim for its service). Set only by the process that supervises a
+#: child; a direct launch carries no such variable and never arms a
+#: parent-death guard, because a bare ``getppid() == 1`` cannot tell a
+#: legitimately PID-1-parented process from a reparented orphan (FAR-3115).
+SUPERVISED_PARENT_ENV: Final = "FARNA_CONTROL_SUPERVISED_PARENT"
 #: Path of the legacy ``/usr/local/bin/modulo`` shim the installer renames aside.
 LEGACY_SHIM_PATH_ENV: Final = "FARNA_CONTROL_LEGACY_SHIM_PATH"
 
