@@ -117,15 +117,18 @@ uv run uvicorn farna.api.main:app --reload --port 8000
 
 The API is now live at `http://localhost:8000`. OpenAPI docs at `http://localhost:8000/docs`.
 
-A fresh install with no human account can create the first administrator in the
-browser at `/setup` (or `/setup` inside the dev frontend), but the route is
-opt-in: set `FARNA_CONTROL_FIRST_RUN_SETUP=1` and open it from a loopback or
-RFC1918 address. The native bundle launchers set the flag for you; a plain
-`uv run uvicorn` process does not, so the screen stays off here. This
-quickstart's `FARNA_CONTROL_USERS=admin:admin` seed is the equivalent scripted
-path and is what the rest of this guide signs in with. If you reach the API
-through a TLS reverse proxy, create the first admin with
-`farna-control users add <email> --admin` instead.
+Browser first-run setup is opt-in. With `FARNA_CONTROL_FIRST_RUN_SETUP=1` set
+(default off) and no human account present, an install whose UI is opened
+directly on the machine sends the browser to `/setup` (or `/setup` inside the
+dev frontend) so the first administrator is created in the UI. The create route
+is also gated by client address: the request must arrive from loopback or an
+RFC1918 private address, and a forwarded request is trusted only from the
+bundled loopback proxy (one forwarded hop, no public peer). This quickstart's
+`FARNA_CONTROL_USERS=admin:admin` seed is the equivalent scripted path and is
+what the rest of this guide signs in with. If you leave the flag off, or reach
+the API through a public client or a non-loopback proxy, create the first admin
+with `farna-control users add <email> --admin` (or the `FARNA_CONTROL_USERS`
+seed) instead.
 
 ## 3b. Start the SAQ workers (required for pipeline execution + cron)
 
