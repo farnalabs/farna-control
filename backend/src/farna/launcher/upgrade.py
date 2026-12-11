@@ -55,13 +55,20 @@ from farna.launcher.env_safety import scrub_os_environment
 from farna.launcher.initdb import _binary
 from farna.launcher.manifest import ManifestSecurityError, ReleaseManifest
 from farna.launcher.platform import binary_name
+from farna.launcher.port_holder import find_port_holder, loopback_port_is_free
 from farna.launcher.supervisor import (
     RUNTIME_FILENAME,
     HeldSystemPort,
+    ProcessIdentity,
+    _descendant_identities,
     _identity_is_current,
+    _kill_quietly,
     _lock_is_free,
+    _parent_of,
     _read_lock_holder,
+    _signal_quietly,
     held_system_port_message,
+    read_proc_starttime,
     request_stop,
     snapshot_launcher_children,
     system_worker_port,
@@ -1418,6 +1425,34 @@ _BOOT_PORT_FREE_TIMEOUT_SECONDS = 15.0
 # How long the verified stop waits for the boot child itself to be reaped
 # before the process-group kill takes over as the FALLBACK (FAR-3115).
 _BOOT_CHILD_REAP_TIMEOUT_SECONDS = 5.0
+# The MEASURED late-bind latency: canary run 48652887969 had `run_boot` report
+# success ("upgraded 0.4.8 -> 0.4.8") with the port free, then ~16s LATER PID
+# 100076 bound 127.0.0.1:8081. The supervisor spawns the SAQ system worker
+# through a shim in its OWN session, so a boot stopped while that worker was
+# still starting binds the port long after the launcher is gone. This figure is
+# defined ONCE so the settle window below can be pinned against it by a test: a
+# window shorter than the measured latency is what let the worker survive.
+_DOCUMENTED_LATE_BIND_SECONDS = 16.0
+# Margin on top of the measured latency: the reading is one sample from one
+# host, and the worker's bind also waits on its own startup work (imports, DB
+# pool, migration-head check), so the window must not sit exactly on the
+# observed number.
+_BOOT_PORT_SETTLE_MARGIN_SECONDS = 4.0
+# A single "free" reading is not proof the boot left no system worker: the port
+# must STAY free for this whole window, and a holder that appears inside it is
+# reaped (see _settle_system_worker_port). This is deliberately at least
+# _DOCUMENTED_LATE_BIND_SECONDS + _BOOT_PORT_SETTLE_MARGIN_SECONDS (20s); a
+# test (test_the_settle_window_covers_the_documented_late_bind_latency) fails a
+# future shrink.
+_BOOT_PORT_SETTLE_SECONDS = 20.0
+_BOOT_PORT_SETTLE_POLL_SECONDS = 0.2
+# A late-binding worker that appears during the settle window is reaped only
+# when the boot can PROVE it started it (snapshot membership, live descent, or
+# a data-dir reference); the signal is then SIGTERM, this bounded grace, then an
+# identity-checked SIGKILL if it survives.
+_BOOT_REAP_GRACE_SECONDS = 3.0
+# After the SIGKILL, how long to wait for the kernel to release the port.
+_BOOT_REAP_SETTLE_SECONDS = 2.0
 _RELEASES_DOWNLOAD_BASE = "https://github.com/farnalabs/farna-control/releases/download"
 _RELEASE_MANIFEST_NAME = "RELEASE_MANIFEST.json"
 _LAUNCHER_NAME = "launcher"
@@ -2315,8 +2350,14 @@ def _stop_boot_stack(process: subprocess.Popen[bytes], boot_argv: list[str]) -> 
     Finally the system worker's health port is waited on (bounded) and a
     still-held port raises :class:`UpgradeError` naming the holder - never a
     silent success over an orphan that blocks the next start.
+
+    The boot's descendant identities are snapshotted BEFORE the verified stop
+    (FAR-3095's launch-snapshot approach): the launcher's exit reparents the
+    system worker, so proving a late binder belongs to THIS boot is only
+    possible from a snapshot taken while the parent link still existed.
     """
     data_dir = _boot_data_dir(boot_argv)
+    boot_children = _boot_descendant_snapshot(process.pid) if data_dir is not None else []
     verified_stopped = data_dir is not None and _request_boot_stop(data_dir)
     if verified_stopped:
         verified_stopped = _await_boot_child_exit(process)
@@ -2324,9 +2365,27 @@ def _stop_boot_stack(process: subprocess.Popen[bytes], boot_argv: list[str]) -> 
         _terminate_boot_process_group(process)
     if data_dir is None:
         return
-    held = wait_for_system_port_free(port=system_worker_port(), timeout=_BOOT_PORT_FREE_TIMEOUT_SECONDS)
+    port = system_worker_port()
+    held = wait_for_system_port_free(port=port, timeout=_BOOT_PORT_FREE_TIMEOUT_SECONDS)
+    if held is None:
+        # The wait above proves the port is free RIGHT NOW; it cannot prove the
+        # boot's system worker will not bind it moments later (FAR-3115), so
+        # settle on it - and reap a late binder - before reporting a clean stop.
+        held = _settle_system_worker_port(port, boot_pid=process.pid, data_dir=data_dir, boot_children=boot_children)
     if held is not None:
         raise UpgradeError(_boot_teardown_port_message(held))
+
+
+def _boot_descendant_snapshot(boot_pid: int) -> list[ProcessIdentity]:
+    """The boot's live descendants with their identities, for later ownership.
+
+    ``supervisor._descendant_identities`` walks the process tree to a bounded
+    depth (launcher -> supervisor shim -> service), which is enough to capture
+    the SAQ system worker that a late bind comes from. Taken while the boot is
+    still running: once the launcher exits, the worker is reparented and its
+    descent can no longer be observed.
+    """
+    return _descendant_identities(boot_pid)
 
 
 def _request_boot_stop(data_dir: Path) -> bool:
@@ -2361,6 +2420,199 @@ def _await_boot_child_exit(process: subprocess.Popen[bytes]) -> bool:
 def _boot_teardown_port_message(held: HeldSystemPort) -> str:
     """The loud, holder-naming text for a boot teardown that left an orphan."""
     return "the post-upgrade boot was stopped, but did not release the system worker it started - nothing was left safely stopped. " + held_system_port_message(held)
+
+
+def _settle_system_worker_port(
+    port: int,
+    *,
+    boot_pid: int,
+    data_dir: Path,
+    boot_children: list[ProcessIdentity],
+    clock: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] | None = None,
+    port_is_free: Callable[[int], bool] | None = None,
+) -> HeldSystemPort | None:
+    """Confirm the boot's system-worker port STAYS free; reap a late binder.
+
+    A single free reading is what let nightly 48652887969 report a clean
+    upgrade while the system worker it had started was still booting: the
+    supervisor spawns that worker through a shim in its OWN session, so the
+    worker outlives the stopped supervisor and binds ``127.0.0.1:8081``
+    seconds later. The port must therefore stay free for a bounded settle
+    window; a holder that appears inside it is reaped only when the boot can
+    PROVE it started it (:func:`_reap_boot_system_worker`).
+
+    *boot_pid*, *data_dir* and *boot_children* are the ownership evidence: the
+    pid the boot was started as, the data dir it was told to use, and the
+    descendant snapshot taken before the verified stop. *clock*, *sleep* and
+    *port_is_free* are test seams (resolved at CALL time so the module
+    attributes stay monkeypatchable).
+
+    Returns None once the port has stayed free for the whole window, or the
+    still-held port (for the caller's loud failure) when a holder survives.
+    """
+    monotonic = clock or time.monotonic
+    wait = sleep or time.sleep
+    probe = port_is_free or loopback_port_is_free
+    deadline = monotonic() + _BOOT_PORT_SETTLE_SECONDS
+    while True:
+        if not probe(port):
+            held = _reap_boot_system_worker(port, boot_pid=boot_pid, data_dir=data_dir, boot_children=boot_children)
+            if held is not None:
+                return held
+        if monotonic() >= deadline:
+            return None
+        wait(_BOOT_PORT_SETTLE_POLL_SECONDS)
+
+
+def _reap_boot_system_worker(
+    port: int,
+    *,
+    boot_pid: int,
+    data_dir: Path,
+    boot_children: list[ProcessIdentity],
+) -> HeldSystemPort | None:
+    """Reap a late-binding system worker on *port*, but ONLY if the boot owns it.
+
+    The kill shape mirrors ``supervisor._signal_holder`` /
+    ``supervisor._escalate_holder`` (FAR-3095): the holder's start-time identity
+    token is captured BEFORE the signal, so a PID recycled between the lookup
+    and the signal is never signalled; SIGTERM gets a bounded grace and only a
+    STILL-current process is SIGKILLed.
+
+    Ownership is proven FIRST (:func:`_boot_owns_port_holder`). A port holder
+    that this boot cannot prove it started is never signalled - signalling a
+    foreign process would be a kill on somebody else's work - so it is reported
+    as held and the caller fails loudly naming it.
+
+    Returns None once the port is free, else the still-held port.
+    """
+    holder = find_port_holder(port)
+    if holder is None:
+        # Bound but unnamed: nothing can be signalled safely, so give it the
+        # bounded grace in case it frees on its own, then report it as held.
+        return None if _await_boot_port_free(port, _BOOT_REAP_GRACE_SECONDS) else HeldSystemPort(port=port, holder=None)
+    identity = ProcessIdentity(pid=holder.pid, starttime=read_proc_starttime(holder.pid))
+    if _identity_is_current(identity):
+        if not _boot_owns_port_holder(holder.pid, identity, boot_pid=boot_pid, data_dir=data_dir, boot_children=boot_children):
+            _log.warning(
+                "upgrade.boot_late_system_worker_not_owned port=%s pid=%s reason=no-ownership-proof",
+                port,
+                holder.pid,
+            )
+            return HeldSystemPort(port=port, holder=holder)
+        _log.warning("upgrade.boot_late_system_worker_reaped port=%s pid=%s signal=SIGTERM", port, holder.pid)
+        _signal_quietly(holder.pid, signal.SIGTERM)
+        if _await_boot_port_free(port, _BOOT_REAP_GRACE_SECONDS):
+            return None
+        if _identity_is_current(identity):
+            _log.warning("upgrade.boot_late_system_worker_escalated port=%s pid=%s signal=SIGKILL", port, holder.pid)
+            _kill_quietly(holder.pid)
+    if _await_boot_port_free(port, _BOOT_REAP_SETTLE_SECONDS):
+        return None
+    return HeldSystemPort(port=port, holder=find_port_holder(port) or holder)
+
+
+# How far up a holder's parent chain the descent proof walks. The boot's real
+# chain is launcher -> supervisor shim -> system worker (three hops); the extra
+# headroom costs nothing and covers a wrapper of its own.
+_BOOT_OWNERSHIP_MAX_PARENT_HOPS = 8
+_PROC_ROOT = Path("/proc")
+
+
+def _boot_owns_port_holder(
+    pid: int,
+    identity: ProcessIdentity,
+    *,
+    boot_pid: int,
+    data_dir: Path,
+    boot_children: list[ProcessIdentity],
+) -> bool:
+    """True only when *pid* is provably a process THIS boot started.
+
+    The supervisor spawns the SAQ system worker through a shim in its own
+    session, so when the worker finally binds the port its launcher is already
+    gone and its parent link has been reparented. Ownership is therefore proven
+    by the strongest available evidence, in order:
+
+    1. **Snapshot membership** (the FAR-3095 launch-snapshot approach): the
+       worker's pid+start-time identity is in the snapshot taken while the boot
+       was still alive. This is the one that survives reparenting.
+    2. **Live descent**: the holder's parent chain still reaches the boot pid.
+    3. **Data-dir reference**: the holder's command line or working directory
+       names the data dir this boot was started against.
+
+    Anything else is NOT owned: the caller leaves the process alone and the
+    teardown fails loudly naming it (never a foreign kill).
+    """
+    if _matches_snapshot(pid, identity, boot_children):
+        return True
+    if _holder_descends_from(pid, boot_pid):
+        return True
+    return _holder_references_data_dir(pid, data_dir)
+
+
+def _matches_snapshot(pid: int, identity: ProcessIdentity, snapshot: list[ProcessIdentity]) -> bool:
+    """Is *identity* one of the snapshotted descendants (pid + start time)?
+
+    A start-time token is required on BOTH sides: with it unreadable on one
+    side, a pid-only match could be a recycled PID, which is exactly the
+    guarantee the identity token exists to provide.
+    """
+    if identity.starttime is None:
+        return False
+    return any(child.pid == pid and child.starttime == identity.starttime for child in snapshot)
+
+
+def _holder_descends_from(pid: int, ancestor_pid: int) -> bool:
+    """Walk *pid*'s parent chain (bounded) looking for *ancestor_pid*."""
+    current = pid
+    for _ in range(_BOOT_OWNERSHIP_MAX_PARENT_HOPS):
+        parent = _parent_of(current)
+        if parent is None or parent <= 1:
+            return False
+        if parent == ancestor_pid:
+            return True
+        if parent == current:  # defensive: never loop on a self-parenting process
+            return False
+        current = parent
+    return False
+
+
+def _holder_references_data_dir(pid: int, data_dir: Path) -> bool:
+    """True when *pid*'s command line or working directory names *data_dir*."""
+    needles = (str(data_dir), os.path.realpath(data_dir))
+    located = _process_location_strings(pid)
+    return any(needle in value for value in located for needle in needles if needle)
+
+
+def _process_location_strings(pid: int) -> list[str]:
+    """The command line and working directory of *pid* ([] when unreadable).
+
+    Linux reads ``/proc``: the NUL-separated argv and the cwd symlink. Other
+    platforms have no equivalent here (libproc carries no argv/cwd query), so
+    the proof is unavailable and the holder stays unproven - the safe outcome,
+    since an unproven holder is never signalled.
+    """
+    if sys.platform != "linux":
+        return []
+    raw_argv = b""
+    with contextlib.suppress(OSError):
+        raw_argv = (_PROC_ROOT / str(pid) / "cmdline").read_bytes()
+    values = [part.decode("utf-8", errors="replace") for part in raw_argv.split(b"\x00") if part]
+    with contextlib.suppress(OSError):
+        values.append(str((_PROC_ROOT / str(pid) / "cwd").readlink()))
+    return values
+
+
+def _await_boot_port_free(port: int, timeout: float) -> bool:
+    """True once *port* is free, polling up to *timeout* (False at the deadline)."""
+    deadline = time.monotonic() + timeout
+    while not loopback_port_is_free(port):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(_BOOT_PORT_SETTLE_POLL_SECONDS)
+    return True
 
 
 def _terminate_boot_process_group(process: subprocess.Popen[bytes]) -> None:
