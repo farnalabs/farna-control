@@ -90,9 +90,15 @@ A single run's own pack is **run-level truth and is available on every tier,
 including Community** (FAR-2903); it is gated by the existing `audit.manage`
 permission (an org admin). A run's events are a *subsequence* of the
 organization's hash chain, so the run-scoped chain re-anchors across interleaved
-events and records them as `gaps` - it proves the exported run events were
-authored and not mutated, not that no other event was omitted (that completeness
-is the estate's guarantee).
+events and records them as `gaps`. That chain is a linkage and integrity check
+over the exported event set - event count, head hash and gap count - not a
+per-event tamper proof: because each event's hash only feeds the comparison for
+its immediate successor, a gap severs that inheritance and a gapped run chain can
+leave its first event unlinked. The tamper defence for the events is the signed
+manifest's per-file SHA-256: any change to `audit-events.ndjson` changes its
+bytes, so the `files` check fails and the pack is invalid. The chain does not
+prove that no other event was omitted (that completeness is the estate's
+guarantee).
 
 The multi-run evidence **estate** - the whole-org chain (`/export`, `/scan`),
 the compliance evidence index, long-term retention, cross-run chaining and
