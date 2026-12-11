@@ -593,11 +593,11 @@ async def _load_bound_sandbox_agent_commands(
     ``agent_id``.
     """
     agent_ids: set[uuid.UUID] = set()
-    for node in graph_json.get("nodes", []) or []:
+    for node in graph_json.get("nodes", []):
         if not isinstance(node, dict) or node.get("node_type") != "sandbox_agent":
             continue
         raw_agent_id = node.get("agent_id")
-        parsed = try_parse_uuid(raw_agent_id) if raw_agent_id is not None else None
+        parsed = try_parse_uuid(raw_agent_id)
         if parsed is not None:
             agent_ids.add(parsed)
     if not agent_ids:
@@ -3418,7 +3418,7 @@ class GraphValidator:
             # node the run will dispatch. Never mutates the caller's dict.
             if bound_agent_commands:
                 raw_agent_id = raw_node.get("agent_id")
-                parsed_agent_id = try_parse_uuid(raw_agent_id) if raw_agent_id is not None else None
+                parsed_agent_id = try_parse_uuid(raw_agent_id)
                 if parsed_agent_id is not None and parsed_agent_id in bound_agent_commands:
                     node = {**raw_node, "agent_commands": bound_agent_commands[parsed_agent_id]}
             nid = _string_or_default(node.get("id"))
