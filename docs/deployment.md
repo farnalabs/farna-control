@@ -597,11 +597,13 @@ Download it to a file and run it rather than streaming it into a shell:
 reverse proxy publishes the installer entry point serves it at a stable URL; the
 GitHub raw URL always works as a fallback. The stable URL ships in the bundled
 Caddy config (`deploy/caddy/Caddyfile`), the Fly nginx ingress
-(`deploy/fly/nginx.conf`, which fronts `control.farna.dev`) and the all-in-one
-nginx image (`deploy/nginx/all-in-one.conf`).
+(`deploy/fly/nginx.conf`, which fronts `control.farna.dev`), the all-in-one
+nginx image (`deploy/nginx/all-in-one.conf`) and the production frontend image
+(`frontend/Dockerfile.prod`, whose nginx server block is baked in with a
+`COPY <<'EOF'` heredoc).
 
 ```bash
-# Stable: the stable installer entry point (Caddy, Fly nginx or all-in-one nginx)
+# Stable: the stable installer entry point (Caddy, nginx or the production frontend image)
 curl -fsSL https://<your-domain>/install.sh -o farna-control-install.sh
 
 # Pinned: install a release selected from the release assets

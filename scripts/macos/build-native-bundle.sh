@@ -383,6 +383,14 @@ int main(int argc, char **argv) {
        and fails when a launcher sets a name Python never reads. */
     setenv("FARNA_CONTROL_SERVE_SPA", "1", 1);
     setenv("FARNA_CONTROL_FRONTEND_DIST", frontend_dist, 1);
+    /* FAR-3085/FAR-3083: the browser first-run setup flag is NOT set here, and
+       must not be. It is a default, not a lock. The launcher opts the bundle in
+       by composing FARNA_CONTROL_FIRST_RUN_SETUP=1 into the config.env it writes
+       on start (farna.launcher.config_source.compose_config). Forcing it into
+       the process environment with setenv(..., 1) would outrank BOTH a persisted
+       config.env value and the operator's own exported value, so disabling
+       /setup would be silently undone on the next boot. Letting config_source
+       derive it preserves the documented env > config.env > derived priority. */
     char final_pythonpath[12288];
     snprintf(final_pythonpath, sizeof(final_pythonpath), "%s:%s", src, site);
     setenv("PYTHONPATH", final_pythonpath, 1);
@@ -392,7 +400,8 @@ int main(int argc, char **argv) {
        guarantee. The env var below remains belt-and-braces so child processes
        inherit the same policy. putenv is deliberate: the SPA env contract gate
        scans every setenv call whose value is "1", and that shape is reserved
-       for the serving flag. */
+       for the runtime enable flag (the serving flag), never for a value that
+       carries data. */
     putenv("PYTHONDONTWRITEBYTECODE=1");
     char **child = calloc((size_t)argc + 4, sizeof(char *));
     if (!child) return 70;
@@ -470,16 +479,21 @@ PY
 # names back out of the compiled source and hold them against the registry, and
 # hold the dist value against the directory the layout block populates.
 # BEGIN spa_env_contract_gate
-LAUNCHER_SERVE_SPA_ENV="$(sed -n 's/.*setenv("\([A-Za-z_][A-Za-z0-9_]*\)", "1", 1).*/\1/p' "${BUILD_ROOT}/launcher.c")"
+# The launcher exports the single-port SPA serve flag with the literal "1" and
+# the dist directory; hold each against the registry constant Python reads.
+# (The browser first-run setup flag is deliberately NOT exported here: it is
+# composed into config.env by config_source so an operator's value can win. A
+# gate that required it here would re-introduce the hard-lock this replaces.)
+LAUNCHER_ONE_SETENV_ENVS="$(sed -n 's/.*setenv("\([A-Za-z_][A-Za-z0-9_]*\)", "1", 1).*/\1/p' "${BUILD_ROOT}/launcher.c")"
 LAUNCHER_FRONTEND_DIST_ENV="$(sed -n 's/.*setenv("\([A-Za-z_][A-Za-z0-9_]*\)", frontend_dist, 1).*/\1/p' "${BUILD_ROOT}/launcher.c")"
 LAUNCHER_FRONTEND_DIST_FORMAT="$(sed -n 's/.*snprintf(frontend_dist, sizeof(frontend_dist), "\([^"]*\)", bundle).*/\1/p' "${BUILD_ROOT}/launcher.c")"
-if [[ -z "${LAUNCHER_SERVE_SPA_ENV}" || -z "${LAUNCHER_FRONTEND_DIST_ENV}" || -z "${LAUNCHER_FRONTEND_DIST_FORMAT}" ]]; then
+if [[ -z "${LAUNCHER_ONE_SETENV_ENVS}" || -z "${LAUNCHER_FRONTEND_DIST_ENV}" || -z "${LAUNCHER_FRONTEND_DIST_FORMAT}" ]]; then
   echo "::error::could not read the SPA env contract from ${BUILD_ROOT}/launcher.c (serve flag, dist dir name or dist expression is missing)" >&2
   exit 1
 fi
 LAUNCHER_FRONTEND_DIST="${LAUNCHER_FRONTEND_DIST_FORMAT/\%s/${BUNDLE_ROOT}}"
 PYTHONPATH="${BUNDLE_ROOT}/backend/src:${BUNDLE_ROOT}/backend/.venv/lib/python3.12/site-packages" \
-  "${BUNDLE_ROOT}/backend/.venv/bin/python" -B - "${BUNDLE_ROOT}" "${LAUNCHER_SERVE_SPA_ENV}" "${LAUNCHER_FRONTEND_DIST_ENV}" "${LAUNCHER_FRONTEND_DIST}" <<'PY'
+  "${BUNDLE_ROOT}/backend/.venv/bin/python" -B - "${BUNDLE_ROOT}" "${LAUNCHER_ONE_SETENV_ENVS}" "${LAUNCHER_FRONTEND_DIST_ENV}" "${LAUNCHER_FRONTEND_DIST}" <<'PY'
 import sys
 from pathlib import Path
 
@@ -490,12 +504,15 @@ from farna.launcher.env_contract import (
 )
 
 bundle = Path(sys.argv[1])
-exported_serve = sys.argv[2]
+exported_one_flags = {line for line in sys.argv[2].splitlines() if line}
 exported_dist = sys.argv[3]
 exported_dist_dir = Path(sys.argv[4])
 errors = []
-if exported_serve != SERVE_SPA_ENV:
-    errors.append(f"launcher exports {exported_serve!r} but the API reads {SERVE_SPA_ENV!r}")
+# Each required name must be present in the C source, in BOTH directions:
+# renaming the C spelling drops the name from this set, and renaming the Python
+# constant makes the new spelling absent from it.
+if SERVE_SPA_ENV not in exported_one_flags:
+    errors.append(f'launcher does not set {SERVE_SPA_ENV!r} to "1" (it sets {sorted(exported_one_flags)})')
 if exported_dist != FRONTEND_DIST_ENV:
     errors.append(f"launcher exports {exported_dist!r} but the API reads {FRONTEND_DIST_ENV!r}")
 if exported_dist_dir != bundle / "frontend-dist":
@@ -506,12 +523,13 @@ if errors:
     raise SystemExit(1)
 # The reader must resolve exactly what this launcher exports; there is one
 # namespace, so a drifted export name cannot silently strand the SPA.
-source = {exported_serve: "1", exported_dist: str(exported_dist_dir)}
+source = {name: "1" for name in exported_one_flags}
+source[exported_dist] = str(exported_dist_dir)
 resolved_dist = Path(read_env(source, FRONTEND_DIST_ENV))
 if resolved_dist != exported_dist_dir:
     print(f"::error::read_env({FRONTEND_DIST_ENV!r}) returned {resolved_dist}, not the exported {exported_dist_dir}", file=sys.stderr)
     raise SystemExit(1)
-print(f"spa env contract: serve={SERVE_SPA_ENV} dist={FRONTEND_DIST_ENV} dir={resolved_dist}")
+print(f"spa env contract: one-flags={sorted(exported_one_flags)} dist={FRONTEND_DIST_ENV} dir={resolved_dist}")
 PY
 # END spa_env_contract_gate
 

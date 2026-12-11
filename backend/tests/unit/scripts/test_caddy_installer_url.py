@@ -5,10 +5,12 @@ deployment, and every shipped nginx surface publishes the same entry point:
 ``deploy/fly/nginx.conf`` (the Fly ingress behind ``control.farna.dev``),
 ``deploy/nginx/all-in-one.conf`` (the self-hosted all-in-one image),
 ``deploy/nginx/default.conf`` (the reference include read by the RC fuzz schema
-filter) and the Helm frontend configmap
+filter), the Helm frontend configmap
 (``deploy/helm/farna-control/templates/frontend-nginx-configmap.yaml``, whose
-embedded ``default.conf`` is a YAML block scalar). These checks read the *real*
-config files and pin the things that make the advertised URL trustworthy:
+embedded ``default.conf`` is a YAML block scalar) and the production frontend
+image (``frontend/Dockerfile.prod``, whose server block is written with a
+``COPY <<'EOF'`` heredoc rather than a standalone file). These checks read the
+*real* config files and pin the things that make the advertised URL trustworthy:
 
 * an exact-path ``/install.sh`` handler that redirects to the checked-in
   ``scripts/install.sh`` on the default branch, plus a ``?version=<X.Y.Z>`` form
@@ -62,8 +64,18 @@ _NGINX_CONFIGS = (_FLY_NGINX, _ALLINONE_NGINX, _DEFAULT_NGINX)
 #: point.
 _HELM_CONFIGMAP = _REPO_ROOT / "deploy" / "helm" / "farna-control" / "templates" / "frontend-nginx-configmap.yaml"
 
+#: The production frontend image embeds its nginx server block as a
+#: ``COPY <<'EOF' /etc/nginx/conf.d/default.conf`` heredoc rather than a
+#: standalone file, so it is a shipped ingress surface in its own right. Its
+#: route set is smaller than the reference includes (no ``/healthz``,
+#: ``/.well-known/``, ``/ws``, ``/mcp``, ``robots.txt`` or static-extension
+#: regex), so it is shape-checked by
+#: ``test_prod_dockerfile_installer_location_is_exact_match`` and carried by the
+#: redirect and pinned-target parametrisations below.
+_PROD_DOCKERFILE = _REPO_ROOT / "frontend" / "Dockerfile.prod"
+
 #: Every nginx surface that must publish the installer entry point.
-_NGINX_INSTALLER_CONFIGS = (*_NGINX_CONFIGS, _HELM_CONFIGMAP)
+_NGINX_INSTALLER_CONFIGS = (*_NGINX_CONFIGS, _HELM_CONFIGMAP, _PROD_DOCKERFILE)
 
 #: Matches the exact-match location opening at ANY indentation, so one helper
 #: reads both the standalone .conf includes and the indented Helm configmap.
@@ -293,7 +305,46 @@ def test_helm_configmap_installer_location_is_exact_match() -> None:
         assert protected in text, f"the Helm configmap lost protected location {protected!r}"
 
 
-@pytest.mark.parametrize("config", _NGINX_INSTALLER_CONFIGS, ids=["fly-nginx", "all-in-one-nginx", "default-nginx", "helm-configmap"])
+def test_prod_dockerfile_installer_location_is_exact_match() -> None:
+    """The production Dockerfile's heredoc server block publishes the same entry point.
+
+    ``frontend/Dockerfile.prod`` writes its nginx config with
+    ``COPY <<'EOF' /etc/nginx/conf.d/default.conf`` instead of a standalone
+    file, so the installer block lives inside that heredoc. Its route set is
+    smaller than the reference includes (no ``/healthz``, ``/.well-known/``,
+    ``/ws``, ``/mcp``, ``robots.txt`` or static-extension regex), so only the
+    locations it actually declares are asserted still present - the exact-match
+    installer must neither shadow nor be shadowed by them.
+    """
+    text = _read(_PROD_DOCKERFILE)
+
+    # The block must live inside the heredoc that becomes default.conf, so the
+    # shipped image really publishes it rather than a comment mentioning it.
+    heredoc_start = text.index("COPY <<'EOF' /etc/nginx/conf.d/default.conf")
+    heredoc_end = text.index("\nEOF\n", heredoc_start)
+    assert heredoc_start < text.index("location = /install.sh {") < heredoc_end
+
+    assert len(_NGINX_INSTALLER_OPENING.findall(text)) == 1
+    # No prefix or regex form, which would behave differently from an exact match.
+    assert "location /install.sh" not in text
+    assert "location ~ /install.sh" not in text
+    assert "location ^~ /install.sh" not in text
+
+    # Every protected upstream the exact match must leave untouched is still declared.
+    protected_locations = (
+        "location /api/",
+        "location = /runtime-config.js",
+        "\n    location / {",
+    )
+    for protected in protected_locations:
+        assert protected in text, f"{_PROD_DOCKERFILE} lost protected location {protected!r}"
+
+
+@pytest.mark.parametrize(
+    "config",
+    _NGINX_INSTALLER_CONFIGS,
+    ids=["fly-nginx", "all-in-one-nginx", "default-nginx", "helm-configmap", "prod-dockerfile"],
+)
 def test_nginx_installer_redirects_and_refuses_bad_version(config: Path) -> None:
     """Stable and pinned forms redirect to scripts/install.sh; a bad version is refused."""
     block = _nginx_installer_block(config)
@@ -317,7 +368,11 @@ def test_nginx_installer_redirects_and_refuses_bad_version(config: Path) -> None
     assert re.fullmatch(version_pattern, "") is None
 
 
-@pytest.mark.parametrize("config", _NGINX_INSTALLER_CONFIGS, ids=["fly-nginx", "all-in-one-nginx", "default-nginx", "helm-configmap"])
+@pytest.mark.parametrize(
+    "config",
+    _NGINX_INSTALLER_CONFIGS,
+    ids=["fly-nginx", "all-in-one-nginx", "default-nginx", "helm-configmap", "prod-dockerfile"],
+)
 def test_nginx_pinned_target_uses_the_bundle_tag_prefix(config: Path) -> None:
     """The nginx redirect uses the same bundle-v<version> tag the release pipeline creates."""
     block = _nginx_installer_block(config)
