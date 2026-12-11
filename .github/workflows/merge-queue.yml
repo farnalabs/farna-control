@@ -708,7 +708,11 @@ jobs:
             else
               echo "train-state download attempt $ATTEMPT returned non-zero."
             fi
-            for cand in "$DL_DIR/train_state.json" "$DL_DIR/train-state/train_state.json" "/tmp/train_state.json"; do
+            # Only accept a file the download itself produced. Never probe the
+            # cp destination /tmp/train_state.json: a stale pre-existing file
+            # would be "read", then `cp "$cand" /tmp/train_state.json` would be
+            # a self-copy that fails under `set -e`.
+            for cand in "$DL_DIR/train_state.json" "$DL_DIR/train-state/train_state.json"; do
               if [ -f "$cand" ]; then
                 SRC="$cand"
                 break
@@ -813,6 +817,24 @@ jobs:
             # silent no-op (the class the workflow-noop gate exists to catch).
             EXCLUDED=$(jq -r '(.excluded_prs // []) | map(.number) | join(" ")' /tmp/train_state.json 2>/dev/null || echo "")
             if [ -z "$EXCLUDED" ]; then
+              # FAR-3065: a train-state READ failure is NOT evidence that the
+              # build produced no branch. `Download train state` sets
+              # state_present=false when it could not read the artifact (and
+              # only warns-and-continues off the merge path); when the state is
+              # unreadable the no-branch conclusion is unknowable, so name the
+              # READ failure instead of blaming the build.
+              if [ "${state_present:-}" = "false" ] || [ ! -f /tmp/train_state.json ]; then
+                echo "::error::could NOT read the train state, so it is unknowable whether the build produced a branch. This is a train-state READ failure, NOT evidence that the build produced no branch. Refusing to merge (fail CLOSED)."
+                cat /tmp/train_state_download.stderr 2>/dev/null || true
+                {
+                  echo "## Merge train: FAILED - could NOT read the train state"
+                  echo ""
+                  echo "The \`train-state\` artifact could not be read, so whether the"
+                  echo "build produced a branch is unknown. This is a **train-state READ"
+                  echo "failure** - NOT evidence that the build produced no branch."
+                } >> "$GITHUB_STEP_SUMMARY"
+                exit 1
+              fi
               echo "::error::build succeeded but should_validate is not 'true', and train-state records no merged, excluded or no-change PR - the build produced no branch for an unknown reason (fail CLOSED)."
               {
                 echo "## Merge train: FAILED - build produced no branch"

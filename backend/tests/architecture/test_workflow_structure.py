@@ -1383,6 +1383,126 @@ def test_no_change_pr_is_closed_as_landed_not_livelocked() -> None:
     assert not violations, "merge-queue.yml livelocks on a PR whose content is already on main (PR #3851):\n" + "\n".join(violations)
 
 
+# --- FAR-3065: a train-state READ failure fails CLOSED and is never blamed on
+# the base or the composition --------------------------------------------------
+#
+# The "Download train state" step used to turn ANY download failure into a bare
+# ::warning:: and continue, discarding the command's stderr. The real cause was
+# then unknowable and later steps misdiagnosed it: the stale-train guard's
+# missing-state branch exited 0, and the tree-proof / merge steps blamed "main
+# moved" or a composition mismatch. On the merge path (build AND validate both
+# succeeded) the train state is a hard prerequisite - an unreadable artifact is
+# a READ failure that must abort the train, not evidence about the base or the
+# composition. These tests pin the fail-closed exit AND the wording so a revert
+# of either is caught HERE, not by a production incident.
+
+DOWNLOAD_TRAIN_STATE_STEP_NAME = "Download train state"
+
+#: The exact missing-state opener shared by the merge-job guards. The stale-train
+#: guard's branch is the one FAR-3065 changed from exit 0 to exit 1.
+MISSING_TRAIN_STATE_OPENER = "if [ ! -f /tmp/train_state.json ]; then"
+
+
+def _first_if_body(run: str, opener: str) -> str:
+    """The body of the FIRST ``opener`` block, up to its closing ``fi``.
+
+    Indentation-agnostic (the step body is nested under ``run: |``): it ends at
+    the first line whose trimmed content is exactly ``fi``. Callers only use it
+    on a branch with no nested ``if`` (the stale-train missing-state branch).
+    """
+    start = run.find(opener)
+    if start == -1:
+        return ""
+    body: list[str] = []
+    for line in run[start + len(opener) :].splitlines():
+        if line.strip() == "fi":
+            break
+        body.append(line)
+    return "\n".join(body)
+
+
+def test_train_state_read_failure_fails_closed_and_is_not_misdiagnosed() -> None:
+    """A train-state READ failure must abort the merge path and say so.
+
+    FAR-3065: the download step silently warned and continued on any failure, so
+    the cause was unknowable and downstream steps blamed the base / composition.
+    Three invariants pin the fix (each fails against the pre-change workflow):
+    the download step exits non-zero on the merge path, the stale-train guard's
+    missing-state branch exits 1 (not the old 0), and both name a READ failure
+    rather than a moved ``main`` or a composition mismatch.
+    """
+    steps = _merge_job_steps()
+    download = _merge_step_named(steps, DOWNLOAD_TRAIN_STATE_STEP_NAME)
+    run = download.get("run") or ""
+    violations: list[str] = []
+
+    # The download step must record and name the read-failure state it reports onward.
+    if "state_present=false" not in run:
+        violations.append(f"  {DOWNLOAD_TRAIN_STATE_STEP_NAME!r}: does not record state_present=false when the state cannot be read")
+    if "could NOT read the train state" not in run:
+        violations.append(f"  {DOWNLOAD_TRAIN_STATE_STEP_NAME!r}: does not say the train state could NOT be read")
+
+    # Fail CLOSED on the merge path: an exit 1 gated on build+validate success.
+    gate = run.find("needs.build.result")
+    exit_one = run.find("exit 1", gate) if gate != -1 else -1
+    if gate == -1:
+        violations.append(f"  {DOWNLOAD_TRAIN_STATE_STEP_NAME!r}: has no merge-path (needs.build.result) gate")
+    elif exit_one == -1:
+        violations.append(f"  {DOWNLOAD_TRAIN_STATE_STEP_NAME!r}: does NOT exit non-zero after the build+validate gate - a failed train-state read silently continues on the merge path")
+    else:
+        gate_block = run[gate:exit_one]
+        if "needs.validate.result" not in gate_block or "success" not in gate_block:
+            violations.append(f"  {DOWNLOAD_TRAIN_STATE_STEP_NAME!r}: the exit is not gated on BOTH build and validate succeeding")
+        warn = run.find("did not both succeed", gate)
+        if warn != -1 and warn < exit_one:
+            violations.append(f"  {DOWNLOAD_TRAIN_STATE_STEP_NAME!r}: warns-and-continues BEFORE the merge-path abort")
+
+    # The stale-train guard's missing-state branch must fail CLOSED and never
+    # claim the base moved or the composition failed.
+    stale_run = _merge_step_named(steps, STALE_TRAIN_STEP_NAME).get("run") or ""
+    branch = _first_if_body(stale_run, MISSING_TRAIN_STATE_OPENER)
+    if not branch:
+        violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: no `{MISSING_TRAIN_STATE_OPENER}` missing-state branch")
+    else:
+        if "exit 1" not in branch:
+            violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: the missing-state branch does not exit non-zero")
+        if "exit 0" in branch:
+            violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: the missing-state branch exits 0 - a missing train state must fail CLOSED")
+        if "could NOT read the train state" not in branch:
+            violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: the missing-state branch does not say the train state could NOT be read")
+        if "main moved" in branch:
+            violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: the missing-state branch claims `main moved` - a missing state is a READ failure, not a moved base")
+        if "composition" in branch.lower():
+            violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: the missing-state branch blames the composition - a missing state is a READ failure")
+
+    assert not violations, "a train-state read failure can fail open or be misdiagnosed as a moved base/composition (FAR-3065):\n" + "\n".join(violations)
+
+
+def test_no_changes_path_names_a_train_state_read_failure() -> None:
+    """The no-validation path must not blame the build for a train-state READ failure.
+
+    FAR-3065: off the merge path the download step only warns and continues, so
+    the no_changes step saw an empty train state and reported "the build produced
+    no branch for an unknown reason" - blaming the build for a READ failure. It
+    must consult the read-failure signal (state_present / a missing state file)
+    and report the READ failure instead.
+    """
+    step = _merge_step_named(_merge_job_steps(), NO_CHANGES_STEP_NAME)
+    run = step.get("run") or ""
+    violations: list[str] = []
+    if "state_present" not in run:
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: does not consult the state_present read-failure signal")
+    read_failure = run.find("could NOT read the train state")
+    if read_failure == -1:
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: never reports a train-state READ failure")
+    no_branch = run.find("the build produced no branch for an unknown reason")
+    if no_branch == -1:
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: lost the genuine unknown-no-branch message")
+    if read_failure != -1 and no_branch != -1 and read_failure > no_branch:
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: the train-state READ failure is reported after (only as) the build-produced-no-branch message")
+    assert not violations, "the no_changes path misdiagnoses a train-state read failure as a build failure (FAR-3065):\n" + "\n".join(violations)
+
+
 def test_merge_queue_chains_the_next_batch_run() -> None:
     """A landed batch with another eligible PR waiting chains the next run.
 
