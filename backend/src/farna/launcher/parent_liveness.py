@@ -75,7 +75,6 @@ import contextlib
 import ctypes
 import logging
 import os
-import signal
 import sys
 import time
 from collections.abc import Callable, Mapping
@@ -84,6 +83,7 @@ from farna.launcher import env_contract
 
 __all__ = [
     "DEFAULT_POLL_SECONDS",
+    "DEFAULT_SIGNAL_NUMBER",
     "arm_parent_death_signal_or_exit",
     "parent_is_alive",
     "set_parent_death_signal",
@@ -94,6 +94,19 @@ __all__ = [
 
 #: ``PR_SET_PDEATHSIG`` prctl option number (Linux ``<sys/prctl.h>``).
 PR_SET_PDEATHSIG = 1
+
+#: The signal used to arm the kernel parent-death guard and to SIGKILL a child's
+#: private process group. It is a module CONSTANT, not ``signal.SIGKILL`` evaluated
+#: in a default argument, because Windows has no ``signal.SIGKILL``: FAR-3115 wrote
+#: ``signal.SIGKILL`` into three default-argument expressions, which Python
+#: evaluates at import, so ``farna.launcher.parent_liveness`` (and every module
+#: importing it — ``farna.api.main``, ``farna.core.saq_worker``,
+#: ``farna.launcher.supervisor``) failed to import on Windows. ``9`` is ``SIGKILL``
+#: on every supported POSIX platform (Linux and macOS). On Windows this value is
+#: NEVER sent: every Windows code path below returns False before it can reach
+#: ``prctl`` or ``killpg`` (see each function's docstring), so no parent-death
+#: protection is claimed where none exists.
+DEFAULT_SIGNAL_NUMBER = 9
 
 _log = logging.getLogger(__name__)
 
@@ -140,7 +153,7 @@ def parent_is_alive(expected_ppid: int) -> bool:
     return True
 
 
-def set_parent_death_signal(signal_number: int = int(signal.SIGKILL)) -> bool:
+def set_parent_death_signal(signal_number: int = DEFAULT_SIGNAL_NUMBER) -> bool:
     """Set ``PR_SET_PDEATHSIG`` on the current process (Linux only; never raises).
 
     The kernel backstop for a SIGKILLed parent: the kernel signals this process
@@ -150,6 +163,11 @@ def set_parent_death_signal(signal_number: int = int(signal.SIGKILL)) -> bool:
     symbol reports False so the caller falls back to the watcher rather than
     failing startup. Returning False is never an error at a call site: it means
     "the kernel guard was not available", which the portable watcher covers.
+
+    Windows (and macOS) semantics are explicit: this returns False immediately
+    WITHOUT touching libc, because the kernel facility does not exist there. It is
+    a documented no-op, not a silent success — callers see False and understand the
+    guard is not armed.
     """
     if not sys.platform.startswith("linux"):
         return False
@@ -187,7 +205,7 @@ def supervised_parent_from_env(environ: Mapping[str, str] | None = None) -> int 
     return value
 
 
-def arm_parent_death_signal_or_exit(expected_parent: int | None, signal_number: int = int(signal.SIGKILL)) -> bool:
+def arm_parent_death_signal_or_exit(expected_parent: int | None, signal_number: int = DEFAULT_SIGNAL_NUMBER) -> bool:
     """Arm the parent-death signal for a child the supervisor explicitly spawned.
 
     Supervision is DECLARED, never inferred. The supervisor writes
@@ -208,6 +226,11 @@ def arm_parent_death_signal_or_exit(expected_parent: int | None, signal_number: 
     Returns whether the kernel guard was armed (Linux); False is never an error
     a caller should branch on, because :func:`watch_parent` is the portable
     guard.
+
+    Windows (and macOS) semantics are explicit: :func:`set_parent_death_signal`
+    returns False there, so this arms nothing, never exits, and returns False. It
+    is a documented no-op — the process is NOT claimed to have parent-death
+    protection on a platform that does not provide it.
     """
     if expected_parent is None:
         return False
@@ -217,7 +240,7 @@ def arm_parent_death_signal_or_exit(expected_parent: int | None, signal_number: 
     return armed
 
 
-def terminate_own_process_group(*, signal_number: int = signal.SIGKILL) -> bool:
+def terminate_own_process_group(*, signal_number: int = DEFAULT_SIGNAL_NUMBER) -> bool:
     """SIGKILL this process's group (service + descendants), if we own it.
 
     A group signal is only safe when the group is private to this child, which
@@ -230,6 +253,10 @@ def terminate_own_process_group(*, signal_number: int = signal.SIGKILL) -> bool:
     SIGKILL is deliberate: the supervisor is already gone, so there is nobody
     left to coordinate a graceful drain, and the bound on an orphan's lifetime
     is contractual. Returns True when the group was signalled.
+
+    Windows semantics are explicit: ``os.getsid``/``os.killpg`` do not exist
+    there, so this returns False (not signalled) WITHOUT reaching ``killpg``. It
+    is a documented refusal, not a silent "terminated" claim.
     """
     if not hasattr(os, "getsid"):
         return False
