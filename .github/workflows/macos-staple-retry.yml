@@ -1333,8 +1333,12 @@ jobs:
   # FAR-2579: refresh the signed apt repository (apt-repo.yml) for the release
   # this run published after a held staple. A release created with the workflow's
   # GITHUB_TOKEN raises no `release` event for other workflows, so apt-repo.yml
-  # is dispatched explicitly. Non-fatal by design: the release is already
-  # published, and apt-repo.yml rebuilds the WHOLE index on any later run.
+  # is dispatched explicitly. Fail closed (FAR-3128): apt-repo.yml has no
+  # scheduled backstop, and the 3-hourly cron of THIS workflow runs with
+  # publish_release=false so it never re-dispatches apt. A failed dispatch here
+  # therefore leaves the apt index stale until a human notices. The release
+  # itself stays published, so failing this job is the loud signal, and a manual
+  # `gh workflow run apt-repo.yml` repairs it.
   # ---------------------------------------------------------------------------
   dispatch-apt-repo:
     name: Dispatch the apt repository refresh
@@ -1354,11 +1358,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          VERSION: ${{ needs.resolve-target.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
           # `continue-on-error` is banned by .semgrep/continue-on-error-in-ci.yaml;
-          # retry, then report a non-fatal outcome explicitly.
+          # retry, then fail the job so a stale apt index is loud, not silent.
           for attempt in 1 2 3; do
             if gh workflow run apt-repo.yml --repo "$REPO" --ref main; then
               echo "Dispatched apt-repo.yml (attempt ${attempt})."
@@ -1369,8 +1374,8 @@ jobs:
               sleep 10
             fi
           done
-          echo "::warning::Could not dispatch apt-repo.yml after 3 attempts - the release is unaffected; run apt-repo.yml by hand to publish it to apt.farna.dev."
-          exit 0
+          echo "::error::Could not dispatch apt-repo.yml for v${VERSION} after 3 attempts - the apt index at apt.farna.dev is now stale and has no scheduled backstop; repair it by hand with: gh workflow run apt-repo.yml --repo ${REPO} --ref main"
+          exit 1
 
   # ---------------------------------------------------------------------------
   # Re-arm a held publication whose ticket has not propagated yet (FAR-2573)
