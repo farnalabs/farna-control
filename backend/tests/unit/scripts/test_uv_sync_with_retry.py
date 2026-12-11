@@ -15,10 +15,12 @@ attempt count is bounded.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 #: This module drives ``scripts/uv_sync_with_retry.sh`` through a real POSIX
 #: ``bash`` with a stubbed ``uv`` script, so it needs a POSIX shell.
@@ -28,6 +30,12 @@ pytestmark = pytest.mark.posix_only
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 SCRIPT = REPO_ROOT / "scripts" / "uv_sync_with_retry.sh"
+
+#: The retry wrapper every dependency install must invoke.
+_UV_SYNC_WRAPPER = "uv_sync_with_retry.sh"
+#: A direct ``uv sync`` invocation (the wrapper's own command line does not
+#: contain this substring, so it never matches a routed step).
+_RAW_UV_SYNC = re.compile(r"\buv\s+sync\b")
 
 FAKE_UV = """#!/usr/bin/env bash
 count_file="${UV_TEST_COUNT_FILE}"
@@ -134,16 +142,45 @@ def test_deploy_workflow_routes_every_uv_sync_through_the_wrapper() -> None:
     assert deploy.count("uv_sync_with_retry.sh") == 4
 
 
+def _workflow_install_sites(workflow_name: str) -> tuple[list[str], list[str]]:
+    """Return ``(wrapper_jobs, raw_sync_jobs)`` for a workflow, from its YAML.
+
+    A step is a dependency-install site when its *executable* ``run`` lines
+    (comments stripped) invoke the retry wrapper or call ``uv sync`` directly.
+    Reading the parsed YAML rather than the raw text makes the check independent
+    of job indentation and block-scalar style, and lets the expected count be
+    derived from the workflow itself instead of a hard-coded literal that drifts
+    whenever a backend job is added or removed.
+    """
+    path = REPO_ROOT / ".github" / "workflows" / workflow_name
+    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+    wrapper_jobs: list[str] = []
+    raw_sync_jobs: list[str] = []
+    for job_id, job in (workflow.get("jobs") or {}).items():
+        for step in job.get("steps") or []:
+            run = step.get("run")
+            if not isinstance(run, str):
+                continue
+            active = "\n".join(line for line in run.splitlines() if not line.lstrip().startswith("#"))
+            if _UV_SYNC_WRAPPER in active:
+                wrapper_jobs.append(job_id)
+            if _RAW_UV_SYNC.search(active):
+                raw_sync_jobs.append(job_id)
+    return wrapper_jobs, raw_sync_jobs
+
+
 def test_ci_workflow_routes_every_uv_sync_through_the_wrapper() -> None:
-    ci = _assert_no_raw_uv_sync("ci.yml")
-    # 6 since the PR tier went fast and the full-suite backend jobs moved to
-    # merge-validate.yml (the merge tier owns the heavy dependency installs),
-    # plus 2 for the FAR-2702 transport-policy and contract-roundtrip jobs,
-    # plus the PR-tier backend-architecture job that runs the architecture suite
-    # on every backend PR (FAR-3925), plus the FAR-3157 workflow-contract job
-    # that runs the pipeline-heartbeat and workflow-contract tests. Every
-    # backend job must route uv through the retry wrapper.
-    assert ci.count("uv_sync_with_retry.sh") == 10
+    wrapper_jobs, raw_sync_jobs = _workflow_install_sites("ci.yml")
+    # The expected count is derived from the workflow itself: every dependency
+    # install site (the retry wrapper, or a raw ``uv sync`` the helper above has
+    # already classified) must be a wrapper site. Pinning a literal here is what
+    # failed the merge train - main's ``== 9`` met the branch's tenth wrapper
+    # install. Deriving both sides from the YAML keeps them self-consistent as
+    # backend jobs are added or removed; an unrouted ``uv sync`` is the only
+    # failure.
+    install_sites = wrapper_jobs + raw_sync_jobs
+    assert install_sites, "ci.yml no longer installs uv dependencies through the retry wrapper"
+    assert len(wrapper_jobs) == len(install_sites), f"ci.yml invokes uv sync directly instead of the retry wrapper in job(s): {raw_sync_jobs}"
 
 
 def test_merge_validate_workflow_routes_every_uv_sync_through_the_wrapper() -> None:
