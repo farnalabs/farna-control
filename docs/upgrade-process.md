@@ -538,6 +538,45 @@ Editing a shipped migration remains forbidden by the migration guide.
 `workflow_dispatch` inputs `base` and `head` re-check a historical pair, for
 example `base=bundle-v0.3.328 head=bundle-v0.3.329`.
 
+### Released versions with an upgrade stop
+
+The migration gate also classifies every consecutive published release pair, not
+only a pull request's additions. Some older releases were shipped before the
+expand/contract rule existed, so their migrations are not expand-only. Those
+releases are listed below and must not be skipped: a plain rolling upgrade
+across one can pass through a schema the previous release cannot serve, or
+through a migration that locks writes while it builds an index or validates a
+constraint.
+
+Upgrade to a listed release directly only from its **Minimum upgrade from**
+version. To cross more than one stop, install each listed release in the path in
+order. For example, `v0.3.328` to `v0.4.0` is not a direct upgrade; the report
+command prints the full ordered path.
+
+<!-- schema-release-stops:begin -->
+| Target release | Migration | Kind | Minimum upgrade from |
+|---|---|---|---|
+| v0.3.328 | `0355_drop_library_sync_state` | drop-table | v0.3.325 |
+| v0.3.329 | `0359_registry_sourced_drop_index` | drop-index, column-rename | v0.3.328 |
+| v0.3.330 | `0362_rename_legacy_db_objects` | rename | v0.3.329 |
+| v0.3.330 | `0364_rewrite_legacy_persisted_values` | constraint-replacement | v0.3.329 |
+| v0.3.330 | `0365_runs_family_owner_team` | blocking-index, blocking-constraint | v0.3.329 |
+| v0.3.330 | `0366_onboarding_progress_rls_setting` | policy-replacement | v0.3.329 |
+| v0.3.330 | `0367_scoped_bootstrap_pre_auth_policies` | policy-replacement | v0.3.329 |
+| v0.3.331 | `0368_invitations_quarantine_rls` | policy-replacement | v0.3.330 |
+| v0.3.332 | `0369_pipeline_family_owner_team` | blocking-index, blocking-constraint | v0.3.331 |
+| v0.3.335 | `0372_collection_install_owner_team` | blocking-index, blocking-constraint | v0.3.334 |
+| v0.4.0 | `0375_eval_collection_pins` | constraint-replacement, blocking-constraint | v0.3.335 |
+<!-- schema-release-stops:end -->
+
+The record is generated from the git release tags by
+`scripts/generate_schema_release_stops.py`, is importable without a database from
+`farna.schema_release.record`, and can be queried with:
+
+```bash
+uv run --project backend python -m farna.schema_release.report --current v0.3.328 --target v0.4.0
+```
+
 ### The legacy `owner` org role on an upgraded database
 
 Current releases have no `owner` org role: the CHECK constraint on
