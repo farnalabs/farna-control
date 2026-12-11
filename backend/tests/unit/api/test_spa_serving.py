@@ -27,6 +27,7 @@ from starlette.testclient import TestClient
 from farna.api import main as main_module
 from farna.api.exception_handlers import http_exception_handler
 from farna.api.main import _init_once_mount_spa
+from farna.api.models.problem import ProblemDetail, ProblemType
 from farna.launcher import env_contract
 from tests.helpers.env_prefixes import retired_env_name
 
@@ -148,7 +149,9 @@ def test_unmatched_api_path_is_a_json_404_not_the_spa_shell(tmp_path: Path, path
     assert response.status_code == 404
     assert response.headers["content-type"].startswith("application/json")
     body = response.json()
-    assert body["type"] == "urn:problem:modulo:not_found"
+    expected_type = ProblemDetail.from_type(ProblemType.NOT_FOUND, "not found").type
+    assert body["type"] == expected_type
+    assert body["type"].endswith(":not_found")
     assert body["status"] == 404
     assert "SPA-SHELLO" not in response.text
 
