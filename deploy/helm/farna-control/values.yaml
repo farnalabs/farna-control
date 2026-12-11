@@ -266,6 +266,27 @@ backend:
     timeoutSeconds: 5
     failureThreshold: 3
 
+  # -- First admin (FAR-3082) ----------------------------------------------
+  # The first account is seeded from FARNA_CONTROL_USERS. On Kubernetes the
+  # credential belongs in the customer's secret manager, never a browser setup
+  # screen and never a plaintext value in the pod spec. Browser first-run setup
+  # is closed on this path (FARNA_CONTROL_FIRST_RUN_SETUP=false).
+  #
+  # PREFER existingSecret: point it at a Secret you already manage (External
+  # Secrets, Vault, SOPS, sealed-secrets). The chart references the key with a
+  # secretKeyRef and never renders the value. `users` renders "email:password"
+  # into the CHART'S OWN Secret ONLY when no existingSecret is set. A plaintext
+  # password is bcrypt-hashed at seed time; a $2b$ bcrypt hash is also accepted.
+  # If both existingSecret and users are empty the chart fails at render.
+  admin:
+    # Name of a Kubernetes Secret holding the admin credential. Preferred path.
+    existingSecret: ""
+    # Key inside that Secret whose value is the FARNA_CONTROL_USERS list.
+    existingSecretKey: FARNA_CONTROL_USERS
+    # "email:password" (or "email:$2b$12$bcrypt-hash") rendered into the chart's
+    # own Secret. Only used when existingSecret is empty.
+    users: ""
+
   env: {}
   # Additional environment variables (key: value).
   # Example:

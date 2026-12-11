@@ -59,6 +59,10 @@ SERVE_SPA_ENV: Final = "FARNA_CONTROL_SERVE_SPA"
 FRONTEND_DIST_ENV: Final = "FARNA_CONTROL_FRONTEND_DIST"
 #: The ``farna_control_system`` role URL used by cross-org system crons.
 SYSTEM_DATABASE_URL_ENV: Final = "FARNA_CONTROL_SYSTEM_DATABASE_URL"
+#: Explicit opt-in for the browser first-run setup route (FAR-3080). The native
+#: bundle launchers and the API settings must agree on this one spelling: the
+#: launcher sets it and the settings field reads it as its validation alias.
+FIRST_RUN_SETUP_ENV: Final = "FARNA_CONTROL_FIRST_RUN_SETUP"
 #: Comma-separated LAN hostnames the Host/Origin allowlist accepts when the API
 #: serves the SPA itself.
 LAN_ORIGINS_ENV: Final = "FARNA_CONTROL_LAN_ORIGINS"
