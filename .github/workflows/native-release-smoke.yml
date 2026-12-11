@@ -274,6 +274,25 @@ jobs:
           echo "DATA_DIR=${data_dir}" >> "$GITHUB_ENV"
           farna-control status
 
+      - name: Assert the fresh-install setup screen is advertised
+        run: |
+          set -euo pipefail
+          # The bundled native launcher opts the browser setup screen in by
+          # composing FARNA_CONTROL_FIRST_RUN_SETUP=1 into the config it writes
+          # (FAR-3080/FAR-3082), so a fresh install with no human account and a
+          # loopback client must advertise it. Asserted BEFORE the admin is
+          # seeded below, because seeding one flips requires_setup to false.
+          if ! setup_code="$(curl -s -o "${RUNNER_TEMP}/setup-status.json" -w '%{http_code}' "${BASE}/api/v1/setup/status")"; then
+            echo "::error::GET /api/v1/setup/status request failed"; exit 1
+          fi
+          echo "setup/status -> ${setup_code}: $(cat "${RUNNER_TEMP}/setup-status.json")"
+          [ "${setup_code}" = "200" ] || { echo "::error::GET /api/v1/setup/status returned ${setup_code} (expected 200)"; exit 1; }
+          requires_setup="$(jq -r '.requires_setup' "${RUNNER_TEMP}/setup-status.json")"
+          setup_allowed="$(jq -r '.setup_allowed' "${RUNNER_TEMP}/setup-status.json")"
+          [ "${requires_setup}" = "true" ] || { echo "::error::requires_setup is ${requires_setup}, expected true on a fresh install"; exit 1; }
+          [ "${setup_allowed}" = "true" ] || { echo "::error::setup_allowed is ${setup_allowed}, expected true for the local client with the bundled first-run flag on"; exit 1; }
+          echo "first-run setup advertised: requires_setup=true setup_allowed=true"
+
       - name: Seed the admin user
         env:
           ADMIN_PASSWORD: ${{ secrets.SMOKE_ADMIN_PASSWORD }}
@@ -878,6 +897,25 @@ jobs:
           fi
           echo "DATA_DIR=${data_dir}" >> "$GITHUB_ENV"
           farna-control status
+
+      - name: Assert the fresh-install setup screen is advertised
+        if: steps.gate.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          # Same fresh-install contract as the release-smoke job: the native
+          # launcher composes FARNA_CONTROL_FIRST_RUN_SETUP=1, so with no human
+          # account and a loopback client the public flag must advertise the
+          # browser setup screen. Asserted before the canary seeds its admin.
+          if ! setup_code="$(curl -s -o "${RUNNER_TEMP}/setup-status.json" -w '%{http_code}' "${BASE}/api/v1/setup/status")"; then
+            echo "::error::GET /api/v1/setup/status request failed"; exit 1
+          fi
+          echo "setup/status -> ${setup_code}: $(cat "${RUNNER_TEMP}/setup-status.json")"
+          [ "${setup_code}" = "200" ] || { echo "::error::GET /api/v1/setup/status returned ${setup_code} (expected 200)"; exit 1; }
+          requires_setup="$(jq -r '.requires_setup' "${RUNNER_TEMP}/setup-status.json")"
+          setup_allowed="$(jq -r '.setup_allowed' "${RUNNER_TEMP}/setup-status.json")"
+          [ "${requires_setup}" = "true" ] || { echo "::error::requires_setup is ${requires_setup}, expected true on a fresh install"; exit 1; }
+          [ "${setup_allowed}" = "true" ] || { echo "::error::setup_allowed is ${setup_allowed}, expected true for the local client with the bundled first-run flag on"; exit 1; }
+          echo "first-run setup advertised: requires_setup=true setup_allowed=true"
 
       - name: Seed the admin user
         if: steps.gate.outputs.skip != 'true'

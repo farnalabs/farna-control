@@ -25,6 +25,11 @@
 #      api, postgres, redis, saq-runs and saq-system alive, stack not degraded
 #   b. GET /healthz/ready answers 200 (and, when SMOKE_EXPECTED_VERSION is
 #      set, its "version" equals it)
+#   b2. GET /api/v1/setup/status reports requires_setup=true and
+#      setup_allowed=true on this fresh install (zero human accounts, loopback
+#      client, native launcher-composed first-run setup flag). Asserted BEFORE
+#      the first admin is seeded below, because seeding one flips
+#      requires_setup to false.
 #   c. `users add <admin> --admin` succeeds and does not land in the orphan org
 #   d. POST /api/v1/auth/login answers 200 with a JWT whose org_id is not the
 #      nil-UUID orphan org
@@ -134,6 +139,35 @@ if [[ -n "${SMOKE_EXPECTED_VERSION:-}" ]]; then
   [[ "${reported_version}" == "${SMOKE_EXPECTED_VERSION}" ]] || \
     fail "/healthz/ready reports version '${reported_version}', expected the build version '${SMOKE_EXPECTED_VERSION}'"
 fi
+
+# --- b2. first-run setup is advertised on a fresh install ---------------------
+# A native single-user install boots with zero human accounts, and the bundled
+# launcher opts the browser setup screen in by composing
+# FARNA_CONTROL_FIRST_RUN_SETUP=1 into the config it writes. The SPA decides
+# whether to route the operator to /setup from this public flag. Assert it
+# BEFORE the first admin is seeded below: seeding a human account flips
+# requires_setup to false. A regression that closes the screen strands a fresh
+# install with no way in, which is exactly what this gate must catch.
+log "b2: GET ${BASE}/api/v1/setup/status (fresh install, no human account)"
+setup_code="$(curl -sS -o "${SCRATCH}/setup-status.json" -w '%{http_code}' --max-time 60 "${BASE}/api/v1/setup/status")" || \
+  fail "/api/v1/setup/status request failed"
+log "  /api/v1/setup/status -> ${setup_code} $(head -c 400 "${SCRATCH}/setup-status.json")"
+[[ "${setup_code}" == "200" ]] || fail "/api/v1/setup/status answered ${setup_code}, expected 200"
+python3 - "${SCRATCH}/setup-status.json" <<'PY' || fail "the first-run setup screen is not advertised on a fresh install (requires_setup and setup_allowed must both be true)"
+import json
+import sys
+
+payload = json.load(open(sys.argv[1], encoding="utf-8"))
+problems = []
+if payload.get("requires_setup") is not True:
+    problems.append(f"requires_setup is {payload.get('requires_setup')!r}, expected true on a fresh install")
+if payload.get("setup_allowed") is not True:
+    problems.append(f"setup_allowed is {payload.get('setup_allowed')!r}, expected true for this loopback client with the bundled first-run flag on")
+for problem in problems:
+    print(f"[assert]   PROBLEM: {problem}", file=sys.stderr)
+sys.exit(1 if problems else 0)
+PY
+log "  requires_setup=true setup_allowed=true"
 
 # --- c. first admin -------------------------------------------------------------
 log "c: users add (first admin)"

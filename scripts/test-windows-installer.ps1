@@ -17,10 +17,15 @@ Two independent proofs, plus a fast syntax check and a supplementary text signal
       fake payload through Invoke-WindowsBundleStaging and check the layout
       against the .iss contract. ISCC, when present, compiles that bundle too.
   1c. STAGED RUNTIME (a real staged bundle, -StagedBundle or auto-detected):
-      import cryptography.fernet through runtime\bin\python3.exe and run the
-      staged launcher's --help. This is the only proof that the staged extension
-      DLLs are reachable at run time (FAR-3167). The windows-artifacts job owns
-      it; a host without a staged bundle reports that it could not run it.
+      import cryptography.fernet through runtime\bin\python3.exe, run the
+      staged launcher's --help, and send a real GET /api/v1/setup/status
+      through the ASGI app (DB dependency overridden to a zero-account fake)
+      to assert requires_setup=true / setup_allowed=true for a loopback client.
+      The runtime proof is the only one that the staged extension DLLs are
+      reachable at run time (FAR-3167); the setup-route proof pins the public
+      fresh-install contract the native smokes exercise against a booted stack
+      on macOS/Linux. The windows-artifacts job owns it; a host without a
+      staged bundle reports that it could not run it.
   2. REDACTION (any OS + Free Pascal): the Redact() source is extracted verbatim
      from modulo.iss, compiled with fpc and executed against credential fixtures.
      This proves the function removes credentials rather than merely mentioning
@@ -439,11 +444,14 @@ try {
         & {
             . $stagingScript
             Test-WindowsStagedRuntime -StagePath $stagedRuntimeDir | Out-Null
+            Test-WindowsFirstRunSetupRoute -StagePath $stagedRuntimeDir | Out-Null
         }
         $proofsRun += 'staged runtime import'
+        $proofsRun += 'staged first-run setup route'
         Write-Output "PASS: the staged runtime imports cryptography.fernet and the launcher --help exits 0."
+        Write-Output "PASS: the staged runtime advertises the first-run setup screen (requires_setup=true, setup_allowed=true)."
     } else {
-        Write-Warning "No staged bundle on this host (pass -StagedBundle or run where windows-artifacts-staging exists): the staged-runtime import was NOT verified here. The windows-artifacts CI job proves it against the real bundle."
+        Write-Warning "No staged bundle on this host (pass -StagedBundle or run where windows-artifacts-staging exists): the staged-runtime import and the first-run setup route were NOT verified here. The windows-artifacts CI job proves both against the real bundle."
     }
 
     # --- Proof 2: Redact() compiles and actually removes credentials ---------

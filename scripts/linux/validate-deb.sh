@@ -198,6 +198,30 @@ print("DOWN " + " ".join(down) if down else "ALL_ALIVE")
 step "farna-control status: both SAQ workers alive ($((SECONDS - START_SECONDS))s after start)"
 assert_all_components_alive
 
+step "first-run setup is advertised on a fresh install"
+# No human account exists yet, and the bundled native launcher opts the browser
+# setup screen in by composing FARNA_CONTROL_FIRST_RUN_SETUP=1 into the config
+# it writes (FAR-3080/FAR-3082) - so this proves the end-to-end default, not an
+# explicitly exported flag. Both booleans must be true or a fresh install has no
+# way to create its first administrator. This runs BEFORE the FULL_CHECK admin
+# login below, because seeding an account flips requires_setup to false.
+setup_json="$(curl -fsS "${BASE}/api/v1/setup/status")" || fail "GET /api/v1/setup/status failed"
+printf 'GET /api/v1/setup/status -> %s\n' "${setup_json}" | head -c 400
+printf '\n'
+/opt/farna-control/current/runtime/bin/python3 -I -c '
+import json, sys
+payload = json.loads(sys.stdin.read())
+problems = []
+if payload.get("requires_setup") is not True:
+    problems.append("requires_setup is " + repr(payload.get("requires_setup")) + ", expected true on a fresh install")
+if payload.get("setup_allowed") is not True:
+    problems.append("setup_allowed is " + repr(payload.get("setup_allowed")) + ", expected true for the local client with the bundled first-run flag on")
+for problem in problems:
+    print(problem, file=sys.stderr)
+sys.exit(1 if problems else 0)
+' <<< "${setup_json}" || fail "the fresh-install setup screen is not advertised (requires_setup and setup_allowed must both be true)"
+echo "first-run setup advertised: requires_setup=true setup_allowed=true"
+
 if [[ "${FULL_CHECK}" = "1" ]]; then
   step "full check: stack stays up for ${STABILITY_SECONDS}s"
   sleep "${STABILITY_SECONDS}"
