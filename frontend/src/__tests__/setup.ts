@@ -138,9 +138,8 @@ config.global.directives = {
 }
 
 // Minimal polyfills PrimeVue components need to mount in jsdom. jsdom does not
-// implement ResizeObserver / IntersectionObserver, and its matchMedia is
-// partially stubbed — provide no-op implementations so mounting a PrimeVue
-// component in a unit test never throws.
+// implement ResizeObserver / IntersectionObserver — provide no-op
+// implementations so mounting a PrimeVue component in a unit test never throws.
 if (typeof globalThis.ResizeObserver === 'undefined') {
   class ResizeObserverStub {
     observe(): void {}
@@ -165,19 +164,27 @@ if (typeof globalThis.IntersectionObserver === 'undefined') {
   globalThis.IntersectionObserver = IntersectionObserverStub as unknown as typeof IntersectionObserver
 }
 
-if (typeof globalThis.matchMedia !== 'function') {
-  globalThis.matchMedia = (query: string) =>
-    ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addListener: () => {},
-      removeListener: () => {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      dispatchEvent: () => false,
-    }) as MediaQueryList
-}
+// Install the deterministic matchMedia stub UNCONDITIONALLY. Older jsdom had no
+// matchMedia at all; jsdom >= 31.1 ships a real one whose MediaQueryList is
+// evaluated against its default desktop viewport (1024x768). Left in place,
+// that silently flips every `useMediaQuery` consumer (e.g. the PipelineEditorView
+// properties sheet) from the mobile branch the suite was written against to the
+// desktop branch, so a test that only passed because "everything is mobile"
+// regresses on an unrelated dependency bump. A test that needs a specific
+// viewport overrides `window.matchMedia` itself (see
+// PipelineEditorViewMobileFit.spec.ts), which still works because this property
+// stays writable.
+globalThis.matchMedia = (query: string) =>
+  ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addListener: () => {},
+    removeListener: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => false,
+  }) as MediaQueryList
 
 // Node's experimental web-storage globals (Node 22.4+, on by default in the
 // newer runtimes CI uses) shadow jsdom's Storage on `globalThis`: without
