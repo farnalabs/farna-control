@@ -206,19 +206,6 @@ def shim_set_names() -> dict[str, set[str]]:
     return {relative_path: extractor(_text(relative_path)) for relative_path, extractor in _SHIM_EXTRACTORS.items()}
 
 
-def _settings_alias_names() -> set[str]:
-    """Env names ``farna.settings`` declares as a ``Field`` alias.
-
-    ``Field(..., validation_alias="FARNA_CONTROL_...")`` IS a read: pydantic-
-    settings resolves that alias from the environment when the settings object
-    is constructed. The literal and registry extractors above model an
-    ``os.environ`` lookup only, so without this a shim that sets a knob the
-    settings class genuinely consumes - the FAR-3080 first-run setup flag - is
-    reported as unread and fails the guard for the wrong reason.
-    """
-    return settings_alias_names(_text(SETTINGS_MODULE))
-
-
 def python_read_names() -> set[str]:
     """Every namespaced env name the real Python sources read."""
     sources = [path.read_text(encoding="utf-8") for path in sorted((REPO_ROOT / PYTHON_SOURCE_DIR).rglob("*.py"))]
@@ -235,7 +222,13 @@ def python_read_names() -> set[str]:
         for identifier, name in _registry_aliases(text, registry).items():
             if _has_consuming_reference(identifier, corpus):
                 reads.add(name)
-    reads |= _settings_alias_names()
+    # ``Field(..., validation_alias="FARNA_CONTROL_...")`` IS a read: pydantic-settings
+    # resolves that alias from the environment when the settings object is constructed.
+    # The literal and registry extractors above model an ``os.environ`` lookup only, so
+    # the shared alias scan keeps a shim that sets a consumed knob (e.g. the first-run
+    # setup flag) from being reported as unread. It lives in _env_alias_helpers so this
+    # suite and test_env_contract cannot drift apart.
+    reads |= settings_alias_names(_text(SETTINGS_MODULE))
     return reads
 
 
