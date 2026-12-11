@@ -474,6 +474,72 @@ async def test_sandbox_command_overlay_reports_the_node_id_on_each_issue():
     assert [issue.node_id for issue in result.issues] == ["node-one", "node-two"]
 
 
+async def test_sandbox_command_overlay_treats_a_graph_without_nodes_as_empty():
+    """FAR-3144: a graph dict with no ``nodes`` key has nothing to validate.
+
+    The overlay defaults ``graph_json.get("nodes", [])`` to an empty list; a
+    ``None`` default would raise ``TypeError`` iterating it."""
+    from unittest.mock import AsyncMock
+
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+
+    result = await validate_sandbox_command_overlay({}, AsyncMock())
+
+    assert result.is_valid
+    assert not result.issues
+
+
+async def test_sandbox_command_overlay_skips_a_non_dict_node():
+    """FAR-3144: a non-dict entry in ``nodes`` is skipped, never dereferenced.
+
+    The guard is ``not isinstance(raw_node, dict) OR node_type != ...`` — an
+    ``and`` would fall through and call ``.get`` on a string."""
+    from unittest.mock import AsyncMock
+
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+
+    result = await validate_sandbox_command_overlay({"nodes": ["not-a-node"], "edges": []}, AsyncMock())
+
+    assert result.is_valid
+
+
+async def test_sandbox_command_overlay_checks_every_sandbox_node_after_a_non_sandbox_one():
+    """FAR-3144: a leading non-sandbox node must not stop the scan.
+
+    The skip is a ``continue``; a ``break`` would skip every later sandbox
+    node and miss a bad one after it."""
+    from unittest.mock import AsyncMock
+
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+
+    bad = _sandbox_node(agent_commands=[], agent_prompt="Do the thing")
+    graph = {"nodes": [_non_sandbox_node(), bad], "edges": []}
+
+    result = await validate_sandbox_command_overlay(graph, AsyncMock())
+
+    assert "SANDBOX_MISSING_COMMAND" in _codes(result)
+    assert not result.is_valid
+
+
+async def test_sandbox_command_overlay_reports_the_offending_node_id():
+    """FAR-3144: the ``SANDBOX_MISSING_COMMAND`` issue carries the node's own id.
+
+    The check is called with ``_string_or_default(node.get("id"))`` so the
+    issue can be traced to the offending node; passing ``None`` or a default
+    would lose that."""
+    from unittest.mock import AsyncMock
+
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+
+    node = _sandbox_node(agent_commands=[])
+    graph = {"nodes": [node], "edges": []}
+
+    result = await validate_sandbox_command_overlay(graph, AsyncMock())
+
+    issue = next(i for i in result.issues if i.code == "SANDBOX_MISSING_COMMAND")
+    assert issue.node_id == node["id"]
+
+
 def test_sandbox_invalid_mode_error():
     """FAR-296: an unknown mode value is a hard error."""
     node = _sandbox_node(mode="docker")
