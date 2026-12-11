@@ -2,12 +2,16 @@
 
 import logging
 import uuid
+from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from sqlalchemy import Column, Uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.db.rls import (
+    _inject_from_mapper_classes,
     _inject_tenant_filter,
     _operation_label,
     set_rls_org,
@@ -33,6 +37,29 @@ class AnotherEntityWithOrg:
 
 class EntityWithoutOrg:
     id = None
+
+
+class EntityWithOrgColumn:
+    """Entity exposing a REAL ``organisation_id`` column rather than ``None``.
+
+    A real column makes the injected predicate a SQLAlchemy expression whose
+    bound value can be read back, so a test can pin the org the tenant
+    predicate is scoped to. (A plain ``None`` class attribute is compared in
+    Python and yields no inspectable bind.)
+    """
+
+    organisation_id = Column("organisation_id", Uuid)
+
+
+class _WhereRecorder:
+    """Statement double recording each predicate passed to ``.where()``."""
+
+    def __init__(self) -> None:
+        self.predicates: list[Any] = []
+
+    def where(self, predicate: Any) -> "_WhereRecorder":
+        self.predicates.append(predicate)
+        return self
 
 
 def _make_session(*, in_tx: bool = True, dialect: str = "postgresql", org_id: uuid.UUID | None = None) -> AsyncMock:
@@ -226,6 +253,77 @@ class TestInjectTenantFilter:
         _inject_tenant_filter(state)
 
         assert state.statement is statement
+
+
+class TestMapperArmPinsTheTenantScope:
+    """FAR-3142 mutation gate: pin the DML arm's observable contract.
+
+    ``_inject_from_mapper_classes`` reports whether it applied a predicate and
+    binds it to the caller's org; ``_inject_tenant_filter`` must write that
+    scoped statement back. A surviving mutant in any of those would let the
+    tenant filter report success while leaving a bulk UPDATE/DELETE unscoped,
+    so each assertion below is on the statement the driver would receive.
+    """
+
+    def test_helper_reports_no_injection_when_there_are_no_mappers(self) -> None:
+        state = SimpleNamespace(all_mappers=[])
+        stmt = _WhereRecorder()
+
+        returned_stmt, injected = _inject_from_mapper_classes(stmt, state, _ORG_ID)
+
+        assert returned_stmt is stmt
+        assert injected is False
+        assert not stmt.predicates
+
+    def test_helper_reports_no_injection_when_the_class_is_not_org_scoped(self) -> None:
+        mapper = MagicMock()
+        mapper.class_ = EntityWithoutOrg
+        state = SimpleNamespace(all_mappers=[mapper])
+        stmt = _WhereRecorder()
+
+        _, injected = _inject_from_mapper_classes(stmt, state, _ORG_ID)
+
+        assert injected is False
+        assert not stmt.predicates
+
+    def test_helper_binds_the_callers_org_id(self) -> None:
+        mapper = MagicMock()
+        mapper.class_ = EntityWithOrgColumn
+        state = SimpleNamespace(all_mappers=[mapper])
+        stmt = _WhereRecorder()
+
+        _, injected = _inject_from_mapper_classes(stmt, state, _ORG_ID)
+
+        assert injected is True
+        assert len(stmt.predicates) == 1
+        bound = getattr(stmt.predicates[0].right, "value", None)
+        assert bound == _ORG_ID
+
+    def test_bulk_update_writes_the_org_scoped_statement_back(self) -> None:
+        mapper = MagicMock()
+        mapper.class_ = EntityWithOrgColumn
+        state = _make_execute_state(is_select=False, all_mappers=[mapper])
+        state.is_update = True
+        original_where = state.statement.where
+        filtered = MagicMock()
+        original_where.return_value = filtered
+
+        _inject_tenant_filter(state)
+
+        assert state.statement is filtered
+        assert original_where.call_count == 1
+        bound = getattr(original_where.call_args[0][0].right, "value", None)
+        assert bound == _ORG_ID
+
+    def test_select_binds_the_callers_org_id(self) -> None:
+        state = _make_execute_state(column_descriptions=[{"entity": EntityWithOrgColumn}])
+        original_where = state.statement.where
+
+        _inject_tenant_filter(state)
+
+        assert original_where.call_count == 1
+        bound = getattr(original_where.call_args[0][0].right, "value", None)
+        assert bound == _ORG_ID
 
 
 class TestSetRlsUserContextMultiBackend:
