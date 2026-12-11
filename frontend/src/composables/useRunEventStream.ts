@@ -161,14 +161,25 @@ function redact(message: string): string {
 
 function normaliseFrame(raw: RawRunEventFrame): RunStreamEvent | null {
   if (!raw || typeof raw.seq !== 'number' || !Number.isFinite(raw.seq)) return null
-  const eventType =
-    typeof raw.type === 'string' ? raw.type : typeof raw.event_type === 'string' ? raw.event_type : ''
+  let eventType = ''
+  if (typeof raw.type === 'string') {
+    eventType = raw.type
+  } else if (typeof raw.event_type === 'string') {
+    eventType = raw.event_type
+  }
   if (!eventType) return null
   const payload =
     raw.payload && typeof raw.payload === 'object'
       ? (raw.payload as RunStreamEvent['payload'])
       : ({} as RunStreamEvent['payload'])
   return { seq: raw.seq, event_type: eventType, payload }
+}
+
+function urlFor(runId: string, sinceSeq: number, token: string): string {
+  const secure = typeof window !== 'undefined' && window.location.protocol === 'https:'
+  const host = typeof window !== 'undefined' && window.location.host ? window.location.host : 'localhost'
+  const proto = secure ? 'wss:' : 'ws:'
+  return `${proto}//${host}/api/v1/runs/${encodeURIComponent(runId)}/ws?since_event_seq=${sinceSeq}&token=${encodeURIComponent(token)}`
 }
 
 function defaultCreateWebSocket(url: string): RunWebSocket {
@@ -238,13 +249,6 @@ export function useRunEventStream(options: UseRunEventStreamOptions) {
   let pollTimer: ReturnType<typeof setInterval> | null = null
   let expiryHandled = false
 
-  function urlFor(runId: string, sinceSeq: number, token: string): string {
-    const secure = typeof window !== 'undefined' && window.location.protocol === 'https:'
-    const host = typeof window !== 'undefined' && window.location.host ? window.location.host : 'localhost'
-    const proto = secure ? 'wss:' : 'ws:'
-    return `${proto}//${host}/api/v1/runs/${encodeURIComponent(runId)}/ws?since_event_seq=${sinceSeq}&token=${encodeURIComponent(token)}`
-  }
-
   /** Deduplicate on seq, then hand a NEW event to the caller. */
   function applyEvent(raw: RawRunEventFrame): boolean {
     const event = normaliseFrame(raw)
@@ -278,8 +282,9 @@ export function useRunEventStream(options: UseRunEventStreamOptions) {
     current.onclose = null
     try {
       current.close()
-    } catch {
-      // Already closed / not constructed — nothing to do.
+    } catch (err) {
+      // Already closed / not constructed — surface it, never swallow silently.
+      console.warn('[RunEventStream] socket close failed', err)
     }
   }
 
@@ -461,7 +466,7 @@ export function useRunEventStream(options: UseRunEventStreamOptions) {
     if (stopped) return
     const runId = options.getRunId()
     if (!runId) return
-    if (options.isTerminal && options.isTerminal()) {
+    if (options.isTerminal?.()) {
       stop()
       return
     }
