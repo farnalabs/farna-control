@@ -164,6 +164,18 @@ def test_terminate_own_process_group_off_posix_returns_false(monkeypatch: pytest
     assert not terminate_own_process_group()
 
 
+def test_terminate_own_process_group_returns_false_when_the_signal_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An OSError from getsid/killpg is swallowed and reports "not signalled"."""
+
+    def _boom(*_args, **_kwargs):
+        raise OSError("EPERM")
+
+    monkeypatch.setattr(os, "getsid", lambda _pid: os.getpid())
+    monkeypatch.setattr(os, "getpgid", lambda _pid: os.getpid())
+    monkeypatch.setattr(os, "killpg", _boom)
+    assert not terminate_own_process_group()
+
+
 # ---------------------------------------------------------------------------
 # watch_parent
 # ---------------------------------------------------------------------------
@@ -208,6 +220,13 @@ def test_watch_parent_still_terminates_when_the_hook_fails(monkeypatch: pytest.M
     result = watch_parent(os.getpid(), poll_seconds=0.001, on_parent_gone=_boom)
     assert result == PARENT_GONE_EXIT_CODE
     assert terminated == [True]
+
+
+def test_watch_parent_logs_when_it_cannot_kill_its_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A refused group kill is loud, and the watcher still exits non-zero."""
+    monkeypatch.setattr(parent_liveness, "parent_is_alive", lambda _pid: False)
+    monkeypatch.setattr(parent_liveness, "terminate_own_process_group", lambda: False)
+    assert watch_parent(os.getpid(), poll_seconds=0.001) == PARENT_GONE_EXIT_CODE
 
 
 # ---------------------------------------------------------------------------
@@ -441,3 +460,28 @@ def test_shim_watch_loop_uses_the_portable_check_and_kills_the_group(monkeypatch
     assert result == 2
     assert child.killed
     assert terminated == [True]
+
+
+def test_shim_watch_loop_keeps_running_while_the_parent_is_alive(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The portable branch does not abandon while ``getppid`` still matches."""
+    child = _FakeChild()
+    polls = {"count": 0}
+
+    def _poll() -> int | None:
+        polls["count"] += 1
+        return None if polls["count"] == 1 else 0
+
+    monkeypatch.setattr(child, "poll", _poll)
+    monkeypatch.setattr(os, "getsid", lambda _pid: os.getpid())
+    monkeypatch.setattr(os, "getppid", lambda: os.getpid())
+    monkeypatch.setattr(parent_liveness, "DEFAULT_POLL_SECONDS", 0.0)
+    monkeypatch.setattr(parent_liveness, "parent_is_alive", lambda _pid: True)
+    monkeypatch.setattr(supervisor_module, "read_proc_starttime", lambda _pid: 7)
+    result = supervisor_module._shim_watch_loop(
+        child,
+        parent_pid=os.getpid(),
+        recorded_starttime=7,
+        shutting_down=threading.Event(),
+    )
+    assert result == 0
+    assert not child.killed
