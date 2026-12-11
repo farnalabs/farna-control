@@ -604,13 +604,18 @@ async def _warn_if_first_run_setup_unavailable(settings: Settings) -> None:
     (FAR-3080). When the flag is on the browser route is the bootstrap, so no
     warning is emitted.
 
-    When an env seed is configured (``FARNA_CONTROL_USERS`` /
-    ``FARNA_CONTROL_ADMIN_PASSWORD``) but no human account exists yet, the
-    operator has already declared a bootstrap path: the boot seed runs just
-    before this check, so this is usually a seed that has not landed (for
-    example missing tables on a first boot), not a dead end. Log that case at
-    WARNING instead of ERROR so an intentionally seed- or CLI-driven deployment
-    is not alarmed on every boot. With no seed configured it stays a loud ERROR.
+    When an env seed is configured (``FARNA_CONTROL_USERS``) but no human
+    account exists yet, the operator has already declared a bootstrap path: the
+    boot seed runs just before this check, so this is usually a seed that has
+    not landed (for example missing tables on a first boot), not a dead end.
+    Log that case at WARNING instead of ERROR so an intentionally seed- or
+    CLI-driven deployment is not alarmed on every boot. With no seed configured
+    it stays a loud ERROR.
+
+    The demotion is gated on ``settings.users`` ONLY. ``FARNA_CONTROL_ADMIN_PASSWORD``
+    (``settings.admin_password``) has no seeder - ``seed_modulo_users`` reads
+    only ``settings.users`` - so a deployment that set just that variable is
+    still a dead end with nobody to admit, and must keep the ERROR.
     """
     if settings.first_run_setup:
         return
@@ -634,7 +639,7 @@ async def _warn_if_first_run_setup_unavailable(settings: Settings) -> None:
         "`farna-control users add <email> --admin` (on a native install, the bundled launcher at "
         "`<install-root>/current/launcher users add <email> --admin`)."
     )
-    seed_configured = bool(settings.users or settings.admin_password)
+    seed_configured = bool(settings.users)
     if seed_configured:
         logger.warning(message)
     else:
