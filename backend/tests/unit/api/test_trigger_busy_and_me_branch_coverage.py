@@ -156,6 +156,11 @@ def _account(**values: object) -> MagicMock:
     account.password_hash = values.get("password_hash", "stored")
     account.must_change_password = values.get("must_change_password", True)
     account.preferences = values.get("preferences", {})
+    # FAR-3097: the password-change mint reads is_system_admin from the LIVE
+    # account row, so the fake must carry a real bool (the Account column is
+    # non-nullable) rather than leaking an auto-created MagicMock into the JWT
+    # claims, which is not JSON serializable.
+    account.is_system_admin = values.get("is_system_admin", False)
     return account
 
 

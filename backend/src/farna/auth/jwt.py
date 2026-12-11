@@ -169,7 +169,6 @@ def create_refresh_token(
     organisation_id: str,
     account_id: str = "",
     org_role: str,
-    is_system_admin: bool = False,
     token_family: str,
     token_sequence: int,
     user_id: str = "",
@@ -190,6 +189,13 @@ def create_refresh_token(
     programmatic one and vice versa). REQUIRED (no default) — same fail-closed
     contract as :func:`create_access_token`: a mint site must state the
     credential class explicitly, never silently inherit ``browser``.
+
+    FAR-3097: a refresh token deliberately carries NO ``is_system_admin``
+    claim. System-admin privilege is never a property of the refresh credential;
+    every mint of the rotated ACCESS token re-reads the flag from the live
+    account row (see ``api/routes/auth.py::_advance_refresh_sequence``), so a
+    revoked flag cannot outlive its access token and a hand-crafted refresh
+    claim cannot grant the privilege.
     """
     resolved_account_id: str = account_id or user_id
     now: datetime = datetime.now(UTC)
@@ -198,7 +204,6 @@ def create_refresh_token(
         "org_id": organisation_id,
         "account_id": resolved_account_id,
         "org_role": org_role,
-        "is_system_admin": is_system_admin,
         "purpose": "refresh",
         "token_family": token_family,
         "token_sequence": token_sequence,
@@ -210,15 +215,39 @@ def create_refresh_token(
 
 
 def refresh_access_token(refresh_token: str, secret_key: str) -> str:
-    """Validate a refresh token and issue a new access token."""
+    """GUARDED, TEST-ONLY helper — never a production code path (FAR-3097).
+
+    Production refresh goes through ``api/routes/auth.py::refresh`` →
+    ``_advance_refresh_sequence`` → ``_mint_refresh_response``, which re-reads
+    ``is_system_admin`` from the LIVE account row before minting the rotated
+    access token. This helper exists only so the pure-crypto unit and BDD suites
+    can exercise refresh→access rotation propagation without a database; it has
+    no production caller (grep: only tests import it).
+
+    It deliberately does NOT copy ``principal.is_system_admin`` from the decoded
+    refresh claims: a refresh token carries no system-admin privilege, so a
+    hand-crafted token asserting ``is_system_admin=True`` cannot mint an admin
+    access token here. Do not reintroduce that copy, and do not call this from
+    production code — use the route above, which reads the live row.
+    """
     principal: AuthenticatedPrincipal = decode_principal(refresh_token, secret_key, allowed_purposes=["refresh"])
+    # FAR-3097 structural backstop: a legitimate refresh token NEVER carries an
+    # ``is_system_admin`` claim (``create_refresh_token`` omits it and the live
+    # account row is the only privilege source). A hand-crafted or tampered
+    # refresh token that asserts the claim is therefore rejected outright rather
+    # than silently ignored, so a forged privilege cannot even reach the mint
+    # below.
+    if "is_system_admin" in jwt.decode(refresh_token, secret_key, algorithms=[_ALGORITHM]):
+        raise JWTError("A refresh token must not carry an is_system_admin claim")
     return create_access_token(
         principal.username,
         secret_key,
         organisation_id=str(principal.organisation_id) if principal.organisation_id else "",
         account_id=str(principal.account_id),
         org_role=principal.org_role or "",
-        is_system_admin=principal.is_system_admin,
+        # FAR-3097: intentionally omitted → is_system_admin=False. The privilege
+        # is never sourced from a refresh claim; the live account row is the
+        # only source (production route above).
         client_kind=principal.client_kind,
     )
 

@@ -425,6 +425,10 @@ class TestMeRouteDispatch:
             password_hash="hash",
             must_change_password=True,
             kind="human",
+            # FAR-3097: the mint reads is_system_admin from the live account row,
+            # which is a non-nullable bool in production. Give the fake a real
+            # value so it lands in the JWT claims as a bool, not a MagicMock.
+            is_system_admin=False,
         )
         with (
             patch("farna.api.routes.me.get_account_by_id", new_callable=AsyncMock, return_value=account),
