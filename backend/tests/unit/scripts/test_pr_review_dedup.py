@@ -12,7 +12,9 @@ coalesces them:
 * the decision is by head SHA and consult NO review identity — a review posted
   by any identity (``farna-reviewbot`` today) counts, which is what lets the
   late completion dispatch be skipped;
-* a first review, and a genuinely new non-merge commit, still dispatch;
+* a first review, and a genuinely new non-merge commit after a non-approval
+  verdict, still dispatch; an APPROVED review persists across a later push, so
+  a fix that lands after the approval does not force a re-review;
 * unreadable input fails OPEN (dispatch) — a review must never be dropped on a
   load error.
 """
@@ -153,10 +155,15 @@ def test_main_prints_one_line_for_a_usable_decision(tmp_path: Path) -> None:
     [False, True],
     ids=["approval-only", "later-comment-also-on-new-head"],
 )
-def test_dispatches_when_a_force_push_made_the_approval_stale_but_commit_id_equals_head(trailing_comment: bool) -> None:
+def test_skips_when_a_fix_push_followed_an_approval(trailing_comment: bool) -> None:
     """The exact #3648 shape: approved 07:51:11Z, force-pushed 09:11:43Z, and the
     API then reports the approval's ``commit_id`` as the NEW head. On the real PR
-    a COMMENTED review followed at 12:54:38Z, which must not hide the staleness.
+    a COMMENTED review followed at 12:54:38Z, which must not hide the fact that
+    the approval persists.
+
+    An approval is no longer cleared by a later push (the owner's directive; the
+    merge train applies the same rule), so the same-SHA dispatch is skipped and
+    no re-review is forced.
     """
     reviews = [_review("COMMENTED", PREVIOUS, at=BEFORE_REVIEW), _review("APPROVED", HEAD)]
     if trailing_comment:
@@ -165,10 +172,10 @@ def test_dispatches_when_a_force_push_made_the_approval_stale_but_commit_id_equa
 
     skip, reason = dedup.decide(reviews, commits, HEAD)
 
-    assert skip is False
-    assert "merge guard says stale" in reason
+    assert skip is True
+    assert "same SHA" in reason
     verdict, _ = dedup.guard.decide(reviews, commits, HEAD)
-    assert verdict == "stale"
+    assert verdict == "ok"
 
 
 @pytest.mark.parametrize("state", ["CHANGES_REQUESTED", "COMMENTED"])
@@ -244,16 +251,20 @@ def test_a_non_approval_without_a_timestamp_dispatches() -> None:
 
 
 @pytest.mark.parametrize(
-    ("newest_commit_date", "expected"),
-    [(BEFORE_REVIEW, "skip=true"), (AFTER_REVIEW, "skip=false")],
-    ids=["covered", "stale-on-second-page"],
+    ("second_review_state", "expected"),
+    [("APPROVED", "skip=true"), ("CHANGES_REQUESTED", "skip=false")],
+    ids=["approval-persists", "changes-requested-dispatches"],
 )
-def test_main_reads_every_paginated_document(tmp_path: Path, newest_commit_date: str, expected: str) -> None:
-    """``gh api --paginate`` can emit one JSON document per page, concatenated."""
+def test_main_reads_every_paginated_document(tmp_path: Path, second_review_state: str, expected: str) -> None:
+    """``gh api --paginate`` can emit one JSON document per page, concatenated.
+
+    The verdict is decided by the SECOND reviews page and by the SECOND commits
+    page (which carries the head commit), so the output proves both are read.
+    """
     reviews = tmp_path / "reviews.json"
     commits = tmp_path / "commits.json"
-    reviews.write_text(json.dumps([_review("COMMENTED", PREVIOUS)]) + json.dumps([_review("APPROVED", HEAD)]), encoding="utf-8")
-    commits.write_text(json.dumps([_commit(PREVIOUS)]) + json.dumps([_commit(HEAD, date=newest_commit_date)]), encoding="utf-8")
+    reviews.write_text(json.dumps([_review("COMMENTED", PREVIOUS)]) + json.dumps([_review(second_review_state, HEAD)]), encoding="utf-8")
+    commits.write_text(json.dumps([_commit(PREVIOUS)]) + json.dumps([_commit(HEAD, date=AFTER_REVIEW)]), encoding="utf-8")
     stdout = io.StringIO()
     with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
         code = dedup.main(["pr-review-dedup.py", str(reviews), str(commits), HEAD])

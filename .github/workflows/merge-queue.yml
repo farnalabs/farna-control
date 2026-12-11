@@ -1448,7 +1448,9 @@ jobs:
               SKIPPED="$SKIPPED $NUM"
               continue
             fi
-            # SHA-pin guard (FAR-455): the approval must cover the validated head.
+            # Approval guard (FAR-455): the PR must carry an APPROVED review. A
+            # fix pushed after approval does NOT clear it; the review-decision
+            # re-check above is what catches a later CHANGES_REQUESTED.
             HEAD_OID=$(gh pr view "$NUM" --json headRefOid --jq '.headRefOid' 2>/dev/null || echo "")
             if [ -z "$HEAD_OID" ]; then
               echo "  PR #$NUM could not resolve head oid -- skipping merge (fail closed)"
@@ -1512,7 +1514,7 @@ jobs:
             # path only when it certifies the PR here. Posted ONLY after this
             # step's `if:` has proven build+validate succeeded, after the
             # review-decision re-check, the same-repo author gate, the head-pin
-            # and the SHA-pin guard, and immediately before the merge. Pinned to
+            # and the approval guard, and immediately before the merge. Pinned to
             # $VALIDATED_HEAD - the RECORDED VALIDATED commit, which the checks
             # above have just proven is still the PR's head - never to a freshly
             # resolved value, to main or to a merge commit (FAR-3032). Fail

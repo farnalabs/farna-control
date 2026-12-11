@@ -139,15 +139,20 @@ def _evaluate_approved_pr(
     fast_tier: tuple[str, str] = ("green", ""),
     dropped: tuple[bool, str] = (False, ""),
     halved: tuple[bool, str] = (False, ""),
+    reviews: list[dict] | None = None,
 ) -> tuple[str, str]:
-    """Run ``evaluate`` for an approved PR whose head was committed at ``commit_date``."""
-    reviews = [{"state": "APPROVED", "submitted_at": "2026-11-28T07:51:11Z", "commit_id": "abc123"}]
+    """Run ``evaluate`` for an approved PR whose head was committed at ``commit_date``.
+
+    ``reviews`` overrides the reviews payload served to ``approval_covers_head``
+    (default: one APPROVED review) so a test can model a PR with no approval.
+    """
+    review_payload = reviews if reviews is not None else [{"state": "APPROVED", "submitted_at": "2026-11-28T07:51:11Z", "commit_id": "abc123"}]
     commits = [{"sha": "abc123", "parents": [{"sha": "p"}], "commit": {"committer": {"date": commit_date}}}]
 
     def fake_run(argv, **_kwargs):
         if api_error:
             raise RuntimeError("HTTP 502")
-        return json.dumps(reviews if "/reviews?" in argv[-1] else commits)
+        return json.dumps(review_payload if "/reviews?" in argv[-1] else commits)
 
     detail = {"reviewDecision": "APPROVED", "headRefOid": "abc123", "reviews": [{"state": "APPROVED", "author": {"login": "farna-reviewbot"}}]}
     monkeypatch.setattr(admit, "_run", fake_run)
@@ -187,12 +192,16 @@ def test_evaluate_skips_a_held_pr_before_any_network_read(monkeypatch) -> None:
     assert "hold label" in detail
 
 
-def test_evaluate_skips_a_stale_approval_even_when_commit_id_equals_head(monkeypatch, capsys) -> None:
-    """FAR-2871: the merge step would refuse it, so it must not take a train slot."""
-    state, detail = _evaluate_approved_pr(monkeypatch, commit_date="2026-11-28T09:11:43Z")
-    assert state == "skip"
-    assert "approval stale" in detail
-    assert "::warning::PR #3648 is NOT admitted" in capsys.readouterr().out
+def test_evaluate_admits_when_a_fix_lands_after_the_approval(monkeypatch, capsys) -> None:
+    """A fix pushed after approval does not clear it, so the PR is admitted.
+
+    The merge step no longer refuses a post-approval commit, so admission must
+    not skip one either (the owner's directive: a new push must not clear the
+    approval).
+    """
+    state, _detail = _evaluate_approved_pr(monkeypatch, commit_date="2026-11-28T09:11:43Z")
+    assert state == "admit"
+    assert "::warning::PR #3648 is NOT admitted" not in capsys.readouterr().out
 
 
 def test_evaluate_fails_closed_when_the_approval_cannot_be_verified(monkeypatch) -> None:
@@ -627,15 +636,16 @@ def test_evaluate_skips_a_hotfix_pr_when_nothing_is_nominated(monkeypatch) -> No
 
 
 def test_nominated_held_pr_still_requires_a_covering_approval(monkeypatch) -> None:
-    """The override covers the label gate only - the train still fully validates."""
+    """The override covers the label gate only - a PR with no approval still skips."""
     state, detail = _evaluate_approved_pr(
         monkeypatch,
         commit_date="2026-11-28T09:11:43Z",
         labels=[{"name": "manual-delivery"}],
         nominated=[3648],
+        reviews=[],
     )
     assert state == "skip"
-    assert "approval stale" in detail
+    assert "approval does not cover the head" in detail
 
 
 def test_nominated_hotfix_pr_still_requires_a_green_fast_tier(monkeypatch) -> None:
@@ -739,15 +749,16 @@ def test_nominated_pr_bypassing_the_cooldown_still_requires_a_green_fast_tier(mo
 
 
 def test_nominated_cooled_down_pr_still_requires_a_covering_approval(monkeypatch) -> None:
-    """The cool-down override does not relax the head-covering approval gate."""
+    """The cool-down override does not relax the approval gate: no approval skips."""
     state, detail = _evaluate_approved_pr(
         monkeypatch,
         commit_date="2026-11-28T09:11:43Z",
         nominated=[3648],
         dropped=(True, "dropped from a train 5m ago (within the 1h cooldown)"),
+        reviews=[],
     )
     assert state == "skip"
-    assert "approval stale" in detail
+    assert "approval does not cover the head" in detail
 
 
 def test_nominated_cooldown_override_is_recorded_for_audit(monkeypatch) -> None:
