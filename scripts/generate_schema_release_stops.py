@@ -14,8 +14,9 @@ gate cannot classify (for example the role-guarded ``GRANT`` blocks in 0373 and
 ``DROP TABLE``, ...) is genuine and is recorded.
 
 Tags are resolved from git, never from a hard-coded list. The script needs a
-clone with the ``bundle-vX.Y.Z`` tags (``git fetch --tags``); it never uses the
-network itself.
+clone with the ``bundle-vX.Y.Z`` tags (``git fetch --tags``) and the backend
+environment (the gate imports Alembic and SQLAlchemy); it never uses the network
+itself.
 
 Usage::
 
