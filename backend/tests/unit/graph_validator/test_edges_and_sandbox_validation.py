@@ -402,7 +402,7 @@ async def test_sandbox_command_overlay_treats_a_graph_without_nodes_as_empty():
     result = await validate_sandbox_command_overlay({}, AsyncMock())
 
     assert result.is_valid
-    assert result.issues == []
+    assert not result.issues
 
 
 async def test_sandbox_command_overlay_skips_a_non_dict_node():
