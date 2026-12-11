@@ -84,6 +84,7 @@ vi.mock('../lib/api/client', async () =>
 )
 
 import { api } from '../lib/api/client'
+import { FEATURE_REQUIRED_TYPE } from '../lib/api/formatError'
 import enUS from '../locales/en-US.js'
 import PipelineEditorView from '../views/PipelineEditorView.vue'
 import { usePlanStore } from '../stores/planStore'
@@ -250,7 +251,7 @@ describe('PipelineEditorView - owner team selector', () => {
     // than leaving the selector permanently empty.
     state.planFails = true
     state.teamsError = {
-      type: 'urn:problem:modulo:feature_required',
+      type: FEATURE_REQUIRED_TYPE,
       title: 'Feature Not Available',
       status: 402,
       detail: 'identity entitlement required',
@@ -270,7 +271,7 @@ describe('PipelineEditorView - owner team selector', () => {
     // 402 (a plan snapshot the backend no longer honours). That is "not
     // available", not a failure worth showing to someone choosing a team.
     state.teamsError = {
-      type: 'urn:problem:modulo:feature_required',
+      type: FEATURE_REQUIRED_TYPE,
       title: 'Feature Not Available',
       status: 402,
       detail: 'identity entitlement required',
