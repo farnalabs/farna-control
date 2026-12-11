@@ -547,7 +547,10 @@ def mint_password_change_response(
         organisation_id=str(current_user.organisation_id) if current_user.organisation_id else "",
         account_id=str(account.id),
         org_role=current_user.org_role or "",
-        is_system_admin=current_user.is_system_admin,
+        # FAR-3097: the source is the LIVE account row (``me.change_password``
+        # loads it), not the caller's access-token claim. A revoked admin flag is
+        # therefore lost on the next mint, and a stale claim cannot re-grant it.
+        is_system_admin=account.is_system_admin,
         ttl_minutes=settings.access_token_minutes,
         client_kind=CLIENT_KIND_BROWSER,
     )
@@ -557,7 +560,8 @@ def mint_password_change_response(
         organisation_id=str(current_user.organisation_id) if current_user.organisation_id else "",
         account_id=str(account.id),
         org_role=current_user.org_role or "",
-        is_system_admin=current_user.is_system_admin,
+        # FAR-3097: no ``is_system_admin`` — a refresh token carries no
+        # system-admin privilege.
         token_family=str(family.family_id),
         token_sequence=0,
         ttl_hours=settings.refresh_token_ttl_hours,
@@ -591,7 +595,8 @@ def _mint_login_response(ctx: _LoginContext, settings: Settings) -> JSONResponse
         organisation_id=str(ctx.org_id) if ctx.org_id else "",
         account_id=str(ctx.account.id),
         org_role=ctx.org_role or "",
-        is_system_admin=ctx.account.is_system_admin,
+        # FAR-3097: no ``is_system_admin`` on the refresh token — it carries no
+        # system-admin privilege; the refresh route re-reads the live flag.
         token_family=str(ctx.family.family_id),
         token_sequence=0,
         ttl_hours=settings.refresh_token_ttl_hours,
