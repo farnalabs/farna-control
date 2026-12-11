@@ -152,6 +152,20 @@ class RunEventBroker:
     def unsubscribe(self, q: asyncio.Queue[RunEvent | None]) -> None:
         self._subscribers.discard(q)
 
+    def attach_store(self, event_store: RunEventStore, start_seq: int) -> None:
+        """Upgrade a reader-side broker to the write side in place.
+
+        A WebSocket reader can create a run's broker before the executor does.
+        When the write side arrives it must gain the durable store and continue
+        the run's sequence from the persisted ``MAX(seq)`` — never remain
+        live-only (which would stop ``publish`` from persisting) and never
+        restart the cursor at 1. An allocator that has already advanced past
+        ``start_seq`` is never lowered.
+        """
+        if self._event_store is None:
+            self._event_store = event_store
+        self._seq = max(self._seq, start_seq)
+
     def close(self) -> None:
         """Signal the run is done once queued events are persisted and delivered.
 
@@ -311,20 +325,28 @@ class BrokerRegistry:
         event_store: RunEventStore | None = None,
         start_seq: int = 0,
     ) -> RunEventBroker:
-        """Return the run's broker, creating it with the given write-side wiring.
+        """Return the run's broker, upgrading it to the write side when known.
 
-        An existing broker is returned untouched: its seq allocator and store
-        were seeded by the execution setup that created it, and re-seeding from
-        a reader (which passes neither) must never reset the cursor.
+        A reader (the WebSocket handler) may create the broker first with no
+        store; the executor then asks for the same run's broker carrying a
+        store and a seed. Upgrading in place means the reader-first ordering
+        cannot permanently disable durability or restart the cursor at 1: the
+        store is attached and the allocator is seeded without ever lowering an
+        already-advanced ``seq``. A broker that already has a store is never
+        re-seeded by a later reader call (which passes neither argument).
         """
-        if run_id not in self._brokers:
-            self._brokers[run_id] = RunEventBroker(
+        broker = self._brokers.get(run_id)
+        if broker is None:
+            broker = RunEventBroker(
                 run_id,
                 redis_broker=self._redis_broker,
                 event_store=event_store,
                 start_seq=start_seq,
             )
-        return self._brokers[run_id]
+            self._brokers[run_id] = broker
+        elif event_store is not None:
+            broker.attach_store(event_store, start_seq)
+        return broker
 
     def get(self, run_id: uuid.UUID) -> RunEventBroker | None:
         return self._brokers.get(run_id)

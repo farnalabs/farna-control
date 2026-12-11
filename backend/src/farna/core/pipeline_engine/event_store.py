@@ -139,18 +139,21 @@ class RunEventStore:
         """
         async with self._session_factory() as session:
             oldest_seq = await session.scalar(select(func.min(RunEventRecord.seq)).where(RunEventRecord.run_id == run_id))
+            # Expiry is judged from the run's WHOLE retained stream, before any
+            # filter narrows the rows, so a filtered read cannot mask a gap —
+            # including the empty-filter early return below.
+            oldest = _optional_int(oldest_seq)
+            cursor_expired = oldest > since_seq + 1 if oldest is not None else since_seq > 0
             stmt = select(RunEventRecord).where(RunEventRecord.run_id == run_id, RunEventRecord.seq > since_seq)
             if event_types is not None:
                 types = tuple(event_types)
                 if not types:
-                    return ReplayPage(events=[], cursor_expired=False, oldest_seq=_optional_int(oldest_seq), has_more=False)
+                    return ReplayPage(events=[], cursor_expired=cursor_expired, oldest_seq=oldest, has_more=False)
                 stmt = stmt.where(RunEventRecord.event_type.in_(types))
             if node_id is not None:
                 stmt = stmt.where(RunEventRecord.payload["node_id"].as_string() == node_id)
             rows = (await session.execute(stmt.order_by(RunEventRecord.seq).limit(limit))).scalars().all()
 
-        oldest = _optional_int(oldest_seq)
-        cursor_expired = oldest > since_seq + 1 if oldest is not None else since_seq > 0
         events = [
             RunEvent(
                 seq=row.seq,

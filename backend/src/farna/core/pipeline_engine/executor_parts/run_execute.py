@@ -120,6 +120,20 @@ def _attempt_reset_error_code(exc: Exception, provider_code: str | None) -> str:
     return type(exc).__name__
 
 
+async def _flush_and_close_broker(run_id: uuid.UUID) -> None:
+    """Flush the run's durable write-behind, then close its broker (FAR-3134).
+
+    ``publish`` queues the terminal event on the broker's writer task, so
+    closing without draining it can drop the terminal event when the worker
+    exits. Every terminal close path must await the flush first; a reader-only
+    broker (no writer task) flushes as a no-op.
+    """
+    broker = _ref("get_registry")().get(run_id)
+    if isinstance(broker, RunEventBroker):
+        await broker.flush()
+    _ref("get_registry")().close(run_id)
+
+
 if TYPE_CHECKING:
     from farna.core.pipeline_engine.runaway_protection import RunawayGuard
 
@@ -1026,7 +1040,7 @@ class RunExecuteMixin(_ExecutorHost):
         if model_backend_hub is not None:
             await _ref("_teardown_hub")(model_backend_hub)
         if final_status not in ("awaiting_human", "complete"):
-            _ref("get_registry")().close(run_id)
+            await _flush_and_close_broker(run_id)
 
     async def execute(
         self,
@@ -1986,7 +2000,7 @@ class RunExecuteMixin(_ExecutorHost):
             _ref("set_connector_hub")(None)
             _ref("set_cancellation_check")(None)
             _ref("set_audit_hook")(None)
-            _ref("get_registry")().close(run_id)
+            await _flush_and_close_broker(run_id)
             raise
         # FAR-228: the idempotency gate is inert on multi-node graphs — it only
         # fires for a SINGLE sandbox_agent node (guard A in the node body and
@@ -2495,7 +2509,7 @@ class RunExecuteMixin(_ExecutorHost):
             await _ref("_teardown_hub")(model_backend_hub)
         if connector_hub is not None:
             await _ref("_teardown_hub")(connector_hub)
-        _ref("get_registry")().close(run_id)
+        await _flush_and_close_broker(run_id)
 
     def _transient_failure_detail(
         self,
@@ -2756,7 +2770,7 @@ class RunExecuteMixin(_ExecutorHost):
             # finalize step may still downgrade it and then publishes
             # ``run_completed`` (final status) and closes the broker.
             if final_status != "awaiting_human" and not (final_status == "complete" and tail_ok):
-                _ref("get_registry")().close(run_id)
+                await _flush_and_close_broker(run_id)
         return final_status, error_code, error_detail
 
     async def _fire_agent_signals(

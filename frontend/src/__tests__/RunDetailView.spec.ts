@@ -1219,6 +1219,68 @@ describe('RunDetailView', () => {
     wrapper.unmount()
   })
 
+  it('resets the live-output cursor and refetches when the server reports an expired cursor', async () => {
+    mockRunStatus = 'running'
+    const { api } = await import('../lib/api/client')
+    ;(api.GET as any).mockImplementation((url: string) => {
+      if (url === '/api/v1/runs/{run_id}') {
+        return Promise.resolve({ data: { ...baseDetail(), status: 'running' }, error: undefined })
+      }
+      if (url === '/api/v1/runs/{run_id}/io') {
+        return Promise.resolve({ data: { outputs_json: null }, error: undefined })
+      }
+      return Promise.resolve({ data: null, error: undefined })
+    })
+
+    const eventsUrls: string[] = []
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      eventsUrls.push(String(url))
+      if (eventsUrls.length === 1) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ events: [{ seq: 5, event_type: 'node_started', payload: { node_id: 'node-a' } }] }),
+        })
+      }
+      if (eventsUrls.length === 2) {
+        return Promise.resolve({
+          ok: false,
+          status: 410,
+          statusText: 'Gone',
+          json: async () => ({
+            type: 'urn:problem:modulo:gone',
+            title: 'Gone',
+            status: 410,
+            detail: 'Cursor 5 is older than the retained run-event window (oldest retained seq 12). Refetch the run state.',
+            code: 'cursor_expired',
+          }),
+        })
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ events: [] }) })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    router.push('/runs/test-run-id')
+    await router.isReady()
+    const wrapper = createWrapper()
+    await nextTick()
+    await flushPromises()
+    await nextTick()
+
+    // Poll 1 advances the cursor; poll 2 gets 410; poll 3 resumes from 0.
+    await vi.advanceTimersByTimeAsync(3000)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(3000)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(3000)
+    await flushPromises()
+
+    expect(eventsUrls.some((u) => u.includes('since_seq=5'))).toBe(true)
+    expect(eventsUrls[eventsUrls.length - 1]).toContain('since_seq=0')
+    wrapper.unmount()
+  })
+
   it('running run shows the trigger actor in the metadata row', async () => {
     const wrapper = await mountWithDetail({
       ...baseDetail(),
