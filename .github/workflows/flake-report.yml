@@ -1,0 +1,144 @@
+name: "Flake report: retry-masked integration flakes"
+
+# FAR-3159 phase 2: turn the per-attempt junit evidence written by the merge
+# train, deploy gate and main-integration runs into a weekly, measurable report
+# of retry-masked integration flakes.
+#
+# Phase 1 makes each integration surface upload a `*-flake-shard-<n>` artifact
+# ONLY when a shard failed attempt 1 and was retried. This job collects those
+# artifacts for the look-back window, resolves each producing run's conclusion
+# (success => retry-masked flake; failure/cancelled/timed_out => attempt-1
+# failure in a failed run), downloads the XML, and renders a markdown summary
+# that is also appended to the job summary.
+#
+# Read-only and Docker-free: plain ubuntu-latest plus the stdlib-only python3
+# script scripts/report_flakes.py.
+
+on:
+  schedule:
+    # Mondays 06:23 UTC - deliberately off-boundary so it does not queue behind
+    # the repo's high-frequency crons.
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      window_days:
+        description: "Look-back window in days"
+        required: false
+        default: 7
+        type: number
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: flake-report
+  cancel-in-progress: true
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Collect, download and report retry-masked flakes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WINDOW_DAYS: ${{ inputs.window_days || 7 }}
+        run: |
+          set -euo pipefail
+          ROOT="$(mktemp -d)"
+          INPUTS="${ROOT}/inputs.json"
+          ARTIFACTS="${ROOT}/artifacts"
+          mkdir -p "${ARTIFACTS}"
+
+          # Window cutoff as a UTC ISO-8601 string (lexicographically comparable
+          # with the API's created_at values).
+          CUTOFF="$(python3 -c 'import sys; from datetime import datetime, timedelta, timezone; print((datetime.now(timezone.utc) - timedelta(days=int(sys.argv[1]))).strftime("%Y-%m-%dT%H:%M:%SZ"))' "${WINDOW_DAYS}")"
+
+          # Every artifact, reduced to the fields the report needs.
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/artifacts?per_page=100" \
+            --jq '.artifacts[] | [.id, .name, .workflow_run.id, .workflow_run.head_sha, .created_at] | @tsv' \
+            > "${ROOT}/all-artifacts.tsv"
+
+          # Filter to flake evidence in-window, cap at 50, resolve each distinct
+          # run's conclusion once, and write the inputs JSON + a download list.
+          python3 - "${ROOT}/all-artifacts.tsv" "${ROOT}/selected.tsv" "${INPUTS}" "${CUTOFF}" <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+
+          all_path, selected_path, inputs_path, cutoff = sys.argv[1:5]
+          prefixes = ("integration-flake-shard-", "deploy-integration-flake-shard-")
+          cap = 50
+          repo = os.environ["GITHUB_REPOSITORY"]
+
+          rows = []
+          with open(all_path, encoding="utf-8") as handle:
+              for line in handle:
+                  line = line.rstrip("\n")
+                  if not line:
+                      continue
+                  parts = line.split("\t")
+                  if len(parts) != 5:
+                      continue
+                  artifact_id, name, run_id, head_sha, created = parts
+                  if not name.startswith(prefixes):
+                      continue
+                  if created < cutoff:
+                      continue
+                  rows.append((artifact_id, name, run_id, head_sha, created))
+
+          rows.sort(key=lambda row: row[4], reverse=True)
+          selected = rows[:cap]
+          skipped = len(rows) - len(selected)
+          if skipped > 0:
+              print(f"::warning::{skipped} flake artifacts fell outside the 50-artifact cap and were skipped")
+
+          conclusions = {}
+          entries = []
+          for artifact_id, name, run_id, head_sha, created in selected:
+              if run_id not in conclusions:
+                  proc = subprocess.run(
+                      ["gh", "api", f"repos/{repo}/actions/runs/{run_id}", "--jq", ".conclusion"],
+                      capture_output=True,
+                      text=True,
+                      check=False,
+                  )
+                  conclusions[run_id] = proc.stdout.strip() if proc.returncode == 0 else ""
+              entries.append(
+                  {
+                      "artifact_id": int(artifact_id),
+                      "artifact_name": name,
+                      "run_id": int(run_id),
+                      "head_sha": head_sha,
+                      "run_conclusion": conclusions[run_id],
+                      "run_created_at": created,
+                  }
+              )
+
+          with open(selected_path, "w", encoding="utf-8") as handle:
+              for artifact_id, name, run_id, head_sha, created in selected:
+                  handle.write("\t".join([artifact_id, name, run_id, head_sha, created]) + "\n")
+
+          with open(inputs_path, "w", encoding="utf-8") as handle:
+              json.dump(entries, handle)
+          PY
+
+          # Download each artifact; a per-artifact failure is a warning, never an
+          # abort (the report must still run on the artifacts that did download).
+          while IFS=$'\t' read -r artifact_id name run_id _head_sha _created; do
+            [ -n "${artifact_id}" ] || continue
+            if ! gh run download "${run_id}" -n "${name}" -D "${ARTIFACTS}/${artifact_id}"; then
+              echo "::warning::failed to download artifact ${name} (id ${artifact_id}) from run ${run_id}"
+            fi
+          done < "${ROOT}/selected.tsv"
+
+          python3 scripts/report_flakes.py \
+            --inputs "${INPUTS}" \
+            --artifacts-root "${ARTIFACTS}" \
+            --window-days "${WINDOW_DAYS}" \
+            --summary-file "${GITHUB_STEP_SUMMARY}"
