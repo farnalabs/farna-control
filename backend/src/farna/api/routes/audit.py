@@ -49,6 +49,7 @@ from farna.core.evidence_pack import (
 )
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
 from farna.core.evidence_pack.run_record import encode_run_record
+from farna.core.evidence_pack.truncation import EventRetainer
 from farna.db.background import apply_background_grant
 from farna.db.models.run import Run
 from farna.db.rls import set_rls_org
@@ -59,8 +60,11 @@ _MSG_DATABASE_CONNECTION_FAILED_PLEASE = "Database connection failed. Please try
 _SCAN_NDJSON_MEDIA_TYPE = "application/x-ndjson"
 
 #: Upper bound on the events embedded in one evidence pack - the same 10,000
-#: ceiling ``verify_chain`` applies. Beyond it the pack is marked truncated
-#: (honest: the offline verifier sees the flag and the signed event_count).
+#: ceiling ``verify_chain`` applies. A run that exceeds it keeps its NEWEST
+#: events (and always its terminal HITL decisions, so a long run's gate decision
+#: is never lost); the dropped oldest prefix is stated in the signed manifest's
+#: ``truncation`` descriptor with the anchor the retained segment verifies from
+#: (FAR-3161).
 _EVIDENCE_PACK_MAX_EVENTS = 10000
 
 _DESC_ACTOR_USER_ID = "Filter by actor user ID"
@@ -416,18 +420,25 @@ def _parse_run_id(run_id: str | None) -> _UUID:
         ) from None
 
 
-async def _collect_pack_events(settings: Settings, org_id: _UUID, run_id: _UUID) -> tuple[list[dict[str, Any]], bool]:
+async def _collect_pack_events(settings: Settings, org_id: _UUID, run_id: _UUID) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     """Collect ONE run's audit events for a pack, capped at the verify ceiling.
 
     FAR-2903: the pack is scoped to a single run, so this streams only the events
     whose resource is that run (``resource_type="run"``) and never the wider org
-    chain. Returns ``(events, truncated)``. Streaming keeps memory bounded; the
-    cap mirrors ``verify_chain``'s 10,000-event window and the ``truncated`` flag
-    is carried into the signed manifest so an offline reader sees how much was
-    exported.
+    chain. FAR-3161: the events arrive in ascending ``(created_at, id)`` order, so
+    the retainer keeps the NEWEST events instead of the oldest and always keeps
+    the run's terminal decision events (``hitl.gate_decided``) even when they fall
+    in the dropped oldest prefix — a long run's gate decision is its governance
+    evidence, not filler. Returns ``(events, truncation_descriptor_or_None)``: the
+    descriptor states which end was dropped and the anchor the retained segment
+    verifies from, and is ``None`` when the run fits inside the cap (so an
+    under-cap pack's manifest is unchanged). Memory stays bounded: only a
+    ``_EVIDENCE_PACK_MAX_EVENTS`` window plus the terminal decisions are held.
+    The full run-scoped stream is read (not short-circuited at the cap) so the
+    descriptor reports the exact number of dropped events; a run's audit-event
+    count is small even when it crosses the cap.
     """
-    events: list[dict[str, Any]] = []
-    truncated = False
+    retainer = EventRetainer(max_events=_EVIDENCE_PACK_MAX_EVENTS)
     run_key = str(run_id)
     stream = stream_export_chain(
         factory=_audit_session_factory(settings),
@@ -441,11 +452,8 @@ async def _collect_pack_events(settings: Settings, org_id: _UUID, run_id: _UUID)
         # into a single-run pack, even if the query filter is bypassed.
         if event.get("resource_type") != "run" or event.get("resource_id") != run_key:
             continue
-        if len(events) >= _EVIDENCE_PACK_MAX_EVENTS:
-            truncated = True
-            break
-        events.append(event)
-    return events, truncated
+        retainer.add(event)
+    return retainer.finish()
 
 
 async def _build_run_record_extra_files(settings: Settings, org_id: _UUID, run_id: _UUID) -> dict[str, bytes]:
@@ -501,13 +509,14 @@ async def evidence_pack_endpoint(
     run_uuid = _parse_run_id(run_id)
     try:
         extra_files = await _build_run_record_extra_files(settings, principal.organisation_id, run_uuid)
-        events, truncated = await _collect_pack_events(settings, principal.organisation_id, run_uuid)
+        events, truncation = await _collect_pack_events(settings, principal.organisation_id, run_uuid)
         pack = build_evidence_pack(
             organisation_id=str(principal.organisation_id),
             events=events,
             extra_files=extra_files,
             run_ids=[str(run_uuid)],
-            truncated=truncated,
+            truncated=truncation is not None,
+            truncation=truncation,
             scope="run",
         )
     except EvidenceSigningError as exc:

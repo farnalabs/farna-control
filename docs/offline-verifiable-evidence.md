@@ -56,7 +56,9 @@ pack:
 4. A **canonical manifest** is built: pack version, organization id, exporter
    identity, creation time, run ids, the file list with per-file SHA-256 + size,
    and the chain summary. When the pack carries a run record, the manifest also
-   sets `run_record_file` to its bundle path.
+   sets `run_record_file` to its bundle path. When the exporter dropped events
+   to stay within the event cap, the manifest also carries a signed `truncation`
+   descriptor (see "Bounded exports" below).
 5. The manifest is serialized canonically (compact JSON, sorted keys,
    `ensure_ascii=False`, UTF-8) and signed with the instance's Ed25519 key.
 6. The pack is returned as a self-contained object: `pack_version`, `manifest`,
@@ -105,6 +107,33 @@ the compliance evidence index, long-term retention, cross-run chaining and
 assembled/scheduled compliance packs - remains Team-licensed under the
 `audit_evidence` entitlement, which bundles the `audit_viewer` and
 `admin_run_retention` flags, plus the `audit.manage` permission.
+
+### Bounded exports
+
+A run-scoped pack embeds at most 10,000 of the run's events. Over that cap the
+exporter keeps the **newest** events, and always keeps a terminal HITL gate
+decision (`hitl.gate_decided`) even when it falls in the dropped prefix, so a
+long run's decision is never lost as filler. The retained events stay in
+`(created_at, id)` order, and a `scope: "run"` chain re-anchors on the first
+retained event's recorded predecessor, so it remains verifiable over the
+retained segment.
+
+What was dropped is stated in a signed `truncation` object on the manifest, not
+left implicit:
+
+- `dropped_end` - which end was dropped (`"oldest"`);
+- `dropped_event_count`, `retained_event_count`, `total_event_count`;
+- `first_retained_id` and `first_retained_previous_hash` - the boundary and the
+  recorded predecessor hash the retained segment's chain walk anchors on;
+- `pinned_event_count` / `pinned_event_types` - retained terminal decisions
+  that sit outside the contiguous newest suffix, so the retained set is not a
+  clean suffix when one is kept.
+
+The offline verifier cross-checks the descriptor against the events file (the
+retained count, the first event's id and its recorded predecessor): a pack
+cannot claim a truncation it did not perform, or an anchor the retained segment
+does not use. A pack at or under the cap carries no `truncation` object, so its
+manifest is unchanged.
 
 ## Publishing the verification key
 

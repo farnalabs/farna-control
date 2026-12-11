@@ -23,6 +23,7 @@ import farna.core.evidence_pack.build as evidence_build
 import farna.core.evidence_pack.signing as evidence_signing
 from farna.api.routes import audit as route
 from farna.auth.jwt import TenantPrincipal
+from farna.core.audit_logger import compute_event_hash
 from farna.core.crypto import generate_keypair
 from farna.core.evidence_pack import (
     AUDIT_EVENTS_FILE,
@@ -68,6 +69,32 @@ def _event(
 async def _stream(*items: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
     for item in items:
         yield item
+
+
+def _linked_run_events(event_types: list[str]) -> list[dict[str, Any]]:
+    """A correctly hash-linked run-scoped sequence, so offline verification is real."""
+    events: list[dict[str, Any]] = []
+    previous: str | None = None
+    for index, event_type in enumerate(event_types, start=1):
+        event_id = f"evt-{index:03d}"
+        created_at = f"2026-01-01T00:00:{index:02d}+00:00"
+        payload: dict[str, Any] = {"seq": index}
+        previous_hash = previous
+        previous = compute_event_hash(event_type, None, "run", str(_RUN_ID), payload, None, previous_hash, event_id, str(_ORG), created_at)
+        events.append(
+            {
+                "id": event_id,
+                "event_type": event_type,
+                "actor_user_id": None,
+                "resource_type": "run",
+                "resource_id": str(_RUN_ID),
+                "payload_json": payload,
+                "request_id": None,
+                "previous_hash": previous_hash,
+                "created_at": created_at,
+            }
+        )
+    return events
 
 
 def _settings_namespace(key_pem: str) -> SimpleNamespace:
@@ -159,14 +186,60 @@ class TestEvidencePackRoute:
             await _call_pack(key_pem="unused", stream=_raising)
         assert exc_info.value.status_code == 503
 
-    async def test_truncation_stops_at_the_cap(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_truncation_keeps_the_newest_event_and_states_the_marker(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Over the cap: the newest event survives and the manifest names the drop."""
         monkeypatch.setattr(route, "_EVIDENCE_PACK_MAX_EVENTS", 1)
         private_pem, public_pem = generate_keypair()
 
         pack = await _call_pack(key_pem=private_pem, stream=lambda **_: _stream(_event("a"), _event("b")))
 
-        assert pack["manifest"]["audit_chain"]["truncated"] is True
-        assert pack["manifest"]["audit_chain"]["event_count"] == 1
+        manifest = pack["manifest"]
+        assert manifest["audit_chain"]["truncated"] is True
+        assert manifest["audit_chain"]["event_count"] == 1
+        # FAR-3161: the OLDEST event is dropped and the newest retained, and the
+        # signed descriptor states which end went plus the segment's anchor.
+        events = decode_ndjson(base64.b64decode(pack["files"][AUDIT_EVENTS_FILE]["content_b64"]))
+        assert [event["id"] for event in events] == ["b"]
+        assert manifest["truncation"]["dropped_end"] == "oldest"
+        assert manifest["truncation"]["dropped_event_count"] == 1
+        assert manifest["truncation"]["retained_event_count"] == 1
+        assert manifest["truncation"]["total_event_count"] == 2
+        assert manifest["truncation"]["first_retained_id"] == "b"
+        assert verify_evidence_pack(pack, public_key_pem=public_pem).valid is True
+
+    async def test_a_long_run_retains_its_terminal_decision_and_verifies_offline(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A gate decision older than the cap window is kept, not dropped as filler."""
+        monkeypatch.setattr(route, "_EVIDENCE_PACK_MAX_EVENTS", 5)
+        private_pem, public_pem = generate_keypair()
+        # The terminal decision is the SECOND event; eight fillers follow it.
+        events = _linked_run_events(["run.started", "hitl.gate_decided"] + ["run.node"] * 8)
+
+        pack = await _call_pack(key_pem=private_pem, stream=lambda **_: _stream(*events))
+
+        manifest = pack["manifest"]
+        exported = decode_ndjson(base64.b64decode(pack["files"][AUDIT_EVENTS_FILE]["content_b64"]))
+        exported_ids = [event["id"] for event in exported]
+        # Newest four fillers plus the pinned decision; the oldest filler is gone.
+        assert exported_ids == ["evt-002", "evt-007", "evt-008", "evt-009", "evt-010"]
+        assert "hitl.gate_decided" in [event["event_type"] for event in exported]
+        assert "evt-001" not in exported_ids
+        assert manifest["truncation"]["pinned_event_count"] == 1
+        assert manifest["truncation"]["pinned_event_types"] == ["hitl.gate_decided"]
+        assert manifest["truncation"]["dropped_event_count"] == 5
+        assert manifest["truncation"]["retained_event_count"] == 5
+        assert manifest["audit_chain"]["event_count"] == 5
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+        assert result.valid is True, result.errors
+        assert result.chain_ok is True
+
+    async def test_a_run_under_the_cap_carries_no_truncation_descriptor(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(route, "_EVIDENCE_PACK_MAX_EVENTS", 10)
+        private_pem, public_pem = generate_keypair()
+
+        pack = await _call_pack(key_pem=private_pem, stream=lambda **_: _stream(*_linked_run_events(["run.started", "run.completed"])))
+
+        assert "truncation" not in pack["manifest"]
+        assert pack["manifest"]["audit_chain"]["truncated"] is False
         assert verify_evidence_pack(pack, public_key_pem=public_pem).valid is True
 
     async def test_http_exception_passes_through(self) -> None:

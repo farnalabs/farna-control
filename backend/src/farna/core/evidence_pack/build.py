@@ -51,6 +51,7 @@ def build_evidence_pack(
     created_at: str | None = None,
     private_key_pem: str | None = None,
     truncated: bool = False,
+    truncation: Mapping[str, Any] | None = None,
     scope: str = "org",
 ) -> dict[str, Any]:
     """Build and sign an evidence pack over *events*.
@@ -67,7 +68,15 @@ def build_evidence_pack(
     ``scope`` selects the chain derivation: ``"org"`` (default) requires the
     events to be the gapless whole-org chain; ``"run"`` treats them as a single
     run's subsequence and re-anchors across interleaved events (FAR-2903).
+
+    ``truncation`` is the descriptor stating what the exporter dropped and the
+    anchor the retained segment is verified from (FAR-3161). It is embedded in
+    the signed manifest only when supplied, and only a truncated pack may carry
+    one: a descriptor without ``truncated=True`` (or the reverse) is a
+    programming error and fails loud rather than signing an inconsistent claim.
     """
+    if (truncation is not None) != truncated:
+        raise ValueError("truncated and truncation must be set together: a descriptor without truncation (or truncation without a descriptor) is an inconsistent pack")
     resolved_key = resolve_signing_key_pem(private_key_pem)
     resolved_created_at = created_at or datetime.now(UTC).isoformat()
 
@@ -88,6 +97,7 @@ def build_evidence_pack(
         run_ids=list(run_ids),
         files=file_entries,
         audit_chain=audit_chain,
+        truncation=truncation,
     )
     signature = sign_manifest(manifest, resolved_key)
     return {
