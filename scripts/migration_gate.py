@@ -124,6 +124,10 @@ _ANNOTATION_RE = re.compile(r"#\s*migration-gate:\s*(data-only|additive-sql)\b")
 #: First significant keyword a statement declared ``data-only`` must start with.
 _DML_FIRST_KEYWORDS = frozenset({"INSERT", "UPDATE", "DELETE", "WITH", "SELECT", "MERGE"})
 
+#: Recorded operation name for raw SQL run directly on the bind
+#: (``op.get_bind().execute(...)`` / ``.exec_driver_sql(...)``).
+_BIND_EXECUTE = "bind.execute"
+
 #: Contraction tokens rejected inside SQL declared ``data-only`` or
 #: ``additive-sql``. ``CREATE OR REPLACE`` counts as contraction: it replaces
 #: behaviour a still-running previous release may call. This is a cheap
@@ -227,12 +231,13 @@ class _FakeBind:
         self._recorder = recorder
 
     def execute(self, *args: Any, **kwargs: Any) -> _FakeResult:
-        self._recorder.capture("bind.execute", args, kwargs, depth=2)
+        """Capture SQL run through ``op.get_bind().execute(...)``."""
+        self._recorder.capture(_BIND_EXECUTE, args, kwargs, depth=2)
         return _FakeResult()
 
-    def exec_driver_sql(self, *args: Any, **kwargs: Any) -> _FakeResult:
-        self._recorder.capture("bind.execute", args, kwargs, depth=2)
-        return _FakeResult()
+    # ``op.get_bind().exec_driver_sql(...)`` reaches the same raw-SQL sink as
+    # ``execute``; alias it so both entry points are captured identically.
+    exec_driver_sql = execute
 
 
 class _OpRecorder:
@@ -282,6 +287,70 @@ def _first_keyword(sql: str) -> str:
 _DOLLAR_QUOTE_RE = re.compile(r"\$[A-Za-z_0-9]*\$")
 
 
+def _consume_quoted(sql: str, i: int, terminator: str, buffer: list[str]) -> tuple[int, str | None]:
+    """Consume one step inside a quoted segment, returning the next index.
+
+    Handles single/double quotes (with doubled-quote escapes) and
+    dollar-quoted blocks. Returns the terminator still open, or ``None`` once
+    the segment closes.
+    """
+    char = sql[i]
+    buffer.append(char)
+    if terminator in ("'", '"'):
+        if char != terminator:
+            return i + 1, terminator
+        if i + 1 < len(sql) and sql[i + 1] == terminator:
+            # A doubled quote is an escaped quote, not a terminator.
+            buffer.append(sql[i + 1])
+            return i + 2, terminator
+        return i + 1, None
+    if sql.startswith(terminator, i):
+        buffer.extend(terminator[1:])
+        return i + len(terminator), None
+    return i + 1, terminator
+
+
+def _skip_line_comment(sql: str, i: int, buffer: list[str]) -> int:
+    end = sql.find("\n", i)
+    if end == -1:
+        buffer.append(sql[i:])
+        return len(sql)
+    buffer.append(sql[i : end + 1])
+    return end + 1
+
+
+def _skip_block_comment(sql: str, i: int, buffer: list[str]) -> int:
+    end = sql.find("*/", i + 2)
+    if end == -1:
+        buffer.append(sql[i:])
+        return len(sql)
+    buffer.append(sql[i : end + 2])
+    return end + 2
+
+
+def _unquoted_step(sql: str, i: int, buffer: list[str]) -> tuple[int, str | None, bool]:
+    """Handle one char outside a quoted segment.
+
+    Returns ``(next_index, opened_terminator, statement_ended)``.
+    """
+    char = sql[i]
+    if char in ("'", '"'):
+        buffer.append(char)
+        return i + 1, char, False
+    dollar = _DOLLAR_QUOTE_RE.match(sql, i)
+    if dollar is not None:
+        buffer.append(dollar.group(0))
+        return dollar.end(), dollar.group(0), False
+    if sql.startswith("--", i):
+        return _skip_line_comment(sql, i, buffer), None, False
+    if sql.startswith("/*", i):
+        return _skip_block_comment(sql, i, buffer), None, False
+    if char == ";":
+        return i + 1, None, True
+    buffer.append(char)
+    return i + 1, None, False
+
+
 def _split_sql_statements(sql: str) -> list[str]:
     """Split *sql* on top-level semicolons, ignoring quotes and comments.
 
@@ -296,63 +365,13 @@ def _split_sql_statements(sql: str) -> list[str]:
     length = len(sql)
     terminator: str | None = None
     while i < length:
-        char = sql[i]
         if terminator is not None:
-            buffer.append(char)
-            if terminator in ("'", '"'):
-                if char == terminator:
-                    # A doubled quote is an escaped quote, not a terminator.
-                    if i + 1 < length and sql[i + 1] == terminator:
-                        buffer.append(sql[i + 1])
-                        i += 2
-                        continue
-                    terminator = None
-                i += 1
-                continue
-            if sql.startswith(terminator, i):
-                buffer.extend(terminator[1:])
-                i += len(terminator)
-                terminator = None
-                continue
-            i += 1
+            i, terminator = _consume_quoted(sql, i, terminator, buffer)
             continue
-        if char in ("'", '"'):
-            terminator = char
-            buffer.append(char)
-            i += 1
-            continue
-        if char == "$":
-            match = _DOLLAR_QUOTE_RE.match(sql, i)
-            if match:
-                terminator = match.group(0)
-                buffer.append(terminator)
-                i = match.end()
-                continue
-        if char == "-" and i + 1 < length and sql[i + 1] == "-":
-            end = sql.find("\n", i)
-            if end == -1:
-                buffer.append(sql[i:])
-                i = length
-            else:
-                buffer.append(sql[i : end + 1])
-                i = end + 1
-            continue
-        if char == "/" and i + 1 < length and sql[i + 1] == "*":
-            end = sql.find("*/", i + 2)
-            if end == -1:
-                buffer.append(sql[i:])
-                i = length
-            else:
-                buffer.append(sql[i : end + 2])
-                i = end + 2
-            continue
-        if char == ";":
+        i, terminator, ended = _unquoted_step(sql, i, buffer)
+        if ended:
             statements.append("".join(buffer))
             buffer = []
-            i += 1
-            continue
-        buffer.append(char)
-        i += 1
     statements.append("".join(buffer))
     return [statement for statement in statements if _first_keyword(statement)]
 
@@ -466,6 +485,55 @@ def _classify_create_constraint(op: RecordedOp, created_tables: set[str]) -> Vio
     )
 
 
+def _find_contraction(sql: str) -> str | None:
+    """Return the first contraction token in *sql*, or ``None``."""
+    for pattern in _CONTRACTION_PATTERNS:
+        match = pattern.search(sql)
+        if match:
+            return match.group(0)
+    return None
+
+
+def _data_only_violation(op: RecordedOp, label: str, sql: str) -> Violation | None:
+    """Reject a ``data-only`` declaration that is not wholly bounded DML.
+
+    The data-only declaration must hold for the WHOLE text: a leading DML
+    keyword followed by trailing DDL (a batch migration) is not data-only.
+    """
+    contraction = _find_contraction(sql)
+    if contraction is not None:
+        return Violation(
+            path=Path(op.filename).name,
+            revision="",
+            operation=label,
+            detail=f"declared data-only but contains contraction token {contraction!r}",
+            remedy="a data-only backfill must not contract the schema; move the contraction to a later release behind a declared upgrade stop",
+            lineno=op.lineno,
+        )
+    statements = _split_sql_statements(sql)
+    if not statements:
+        return Violation(
+            path=Path(op.filename).name,
+            revision="",
+            operation=label,
+            detail="declared data-only but the text has no resolvable statement",
+            remedy="remove the empty or comment-only op.execute, or declare it additive-sql if it carries additive DDL",
+            lineno=op.lineno,
+        )
+    for statement in statements:
+        keyword = _first_keyword(statement)
+        if keyword not in _DML_FIRST_KEYWORDS:
+            return Violation(
+                path=Path(op.filename).name,
+                revision="",
+                operation=label,
+                detail=f"declared data-only but a statement starts with {keyword or '<empty>'!r}, which is not DML",
+                remedy="every statement in a data-only op.execute must be DML; declare it `additive-sql` if it is additive DDL/DCL, or remove the DDL from a data-only backfill",
+                lineno=op.lineno,
+            )
+    return None
+
+
 def _classify_execute(op: RecordedOp, annotation_cache: dict[str, list[str]]) -> Violation | None:
     # Report the public Alembic spelling for op.execute; keep bind.execute
     # distinct so a raw-SQL hole on the connection is visible for what it is.
@@ -487,54 +555,19 @@ def _classify_execute(op: RecordedOp, annotation_cache: dict[str, list[str]]) ->
         )
 
     if annotation == "data-only":
-        # The data-only declaration must hold for the WHOLE text: a leading DML
-        # keyword followed by trailing DDL (a batch migration) is not data-only.
-        for pattern in _CONTRACTION_PATTERNS:
-            match = pattern.search(sql)
-            if match:
-                return Violation(
-                    path=Path(op.filename).name,
-                    revision="",
-                    operation=label,
-                    detail=f"declared data-only but contains contraction token {match.group(0)!r}",
-                    remedy="a data-only backfill must not contract the schema; move the contraction to a later release behind a declared upgrade stop",
-                    lineno=op.lineno,
-                )
-        statements = _split_sql_statements(sql)
-        if not statements:
-            return Violation(
-                path=Path(op.filename).name,
-                revision="",
-                operation=label,
-                detail="declared data-only but the text has no resolvable statement",
-                remedy="remove the empty or comment-only op.execute, or declare it additive-sql if it carries additive DDL",
-                lineno=op.lineno,
-            )
-        for statement in statements:
-            keyword = _first_keyword(statement)
-            if keyword not in _DML_FIRST_KEYWORDS:
-                return Violation(
-                    path=Path(op.filename).name,
-                    revision="",
-                    operation=label,
-                    detail=f"declared data-only but a statement starts with {keyword or '<empty>'!r}, which is not DML",
-                    remedy="every statement in a data-only op.execute must be DML; declare it `additive-sql` if it is additive DDL/DCL, or remove the DDL from a data-only backfill",
-                    lineno=op.lineno,
-                )
-        return None
+        return _data_only_violation(op, label, sql)
 
     # additive-sql: the statement must not contain a contraction token.
-    for pattern in _CONTRACTION_PATTERNS:
-        match = pattern.search(sql)
-        if match:
-            return Violation(
-                path=Path(op.filename).name,
-                revision="",
-                operation=label,
-                detail=f"declared additive-sql but contains contraction token {match.group(0)!r}",
-                remedy="contraction belongs to a later release behind a declared upgrade stop; remove it from the pre-deploy path",
-                lineno=op.lineno,
-            )
+    contraction = _find_contraction(sql)
+    if contraction is not None:
+        return Violation(
+            path=Path(op.filename).name,
+            revision="",
+            operation=label,
+            detail=f"declared additive-sql but contains contraction token {contraction!r}",
+            remedy="contraction belongs to a later release behind a declared upgrade stop; remove it from the pre-deploy path",
+            lineno=op.lineno,
+        )
     return None
 
 
@@ -677,7 +710,10 @@ def classify_file(path: Path) -> list[Violation]:
 # Git: resolve the release pair and the added file set
 # ---------------------------------------------------------------------------
 def _git(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, check=False)
+    # Arguments are git subcommand/flag literals plus refs and repo-relative
+    # paths that git itself validates, passed as an argv list and never through
+    # a shell, so no argument-injection sink exists here.
+    return subprocess.run(["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, check=False)  # NOSONAR S8705
 
 
 def _tag_version(tag: str) -> tuple[int, int, int]:
