@@ -111,6 +111,107 @@ def _failing_test_ids(xml_path: Path) -> list[str]:
     return ids
 
 
+def _classify(conclusion: Any) -> tuple[bool, bool] | None:
+    """Return ``(is_masked_flake, is_failed_run)`` for a conclusion, else None."""
+    if conclusion == SUCCESS_CONCLUSION:
+        return True, False
+    if conclusion in FAILED_RUN_CONCLUSIONS:
+        return False, True
+    return None
+
+
+@dataclass
+class _Selection:
+    """The artifact selection resolved from one input entry."""
+
+    artifact_dir: Path
+    surface: str
+    head_sha: Any
+    created: datetime
+    is_masked_flake: bool
+
+
+def _select_entry(entry: Any, artifacts_root: Path, cutoff: datetime) -> tuple[_Selection | None, int]:
+    """Resolve one input entry into a selection plus its unreadable tally delta.
+
+    A ``None`` selection means the entry is ignored (not flake evidence, outside
+    the window, or an unknown conclusion); a delta of 1 means the entry was
+    malformed or its artifact directory is missing.
+    """
+    if not isinstance(entry, dict):
+        return None, 1
+    name = entry.get("artifact_name")
+    if not _is_flake_artifact(name):
+        # Non-flake artifacts are ignored, not counted as unreadable.
+        return None, 0
+    created = _parse_timestamp(entry.get("run_created_at"))
+    if created is None:
+        return None, 1
+    if created < cutoff:
+        return None, 0
+    classification = _classify(entry.get("run_conclusion"))
+    if classification is None:
+        # An unknown conclusion is neither a flake nor a failed-run failure.
+        return None, 0
+    artifact_dir = artifacts_root / str(entry.get("artifact_id"))
+    if not artifact_dir.is_dir():
+        return None, 1
+    is_masked_flake, _ = classification
+    return _Selection(
+        artifact_dir=artifact_dir,
+        surface=_surface_for(name),
+        head_sha=entry.get("head_sha"),
+        created=created,
+        is_masked_flake=is_masked_flake,
+    ), 0
+
+
+def _accumulate(
+    aggregates: dict[str, Aggregate],
+    test_id: str,
+    *,
+    surface: str,
+    head_sha: Any,
+    created: datetime,
+    is_masked_flake: bool,
+) -> None:
+    """Fold one failing test id (from one artifact) into its aggregate."""
+    aggregate = aggregates.setdefault(test_id, Aggregate())
+    if is_masked_flake:
+        aggregate.masked_flakes += 1
+    else:
+        aggregate.failed_attempt1 += 1
+    if isinstance(head_sha, str):
+        aggregate.commits.add(head_sha)
+    aggregate.surfaces.add(surface)
+    if aggregate.last_seen is None or created > aggregate.last_seen:
+        aggregate.last_seen = created
+
+
+def _record_artifact(
+    aggregates: dict[str, Aggregate],
+    selection: _Selection,
+) -> int:
+    """Aggregate every failing test id in one artifact; return the unreadable tally."""
+    unreadable = 0
+    for xml_file in sorted(path for path in selection.artifact_dir.iterdir() if path.is_file()):
+        try:
+            test_ids = _failing_test_ids(xml_file)
+        except (ET.ParseError, OSError):
+            unreadable += 1
+            continue
+        for test_id in test_ids:
+            _accumulate(
+                aggregates,
+                test_id,
+                surface=selection.surface,
+                head_sha=selection.head_sha,
+                created=selection.created,
+                is_masked_flake=selection.is_masked_flake,
+            )
+    return unreadable
+
+
 def _collect(
     inputs: Sequence[Any],
     artifacts_root: Path,
@@ -123,56 +224,11 @@ def _collect(
     cutoff = now - timedelta(days=window_days)
 
     for entry in inputs:
-        if not isinstance(entry, dict):
-            unreadable += 1
+        selection, delta = _select_entry(entry, artifacts_root, cutoff)
+        unreadable += delta
+        if selection is None:
             continue
-        name = entry.get("artifact_name")
-        if not _is_flake_artifact(name):
-            # Non-flake artifacts are ignored, not counted as unreadable.
-            continue
-        created = _parse_timestamp(entry.get("run_created_at"))
-        if created is None:
-            unreadable += 1
-            continue
-        if created < cutoff:
-            continue
-
-        conclusion = entry.get("run_conclusion")
-        if conclusion == SUCCESS_CONCLUSION:
-            is_masked_flake = True
-            is_failed_run = False
-        elif conclusion in FAILED_RUN_CONCLUSIONS:
-            is_masked_flake = False
-            is_failed_run = True
-        else:
-            # An unknown conclusion is neither a flake nor a failed-run failure.
-            continue
-
-        artifact_dir = artifacts_root / str(entry.get("artifact_id"))
-        if not artifact_dir.is_dir():
-            unreadable += 1
-            continue
-
-        surface = _surface_for(name)
-        head_sha = entry.get("head_sha")
-
-        for xml_file in sorted(path for path in artifact_dir.iterdir() if path.is_file()):
-            try:
-                test_ids = _failing_test_ids(xml_file)
-            except (ET.ParseError, OSError):
-                unreadable += 1
-                continue
-            for test_id in test_ids:
-                aggregate = aggregates.setdefault(test_id, Aggregate())
-                if is_masked_flake:
-                    aggregate.masked_flakes += 1
-                elif is_failed_run:
-                    aggregate.failed_attempt1 += 1
-                if isinstance(head_sha, str):
-                    aggregate.commits.add(head_sha)
-                aggregate.surfaces.add(surface)
-                if aggregate.last_seen is None or created > aggregate.last_seen:
-                    aggregate.last_seen = created
+        unreadable += _record_artifact(aggregates, selection)
 
     return aggregates, unreadable
 
@@ -216,9 +272,7 @@ def _render(aggregates: dict[str, Aggregate], window_days: int, unreadable: int)
         lines.append("No retry-masked integration flakes were recorded in the window.")
 
     if failed_rows:
-        lines.append("")
-        lines.append("Attempt-1 failures in failed runs (not flakes):")
-        lines.append("")
+        lines.extend(["", "Attempt-1 failures in failed runs (not flakes):", ""])
         lines.extend(_render_table(failed_rows, "Attempt-1 failures"))
 
     if unreadable:
@@ -242,8 +296,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
 
     inputs_path = Path(args.inputs)
+    # ``--inputs`` is a path the calling workflow fixes with ``mktemp``
+    # (flake-report.yml passes ``${ROOT}/inputs.json``); it is never user- or
+    # model-supplied, so this S8707 taint flow is a false positive.
     try:
-        raw_inputs = json.loads(inputs_path.read_text(encoding="utf-8"))
+        raw_inputs = json.loads(inputs_path.read_text(encoding="utf-8"))  # NOSONAR pythonsecurity:S8707
     except (OSError, json.JSONDecodeError) as exc:
         print(f"error: cannot read --inputs {args.inputs}: {exc}", file=sys.stderr)
         return 2
@@ -262,7 +319,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     print(block)
     if args.summary_file:
-        with Path(args.summary_file).open("a", encoding="utf-8") as handle:
+        # ``--summary-file`` is ``$GITHUB_STEP_SUMMARY`` supplied by the calling
+        # workflow, never user- or model-supplied, so this S8707 taint flow is a
+        # false positive.
+        with Path(args.summary_file).open("a", encoding="utf-8") as handle:  # NOSONAR pythonsecurity:S8707
             handle.write(block + "\n")
     return 0
 
