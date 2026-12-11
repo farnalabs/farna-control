@@ -13,10 +13,15 @@ Two scopes exist (FAR-2903):
 * ``scope="run"`` — a single run's events, which are a *subsequence* of the org
   chain: other events interleave, so a stored ``previous_hash`` that does not
   match the prior included event is an expected GAP, not tampering. The walk
-  re-anchors on each event's recorded predecessor, so the summary is still a
-  deterministic function of the exported events (and thus still catches a
-  post-signing mutation via the signed manifest) while honestly marking the
-  chain as run-scoped and recording how many gaps it crossed.
+  re-anchors on each event's recorded predecessor and records how many gaps it
+  crossed. This is a linkage/integrity check over the exported event set
+  (event count, head hash, gap count), NOT a per-event tamper proof: each
+  event's derived hash only feeds the comparison for its immediate successor,
+  so a gap severs that inheritance and a gapped run chain can leave its first
+  event unlinked — a mutation to it need not change the summary. The tamper
+  defence is the signed manifest's per-file SHA-256: any change to
+  ``audit-events.ndjson`` changes its bytes, so the ``files`` check fails and
+  the pack is invalid.
 """
 
 from __future__ import annotations
@@ -73,10 +78,15 @@ def recompute_chain(
     An empty sequence is a valid empty chain (``valid=True``, ``head_hash=None``)
     — mirroring ``audit_logger.verify_chain``'s degenerate handling.
 
-    A ``run``-scoped chain is a subsequence of the org chain, so it cannot be
-    gapless: a mismatch against the prior included event is treated as an
-    interleaved-event gap and re-anchored, never as a break. Org-scoped chains
-    keep the strict gapless check.
+    A ``run``-scoped chain is a subsequence of the org chain and MAY contain
+    gaps: a mismatch against the prior included event is treated as an
+    interleaved-event gap and re-anchored, never as a break. Because each
+    event's derived hash only feeds the comparison for its immediate successor,
+    a gap severs that inheritance — a gapped run chain is a linkage/integrity
+    check over the exported events, not a per-event tamper proof, and can leave
+    its first event unlinked (see the module docstring). The signed manifest's
+    per-file SHA-256 is the tamper defence. Org-scoped chains keep the strict
+    gapless check.
     """
     if scope == "run":
         return _recompute_run_chain(events, organisation_id, truncated=truncated)
