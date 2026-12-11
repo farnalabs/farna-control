@@ -8,9 +8,10 @@ train:
 
 * each triage step posts a DURABLE per-PR signal BEFORE it dispatches the
   Branch Fixer webhook, so a PR is never left with no record when the webhook is
-  undelivered. The excluded-PR triage step applies the ``merge-queue-failed``
-  hold label via ``gh api`` plus a ``gh pr comment``; the build/validation-failure
-  step repairs the batch in place, so on a first failure it posts the durable
+  undelivered. The excluded-PR triage step posts a durable ``gh pr comment`` and
+  applies the ``merge-queue-failed`` hold label via ``gh api`` ONLY as a last
+  resort (a PR excluded MAX_EXCLUSIONS times); the build/validation-failure step
+  repairs the batch in place, so on a first failure it posts the durable
   ``gh pr comment`` and ``merge-train-retry:1`` marker and deliberately applies
   no hold label;
 * if the Branch Fixer dispatch fails, the step emits a loud ``::warning::``

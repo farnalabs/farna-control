@@ -761,7 +761,7 @@ jobs:
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         if: needs.changes.outputs.frontend == 'true'
         with:
-          version: 12.28.0
+          version: 12.29.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: needs.changes.outputs.frontend == 'true'
         with:
@@ -803,7 +803,7 @@ jobs:
           enable-cache: true
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         with:
-          version: 12.28.0
+          version: 12.29.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
@@ -1471,6 +1471,22 @@ jobs:
             exit 1
           fi
           echo "No blocking SonarCloud issues on PR ${PR_NUMBER}."
+      - name: Ratchet on new unresolved SonarCloud issues (PR, new code)
+        # The blocking gate above stops new bugs/vulns and blocker/critical
+        # smells. This new-code ratchet stops MINOR/MAJOR code smells
+        # accumulating silently: the PR's own analysis may not exceed the
+        # committed sonar-issue-baseline.json per type (a PR-scoped query, so
+        # it measures the PR's changed code, not the project total). Fix the
+        # issue, or add a narrow scoped sonar.issue.ignore for an
+        # intentional/known false positive; never raise the baseline to get
+        # green.
+        if: steps.preflight.outputs.run == 'true'
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          python3 scripts/run_sonar_issue_ratchet.py --pull-request "${PR_NUMBER}"
 
   notify-pr-failure:
     name: Trigger Branch Fixer

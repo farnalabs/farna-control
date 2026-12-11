@@ -1,11 +1,14 @@
 """FAR-2827: the stable and version-pinned native-installer entry points.
 
 ``deploy/caddy/Caddyfile`` publishes ``/install.sh`` for a Caddy-fronted
-deployment, and the two nginx configs that actually serve the app —
-``deploy/fly/nginx.conf`` (the Fly ingress behind ``control.farna.dev``) and
-``deploy/nginx/all-in-one.conf`` (the self-hosted all-in-one image) — publish
-the same entry point. These checks read the *real* config files and pin the
-things that make the advertised URL trustworthy:
+deployment, and every shipped nginx surface publishes the same entry point:
+``deploy/fly/nginx.conf`` (the Fly ingress behind ``control.farna.dev``),
+``deploy/nginx/all-in-one.conf`` (the self-hosted all-in-one image),
+``deploy/nginx/default.conf`` (the reference include read by the RC fuzz schema
+filter) and the Helm frontend configmap
+(``deploy/helm/farna-control/templates/frontend-nginx-configmap.yaml``, whose
+embedded ``default.conf`` is a YAML block scalar). These checks read the *real*
+config files and pin the things that make the advertised URL trustworthy:
 
 * an exact-path ``/install.sh`` handler that redirects to the checked-in
   ``scripts/install.sh`` on the default branch, plus a ``?version=<X.Y.Z>`` form
@@ -41,14 +44,30 @@ _REPO_ROOT = _repo_root()
 _CADDYFILE = _REPO_ROOT / "deploy" / "caddy" / "Caddyfile"
 _FLY_NGINX = _REPO_ROOT / "deploy" / "fly" / "nginx.conf"
 _ALLINONE_NGINX = _REPO_ROOT / "deploy" / "nginx" / "all-in-one.conf"
+_DEFAULT_NGINX = _REPO_ROOT / "deploy" / "nginx" / "default.conf"
 _INSTALLER = _REPO_ROOT / "scripts" / "install.sh"
 _RELEASE_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "release-unified.yml"
 
-#: The two nginx configs that actually serve Farna Control (Fly ingress and the
-#: self-hosted all-in-one image). Each is a server-block include, so the same
-#: exact-match installer block must appear in both.
-_NGINX_INSTALLER_OPENING = "\n    location = /install.sh {"
-_NGINX_CONFIGS = (_FLY_NGINX, _ALLINONE_NGINX)
+#: The standalone nginx configs that serve Farna Control: the Fly ingress, the
+#: self-hosted all-in-one image, and the reference ``default.conf`` (read by the
+#: RC fuzz schema filter and pinned by the runtime-config architecture test).
+#: Each is a server-block include, so the same exact-match installer block must
+#: appear in all of them.
+_NGINX_CONFIGS = (_FLY_NGINX, _ALLINONE_NGINX, _DEFAULT_NGINX)
+
+#: The Helm frontend configmap embeds the same server block as a YAML block
+#: scalar, so its installer location is indented inside the `default.conf`
+#: string rather than sitting at the 4-space indent of the standalone includes.
+#: It is a shipped ingress in its own right and must publish the same entry
+#: point.
+_HELM_CONFIGMAP = _REPO_ROOT / "deploy" / "helm" / "farna-control" / "templates" / "frontend-nginx-configmap.yaml"
+
+#: Every nginx surface that must publish the installer entry point.
+_NGINX_INSTALLER_CONFIGS = (*_NGINX_CONFIGS, _HELM_CONFIGMAP)
+
+#: Matches the exact-match location opening at ANY indentation, so one helper
+#: reads both the standalone .conf includes and the indented Helm configmap.
+_NGINX_INSTALLER_OPENING = re.compile(r"\n[ \t]*location = /install\.sh \{")
 
 #: Directive order that must be preserved: the installer handle sits after every
 #: backend route and before the SPA catch-all, so it can neither shadow nor be
@@ -90,10 +109,18 @@ def _installer_block() -> str:
 
 
 def _nginx_installer_block(path: Path) -> str:
-    """The real ``location = /install.sh`` block from a checked-in nginx config."""
+    """The real ``location = /install.sh`` block from a checked-in nginx config.
+
+    Works for the 4-space-indented standalone ``.conf`` includes and for the
+    8-space-indented block scalar inside the Helm configmap: only the exact
+    opening's indentation differs, and ``_brace_block`` is indent-agnostic.
+    """
     text = _read(path)
-    assert text.count(_NGINX_INSTALLER_OPENING) == 1, f"{path} must declare exactly one `location = /install.sh` block"
-    return _brace_block(text, _NGINX_INSTALLER_OPENING)
+    openings = _NGINX_INSTALLER_OPENING.findall(text)
+    assert len(openings) == 1, f"{path} must declare exactly one `location = /install.sh` block"
+    opening = _NGINX_INSTALLER_OPENING.search(text)
+    assert opening is not None
+    return _brace_block(text, opening.group(0))
 
 
 def _redirect_targets(block: str) -> list[str]:
@@ -198,12 +225,12 @@ def test_three_release_tags_carry_the_checked_in_installer() -> None:
         assert present.returncode == 0, f"{tag} does not ship scripts/install.sh"
 
 
-@pytest.mark.parametrize("config", _NGINX_CONFIGS, ids=["fly-nginx", "all-in-one-nginx"])
+@pytest.mark.parametrize("config", _NGINX_CONFIGS, ids=["fly-nginx", "all-in-one-nginx", "default-nginx"])
 def test_nginx_installer_location_is_exact_match(config: Path) -> None:
     """The nginx installer is an ``=`` exact match that can neither shadow nor be shadowed."""
     text = _read(config)
 
-    assert text.count(_NGINX_INSTALLER_OPENING) == 1
+    assert len(_NGINX_INSTALLER_OPENING.findall(text)) == 1
     # No prefix or regex form, which would behave differently from an exact match.
     assert "location /install.sh" not in text
     assert "location ~ /install.sh" not in text
@@ -230,7 +257,43 @@ def test_nginx_installer_location_is_exact_match(config: Path) -> None:
     assert has_health_route, f"{config} lost its health route"
 
 
-@pytest.mark.parametrize("config", _NGINX_CONFIGS, ids=["fly-nginx", "all-in-one-nginx"])
+def test_helm_configmap_installer_location_is_exact_match() -> None:
+    """The Helm frontend configmap publishes the same exact-match installer block.
+
+    The configmap embeds its nginx server block as a YAML block scalar, so it is
+    parsed from the rendered file text (the surrounding template carries Jinja
+    that ``helm lint``/``helm template`` validate in CI). The route set differs
+    from the Fly/all-in-one includes: there is no ``/health`` or ``robots.txt``
+    location here, so only the routes the Helm ingress actually declares are
+    asserted still present.
+    """
+    text = _read(_HELM_CONFIGMAP)
+
+    assert len(_NGINX_INSTALLER_OPENING.findall(text)) == 1
+    # No prefix or regex form, which would behave differently from an exact match.
+    assert "location /install.sh" not in text
+    assert "location ~ /install.sh" not in text
+    assert "location ^~ /install.sh" not in text
+
+    # The static-asset extension regex must not capture the ``.sh`` suffix.
+    extension_regex = re.search(r"location\s+~\*\s+\\\.\(([^)]*)\)\$", text)
+    assert extension_regex is not None, "the Helm configmap has no static-extension regex to check"
+    assert "sh" not in extension_regex.group(1).split("|")
+
+    # Every protected upstream the exact match must leave untouched is still declared.
+    protected_locations = (
+        "location /api/",
+        "location /.well-known/",
+        "location /ws",
+        "location /mcp",
+        "location = /runtime-config.js",
+        "\n        location / {",
+    )
+    for protected in protected_locations:
+        assert protected in text, f"the Helm configmap lost protected location {protected!r}"
+
+
+@pytest.mark.parametrize("config", _NGINX_INSTALLER_CONFIGS, ids=["fly-nginx", "all-in-one-nginx", "default-nginx", "helm-configmap"])
 def test_nginx_installer_redirects_and_refuses_bad_version(config: Path) -> None:
     """Stable and pinned forms redirect to scripts/install.sh; a bad version is refused."""
     block = _nginx_installer_block(config)
@@ -254,7 +317,7 @@ def test_nginx_installer_redirects_and_refuses_bad_version(config: Path) -> None
     assert re.fullmatch(version_pattern, "") is None
 
 
-@pytest.mark.parametrize("config", _NGINX_CONFIGS, ids=["fly-nginx", "all-in-one-nginx"])
+@pytest.mark.parametrize("config", _NGINX_INSTALLER_CONFIGS, ids=["fly-nginx", "all-in-one-nginx", "default-nginx", "helm-configmap"])
 def test_nginx_pinned_target_uses_the_bundle_tag_prefix(config: Path) -> None:
     """The nginx redirect uses the same bundle-v<version> tag the release pipeline creates."""
     block = _nginx_installer_block(config)
