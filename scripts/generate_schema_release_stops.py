@@ -97,6 +97,32 @@ _CREATE_CONSTRAINT_OPS = frozenset(
     }
 )
 
+# Structured operations that map to a single stop kind with no extra inspection.
+# ``drop_constraint`` and ``alter_column`` are handled explicitly in
+# ``_kind_for_operation`` because they branch on the SQL context or detail.
+_SIMPLE_OPERATION_KINDS = {
+    "add_column": "blocking-column",
+    "create_check_constraint": "blocking-constraint",
+    "create_exclude_constraint": "blocking-constraint",
+    "create_foreign_key": "blocking-constraint",
+    "create_index": "blocking-index",
+    "create_primary_key": "blocking-constraint",
+    "create_unique_constraint": "blocking-constraint",
+    "drop_column": "drop-column",
+    "drop_index": "drop-index",
+    "drop_schema": "drop-object",
+    "drop_sequence": "drop-object",
+    "drop_table": "drop-table",
+    "rename_schema": "rename",
+    "rename_table": "rename",
+}
+
+_ALTER_COLUMN_DETAIL_KINDS = (
+    ("renames a column", "column-rename"),
+    ("changes a column type", "column-type-change"),
+    ("sets NOT NULL", "set-not-null"),
+)
+
 _KIND_ORDER = (
     "unresolved",
     "drop-table",
@@ -238,34 +264,14 @@ def _kind_for_token(token: str, sql_texts: list[str], ops: list[Any]) -> str:
 
 def _kind_for_operation(violation: Any, sql_texts: list[str], ops: list[Any]) -> str:
     operation = violation.operation
-    if operation == "add_column":
-        return "blocking-column"
-    if operation == "create_index":
-        return "blocking-index"
-    if operation in _CREATE_CONSTRAINT_OPS:
-        return "blocking-constraint"
     if operation == "drop_constraint":
         return "constraint-replacement" if _has_add_constraint(sql_texts, ops) else "drop-constraint"
-    if operation == "drop_index":
-        return "drop-index"
-    if operation == "drop_table":
-        return "drop-table"
-    if operation == "drop_column":
-        return "drop-column"
-    if operation in {"drop_schema", "drop_sequence"}:
-        return "drop-object"
-    if operation in {"rename_table", "rename_schema"}:
-        return "rename"
     if operation == "alter_column":
-        detail = violation.detail
-        if detail.startswith("renames a column"):
-            return "column-rename"
-        if detail.startswith("changes a column type"):
-            return "column-type-change"
-        if detail.startswith("sets NOT NULL"):
-            return "set-not-null"
+        for prefix, kind in _ALTER_COLUMN_DETAIL_KINDS:
+            if violation.detail.startswith(prefix):
+                return kind
         return "alter-column"
-    return "unresolved"
+    return _SIMPLE_OPERATION_KINDS.get(operation, "unresolved")
 
 
 def _ordered_kinds(kinds: list[str]) -> tuple[str, ...]:
