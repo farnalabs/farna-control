@@ -689,6 +689,8 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/graph_validator",
     "tests/unit/db/test_rls.py",
     "tests/unit/db/test_rls_multibackend.py",
+    "tests/unit/test_rls_property.py",
+    "tests/unit/test_tenancy_sweep_property.py",
     "tests/unit/core/test_far1128_cap_license.py",
     "tests/unit/core/test_license_anchor.py",
     "tests/unit/core/test_license_key.py",
