@@ -678,11 +678,83 @@ jobs:
           REPO: ${{ github.repository }}
         shell: bash
         run: |
-          if gh run download "$RUN_ID" --repo "$REPO" --name train-state --dir /tmp; then
+          # FAR-3065: a failed or EMPTY train-state download is a train-state
+          # READ failure, never evidence that `main` moved or that a composition
+          # no longer reproduces. The old handling turned any non-zero into a
+          # bare ::warning:: and discarded the command's stderr, so the real
+          # cause was unknowable and a later step wrongly blamed composition.
+          #
+          # `gh run download --name <artifact> --dir <dir>` extracts a SINGLE
+          # named artifact into <dir> itself (gh run download --help), but some
+          # gh versions extract into <dir>/<artifact-name>/ instead. Resolve the
+          # state from EITHER layout and require the JSON to actually exist, so a
+          # download can never "succeed" while producing no readable file.
+          #
+          # On the merge path (build AND validate both succeeded) the state is a
+          # hard prerequisite: failing to read it aborts the job HERE, with the
+          # command's own stderr attached, instead of letting a downstream step
+          # misdiagnose it. A bounded retry absorbs a transient artifacts-API
+          # blip before that abort.
+          DL_DIR="/tmp/train-state-dl"
+          ERR="/tmp/train_state_download.stderr"
+          : > "$ERR"
+          SRC=""
+          ATTEMPT=1
+          while [ "$ATTEMPT" -le 3 ]; do
+            rm -rf "$DL_DIR"
+            mkdir -p "$DL_DIR"
+            if gh run download "$RUN_ID" --repo "$REPO" --name train-state --dir "$DL_DIR" 2>"$ERR"; then
+              echo "train-state download attempt $ATTEMPT returned success."
+            else
+              echo "train-state download attempt $ATTEMPT returned non-zero."
+            fi
+            # Only accept a file the download itself produced. Never probe the
+            # cp destination /tmp/train_state.json: a stale pre-existing file
+            # would be "read", then `cp "$cand" /tmp/train_state.json` would be
+            # a self-copy that fails under `set -e`.
+            for cand in "$DL_DIR/train_state.json" "$DL_DIR/train-state/train_state.json"; do
+              if [ -f "$cand" ]; then
+                SRC="$cand"
+                break
+              fi
+            done
+            if [ -n "$SRC" ]; then
+              break
+            fi
+            if [ "$ATTEMPT" -lt 3 ]; then
+              echo "No readable train_state.json yet; retrying in $((ATTEMPT * 3))s..."
+              sleep $((ATTEMPT * 3))
+            fi
+            ATTEMPT=$((ATTEMPT + 1))
+          done
+          if [ -n "$SRC" ]; then
+            cp "$SRC" /tmp/train_state.json
             echo "state_present=true" >> "$GITHUB_ENV"
+            echo "train-state read OK from $SRC (copied to /tmp/train_state.json)."
           else
-            echo "::warning::train-state artifact unavailable; the failure triage will fall back to the build output."
             echo "state_present=false" >> "$GITHUB_ENV"
+            echo "::error::could NOT read the train state: the 'train-state' artifact could not be downloaded or held no readable train_state.json after 3 attempts. The merge job cannot prove or merge the trained PRs without it. This is a train-state READ failure, NOT a moved base and NOT a composition problem. The gh run download stderr follows:"
+            if [ -s "$ERR" ]; then
+              echo "----- gh run download stderr -----"
+              cat "$ERR"
+              echo "-----------------------------------"
+            else
+              echo "  (gh run download produced no stderr)"
+            fi
+            echo "  Reproduce with: gh run download $RUN_ID --repo $REPO --name train-state --dir $DL_DIR"
+            {
+              echo "## Merge train: could NOT read the train state"
+              echo ""
+              echo "The \`train-state\` artifact could not be downloaded or held no"
+              echo "readable \`train_state.json\`. This is a **train-state READ failure**"
+              echo "- NOT a moved \`main\` and NOT a composition failure. The merge job"
+              echo "cannot prove or merge the trained PRs without it."
+            } >> "$GITHUB_STEP_SUMMARY"
+            if [ "${{ needs.build.result }}" = "success" ] && [ "${{ needs.validate.result }}" = "success" ]; then
+              echo "::error::Aborting the merge train: build and validate succeeded but the train state cannot be read, so nothing may be merged (fail CLOSED)."
+              exit 1
+            fi
+            echo "::warning::train-state could not be read, but build/validate did not both succeed; continuing so the failure triage can fall back to the build output."
           fi
 
       - name: Download train manifest
@@ -745,6 +817,24 @@ jobs:
             # silent no-op (the class the workflow-noop gate exists to catch).
             EXCLUDED=$(jq -r '(.excluded_prs // []) | map(.number) | join(" ")' /tmp/train_state.json 2>/dev/null || echo "")
             if [ -z "$EXCLUDED" ]; then
+              # FAR-3065: a train-state READ failure is NOT evidence that the
+              # build produced no branch. `Download train state` sets
+              # state_present=false when it could not read the artifact (and
+              # only warns-and-continues off the merge path); when the state is
+              # unreadable the no-branch conclusion is unknowable, so name the
+              # READ failure instead of blaming the build.
+              if [ "${state_present:-}" = "false" ] || [ ! -f /tmp/train_state.json ]; then
+                echo "::error::could NOT read the train state, so it is unknowable whether the build produced a branch. This is a train-state READ failure, NOT evidence that the build produced no branch. Refusing to merge (fail CLOSED)."
+                cat /tmp/train_state_download.stderr 2>/dev/null || true
+                {
+                  echo "## Merge train: FAILED - could NOT read the train state"
+                  echo ""
+                  echo "The \`train-state\` artifact could not be read, so whether the"
+                  echo "build produced a branch is unknown. This is a **train-state READ"
+                  echo "failure** - NOT evidence that the build produced no branch."
+                } >> "$GITHUB_STEP_SUMMARY"
+                exit 1
+              fi
               echo "::error::build succeeded but should_validate is not 'true', and train-state records no merged, excluded or no-change PR - the build produced no branch for an unknown reason (fail CLOSED)."
               {
                 echo "## Merge train: FAILED - build produced no branch"
@@ -1268,9 +1358,12 @@ jobs:
         shell: bash
         run: |
           if [ ! -f /tmp/train_state.json ]; then
-            echo "::error::train-state artifact is missing but build+validate succeeded - cannot prove the train base, refusing to merge (fail CLOSED)."
+            # FAR-3065: distinguish a train-state READ failure from a genuinely
+            # moved base. Never claim `main` moved when the state is unreadable.
+            echo "::error::could NOT read the train state (/tmp/train_state.json is absent), so the train base cannot be proven. This is a train-state READ failure, NOT a moved main. Refusing to merge (fail CLOSED)."
+            cat /tmp/train_state_download.stderr 2>/dev/null || true
             echo "stale=true" >> "$GITHUB_OUTPUT"
-            exit 0
+            exit 1
           fi
           BASE_SHA=$(jq -r '.base_sha // ""' /tmp/train_state.json 2>/dev/null || echo "")
           if [ -z "$BASE_SHA" ]; then
@@ -1363,7 +1456,10 @@ jobs:
         shell: bash
         run: |
           if [ ! -f /tmp/train_state.json ]; then
-            echo "::error::train-state artifact is missing but build+validate succeeded - cannot prove the composed tree, refusing to merge (fail CLOSED)."
+            # FAR-3065: a missing state is a READ failure, not a composition
+            # mismatch. Never blame the composition when the state is unreadable.
+            echo "::error::could NOT read the train state (/tmp/train_state.json is absent), so the composed tree cannot be proven. This is a train-state READ failure, NOT a tree or composition mismatch. Refusing to merge (fail CLOSED)."
+            cat /tmp/train_state_download.stderr 2>/dev/null || true
             echo "equal=false" >> "$GITHUB_OUTPUT"
             exit 1
           fi
@@ -1417,7 +1513,8 @@ jobs:
           # merging nothing and staying green would be a silent no-op: fail the
           # run instead.
           if [ ! -f /tmp/train_state.json ]; then
-            echo "::error::train-state artifact is missing but build+validate succeeded - cannot merge the trained PRs (fail CLOSED)."
+            echo "::error::could NOT read the train state (/tmp/train_state.json is absent), so nothing may be merged. This is a train-state READ failure, NOT a moved base and NOT a composition problem. Refusing to merge (fail CLOSED)."
+            cat /tmp/train_state_download.stderr 2>/dev/null || true
             exit 1
           fi
           PR_NUMS=$(jq -r '(.merged_prs // []) | join(" ")' /tmp/train_state.json 2>/dev/null || echo "")
