@@ -1,0 +1,17 @@
+name: Capture 8081 holder provenance
+description: >-
+  FAR-3115 evidence-only diagnostic. When the native release smoke or canary
+  fails, record who holds 127.0.0.1:8081 and under which HOME / data dir, so the
+  next failure names the stack that owns the holder. Every environment value is
+  redacted except a short allowlist of keys confirmed non-secret in the launcher
+  source. The script always exits 0, so this never changes how the job fails.
+
+runs:
+  using: composite
+  steps:
+    - name: Capture 8081 holder provenance (FAR-3115 diagnostic)
+      shell: bash
+      # The script is checked in at .github/scripts/capture_8081_provenance.sh;
+      # github.action_path is this action's directory, so ../../scripts is
+      # .github/scripts.
+      run: bash "${{ github.action_path }}/../../scripts/capture_8081_provenance.sh"

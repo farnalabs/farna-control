@@ -10,8 +10,8 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 679 of 948 ticked behaviours (291 node, 149 feature, 239 module strength).
-Weak bindings (module-only): 239. This count is ratcheted shrink-only in the baseline.
+Bound today: 681 of 948 ticked behaviours (295 node, 149 feature, 237 module strength).
+Weak bindings (module-only): 237. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/product-analytics.md
 
@@ -91,15 +91,6 @@ Derived status: `partial`
 - `sso-provider-ui-14` - Configured SSO providers surface on the login page as buttons – `LoginView.vue`
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `sso-provider-ui-15` - Deleting a provider warns that already-signed-in users are NOT signed out – their
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
-## docs/product-map/build/dashboard.md
-
-Derived status: `partial`
-
-- `dashboard-02` - `GET /api/v1/dashboard/trends?days=7` returns `run_counts`, `eval_pass_rates`,
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `dashboard-05` - All summary/trend endpoints are org-RLS scoped and permission-gated
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/build/determination.md
@@ -749,7 +740,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 291  Feature: 149  Module (weak): 239
+Node: 295  Feature: 149  Module (weak): 237
 
 ### Weak (module-only) bindings
 
@@ -868,10 +859,6 @@ test. The list is ratcheted shrink-only in the baseline: it may not grow.
   - refs: backend/tests/unit/api/test_costs_routes_coverage.py, backend/tests/unit/db/crud/test_spend_anomaly.py
 - `costs-15` - Cost-component admin CRUD (attribution of spend to named components) in
   - refs: backend/tests/unit/core/cost_controller/test_cost_components_crud.py
-- `dashboard-01` - `GET /api/v1/dashboard/summary` returns `total_runs` (each run counted once:
-  - refs: backend/tests/unit/api/test_dashboard.py
-- `dashboard-03` - `GET /api/v1/dashboard/daily-run-counts` returns daily counts grouped by run
-  - refs: backend/tests/unit/api/test_daily_run_counts.py
 - `db-abstraction-core-07` - Multi-backend conformance is exercised by the `multi_backend` BDD feature and
   - refs: backend/tests/unit/db/test_multi_backend_bdd.py
 - `deployment-drain-07` - Run admission enforces the flag. `create_run` calls
