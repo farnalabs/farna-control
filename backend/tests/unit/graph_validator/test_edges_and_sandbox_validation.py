@@ -277,11 +277,14 @@ def test_sandbox_overlay_ignores_unknown_and_invalid_agent_ids():
     assert result.is_valid
 
 
-async def test_load_bound_sandbox_agent_commands_collects_only_command_bearing_agents():
-    """FAR-3053: only sandbox nodes' bound Agents that carry a real
-    ``agent_commands`` list are returned; non-dict/non-sandbox nodes, a node
-    with no/invalid ``agent_id``, and Agents with an empty/None command map to
-    nothing."""
+async def test_load_bound_sandbox_agent_commands_carries_every_non_null_agent_commands():
+    """FAR-3053 / FAR-3144: every sandbox node's bound Agent whose
+    ``agent_commands`` is non-NULL is returned — an EMPTY list included, because
+    the snapshot materialiser (``_apply_agent_fields``) overlays on
+    ``is not None`` and would otherwise overwrite a node's own commands with
+    ``[]`` while this loader dropped it (save/run divergence). Non-dict /
+    non-sandbox nodes, a node with no/invalid ``agent_id``, and a NULL
+    ``agent_commands`` map to nothing."""
     from unittest.mock import MagicMock
 
     from farna.core.graph_validator import _load_bound_sandbox_agent_commands
@@ -309,7 +312,7 @@ async def test_load_bound_sandbox_agent_commands_collects_only_command_bearing_a
 
     loaded = await _load_bound_sandbox_agent_commands(graph, session_returning(rows))
 
-    assert loaded == {commanded: ["opencode run"]}
+    assert loaded == {commanded: ["opencode run"], empty: []}
 
 
 async def test_load_bound_sandbox_agent_commands_skips_the_query_without_bound_sandbox():
@@ -325,6 +328,216 @@ async def test_load_bound_sandbox_agent_commands_skips_the_query_without_bound_s
 
     assert loaded == {}
     session.execute.assert_not_awaited()
+
+
+def test_sandbox_llm_mode_own_commands_overlaid_with_empty_agent_list_errors():
+    """FAR-3144: an llm-mode node declaring its own commands, bound to an Agent
+    whose commands were cleared to ``[]``, is rejected on SAVE. The snapshot
+    materialiser overwrites the node's commands with ``[]`` (the Agent owns the
+    field and has none), so the run would fail ``SANDBOX_MISSING_COMMAND`` — the
+    save-time overlay now reproduces that instead of dropping the empty list."""
+    agent_id = uuid.uuid4()
+    node = _sandbox_node(agent_id=str(agent_id))
+    graph = {"nodes": [node], "edges": []}
+    result = ValidationResult()
+    GraphValidator._check_sandbox_agent_config(graph, result, bound_agent_commands={agent_id: []})
+    assert "SANDBOX_MISSING_COMMAND" in _codes(result)
+    assert not result.is_valid
+
+
+async def test_sandbox_command_overlay_matches_the_snapshot_for_a_cleared_agent():
+    """FAR-3144 prove-the-fix: the save-time overlay and the run-snapshot
+    materialiser reach the SAME verdict for a node whose bound Agent's commands
+    were cleared to ``[]`` — both see an llm node with no commands and both
+    fail. Without the ``is not None`` loader predicate the save path passes
+    while the snapshot path fails (the divergence this ticket removes)."""
+    from unittest.mock import MagicMock
+
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+    from farna.db.crud.pipeline_snapshot import _apply_agent_fields
+    from tests.unit.graph_validator._helpers import session_returning
+
+    agent_id = uuid.uuid4()
+    node = _sandbox_node(agent_id=str(agent_id))
+    graph = {"nodes": [node], "edges": []}
+
+    agent_row = MagicMock()
+    agent_row.id = agent_id
+    agent_row.agent_commands = []
+    agent_row.token_budget = None
+    agent_row.prompt_template = None
+    agent_row.model_backend_id = None
+    agent_row.parameter_schema_id = None
+    agent_row.schema_profile = None
+
+    # SAVE path: the shared overlay loader carries the empty list and the shared
+    # command check rejects the node.
+    save_result = await validate_sandbox_command_overlay(graph, session_returning([agent_row]))
+    assert "SANDBOX_MISSING_COMMAND" in _codes(save_result)
+    assert not save_result.is_valid
+    save_message = next(i.message for i in save_result.issues if i.code == "SANDBOX_MISSING_COMMAND")
+
+    # RUN path: the snapshot materialiser overwrites the node's own commands
+    # with ``[]`` and the run-time mode check fails with the same message.
+    from farna.core.pipeline_engine.sandbox_mode import _validate_sandbox_mode_config
+
+    materialised = dict(node)
+    _apply_agent_fields(materialised, agent_row)
+    assert materialised["agent_commands"] is not None
+    assert not materialised["agent_commands"]
+    with pytest.raises(ValueError, match="missing required 'agent_commands'") as exc_info:
+        _validate_sandbox_mode_config(materialised)
+    assert str(exc_info.value) == save_message
+
+
+async def test_sandbox_command_overlay_treats_an_absent_nodes_key_as_empty():
+    """FAR-3144: a graph JSON with no ``nodes`` key is an empty graph, not a crash.
+
+    The overlay loop's default (``get("nodes", [])``) is what makes an absent
+    key iterate as nothing. Defaulting to ``None`` would raise ``TypeError``
+    from the ``for`` before a single node is examined, so a write that omits
+    the (optional) key would 500 instead of saving.
+    """
+    from unittest.mock import AsyncMock
+
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+
+    session = AsyncMock()
+
+    result = await validate_sandbox_command_overlay({"edges": []}, session)
+
+    assert result.is_valid
+    assert not result.issues
+    session.execute.assert_not_awaited()
+
+
+async def test_sandbox_command_overlay_skips_a_non_dict_node_and_checks_later_nodes():
+    """FAR-3144: a malformed (non-dict) node is skipped, never dereferenced.
+
+    The skip predicate must test ``isinstance`` FIRST. Written with ``and`` it
+    dereferences ``.get`` on the non-dict entry; written with ``break`` it
+    abandons every node after the malformed one. Either way the valid sandbox
+    node that follows loses its check.
+    """
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+    from tests.unit.graph_validator._helpers import session_returning
+
+    broken = _sandbox_node(agent_commands=None)
+    graph = {"nodes": ["not-a-node-dict", broken], "edges": []}
+
+    result = await validate_sandbox_command_overlay(graph, session_returning([]))
+
+    assert len(result.issues) == 1
+    issue = result.issues[0]
+    assert issue.code == "SANDBOX_MISSING_COMMAND"
+    assert issue.severity == "error"
+    assert issue.node_id == broken["id"]
+
+
+async def test_sandbox_command_overlay_skips_a_non_sandbox_node_without_validating_it():
+    """FAR-3144: a dict node that is not a ``sandbox_agent`` is passed over.
+
+    The predicate must skip it on ``node_type`` alone. An ``and`` falls through
+    and runs the sandbox command check against the unrelated node, emitting an
+    issue the real save path never produces.
+    """
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+    from tests.unit.graph_validator._helpers import session_returning
+
+    unrelated = {"id": "plain-agent", "node_type": "agent", "agent_commands": [""]}
+    broken = _sandbox_node(agent_commands=None)
+    graph = {"nodes": [unrelated, broken], "edges": []}
+
+    result = await validate_sandbox_command_overlay(graph, session_returning([]))
+
+    assert [issue.node_id for issue in result.issues] == [broken["id"]]
+    assert result.issues[0].code == "SANDBOX_MISSING_COMMAND"
+
+
+async def test_sandbox_command_overlay_reports_the_node_id_on_each_issue():
+    """FAR-3144: each issue carries that node's own id, in node order.
+
+    The MCP error surfaces ``node_id`` to the caller, so a check that reports
+    ``None`` or ``"?"`` (a dropped argument, a wrong ``get`` key) points the
+    operator at nothing.
+    """
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+    from tests.unit.graph_validator._helpers import session_returning
+
+    no_commands = _sandbox_node(id="node-one", agent_commands=None)
+    no_prompt = _sandbox_node(id="node-two", agent_prompt=None)
+    graph = {"nodes": [no_commands, no_prompt], "edges": []}
+
+    result = await validate_sandbox_command_overlay(graph, session_returning([]))
+
+    assert [issue.code for issue in result.issues] == ["SANDBOX_MISSING_COMMAND", "SANDBOX_MISSING_COMMAND"]
+    assert [issue.node_id for issue in result.issues] == ["node-one", "node-two"]
+
+
+async def test_sandbox_command_overlay_treats_a_graph_without_nodes_as_empty():
+    """FAR-3144: a graph dict with no ``nodes`` key has nothing to validate.
+
+    The overlay defaults ``graph_json.get("nodes", [])`` to an empty list; a
+    ``None`` default would raise ``TypeError`` iterating it."""
+    from unittest.mock import AsyncMock
+
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+
+    result = await validate_sandbox_command_overlay({}, AsyncMock())
+
+    assert result.is_valid
+    assert not result.issues
+
+
+async def test_sandbox_command_overlay_skips_a_non_dict_node():
+    """FAR-3144: a non-dict entry in ``nodes`` is skipped, never dereferenced.
+
+    The guard is ``not isinstance(raw_node, dict) OR node_type != ...`` — an
+    ``and`` would fall through and call ``.get`` on a string."""
+    from unittest.mock import AsyncMock
+
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+
+    result = await validate_sandbox_command_overlay({"nodes": ["not-a-node"], "edges": []}, AsyncMock())
+
+    assert result.is_valid
+
+
+async def test_sandbox_command_overlay_checks_every_sandbox_node_after_a_non_sandbox_one():
+    """FAR-3144: a leading non-sandbox node must not stop the scan.
+
+    The skip is a ``continue``; a ``break`` would skip every later sandbox
+    node and miss a bad one after it."""
+    from unittest.mock import AsyncMock
+
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+
+    bad = _sandbox_node(agent_commands=[], agent_prompt="Do the thing")
+    graph = {"nodes": [_non_sandbox_node(), bad], "edges": []}
+
+    result = await validate_sandbox_command_overlay(graph, AsyncMock())
+
+    assert "SANDBOX_MISSING_COMMAND" in _codes(result)
+    assert not result.is_valid
+
+
+async def test_sandbox_command_overlay_reports_the_offending_node_id():
+    """FAR-3144: the ``SANDBOX_MISSING_COMMAND`` issue carries the node's own id.
+
+    The check is called with ``_string_or_default(node.get("id"))`` so the
+    issue can be traced to the offending node; passing ``None`` or a default
+    would lose that."""
+    from unittest.mock import AsyncMock
+
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+
+    node = _sandbox_node(agent_commands=[])
+    graph = {"nodes": [node], "edges": []}
+
+    result = await validate_sandbox_command_overlay(graph, AsyncMock())
+
+    issue = next(i for i in result.issues if i.code == "SANDBOX_MISSING_COMMAND")
+    assert issue.node_id == node["id"]
 
 
 def test_sandbox_invalid_mode_error():
