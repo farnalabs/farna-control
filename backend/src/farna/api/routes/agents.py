@@ -119,7 +119,11 @@ class AgentCreate(BaseModel):
     library_id: uuid.UUID | None = None
     prompt_always_visible: bool = False
     required_environment_capabilities: list[str]
-    template_id: str | None
+    # FAR-3056: ``Agent.template_id`` is a UUID FK to ``composite_templates.id``.
+    # Typing this as ``str`` let a free-form value such as "opencode" through
+    # Pydantic and then get silently downgraded to NULL by the CRUD's lenient
+    # ``coerce_uuid``. A ``uuid.UUID`` field makes a non-UUID a loud 422 instead.
+    template_id: uuid.UUID | None
     agent_commands: list[str] | None = Field(default=None)
     # FAR-900: Agent-level default schema_profile.  Absent/None = verbatim.
     schema_profile: SchemaProfile | None = None
@@ -138,7 +142,8 @@ class AgentUpdate(BaseModel):
     max_input_length: int | None = Field(default=None, ge=0)
     prompt_always_visible: bool | None = None
     required_environment_capabilities: list[str]
-    template_id: str | None
+    # FAR-3056: see AgentCreate — a UUID FK, never a free-form string.
+    template_id: uuid.UUID | None
     agent_commands: list[str] | None = Field(default=None)
     # FAR-900: Agent-level default schema_profile.
     schema_profile: SchemaProfile | None = None
@@ -469,7 +474,10 @@ async def create_agent_endpoint(
                 input_schema_version=input_ver,
                 output_schema_id=req.output_schema_id,
                 output_schema_version=output_ver,
-                template_id=req.template_id,
+                # The CRUD helper is shared with library/import paths that still
+                # hand it raw strings, so it is typed ``str | None``; a validated
+                # UUID serialises losslessly and ``coerce_uuid`` parses it back.
+                template_id=str(req.template_id) if req.template_id is not None else None,
                 agent_commands=req.agent_commands,
                 prompt_template=req.prompt_template,
                 model_backend_id=req.model_backend_id,

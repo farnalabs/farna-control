@@ -2821,6 +2821,10 @@ export interface paths {
         /**
          * Setup Status
          * @description Public first-run flag: is an admin missing, and may this client create one?
+         *
+         *     ``setup_allowed`` is exactly the create route's 403 gate (flag on, client
+         *     loopback/private, browser-origin allowed) AND that an admin is still
+         *     missing; it is what the SPA reads to decide whether to show the setup screen.
          */
         get: operations["setup_status_api_v1_setup_status_get"];
         put?: never;
@@ -2842,11 +2846,14 @@ export interface paths {
         put?: never;
         /**
          * Create First Admin
-         * @description Create the first human admin. Loopback-only, rate-limited, one-shot.
+         * @description Create the first human admin. Opt-in, private-client-only, one-shot.
          *
-         *     The loopback check commits the successful response path only: no DB query
-         *     runs before a non-loopback caller is refused. Validation runs before the
-         *     account count so a malformed request never consumes the one-shot slot.
+         *     All four gates must pass: ``FARNA_CONTROL_FIRST_RUN_SETUP`` on, a zero human
+         *     account count (409 once one exists), a loopback/private client, and the
+         *     browser-origin/CSRF check. The gate commits the successful response path
+         *     only: no DB query runs before a refused caller is answered. Validation runs
+         *     before the account count so a malformed request never consumes the one-shot
+         *     slot.
          */
         post: operations["create_first_admin_api_v1_setup_admin_post"];
         delete?: never;

@@ -42,6 +42,7 @@ from urllib.parse import quote_plus
 
 from farna.db.url_utils import APP_ROLE, OWNER_ROLE, derive_system_database_url
 from farna.launcher.entry import APP_DB_NAME
+from farna.launcher.env_contract import FIRST_RUN_SETUP_ENV
 from farna.launcher.evidence_key import (
     EVIDENCE_SIGNING_KEY_FILE_ENV,
     EVIDENCE_SIGNING_KEY_FILENAME,
@@ -141,6 +142,13 @@ _RUNTIME_KEY_NAMES: tuple[str, ...] = (
     EVIDENCE_SIGNING_KEY_FILE_ENV,
     LICENSE_KEY_ENV,
     LICENSE_PUBLIC_KEY_ENV,
+    # The native bundle is the single-user install, so it turns the browser
+    # first-run setup route ON (FAR-3080/FAR-3082). The default install boots
+    # with no human account and the installer leads the operator to the browser,
+    # so the flag must be set by the launcher, never left off. It is a runtime
+    # key, so an operator environment value or a persisted config.env value
+    # still wins over the derived default.
+    FIRST_RUN_SETUP_ENV,
 )
 
 
@@ -246,6 +254,12 @@ def compose_config(state: LauncherState, secrets: LauncherSecrets) -> dict[str, 
         "FARNA_CONTROL_SYSTEM_DATABASE_URL": system_url or "",
         "SECRET_KEY": secret_key,
         "FERNET_KEY": fernet_key,
+        # FAR-3080/FAR-3082: a native single-user install boots with no human
+        # account, and the macOS installer opens the browser to finish setup, so
+        # the launcher opts the browser setup route IN (the route keeps its own
+        # loopback/RFC1918 + allowed-browser gates). The container/Kubernetes
+        # postures default it off and set it explicitly.
+        FIRST_RUN_SETUP_ENV: "1",
     }
 
 

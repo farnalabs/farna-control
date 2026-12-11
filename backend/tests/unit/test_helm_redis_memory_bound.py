@@ -47,6 +47,11 @@ def _helm_template(values: dict[str, str]) -> str | None:
         "backend.env.FERNET_KEY=test-fernet-key-012345678901234567890123",
         "--set",
         "redis.embedded=true",
+        # FAR-3082: the chart now requires a first admin at render. Supply one so
+        # this embedded-Redis render exercises the chart; the assertions below
+        # are unchanged.
+        "--set-string",
+        "backend.admin.users=admin@example.com:test-password",
     ]
     command.extend(f"--set-string={key}={value}" for key, value in values.items())
     result = subprocess.run(  # noqa: S603

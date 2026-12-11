@@ -471,7 +471,7 @@ jobs:
             # is not imported directly by farna-control. Unfixed upstream, so it is carried
             # on the Approved CVE Override List (docs/security/dependency-policy.md) pending
             # a patched release and suppressed here so the gate stays meaningful for every
-            # other package.
+            # other package. Tracked in FAR-3143.
             uv run --no-build --no-sync pip-audit \
               --ignore-vuln GHSA-53pm-wgxf-c6qf \
               --ignore-vuln PYSEC-2026-4403 \
