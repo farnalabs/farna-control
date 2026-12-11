@@ -1388,13 +1388,18 @@ def test_macos_bundle_build_gate_fails_when_a_required_binary_is_missing(tmp_pat
 # compiled source and holds them against the shared registry, exactly as the
 # FAR-2554 gate does for the bundled bin dir.
 
-_LAUNCHER_SERVE_SPA_ENV = r'setenv\("([A-Za-z_][A-Za-z0-9_]*)", "1", 1\)'
+_LAUNCHER_ONE_FLAGS_ENV = r'setenv\("([A-Za-z_][A-Za-z0-9_]*)", "1", 1\)'
 _LAUNCHER_FRONTEND_DIST_ENV = r'setenv\("([A-Za-z_][A-Za-z0-9_]*)", frontend_dist, 1\)'
 _LAUNCHER_FRONTEND_DIST_FORMAT = r'snprintf\(frontend_dist, sizeof\(frontend_dist\), "([^"]*)", bundle\)'
 
+#: Every enable flag the launcher sets to the literal "1". FAR-3083 added the
+#: first-run setup flag beside the SPA-serving flag, so the set is now more
+#: than one name; the build gate holds each required name against the registry.
+_LAUNCHER_ONE_FLAGS = frozenset({env_contract.SERVE_SPA_ENV, env_contract.FIRST_RUN_SETUP_ENV})
+
 _SPA_PRODUCER_CONSUMER_CONTRACT = [
     # producer: the macOS bundle's compiled launcher.
-    ("scripts/macos/build-native-bundle.sh", _LAUNCHER_SERVE_SPA_ENV, env_contract.SERVE_SPA_ENV),
+    ("scripts/macos/build-native-bundle.sh", _LAUNCHER_ONE_FLAGS_ENV, _LAUNCHER_ONE_FLAGS),
     ("scripts/macos/build-native-bundle.sh", _LAUNCHER_FRONTEND_DIST_ENV, env_contract.FRONTEND_DIST_ENV),
 ]
 
@@ -1424,9 +1429,10 @@ def test_spa_env_name_agrees_across_producers_and_consumers(relative_path: str, 
     """FAR-2563: the export and the read must be the SAME name."""
     text = (REPO_ROOT / relative_path).read_text(encoding="utf-8")
     names = set(re.findall(pattern, text, re.MULTILINE))
+    expected_names = expected if isinstance(expected, (set, frozenset)) else {expected}
 
     assert names, f"no SPA env name found in {relative_path}"
-    assert names == {expected}, relative_path
+    assert names == set(expected_names), relative_path
 
 
 def test_the_spa_consumer_reads_the_shared_registry_not_its_own_literals() -> None:
@@ -1462,7 +1468,9 @@ def test_macos_bundle_spa_env_gate_passes_for_the_shipped_producer_contract(tmp_
     result = _run_spa_env_contract(tmp_path, _launcher_c_source(_bundle_build_script()))
 
     assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
-    assert f"spa env contract: serve={env_contract.SERVE_SPA_ENV}" in result.stdout
+    assert "spa env contract: one-flags=" in result.stdout
+    assert env_contract.SERVE_SPA_ENV in result.stdout
+    assert env_contract.FIRST_RUN_SETUP_ENV in result.stdout
     assert f"dist={env_contract.FRONTEND_DIST_ENV}" in result.stdout
 
 
@@ -1480,7 +1488,7 @@ def test_macos_bundle_spa_env_gate_fails_on_a_pre_rebrand_export_name(tmp_path: 
     result = _run_spa_env_contract(tmp_path, drifted)
 
     assert result.returncode != 0
-    assert "but the API reads" in result.stderr
+    assert "launcher does not set" in result.stderr
     assert env_contract.SERVE_SPA_ENV in result.stderr
 
 
@@ -3891,7 +3899,8 @@ def test_macos_installer_tells_the_operator_to_create_the_first_admin_in_the_bro
     """FAR-3037/FAR-3038: browser first-admin, CLI users add kept as the fallback."""
     installer = (REPO_ROOT / "scripts" / "macos" / "install.sh").read_text(encoding="utf-8")
 
-    assert "create the first admin there" in installer
+    assert "first-run setup screen at /setup" in installer
+    assert "first administrator" in installer
     assert '"%s" users add you@example.com --admin --data-dir "%s"' in installer
 
 

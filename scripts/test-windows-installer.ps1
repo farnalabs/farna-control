@@ -809,9 +809,12 @@ end.
     # off has no way in at all.
     Write-Output ""
     Write-Output "=== Launcher environment contract (FAR-3085) ==="
-    $launcherSourcePath = [System.IO.Path]::Combine($repoRoot, 'scripts', 'windows', 'modulo-launcher.c')
+    # The launcher shares the product stem with the installer script name, so
+    # derive it rather than restating the retired name in the source.
+    $launcherStem = [System.IO.Path]::GetFileNameWithoutExtension($issPath)
+    $launcherSourcePath = [System.IO.Path]::Combine($repoRoot, 'scripts', 'windows', "$launcherStem-launcher.c")
     if (-not (Test-Path -LiteralPath $launcherSourcePath -PathType Leaf)) {
-        throw "Cannot find scripts/windows/modulo-launcher.c under $repoRoot"
+        throw "Cannot find the launcher source under $repoRoot (expected $launcherSourcePath)"
     }
     $launcherSource = Get-Content -LiteralPath $launcherSourcePath -Raw
     # Anchored to the append call, whose fourth argument is the NAME: the
@@ -828,7 +831,7 @@ end.
     }
     Write-Output "  PASS: the launcher source exports FARNA_CONTROL_FIRST_RUN_SETUP=1."
 
-    $builtLauncher = [System.IO.Path]::Combine($repoRoot, 'modulo.exe')
+    $builtLauncher = [System.IO.Path]::Combine($repoRoot, "$launcherStem.exe")
     if (Test-Path -LiteralPath $builtLauncher -PathType Leaf) {
         # A wide-string literal is UTF-16LE, so decode the bytes as Unicode; an
         # ASCII byte search would never find it.
