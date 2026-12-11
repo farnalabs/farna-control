@@ -11,6 +11,8 @@
 #   2. RDS instance accessible from the cluster (VPC peering or same VPC)
 #   3. ElastiCache Redis accessible from the cluster
 #   4. Secrets stored in AWS Secrets Manager or Kubernetes Secrets
+#      (including the `farna-control-admin` Secret holding FARNA_CONTROL_USERS —
+#      the first admin; see backend.admin below)
 #
 # Usage:
 #   helm install farna-control ./deploy/helm/farna-control \
@@ -107,6 +109,13 @@ backend:
       cpu: "2"
       memory: 2Gi
       ephemeralStorage: 2Gi
+  # FAR-3082: the first admin comes from a Secret (preferred), never a browser
+  # setup screen or a plaintext env value. Create this Secret from AWS Secrets
+  # Manager (e.g. External Secrets) with a FARNA_CONTROL_USERS value of
+  # "email:password" (strong plaintext, bcrypt-hashed at seed) or a $2b$ hash.
+  admin:
+    existingSecret: farna-control-admin
+    # existingSecretKey: FARNA_CONTROL_USERS  # key inside that Secret
   env:
     FARNA_CONTROL_PUBLIC_URL: "https://farna-control.example.com"
     FARNA_CONTROL_LOG_LEVEL: info
