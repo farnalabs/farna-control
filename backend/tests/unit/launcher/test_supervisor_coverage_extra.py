@@ -1839,6 +1839,56 @@ def test_shim_watch_loop_drains_child_once_shutting_down(
     assert drained == [child]
 
 
+class _WatchableChild:
+    """Minimal stand-in for the shim's subprocess handle."""
+
+
+def test_shim_watchdog_step_before_the_deadline_returns_none_without_moving_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Not due: None, and the deadline is untouched (the poll must not reset it).
+
+    A watchdog step called on every tick must be a no-op until its deadline; if
+    the early return is dropped the deadline is pushed forward every tick and the
+    STARTTIME check would never fire.
+    """
+    exits: list[object] = []
+    monkeypatch.setattr(
+        supervisor_module,
+        "_shim_watchdog_exit",
+        lambda child, **_kwargs: exits.append(child) or 9,
+    )
+    child = _WatchableChild()
+    state = supervisor_module._ShimWatch(watch_liveness=False, next_watchdog=100.0)
+
+    code = supervisor_module._shim_watchdog_step(child, state, parent_pid=1, recorded_starttime=1, now=50.0)
+
+    assert code is None
+    assert state.next_watchdog == 100.0
+    assert not exits
+
+
+def test_shim_watchdog_step_when_due_runs_the_exit_path_and_advances_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Due: the exit path runs with its inputs, the deadline advances, code returns."""
+    calls: list[dict[str, object]] = []
+
+    def _fake_exit(child: object, **kwargs: object) -> int:
+        calls.append({"child": child, **kwargs})
+        return 7
+
+    monkeypatch.setattr(supervisor_module, "_shim_watchdog_exit", _fake_exit)
+    child = _WatchableChild()
+    state = supervisor_module._ShimWatch(watch_liveness=False, next_watchdog=10.0)
+
+    code = supervisor_module._shim_watchdog_step(child, state, parent_pid=1, recorded_starttime=2, now=10.0)
+
+    assert code == 7
+    assert state.next_watchdog == 10.0 + supervisor_module.SHIM_POLL_SECONDS
+    assert calls == [{"child": child, "parent_pid": 1, "recorded_starttime": 2}]
+
+
 def test_load_status_state_missing_state_file_is_honest_unknown(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """A state.json that disappears between the secrets read and the load is
     an honest unknown (no error string), not an unreadable-state failure."""
