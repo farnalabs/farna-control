@@ -209,8 +209,7 @@ def test_early_event_resolves_the_pr_from_the_head_sha(tmp_path: Path) -> None:
     assert run.outputs["pr_number"] == "2246"
     assert run.outputs["head_sha"] == "a" * 40
     assert run.outputs["head_branch"] == "deliver/far-2246"
-    assert "repos/farnalabs/modulo/commits/" in run.gh_calls
-    assert "a" * 40 in run.gh_calls
+    assert f"/commits/{'a' * 40}/pulls" in run.gh_calls
 
 
 def test_early_event_does_not_review_a_draft(tmp_path: Path) -> None:
