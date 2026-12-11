@@ -61,6 +61,7 @@ Masking is applied at these points:
 | `GET /api/v1/settings/observability` | `_mask_headers()` on OTLP headers | Known header keys |
 | `GET /api/v1/runs/{run_id}/nodes/{node_id}/output` | `_mask_output_value()` recursive traversal | Nested sensitive keys, depth-limited to 20 |
 | `GET /api/v1/runs/{run_id}/io` | `_mask_output_value()` on `outputs_json` | Nested sensitive keys |
+| `GET /api/v1/runs/{run_id}/events` and `GET /api/v1/runs/{run_id}/ws` (`run_events.payload`) | Redacted at the **publish site** before persistence: the executor scrubs error detail before publishing, so the durable `run_events.payload` column never stores a raw traceback; the WebSocket forwarder re-scrubs error fields on read as defence-in-depth | Error-bearing payload keys (`detail` / `error` / `stall_reason`) are scrubbed before the row is written, so replay serves the same redacted payload and there is no separate read-side unmasking surface |
 | `GET /api/v1/runs/{run_id}/export-fixture` | `_mask_output_value()` on `outputs_json` and `input_payload`; `mask_pipeline_graph_node()` on each node of `snapshot_graph_json` (via the shared snapshot-graph helper) | Nested sensitive keys; snapshot graph node credentials masked as on the graph read |
 | `POST /api/v1/runs/diff` | `_mask_output_value()` on both sides | Nested sensitive keys |
 | `POST /api/v1/runs/{run_id}/nodes/{node_id}/prompt/reveal` | `_mask_prompt_text()` / `_mask_message_list()` | Regex-based credential masking in prompt text |
