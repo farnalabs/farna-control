@@ -93,6 +93,12 @@ _DEFAULT_FROM_TAG = "v0.4.7"
 #: Sentinel for "build the current HEAD as the next release".
 _HEAD_SENTINEL = "head"
 
+#: Bound the one-time HEAD image build so a wedged ``docker build`` is killed
+#: rather than running until the job's 120-minute limit. Larger than the
+#: per-command ``--timeout`` because a cold, loaded build legitimately takes
+#: minutes.
+_HEAD_BUILD_TIMEOUT_SECONDS = 1800
+
 _IMAGE_REPO = "ghcr.io/farnalabs/farna-control"
 _ALL_IN_ONE_DOCKERFILE = "deploy/docker/Dockerfile.all-in-one"
 
@@ -672,7 +678,12 @@ class Rehearsal:
         # from the per-check statuses (and the HTTP code from the aggregate),
         # not asserted to be green. A database ahead of the image is expected to
         # report `migrations: degraded`.
-        expected_aggregate = "unavailable" if unavailable else ("degraded" if degraded else "ok")
+        if unavailable:
+            expected_aggregate = "unavailable"
+        elif degraded:
+            expected_aggregate = "degraded"
+        else:
+            expected_aggregate = "ok"
         http_consistent = (status == 503) == bool(unavailable)
         ok = bool(checks) and aggregate == expected_aggregate and http_consistent
         evidence = {
@@ -1035,17 +1046,21 @@ def render_report(matrix: dict[str, Any]) -> str:
         lines.append(f"      {row['title']}")
         if row["detail"]:
             lines.append(f"      {row['detail']}")
-    lines.append("")
-    lines.append(f"All expectations matched: {matrix['passed_expectations']}")
-    lines.append("")
-    lines.append("Known blockers (C is expected red today)")
-    lines.append("----------------------------------------")
-    lines.append("- C events across a reconnect: the run event broker and its 100-event replay ring are")
-    lines.append("  process-local (backend/src/farna/core/pipeline_engine/event_broker.py). The web routes")
-    lines.append("  that serve events (backend/src/farna/api/routes/run_ws.py, backend/src/farna/api/routes/runs.py)")
-    lines.append("  read only that process's registry, and the Redis run-relay hook (configure_registry) is")
-    lines.append("  never wired, so events produced by the SAQ worker that ran the job never reach a client")
-    lines.append("  on a different process or release.")
+    lines.extend(
+        [
+            "",
+            f"All expectations matched: {matrix['passed_expectations']}",
+            "",
+            "Known blockers (C is expected red today)",
+            "----------------------------------------",
+            "- C events across a reconnect: the run event broker and its 100-event replay ring are",
+            "  process-local (backend/src/farna/core/pipeline_engine/event_broker.py). The web routes",
+            "  that serve events (backend/src/farna/api/routes/run_ws.py, backend/src/farna/api/routes/runs.py)",
+            "  read only that process's registry, and the Redis run-relay hook (configure_registry) is",
+            "  never wired, so events produced by the SAQ worker that ran the job never reach a client",
+            "  on a different process or release.",
+        ]
+    )
     return "\n".join(lines) + "\n"
 
 
@@ -1106,7 +1121,18 @@ def _build_head_image(repo_root: Path) -> str:
         str(repo_root),
     ]
     print(f"Building current HEAD as {image} ...", flush=True)
-    result = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    try:
+        result = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=_HEAD_BUILD_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RehearsalError(f"HEAD build exceeded {_HEAD_BUILD_TIMEOUT_SECONDS}s and was killed") from exc
     if result.returncode != 0:
         raise RehearsalError(f"HEAD build failed with exit {result.returncode}: {_tail(result.stderr, limit=800)}")
     return image
