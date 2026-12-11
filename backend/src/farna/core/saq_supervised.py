@@ -67,7 +67,8 @@ def main(argv: list[str] | None = None) -> None:
     expected_parent = parent_liveness.supervised_parent_from_env()
     if expected_parent is not None:
         parent_liveness.arm_parent_death_signal_or_exit(expected_parent)
-    os.execvpe(sys.executable, saq_argv(args, executable=sys.executable), os.environ)  # noqa: S606 — argv built here, never a shell
+    # argv is built here and never passed through a shell.
+    os.execvpe(sys.executable, saq_argv(args, executable=sys.executable), os.environ)  # noqa: S606
 
 
 if __name__ == "__main__":
