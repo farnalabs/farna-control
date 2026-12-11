@@ -39,9 +39,9 @@ rules:
       dependency in api/dependencies.py, or add the operation's permission to
       the registry in auth/permissions.py - authorisation intent is declared
       once, by the registry, never re-implemented per route module. The
-      grandfathered files (dependencies.py, admin.py, api_keys.py,
-      service_accounts.py) are excluded and are being retired incrementally;
-      any other module defining this helper is a new, unratified gate.
+      grandfathered route files (admin.py, api_keys.py, service_accounts.py)
+      are excluded and are being retired incrementally; any other module
+      defining this helper is a new, unratified gate.
     languages: [python]
     severity: ERROR
     metadata:
@@ -53,11 +53,10 @@ rules:
       include:
         - "**/backend/src/farna/api/**"
       exclude:
-        # Grandfathered: the four modules whose inline admin helper predates
-        # the require_permission chokepoint. Removing a module from this list
-        # is the "retired" signal - it may only happen when that module's
-        # inline helper is gone.
-        - "**/backend/src/farna/api/dependencies.py"
+        # Grandfathered: the three route modules whose inline admin helper
+        # predates the require_permission chokepoint. Removing a module from
+        # this list is the "retired" signal - it may only happen when that
+        # module's inline helper is gone.
         - "**/backend/src/farna/api/routes/admin.py"
         - "**/backend/src/farna/api/routes/api_keys.py"
         - "**/backend/src/farna/api/routes/service_accounts.py"
