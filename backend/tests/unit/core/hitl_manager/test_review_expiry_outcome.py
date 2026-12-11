@@ -5,9 +5,11 @@
 actionable run statuses, so the expired review vanished with no gate-level
 evidence. These tests pin the recorder's contract without a database:
 
-* an undecided gate on an expiry-cancelled run gets exactly ONE
-  ``hitl.review_expired`` event whose payload says ``expired_undecided`` and
-  carries ``decision: null`` — never a fabricated verdict;
+* an undecided gate on an expiry-cancelled run gets a ``hitl.review_expired``
+  event whose payload says ``expired_undecided`` and carries ``decision: null``
+  — never a fabricated verdict — PLUS the run-scoped ``hitl.gate_decided``
+  evidence event (FAR-3152) that carries the ``expired_undecided`` outcome into
+  the run's signed evidence pack;
 * the selection predicate excludes gates that were already decided (the
   ``decision IS NULL`` guard) and runs that were not cancelled for expiry
   (the ``cancel_reason`` / ``error_code`` guard);
@@ -59,13 +61,18 @@ def _factory(rows: list[Any]) -> MagicMock:
     return factory
 
 
-def _undecided_gate() -> tuple[uuid.UUID, uuid.UUID, str, str]:
-    """The (claim, run, review_id, cancel_reason) row the selection returns."""
-    return (_CLAIM, _RUN, _GATE, CANCEL_REASON_HITL_REVIEW_EXPIRED)
+def _undecided_gate() -> tuple[uuid.UUID, uuid.UUID, str, str, dict[str, Any]]:
+    """The (claim, run, review_id, cancel_reason, gate_config) row the selection returns."""
+    return (_CLAIM, _RUN, _GATE, CANCEL_REASON_HITL_REVIEW_EXPIRED, {"label": "Release approval"})
 
 
-async def test_undecided_gate_on_expiring_run_gets_one_expiry_event() -> None:
-    """Exactly one event, and it records a MISSING decision rather than a verdict."""
+async def test_undecided_gate_on_expiring_run_gets_both_expiry_and_run_evidence() -> None:
+    """Two events: the gate-level expiry event AND the run-scoped evidence event.
+
+    The gate-level event records a MISSING decision rather than a verdict; the
+    run-scoped ``hitl.gate_decided`` event carries the honest ``expired_undecided``
+    outcome into the run's signed evidence pack (FAR-3152).
+    """
     factory = _factory([_undecided_gate()])
     append = AsyncMock(return_value=True)
 
@@ -77,19 +84,37 @@ async def test_undecided_gate_on_expiring_run_gets_one_expiry_event() -> None:
         recorded = await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
 
     assert recorded == 1
-    append.assert_awaited_once()
-    kwargs = append.await_args.kwargs
-    assert kwargs["org_id"] == _ORG
-    assert kwargs["event_type"] == EXPIRY_EVENT_TYPE
-    assert kwargs["resource_type"] == "hitl_claim"
-    assert kwargs["resource_id"] == _CLAIM
-    payload = kwargs["payload_json"]
+    assert append.await_count == 2
+    gate_event, run_event = append.await_args_list
+
+    # Gate-level expiry event (hitl_claim) — unchanged contract.
+    assert gate_event.kwargs["org_id"] == _ORG
+    assert gate_event.kwargs["event_type"] == EXPIRY_EVENT_TYPE
+    assert gate_event.kwargs["resource_type"] == "hitl_claim"
+    assert gate_event.kwargs["resource_id"] == _CLAIM
+    payload = gate_event.kwargs["payload_json"]
     assert payload["pipeline_run_id"] == str(_RUN)
     assert payload["node_id"] == _GATE
     assert payload["outcome"] == EXPIRY_OUTCOME
     assert payload["decision"] is None
     assert payload["cancel_reason"] == CANCEL_REASON_HITL_REVIEW_EXPIRED
     assert payload["summary"] == "HITL review expired unanswered; no verdict was recorded"
+
+    # Run-scoped evidence event (run) — the one the run's evidence pack collects.
+    assert run_event.kwargs["org_id"] == _ORG
+    assert run_event.kwargs["event_type"] == "hitl.gate_decided"
+    assert run_event.kwargs["resource_type"] == "run"
+    assert run_event.kwargs["resource_id"] == _RUN
+    evidence = run_event.kwargs["payload_json"]
+    assert evidence["pipeline_run_id"] == str(_RUN)
+    assert evidence["review_id"] == _GATE
+    assert evidence["gate_label"] == "Release approval"
+    assert evidence["decision"] == "expired_undecided"
+    assert evidence["actor_account_id"] is None
+    assert evidence["actor_display_name"] is None
+    assert evidence["decided_at"] is None
+    assert evidence["credential_class"] is None
+    assert evidence["required_approvals"] == 1
 
 
 def test_decided_gate_is_excluded_by_the_selection_predicate() -> None:

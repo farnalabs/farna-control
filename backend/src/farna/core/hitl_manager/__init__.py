@@ -42,6 +42,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.auth.jwt import create_claim_token as _create_claim_jwt
 from farna.auth.jwt import decode_claim_token as _decode_claim_jwt
 from farna.core.audit_logger import append_audit_event
+from farna.core.hitl_manager.evidence import (
+    RUN_EVIDENCE_EVENT_TYPE,
+    gate_decision_evidence_payload,
+    resolve_actor_display_name,
+)
 from farna.core.hitl_manager.sweep_alarm import maybe_alarm_approve_sweep
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
 from farna.db.crud.run import unpark_parked_run
@@ -844,6 +849,7 @@ class HITLManager:
                 ),
                 ("hitl.output_delivered", self._base_audit_payload(gate, client_type=client_type, modified=True)),
             ],
+            client_type=client_type,
         )
         # FAR-611: approve-sweep anomaly alarm — failure-isolated so a broken
         # alarm can never fail the committed decision.
@@ -902,6 +908,7 @@ class HITLManager:
             org_id=org_id,
             actor_id=actor_id,
             events=[("hitl.output_delivered", self._base_audit_payload(gate, client_type=client_type, **audit_kwargs))],
+            client_type=client_type,
         )
         # FAR-611: approve-sweep anomaly alarm — failure-isolated so a broken
         # alarm can never fail the committed decision.
@@ -958,6 +965,7 @@ class HITLManager:
             org_id=org_id,
             actor_id=actor_id,
             events=[("hitl.output_rejected", self._base_audit_payload(gate, client_type=client_type, **extra))],
+            client_type=client_type,
         )
 
         return gate
@@ -1025,6 +1033,7 @@ class HITLManager:
                     self._base_audit_payload(gate, client_type=client_type, **audit_kwargs),
                 )
             ],
+            client_type=client_type,
         )
         # FAR-611: approve-sweep anomaly alarm — failure-isolated so a broken
         # alarm can never fail the committed decision. A pure manual-delivery
@@ -1541,6 +1550,50 @@ class HITLManager:
                 extra={"org_id": str(org_id), "actor": str(actor_id) if actor_id else None},
             )
 
+    async def _append_run_scoped_decision_evidence(
+        self,
+        session: AsyncSession,
+        gate: HitlClaim,
+        *,
+        org_id: uuid.UUID,
+        actor_id: uuid.UUID | None,
+        client_type: str | None,
+    ) -> None:
+        """Append the run-scoped ``hitl.gate_decided`` evidence event (FAR-3152).
+
+        This is the single emission point for the human decision outcomes
+        (approve / approve-with-modification / reject / deliver-manual all route
+        the audit write through ``_log_audit_and_deliver``; submit-manual routes
+        through approve). The event is scoped
+        to the RUN (``resource_type="run"``, ``resource_id=gate.run_id``) so it
+        lands in the run's signed evidence pack -- unlike the existing
+        ``hitl_claim``-scoped events, which the run pack never collected.
+
+        Appended inside the decision transaction beside the existing events: a
+        failure here rolls the decision back with the rest (fail closed), so the
+        evidence and the decision are never half-recorded. ``client_type`` is the
+        credential class from the caller; the actor's display name is resolved
+        best-effort (a lookup failure leaves it ``None``, never blocks the
+        decision).
+        """
+        actor_display_name = await resolve_actor_display_name(session, actor_id)
+        payload = gate_decision_evidence_payload(
+            gate,
+            decision=gate.decision,
+            actor_account_id=actor_id,
+            actor_display_name=actor_display_name,
+            credential_class=client_type,
+        )
+        await append_audit_event(
+            session,
+            org_id=org_id,
+            event_type=RUN_EVIDENCE_EVENT_TYPE,
+            actor_user_id=actor_id,
+            resource_type="run",
+            resource_id=gate.run_id,
+            payload_json=payload,
+        )
+
     async def _log_audit_and_deliver(
         self,
         session: AsyncSession,
@@ -1549,11 +1602,16 @@ class HITLManager:
         org_id: uuid.UUID,
         actor_id: uuid.UUID | None,
         events: list[tuple[str, dict[str, Any]]],
+        client_type: str | None = None,
     ) -> None:
         """Log audit events, mark delivered, and flush.
 
         The event payloads are built by the callers (which own the optional
         ``client_type`` enrichment, FAR-611) via ``_base_audit_payload``.
+
+        FAR-3152: the run-scoped ``hitl.gate_decided`` evidence event is appended
+        FIRST (so its account-id/display-name lookup never perturbs the per-
+        decision event ordering) and rides the same decision transaction.
 
         On failure, the original session transaction is in a broken state,
         so the decision rolls back along with the audit events — preventing
@@ -1561,6 +1619,13 @@ class HITLManager:
         for operators to investigate.
         """
         try:
+            await self._append_run_scoped_decision_evidence(
+                session,
+                gate,
+                org_id=org_id,
+                actor_id=actor_id,
+                client_type=client_type,
+            )
             for event_type, payload in events:
                 await append_audit_event(
                     session,
