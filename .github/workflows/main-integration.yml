@@ -115,10 +115,22 @@ jobs:
       # excluded (they own dedicated jobs with sized boot budgets).
       - name: Integration tests
         working-directory: backend
-        run: uv run --no-build --no-sync pytest tests/integration/ -m integration --ignore-glob='tests/integration/test_tier1b_*.py' -n 2 --timeout=300 -q -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
+        shell: bash
+        run: |
+          mkdir -p "${RUNNER_TEMP}/junit"
+          uv run --no-build --no-sync pytest tests/integration/ -m integration --ignore-glob='tests/integration/test_tier1b_*.py' -n 2 --timeout=300 -q -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings --junitxml="${RUNNER_TEMP}/junit/integration-main.xml"
         env:
           DATABASE_URL: "postgresql+asyncpg://farna_control_test:farna_control_test@localhost:5433/farna_control_test"
           TESTCONTAINERS_RYUK_DISABLED: "true"
+
+      - name: Upload integration junit results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-integration-main
+          path: ${{ runner.temp }}/junit/*.xml
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Stop containers
         if: always()
