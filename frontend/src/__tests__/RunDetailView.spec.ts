@@ -1248,7 +1248,6 @@ describe('RunDetailView', () => {
           status: 410,
           statusText: 'Gone',
           json: async () => ({
-            type: 'urn:problem:modulo:gone',
             title: 'Gone',
             status: 410,
             detail: 'Cursor 5 is older than the retained run-event window (oldest retained seq 12). Refetch the run state.',
