@@ -246,6 +246,63 @@ class TestUnreadableInput:
         assert payload["valid"] is False
         assert "could not read the public key" in " ".join(payload["errors"])
 
+    def test_non_utf8_pack_is_unchecked_and_exits_two(self, tmp_path: Path) -> None:
+        # A corrupted or non-UTF-8 download is a read failure, not tampering:
+        # the decode error must route through the unchecked outcome, not escape
+        # as a traceback that exits 1 (tampered).
+        private_pem, public_pem = generate_keypair()
+        pack_path, key_path = _write(tmp_path, _pack(private_pem), public_pem)
+        pack_path.write_bytes(b"\xff\xfe\x00not utf-8")
+
+        human = _invoke(pack_path, key_path)
+        machine = _invoke(pack_path, key_path, "--json")
+
+        assert human.exit_code == 2, human.output
+        assert human.output.splitlines()[0] == "INVALID"
+        assert "unchecked" in human.output
+        assert "could not read the evidence pack" in human.output
+        payload = json.loads(machine.output)
+        assert machine.exit_code == 2
+        assert payload["outcome"] == OUTCOME_UNCHECKED
+        assert payload["valid"] is False
+
+    def test_non_utf8_key_is_unchecked_and_exits_two(self, tmp_path: Path) -> None:
+        private_pem, public_pem = generate_keypair()
+        pack_path, key_path = _write(tmp_path, _pack(private_pem), public_pem)
+        key_path.write_bytes(b"\xff\xfe\x00not utf-8")
+
+        result = _invoke(pack_path, key_path, "--json")
+
+        assert result.exit_code == 2, result.output
+        payload = json.loads(result.output)
+        assert payload["outcome"] == OUTCOME_UNCHECKED
+        assert payload["valid"] is False
+        assert "could not read the public key" in " ".join(payload["errors"])
+
+    def test_key_only_read_failure_reports_the_checks_it_could_still_make(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        # When only the key fails to read, the pack itself is intact, so the
+        # per-check breakdown must not mark every check FAILED: files, audit
+        # chain and manifest were all checkable, only authorship was not.
+        private_pem, public_pem = generate_keypair()
+        pack_path, key_path = _write(tmp_path, _pack(private_pem), public_pem)
+        original_read_text = Path.read_text
+
+        def _selective_read(path: Path, *args: object, **kwargs: object) -> str:
+            if path == key_path:
+                raise OSError("permission denied")
+            return original_read_text(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", _selective_read)
+
+        result = _invoke(pack_path, key_path)
+
+        assert result.exit_code == 2, result.output
+        assert "  authorship:  FAILED" in result.output
+        assert "  files:       ok" in result.output
+        assert "  audit chain: ok" in result.output
+        assert "  manifest:    ok" in result.output
+        assert "could not read the public key" in result.output
+
     def test_genuine_tampering_still_exits_one(self, tmp_path: Path) -> None:
         # Negative control: routing read failures to "unchecked" must not
         # swallow a real contradiction in a parseable, signed pack.

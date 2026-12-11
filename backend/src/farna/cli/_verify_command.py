@@ -109,7 +109,7 @@ class _ArtefactReadError(Exception):
 def _read_json_object(path: Path, label: str) -> dict[str, Any]:
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise _ArtefactReadError(f"could not read the {label} {path}: {exc}") from exc
     if not isinstance(document, dict):
         raise _ArtefactReadError(f"the {label} root must be a JSON object")
@@ -119,11 +119,15 @@ def _read_json_object(path: Path, label: str) -> dict[str, Any]:
 def _read_public_key(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise _ArtefactReadError(f"could not read the public key {path}: {exc}") from exc
 
 
-def _unreadable_result(verifier: Callable[[dict[str, Any], str], Any], message: str) -> Any:
+def _unreadable_result(
+    verifier: Callable[[dict[str, Any], str], Any],
+    message: str,
+    probe: dict[str, Any],
+) -> Any:
     """The verifier's own unusable-input result, carrying *message*.
 
     A read failure is not a verification verdict, so it must not be dressed as
@@ -133,10 +137,17 @@ def _unreadable_result(verifier: Callable[[dict[str, Any], str], Any], message: 
     yields an ``unchecked`` outcome (exits ``2``), while the release-evidence
     surface — whose result carries no outcome — keeps its ``valid=False`` /
     ``1`` contract. The verifier is contractually never-raise on unusable
-    input, so a probe with an empty mapping is safe and side-effect free.
+    input, so probing is safe and side-effect free.
+
+    *probe* is the document the verifier reports on. When the artefact itself
+    could not be read there is nothing to check, so it is empty. When only the
+    public key could not be read the artefact was read fine: passing the real
+    document keeps the per-check breakdown honest — the checks that do not need
+    the key (files, audit chain, manifest) report their true state instead of
+    all reading ``FAILED`` and misleading an auditor.
     """
-    probe = verifier({}, "")
-    result = dataclasses.replace(probe, errors=(message,))
+    probe_result = verifier(probe, "")
+    result = dataclasses.replace(probe_result, errors=(message,))
     if hasattr(result, "outcome"):
         # Imported here so the release-evidence path never pulls the evidence
         # core (and through it ``farna.settings``) just to report a read error.
@@ -159,11 +170,17 @@ def run_verify_command(
     """Read, verify and report one offline artefact, then exit with its outcome code."""
     try:
         document = _read_json_object(artefact, artefact_label)
-        public_key_pem = _read_public_key(public_key_path)
     except _ArtefactReadError as exc:
-        result = _unreadable_result(verifier, str(exc))
+        result = _unreadable_result(verifier, str(exc), probe={})
     else:
-        result = verifier(document, public_key_pem)
+        try:
+            public_key_pem = _read_public_key(public_key_path)
+        except _ArtefactReadError as exc:
+            # The artefact read fine; probe with it so only the checks that
+            # genuinely depend on the missing key report as not done.
+            result = _unreadable_result(verifier, str(exc), probe=document)
+        else:
+            result = verifier(document, public_key_pem)
     if as_json:
         click.echo(json.dumps(result.to_dict(), indent=2, sort_keys=True))
     else:
