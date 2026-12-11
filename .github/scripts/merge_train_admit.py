@@ -7,7 +7,8 @@ workflow's only merge path. It applies the collection gates to a train manifest:
   - same-repo author gate   (delegated to .github/scripts/same-repo-author-guard.py)
   - base branch is main
   - APPROVED by farnalabs / farna-reviewbot, and reviewDecision == APPROVED
-  - approval still covers the head (the merge step's SHA-pin guard, FAR-2871)
+  - an APPROVED review exists; a later push does NOT clear it (the merge step
+    applies the same guard, FAR-2871)
    - fast tier ("CI: Fast Validation") green PINNED TO THE PR's CURRENT HEAD SHA
    - not a hotfix (label `hotfix` absent)
    - not dropped this hour (the `merge-queue-failed` label is still present AND was
@@ -47,8 +48,9 @@ exact PRs this run should consider. Empty/absent keeps the auto-selection above
 exactly. Non-empty admits exactly the nominated PRs that are ADMISSIBLE, in the
 nominated order, capped at ``TRAIN_BATCH_SIZE``; the remainder is deferred and
 reported like any other waiting PR. Nomination changes ONLY which approved PRs
-are selected - every authoritative gate (fast-tier green at head, approval covers
-the head, not held, not hotfix) still applies, because only PRs admission already
+are selected - every authoritative gate (fast-tier green at head, an APPROVED
+review that a later push does not clear, not held, not hotfix) still applies,
+because only PRs admission already
 marked eligible are selectable. If none of the nominated PRs are admissible the
 run fails LOUD and never silently falls back to auto-selection.
 
@@ -63,8 +65,8 @@ transient one-hour deferrals: a nominated PR that still carries the
 ``merge-queue-failed`` cool-down, or a batch-halve deferral, is admitted rather
 than deferred. The override is scoped to exactly the nominated numbers - a
 deferred PR nobody nominated is still deferred the full cool-down - and it
-overrides SELECTION only, never VALIDATION: the approval, head-coverage,
-fast-tier, full-validation, head-pin and tree-equality gates all still apply.
+overrides SELECTION only, never VALIDATION: the approval, fast-tier,
+full-validation, head-pin and tree-equality gates all still apply.
 Every override is audited: the admitted record carries ``nominated_override`` /
 ``override_labels`` / ``override_deferrals``, a comment is posted on the PR, and
 the run emits a ``::notice::`` plus a step summary line.
@@ -370,7 +372,11 @@ def same_repo_ok(repo: str, number: int) -> tuple[bool, str]:
 
 
 def approval_covers_head(repo: str, number: int) -> tuple[bool, str]:
-    """Apply the merge step's SHA-pin guard. Fails CLOSED: an unverifiable PR is
+    """Apply the merge step's approval guard: an APPROVED review must exist.
+
+    A later push does NOT clear the approval (the guard ignores the commit list);
+    a later CHANGES_REQUESTED is caught by the separate reviewDecision gate in
+    ``evaluate`` and again at merge time. Fails CLOSED: an unverifiable PR is
     not admitted, so it cannot take a train slot it would be skipped from."""
     try:
         pages = {kind: _run(["gh", "api", "--paginate", f"repos/{repo}/pulls/{number}/{kind}?per_page=100"], check=True) for kind in ("reviews", "commits")}
@@ -644,7 +650,7 @@ def compose_manifest(
     nominated PRs that are admissible, in the nominated order, capped at
     ``batch_size``; the admissible remainder is deferred and reported the same
     way. Nomination changes ONLY which approved PRs are selected - every
-    authoritative admission gate (fast-tier green at head, approval covers head,
+    authoritative admission gate (fast-tier green at head, an APPROVED review,
     not held, not hotfix) still applies, because only PRs admission already
     marked eligible are selectable.
     """

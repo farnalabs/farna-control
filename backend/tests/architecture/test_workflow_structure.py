@@ -1298,6 +1298,69 @@ def test_failed_train_triage_halves_on_the_second_failure() -> None:
     assert not violations, "merge-queue.yml cannot halve a batch that failed twice (FAR-2949):\n" + "\n".join(violations)
 
 
+# --- Excluded / conflicting PRs: repair first, cool down only as a last resort
+#
+# Owner's directive: a conflicting PR whose combined batch cannot be composed is
+# REPAIRED inline (the Branch Fixer is dispatched at the same batch) and
+# re-composed. It must NOT be labelled `merge-queue-failed` (a one-hour
+# cool-down) on the first exclusion - that stalls the fix the fixer is about to
+# push. The label is a last resort, applied only once the SAME PR has been
+# excluded MAX_EXCLUSIONS times, counted from `<!-- merge-train-excluded:N -->`
+# marker comments.
+
+TRIAGE_EXCLUDED_STEP_NAME = "Triage excluded PRs (migration collisions / conflicts)"
+EXCLUSION_LIMIT = 3
+
+
+def test_excluded_prs_are_repaired_before_being_cooled_down() -> None:
+    """The hold label is gated on the exclusion count, not applied unconditionally.
+
+    Exclusions 1 and 2 post a repair-and-recompose comment plus the next
+    ``<!-- merge-train-excluded:N -->`` marker and apply NO label; only a PR
+    excluded ``MAX_EXCLUSIONS`` times is cooled down. This fails against the old
+    unconditional label (there is no exclusion-count gate at all then).
+    """
+    steps = _merge_job_steps()
+    step = _merge_step_named(steps, TRIAGE_EXCLUDED_STEP_NAME)
+    run = step.get("run") or ""
+    env = step.get("env") or {}
+    violations: list[str] = []
+
+    if str(env.get("MAX_EXCLUSIONS")) != str(EXCLUSION_LIMIT):
+        violations.append(f"  {TRIAGE_EXCLUDED_STEP_NAME!r}: MAX_EXCLUSIONS is {env.get('MAX_EXCLUSIONS')!r}, expected {EXCLUSION_LIMIT}")
+    if "<!-- merge-train-excluded:" not in run:
+        violations.append(f"  {TRIAGE_EXCLUDED_STEP_NAME!r}: does not read the merge-train-excluded marker comments")
+    if "issues/$NUM/comments" not in run:
+        violations.append(f"  {TRIAGE_EXCLUDED_STEP_NAME!r}: does not read the PR's comments to count prior exclusions")
+    if "EXCLUSION_COUNT=$((PRIOR_EXCLUSIONS + 1))" not in run:
+        violations.append(f"  {TRIAGE_EXCLUDED_STEP_NAME!r}: does not derive EXCLUSION_COUNT from the prior count")
+
+    gate = 'if [ "$EXCLUSION_COUNT" -ge "$MAX_EXCLUSIONS" ]; then'
+    marker = "<!-- merge-train-excluded:$EXCLUSION_COUNT -->"
+    label_call = "/issues/$NUM/labels"
+    if gate not in run:
+        violations.append(f"  {TRIAGE_EXCLUDED_STEP_NAME!r}: the merge-queue-failed label is not gated on the exclusion count")
+    if run.count(label_call) != 1:
+        violations.append(f"  {TRIAGE_EXCLUDED_STEP_NAME!r}: expected exactly ONE label application, found {run.count(label_call)}")
+    if marker not in run:
+        violations.append(f"  {TRIAGE_EXCLUDED_STEP_NAME!r}: the repair path does not record the next merge-train-excluded marker")
+    if not violations:
+        gate_index = run.index(gate)
+        label_index = run.index(label_call)
+        marker_index = run.index(marker)
+        # The label lives inside the gate's `then` arm (after the gate header,
+        # before the repair `else` arm that records the marker). A label moved
+        # before the gate, or back to unconditional after it, breaks this order.
+        if gate_index > label_index:
+            violations.append(f"  {TRIAGE_EXCLUDED_STEP_NAME!r}: the merge-queue-failed label is applied before the exclusion-count gate")
+        if label_index > marker_index:
+            violations.append(f"  {TRIAGE_EXCLUDED_STEP_NAME!r}: the repair marker precedes the gated label - the label is no longer inside the last-resort arm")
+    if "repair and re-compose" not in run:
+        violations.append(f"  {TRIAGE_EXCLUDED_STEP_NAME!r}: the first-exclusion comment does not say the train repairs and re-composes")
+
+    assert not violations, "merge-queue.yml cools down an excluded PR on the first occurrence instead of repairing it:\n" + "\n".join(violations)
+
+
 # --- No-change PRs: close as landed, never livelock -------------------------
 #
 # A squash that produces no diff means the PR's content is already on main. The
