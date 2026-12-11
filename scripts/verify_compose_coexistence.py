@@ -867,52 +867,65 @@ class Rehearsal:
             )
         )
 
-    def assert_seeded_data(self, from_token: str, to_token: str, key_value: str) -> None:
-        started = time.monotonic()
+    def _seeded_run_mismatches(self, label: str, port: int, token: str, evidence: dict[str, Any]) -> list[str]:
+        """Mismatches when reading the seeded run + pipeline through one release."""
         seeded = self._seeded
-        evidence: dict[str, Any] = {}
-        detail_parts: list[str] = []
-        ok = True
-        for label, port, token in (("from", self.from_port, from_token), ("to", self.to_port, to_token)):
-            try:
-                run = self._run_detail(f"seeded-run-{label}", port, token, seeded["completed_run_id"])
-                pipeline = self.api(f"seeded-pipeline-{label}", port, "GET", f"/api/v1/pipelines/{seeded['pipeline_id']}", token=token) or {}
-                org = str(pipeline.get("organisation_id") or "")
-                evidence[f"{label}_run_status"] = run.get("status")
-                evidence[f"{label}_pipeline_name"] = pipeline.get("name")
-                if str(run.get("status")) != "complete":
-                    ok = False
-                    detail_parts.append(f"{label}: completed run is now {run.get('status')!r}")
-                if org != seeded["organisation_id"]:
-                    ok = False
-                    detail_parts.append(f"{label}: pipeline organisation {org!r} != seeded {seeded['organisation_id']!r}")
-            except RehearsalError as exc:
-                ok = False
-                detail_parts.append(str(exc))
-        # The API key minted before the migration must still authenticate.
+        mismatches: list[str] = []
+        try:
+            run = self._run_detail(f"seeded-run-{label}", port, token, seeded["completed_run_id"])
+            pipeline = self.api(f"seeded-pipeline-{label}", port, "GET", f"/api/v1/pipelines/{seeded['pipeline_id']}", token=token) or {}
+            org = str(pipeline.get("organisation_id") or "")
+            evidence[f"{label}_run_status"] = run.get("status")
+            evidence[f"{label}_pipeline_name"] = pipeline.get("name")
+            if str(run.get("status")) != "complete":
+                mismatches.append(f"{label}: completed run is now {run.get('status')!r}")
+            if org != seeded["organisation_id"]:
+                mismatches.append(f"{label}: pipeline organisation {org!r} != seeded {seeded['organisation_id']!r}")
+        except RehearsalError as exc:
+            mismatches.append(str(exc))
+        return mismatches
+
+    def _pre_migration_api_key_problem(self, key_value: str, evidence: dict[str, Any]) -> str | None:
+        """Problem text if the API key minted before the migration stops authenticating."""
         try:
             key_pipelines = self.api("seeded-api-key-auth", self.to_port, "GET", "/api/v1/pipelines", token=key_value)
             evidence["api_key_authenticated"] = True
             evidence["api_key_pipeline_count"] = len((key_pipelines or {}).get("items") or []) if isinstance(key_pipelines, dict) else None
         except RehearsalError as exc:
-            ok = False
-            detail_parts.append(f"the pre-migration API key no longer authenticates: {exc}")
-        # The application-independent marker row must survive.
+            return f"the pre-migration API key no longer authenticates: {exc}"
+        return None
+
+    def _probe_row_problem(self, evidence: dict[str, Any]) -> str | None:
+        """Problem text if the application-independent marker row did not survive."""
         try:
             marker = self.psql("seeded-probe-row", f"SELECT note FROM {_PROBE_TABLE} WHERE probe_key = '{_PROBE_KEY}'")
             evidence["probe_row"] = marker.stdout.strip()
             if marker.stdout.strip() != _PROBE_VALUE:
-                ok = False
-                detail_parts.append("the database probe row written before the migration is missing or changed")
+                return "the database probe row written before the migration is missing or changed"
         except RehearsalError as exc:
-            ok = False
-            detail_parts.append(str(exc))
+            return str(exc)
+        return None
+
+    def assert_seeded_data(self, from_token: str, to_token: str, key_value: str) -> None:
+        started = time.monotonic()
+        evidence: dict[str, Any] = {}
+        detail_parts: list[str] = []
+        for label, port, token in (("from", self.from_port, from_token), ("to", self.to_port, to_token)):
+            detail_parts.extend(self._seeded_run_mismatches(label, port, token, evidence))
+        # The API key minted before the migration must still authenticate.
+        api_key_problem = self._pre_migration_api_key_problem(key_value, evidence)
+        if api_key_problem is not None:
+            detail_parts.append(api_key_problem)
+        # The application-independent marker row must survive.
+        probe_row_problem = self._probe_row_problem(evidence)
+        if probe_row_problem is not None:
+            detail_parts.append(probe_row_problem)
         self._assert(
             AssertionResult(
                 assertion_id="D-seeded-data",
                 title="Seeded organisation, pipeline, completed run and API key survive the migration",
                 expected="pass",
-                status="PASS" if ok else "FAIL",
+                status="PASS" if not detail_parts else "FAIL",
                 detail="; ".join(detail_parts) or "all seeded objects and the API key were readable and correct through both releases",
                 evidence=evidence,
                 elapsed_seconds=time.monotonic() - started,
@@ -1168,11 +1181,12 @@ def _run_rehearsal(args: argparse.Namespace) -> int:
         "host": f"{platform.node()} ({platform.platform()})",
         "worktree": str(repo_root),
     }
-    step_error: BaseException | None = None
+    step_error: Exception | None = None
     try:
         _execute(rehearsal)
-    except BaseException as exc:  # recorded, then reported in the matrix
+    except Exception as exc:  # recorded, then reraised after the matrix is written
         step_error = exc
+        raise
     finally:
         if not args.keep:
             _teardown(compose_file, project_name, env_file, compose_dir, timeout=args.timeout, evidence=evidence)
