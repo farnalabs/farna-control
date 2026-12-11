@@ -5,7 +5,9 @@ Two commands:
 * ``farna-control evidence verify <pack.json> --public-key <key.pem>`` — verify a pack
   using ONLY the artefact and a pre-published Ed25519 public key: re-verifies
   the signature (authorship), re-derives every file digest, and re-verifies the
-  embedded audit chain. Exits 0 when the pack is valid, 1 otherwise.
+  embedded audit chain. The exit code follows the outcome: 0 verified, 1
+  tampered, 2 unchecked, 3 unsigned, 4 outcome not verified (see the command
+  help).
 * ``farna-control evidence public-key`` — print the instance's verification key (the
   same key published by the admin verification-key endpoint and embedded in
   every exported pack). On a native install the launcher mints this key on first
@@ -69,10 +71,41 @@ def _private_key_from_container_key_dir() -> str | None:
 
 
 def _format_result(result: OfflineVerificationResult) -> str:
-    """Render an offline verification result for a human (non-JSON output)."""
+    """Render an offline verification result for a human (non-JSON output).
+
+    The first line stays ``VALID``/``INVALID`` (the documented machine-readable
+    contract), but the outcome is also stated in plain words on its own line so
+    a non-verified result carries a reason. That matters most for
+    ``outcome_not_verified``: every individual check can be ``ok`` while the
+    pack's own signed audit chain declares the evidence unverified, which
+    without this line reads as an unexplained ``INVALID`` (FAR-3146).
+    """
+    from farna.core.evidence_pack.verify import (
+        OUTCOME_NOT_VERIFIED,
+        OUTCOME_TAMPERED,
+        OUTCOME_UNCHECKED,
+        OUTCOME_UNSIGNED,
+        OUTCOME_VERIFIED,
+    )
+
+    descriptions = {
+        OUTCOME_VERIFIED: ("verified", "the pack is intact and its evidence is verified"),
+        OUTCOME_TAMPERED: ("tampered", "a value contradicts the signed manifest"),
+        OUTCOME_UNCHECKED: ("unchecked", "verification could not be completed on this input"),
+        OUTCOME_UNSIGNED: ("unsigned", "the artefact carries no signature"),
+        OUTCOME_NOT_VERIFIED: (
+            "not verified",
+            "integrity is intact, but the pack's signed audit chain does not declare the evidence verified",
+        ),
+    }
+    label, reason = descriptions.get(
+        result.outcome,
+        (result.outcome or "unknown", "the verification outcome is not recognised"),
+    )
     status = {True: "ok", False: "FAILED"}
     lines = [
         "VALID" if result.valid else "INVALID",
+        f"  outcome:     {label} - {reason}",
         f"  authorship:  {status[result.authorship_ok]}",
         f"  files:       {status[result.files_ok]}",
         f"  audit chain: {status[result.chain_ok]}",
@@ -164,7 +197,15 @@ def evidence() -> None:
 @click.option("--json", "as_json", is_flag=True, default=False, help="Emit the full result as JSON.")
 @click.pass_context
 def verify(ctx: click.Context, pack: Path, public_key_path: Path, as_json: bool) -> None:
-    """Verify PACK against the pre-published public key (artefact + key only)."""
+    """Verify PACK against the pre-published public key (artefact + key only).
+
+    The exit code follows the verification outcome: 0 verified, 1 tampered (a
+    value contradicts the signed pack), 2 unchecked (verification could not be
+    completed on this input), 3 unsigned (the pack carries no signature), 4
+    outcome not verified (integrity intact, but its signed audit chain does not
+    declare the evidence verified). Click also exits 2 for a usage error, which
+    is raised before verification runs; read stderr to tell the two apart.
+    """
     from farna.cli._verify_command import run_verify_command
     from farna.core.evidence_pack import verify_evidence_pack
 
