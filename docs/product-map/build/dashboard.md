@@ -14,7 +14,7 @@ bdd:
   - backend/tests/bdd/features/dashboard/daily_run_counts.feature
 depends-on:
   - feat-evals
-status: partial
+status: covered
 ---
 
 # Home Dashboard & Metrics Overview
@@ -35,20 +35,20 @@ org/`days` to keep the landing page fast.
       `trend` (7-day), `recent_runs`, `config_warnings`, and an optional `period` block
       when `days` is given (1..90, else 422); responses are cached
       (`test_dashboard.py`)
-      <!-- behaviour: dashboard-01 | tests: backend/tests/unit/api/test_dashboard.py -->
+      <!-- behaviour: dashboard-01 | tests: backend/tests/unit/api/test_dashboard.py::test_returns_summary, backend/tests/unit/api/test_dashboard.py::test_all_new_fields_present, backend/tests/unit/api/test_dashboard.py::test_total_runs_counts_each_run_once, backend/tests/unit/api/test_dashboard.py::test_days_7_returns_period_block, backend/tests/unit/api/test_dashboard.py::test_out_of_range_days_rejected -->
 - [x] `GET /api/v1/dashboard/trends?days=7` returns `run_counts`, `eval_pass_rates`,
       `token_spend`, `hitl_volume`, `rejection_trend`, `correlation` and
       `feedback_volume` over the window; `days` bounded 1..90
-      <!-- behaviour: dashboard-02 | tests: none -->
+      <!-- behaviour: dashboard-02 | tests: backend/tests/unit/api/test_dashboard.py::test_returns_trend_data, backend/tests/unit/api/test_dashboard.py::test_hitl_volume_present, backend/tests/unit/api/test_dashboard.py::test_eval_pass_rates_structure, backend/tests/unit/api/test_dashboard.py::test_token_spend_structure, backend/tests/unit/api/test_dashboard.py::test_rejects_too_many_days -->
 - [x] `GET /api/v1/dashboard/daily-run-counts` returns daily counts grouped by run
       status with default/custom `days` bounds (`test_daily_run_counts.py`)
-      <!-- behaviour: dashboard-03 | tests: backend/tests/unit/api/test_daily_run_counts.py -->
+      <!-- behaviour: dashboard-03 | tests: backend/tests/unit/api/test_daily_run_counts.py::test_returns_daily_counts, backend/tests/unit/api/test_daily_run_counts.py::test_groups_counts_by_status, backend/tests/unit/api/test_daily_run_counts.py::test_rejects_excessive_days -->
 - [x] HITL volume / rejection-rate / correlation series over the trend window (§8.20)
       are asserted by `hitl_trends.feature`
       <!-- behaviour: dashboard-04 | tests: backend/tests/bdd/features/dashboard/hitl_trends.feature -->
 - [x] All summary/trend endpoints are org-RLS scoped and permission-gated
       (`dashboard.summary` / `dashboard.trends`)
-      <!-- behaviour: dashboard-05 | tests: none -->
+      <!-- behaviour: dashboard-05 | tests: backend/tests/unit/api/test_dashboard.py::test_summary_forbidden_for_principal_without_org_role, backend/tests/unit/api/test_dashboard.py::test_trends_forbidden_for_principal_without_org_role, backend/tests/unit/api/test_dashboard.py::test_load_daily_trend_is_org_level_scoped, backend/tests/unit/api/test_dashboard.py::test_load_trend_run_and_spend_is_org_level_scoped -->
 
 ## Known Gaps
 
@@ -57,6 +57,13 @@ org/`days` to keep the landing page fast.
   headline pass rate does not reflect guardrail-blocked runs.
 
 ## QA History
+- 2026-12-11: **Improve Architecture product-map walk**: bound all five ticked
+  behaviours to named proving tests, closing the two unbound behaviours
+  (`dashboard-02` trends shape/bounds, `dashboard-05` org scoping and permission
+  gates) and upgrading the two module-only weak bindings (`dashboard-01`,
+  `dashboard-03`) to concrete pytest nodes. The entry now derives `covered` with
+  no frozen baseline entries and drops `dashboard-01`/`dashboard-03` from the
+  shrink-only weak-binding ratchet; the known eval-rate limitation above remains.
 - 2026-11-26: **run-lifecycle QA (FAR-2705)**: the summary's `idle` bucket is now
   DERIVED from `farna.lifecycle` - the non-executing queued/parked statuses
   (`pending` + `hitl_parked`) - instead of the hand-listed
