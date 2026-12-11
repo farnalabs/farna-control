@@ -365,6 +365,44 @@ def test_new_survivors_excludes_a_reviewed_baseline_entry():
     assert mod.new_survivors(statuses, (f"{MODULE}.x_a__mutmut_",), baseline) == [f"{MODULE}.x_a__mutmut_2"]
 
 
+def test_new_survivors_excludes_a_reviewed_equivalent_but_keeps_a_new_survivor():
+    """FAR-3174: a proven-equivalent survivor is exempt; a genuinely new one still fails."""
+    equivalent = f"{MODULE}.x_a__mutmut_1"
+    new = f"{MODULE}.x_a__mutmut_2"
+    statuses = {equivalent: "survived", new: "survived"}
+
+    survivors = mod.new_survivors(statuses, (f"{MODULE}.x_a__mutmut_",), frozenset(), frozenset({equivalent}))
+
+    assert survivors == [new]
+
+
+# ---------------------------------------------------------------------------
+# 4b. Stale equivalent register (anti-rot, FAR-3174)
+# ---------------------------------------------------------------------------
+def test_stale_equivalents_flags_a_registered_mutant_no_longer_generated():
+    prefix = f"{MODULE}.x_a__mutmut_"
+    statuses = {f"{MODULE}.x_a__mutmut_2": "survived"}  # mutant 1 is gone
+
+    stale = mod.stale_equivalents(statuses, (prefix,), frozenset({f"{MODULE}.x_a__mutmut_1"}))
+
+    assert len(stale) == 1
+    assert "no longer generated" in stale[0]
+
+
+def test_stale_equivalents_accepts_a_registered_mutant_that_still_exists():
+    prefix = f"{MODULE}.x_a__mutmut_"
+    statuses = {f"{MODULE}.x_a__mutmut_1": "survived"}
+
+    assert not mod.stale_equivalents(statuses, (prefix,), frozenset({f"{MODULE}.x_a__mutmut_1"}))
+
+
+def test_stale_equivalents_ignores_an_entry_outside_this_runs_gated_functions():
+    """An entry for a function not measured here cannot be verified and must not false-fail."""
+    statuses = {f"{MODULE}.x_other__mutmut_1": "survived"}
+
+    assert not mod.stale_equivalents(statuses, (f"{MODULE}.x_a__mutmut_",), frozenset({f"{MODULE}.x_b__mutmut_9"}))
+
+
 def test_kill_rate_excludes_mutants_that_never_had_a_test():
     statuses = {
         f"{MODULE}.x_a__mutmut_1": "killed",
@@ -529,6 +567,41 @@ def test_load_baseline_rejects_an_out_of_range_kill_rate():
 def test_load_baseline_fails_closed_on_malformed_json():
     with pytest.raises(mod.BaselineError, match="not valid JSON"):
         mod.load_baseline("{")
+
+
+def test_load_baseline_reads_the_equivalent_register():
+    payload = _baseline_payload(equivalent_survivors={f"{MODULE}.x_a__mutmut_10": {"justification": "loop always overwrites the initial value", "owner": "FAR-3174"}})
+
+    baseline = mod.load_baseline(json.dumps(payload))
+
+    assert baseline.equivalents == frozenset({f"{MODULE}.x_a__mutmut_10"})
+
+
+def test_load_baseline_defaults_the_equivalent_register_to_empty():
+    baseline = mod.load_baseline(json.dumps(_baseline_payload()))
+
+    assert not baseline.equivalents
+
+
+def test_load_baseline_rejects_an_equivalent_without_justification():
+    payload = _baseline_payload(equivalent_survivors={f"{MODULE}.x_a__mutmut_10": {"owner": "FAR-3174"}})
+
+    with pytest.raises(mod.BaselineError, match="justification"):
+        mod.load_baseline(json.dumps(payload))
+
+
+def test_load_baseline_rejects_an_equivalent_without_owner():
+    payload = _baseline_payload(equivalent_survivors={f"{MODULE}.x_a__mutmut_10": {"justification": "equivalent"}})
+
+    with pytest.raises(mod.BaselineError, match="owner"):
+        mod.load_baseline(json.dumps(payload))
+
+
+def test_load_baseline_rejects_an_equivalent_key_that_is_not_a_mutant_name():
+    payload = _baseline_payload(equivalent_survivors={"farna.db.rls": {"justification": "equivalent", "owner": "FAR-3174"}})
+
+    with pytest.raises(mod.BaselineError, match="not a mutmut mutant name"):
+        mod.load_baseline(json.dumps(payload))
 
 
 # ---------------------------------------------------------------------------
@@ -1025,6 +1098,9 @@ def test_the_committed_baseline_parses():
 
     assert "farna.db.rls" in baseline.kill_rate
     assert "farna.core.graph_validator" in baseline.kill_rate
+    # FAR-3174: the committed reviewed-equivalent register parses and exempts the
+    # provably-equivalent RLS mutant (the exact instance the deadlock was found on).
+    assert "farna.db.rls.x__inject_from_mapper_classes__mutmut_10" in baseline.equivalents
 
 
 # ---------------------------------------------------------------------------

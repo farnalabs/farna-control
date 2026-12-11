@@ -213,6 +213,21 @@ _MUTATION_KILL_RATE_BASE = _mutation_baseline()
 _MUTATION_KILL_RATE_LOOSENED = _mutation_baseline(kill_rate={"farna.core.a": {**_MUTATION_MODULE, "min_rate": 0.8}})
 _MUTATION_KILL_RATE_TIGHTENED = _mutation_baseline(kill_rate={"farna.core.a": {**_MUTATION_MODULE, "min_rate": 0.95}})
 
+# The reviewed-equivalent register (FAR-3174) is a DISTINCT class: a well-formed
+# addition is tightenable (it removes no test strength); what fails is an entry
+# that lost its review (no justification, or no owner ticket).
+_EQUIVALENT_ENTRY: dict[str, str] = {"justification": "the loop always overwrites the initial value", "owner": "FAR-3174", "reviewed": "2026-12-11"}
+_UNREVIEWED_EQUIVALENT_ENTRY: dict[str, str] = {"justification": "no owner given"}
+
+
+def _mutation_equivalent_baseline(*, equivalents: dict[str, object]) -> str:
+    return json.dumps({"version": 1, "equivalent_survivors": equivalents}) + "\n"
+
+
+_MUTATION_EQUIVALENTS_BASE = _mutation_equivalent_baseline(equivalents={"farna.core.a.x_b__mutmut_2": _EQUIVALENT_ENTRY})
+_MUTATION_EQUIVALENTS_LOOSENED = _mutation_equivalent_baseline(equivalents={"farna.core.a.x_b__mutmut_2": _EQUIVALENT_ENTRY, "farna.core.a.x_c__mutmut_3": _UNREVIEWED_EQUIVALENT_ENTRY})
+_MUTATION_EQUIVALENTS_TIGHTENED = _mutation_equivalent_baseline(equivalents={})
+
 #: ``(key, base text, loosened text, tightened text)`` for every registry entry.
 _CASES: dict[str, tuple[str, str, str]] = {
     "brand-consistency": ("a.md\t2\n", "a.md\t3\n", "a.md\t1\n"),
@@ -275,6 +290,7 @@ _CASES: dict[str, tuple[str, str, str]] = {
     "contract-roundtrip": (_CONTRACT_ROUNDTRIP_BASE, _CONTRACT_ROUNDTRIP_LOOSENED, _CONTRACT_ROUNDTRIP_TIGHTENED),
     "mutation-survivor-baseline": (_MUTATION_SURVIVORS_BASE, _MUTATION_SURVIVORS_LOOSENED, _MUTATION_SURVIVORS_TIGHTENED),
     "mutation-kill-rate-baseline": (_MUTATION_KILL_RATE_BASE, _MUTATION_KILL_RATE_LOOSENED, _MUTATION_KILL_RATE_TIGHTENED),
+    "mutation-equivalent-survivors": (_MUTATION_EQUIVALENTS_BASE, _MUTATION_EQUIVALENTS_LOOSENED, _MUTATION_EQUIVALENTS_TIGHTENED),
 }
 
 
@@ -293,6 +309,34 @@ def test_ratchet_loosening_fails_and_tightening_passes(key):
 
     assert ratchet.loosenings(base, loosened)
     assert not ratchet.loosenings(base, tightened)
+
+
+def test_mutation_equivalent_addition_is_tightenable_not_a_loosening():
+    """A WELL-FORMED equivalent entry removes no test strength, so adding one passes."""
+    ratchet = _ratchet("mutation-equivalent-survivors")
+    base = ratchet.parse(_MUTATION_EQUIVALENTS_BASE, source="base")
+    added = ratchet.parse(
+        _mutation_equivalent_baseline(
+            equivalents={
+                "farna.core.a.x_b__mutmut_2": _EQUIVALENT_ENTRY,
+                "farna.core.a.x_c__mutmut_3": {"justification": "provably equivalent", "owner": "FAR-3174"},
+            }
+        ),
+        source="added",
+    )
+
+    assert not ratchet.loosenings(base, added)
+
+
+def test_mutation_equivalent_missing_owner_is_a_loosening():
+    """An exemption whose review was dropped is exactly the loosening this guard blocks."""
+    ratchet = _ratchet("mutation-equivalent-survivors")
+    base = ratchet.parse(_MUTATION_EQUIVALENTS_BASE, source="base")
+    unreviewed = ratchet.parse(_MUTATION_EQUIVALENTS_LOOSENED, source="unreviewed")
+
+    findings = ratchet.loosenings(base, unreviewed)
+
+    assert any("owner" in finding for finding in findings)
 
 
 def test_coverage_gate_tiny_diff_is_looser_when_raised():

@@ -1,6 +1,13 @@
 {
   "version": 1,
   "survivors": {},
+  "equivalent_survivors": {
+    "farna.db.rls.x__inject_from_mapper_classes__mutmut_10": {
+      "justification": "Mutant changes `injected = False` to `injected = None` before the for-loop. The guard immediately above returns early unless `execute_state.all_mapper_classes` is truthy, so the loop runs at least once and `injected = injected or applied` rebinds it to a bool on every iteration; `False or applied` and `None or applied` are identical, so every caller receives the same `(stmt, bool)` result. No input distinguishes the mutant - it is behaviour-equivalent, not a real defect (FAR-3174, found delivering FAR-3142). If FAR-3142's rewrite of this function renumbers the mutant, re-point or remove this entry.",
+      "owner": "FAR-3174",
+      "reviewed": "2026-12-11"
+    }
+  },
   "kill_rate": {
     "farna.core.graph_validator": {
       "min_rate": 0.79,
