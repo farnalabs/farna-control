@@ -776,6 +776,7 @@ frontend/src/__tests__/LoginView.spec.ts	11
 frontend/src/__tests__/OAuthConsentView.spec.ts	1
 frontend/src/__tests__/OrgLoginView.spec.ts	12
 frontend/src/__tests__/PipelineEditorView.spec.ts	23
+frontend/src/__tests__/PipelineEditorViewOwnerTeam.spec.ts	2
 frontend/src/__tests__/PipelineListView.spec.ts	3
 frontend/src/__tests__/ProductAnalyticsSettings.spec.ts	2
 frontend/src/__tests__/ProgressiveAutonomyPanel.spec.ts	1
