@@ -35,7 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from farna.api.dependencies import _get_engine, get_db_session
 from farna.api.middleware.rate_limiter import AuthRateLimitMiddleware, RateLimitMiddleware
-from farna.api.routes.auth import _resolve_demo_org_membership
+from farna.api.routes.auth import REFRESH_COOKIE, _resolve_demo_org_membership
 from farna.api.routes.auth import router as auth_router
 from farna.auth.passwords import hash_password
 from farna.core.rate_limiter import AuthRateLimiter
@@ -183,6 +183,10 @@ def test_demo_login_success_mints_short_lived_demo_token(client: TestClient) -> 
     body = resp.json()
     assert body["token_type"] == "bearer"
     assert "refresh_token" not in body
+    # FAR-3097/1197: demo login mints no refresh token at all, so the
+    # refresh cookie (REFRESH_COOKIE) is not set (hence no refresh credential
+    # can carry a flag).
+    assert REFRESH_COOKIE not in resp.cookies
     claims = jwt.decode(body["access_token"], _VALID_32, algorithms=["HS256"])
     assert claims["sub"] == _DEMO_EMAIL
     assert claims["account_id"] == str(_DEMO_USER_ID)
