@@ -1649,14 +1649,39 @@ class _AllowHeaderStaticFiles(StaticFiles):
             raise StarletteHTTPException(status_code=405, detail=exc.detail, headers=headers) from exc
 
 
+def _is_api_path(path: str) -> bool:
+    """True when a SPA-mount-relative ``path`` is on the API surface (FAR-3054).
+
+    The mount lives at ``/`` and Starlette hands ``get_response`` the remainder
+    of the request path with the leading slash already stripped (``api/v1/...``
+    on the pinned Starlette), but that shape is a dependency detail, so the
+    check normalises before comparing. Classification is by FIRST path segment:
+    only ``api`` and ``api/...`` are the API surface. ``/apiary`` is a frontend
+    deep link, not an API path, and must keep falling back to the shell.
+    """
+    return path.lstrip("/").split("/", 1)[0] == "api"
+
+
 class _SpaFallbackStaticFiles(_AllowHeaderStaticFiles):
-    """StaticFiles whose 404s fall back to index.html (SPA deep links)."""
+    """StaticFiles whose 404s fall back to index.html (SPA deep links).
+
+    The fallback is scoped to the SPA's own path space. ``/api`` is the
+    application's JSON surface, so an unmatched API path must NOT be answered
+    with the SPA shell: re-raising lets the application's HTTP-exception handler
+    render the RFC 9457 problem document (``urn:problem:modulo:not_found``),
+    which is what makes a client typo visibly a 404 instead of a 200 success
+    (FAR-3054). The mount's own 405 decision is untouched - ``_AllowHeaderStaticFiles``
+    raises it before the fallback is reached, and non-404 statuses still
+    propagate.
+    """
 
     async def get_response(self, path: str, scope: MutableMapping[str, Any]) -> Response:
         try:
             return await super().get_response(path, scope)
         except StarletteHTTPException as exc:
             if exc.status_code != 404:
+                raise
+            if _is_api_path(path):
                 raise
         return await super().get_response("index.html", scope)
 
