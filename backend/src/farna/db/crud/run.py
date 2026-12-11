@@ -5510,6 +5510,12 @@ async def batch_delete_old_terminal_runs(
 
     Only affects runs with a terminal status (``TERMINAL_STATUSES``).
     Returns total deleted count.
+
+    FAR-3134: also enforces the (shorter) run-event retention window here, so
+    the existing hourly retention cron bounds ``run_events`` without a second
+    schedule. Event deletion is best-effort relative to the run purge: a failure
+    is logged and does not roll back or fail the run deletion (which also
+    cascades the events of the runs it removes).
     """
     cutoff = datetime.now(UTC) - timedelta(days=max_age_days)
     deleted_total = 0
@@ -5534,7 +5540,23 @@ async def batch_delete_old_terminal_runs(
         deleted_total += len(ids)
         if len(ids) < batch_size:
             break
+    await _purge_run_events_best_effort(session)
     return deleted_total
+
+
+async def _purge_run_events_best_effort(session: AsyncSession) -> None:
+    """Run the event-retention sweep; log and continue on failure.
+
+    The run purge is the primary retention action and must not be failed by the
+    secondary event sweep. ``purge_expired_run_events`` is idempotent, so the
+    next hourly tick picks the rows up again.
+    """
+    from farna.db.crud.run_events import purge_expired_run_events
+
+    try:
+        await purge_expired_run_events(session)
+    except Exception:
+        _log.exception("run_retention.event_purge_failed")
 
 
 async def purge_runs(
