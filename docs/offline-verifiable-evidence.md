@@ -135,10 +135,26 @@ Given the pack and the public key, verification needs nothing else:
 farna-control evidence verify <pack.json> --public-key <verification-key.pem>
 ```
 
-The command exits 0 when the pack is valid and 1 otherwise. `--json` emits the
-per-check breakdown. The command imports no database, Redis or settings - it is
-genuinely offline. Other than fetching the pack and the key, an auditor needs no
-network access, no Farna Control service and no login.
+The exit code follows the verification outcome: `0` verified, `1` tampered (a
+value contradicts the signed pack), `2` unchecked (verification could not be
+completed on this input), `3` unsigned (the pack carries no signature), and `4`
+not verified (integrity is intact, but the pack's signed audit chain does not
+declare the evidence verified). Click also exits `2` for a usage error, which is
+raised before verification runs, so read stderr to tell the two apart.
+
+The output names the outcome. After the `VALID`/`INVALID` first line, an
+`outcome:` line states the result in plain words with a one-line reason, for
+example `not verified - integrity is intact, but the pack's signed audit chain
+does not declare the evidence verified`. This matters most for `4`: every
+individual check can be `ok` while the signed audit chain still does not declare
+the evidence verified, and without the `outcome:` line that reads as an
+unexplained `INVALID`. `--json` emits the full per-check breakdown as JSON
+instead of the human formatter. The dated transcripts further down were captured
+before the `outcome:` line was added, so they show the earlier four-line shape.
+
+The command imports no database, Redis or settings - it is genuinely offline.
+Other than fetching the pack and the key, an auditor needs no network access, no
+Farna Control service and no login.
 
 Verification re-derives **every** file in the manifest's signed file list, which
 now includes the run/delivery record (`run-record.json`) as well as
@@ -317,9 +333,10 @@ The script:
 5. requires exit 0 and the first output line to be exactly `VALID`, then confirms
    that neither input file changed.
 
-Exit codes: `0` verified and unmodified, `1` did not verify / network present /
-an input changed, `2` usage, `3` isolation or prerequisite unavailable (an
-unreadable input file included), `4` the CLI was not found.
+The script's own exit codes (distinct from the CLI's, which the script collapses
+to a single failure): `0` verified and unmodified, `1` did not verify / network
+present / an input changed, `2` usage, `3` isolation or prerequisite unavailable
+(an unreadable input file included), `4` the CLI was not found.
 
 ### The air-gap mechanism
 
@@ -383,8 +400,9 @@ pack sha256 (after):  797fc50bbc7945d25c3ffa9eb4f69cdebc4a1aa8ff6cf9d4577db93f68
 RESULT: valid, unmodified, and verified with no network.
 ```
 
-A failure prints `INVALID` on the first line, marks the failing checks `FAILED`,
-prints one `error:` line per problem, and the script exits non-zero.
+A failure prints `INVALID` on the first line, then an `outcome:` line naming the
+result and its reason, marks the failing checks `FAILED`, prints one `error:`
+line per problem, and the script exits non-zero.
 
 ### The commands it drives, exactly as the code defines them
 
@@ -392,8 +410,10 @@ From `backend/src/farna/cli/evidence.py`:
 
 - `farna-control evidence verify PACK --public-key <key.pem> [--json]` - `PACK`
   is a required positional argument and `--public-key` a required option. The
-  command exits 0 when the pack is valid and 1 otherwise, and its output is
-  `VALID` or `INVALID` followed by one line per check.
+  exit code follows the outcome (`0` verified, `1` tampered, `2` unchecked, `3`
+  unsigned, `4` not verified; a Click usage error also exits `2` before
+  verification runs). The output is `VALID` or `INVALID` followed by an
+  `outcome:` line naming the result and its reason, then one line per check.
 - `farna-control evidence public-key [--data-dir <dir>] [--json]` - prints the
   instance's PEM public key. The private key is never printed.
 
