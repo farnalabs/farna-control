@@ -14,6 +14,14 @@ on:
       - scripts/windows/modulo-launcher.c
       - scripts/windows/build-launcher.ps1
       - .github/workflows/windows-artifacts.yml
+  # FAR-3120: pre-merge Windows check for the staging and launcher code. A
+  # packaging or boot-import regression must fail on the PR, not sit red for 20
+  # runs on main. Narrowly path-filtered: a PR that touches none of these does
+  # not trigger the full build.
+  pull_request:
+    paths:
+      - scripts/windows/**
+      - .github/workflows/windows-artifacts.yml
   workflow_dispatch:
   schedule:
     - cron: '0 6 * * 1'
@@ -195,6 +203,72 @@ jobs:
           $help = & (Join-Path $stage 'bin/modulo.exe') --help 2>&1
           if ($LASTEXITCODE -ne 0 -or ($help -notmatch 'modulo')) { throw "Launcher verification failed: exit=$LASTEXITCODE output=$help" }
 
+      # FAR-3120: the real Windows check. `modulo.exe --help` above only proves
+      # the launcher binary runs; it never loads a compiled extension. The
+      # bundle was red for 20 runs because cryptography ships the abi3 wheel and
+      # its _rust.pyd links python3.dll, which was staged into runtime/python but
+      # copied into runtime/bin as only python.exe/python312.dll. Extension DLL
+      # search is the .pyd dir, the application dir (runtime/bin) and System32 -
+      # never PATH - so _rust failed with "DLL load failed" the moment it was
+      # imported. This gate runs the staged interpreter with the SAME environment
+      # the launcher (scripts/windows/modulo-launcher.c build_clean_environment)
+      # builds and imports the abi3/cp312 extensions plus the launcher boot
+      # graph. It fails loudly and never skips: a gate that exits success
+      # without importing anything is worse than a red one.
+      - name: "Boot import gate: staged runtime loads cryptography._rust, pydantic_core, asyncpg and the launcher graph"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = '${{ steps.stage.outputs.stage }}'
+          $runtimeBin = Join-Path $stage 'runtime/bin'
+          $pythonExe = Join-Path $runtimeBin 'python3.exe'
+          if (-not (Test-Path -LiteralPath $pythonExe -PathType Leaf)) { throw "Boot import gate cannot run: $pythonExe is missing" }
+          # Mirror modulo-launcher.c build_clean_environment/build_pythonpath: the
+          # launcher exports PYTHONHOME=<bundle>\runtime\python, a PYTHONPATH of
+          # backend\src + runtime\python\Lib\site-packages + runtime\Lib, and a
+          # PATH of redis + pg\bin + runtime\bin. The last entry is what puts the
+          # staged python3.dll / python312.dll / VC runtime beside the interpreter.
+          $pythonHome = Join-Path $stage 'runtime/python'
+          $pythonPath = (@(
+            (Join-Path $stage 'backend/src'),
+            (Join-Path $stage 'runtime/python/Lib/site-packages'),
+            (Join-Path $stage 'runtime/Lib')
+          ) -join ';')
+          $pathValue = (@(
+            (Join-Path $stage 'redis'),
+            (Join-Path $stage 'pg/bin'),
+            $runtimeBin
+          ) -join ';')
+          $gateSource = @'
+          import cryptography.hazmat.bindings._rust
+          import pydantic_core
+          import asyncpg
+          import farna.launcher.entry
+          import farna.launcher.config_source
+          import farna.launcher.upgrade
+          import farna.launcher.doctor
+          print("boot import gate OK: cryptography._rust, pydantic_core, asyncpg, launcher graph")
+          '@
+          $savedPythonHome = $env:PYTHONHOME
+          $savedPythonPath = $env:PYTHONPATH
+          $savedPath = $env:PATH
+          try {
+            $env:PYTHONHOME = $pythonHome
+            $env:PYTHONPATH = $pythonPath
+            $env:PATH = $pathValue
+            $gateOutput = & $pythonExe -B -c $gateSource 2>&1
+            $gateExit = [int]$LASTEXITCODE
+          } finally {
+            $env:PYTHONHOME = $savedPythonHome
+            $env:PYTHONPATH = $savedPythonPath
+            $env:PATH = $savedPath
+          }
+          $gateOutput | ForEach-Object { Write-Output $_ }
+          if ($gateExit -ne 0) {
+            throw "Boot import gate failed (exit $gateExit). The staged runtime cannot import cryptography.hazmat.bindings._rust / pydantic_core / asyncpg / the launcher boot graph. Check that python3.dll and the VC runtime DLLs are staged into runtime/bin beside python3.exe (extension DLL search never uses PATH)."
+          }
+          Write-Output 'PASS: the staged runtime imports cryptography._rust, pydantic_core, asyncpg and the launcher boot graph.'
+
       - name: Create manifest and payload archive
         id: package
         shell: pwsh
@@ -226,6 +300,11 @@ jobs:
   attest:
     needs: download-and-verify
     runs-on: ubuntu-latest
+    # FAR-3120: the pull_request trigger exists for the pre-merge build/import
+    # check only. Build provenance is a release artefact, so keep it off PR runs
+    # (and off the fork PRs where OIDC is unavailable) rather than attesting a
+    # throwaway build or failing the check on an unavailable id-token.
+    if: github.event_name != 'pull_request'
     # attest-build-provenance signs through OIDC and writes the attestation.
     # actions/download-artifact reads same-run artifacts with the runtime token,
     # so no actions: scope is required; this job does not check out the repo.

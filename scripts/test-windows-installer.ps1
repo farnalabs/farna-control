@@ -343,6 +343,11 @@ try {
     New-Item -ItemType Directory -Path $fxPython, ([System.IO.Path]::Combine($fxBackend, 'modulo')), $fxSite, $fxFrontend -Force | Out-Null
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxPython, 'python.exe'), 'python')
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxPython, 'python312.dll'), 'dll')
+    # FAR-3120: python3.dll is a required staging input (the abi3 _rust wheel
+    # links it), so the fixture must carry it for the structural proof to match
+    # the real PBS tree. The VC runtime DLLs stay optional; the staging contract
+    # only requires them when the source tree ships them.
+    [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxPython, 'python3.dll'), 'dll')
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxBackend, 'modulo', '__init__.py'), '')
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxFrontend, 'index.html'), 'ok')
     [System.IO.File]::WriteAllText($fxLauncher, 'launcher')

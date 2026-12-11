@@ -51,9 +51,14 @@ function Invoke-WindowsBundleStaging {
     $ErrorActionPreference = 'Stop'
     if (-not $PreserveExisting -and (Test-Path -LiteralPath $StagePath)) { Remove-Item -LiteralPath $StagePath -Recurse -Force }
     New-Item -ItemType Directory -Force -Path (Join-Path $StagePath 'runtime/python'), (Join-Path $StagePath 'runtime/python/Lib/site-packages'), (Join-Path $StagePath 'runtime/bin'), (Join-Path $StagePath 'backend'), (Join-Path $StagePath 'frontend-dist'), (Join-Path $StagePath 'bin') | Out-Null
+    # python3.dll is the CPython stable-ABI forwarder. It is REQUIRED, not
+    # optional: the abi3 wheels in site-packages (cryptography's _rust) link it,
+    # so a PBS tree without it produces a bundle whose extensions cannot load.
+    # Failing here keeps the break at staging instead of on the operator's host.
     foreach ($required in @(
         (Join-Path $PythonRoot 'python.exe'),
         (Join-Path $PythonRoot 'python312.dll'),
+        (Join-Path $PythonRoot 'python3.dll'),
         $BackendSource,
         $SitePackagesSource,
         $FrontendDistSource,
@@ -69,17 +74,42 @@ function Invoke-WindowsBundleStaging {
     # The launcher invokes runtime\bin\python3.exe; provide both interpreter entry points.
     Copy-Item -LiteralPath (Join-Path $StagePath 'runtime/python/python.exe') -Destination (Join-Path $StagePath 'runtime/bin/python3.exe') -Force
     Copy-Item -LiteralPath (Join-Path $StagePath 'runtime/python/python312.dll') -Destination (Join-Path $StagePath 'runtime/bin/python312.dll') -Force
+    # FAR-3120: extension-module dependency search is the .pyd directory, the
+    # application directory (runtime\bin, where python3.exe lives) and System32 -
+    # never PATH (CPython, "Finding modules" / DLL search since 3.8). cryptography
+    # ships the abi3 wheel, so _rust.pyd links the stable-ABI forwarder
+    # python3.dll, which is not in any of those directories unless we put it
+    # there. pydantic_core and asyncpg build cp312 wheels that link python312.dll
+    # (present), which is why only _rust fails. Stage python3.dll beside the
+    # interpreter, and the VC runtime DLLs when the PBS tree carries them (a
+    # clean host may lack them). Everything that lands in runtime/bin is added to
+    # the input/output contracts above and below so this can never silently regress.
+    Copy-Item -LiteralPath (Join-Path $StagePath 'runtime/python/python3.dll') -Destination (Join-Path $StagePath 'runtime/bin/python3.dll') -Force
+    foreach ($vcruntimeDll in @('vcruntime140.dll', 'vcruntime140_1.dll')) {
+        $vcruntimeSource = Join-Path $StagePath "runtime/python/$vcruntimeDll"
+        if (Test-Path -LiteralPath $vcruntimeSource -PathType Leaf) {
+            Copy-Item -LiteralPath $vcruntimeSource -Destination (Join-Path $StagePath "runtime/bin/$vcruntimeDll") -Force
+        }
+    }
     foreach ($required in @(
         (Join-Path $StagePath 'runtime/python/python.exe'),
         (Join-Path $StagePath 'runtime/python/python312.dll'),
         (Join-Path $StagePath 'runtime/bin/python3.exe'),
         (Join-Path $StagePath 'runtime/bin/python312.dll'),
+        (Join-Path $StagePath 'runtime/bin/python3.dll'),
         (Join-Path $StagePath 'backend/src'),
         (Join-Path $StagePath 'runtime/python/Lib/site-packages'),
         (Join-Path $StagePath 'frontend-dist'),
         (Join-Path $StagePath 'bin/modulo.exe')
     )) {
         if (-not (Test-Path -LiteralPath $required)) { throw "Bundle staging output missing: $required" }
+    }
+    # The VC runtime DLLs are staged only when the PBS tree ships them, so their
+    # output contract is conditional: if the source existed, the copy must too.
+    foreach ($vcruntimeDll in @('vcruntime140.dll', 'vcruntime140_1.dll')) {
+        if (Test-Path -LiteralPath (Join-Path $StagePath "runtime/python/$vcruntimeDll") -PathType Leaf) {
+            if (-not (Test-Path -LiteralPath (Join-Path $StagePath "runtime/bin/$vcruntimeDll") -PathType Leaf)) { throw "Bundle staging output missing: runtime/bin/$vcruntimeDll" }
+        }
     }
     # deploy/windows/modulo.iss requires this marker at the bundle root and
     # nothing else writes it. "contract" is the field scripts/test-windows-installer.ps1
