@@ -5,6 +5,11 @@ deployment: an operator running an installed release can upgrade to the next
 release without losing data, and the runbook states exactly what happens to a
 rollback attempt.
 
+It proves a **single-release** cutover. The separate coexistence rehearsal
+([`coexistence-rehearsal.md`](coexistence-rehearsal.md), FAR-3129) proves the
+rolling-upgrade window this one cannot: a previous release and the next release
+both serving the same database and run queue at the same time.
+
 It is deliberately different from the fresh-install and same-version checks.
 Those prove a clean install and a single release's acceptance matrix. This
 rehearsal installs bundle **A**, seeds real application state through the REST

@@ -65,6 +65,10 @@ _STACK_COMPOSE_FILES: list[Path] = [
     _REPO_ROOT / "docker-compose.yml",
     _REPO_ROOT / "docker-compose.local.yml",
     _REPO_ROOT / "deploy" / "compose" / "docker-compose.prod.yml",
+    # The two-version coexistence rehearsal stack (FAR-3129): its previous- and
+    # next-release replicas are long-running by design, so a transient exit must
+    # also be permanent-proofed to keep the zero-downtime window under test.
+    _REPO_ROOT / "deploy" / "compose" / "docker-compose.coexistence.yml",
 ]
 
 #: Documented whole-file exemptions (see the module docstring).
