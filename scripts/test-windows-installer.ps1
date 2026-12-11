@@ -804,9 +804,13 @@ end.
     # The launcher's environment exports are what turn the bundle's capabilities
     # on. This script also runs on Linux, where the C cannot be compiled, so the
     # source is asserted here; the compiled binary is asserted whenever one is
-    # present. FAR-3085 makes the Windows bundle opt into browser first-run
-    # setup: the installer creates no account, and an install whose flag stays
-    # off has no way in at all.
+    # present. FAR-3085 originally made the Windows bundle opt into browser
+    # first-run setup by forcing FARNA_CONTROL_FIRST_RUN_SETUP=1 into the child
+    # environment. That was a LOCK, not a default: a process export outranks a
+    # persisted config.env value, so an operator who set it to 0 had it silently
+    # re-enabled on the next boot. The launcher now opts the bundle in by
+    # composing the value into config.env (config_source.compose_config), so the
+    # contract asserted here is the OPPOSITE: the launcher must NOT hard-lock it.
     Write-Output ""
     Write-Output "=== Launcher environment contract (FAR-3085) ==="
     # The launcher C source is the only .c file under scripts/windows; discover
@@ -821,17 +825,16 @@ end.
     $launcherSource = Get-Content -LiteralPath $launcherSourcePath -Raw
     # Anchored to the append call, whose fourth argument is the NAME: the
     # inherited-env allowlist and comments mention names without writing them.
-    # The value must be "1": the settings field takes a boolean, and an empty
-    # value would leave the flag off. Comments are stripped first (the same
-    # treatment backend/tests/unit/launcher/test_env_contract.py applies) so
-    # prose that merely names the export cannot satisfy the check.
+    # Comments are stripped first (the same treatment
+    # backend/tests/unit/launcher/test_env_contract.py applies) so prose that
+    # merely names the export cannot defeat the check either way.
     $launcherCode = [regex]::Replace($launcherSource, '(?s)/\*.*?\*/', '')
     $launcherCode = [regex]::Replace($launcherCode, '(?m)//.*$', '')
-    $firstRunSetupPattern = 'append_environment_entry\([^,()]+,\s*[^,()]+,\s*[^,()]+,\s*L"FARNA_CONTROL_FIRST_RUN_SETUP",\s*L"1"\)'
-    if ($launcherCode -notmatch $firstRunSetupPattern) {
-        throw "Launcher source does not export FARNA_CONTROL_FIRST_RUN_SETUP=1, so the Windows bundle never offers browser first-run setup (FAR-3085)."
+    $firstRunSetupPattern = 'append_environment_entry\([^,()]+,\s*[^,()]+,\s*[^,()]+,\s*L"FARNA_CONTROL_FIRST_RUN_SETUP"\s*,'
+    if ($launcherCode -match $firstRunSetupPattern) {
+        throw "Launcher source hard-locks FARNA_CONTROL_FIRST_RUN_SETUP in the child environment, so an operator's persisted config.env value cannot win. Compose it into config.env via config_source.compose_config instead (FAR-3085)."
     }
-    Write-Output "  PASS: the launcher source exports FARNA_CONTROL_FIRST_RUN_SETUP=1."
+    Write-Output "  PASS: the launcher source does not hard-lock FARNA_CONTROL_FIRST_RUN_SETUP."
 
     # The built launcher is the only executable at the repository root. Discover
     # it rather than hard-code its retired-name filename, matching the source
@@ -846,10 +849,10 @@ end.
         # ASCII byte search would never find it.
         $launcherBytes = [System.IO.File]::ReadAllBytes($builtLauncher)
         $launcherWideText = [System.Text.Encoding]::Unicode.GetString($launcherBytes)
-        if (-not $launcherWideText.Contains('FARNA_CONTROL_FIRST_RUN_SETUP')) {
-            throw "Built launcher $builtLauncher does not contain the FARNA_CONTROL_FIRST_RUN_SETUP wide-string literal."
+        if ($launcherWideText.Contains('FARNA_CONTROL_FIRST_RUN_SETUP')) {
+            throw "Built launcher $builtLauncher still contains the FARNA_CONTROL_FIRST_RUN_SETUP wide-string literal, so the hard-lock was not removed (FAR-3085)."
         }
-        Write-Output "  PASS: the built launcher binary contains FARNA_CONTROL_FIRST_RUN_SETUP."
+        Write-Output "  PASS: the built launcher binary does not hard-lock FARNA_CONTROL_FIRST_RUN_SETUP."
     } else {
         Write-Output "  SKIP: no built launcher at the repository root on this host; the source check above is all that could run."
     }

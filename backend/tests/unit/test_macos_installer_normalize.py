@@ -1388,22 +1388,22 @@ def test_macos_bundle_build_gate_fails_when_a_required_binary_is_missing(tmp_pat
 # compiled source and holds them against the shared registry, exactly as the
 # FAR-2554 gate does for the bundled bin dir.
 
-# FAR-3083 adds a second runtime enable flag (the browser first-run setup
-# route) beside the single-port SPA serve flag; both are exported with the
-# literal "1", so the setenv shape alone cannot tell them apart. Hold the WHOLE
-# "1"-valued set against the registry, exactly as the shipped
-# spa_env_contract_gate does, rather than assuming there is exactly one.
+# FAR-3083/FAR-3085: the launcher exports the single-port SPA serve flag with
+# the literal "1". The browser first-run setup flag is deliberately NOT exported
+# any more: it is composed into config.env (config_source.compose_config) so an
+# operator's persisted or exported value can win, so the one-flags set is the
+# serve flag alone.
 _LAUNCHER_ONE_FLAGS_ENVS = r'setenv\("([A-Za-z_][A-Za-z0-9_]*)", "1", 1\)'
 _LAUNCHER_FRONTEND_DIST_ENV = r'setenv\("([A-Za-z_][A-Za-z0-9_]*)", frontend_dist, 1\)'
 _LAUNCHER_FRONTEND_DIST_FORMAT = r'snprintf\(frontend_dist, sizeof\(frontend_dist\), "([^"]*)", bundle\)'
 
 _SPA_PRODUCER_CONSUMER_CONTRACT = [
     # producer: the macOS bundle's compiled launcher. It exports the SPA serve
-    # flag and (FAR-3083) the first-run setup flag, both as "1".
+    # flag as "1"; the first-run setup flag is composed into config.env instead.
     (
         "scripts/macos/build-native-bundle.sh",
         _LAUNCHER_ONE_FLAGS_ENVS,
-        frozenset({env_contract.SERVE_SPA_ENV, env_contract.FIRST_RUN_SETUP_ENV}),
+        frozenset({env_contract.SERVE_SPA_ENV}),
     ),
     ("scripts/macos/build-native-bundle.sh", _LAUNCHER_FRONTEND_DIST_ENV, frozenset({env_contract.FRONTEND_DIST_ENV})),
 ]
@@ -1472,7 +1472,7 @@ def test_macos_bundle_spa_env_gate_passes_for_the_shipped_producer_contract(tmp_
     result = _run_spa_env_contract(tmp_path, _launcher_c_source(_bundle_build_script()))
 
     assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
-    expected_flags = sorted({env_contract.SERVE_SPA_ENV, env_contract.FIRST_RUN_SETUP_ENV})
+    expected_flags = sorted({env_contract.SERVE_SPA_ENV})
     assert f"spa env contract: one-flags={expected_flags}" in result.stdout
     assert f"dist={env_contract.FRONTEND_DIST_ENV}" in result.stdout
 

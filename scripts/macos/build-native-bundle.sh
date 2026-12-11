@@ -383,12 +383,14 @@ int main(int argc, char **argv) {
        and fails when a launcher sets a name Python never reads. */
     setenv("FARNA_CONTROL_SERVE_SPA", "1", 1);
     setenv("FARNA_CONTROL_FRONTEND_DIST", frontend_dist, 1);
-    /* FAR-3083: a fresh bundle enables the browser first-run setup route so an
-       install offers /setup instead of requiring an administrator to be seeded
-       out of band. The reader is farna.settings.first_run_setup, whose
-       validation_alias is the shared FIRST_RUN_SETUP_ENV name; the
-       spa_env_contract_gate below holds this literal against that constant. */
-    setenv("FARNA_CONTROL_FIRST_RUN_SETUP", "1", 1);
+    /* FAR-3085/FAR-3083: the browser first-run setup flag is NOT set here, and
+       must not be. It is a default, not a lock. The launcher opts the bundle in
+       by composing FARNA_CONTROL_FIRST_RUN_SETUP=1 into the config.env it writes
+       on start (farna.launcher.config_source.compose_config). Forcing it into
+       the process environment with setenv(..., 1) would outrank BOTH a persisted
+       config.env value and the operator's own exported value, so disabling
+       /setup would be silently undone on the next boot. Letting config_source
+       derive it preserves the documented env > config.env > derived priority. */
     char final_pythonpath[12288];
     snprintf(final_pythonpath, sizeof(final_pythonpath), "%s:%s", src, site);
     setenv("PYTHONPATH", final_pythonpath, 1);
@@ -398,8 +400,8 @@ int main(int argc, char **argv) {
        guarantee. The env var below remains belt-and-braces so child processes
        inherit the same policy. putenv is deliberate: the SPA env contract gate
        scans every setenv call whose value is "1", and that shape is reserved
-       for the runtime enable flags (the serving flag and the first-run setup
-       flag), never for a value that carries data. */
+       for the runtime enable flag (the serving flag), never for a value that
+       carries data. */
     putenv("PYTHONDONTWRITEBYTECODE=1");
     char **child = calloc((size_t)argc + 4, sizeof(char *));
     if (!child) return 70;
@@ -477,10 +479,11 @@ PY
 # names back out of the compiled source and hold them against the registry, and
 # hold the dist value against the directory the layout block populates.
 # BEGIN spa_env_contract_gate
-# FAR-3083 adds a second runtime enable flag (the first-run setup route), and
-# both carry the literal "1" so the setenv shape alone cannot tell them apart.
-# Read the whole set of "1"-valued flags and hold EACH required name against
-# the registry constant Python reads, rather than assuming there is exactly one.
+# The launcher exports the single-port SPA serve flag with the literal "1" and
+# the dist directory; hold each against the registry constant Python reads.
+# (The browser first-run setup flag is deliberately NOT exported here: it is
+# composed into config.env by config_source so an operator's value can win. A
+# gate that required it here would re-introduce the hard-lock this replaces.)
 LAUNCHER_ONE_SETENV_ENVS="$(sed -n 's/.*setenv("\([A-Za-z_][A-Za-z0-9_]*\)", "1", 1).*/\1/p' "${BUILD_ROOT}/launcher.c")"
 LAUNCHER_FRONTEND_DIST_ENV="$(sed -n 's/.*setenv("\([A-Za-z_][A-Za-z0-9_]*\)", frontend_dist, 1).*/\1/p' "${BUILD_ROOT}/launcher.c")"
 LAUNCHER_FRONTEND_DIST_FORMAT="$(sed -n 's/.*snprintf(frontend_dist, sizeof(frontend_dist), "\([^"]*\)", bundle).*/\1/p' "${BUILD_ROOT}/launcher.c")"
@@ -495,7 +498,6 @@ import sys
 from pathlib import Path
 
 from farna.launcher.env_contract import (
-    FIRST_RUN_SETUP_ENV,
     FRONTEND_DIST_ENV,
     SERVE_SPA_ENV,
     read_env,
@@ -511,8 +513,6 @@ errors = []
 # constant makes the new spelling absent from it.
 if SERVE_SPA_ENV not in exported_one_flags:
     errors.append(f'launcher does not set {SERVE_SPA_ENV!r} to "1" (it sets {sorted(exported_one_flags)})')
-if FIRST_RUN_SETUP_ENV not in exported_one_flags:
-    errors.append(f'launcher does not set {FIRST_RUN_SETUP_ENV!r} to "1", so browser first-run setup is disabled (it sets {sorted(exported_one_flags)})')
 if exported_dist != FRONTEND_DIST_ENV:
     errors.append(f"launcher exports {exported_dist!r} but the API reads {FRONTEND_DIST_ENV!r}")
 if exported_dist_dir != bundle / "frontend-dist":

@@ -1142,12 +1142,33 @@ async def test_setup_warning_is_demoted_when_an_env_seed_is_configured(
     session = _mock_session(_result(scalar_one=0))
     _patch_db_seams(monkeypatch, _mock_engine(), _mock_factory(session))
     with caplog.at_level(logging.WARNING, logger="farna.api.main"):
-        await main._warn_if_first_run_setup_unavailable(_make_settings(first_run_setup=False, admin_password="testpass"))
+        await main._warn_if_first_run_setup_unavailable(_make_settings(first_run_setup=False, admin_password="", users="ops@example.com:secret"))
     assert "startup.first_run_setup_unavailable" in caplog.text
     assert not any(record.levelno == logging.ERROR for record in caplog.records)
     assert any(record.levelno == logging.WARNING for record in caplog.records if "startup.first_run_setup_unavailable" in record.getMessage())
     out = capsys.readouterr().out
     assert "FARNA_CONTROL_USERS" in out
+
+
+@pytest.mark.anyio
+async def test_admin_password_alone_does_not_demote_the_setup_warning(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """FAR-3085 review: ADMIN_PASSWORD has no seeder, so it is still a dead end.
+
+    ``seed_modulo_users`` reads only ``settings.users``; ``settings.admin_password``
+    is consumed by nothing that creates an account. A deployment with only
+    ``FARNA_CONTROL_ADMIN_PASSWORD`` and zero human accounts has no way in, so
+    the message must stay a loud ERROR - demoting it on a field with no runtime
+    consumer would hide exactly the dead end the warning exists to surface.
+    """
+    session = _mock_session(_result(scalar_one=0))
+    _patch_db_seams(monkeypatch, _mock_engine(), _mock_factory(session))
+    with caplog.at_level(logging.WARNING, logger="farna.api.main"):
+        await main._warn_if_first_run_setup_unavailable(_make_settings(first_run_setup=False, admin_password="testpass", users=""))
+    assert "startup.first_run_setup_unavailable" in caplog.text
+    assert any(record.levelno == logging.ERROR for record in caplog.records if "startup.first_run_setup_unavailable" in record.getMessage())
 
 
 @pytest.mark.anyio

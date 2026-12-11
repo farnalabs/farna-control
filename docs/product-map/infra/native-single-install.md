@@ -532,10 +532,12 @@ A fresh native install has no human account, so the login page cannot sign
 anyone in. The native launcher enables browser first-run setup for every
 single-user native install — macOS, Linux and the Windows Beta launcher — by
 writing `FARNA_CONTROL_FIRST_RUN_SETUP=1` into the `config.env` it composes on
-start (FAR-3080/FAR-3082). That default is not a lock: an operator's exported
-`FARNA_CONTROL_FIRST_RUN_SETUP`, or a persisted `config.env` value, wins, and
-setting it to `0` leaves the operator to bootstrap with `FARNA_CONTROL_USERS` or
-`farna-control users add <email> --admin`.
+start (FAR-3080/FAR-3082), never by forcing it into the process environment.
+That default is not a lock: a persisted `config.env` value wins, and on macOS
+and Linux an operator's exported `FARNA_CONTROL_FIRST_RUN_SETUP` wins too (the
+Windows launcher builds a clean child environment, so set it in `config.env`
+there). Setting it to `0` leaves the operator to bootstrap with
+`FARNA_CONTROL_USERS` or `farna-control users add <email> --admin`.
 
 When the flag is on and the launcher opens the UI on the machine itself
 (`http://127.0.0.1:<port>/`, including `farna-control open`), an unauthenticated

@@ -142,16 +142,16 @@ static BOOL build_clean_environment(const wchar_t *bundle_root, const wchar_t *b
          * backend/tests/unit/launcher/test_env_contract.py is the contract
          * gate. */
         !append_environment_entry(block, ENVIRONMENT_BLOCK_LEN, &used, L"FARNA_CONTROL_SERVE_SPA", L"1") ||
-        /* The browser first-run setup flag (FAR-3085 / FAR-3080). The Windows
-         * installer creates no account, so a fresh install bootstraps its first
-         * administrator in the browser at /setup. The flag is off by default in
-         * farna.settings; the bundle is the one deployment that opts in, because
-         * it serves the SPA itself over loopback and has no other way in. The
-         * NAME must equal farna.launcher.env_contract.FIRST_RUN_SETUP_ENV, which
-         * is the settings field's validation_alias. ~34 wide chars is well
-         * inside ENVIRONMENT_BLOCK_LEN and append_environment_entry fails hard
-         * (never truncates) if the block would overflow. */
-        !append_environment_entry(block, ENVIRONMENT_BLOCK_LEN, &used, L"FARNA_CONTROL_FIRST_RUN_SETUP", L"1") ||
+        /* The browser first-run setup flag (FAR-3085 / FAR-3080) is NOT set
+         * here, and must not be. It is a default, not a lock: the native
+         * launcher opts the bundle in by composing FARNA_CONTROL_FIRST_RUN_SETUP=1
+         * into the config.env it writes on start (farna.launcher.config_source
+         * .compose_config). Forcing it into the child environment block would
+         * outrank BOTH a persisted config.env value and an operator's setting,
+         * so an operator who disabled /setup would find it silently re-enabled
+         * on the next boot (write_pinned_env_file rewrites config.env from the
+         * resolved value every start). Letting config_source derive it keeps the
+         * documented env > config.env > derived precedence intact. */
         !append_environment_entry(block, ENVIRONMENT_BLOCK_LEN, &used, L"FARNA_CONTROL_FRONTEND_DIST", frontend_dist_dir)) {
         free(block);
         return FALSE;

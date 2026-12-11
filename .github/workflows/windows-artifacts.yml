@@ -137,14 +137,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Launcher build failed: $LASTEXITCODE" }
           $launcherPath = Join-Path $PWD 'modulo.exe'
           if (-not (Test-Path -LiteralPath $launcherPath -PathType Leaf)) { throw 'Launcher build contract missing: modulo.exe' }
-          # FAR-3085: the Windows installer creates no account, so the compiled
-          # launcher must carry the browser first-run setup export. The literal
-          # is a wide string (UTF-16LE), so decode the bytes as Unicode; an
-          # ASCII byte search would never find it. Nothing else in CI boots this
-          # binary, so this is the only check on the built artefact.
+          # FAR-3085: the launcher must NOT hard-lock browser first-run setup.
+          # A process export outranks a persisted config.env value, so forcing
+          # FARNA_CONTROL_FIRST_RUN_SETUP=1 here would silently re-enable /setup
+          # for an operator who disabled it; the launcher opts the bundle in by
+          # composing the value into config.env instead (config_source). The
+          # literal is a wide string (UTF-16LE), so decode the bytes as Unicode;
+          # an ASCII byte search would never find it. Nothing else in CI boots
+          # this binary, so this is the only check on the built artefact.
           $launcherBytes = [System.IO.File]::ReadAllBytes($launcherPath)
           $launcherWideText = [System.Text.Encoding]::Unicode.GetString($launcherBytes)
-          if (-not $launcherWideText.Contains('FARNA_CONTROL_FIRST_RUN_SETUP')) { throw 'Launcher contract missing: FARNA_CONTROL_FIRST_RUN_SETUP is not in the compiled binary' }
+          if ($launcherWideText.Contains('FARNA_CONTROL_FIRST_RUN_SETUP')) { throw 'Launcher contract violated: FARNA_CONTROL_FIRST_RUN_SETUP is hard-locked in the compiled binary (it must be composed into config.env, not exported)' }
 
       - name: Stage exact bundle layout
         id: stage
