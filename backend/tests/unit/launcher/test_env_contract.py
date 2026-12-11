@@ -287,6 +287,19 @@ def test_candidate_names_is_the_single_name() -> None:
         assert env_contract.candidate_names(name) == (name,)
 
 
+def test_first_run_setup_env_is_the_single_canonical_name() -> None:
+    """FAR-3080: the setup flag has one spelling across producer and consumer.
+
+    The native-bundle launchers will set ``FIRST_RUN_SETUP_ENV`` and
+    ``farna.settings`` must accept exactly that name as its alias; a split here
+    is the FAR-2563 class (a value written and never read).
+    """
+    assert env_contract.FIRST_RUN_SETUP_ENV == "FARNA_CONTROL_FIRST_RUN_SETUP"
+    assert env_contract.FIRST_RUN_SETUP_ENV in _REGISTRY_ENV_CONSTANTS
+    assert env_contract.candidate_names(env_contract.FIRST_RUN_SETUP_ENV) == (env_contract.FIRST_RUN_SETUP_ENV,)
+    assert env_contract.FIRST_RUN_SETUP_ENV in _settings_aliases()
+
+
 # ---------------------------------------------------------------------------
 # read_env
 # ---------------------------------------------------------------------------
