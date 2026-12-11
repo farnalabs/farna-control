@@ -51,6 +51,7 @@ from farna.core.model_backend_hub import ModelBackendHub
 from farna.core.pipeline_engine.errors import RouterNoMatchError
 from farna.core.pipeline_engine.eval_persist_order import EvalDefDTO
 from farna.core.pipeline_engine.event_broker import RunEventBroker
+from farna.core.pipeline_engine.event_store import RunEventStore
 from farna.core.pipeline_engine.node_runner import SandboxNodeFailedError, SandboxTierRefusedError
 from farna.core.pipeline_engine.retry_policy import (
     _can_fenced_requeue,
@@ -117,6 +118,20 @@ def _attempt_reset_error_code(exc: Exception, provider_code: str | None) -> str:
         resolved: str = _ref("sandbox_failure_error_code")(exc)
         return resolved
     return type(exc).__name__
+
+
+async def _flush_and_close_broker(run_id: uuid.UUID) -> None:
+    """Flush the run's durable write-behind, then close its broker (FAR-3134).
+
+    ``publish`` queues the terminal event on the broker's writer task, so
+    closing without draining it can drop the terminal event when the worker
+    exits. Every terminal close path must await the flush first; a reader-only
+    broker (no writer task) flushes as a no-op.
+    """
+    broker = _ref("get_registry")().get(run_id)
+    if isinstance(broker, RunEventBroker):
+        await broker.flush()
+    _ref("get_registry")().close(run_id)
 
 
 if TYPE_CHECKING:
@@ -463,12 +478,40 @@ class RunExecuteMixin(_ExecutorHost):
             claims_load_failed,
             run_id,
         )
-        broker = _ref("get_registry")().get_or_create(run_id)
+        # FAR-3134: the broker owns the run's durable event write-behind.
+        event_store, start_seq = await self._open_event_store(run_id)
+        broker = _ref("get_registry")().get_or_create(run_id, event_store=event_store, start_seq=start_seq)
         _ref("set_cancellation_check")(self._check_db_cancellation(org_id, run_id))
         _ref("set_audit_hook")(self._dispatch_context_write_audit(org_id, run_id))
         self._otel_bridge.set_run_context(str(org_id), str(pipeline_id), pipeline_name)
         model_backend_hub = await self._init_model_backend_hub(org_id)
         return broker, model_backend_hub
+
+    async def _open_event_store(self, run_id: uuid.UUID) -> tuple[RunEventStore, int]:
+        """Build the durable event store for a run and seed its cursor.
+
+        FAR-3134: the write-side broker persists every event to ``run_events``
+        and must continue the run's ``seq`` allocator across a resume/restart.
+        The seed is ``MAX(seq)`` for the run (0 for a fresh run).
+
+        A seed failure is surfaced loudly but does not abort the run: the store
+        is still attached, and a collision with an existing row is rejected by
+        ``uq_run_events_run_seq`` and logged by the broker's writer task. The
+        alternative — failing the run before it starts because a read failed —
+        would turn a transient read fault into an outage.
+        """
+        store = RunEventStore(self._session_factory)
+        try:
+            return store, await store.max_seq(run_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _log.warning(
+                "pipeline.event_store_seed_failed",
+                extra={"run_id": str(run_id)},
+                exc_info=True,
+            )
+            return store, 0
 
     async def _resume_stream_and_handle_errors(
         self,
@@ -997,7 +1040,7 @@ class RunExecuteMixin(_ExecutorHost):
         if model_backend_hub is not None:
             await _ref("_teardown_hub")(model_backend_hub)
         if final_status not in ("awaiting_human", "complete"):
-            _ref("get_registry")().close(run_id)
+            await _flush_and_close_broker(run_id)
 
     async def execute(
         self,
@@ -1917,7 +1960,9 @@ class RunExecuteMixin(_ExecutorHost):
         already loaded, so the bridge's metric labels carry the real name
         instead of ``"unknown"``.
         """
-        broker = _ref("get_registry")().get_or_create(run_id)
+        # FAR-3134: the broker owns the run's durable event write-behind.
+        event_store, start_seq = await self._open_event_store(run_id)
+        broker = _ref("get_registry")().get_or_create(run_id, event_store=event_store, start_seq=start_seq)
         _ref("set_cancellation_check")(self._check_db_cancellation(org_id, run_id))
         _ref("set_audit_hook")(self._dispatch_context_write_audit(org_id, run_id))
         self._otel_bridge.set_run_context(str(org_id), str(pipeline_id), pipeline_name)
@@ -1955,7 +2000,7 @@ class RunExecuteMixin(_ExecutorHost):
             _ref("set_connector_hub")(None)
             _ref("set_cancellation_check")(None)
             _ref("set_audit_hook")(None)
-            _ref("get_registry")().close(run_id)
+            await _flush_and_close_broker(run_id)
             raise
         # FAR-228: the idempotency gate is inert on multi-node graphs — it only
         # fires for a SINGLE sandbox_agent node (guard A in the node body and
@@ -2464,7 +2509,7 @@ class RunExecuteMixin(_ExecutorHost):
             await _ref("_teardown_hub")(model_backend_hub)
         if connector_hub is not None:
             await _ref("_teardown_hub")(connector_hub)
-        _ref("get_registry")().close(run_id)
+        await _flush_and_close_broker(run_id)
 
     def _transient_failure_detail(
         self,
@@ -2725,7 +2770,7 @@ class RunExecuteMixin(_ExecutorHost):
             # finalize step may still downgrade it and then publishes
             # ``run_completed`` (final status) and closes the broker.
             if final_status != "awaiting_human" and not (final_status == "complete" and tail_ok):
-                _ref("get_registry")().close(run_id)
+                await _flush_and_close_broker(run_id)
         return final_status, error_code, error_detail
 
     async def _fire_agent_signals(

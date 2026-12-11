@@ -90,6 +90,7 @@ from farna.db.models.publisher import Publisher
 from farna.db.models.run import Run
 from farna.db.models.run_attempt import RunAttempt
 from farna.db.models.run_daily_facts import JourneyFact, RunDailyFact
+from farna.db.models.run_event import RunEventRecord
 from farna.db.models.run_evidence import RunEvidence
 from farna.db.models.run_node_outputs import RunNodeOutput
 from farna.db.models.runner_probe_cache import RunnerProbeCache
@@ -207,6 +208,7 @@ __all__ = [
     "Run",
     "RunAttempt",
     "RunDailyFact",
+    "RunEventRecord",
     "RunEvidence",
     "RunNodeOutput",
     "RunnerProbeCache",

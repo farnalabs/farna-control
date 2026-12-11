@@ -27,7 +27,7 @@ from farna.core.bundled_runner.runner_dispatch import (
     AirGapSubstrateRefusedError,
     SandboxDispatchUnboundError,
 )
-from farna.core.pipeline_engine.event_broker import get_registry
+from farna.core.pipeline_engine.event_broker import RunEventBroker, get_registry
 from farna.core.pipeline_engine.node_runner import (
     _E2B_SANDBOX_USD_PER_HOUR,
     _MAX_ARTIFACT_LOG,
@@ -922,6 +922,23 @@ async def test_stalled_command_raises_with_stall_reason():
 # ---------------------------------------------------------------------------
 
 
+class _RecordingBroker(RunEventBroker):
+    """Broker that also records published events for test observation.
+
+    FAR-3134 retired the broker's replay buffer, so tests observe the publish
+    side directly instead of reading history back out of the broker.
+    """
+
+    def __init__(self, run_id) -> None:
+        super().__init__(run_id)
+        self.published_events: list = []
+
+    def publish(self, event_type, payload):
+        event = super().publish(event_type, payload)
+        self.published_events.append(event)
+        return event
+
+
 def _with_registered_broker(broker) -> dict:
     """Register the broker in the process-local registry keyed by its run id and
     return a state dict whose _run_id matches, so the sandbox_agent node streams
@@ -940,7 +957,7 @@ async def _settle_events(broker, event_type, minimum, max_wait_seconds=5.0):
     deadline = time.monotonic() + max_wait_seconds
     found = []
     while time.monotonic() < deadline:
-        found = [e for e in broker.replay_since(0) if e.event_type == event_type]
+        found = [e for e in getattr(broker, "published_events", []) if e.event_type == event_type]
         if len(found) >= minimum:
             return found
         await asyncio.sleep(0.02)
@@ -991,12 +1008,11 @@ async def _run_with_live_stream(fn, sandbox, feed, state):
 async def test_on_stdout_buffers_and_flushes_joined_chunk():
     """Within the flush interval chunks are buffered; crossing the boundary
     flushes the joined buffer in a single node.stdout_chunk event (FAR-98)."""
-    from farna.core.pipeline_engine.event_broker import RunEventBroker
 
     node_def = _base_node_def(timeout_seconds=30)
     fn = make_sandbox_agent_fn(node_def)
     sandbox = _make_sandbox_mock()
-    broker = RunEventBroker(uuid.uuid4())
+    broker = _RecordingBroker(uuid.uuid4())
 
     async def _feed(on_stdout, _on_stderr):
         await on_stdout("line one\n")  # first chunk publishes immediately
@@ -1009,7 +1025,7 @@ async def test_on_stdout_buffers_and_flushes_joined_chunk():
             result = await _run_with_live_stream(fn, sandbox, _feed, _with_registered_broker(broker))
 
         assert result["telemetry"]["status"] == "completed"
-        chunk_events = [e for e in broker.replay_since(0) if e.event_type == "node.stdout_chunk"]
+        chunk_events = [e for e in broker.published_events if e.event_type == "node.stdout_chunk"]
         assert len(chunk_events) == 2
         assert chunk_events[0].payload["chunk"] == "line one\n"
         assert chunk_events[1].payload["chunk"] == "line two\nline three\n"
@@ -1023,12 +1039,11 @@ async def test_on_stdout_buffers_and_flushes_joined_chunk():
 
 async def test_on_stdout_publishes_unthrottled_when_interval_elapsed():
     """With a zero flush interval, each stdout chunk publishes its own event."""
-    from farna.core.pipeline_engine.event_broker import RunEventBroker
 
     node_def = _base_node_def(timeout_seconds=30)
     fn = make_sandbox_agent_fn(node_def)
     sandbox = _make_sandbox_mock()
-    broker = RunEventBroker(uuid.uuid4())
+    broker = _RecordingBroker(uuid.uuid4())
 
     async def _feed(on_stdout, _on_stderr):
         await on_stdout("a")
@@ -1045,7 +1060,7 @@ async def test_on_stdout_publishes_unthrottled_when_interval_elapsed():
             result = await _run_with_live_stream(fn, sandbox, _feed, _with_registered_broker(broker))
 
         assert result["telemetry"]["status"] == "completed"
-        chunk_events = [e for e in broker.replay_since(0) if e.event_type == "node.stdout_chunk"]
+        chunk_events = [e for e in broker.published_events if e.event_type == "node.stdout_chunk"]
         assert len(chunk_events) == 2
         assert chunk_events[0].payload["chunk"] == "a"
         assert chunk_events[1].payload["chunk"] == "b"
@@ -1055,12 +1070,11 @@ async def test_on_stdout_publishes_unthrottled_when_interval_elapsed():
 
 async def test_on_stderr_publishes_stderr_chunk_event():
     """on_stderr publishes a node.stderr_chunk event with the chunk."""
-    from farna.core.pipeline_engine.event_broker import RunEventBroker
 
     node_def = _base_node_def(timeout_seconds=30)
     fn = make_sandbox_agent_fn(node_def)
     sandbox = _make_sandbox_mock()
-    broker = RunEventBroker(uuid.uuid4())
+    broker = _RecordingBroker(uuid.uuid4())
 
     async def _feed(_on_stdout, on_stderr):
         await on_stderr("warn: something")
@@ -1070,7 +1084,7 @@ async def test_on_stderr_publishes_stderr_chunk_event():
             result = await _run_with_live_stream(fn, sandbox, _feed, _with_registered_broker(broker))
 
         assert result["telemetry"]["status"] == "completed"
-        stderr_events = [e for e in broker.replay_since(0) if e.event_type == "node.stderr_chunk"]
+        stderr_events = [e for e in broker.published_events if e.event_type == "node.stderr_chunk"]
         assert len(stderr_events) == 1
         assert stderr_events[0].payload["chunk"] == "warn: something"
         assert stderr_events[0].payload["node_id"] == "n1"
@@ -1106,12 +1120,11 @@ async def test_stream_redacts_credentials_from_live_stdout_chunk():
     """A credential-bearing stdout chunk is scrubbed before the broker payload
     is published, so live output in the Run UI never exposes injected tokens
     (tokenized git URLs, ghp_/Bearer tokens). (FAR-306)"""
-    from farna.core.pipeline_engine.event_broker import RunEventBroker
 
     node_def = _base_node_def(timeout_seconds=30)
     fn = make_sandbox_agent_fn(node_def)
     sandbox = _make_sandbox_mock()
-    broker = RunEventBroker(uuid.uuid4())
+    broker = _RecordingBroker(uuid.uuid4())
 
     async def _feed(on_stdout, _on_stderr):
         await on_stdout("cloning https://x-access-token:ghp_ABC123@github.com/farnalabs/modulo.git\n")
@@ -1125,7 +1138,7 @@ async def test_stream_redacts_credentials_from_live_stdout_chunk():
             result = await _run_with_live_stream(fn, sandbox, _feed, _with_registered_broker(broker))
 
         assert result["telemetry"]["status"] == "completed"
-        chunk_events = [e for e in broker.replay_since(0) if e.event_type == "node.stdout_chunk"]
+        chunk_events = [e for e in broker.published_events if e.event_type == "node.stdout_chunk"]
         assert chunk_events, "expected at least one streamed chunk event"
         joined = "".join(ev.payload["chunk"] for ev in chunk_events)
 
@@ -1143,12 +1156,11 @@ async def test_stream_redaction_is_idempotent_on_already_redacted_chunk():
     """Re-publishing an already-redacted chunk does not double-scrub it into
     mojibake — redacting an already-redacted chunk yields the same output
     (drained content can be re-streamed safely). (FAR-306)"""
-    from farna.core.pipeline_engine.event_broker import RunEventBroker
 
     node_def = _base_node_def(timeout_seconds=30)
     fn = make_sandbox_agent_fn(node_def)
     sandbox = _make_sandbox_mock()
-    broker = RunEventBroker(uuid.uuid4())
+    broker = _RecordingBroker(uuid.uuid4())
 
     async def _feed(on_stdout, on_stderr):
         await on_stdout("https://x-access-token:ghp_ABC123@github.com/farnalabs/modulo.git\n")
@@ -1169,7 +1181,7 @@ async def test_stream_redaction_is_idempotent_on_already_redacted_chunk():
             result = await _run_with_live_stream(fn, sandbox, _feed, _with_registered_broker(broker))
 
         assert result["telemetry"]["status"] == "completed"
-        stderr_events = [e for e in broker.replay_since(0) if e.event_type == "node.stderr_chunk"]
+        stderr_events = [e for e in broker.published_events if e.event_type == "node.stderr_chunk"]
         assert stderr_events, "expected a re-drained stderr event"
         redrained = "".join(ev.payload["chunk"] for ev in stderr_events)
         assert "ghp_ABC123" not in redrained
