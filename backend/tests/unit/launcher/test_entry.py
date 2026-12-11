@@ -2757,6 +2757,29 @@ def test_saq_children_receive_the_licence_pair() -> None:
     assert [spec.env_builder({}) for spec in specs] == [pair, pair]
 
 
+def test_saq_runs_worker_launches_through_the_supervised_wrapper() -> None:
+    """FAR-3115: the runs worker goes via saq_supervised; the system worker stays direct.
+
+    ``python -m saq`` owns its own ``__main__``, so the runs worker can only arm
+    the kernel parent-death guard from a pre-exec wrapper. The system worker
+    (``python -m farna.core.saq_worker``) arms itself at entry and is unchanged.
+    """
+    from farna.core.saq_supervised import RUNS_SETTINGS_MODULE
+
+    supervisor = MagicMock()
+    entry_module._add_saq_children(supervisor, settings=object(), composed={})
+
+    specs = {call.args[0].name: call.args[0] for call in supervisor.add.call_args_list}
+    assert specs["saq-runs"].argv_builder() == [
+        sys.executable,
+        "-B",
+        "-m",
+        "farna.core.saq_supervised",
+        RUNS_SETTINGS_MODULE,
+    ]
+    assert specs["saq-system"].argv_builder() == [sys.executable, "-B", "-m", "farna.core.saq_worker"]
+
+
 def test_boot_establishes_a_discovered_local_docker_socket(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

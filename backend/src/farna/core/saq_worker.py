@@ -33,7 +33,14 @@ worker queue names ALWAYS derive from ``settings.saq_runs_queue`` so workers,
 SAQ 0.26.4 CLI invocation (no ``worker`` subcommand — the settings path is the
 only positional arg)::
 
-    python -m saq core.saq_worker.runs_settings
+    python -m saq farna.core.saq_worker.runs_settings
+
+Because ``python -m saq`` owns ``__main__``, the runs worker cannot arm the
+kernel parent-death guard at its own entry. Under the native launcher the child
+shim therefore starts it through :mod:`farna.core.saq_supervised`, which arms
+``PR_SET_PDEATHSIG`` when a parent is declared and then execs the exact argv
+above — so the exec'd SAQ process carries the guard without changing how SAQ
+runs. A container or direct launch still runs the plain CLI and is unchanged.
 
 The ``runs`` worker has no web UI and uses the plain CLI. The ``system`` worker
 MUST NOT use ``python -m saq core.saq_worker.system_settings --web`` — the plain
