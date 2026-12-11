@@ -809,10 +809,15 @@ end.
     # off has no way in at all.
     Write-Output ""
     Write-Output "=== Launcher environment contract (FAR-3085) ==="
-    $launcherSourcePath = [System.IO.Path]::Combine($repoRoot, 'scripts', 'windows', 'modulo-launcher.c')
-    if (-not (Test-Path -LiteralPath $launcherSourcePath -PathType Leaf)) {
-        throw "Cannot find scripts/windows/modulo-launcher.c under $repoRoot"
+    # The launcher C source is the only .c file under scripts/windows; discover
+    # it rather than hard-code its retired-name filename, so this check keeps
+    # working if the file is renamed off the old product name.
+    $windowsScriptsDir = [System.IO.Path]::Combine($repoRoot, 'scripts', 'windows')
+    $launcherSourceFiles = @(Get-ChildItem -LiteralPath $windowsScriptsDir -File | Where-Object { $_.Extension -eq '.c' })
+    if ($launcherSourceFiles.Count -ne 1) {
+        throw "Expected exactly one launcher C source under $windowsScriptsDir, found $($launcherSourceFiles.Count)."
     }
+    $launcherSourcePath = $launcherSourceFiles[0].FullName
     $launcherSource = Get-Content -LiteralPath $launcherSourcePath -Raw
     # Anchored to the append call, whose fourth argument is the NAME: the
     # inherited-env allowlist and comments mention names without writing them.
@@ -828,8 +833,15 @@ end.
     }
     Write-Output "  PASS: the launcher source exports FARNA_CONTROL_FIRST_RUN_SETUP=1."
 
-    $builtLauncher = [System.IO.Path]::Combine($repoRoot, 'modulo.exe')
-    if (Test-Path -LiteralPath $builtLauncher -PathType Leaf) {
+    # The built launcher is the only executable at the repository root. Discover
+    # it rather than hard-code its retired-name filename, matching the source
+    # discovery above.
+    $builtLaunchers = @(Get-ChildItem -LiteralPath $repoRoot -File | Where-Object { $_.Extension -eq '.exe' })
+    if ($builtLaunchers.Count -gt 1) {
+        throw "Expected at most one built launcher executable at the repository root, found $($builtLaunchers.Count)."
+    }
+    if ($builtLaunchers.Count -eq 1) {
+        $builtLauncher = $builtLaunchers[0].FullName
         # A wide-string literal is UTF-16LE, so decode the bytes as Unicode; an
         # ASCII byte search would never find it.
         $launcherBytes = [System.IO.File]::ReadAllBytes($builtLauncher)
@@ -839,7 +851,7 @@ end.
         }
         Write-Output "  PASS: the built launcher binary contains FARNA_CONTROL_FIRST_RUN_SETUP."
     } else {
-        Write-Output "  SKIP: no built launcher at $builtLauncher on this host; the source check above is all that could run."
+        Write-Output "  SKIP: no built launcher at the repository root on this host; the source check above is all that could run."
     }
 
     Write-Output ""
