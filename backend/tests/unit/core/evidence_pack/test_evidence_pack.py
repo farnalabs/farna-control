@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from click.testing import CliRunner
 
+import farna.core.evidence_pack.verify as verify_module
 from farna.cli.evidence import evidence as evidence_cli
 from farna.core.audit_logger import compute_event_hash
 from farna.core.audit_logger.hashing import compute_event_hash as direct_compute_event_hash
@@ -27,6 +28,14 @@ from farna.core.evidence_pack import (
     recompute_chain,
     sign_manifest,
     verify_evidence_pack,
+)
+from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
+from farna.core.evidence_pack.verify import (
+    OUTCOME_NOT_VERIFIED,
+    OUTCOME_TAMPERED,
+    OUTCOME_UNCHECKED,
+    OUTCOME_UNSIGNED,
+    OUTCOME_VERIFIED,
 )
 
 ORG = "00000000-0000-0000-0000-0000000000aa"
@@ -770,3 +779,289 @@ class TestEvidencePublicKeyCli:
         assert result.exit_code != 0
         assert "not a usable Ed25519 private key" in result.output
         assert "Traceback" not in result.output
+
+
+def _broken_events() -> list[dict[str, Any]]:
+    """A chain whose second link points at a predecessor that does not exist."""
+    events = _make_events()
+    events[1]["previous_hash"] = "deadbeef"
+    return events
+
+
+class TestVerifyOutcomeVocabulary:
+    """FAR-2813: every verify path fails closed to an explicit non-verified outcome.
+
+    Each test exercises the real ``verify_evidence_pack`` path (a pack built by
+    the real exporter, or a structurally-real hostile variant of it) and pins
+    the outcome, so the VERIFIED-vs-UNCHECKED distinction cannot silently
+    regress.
+    """
+
+    def _pack_and_key(self) -> tuple[dict[str, Any], str]:
+        private_pem, public_pem = _keypair()
+        return _build(private_pem), public_pem
+
+    def test_a_valid_pack_reads_verified(self) -> None:
+        pack, public_pem = self._pack_and_key()
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_VERIFIED
+        assert result.valid is True
+
+    def test_valid_is_true_only_for_the_verified_outcome(self) -> None:
+        pack, public_pem = self._pack_and_key()
+        verified = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        unsigned_pack = _build(_keypair()[0])
+        del unsigned_pack["signature"]
+        unsigned = verify_evidence_pack(unsigned_pack, public_key_pem=public_pem)
+
+        assert verified.valid is True
+        assert verified.outcome == OUTCOME_VERIFIED
+        assert unsigned.valid is False
+        assert unsigned.outcome == OUTCOME_UNSIGNED
+
+    def test_unknown_signature_key_id_reads_unchecked(self) -> None:
+        pack, public_pem = self._pack_and_key()
+        pack["signature"]["key_id"] = "0" * 16
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_UNCHECKED
+        assert result.valid is False
+        assert result.authorship_ok is False
+
+    def test_absent_signature_key_id_reads_unchecked(self) -> None:
+        pack, public_pem = self._pack_and_key()
+        del pack["signature"]["key_id"]
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_UNCHECKED
+        assert result.valid is False
+
+    def test_a_different_key_reads_unchecked_never_verified(self) -> None:
+        private_pem, _ = _keypair()
+        _, other_public = _keypair()
+        pack = _build(private_pem)
+
+        result = verify_evidence_pack(pack, public_key_pem=other_public)
+
+        assert result.outcome == OUTCOME_UNCHECKED
+        assert result.valid is False
+
+    def test_an_unusable_supplied_key_reads_unchecked(self) -> None:
+        pack, _ = self._pack_and_key()
+
+        result = verify_evidence_pack(pack, public_key_pem="not-a-pem-key")
+
+        assert result.outcome == OUTCOME_UNCHECKED
+        assert result.valid is False
+
+    def test_an_unusable_embedded_key_reads_unchecked(self) -> None:
+        pack, public_pem = self._pack_and_key()
+        pack["verification_key"]["public_key_pem"] = "not-a-pem-key"
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_UNCHECKED
+        assert result.valid is False
+
+    def test_an_unsupported_signature_algorithm_reads_unchecked(self) -> None:
+        pack, public_pem = self._pack_and_key()
+        pack["signature"] = {"algorithm": "rsa", "value": "x"}
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_UNCHECKED
+        assert result.valid is False
+
+    def test_a_non_mapping_pack_reads_unchecked_without_raising(self) -> None:
+        _, public_pem = _keypair()
+
+        result = verify_evidence_pack([1, 2, 3], public_key_pem=public_pem)  # type: ignore[arg-type]
+
+        assert result.outcome == OUTCOME_UNCHECKED
+        assert result.valid is False
+
+    def test_a_present_signature_with_a_missing_section_reads_unchecked(self) -> None:
+        pack, public_pem = self._pack_and_key()
+
+        result = verify_evidence_pack(
+            {"manifest": pack["manifest"], "signature": pack["signature"]},
+            public_key_pem=public_pem,
+        )
+
+        assert result.outcome == OUTCOME_UNCHECKED
+        assert result.valid is False
+
+    def test_an_empty_signature_value_reads_unsigned(self) -> None:
+        pack, public_pem = self._pack_and_key()
+        pack["signature"] = {"algorithm": "ed25519", "value": ""}
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_UNSIGNED
+        assert result.valid is False
+
+    def test_a_missing_signature_section_reads_unsigned(self) -> None:
+        pack, public_pem = self._pack_and_key()
+        del pack["signature"]
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_UNSIGNED
+        assert result.valid is False
+
+    def test_a_digest_mismatch_reads_tampered(self) -> None:
+        pack, public_pem = self._pack_and_key()
+        pack["files"][AUDIT_EVENTS_FILE]["content_b64"] = base64.b64encode(b"not the signed bytes").decode("ascii")
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_TAMPERED
+        assert result.valid is False
+
+    def test_a_chain_mismatch_reads_tampered(self) -> None:
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        pack["manifest"]["audit_chain"]["head_hash"] = "0" * 64
+        pack["signature"] = sign_manifest(pack["manifest"], private_pem)
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_TAMPERED
+        assert result.valid is False
+
+    def test_an_unlisted_file_reads_tampered(self) -> None:
+        pack, public_pem = self._pack_and_key()
+        pack["files"]["smuggled.txt"] = {"content_b64": base64.b64encode(b"x").decode("ascii")}
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_TAMPERED
+        assert result.valid is False
+
+    def test_an_embedded_key_swap_reads_tampered(self) -> None:
+        pack, public_pem = self._pack_and_key()
+        _, other_public = _keypair()
+        pack["verification_key"]["public_key_pem"] = other_public
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_TAMPERED
+        assert result.valid is False
+
+    def test_a_missing_provenance_document_reads_unchecked(self) -> None:
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem, extra_files={RUN_RECORD_FILE: b'{"record_version":"1"}'})
+        del pack["files"][RUN_RECORD_FILE]
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_UNCHECKED
+        assert result.valid is False
+        assert result.files_ok is False
+
+    def test_a_provenance_pointer_not_covered_by_the_manifest_reads_unchecked(self) -> None:
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem, extra_files={RUN_RECORD_FILE: b'{"record_version":"1"}'})
+        pack["manifest"]["run_record_file"] = "not-covered.json"
+        pack["signature"] = sign_manifest(pack["manifest"], private_pem)
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_UNCHECKED
+        assert result.valid is False
+
+    def test_an_oversize_declared_size_reads_unchecked(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(verify_module, "_MAX_FILE_BYTES", 8)
+        pack, public_pem = self._pack_and_key()
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_UNCHECKED
+        assert result.valid is False
+
+    def test_an_oversize_base64_blob_reads_unchecked(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(verify_module, "_MAX_BASE64_CHARS", 4)
+        pack, public_pem = self._pack_and_key()
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_UNCHECKED
+        assert result.valid is False
+
+    def test_a_broken_but_honestly_signed_chain_reads_outcome_not_verified(self) -> None:
+        """Authentic evidence of a broken ledger must never read VERIFIED."""
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem, events=_broken_events())
+
+        assert pack["manifest"]["audit_chain"]["valid"] is False
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_NOT_VERIFIED
+        assert result.valid is False
+        # The artefact is internally consistent: the signed claim matches the
+        # recomputation, so this is not a tampering accusation.
+        assert result.chain_ok is True
+
+    def test_an_unknown_key_id_outranks_a_secondary_tamper(self) -> None:
+        """The cross-product of hostile classes still never reads verified."""
+        pack, public_pem = self._pack_and_key()
+        pack["signature"]["key_id"] = "0" * 16
+        pack["files"][AUDIT_EVENTS_FILE]["content_b64"] = base64.b64encode(b"mutated").decode("ascii")
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_UNCHECKED
+        assert result.valid is False
+
+    def test_a_negative_declared_size_reads_unchecked(self) -> None:
+        pack, public_pem = self._pack_and_key()
+        pack["manifest"]["files"][0]["size"] = -1
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_UNCHECKED
+        assert result.valid is False
+        assert result.manifest_ok is False
+
+    def test_a_non_mapping_manifest_files_section_reads_unchecked(self) -> None:
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        pack["manifest"]["files"] = "not-a-list"
+        pack["signature"] = sign_manifest(pack["manifest"], private_pem)
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_UNCHECKED
+        assert result.valid is False
+        assert result.manifest_ok is False
+
+    def test_a_non_mapping_embedded_key_is_ignored(self) -> None:
+        pack, public_pem = self._pack_and_key()
+        pack["verification_key"] = "not-a-mapping"
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        # The embedded key is informational; a non-mapping value is ignored and
+        # the same-key signature still verifies.
+        assert result.outcome == OUTCOME_VERIFIED
+        assert result.valid is True
+
+    def test_an_oversize_blob_is_never_decoded(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(verify_module, "_MAX_BASE64_CHARS", 4)
+
+        decoded = verify_module._file_bytes({"p": {"content_b64": "AAAAAAAA"}}, "p")
+
+        assert decoded is None
+
+    def test_the_outcome_is_serialised(self) -> None:
+        pack, public_pem = self._pack_and_key()
+
+        payload = verify_evidence_pack(pack, public_key_pem=public_pem).to_dict()
+
+        assert payload["outcome"] == OUTCOME_VERIFIED
+        assert payload["valid"] is True

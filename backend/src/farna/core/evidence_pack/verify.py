@@ -12,6 +12,15 @@ verification key. With no Farnalabs service, no login and no database it:
 Any mismatch fails the whole pack. The verifier never trusts a value it can
 recompute, and never raises on malformed input — a hostile artefact is a
 ``valid=False`` result, not a crash.
+
+Every result also carries an explicit ``outcome`` (FAR-2813). Only
+``OUTCOME_VERIFIED`` is a positive verdict; an input the verifier cannot check
+(an unknown key id, malformed or oversize input, an unusable key) reads
+``OUTCOME_UNCHECKED`` and an artefact with no signature reads
+``OUTCOME_UNSIGNED`` — never ``OUTCOME_VERIFIED``. A well-formed, correctly
+signed pack whose own signed audit-chain outcome is not valid reads
+``OUTCOME_NOT_VERIFIED``: its integrity is intact but the evidence it carries is
+not a verified one, so it must not be shown as green.
 """
 
 from __future__ import annotations
@@ -27,7 +36,34 @@ from farna.core.evidence_pack.chain import recompute_chain
 from farna.core.evidence_pack.manifest import sha256_hex
 from farna.core.evidence_pack.signing import key_fingerprint
 
-__all__ = ["OfflineVerificationResult", "check_authorship", "check_embedded_key", "verify_evidence_pack"]
+__all__ = [
+    "OUTCOME_NOT_VERIFIED",
+    "OUTCOME_TAMPERED",
+    "OUTCOME_UNCHECKED",
+    "OUTCOME_UNSIGNED",
+    "OUTCOME_VERIFIED",
+    "OfflineVerificationResult",
+    "check_authorship",
+    "check_embedded_key",
+    "verify_evidence_pack",
+]
+
+#: The outcome vocabulary (FAR-2813), mirroring the discipline an evidence
+#: verifier must keep. ``verified`` is the ONLY positive verdict; every
+#: inability to complete a check reads ``unchecked`` or ``unsigned`` rather than
+#: being reported as verified.
+OUTCOME_VERIFIED = "verified"
+OUTCOME_TAMPERED = "tampered"
+OUTCOME_UNCHECKED = "unchecked"
+OUTCOME_UNSIGNED = "unsigned"
+OUTCOME_NOT_VERIFIED = "outcome_not_verified"
+
+#: Defensive ceiling on a single bundle file. The export path bounds a pack to
+#: 10,000 audit events, so a genuinely larger blob is far outside anything a
+#: legitimate pack carries; refusing to decode it keeps a hostile artefact from
+#: driving unbounded memory use and reads ``unchecked`` (never ``verified``).
+_MAX_FILE_BYTES = 512 * 1024 * 1024
+_MAX_BASE64_CHARS = (4 * _MAX_FILE_BYTES // 3) + 4
 
 _CHAIN_FIELDS = (
     "organisation_id",
@@ -44,7 +80,15 @@ _CHAIN_FIELDS = (
 
 @dataclass(frozen=True)
 class OfflineVerificationResult:
-    """The outcome of an offline verification, broken out by check."""
+    """The outcome of an offline verification, broken out by check.
+
+    ``valid`` is true for exactly one outcome — ``OUTCOME_VERIFIED``. The
+    ``outcome`` distinguishes a positive verdict from the ways verification can
+    fail to be positive: a real contradiction (``tampered``), an input the
+    verifier could not check (``unchecked``), data with no signature
+    (``unsigned``), or an intact artefact whose own declared outcome is not a
+    verified one (``outcome_not_verified``).
+    """
 
     valid: bool
     manifest_ok: bool
@@ -52,10 +96,12 @@ class OfflineVerificationResult:
     files_ok: bool
     chain_ok: bool
     errors: tuple[str, ...]
+    outcome: str
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "valid": self.valid,
+            "outcome": self.outcome,
             "manifest_ok": self.manifest_ok,
             "authorship_ok": self.authorship_ok,
             "files_ok": self.files_ok,
@@ -68,14 +114,31 @@ def verify_evidence_pack(pack: Mapping[str, Any], *, public_key_pem: str) -> Off
     """Verify *pack* against the pre-published *public_key_pem*.
 
     Never raises: malformed or hostile input yields ``valid=False`` with the
-    reason(s) in ``errors``.
+    reason(s) in ``errors`` and a fail-closed ``outcome`` — never
+    ``OUTCOME_VERIFIED``.
     """
     errors: list[str] = []
+
+    if not isinstance(pack, Mapping):
+        # The type says Mapping, but a hostile caller can pass anything and the
+        # never-raise contract must hold for it too.
+        return OfflineVerificationResult(
+            valid=False,
+            manifest_ok=False,
+            authorship_ok=False,
+            files_ok=False,
+            chain_ok=False,
+            errors=(f"the evidence pack must be a mapping, not {type(pack).__name__}",),
+            outcome=OUTCOME_UNCHECKED,
+        )
 
     manifest = pack.get("manifest")
     signature = pack.get("signature")
     files = pack.get("files")
     if not isinstance(manifest, Mapping) or not isinstance(signature, Mapping) or not isinstance(files, Mapping):
+        # A missing/unusable signature is 'unsigned'; any other missing section
+        # means verification could not be carried out at all ('unchecked').
+        outcome = OUTCOME_UNCHECKED if _has_signature_value(pack) else OUTCOME_UNSIGNED
         return OfflineVerificationResult(
             valid=False,
             manifest_ok=False,
@@ -83,6 +146,7 @@ def verify_evidence_pack(pack: Mapping[str, Any], *, public_key_pem: str) -> Off
             files_ok=False,
             chain_ok=False,
             errors=("pack is missing a manifest, signature or files section",),
+            outcome=outcome,
         )
 
     manifest_errors = _validate_manifest(manifest)
@@ -90,19 +154,99 @@ def verify_evidence_pack(pack: Mapping[str, Any], *, public_key_pem: str) -> Off
     manifest_ok = not manifest_errors
 
     authorship_ok = check_authorship(manifest, signature, public_key_pem, errors)
-    files_ok = _check_files(manifest, files, errors)
-    chain_ok = _check_chain(manifest, files, errors)
+    files_check = _check_files(manifest, files, errors)
+    chain_check = _check_chain(manifest, files, errors)
     check_embedded_key(pack, public_key_pem, errors)
 
-    valid = manifest_ok and authorship_ok and files_ok and chain_ok and not errors
-    return OfflineVerificationResult(
-        valid=valid,
+    outcome = _classify_outcome(
+        pack,
+        signature=signature,
+        manifest=manifest,
+        files=files,
+        public_key_pem=public_key_pem,
         manifest_ok=manifest_ok,
         authorship_ok=authorship_ok,
-        files_ok=files_ok,
-        chain_ok=chain_ok,
-        errors=tuple(errors),
+        files_check=files_check,
+        chain_check=chain_check,
+        errors=errors,
     )
+    return OfflineVerificationResult(
+        valid=outcome == OUTCOME_VERIFIED,
+        manifest_ok=manifest_ok,
+        authorship_ok=authorship_ok,
+        files_ok=files_check.ok,
+        chain_ok=chain_check.ok,
+        errors=tuple(errors),
+        outcome=outcome,
+    )
+
+
+def _classify_outcome(
+    pack: Mapping[str, Any],
+    *,
+    signature: Mapping[str, Any],
+    manifest: Mapping[str, Any],
+    files: Mapping[str, Any],
+    public_key_pem: str,
+    manifest_ok: bool,
+    authorship_ok: bool,
+    files_check: _CheckOutcome,
+    chain_check: _CheckOutcome,
+    errors: list[str],
+) -> str:
+    """Map the check results onto the outcome vocabulary (never over-claims).
+
+    A provable contradiction (a signature that did not verify, a present file
+    whose digest differs, an unlisted file, a recomputed chain that disagrees)
+    reads ``tampered``. A check that could not be completed because content was
+    absent, malformed or oversize reads ``unchecked`` — unavailability is never
+    upgraded to a tampering accusation, and never to ``verified``.
+    """
+    if not _has_signature_value(pack):
+        return OUTCOME_UNSIGNED
+    if not _can_verify(pack, signature, manifest, files, public_key_pem):
+        return OUTCOME_UNCHECKED
+    if not manifest_ok:
+        return OUTCOME_UNCHECKED
+    if not authorship_ok or files_check.tampered or chain_check.tampered:
+        return OUTCOME_TAMPERED
+    if files_check.unavailable or chain_check.unavailable:
+        return OUTCOME_UNCHECKED
+    if files_check.ok and chain_check.ok and not errors:
+        return OUTCOME_VERIFIED if _chain_declares_valid(manifest) else OUTCOME_NOT_VERIFIED
+    return OUTCOME_TAMPERED
+
+
+def _can_verify(
+    pack: Mapping[str, Any],
+    signature: Mapping[str, Any],
+    manifest: Mapping[str, Any],
+    files: Mapping[str, Any],
+    public_key_pem: str,
+) -> bool:
+    """Whether verification could actually be carried out on this artefact.
+
+    False means the input (or the supplied key) is unusable, unsupported,
+    oversized or unidentifiable — an ``unchecked`` outcome, never a tampering
+    claim.
+    """
+    if signature.get("algorithm") != "ed25519":
+        return False
+    if _key_identity_error(signature, public_key_pem) is not None:
+        return False
+    try:
+        canonical_json_bytes(manifest)
+    except (TypeError, ValueError):
+        return False
+    if _embedded_key_unusable(pack):
+        return False
+    return not _has_oversize_file(manifest, files)
+
+
+def _chain_declares_valid(manifest: Mapping[str, Any]) -> bool:
+    """Whether the signed manifest itself records an intact audit chain."""
+    chain = manifest.get("audit_chain")
+    return isinstance(chain, Mapping) and chain.get("valid") is True
 
 
 def _validate_manifest(manifest: Mapping[str, Any]) -> list[str]:
@@ -160,8 +304,11 @@ def _file_entry_errors(entries: list[Any]) -> list[str]:
             continue
         if not all(isinstance(entry.get(field), str) for field in ("path", "sha256")):
             errors.append("manifest file entries need string 'path' and 'sha256'")
-        if not isinstance(entry.get("size"), int):
+        size = entry.get("size")
+        if isinstance(size, bool) or not isinstance(size, int):
             errors.append("manifest file entries need an integer 'size'")
+        elif size < 0:
+            errors.append("manifest file entries need a non-negative 'size'")
     return errors
 
 
@@ -184,6 +331,13 @@ def check_authorship(
     if not isinstance(signature_value, str) or not signature_value:
         errors.append("signature block carries no signature value")
         return False
+    key_identity_error = _key_identity_error(signature, public_key_pem)
+    if key_identity_error is not None:
+        # An unknown key id (or unusable supplied key) means authorship cannot
+        # be confirmed — refuse rather than trust a signature we cannot tie to
+        # the published key.
+        errors.append(key_identity_error)
+        return False
     try:
         payload = canonical_json_bytes(manifest)
     except (TypeError, ValueError) as exc:
@@ -195,47 +349,77 @@ def check_authorship(
     return True
 
 
-def _check_files(manifest: Mapping[str, Any], files: Mapping[str, Any], errors: list[str]) -> bool:
+@dataclass(frozen=True)
+class _CheckOutcome:
+    """A check's result, split into 'passed', 'contradiction' and 'could not check'.
+
+    ``tampered`` means a present value contradicts the signed manifest;
+    ``unavailable`` means the value needed for the check was absent, malformed
+    or oversize. The distinction is what keeps an unavailability from being
+    reported as tampering (or as a pass).
+    """
+
+    ok: bool
+    tampered: bool
+    unavailable: bool
+
+
+def _check_files(manifest: Mapping[str, Any], files: Mapping[str, Any], errors: list[str]) -> _CheckOutcome:
     expected = _expected_files(manifest)
     if expected is None:
-        return False
+        # The manifest file list is malformed; a shape error, not a content one.
+        return _CheckOutcome(ok=False, tampered=False, unavailable=True)
     ok = True
+    tampered = False
+    unavailable = False
     for path, (digest, size) in expected.items():
+        if size > _MAX_FILE_BYTES or _blob_oversize(files, path):
+            errors.append(f"bundle file {path!r} is too large to verify")
+            ok = False
+            unavailable = True
+            continue
         content = _file_bytes(files, path)
         if content is None:
             errors.append(f"bundle is missing file {path!r} listed in the manifest")
             ok = False
+            unavailable = True
             continue
         if sha256_hex(content) != digest:
             errors.append(f"file {path!r} digest does not match the signed manifest")
             ok = False
+            tampered = True
         elif len(content) != size:
             errors.append(f"file {path!r} size does not match the signed manifest")
             ok = False
+            tampered = True
     for path in set(_string_keys(files)) - set(expected):
         errors.append(f"bundle contains unlisted file {path!r}")
         ok = False
-    return ok
+        tampered = True
+    return _CheckOutcome(ok=ok, tampered=tampered, unavailable=unavailable)
 
 
-def _check_chain(manifest: Mapping[str, Any], files: Mapping[str, Any], errors: list[str]) -> bool:
+def _check_chain(manifest: Mapping[str, Any], files: Mapping[str, Any], errors: list[str]) -> _CheckOutcome:
     events_path = manifest.get("audit_events_file")
     if not isinstance(events_path, str):
         errors.append("manifest 'audit_events_file' is not a string")
-        return False
+        return _CheckOutcome(ok=False, tampered=False, unavailable=True)
+    if _blob_oversize(files, events_path):
+        errors.append(f"the audit-events file {events_path!r} is too large to verify")
+        return _CheckOutcome(ok=False, tampered=False, unavailable=True)
     content = _file_bytes(files, events_path)
     if content is None:
         errors.append(f"bundle is missing the audit-events file {events_path!r}")
-        return False
+        return _CheckOutcome(ok=False, tampered=False, unavailable=True)
     try:
         events = decode_ndjson(content)
     except ValueError as exc:
         errors.append(f"audit-events file could not be decoded: {exc}")
-        return False
+        return _CheckOutcome(ok=False, tampered=False, unavailable=True)
 
     chain = manifest.get("audit_chain")
     if not isinstance(chain, Mapping):
-        return False
+        return _CheckOutcome(ok=False, tampered=False, unavailable=True)
     scope = chain.get("scope", "org")
     signed_chain = dict(chain)
     signed_chain.setdefault("scope", "org")
@@ -249,8 +433,8 @@ def _check_chain(manifest: Mapping[str, Any], files: Mapping[str, Any], errors: 
     mismatches = [field for field in _CHAIN_FIELDS if recomputed.get(field) != signed_chain.get(field)]
     if mismatches:
         errors.append("re-derived audit chain disagrees with the signed manifest on: " + ", ".join(mismatches))
-        return False
-    return True
+        return _CheckOutcome(ok=False, tampered=True, unavailable=False)
+    return _CheckOutcome(ok=True, tampered=False, unavailable=False)
 
 
 def check_embedded_key(pack: Mapping[str, Any], public_key_pem: str, errors: list[str]) -> None:
@@ -271,12 +455,16 @@ def check_embedded_key(pack: Mapping[str, Any], public_key_pem: str, errors: lis
     embedded_pem = embedded.get("public_key_pem")
     if not isinstance(embedded_pem, str) or not embedded_pem:
         return
-    try:
-        same = key_fingerprint(embedded_pem) == key_fingerprint(public_key_pem)
-    except (TypeError, ValueError) as exc:
-        errors.append(f"embedded verification key is not a usable PEM public key: {exc}")
+    supplied_fingerprint = _usable_key_fingerprint(public_key_pem)
+    if supplied_fingerprint is None:
+        # The supplied key is unusable; check_authorship already refuses. Do not
+        # mislabel the (possibly valid) embedded key as the broken one.
         return
-    if not same:
+    embedded_fingerprint = _usable_key_fingerprint(embedded_pem)
+    if embedded_fingerprint is None:
+        errors.append("embedded verification key is not a usable PEM public key")
+        return
+    if embedded_fingerprint != supplied_fingerprint:
         errors.append("the artefact's embedded verification key is not the key supplied for verification")
 
 
@@ -291,7 +479,9 @@ def _expected_files(manifest: Mapping[str, Any]) -> dict[str, tuple[str, int]] |
         path = entry.get("path")
         digest = entry.get("sha256")
         size = entry.get("size")
-        if not isinstance(path, str) or not isinstance(digest, str) or not isinstance(size, int):
+        if not isinstance(path, str) or not isinstance(digest, str):
+            return None
+        if isinstance(size, bool) or not isinstance(size, int) or size < 0:
             return None
         expected[path] = (digest, size)
     return expected
@@ -304,6 +494,8 @@ def _file_bytes(files: Mapping[str, Any], path: str) -> bytes | None:
     content_b64 = blob.get("content_b64")
     if not isinstance(content_b64, str):
         return None
+    if len(content_b64) > _MAX_BASE64_CHARS:
+        return None
     try:
         return base64.b64decode(content_b64, validate=True)
     except ValueError:
@@ -312,3 +504,82 @@ def _file_bytes(files: Mapping[str, Any], path: str) -> bytes | None:
 
 def _string_keys(files: Mapping[str, Any]) -> list[str]:
     return [key for key in files if isinstance(key, str)]
+
+
+def _has_signature_value(pack: Mapping[str, Any]) -> bool:
+    """Whether the artefact carries a non-empty signature value to check."""
+    signature = pack.get("signature")
+    if not isinstance(signature, Mapping):
+        return False
+    value = signature.get("value")
+    return isinstance(value, str) and bool(value)
+
+
+def _usable_key_fingerprint(public_key_pem: str) -> str | None:
+    """The fingerprint of a usable PEM public key, or ``None`` if it is unusable."""
+    try:
+        return key_fingerprint(public_key_pem)
+    except (TypeError, ValueError):
+        return None
+
+
+def _key_identity_error(signature: Mapping[str, Any], public_key_pem: str) -> str | None:
+    """The reason the signature's declared key id cannot be tied to *public_key_pem*.
+
+    ``None`` means the declared key id matches the supplied key. An unknown,
+    missing or unreadable key id is a fail-closed refusal: the signature may
+    verify under the supplied key, but the artefact does not name the key the
+    verifier was given, so authorship is not confirmed.
+    """
+    expected = _usable_key_fingerprint(public_key_pem)
+    if expected is None:
+        return "the supplied verification key is not a usable PEM public key"
+    declared = signature.get("key_id")
+    if not isinstance(declared, str) or not declared:
+        return "signature block carries no key id, so the signing key cannot be confirmed"
+    if declared != expected:
+        return "signature block names an unknown key id; it does not match the supplied verification key"
+    return None
+
+
+def _embedded_key_unusable(pack: Mapping[str, Any]) -> bool:
+    """Whether the artefact embeds a public key that cannot be parsed."""
+    embedded = pack.get("verification_key")
+    if not isinstance(embedded, Mapping):
+        return False
+    encoded = embedded.get("public_key_pem")
+    if not isinstance(encoded, str) or not encoded:
+        return False
+    return _usable_key_fingerprint(encoded) is None
+
+
+def _blob_oversize(files: Mapping[str, Any], path: str) -> bool:
+    """Whether the stored base64 for *path* is beyond the decode ceiling."""
+    blob = files.get(path)
+    if not isinstance(blob, Mapping):
+        return False
+    content_b64 = blob.get("content_b64")
+    return isinstance(content_b64, str) and len(content_b64) > _MAX_BASE64_CHARS
+
+
+def _has_oversize_file(manifest: Mapping[str, Any], files: Mapping[str, Any]) -> bool:
+    """Whether a manifest-LISTED bundle file exceeds the decode ceiling.
+
+    Only listed files are ever decoded, so only they can force a large
+    allocation. Checked before decoding; an oversize input reads ``unchecked``
+    rather than ``verified``. An unlisted oversize blob is never read and stays
+    a plain unlisted-file contradiction.
+    """
+    entries = manifest.get("files")
+    if not isinstance(entries, list):
+        return False
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            continue
+        size = entry.get("size")
+        if isinstance(size, int) and not isinstance(size, bool) and size > _MAX_FILE_BYTES:
+            return True
+        path = entry.get("path")
+        if isinstance(path, str) and isinstance(files, Mapping) and _blob_oversize(files, path):
+            return True
+    return False
