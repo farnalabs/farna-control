@@ -1,4 +1,4 @@
-"""Unit tests for RunEventBroker and BrokerRegistry."""
+"""Unit tests for RunEventBroker and BrokerRegistry (FAR-3134 contract)."""
 
 import asyncio
 import logging
@@ -8,7 +8,6 @@ import uuid
 import pytest
 
 from farna.core.pipeline_engine.event_broker import (
-    _RING_BUFFER_SIZE,
     BrokerRegistry,
     RunEvent,
     RunEventBroker,
@@ -16,6 +15,7 @@ from farna.core.pipeline_engine.event_broker import (
     configure_registry,
     get_registry,
 )
+from farna.core.pipeline_engine.event_store import RunEventStore
 
 # ---------------------------------------------------------------------------
 # RunEventBroker — basic publish / subscribe
@@ -30,10 +30,17 @@ def test_publish_increments_seq():
     assert e2.seq == 2
 
 
-def test_published_event_in_buffer():
+def test_publish_starts_from_a_seeded_cursor():
+    """A resumed run continues its durable cursor instead of resetting to 1."""
+    broker = RunEventBroker(uuid.uuid4(), start_seq=41)
+    assert broker.publish("node_started", {"node_id": "a"}).seq == 42
+
+
+def test_broker_no_longer_holds_a_replay_buffer():
+    """The retired ring buffer must not come back as a second replay source."""
     broker = RunEventBroker(uuid.uuid4())
-    event = broker.publish("node_started", {"node_id": "a"})
-    assert event in list(broker._buffer)
+    assert not hasattr(broker, "replay_since")
+    assert not hasattr(broker, "buffered_count")
 
 
 def test_publish_to_closed_broker_raises():
@@ -95,70 +102,54 @@ def test_close_clears_subscribers():
 
 
 # ---------------------------------------------------------------------------
-# Ring buffer
+# Durable write-behind: persistence precedes live delivery
 # ---------------------------------------------------------------------------
 
 
-def test_ring_buffer_capped_at_max_size():
-    broker = RunEventBroker(uuid.uuid4())
-    for i in range(_RING_BUFFER_SIZE + 10):
-        broker.publish("node_started", {"i": i})
-    assert broker.buffered_count == _RING_BUFFER_SIZE
+async def _close_and_wait(broker: RunEventBroker) -> None:
+    """Close a write-behind broker and await its drained writer task."""
+    broker.close()
+    task = broker._writer_task
+    if task is not None:
+        await task
 
 
-def test_ring_buffer_drops_oldest_when_full():
-    broker = RunEventBroker(uuid.uuid4())
-    for i in range(_RING_BUFFER_SIZE + 1):
-        broker.publish("x", {"i": i})
-    # Oldest seq is 2 (seq=1 was evicted); newest is _RING_BUFFER_SIZE + 1
-    seqs = [e.seq for e in broker._buffer]
-    assert 1 not in seqs
-    assert _RING_BUFFER_SIZE + 1 in seqs
+class _RecordingStore(RunEventStore):
+    """Records what was persisted, in order, without a database."""
+
+    def __init__(self) -> None:
+        self.batches: list[list[int]] = []
+
+    async def append_batch(self, events) -> None:  # type: ignore[override]
+        self.batches.append([event.seq for event in events])
 
 
-# ---------------------------------------------------------------------------
-# replay_since
-# ---------------------------------------------------------------------------
+async def test_events_are_persisted_before_they_are_delivered():
+    store = _RecordingStore()
+    broker = RunEventBroker(uuid.uuid4(), event_store=store)
+    q = broker.subscribe()
+
+    broker.publish("node_started", {"node_id": "a"})
+    broker.publish("node_completed", {"node_id": "a"})
+    await _close_and_wait(broker)
+
+    # The subscriber receives both events, and both were in the store by then.
+    first = await asyncio.wait_for(q.get(), timeout=1.0)
+    second = await asyncio.wait_for(q.get(), timeout=1.0)
+    sentinel = await asyncio.wait_for(q.get(), timeout=1.0)
+    assert [first.seq, second.seq] == [1, 2]
+    assert sentinel is None
+    assert [seq for batch in store.batches for seq in batch] == [1, 2]
 
 
-def test_replay_since_returns_events_after_seq():
-    broker = RunEventBroker(uuid.uuid4())
-    broker.publish("node_started", {"node_id": "a"})  # seq=1
-    broker.publish("node_completed", {"node_id": "a"})  # seq=2
-    broker.publish("run_completed", {})  # seq=3
-    replayed = broker.replay_since(1)
-    seqs = [e.seq for e in replayed]
-    assert seqs == [2, 3]
-
-
-def test_replay_since_zero_returns_all():
-    broker = RunEventBroker(uuid.uuid4())
-    broker.publish("node_started", {})
-    broker.publish("node_completed", {})
-    assert len(broker.replay_since(0)) == 2
-
-
-def test_replay_since_returns_empty_when_up_to_date():
-    broker = RunEventBroker(uuid.uuid4())
-    broker.publish("node_started", {})
-    assert not broker.replay_since(1)
-
-
-def test_replay_since_empty_buffer_returns_empty():
-    broker = RunEventBroker(uuid.uuid4())
-    assert not broker.replay_since(0)
-    assert not broker.replay_since(5)
-
-
-def test_replay_since_older_than_oldest_buffered_returns_empty():
-    broker = RunEventBroker(uuid.uuid4())
-    # Fill the ring buffer so seq=1..2 are evicted; the oldest buffered seq
-    # is now > 1. replay_since must treat the request as "older than we can
-    # replay" and return [] rather than a partial/incorrect replay.
-    for _ in range(_RING_BUFFER_SIZE + 2):
-        broker.publish("x", {})
-    assert broker._buffer[0].seq > 1
-    assert not broker.replay_since(1)
+async def test_flush_waits_for_the_write_behind():
+    store = _RecordingStore()
+    broker = RunEventBroker(uuid.uuid4(), event_store=store)
+    for _ in range(3):
+        broker.publish("node_started", {})
+    await broker.flush()
+    assert [seq for batch in store.batches for seq in batch] == [1, 2, 3]
+    await _close_and_wait(broker)
 
 
 # ---------------------------------------------------------------------------

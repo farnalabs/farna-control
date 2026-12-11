@@ -496,6 +496,17 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "get_run_logs_api_v1_runs__run_id__logs_get",
     },
     {
+        # FAR-3134 changed ``get_run_events`` to read the durable run-event log
+        # (a run child reached by the run id) instead of an in-process ring
+        # buffer. A live call needs a seeded run whose events survive in
+        # ``run_events``, which a fixed-sample harness cannot seed without a
+        # per-route fixture, so the wire shape is pinned deterministically
+        # against ``RunEventsResponse``.
+        "path": "/api/v1/runs/{run_id}/events",
+        "method": "get",
+        "operation_id": "get_run_events_api_v1_runs__run_id__events_get",
+    },
+    {
         "path": "/api/v1/libraries/{primitive_id}/adapt",
         "method": "post",
         "operation_id": "copy_to_adapt_endpoint_api_v1_libraries__primitive_id__adapt_post",
@@ -1336,6 +1347,27 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "provider_ref": "sandbox-0004",
                 "recorded_at": "2026-01-02T03:04:05Z",
                 "excerpt": "pushed with https://x-access-token:***@github.com/org/repo",
+            },
+        ],
+    },
+    # The changed ``get_run_events`` handler reads the durable run-event log.
+    # The entry carries every required ``RunEventsResponse`` wire key: the run
+    # id plus a ``RunEventItem`` array (``seq``, ``event_type``, ``payload``,
+    # ``ts``).
+    "/api/v1/runs/{run_id}/events": {
+        "run_id": "00000000-0000-0000-0000-000000000004",
+        "events": [
+            {
+                "seq": 1,
+                "event_type": "node_started",
+                "payload": {"node_id": _RUN_START_NODE_ID},
+                "ts": "2026-01-02T03:04:05Z",
+            },
+            {
+                "seq": 2,
+                "event_type": "node.stdout_chunk",
+                "payload": {"node_id": _RUN_START_NODE_ID, "chunk": "building\n"},
+                "ts": "2026-01-02T03:04:06Z",
             },
         ],
     },
