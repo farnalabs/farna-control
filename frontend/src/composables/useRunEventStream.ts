@@ -124,6 +124,15 @@ const FALLBACK_POLL_MS = 3000
 const CLOSE_AUTH_OR_CURSOR = 4001
 const CLOSE_RUN_NOT_FOUND = 4004
 
+/** States in which a transport (socket, reconnect timer or fallback poll) is
+ *  already live, so a second `start()` must not open a competing transport. */
+const ACTIVE_STATES: ReadonlySet<RunStreamState> = new Set<RunStreamState>([
+  'connecting',
+  'connected',
+  'reconnecting',
+  'fallback',
+])
+
 /** `read_since` selects `seq > since_seq`; `oldest_seq - 1` is the cursor that
  *  returns `oldest_seq` itself and no longer predates the retained window. */
 function cursorBeforeOldest(oldestSeq: number): number {
@@ -480,6 +489,9 @@ export function useRunEventStream(options: UseRunEventStreamOptions) {
         // Best-effort: a transient fetch failure must not break the page, but
         // it is surfaced (never swallowed) for the fallback state readout.
         lastError.value = redact(`run event fetch failed: ${errorMessage(err)}`)
+        // Log it too: the view need not render `lastError`, and a silent
+        // live-output failure is exactly what this path must never be.
+        console.warn('[RunEventStream] run event fetch failed', lastError.value)
       }
       return
     }
@@ -510,9 +522,18 @@ export function useRunEventStream(options: UseRunEventStreamOptions) {
   }
 
   function start(): void {
-    if (!stopped && (connectionState.value === 'connecting' || connectionState.value === 'connected')) {
-      return
-    }
+    // A second `start()` while a transport is already live must be a no-op:
+    // re-entering from `reconnecting` or `fallback` would reset state and open
+    // a second socket without cancelling the pending reconnect or fallback-poll
+    // timer, leaving two transports (or an orphaned socket) behind. Only
+    // idle / stopped / failed may (re)start.
+    if (ACTIVE_STATES.has(connectionState.value)) return
+    // Restart from idle / stopped / failed: clear any leftover transport before
+    // opening a fresh one (defensive; stop()/fail() already clear, but this
+    // keeps the invariant local to start()).
+    clearReconnectTimer()
+    clearPollTimer()
+    stopSocket()
     stopped = false
     fallbackActive = false
     reconnectAttempts = 0

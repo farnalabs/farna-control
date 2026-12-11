@@ -152,6 +152,31 @@ describe('useRunEventStream — WebSocket transport', () => {
     stream.stop()
   })
 
+  it('ignores a second start() while reconnecting — no second socket or timer', async () => {
+    const h = harness()
+    const stream = streamFor(h)
+    stream.start()
+    await flushPromises()
+    h.sockets[0].open()
+
+    h.sockets[0].drop(1006)
+    expect(stream.connectionState.value).toBe('reconnecting')
+
+    // A second start() while the reconnect timer is pending must be a no-op:
+    // it must not reset state and open a competing socket alongside the timer.
+    stream.start()
+    expect(stream.connectionState.value).toBe('reconnecting')
+    await flushPromises()
+    expect(h.sockets).toHaveLength(1)
+
+    // The single pending reconnect fires once — no duplicate transport.
+    await vi.advanceTimersByTimeAsync(500)
+    expect(h.sockets).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(h.sockets).toHaveLength(2)
+    stream.stop()
+  })
+
   it('refetches run state exactly once on cursor_expired and resumes so the oldest event is included', async () => {
     const h = harness()
     const stream = streamFor(h)
@@ -285,6 +310,54 @@ describe('useRunEventStream — REST fallback', () => {
     // The cursor now resumes from the retained window (oldest 12 -> ask 11).
     await vi.advanceTimersByTimeAsync(3000)
     expect(h.fetchEvents).toHaveBeenLastCalledWith('run-1', 11)
+    stream.stop()
+  })
+
+  it('ignores a second start() while on the REST fallback — no second transport', async () => {
+    const h = harness()
+    const stream = streamFor(h)
+    stream.start()
+    await flushPromises()
+    h.sockets[0].drop(1006) // never opened -> the REST fallback takes over
+    await flushPromises()
+    expect(stream.connectionState.value).toBe('fallback')
+
+    // start() while a fallback poll is live must not reset state or open a
+    // socket over the top of the running poll (two transports would race).
+    stream.start()
+    await flushPromises()
+    expect(stream.connectionState.value).toBe('fallback')
+    expect(h.sockets).toHaveLength(1)
+
+    // Exactly one poll cadence — the running interval is not duplicated.
+    const pollsBefore = h.fetchEvents.mock.calls.length
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(h.fetchEvents.mock.calls.length).toBe(pollsBefore + 1)
+    stream.stop()
+  })
+
+  it('surfaces a non-cursor GET failure through lastError and a console warning, and keeps polling', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const h = harness()
+    h.fetchEvents.mockRejectedValueOnce(new Error('network down')).mockResolvedValue([])
+    const stream = streamFor(h)
+    stream.start()
+    await flushPromises()
+    h.sockets[0].drop(1006) // never opened -> fallback, immediate poll fails once
+    await flushPromises()
+
+    expect(stream.connectionState.value).toBe('fallback')
+    expect(stream.lastError.value).toContain('run event fetch failed')
+    expect(warn).toHaveBeenCalledWith(
+      '[RunEventStream] run event fetch failed',
+      expect.stringContaining('run event fetch failed'),
+    )
+
+    // A transient failure is best-effort: the poll keeps running.
+    const polls = h.fetchEvents.mock.calls.length
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(h.fetchEvents.mock.calls.length).toBe(polls + 1)
+    warn.mockRestore()
     stream.stop()
   })
 
