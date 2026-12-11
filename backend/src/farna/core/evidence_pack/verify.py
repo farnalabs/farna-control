@@ -35,7 +35,7 @@ from farna.core.evidence_pack.canonical import canonical_json_bytes, decode_ndjs
 from farna.core.evidence_pack.chain import recompute_chain
 from farna.core.evidence_pack.manifest import sha256_hex
 from farna.core.evidence_pack.signing import key_fingerprint
-from farna.core.evidence_pack.truncation import DROPPED_END_OLDEST
+from farna.core.evidence_pack.truncation import DROPPED_END_OLDEST, DROPPED_END_VALUES
 
 __all__ = [
     "OUTCOME_NOT_VERIFIED",
@@ -294,6 +294,16 @@ def _validate_manifest(manifest: Mapping[str, Any]) -> list[str]:
     return errors
 
 
+def _declares_truncated(chain: Any) -> bool:
+    """Whether a manifest ``audit_chain`` strictly declares truncation.
+
+    One predicate is used everywhere a truncation is inferred, so a truthy
+    non-``True`` value cannot satisfy one site (``bool(...)``) while failing the
+    other (``is True``) and slip past the descriptor requirement.
+    """
+    return isinstance(chain, Mapping) and chain.get("truncated") is True
+
+
 def _truncation_errors(manifest: Mapping[str, Any]) -> list[str]:
     """Validate the optional truncation descriptor against the chain claim.
 
@@ -302,7 +312,7 @@ def _truncation_errors(manifest: Mapping[str, Any]) -> list[str]:
     non-truncated chain is the reverse inconsistency and is rejected too.
     """
     chain = manifest.get("audit_chain")
-    truncated = isinstance(chain, Mapping) and chain.get("truncated") is True
+    truncated = _declares_truncated(chain)
     truncation = manifest.get("truncation")
     if truncation is None:
         if truncated:
@@ -328,8 +338,8 @@ def _as_count(value: Any) -> int | None:
 def _truncation_value_errors(truncation: Mapping[str, Any]) -> list[str]:
     """Value-check a truncation descriptor whose required fields are present."""
     errors: list[str] = []
-    if truncation.get("dropped_end") != DROPPED_END_OLDEST:
-        errors.append("manifest 'truncation.dropped_end' must be 'oldest'")
+    if truncation.get("dropped_end") not in DROPPED_END_VALUES:
+        errors.append("manifest 'truncation.dropped_end' must be 'oldest' or 'mixed'")
     dropped = _as_count(truncation.get("dropped_event_count"))
     retained = _as_count(truncation.get("retained_event_count"))
     total = _as_count(truncation.get("total_event_count"))
@@ -350,6 +360,12 @@ def _truncation_value_errors(truncation: Mapping[str, Any]) -> list[str]:
     anchor = truncation.get("first_retained_previous_hash")
     if anchor is not None and not isinstance(anchor, str):
         errors.append("manifest 'truncation.first_retained_previous_hash' must be a string or null")
+    if dropped >= 1 and truncation.get("dropped_end") == DROPPED_END_OLDEST and anchor is None:
+        # A clean oldest-prefix drop necessarily dropped the run's genesis event,
+        # so the first retained event must have a recorded predecessor. A null
+        # anchor here means the pack kept the genesis event and dropped NEWER
+        # events, which is a mixed drop and cannot be labelled "oldest".
+        errors.append("manifest 'truncation' claims an oldest-prefix drop but retains an event with no recorded predecessor")
     return errors
 
 
@@ -502,7 +518,7 @@ def _check_chain(manifest: Mapping[str, Any], files: Mapping[str, Any], errors: 
     recomputed = recompute_chain(
         events,
         str(manifest.get("organisation_id")),
-        truncated=bool(chain.get("truncated")),
+        truncated=_declares_truncated(chain),
         scope=scope if isinstance(scope, str) else "org",
     )
     mismatches = [field for field in _CHAIN_FIELDS if recomputed.get(field) != signed_chain.get(field)]
@@ -517,13 +533,17 @@ def _check_chain(manifest: Mapping[str, Any], files: Mapping[str, Any], errors: 
 
 
 def _truncation_anchor_errors(manifest: Mapping[str, Any], events: list[dict[str, Any]]) -> list[str]:
-    """Cross-check the signed truncation descriptor against the retained events.
+    """Cross-check the signed truncation descriptor for CONSISTENCY with the events.
 
-    The descriptor is signed, so it cannot be altered; this check proves it
-    AGREES with the events file the pack actually carries — the retained count,
-    the first event's id and the predecessor hash the run-scoped walk re-anchors
-    on. A descriptor claiming a clean newest suffix it did not produce therefore
-    fails, rather than passing because verification was weakened.
+    The descriptor is signed, so it cannot be altered without breaking the
+    signature; this check proves it AGREES with the events file the pack actually
+    carries — the retained count, the first event's id and the predecessor hash
+    the run-scoped walk re-anchors on. It is a consistency check, not a proof
+    that the stated loss is correct: ``dropped_event_count``,
+    ``total_event_count`` and the ``pinned_*`` fields are the exporter's signed
+    assertion and are not verified against any external truth. A descriptor that
+    contradicts the bytes it travels with fails, rather than passing because
+    verification was weakened.
     """
     truncation = manifest.get("truncation")
     if not isinstance(truncation, Mapping):

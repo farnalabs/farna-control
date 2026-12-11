@@ -25,6 +25,7 @@ from farna.core.evidence_pack import (
     verify_evidence_pack,
 )
 from farna.core.evidence_pack.truncation import (
+    DROPPED_END_MIXED,
     DROPPED_END_OLDEST,
     TERMINAL_DECISION_EVENT_TYPES,
     EventRetainer,
@@ -173,6 +174,66 @@ class TestEventRetainer:
         assert _ids(retained) == ["evt-002"]
         assert descriptor is not None
         assert descriptor["dropped_event_count"] == 1
+        # A clean oldest-prefix drop: the newest event is retained and the older
+        # one is dropped, even though both are pinned decisions.
+        assert descriptor["dropped_end"] == DROPPED_END_OLDEST
+
+    def test_pinned_over_the_cap_keeps_the_newest_and_drops_older_pinned(self) -> None:
+        retained, descriptor = _retain([DECISION, DECISION, DECISION], max_events=2)
+
+        # Three terminal decisions over a cap of two: the newest two survive and
+        # the oldest pinned one is dropped — the cap is never exceeded.
+        assert _ids(retained) == ["evt-002", "evt-003"]
+        assert descriptor is not None
+        assert descriptor["retained_event_count"] == 2
+        assert descriptor["dropped_event_count"] == 1
+        assert descriptor["dropped_end"] == DROPPED_END_OLDEST
+
+    def test_a_newer_decision_is_not_evicted_by_an_older_pinned_one(self) -> None:
+        # The FAR-3161 bug: [DEC, f1, DEC, f2] at cap 2 kept the OLDER decision
+        # and dropped the NEWER one because the pinned events were budgeted
+        # against the same window. Both decisions must survive; only filler goes.
+        retained, descriptor = _retain([DECISION, "f1", DECISION, "f2"], max_events=2)
+
+        assert _ids(retained) == ["evt-001", "evt-003"]
+        assert [event["event_type"] for event in retained] == [DECISION, DECISION]
+        assert descriptor is not None
+        assert descriptor["retained_event_count"] == 2
+        assert descriptor["dropped_event_count"] == 2
+        # Kept the older pinned decision while dropping a younger filler, so the
+        # drop is NOT a contiguous oldest prefix and must not be labelled so.
+        assert descriptor["dropped_end"] == DROPPED_END_MIXED
+
+    def test_the_newest_interleaved_decision_survives_the_cap(self) -> None:
+        # [DEC, f1, f2, DEC, f3, f4] at cap 3: keep both pinned decisions plus
+        # the single newest unpinned event (evt-006). The NEWER decision (evt-004)
+        # is retained, not dropped in favour of the older one.
+        retained, descriptor = _retain([DECISION, "f1", "f2", DECISION, "f3", "f4"], max_events=3)
+
+        assert _ids(retained) == ["evt-001", "evt-004", "evt-006"]
+        assert [event["id"] for event in retained if event["event_type"] == DECISION] == ["evt-001", "evt-004"]
+        assert descriptor is not None
+        # Only evt-001 sits outside the three-newest window; the newer decision
+        # (evt-004) is inside it, so it is not counted as an out-of-suffix pin.
+        assert descriptor["pinned_event_count"] == 1
+        assert descriptor["dropped_event_count"] == 3
+        assert descriptor["dropped_end"] == DROPPED_END_MIXED
+
+    def test_a_pinned_event_without_an_id_is_keyed_by_its_position(self) -> None:
+        # Exercises the ``_pin_key`` ``event_id is None`` arm: an id-less pinned
+        # event is still keyed (by stream position) and still retained.
+        events = _linked_events([DECISION, "f1", "f2"])
+        events[0]["id"] = None
+
+        retainer = EventRetainer(max_events=2)
+        for event in events:
+            retainer.add(event)
+        retained, descriptor = retainer.finish()
+
+        assert [event["event_type"] for event in retained] == [DECISION, "f2"]
+        assert descriptor is not None
+        assert descriptor["pinned_event_count"] == 1
+        assert descriptor["dropped_end"] == DROPPED_END_MIXED
 
     def test_max_events_must_be_positive(self) -> None:
         with pytest.raises(ValueError, match="max_events must be at least 1"):
@@ -190,11 +251,71 @@ class TestSignedTruncationDescriptor:
         manifest = pack["manifest"]
         assert manifest["audit_chain"]["truncated"] is True
         assert manifest["audit_chain"]["event_count"] == 3
-        assert manifest["truncation"]["dropped_end"] == DROPPED_END_OLDEST
+        # The pinned decision (evt-002) sits ahead of a dropped younger filler
+        # (evt-003), so the drop is mixed, not a clean oldest prefix.
+        assert manifest["truncation"]["dropped_end"] == DROPPED_END_MIXED
         assert manifest["truncation"]["retained_event_count"] == 3
         result = verify_evidence_pack(pack, public_key_pem=public_pem)
         assert result.valid is True, result.errors
         assert result.chain_ok is True
+
+    def test_a_truncated_pack_that_keeps_the_genesis_event_verifies(self) -> None:
+        # The retained set is the run's first event (previous_hash null), so the
+        # descriptor's anchor is legitimately null — the ``anchor is None`` side
+        # of the verifier's shape check. The drop is mixed: the newer filler was
+        # dropped while the older pinned genesis decision was kept.
+        private_pem, public_pem = _keypair()
+        retained, descriptor = _retain([DECISION, "f1"], max_events=1)
+        assert _ids(retained) == ["evt-001"]
+        assert descriptor is not None
+        assert descriptor["dropped_end"] == DROPPED_END_MIXED
+        assert descriptor["first_retained_previous_hash"] is None
+
+        pack = build_evidence_pack(
+            organisation_id=ORG,
+            events=retained,
+            run_ids=["run-1"],
+            exporter_identity="test-suite",
+            created_at=CREATED_AT,
+            private_key_pem=private_pem,
+            truncated=True,
+            truncation=descriptor,
+            scope="run",
+        )
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+        assert result.valid is True, result.errors
+
+    def test_an_oldest_drop_that_retains_the_genesis_event_is_rejected(self) -> None:
+        # A clean oldest-prefix drop necessarily dropped the run's genesis event,
+        # so a null first_retained_previous_hash contradicts dropped_end="oldest".
+        private_pem, public_pem = _keypair()
+        events = _linked_events([DECISION, "f1"])
+
+        pack = build_evidence_pack(
+            organisation_id=ORG,
+            events=events[:1],
+            run_ids=["run-1"],
+            exporter_identity="test-suite",
+            created_at=CREATED_AT,
+            private_key_pem=private_pem,
+            truncated=True,
+            truncation={
+                "dropped_end": DROPPED_END_OLDEST,
+                "dropped_event_count": 1,
+                "retained_event_count": 1,
+                "total_event_count": 2,
+                "first_retained_id": "evt-001",
+                "first_retained_previous_hash": None,
+                "pinned_event_count": 0,
+            },
+            scope="run",
+        )
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.manifest_ok is False
+        assert any("oldest-prefix drop" in error for error in result.errors)
 
     def test_an_under_cap_pack_carries_no_truncation_descriptor(self) -> None:
         private_pem, public_pem = _keypair()

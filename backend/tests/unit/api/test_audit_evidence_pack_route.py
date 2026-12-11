@@ -190,21 +190,24 @@ class TestEvidencePackRoute:
         """Over the cap: the newest event survives and the manifest names the drop."""
         monkeypatch.setattr(route, "_EVIDENCE_PACK_MAX_EVENTS", 1)
         private_pem, public_pem = generate_keypair()
+        # A correctly linked chain, so the retained event carries a real recorded
+        # predecessor (a clean oldest-prefix drop must not keep the genesis event).
+        events = _linked_run_events(["run.started", "run.completed"])
 
-        pack = await _call_pack(key_pem=private_pem, stream=lambda **_: _stream(_event("a"), _event("b")))
+        pack = await _call_pack(key_pem=private_pem, stream=lambda **_: _stream(*events))
 
         manifest = pack["manifest"]
         assert manifest["audit_chain"]["truncated"] is True
         assert manifest["audit_chain"]["event_count"] == 1
         # FAR-3161: the OLDEST event is dropped and the newest retained, and the
         # signed descriptor states which end went plus the segment's anchor.
-        events = decode_ndjson(base64.b64decode(pack["files"][AUDIT_EVENTS_FILE]["content_b64"]))
-        assert [event["id"] for event in events] == ["b"]
+        exported = decode_ndjson(base64.b64decode(pack["files"][AUDIT_EVENTS_FILE]["content_b64"]))
+        assert [event["id"] for event in exported] == ["evt-002"]
         assert manifest["truncation"]["dropped_end"] == "oldest"
         assert manifest["truncation"]["dropped_event_count"] == 1
         assert manifest["truncation"]["retained_event_count"] == 1
         assert manifest["truncation"]["total_event_count"] == 2
-        assert manifest["truncation"]["first_retained_id"] == "b"
+        assert manifest["truncation"]["first_retained_id"] == "evt-002"
         assert verify_evidence_pack(pack, public_key_pem=public_pem).valid is True
 
     async def test_a_long_run_retains_its_terminal_decision_and_verifies_offline(self, monkeypatch: pytest.MonkeyPatch) -> None:
