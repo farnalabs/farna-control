@@ -43,8 +43,10 @@ Two categories are allowed:
 
 ``data-only``
     Bounded, idempotent DML (``INSERT``/``UPDATE``/``DELETE``/``WITH``/
-    ``SELECT``/``MERGE``). The statement must start with one of those keywords;
-    a declared data-only statement that is actually DDL is rejected.
+    ``SELECT``/``MERGE``). EVERY statement in the block (the text may batch
+    several) must start with one of those keywords, and no contraction token may
+    appear anywhere; a declared data-only statement that is actually DDL - a
+    trailing statement in a batch included - is rejected.
 
 ``additive-sql``
     An additive statement the object analyser cannot model: additive DDL
@@ -52,7 +54,7 @@ Two categories are allowed:
     VALID``, ``VALIDATE CONSTRAINT``), an additive privilege change
     (``GRANT``), or a read-only diagnostic block. It is rejected if the SQL text
     contains a contraction token (``DROP <object>``, ``RENAME``, ``SET NOT
-    NULL``, ``ALTER COLUMN ... TYPE``, ``TRUNCATE``).
+    NULL``, ``ALTER COLUMN ... TYPE``, ``TRUNCATE``, ``CREATE OR REPLACE``).
 
 An unannotated ``op.execute`` fails closed. So does every other operation the
 classifier does not recognise. A ``DO``/``EXECUTE`` block is unannotated raw SQL
@@ -122,14 +124,17 @@ _ANNOTATION_RE = re.compile(r"#\s*migration-gate:\s*(data-only|additive-sql)\b")
 #: First significant keyword a statement declared ``data-only`` must start with.
 _DML_FIRST_KEYWORDS = frozenset({"INSERT", "UPDATE", "DELETE", "WITH", "SELECT", "MERGE"})
 
-#: Contraction tokens rejected inside a statement declared ``additive-sql``.
-#: This is a cheap consistency check on the author's declaration, not a parser.
+#: Contraction tokens rejected inside SQL declared ``data-only`` or
+#: ``additive-sql``. ``CREATE OR REPLACE`` counts as contraction: it replaces
+#: behaviour a still-running previous release may call. This is a cheap
+#: consistency check on the author's declaration, not a parser.
 _CONTRACTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bDROP\s+(?:TABLE|INDEX|COLUMN|CONSTRAINT|SCHEMA|SEQUENCE|POLICY|TRIGGER|VIEW|FUNCTION|TYPE|EXTENSION)\b", re.IGNORECASE),
     re.compile(r"\bRENAME\b", re.IGNORECASE),
     re.compile(r"\bSET\s+NOT\s+NULL\b", re.IGNORECASE),
     re.compile(r"\bALTER\s+COLUMN\b[^;]*?\bTYPE\b", re.IGNORECASE | re.DOTALL),
     re.compile(r"\bTRUNCATE\b", re.IGNORECASE),
+    re.compile(r"\bCREATE\s+OR\s+REPLACE\b", re.IGNORECASE),
 )
 
 #: Server-side defaults that are volatile (or carry state) still rewrite the
@@ -138,8 +143,14 @@ _VOLATILE_DEFAULT_RE = re.compile(
     r"\b(?:gen_random_uuid|uuid_generate_v4|random|clock_timestamp|statement_timestamp|transaction_timestamp|timeofday|nextval|currval|setval)\s*\(",
     re.IGNORECASE,
 )
+#: A ``::type`` cast applied to an otherwise literal/stable default is still
+#: stable (``'{}'::jsonb``, ``0::bigint``). Allow one or more trailing casts,
+#: including multi-word and parameterised type names (``timestamp with time
+#: zone``, ``numeric(10,2)``).
+_TYPE_CAST = r"::\s*[A-Za-z_][A-Za-z0-9_.]*(?:\s+[A-Za-z_][A-Za-z0-9_.]*)*(?:\s*\([^)]*\))?(?:\s*\[\s*\])?"
 _NON_VOLATILE_DEFAULT_RE = re.compile(
-    r"^(?:true|false|null|-?\d+(?:\.\d+)?|current_timestamp(?:\(\d+\))?|current_date|current_time(?:\(\d+\))?|now\(\)|'.*')$",
+    r"^(?:true|false|null|-?\d+(?:\.\d+)?|current_timestamp(?:\(\d+\))?|current_date|current_time(?:\(\d+\))?|now\(\)|'.*')"
+    r"(?:" + _TYPE_CAST + r")*$",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -266,6 +277,84 @@ def _first_keyword(sql: str) -> str:
     without_line = re.sub(r"--[^\n]*", " ", without_block)
     match = re.match(r"\s*([A-Za-z_]+)", without_line)
     return match.group(1).upper() if match else ""
+
+
+_DOLLAR_QUOTE_RE = re.compile(r"\$[A-Za-z_0-9]*\$")
+
+
+def _split_sql_statements(sql: str) -> list[str]:
+    """Split *sql* on top-level semicolons, ignoring quotes and comments.
+
+    A data-only declaration may legitimately batch several DML statements, so
+    the gate classifies every statement rather than only the fragment before the
+    first semicolon. Semicolons inside single/double quotes, ``$$``-quoted
+    blocks, line comments and block comments do not split.
+    """
+    statements: list[str] = []
+    buffer: list[str] = []
+    i = 0
+    length = len(sql)
+    terminator: str | None = None
+    while i < length:
+        char = sql[i]
+        if terminator is not None:
+            buffer.append(char)
+            if terminator in ("'", '"'):
+                if char == terminator:
+                    # A doubled quote is an escaped quote, not a terminator.
+                    if i + 1 < length and sql[i + 1] == terminator:
+                        buffer.append(sql[i + 1])
+                        i += 2
+                        continue
+                    terminator = None
+                i += 1
+                continue
+            if sql.startswith(terminator, i):
+                buffer.extend(terminator[1:])
+                i += len(terminator)
+                terminator = None
+                continue
+            i += 1
+            continue
+        if char in ("'", '"'):
+            terminator = char
+            buffer.append(char)
+            i += 1
+            continue
+        if char == "$":
+            match = _DOLLAR_QUOTE_RE.match(sql, i)
+            if match:
+                terminator = match.group(0)
+                buffer.append(terminator)
+                i = match.end()
+                continue
+        if char == "-" and i + 1 < length and sql[i + 1] == "-":
+            end = sql.find("\n", i)
+            if end == -1:
+                buffer.append(sql[i:])
+                i = length
+            else:
+                buffer.append(sql[i : end + 1])
+                i = end + 1
+            continue
+        if char == "/" and i + 1 < length and sql[i + 1] == "*":
+            end = sql.find("*/", i + 2)
+            if end == -1:
+                buffer.append(sql[i:])
+                i = length
+            else:
+                buffer.append(sql[i : end + 2])
+                i = end + 2
+            continue
+        if char == ";":
+            statements.append("".join(buffer))
+            buffer = []
+            i += 1
+            continue
+        buffer.append(char)
+        i += 1
+    statements.append("".join(buffer))
+    return [statement for statement in statements if _first_keyword(statement)]
 
 
 def _annotation_for(filename: str, lineno: int, cache: dict[str, list[str]]) -> str | None:
@@ -398,16 +487,40 @@ def _classify_execute(op: RecordedOp, annotation_cache: dict[str, list[str]]) ->
         )
 
     if annotation == "data-only":
-        keyword = _first_keyword(sql)
-        if keyword not in _DML_FIRST_KEYWORDS:
+        # The data-only declaration must hold for the WHOLE text: a leading DML
+        # keyword followed by trailing DDL (a batch migration) is not data-only.
+        for pattern in _CONTRACTION_PATTERNS:
+            match = pattern.search(sql)
+            if match:
+                return Violation(
+                    path=Path(op.filename).name,
+                    revision="",
+                    operation=label,
+                    detail=f"declared data-only but contains contraction token {match.group(0)!r}",
+                    remedy="a data-only backfill must not contract the schema; move the contraction to a later release behind a declared upgrade stop",
+                    lineno=op.lineno,
+                )
+        statements = _split_sql_statements(sql)
+        if not statements:
             return Violation(
                 path=Path(op.filename).name,
                 revision="",
                 operation=label,
-                detail=f"declared data-only but the statement starts with {keyword or '<empty>'!r}, which is not DML",
-                remedy="declare it `additive-sql` if it is additive DDL/DCL, or remove the DDL from a data-only backfill",
+                detail="declared data-only but the text has no resolvable statement",
+                remedy="remove the empty or comment-only op.execute, or declare it additive-sql if it carries additive DDL",
                 lineno=op.lineno,
             )
+        for statement in statements:
+            keyword = _first_keyword(statement)
+            if keyword not in _DML_FIRST_KEYWORDS:
+                return Violation(
+                    path=Path(op.filename).name,
+                    revision="",
+                    operation=label,
+                    detail=f"declared data-only but a statement starts with {keyword or '<empty>'!r}, which is not DML",
+                    remedy="every statement in a data-only op.execute must be DML; declare it `additive-sql` if it is additive DDL/DCL, or remove the DDL from a data-only backfill",
+                    lineno=op.lineno,
+                )
         return None
 
     # additive-sql: the statement must not contain a contraction token.
@@ -696,6 +809,52 @@ from alembic import op
 
 def upgrade() -> None:
     op.execute("DROP INDEX ix_old")  # migration-gate: data-only
+""",
+    ),
+    "data_only_trailing_ddl": (
+        False,
+        "0351_data_only_trailing_ddl.py",
+        """
+from alembic import op
+
+
+def upgrade() -> None:
+    op.execute("UPDATE t SET x = 1 WHERE x IS NULL; DROP TABLE t")  # migration-gate: data-only
+""",
+    ),
+    "data_only_batched_dml": (
+        True,
+        "0351_data_only_batched_dml.py",
+        """
+from alembic import op
+
+
+def upgrade() -> None:
+    op.execute("UPDATE t SET x = 1 WHERE x IS NULL; UPDATE t SET y = 2 WHERE y IS NULL")  # migration-gate: data-only
+""",
+    ),
+    "create_or_replace": (
+        False,
+        "0351_create_or_replace.py",
+        """
+from alembic import op
+
+
+def upgrade() -> None:
+    op.execute("CREATE OR REPLACE VIEW v AS SELECT 1")  # migration-gate: additive-sql
+""",
+    ),
+    "cast_literal_default": (
+        True,
+        "0351_cast_literal_default.py",
+        """
+import sqlalchemy as sa
+from alembic import op
+
+
+def upgrade() -> None:
+    op.add_column("t", sa.Column("settings", sa.Text(), nullable=True, server_default=sa.text("'{}'::jsonb")))
+    op.add_column("t", sa.Column("counter", sa.Text(), nullable=True, server_default=sa.text("0::bigint")))
 """,
     ),
 }

@@ -8,7 +8,10 @@ the real migration chain, a database or git:
 * an additive pair passes;
 * a pair that renames a column is rejected;
 * a pair that drops a column is rejected;
-* an unannotated ``op.execute`` is rejected.
+* an unannotated ``op.execute`` is rejected;
+* a data-only ``op.execute`` with trailing DDL is rejected;
+* a ``CREATE OR REPLACE`` declared additive-sql is rejected;
+* casted-literal server defaults pass.
 
 The canonical command-line self-test lives in ``scripts/migration_gate.py``
 (``--self-test``); this wrapper keeps the same contract inside the backend
@@ -69,6 +72,22 @@ def test_drop_is_rejected() -> None:
 def test_unannotated_execute_is_rejected() -> None:
     operations = {violation.operation for violation in _added_violations("head_unannotated")}
     assert "op.execute" in operations
+
+
+def test_data_only_with_trailing_ddl_is_rejected() -> None:
+    violations = _added_violations("head_bad_data_only_ddl")
+    assert [violation.operation for violation in violations] == ["op.execute"]
+    assert "DROP" in violations[0].detail
+
+
+def test_create_or_replace_is_rejected() -> None:
+    violations = _added_violations("head_bad_create_or_replace")
+    assert [violation.operation for violation in violations] == ["op.execute"]
+    assert "CREATE OR REPLACE" in violations[0].detail.upper()
+
+
+def test_cast_literal_server_default_is_accepted() -> None:
+    assert not _added_violations("head_cast_literal_default")
 
 
 def test_rejected_violation_names_file_operation_and_remedy() -> None:

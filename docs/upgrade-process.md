@@ -487,6 +487,7 @@ migration files a pull request **adds**, relative to the last published
 | Add an index `CONCURRENTLY` | A type change that narrows or rewrites the table |
 | Add a constraint `NOT VALID`, then `VALIDATE` it | `SET NOT NULL` |
 | A bounded, idempotent data backfill | A column with a volatile server default (`gen_random_uuid()`, `clock_timestamp()`, `nextval()`) |
+| A literal server default, optionally cast (`0::bigint`, `'{}'::jsonb`) | `CREATE OR REPLACE` of a function, procedure, view or trigger |
 | Widen a type where PostgreSQL does not rewrite the table (written as an annotated `op.execute`; a bare `alter_column` type change fails closed) | A non-concurrent index on a populated table |
 | | Any DDL the classifier cannot resolve (for example a `DO`/`EXECUTE` block) |
 
@@ -503,8 +504,8 @@ op.execute(_CREATE_IF_MISSING_SQL)
 
 | Category | Means | Rejected when |
 |---|---|---|
-| `data-only` | Bounded, idempotent DML that starts with `INSERT`, `UPDATE`, `DELETE`, `WITH`, `SELECT` or `MERGE` | The statement starts with DDL/DCL, or is otherwise not DML |
-| `additive-sql` | Additive DDL/DCL or a read-only diagnostic the object classifier cannot model (`CREATE ... IF NOT EXISTS`, `ALTER TABLE ... ADD CONSTRAINT ... NOT VALID`, `VALIDATE CONSTRAINT`, `GRANT`) | The text contains a contraction token: `DROP <object>`, `RENAME`, `SET NOT NULL`, `ALTER COLUMN ... TYPE`, `TRUNCATE` |
+| `data-only` | Bounded, idempotent DML: EVERY statement in the block (a batch may hold several) starts with `INSERT`, `UPDATE`, `DELETE`, `WITH`, `SELECT` or `MERGE` | Any statement is DDL/DCL rather than DML - including a trailing or batched DDL statement - or any contraction token appears |
+| `additive-sql` | Additive DDL/DCL or a read-only diagnostic the object classifier cannot model (`CREATE ... IF NOT EXISTS`, `ALTER TABLE ... ADD CONSTRAINT ... NOT VALID`, `VALIDATE CONSTRAINT`, `GRANT`) | The text contains a contraction token: `DROP <object>`, `RENAME`, `SET NOT NULL`, `ALTER COLUMN ... TYPE`, `TRUNCATE`, `CREATE OR REPLACE` |
 
 **Which signal the gate reads.** It imports each added migration and runs
 `upgrade()` against a recording stand-in for `alembic.op`, so it reads the
