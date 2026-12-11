@@ -1,0 +1,153 @@
+# Two-version "coexistence" stack for the rehearsal in
+# scripts/verify_compose_coexistence.py (FAR-3129).
+#
+# Unlike deploy/compose/docker-compose.prod.yml, this file runs TWO copies of
+# the all-in-one application image -- a previous release (`from-app`) and a next
+# release (`to-app`) -- against ONE Postgres and ONE Redis, on two different
+# host ports. It is the falsifier for the zero-downtime claim: the window in
+# which a previous release and the next release both serve the same database is
+# exactly the window a rolling upgrade passes through, and nothing else tests
+# it.
+#
+# This is a test/rehearsal stack, never a supported deployment shape. It
+# deliberately:
+#   * publishes both apps on 127.0.0.1 only (loopback), on caller-chosen ports,
+#   * shares ONE postgres_data / redis_data / evidence_data / snapshot_data set
+#     of volumes between both app copies, so a "migrate one, serve with both"
+#     scenario is the real one,
+#   * takes every value from the environment the harness generates (the compose
+#     `--env-file`); it reads no on-disk `.env`, so it can run from a shared host
+#     without touching another stack's configuration.
+#
+# The env block below mirrors deploy/compose/docker-compose.prod.yml on purpose
+# (the names are the Settings fields the application actually reads, pinned by
+# backend/tests/architecture/test_prod_compose_env_contract.py). Keep the two in
+# step: a name the app reads that is missing here makes the app crash-loop, and
+# a name the app does not read is silently ignored.
+
+# Shared application environment. Both app copies get the SAME database, the
+# SAME Redis, the SAME secrets (they must, or they are not the same deployment),
+# and differ only in image, version label and published port.
+x-app-environment: &app-environment
+  # Settings.database_url -- the RLS application role.
+  DATABASE_URL: postgresql+asyncpg://farna_control_app:${FARNA_CONTROL_DB_PASSWORD:?FARNA_CONTROL_DB_PASSWORD is required}@postgres:5432/farna_control
+  # Migration/owner URL read by db/bootstrap.py, db/migrations/env.py and
+  # api/main.py's lifespan migration runner.
+  DATABASE_ADMIN_URL: postgresql+asyncpg://farna_control:${FARNA_CONTROL_DB_PASSWORD:?FARNA_CONTROL_DB_PASSWORD is required}@postgres:5432/farna_control
+  # The BYPASSRLS system role URL the system worker's crons need; readiness
+  # reports `dispatcher_reconcile: unavailable` (and the backend never becomes
+  # ready) without it. See the prod compose block for the full rationale.
+  FARNA_CONTROL_SYSTEM_DATABASE_URL: postgresql+asyncpg://farna_control_system:${FARNA_CONTROL_DB_PASSWORD:?FARNA_CONTROL_DB_PASSWORD is required}@postgres:5432/farna_control
+  # Settings.redis_url -- the SHARED queue + event bus.
+  REDIS_URL: redis://redis:6379/0
+  FARNA_CONTROL_ENV: production
+  FARNA_CONTROL_LOG_LEVEL: ${FARNA_CONTROL_LOG_LEVEL:-info}
+  SECRET_KEY: ${SECRET_KEY:?SECRET_KEY is required}
+  FERNET_KEY: ${FERNET_KEY:?FERNET_KEY is required}
+  SAQ_AUTH_USERNAME: ${SAQ_AUTH_USERNAME:?SAQ_AUTH_USERNAME is required}
+  SAQ_AUTH_PASSWORD: ${SAQ_AUTH_PASSWORD:?SAQ_AUTH_PASSWORD is required}
+  SAQ_WORKER_DB_POOL_SIZE: ${SAQ_WORKER_DB_POOL_SIZE:-20}
+  # Where the entrypoint's pre-upgrade snapshot goes; shared volume.
+  FARNA_CONTROL_SNAPSHOT_DIR: /backups
+  # The capacity monitor's auto-detection mount point (read-only below).
+  DB_CAPACITY_PATH: /var/lib/farna/db-volume
+  # The boot seeder grants the org-admin role only to the special-cased admin
+  # identities in this list; the rehearsal logs in as one of them.
+  FARNA_CONTROL_USERS: ${FARNA_CONTROL_USERS:-}
+
+# Shared service block: everything both app copies have in common.
+x-app-service: &app-service
+  # Same entrypoint as the prod compose: reconcile the runtime DB roles, then
+  # run the product entrypoint (alignment guard -> snapshot -> alembic -> supervisord).
+  entrypoint: ["/bin/sh", "-c", "python -m farna.db.bootstrap_role && exec /entrypoint.sh"]
+  environment:
+    <<: *app-environment
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: farna_control
+      POSTGRES_USER: farna_control
+      POSTGRES_PASSWORD: ${FARNA_CONTROL_DB_PASSWORD:?FARNA_CONTROL_DB_PASSWORD is required}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      # TCP, not the socket: the entrypoint's temporary initdb server is
+      # socket-only and would answer a host-less probe before the real server
+      # exists (FAR-2808). Same shape as the prod compose.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U farna_control -d farna_control"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 120s
+    restart: unless-stopped
+
+  redis:
+    image: redis:8-alpine
+    # The same bound/policy as the prod compose: a worker wedge must not OOM
+    # Redis silently, and `volatile-lru` may only shed TTL-bearing job hashes.
+    command:
+      - redis-server
+      - "--maxmemory"
+      - "${REDIS_MAXMEMORY:-256mb}"
+      - "--maxmemory-policy"
+      - "volatile-lru"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # The PREVIOUS release. It is brought up first, seeded through its REST API,
+  # and then must keep serving reads/writes while the database is migrated and
+  # the NEXT release joins it.
+  from-app:
+    <<: *app-service
+    image: ${FROM_IMAGE:?FROM_IMAGE is required (a pinned farna-control image ref)}
+    environment:
+      <<: *app-environment
+      FARNA_CONTROL_PUBLIC_URL: ${FARNA_CONTROL_PUBLIC_URL:-http://127.0.0.1:${FROM_PORT}}
+      FARNA_CONTROL_VERSION: ${FROM_VERSION:-from}
+    ports:
+      - "127.0.0.1:${FROM_PORT:?FROM_PORT is required}:80"
+    volumes:
+      # Read-only: the capacity monitor only statvfs()es this mount.
+      - postgres_data:/var/lib/farna/db-volume:ro
+      - snapshot_data:/backups
+      - evidence_data:/var/lib/farna/evidence
+
+  # The NEXT release. It joins only after the database is at its head, and it
+  # must serve the same database and the same Redis queue as from-app.
+  to-app:
+    <<: *app-service
+    image: ${TO_IMAGE:?TO_IMAGE is required (a pinned farna-control image ref)}
+    environment:
+      <<: *app-environment
+      FARNA_CONTROL_PUBLIC_URL: ${FARNA_CONTROL_PUBLIC_URL:-http://127.0.0.1:${TO_PORT}}
+      FARNA_CONTROL_VERSION: ${TO_VERSION:-to}
+    ports:
+      - "127.0.0.1:${TO_PORT:?TO_PORT is required}:80"
+    volumes:
+      - postgres_data:/var/lib/farna/db-volume:ro
+      - snapshot_data:/backups
+      - evidence_data:/var/lib/farna/evidence
+
+volumes:
+  postgres_data:
+  redis_data:
+  # Pre-upgrade snapshots and the Ed25519 evidence signing key are deliberately
+  # SHARED between both app copies: the next release must find the key the
+  # previous release minted, and a snapshot one release takes is the other's
+  # recovery point.
+  snapshot_data:
+  evidence_data:
