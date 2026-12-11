@@ -217,9 +217,8 @@ class RunEventBroker:
             raise
         except Exception:
             self._write_failures += len(batch)
-            _log.error(
+            _log.exception(
                 "event_broker.persistence_failed",
-                exc_info=True,
                 extra={
                     "run_id": str(self._run_id),
                     "count": len(batch),
