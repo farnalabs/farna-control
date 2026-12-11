@@ -15,6 +15,7 @@ from farna.api.dependencies import _get_engine, get_db_session
 from farna.api.routes.auth import REFRESH_COOKIE
 from farna.api.routes.auth import router as auth_router
 from farna.api.routes.health import router as health_router
+from farna.auth.jwt import decode_refresh_token_claims
 from farna.auth.passwords import hash_password
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
@@ -138,6 +139,8 @@ def test_login_success(client: TestClient) -> None:
     # cookie — it must never appear in the JSON body the SPA could persist.
     assert "refresh_token" not in body
     assert REFRESH_COOKIE in resp.cookies
+    # FAR-3097: the refresh token carries no system-admin privilege.
+    assert "is_system_admin" not in decode_refresh_token_claims(resp.cookies[REFRESH_COOKIE], _VALID_32)
     assert resp.cookies[REFRESH_COOKIE]
     refresh_cookie = next(c for c in resp.headers.get_list("set-cookie") if c.startswith(f"{REFRESH_COOKIE}="))
     assert "httponly" in refresh_cookie.lower()

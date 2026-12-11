@@ -871,6 +871,10 @@ class TestJitProvisioningExtended:
         existing.email = "existing@example.com"
         existing.sso_subject = None
         existing.auth_provider = "local"
+        # FAR-3097: a privileged account may only be SSO-linked when pre-linked;
+        # this stand-in is an ordinary (non-privileged) account.
+        existing.is_system_admin = False
+        existing.is_break_glass = False
 
         org_id = uuid.uuid4()
         exec_mock = MagicMock()
@@ -950,6 +954,7 @@ class TestIssueSsoTokens:
         user.email = "user@example.com"
         user.organisation_id = uuid.uuid4()
         user.org_role = "runner"
+        user.is_system_admin = True
 
         token_family = MagicMock()
         token_family.family_id = uuid.uuid4()
@@ -968,10 +973,206 @@ class TestIssueSsoTokens:
             mock_upd.assert_awaited_once_with(session, user.id)
             mock_fam.assert_awaited_once_with(session, user.id, user.organisation_id)
             mock_at.assert_called_once()
+            # FAR-3097: the SSO access mint carries the LIVE account flag...
+            assert mock_at.call_args.kwargs["is_system_admin"] is True
             mock_rt.assert_called_once()
+            # ...and the refresh mint carries no such privilege at all.
+            assert "is_system_admin" not in mock_rt.call_args.kwargs
             assert result["access_token"] == "access-xyz"
             assert result["refresh_token"] == "refresh-xyz"
             assert result["token_type"] == "bearer"
+
+    async def test_system_admin_sso_login_mints_system_admin_access_token(self) -> None:
+        """FAR-3097: an SSO system admin's real ACCESS token decodes with
+        ``is_system_admin=True``, and the paired refresh token decodes WITHOUT
+        the claim."""
+        from farna.auth.jwt import decode_principal, decode_refresh_token_claims
+        from farna.auth.sso import issue_sso_tokens
+
+        settings = _override()
+        session = _mock_session()
+        user = MagicMock()
+        user.id = uuid.uuid4()
+        user.email = "admin@example.com"
+        user.organisation_id = uuid.uuid4()
+        user.org_role = "admin"
+        user.is_system_admin = True
+
+        token_family = MagicMock()
+        token_family.family_id = uuid.uuid4()
+        with (
+            patch("farna.auth.sso.update_last_login", new_callable=AsyncMock),
+            patch("farna.auth.sso.create_family", new_callable=AsyncMock) as mock_fam,
+        ):
+            mock_fam.return_value = token_family
+            result = await issue_sso_tokens(user, user.organisation_id, user.org_role, session, settings)
+
+        assert decode_principal(result["access_token"], settings.secret_key).is_system_admin is True
+        assert "is_system_admin" not in decode_refresh_token_claims(result["refresh_token"], settings.secret_key)
+
+    async def test_non_admin_sso_login_mints_non_admin_access_token(self) -> None:
+        """FAR-3097: a non-admin SSO login's ACCESS token stays is_system_admin=False."""
+        from farna.auth.jwt import decode_principal
+        from farna.auth.sso import issue_sso_tokens
+
+        settings = _override()
+        session = _mock_session()
+        user = MagicMock()
+        user.id = uuid.uuid4()
+        user.email = "user@example.com"
+        user.organisation_id = uuid.uuid4()
+        user.org_role = "admin"
+        user.is_system_admin = False
+
+        token_family = MagicMock()
+        token_family.family_id = uuid.uuid4()
+        with (
+            patch("farna.auth.sso.update_last_login", new_callable=AsyncMock),
+            patch("farna.auth.sso.create_family", new_callable=AsyncMock) as mock_fam,
+        ):
+            mock_fam.return_value = token_family
+            result = await issue_sso_tokens(user, user.organisation_id, user.org_role, session, settings)
+
+        assert decode_principal(result["access_token"], settings.secret_key).is_system_admin is False
+
+
+# ---------------------------------------------------------------------------
+# FAR-3097: SSO must not link an identity to a privileged account
+# ---------------------------------------------------------------------------
+
+_SSO_INCOMING_SUBJECT = "google:subject-123"
+
+
+def _sso_existing_account(**overrides: object) -> SimpleNamespace:
+    """An existing Account stand-in carrying the FAR-3097 privilege flags."""
+    base: dict[str, object] = {
+        "id": uuid.uuid4(),
+        "email": "admin@example.com",
+        "display_name": "Admin",
+        "sso_subject": None,
+        "auth_provider": "local",
+        "is_system_admin": False,
+        "is_break_glass": False,
+    }
+    base.update(overrides)
+    return SimpleNamespace(**base)
+
+
+class TestPrivilegedAccountSsoLinkGuard:
+    """FAR-3097: SSO must not bind an identity to a privileged account.
+
+    ``sso.manage`` is an admin permission, so without this guard an org admin
+    could point a provider at an IdP they control, assert the system admin's
+    email, and receive an access token carrying ``is_system_admin=True`` — an
+    in-product path to instance root. A privileged account may only be linked
+    when it ALREADY carries the matching ``sso_subject`` (an explicit pre-link).
+    """
+
+    async def _link(
+        self,
+        account: SimpleNamespace,
+        settings: Settings,
+        *,
+        subject: str = _SSO_INCOMING_SUBJECT,
+    ) -> tuple[SimpleNamespace, uuid.UUID, str]:
+        """Drive the real legacy JIT path through ``_upsert_sso_identity``."""
+        from farna.auth.sso import jit_provision_user
+
+        session = _mock_session()
+        org_id = uuid.uuid4()
+        live_membership = SimpleNamespace(role="admin", deactivated_at=None)
+        with (
+            patch("farna.auth.sso.get_account_by_email", new_callable=AsyncMock, return_value=account),
+            patch("farna.auth.sso.get_membership_by_account_and_org", new_callable=AsyncMock, return_value=live_membership),
+        ):
+            account_out, actual_org_id, role = await jit_provision_user(
+                session,
+                settings,
+                account.email,
+                account.display_name,
+                "oidc",
+                subject,
+                default_org_id=org_id,
+            )
+        return account_out, actual_org_id, role
+
+    async def test_system_admin_without_prelinked_subject_is_refused(self) -> None:
+        """An existing system admin with no matching ``sso_subject`` is refused.
+
+        No identity is bound (``sso_subject``/``auth_provider`` stay unchanged)
+        and the JIT function raises before any caller can mint a token.
+        """
+        from farna.auth.sso import SsoPrivilegedLinkDeniedError
+
+        settings = _override()
+        account = _sso_existing_account(is_system_admin=True)
+
+        with pytest.raises(SsoPrivilegedLinkDeniedError):
+            await self._link(account, settings)
+
+        assert account.sso_subject is None
+        assert account.auth_provider == "local"
+
+    async def test_break_glass_without_prelinked_subject_is_refused(self) -> None:
+        """A break-glass account is refused under the same rule."""
+        from farna.auth.sso import SsoPrivilegedLinkDeniedError
+
+        settings = _override()
+        account = _sso_existing_account(is_break_glass=True)
+
+        with pytest.raises(SsoPrivilegedLinkDeniedError):
+            await self._link(account, settings)
+
+        assert account.sso_subject is None
+        assert account.auth_provider == "local"
+
+    async def test_privileged_account_with_mismatched_subject_is_refused(self) -> None:
+        """A privileged account pre-linked to a DIFFERENT subject is still refused."""
+        from farna.auth.sso import SsoPrivilegedLinkDeniedError
+
+        settings = _override()
+        account = _sso_existing_account(is_system_admin=True, sso_subject="google:someone-else", auth_provider="oidc")
+
+        with pytest.raises(SsoPrivilegedLinkDeniedError):
+            await self._link(account, settings)
+
+        assert account.sso_subject == "google:someone-else"
+
+    async def test_system_admin_with_matching_prelinked_subject_is_allowed_and_mints_admin_token(self) -> None:
+        """A pre-linked system admin links, and the real SSO mint carries the flag."""
+        from farna.auth.jwt import decode_principal
+        from farna.auth.sso import issue_sso_tokens
+
+        settings = _override()
+        account = _sso_existing_account(is_system_admin=True, sso_subject=_SSO_INCOMING_SUBJECT, auth_provider="oidc")
+
+        account_out, org_id, role = await self._link(account, settings)
+
+        assert account_out is account
+        assert account.sso_subject == _SSO_INCOMING_SUBJECT
+
+        session = _mock_session()
+        token_family = MagicMock()
+        token_family.family_id = uuid.uuid4()
+        with (
+            patch("farna.auth.sso.update_last_login", new_callable=AsyncMock),
+            patch("farna.auth.sso.create_family", new_callable=AsyncMock) as mock_fam,
+        ):
+            mock_fam.return_value = token_family
+            tokens = await issue_sso_tokens(account, org_id, role, session, settings)
+
+        assert decode_principal(tokens["access_token"], settings.secret_key).is_system_admin is True
+
+    async def test_non_privileged_existing_account_links_normally(self) -> None:
+        """A non-privileged existing account keeps today's linking behaviour."""
+        settings = _override()
+        account = _sso_existing_account(is_system_admin=False, is_break_glass=False)
+
+        account_out, _org_id, _role = await self._link(account, settings)
+
+        assert account_out is account
+        assert account.sso_subject == _SSO_INCOMING_SUBJECT
+        assert account.auth_provider == "oidc"
 
 
 # ---------------------------------------------------------------------------
@@ -2597,7 +2798,7 @@ class TestSsoJoinGate:
         settings = _override()
         session = _mock_session()
         with stack:
-            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="new@example.com")]
+            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="new@example.com", is_system_admin=False, is_break_glass=False)]
             mocks.invite.return_value = invitation
             mocks.create.return_value = SimpleNamespace(role="operator")
 
@@ -2617,7 +2818,7 @@ class TestSsoJoinGate:
         settings = _override()
         session = _mock_session()
         with stack:
-            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="new@example.com")]
+            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="new@example.com", is_system_admin=False, is_break_glass=False)]
             mocks.invite.return_value = invitation
             mocks.audit.side_effect = RuntimeError("audit chain unavailable")
 
@@ -2634,7 +2835,7 @@ class TestSsoJoinGate:
         settings = _override()
         session = _mock_session()
         with stack:
-            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="new@example.com")]
+            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="new@example.com", is_system_admin=False, is_break_glass=False)]
             mocks.invite.return_value = invitation
             mocks.consume.return_value = False
 
@@ -2647,7 +2848,7 @@ class TestSsoJoinGate:
         session = _mock_session()
         provider = _gate_provider(auto_provision=True, allowed_domains=["  CORP.Example.COM "], default_role="operator")
         with stack:
-            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="user@corp.example.com")]
+            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="user@corp.example.com", is_system_admin=False, is_break_glass=False)]
             mocks.create.return_value = SimpleNamespace(role="operator")
 
             _account, _org_id, role = await self._join(settings, session, provider, "user@corp.example.com")
@@ -2673,7 +2874,7 @@ class TestSsoJoinGate:
         session = _mock_session()
         provider = _gate_provider(auto_provision=True, allowed_domains=["corp.example.com"], default_role="runner")
         with stack:
-            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="user@corp.example.com")]
+            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="user@corp.example.com", is_system_admin=False, is_break_glass=False)]
             mocks.invite.return_value = invitation
             mocks.create.return_value = SimpleNamespace(role="operator")
 
@@ -2711,7 +2912,7 @@ class TestSsoJoinGate:
         session = _mock_session()
         provider = _gate_provider(auto_provision=True, allowed_domains=["corp.example.com"])
         with stack:
-            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="user@corp.example.com")]
+            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="user@corp.example.com", is_system_admin=False, is_break_glass=False)]
             mocks.invite.return_value = invitation
             mocks.create.return_value = SimpleNamespace(role="operator")
 
@@ -2735,7 +2936,7 @@ class TestSsoJoinGate:
         session = _mock_session()
         provider = _gate_provider(auto_provision=True, default_role="operator")
         with stack:
-            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="new@example.com")]
+            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="new@example.com", is_system_admin=False, is_break_glass=False)]
             mocks.flag.return_value = True
             mocks.create.return_value = SimpleNamespace(role="operator")
 
@@ -2756,7 +2957,7 @@ class TestSsoJoinGate:
 
     async def test_existing_member_role_unchanged(self) -> None:
         stack, mocks = self._gate_mocks()
-        account = SimpleNamespace(id=uuid.uuid4(), email="member@example.com")
+        account = SimpleNamespace(id=uuid.uuid4(), email="member@example.com", is_system_admin=False, is_break_glass=False)
         with stack:
             mocks.get_acct.side_effect = [account, account]
             mocks.membership.return_value = SimpleNamespace(role="runner", deactivated_at=None)
@@ -2771,7 +2972,7 @@ class TestSsoJoinGate:
     async def test_tombstoned_membership_reactivated_by_invitation_role(self) -> None:
         stack, mocks = self._gate_mocks()
         invitation = _gate_invitation(role="operator")
-        account = SimpleNamespace(id=uuid.uuid4(), email="old@example.com")
+        account = SimpleNamespace(id=uuid.uuid4(), email="old@example.com", is_system_admin=False, is_break_glass=False)
         settings = _override()
         session = _mock_session()
         with stack:
@@ -2805,7 +3006,7 @@ class TestSsoJoinGate:
     async def test_env_path_existing_live_member_keeps_role(self) -> None:
         """Legacy env-var provider: an existing live member is left untouched."""
         stack, mocks = self._gate_mocks()
-        account = SimpleNamespace(id=uuid.uuid4(), email="member@example.com", sso_subject=None, auth_provider="oidc")
+        account = SimpleNamespace(id=uuid.uuid4(), email="member@example.com", sso_subject=None, auth_provider="oidc", is_system_admin=False, is_break_glass=False)
         with stack:
             mocks.get_acct.return_value = account
             mocks.membership.return_value = SimpleNamespace(role="operator", deactivated_at=None)

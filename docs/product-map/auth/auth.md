@@ -115,7 +115,28 @@ clients.
       `_advance_refresh_sequence`, `backend/src/farna/db/crud/org_membership.py`)
       <!-- behaviour: auth-14 | tests: backend/tests/bdd/features/personas/marcus-ciso.feature, backend/tests/unit/api/test_auth_routes_coverage.py::test_refresh_inactive_account_returns_401, backend/tests/unit/api/test_auth_routes_coverage.py::test_refresh_missing_membership_returns_401, backend/tests/unit/api/test_auth_routes_coverage.py::test_ws_token_removed_member_denied -->
 
+## Token-claim contract (FAR-3097)
+
+`is_system_admin` is sourced from the live account row at every access-token
+mint (password login, demo login, SSO, password change and refresh rotation), and
+a refresh token never carries the claim. Token rotation re-reads the live row and
+stamps the privilege onto the rotated access token only. The full contract lives
+in `auth/jwt-auth.md` (§ Token-claim contract).
+
+SSO account linking refuses to bind an identity to an existing privileged
+account (`is_system_admin` or `is_break_glass`) unless that account already
+carries the matching `sso_subject` (an explicit pre-link); otherwise the link
+fails closed and the account must use its local password. This closes the
+in-product path where an org admin (`sso.manage`) points a provider at an IdP
+they control and asserts the system admin's email
+(`backend/src/farna/auth/sso.py` `_upsert_sso_identity`).
+
 ## QA History
+- 2026-12-10: **FAR-3097 token-mint sweep** - documented the access/refresh
+  `is_system_admin` contract; password change and SSO now mint from the live
+  account row, and refresh tokens carry no privilege. Added the SSO
+  privileged-account link guard: an existing system-admin or break-glass account
+  may only be SSO-linked when pre-linked to the incoming `sso_subject`.
 - 2026-12-02: **Improve Architecture product-map walk**: bound the ten ticked
   auth behaviours that carried `tests: none` to the proving tests that already
   exercise them - demo auto-login's short TTL / no-refresh-token / stealth-404
