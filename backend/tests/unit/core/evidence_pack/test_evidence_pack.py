@@ -267,6 +267,32 @@ class TestChainReverification:
         assert chain["gaps"] == 0
         assert chain["head_hash"] == recompute_chain(_make_events(), ORG)["head_hash"]
 
+    def test_gapped_run_chain_can_leave_its_first_event_unlinked(self) -> None:
+        """A gap severs hash inheritance, so mutating the unlinked first event
+        need not change the run-chain summary (FAR-3141 documents this limit).
+
+        The linkage check is not a per-event tamper proof: the pack's tamper
+        defence is the signed manifest's per-file SHA-256. This test pins the
+        limitation so a code change that links the first event across a gap must
+        update the documentation.
+        """
+        full = _make_events()
+        gapped = [full[0], dict(full[1])]
+        # Sever inheritance between the two included events: the second's
+        # recorded predecessor is a different run's event, so the walk crosses a
+        # gap and the first event's derived hash no longer feeds the second.
+        gapped[1]["previous_hash"] = "f" * 64
+
+        before = recompute_chain(gapped, ORG, scope="run")
+        gapped[0]["payload_json"] = {"tampered": True}
+        after = recompute_chain(gapped, ORG, scope="run")
+
+        assert before["gaps"] == 1
+        assert after["valid"] is True
+        assert after["event_count"] == before["event_count"]
+        assert after["gaps"] == before["gaps"]
+        assert after["head_hash"] == before["head_hash"]
+
     def test_org_scope_still_flags_a_broken_link_in_a_run_scope_pack(self) -> None:
         """The strict gapless check is preserved for org-scoped packs."""
         events = _make_events()
