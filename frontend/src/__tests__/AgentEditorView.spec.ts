@@ -444,6 +444,27 @@ describe('AgentEditorView', () => {
     wrapper.unmount()
   })
 
+  it('rejects a non-UUID template id on the edit route with a field error and no PATCH', async () => {
+    route.name = 'agent-edit'
+    route.params = { id: 'agent-1' }
+    seedEditAgentWith()
+    const i18n = createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': enUS } })
+
+    const wrapper = mountEdit()
+    await vi.waitFor(() => expect(wrapper.find('form').exists()).toBe(true))
+
+    // The edit form loads with a null template id; a name is still not a UUID.
+    await wrapper.find('[data-testid="agent-editor-template-id"]').setValue('opencode')
+    await wrapper.find('form').trigger('submit.prevent')
+    await nextTick()
+
+    expect(apiPATCH).not.toHaveBeenCalled()
+    const fieldError = wrapper.find('#agent-editor-template-id-error')
+    expect(fieldError.exists()).toBe(true)
+    expect(fieldError.text()).toBe(i18n.global.t('views.AgentEditorView.template_id_invalid'))
+    wrapper.unmount()
+  })
+
   it('surfaces a create failure and does not navigate away', async () => {
     apiPOST.mockResolvedValue({ data: undefined, error: { detail: 'name already taken' } })
 

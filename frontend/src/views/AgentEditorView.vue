@@ -453,15 +453,13 @@ function templateIdError(raw: string): string {
 
 /**
  * Trim the template id: empty means "no template" (inline agent) and is sent
- * unchanged as null. A non-empty value must be a UUID — validation surfaces via
- * ``fieldErrors.template_id`` before submit, and this guard fails loud rather
- * than silently nulling a rejected value if submit is ever reached without it.
+ * unchanged as null. UUID validation is the single ``fieldErrors.template_id``
+ * check, which blocks submit before either save path runs, so a non-empty value
+ * reaching here has already passed; return it trimmed.
  */
 function normalizeTemplateId(raw: string): string | null {
   const value = raw.trim()
-  if (value.length === 0) return null
-  if (!UUID_RE.test(value)) throw new Error(t('views.AgentEditorView.template_id_invalid'))
-  return value
+  return value.length > 0 ? value : null
 }
 
 function backToPipelines(): void {
