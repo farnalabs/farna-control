@@ -378,6 +378,15 @@ Until `pin-release-docs` lands, a GA release still gets its tag, its GitHub Rele
 
 The repository enforces build provenance with `gh attestation verify`, fail-closed, before any release artifact is installed (`native-release-smoke.yml`). cosign/Sigstore is explicitly **out of scope**: no consumer in the repo verifies a cosign signature or bundle, and `gh attestation verify` needs neither, so a cosign producer would be a second, unreferenced signing path.
 
+## Automated channel publications validate in the same run
+
+A push or a release made with `GITHUB_TOKEN` creates no run for any other workflow. So a workflow that publishes a distribution channel with `GITHUB_TOKEN` must either run its validation in that same run, or explicitly dispatch its validator. Otherwise nothing is ever scheduled to check the publication, and a broken channel can sit unvalidated indefinitely.
+
+Two reference shapes do this:
+
+- `.github/workflows/apt-repo.yml` runs on `release` and on `workflow_dispatch`. Its `verify` job installs the repository from scratch on ubuntu 22.04, ubuntu 24.04 and debian 12 in the same run, after `deploy`, and `release-unified.yml`'s `dispatch-apt-repo` job dispatches it once `publish-release` succeeds. `macos-staple-retry.yml` carries the same `dispatch-apt-repo` job for the held-publication path (its cron runs with `publish_release=false`, so it never re-dispatches apt). In both, if the dispatch cannot be issued after its retries it fails the run, because `apt-repo.yml` has no scheduled backstop: the release stays published, but a silent failure would leave the apt index stale until someone reruns it by hand.
+- The `farnalabs/homebrew-tap` repository's `bump-cask.yml` commits the cask bump with the workflow token and then dispatches its own `validate.yml` against `main` for the new head, which is why `validate.yml` declares `workflow_dispatch`.
+
 ## Running a release
 
 ```bash
