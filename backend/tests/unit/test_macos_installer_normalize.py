@@ -3888,10 +3888,11 @@ def test_macos_installer_opens_the_ui_after_readiness_and_can_opt_out() -> None:
 
 
 def test_macos_installer_tells_the_operator_to_create_the_first_admin_in_the_browser() -> None:
-    """FAR-3037/FAR-3038: browser first-admin, CLI users add kept as the fallback."""
+    """FAR-3037/FAR-3038/FAR-3083: browser first-admin at /setup, CLI users add as the fallback."""
     installer = (REPO_ROOT / "scripts" / "macos" / "install.sh").read_text(encoding="utf-8")
 
-    assert "create the first admin there" in installer
+    assert "it shows the first-run setup screen at /setup" in installer
+    assert "where you create the" in installer
     assert '"%s" users add you@example.com --admin --data-dir "%s"' in installer
 
 

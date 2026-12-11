@@ -50,7 +50,7 @@ export function getProblemTypeLabel(type: string): string {
 }
 
 /** RFC 9457 problem type the backend emits for an entitlement refusal. */
-const FEATURE_REQUIRED_TYPE = 'urn:problem:modulo:feature_required'
+export const FEATURE_REQUIRED_TYPE = 'urn:problem:modulo:feature_required'
 
 /**
  * A 402 ``feature_required`` means the request was refused for entitlement
