@@ -153,6 +153,18 @@ describe('AgentEditorView', () => {
     apiPATCH.mockResolvedValue({ data: {}, error: undefined })
   }
 
+  /** Fill the create form's required fields, leaving the template id untouched. */
+  async function fillRequiredCreate(wrapper: ReturnType<typeof mountEdit>) {
+    await wrapper.find('[data-testid="agent-editor-name"]').setValue('Agent')
+    await wrapper.find('[data-testid="agent-editor-description"]').setValue('Desc')
+    await wrapper.find('[data-testid="agent-editor-prompt"]').setValue('Prompt')
+    const selects = wrapper.findAllComponents(AppSelect)
+    await selects[0].vm.$emit('update:modelValue', 'mb-1')
+    await selects[1].vm.$emit('update:modelValue', 'schema-1')
+    await selects[2].vm.$emit('update:modelValue', 'schema-1')
+    await nextTick()
+  }
+
   it('renders the create form with the prompt placeholder compiled as literal text', async () => {
     const wrapper = mountEdit()
     await flushPromises()
@@ -313,7 +325,7 @@ describe('AgentEditorView', () => {
     await wrapper.find('[data-testid="agent-editor-name"]').setValue('  My Agent  ')
     await wrapper.find('[data-testid="agent-editor-description"]').setValue('  Reviews diffs.  ')
     await wrapper.find('[data-testid="agent-editor-prompt"]').setValue('You are reviewing the following diff: {{ diff }}')
-    await wrapper.find('[data-testid="agent-editor-template-id"]').setValue('  tmpl-x  ')
+    await wrapper.find('[data-testid="agent-editor-template-id"]').setValue('  123e4567-e89b-12d3-a456-426614174000  ')
     await wrapper.find('[data-testid="agent-editor-capabilities"]').setValue('docker, network docker   gpu')
     await wrapper.find('[data-testid="agent-editor-commands"]').setValue('echo one\n\n  echo two  \n')
     await wrapper.find('[data-testid="agent-editor-executable"]').setValue(false)
@@ -339,7 +351,7 @@ describe('AgentEditorView', () => {
       model_backend_id: 'mb-1',
       prompt_always_visible: false,
       required_environment_capabilities: ['docker', 'network', 'gpu'],
-      template_id: 'tmpl-x',
+      template_id: '123e4567-e89b-12d3-a456-426614174000',
       agent_commands: ['echo one', 'echo two'],
     })
     expect(routerMock.replace).toHaveBeenCalledWith({
@@ -374,6 +386,61 @@ describe('AgentEditorView', () => {
     expect(body.required_environment_capabilities).toEqual([])
     expect(body.agent_commands).toBeNull()
     expect(body.is_executable).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('submits a blank template id as null and never shows a template error', async () => {
+    apiPOST.mockResolvedValue({ data: { id: 'agent-11' }, error: undefined })
+
+    const wrapper = mountEdit()
+    await vi.waitFor(() => expect(wrapper.find('form').exists()).toBe(true))
+
+    await fillRequiredCreate(wrapper)
+    // The template id is deliberately left blank: it means "no template".
+    await wrapper.find('form').trigger('submit.prevent')
+    await vi.waitFor(() => expect(apiPOST).toHaveBeenCalledTimes(1))
+
+    expect(apiPOST.mock.calls[0][1].body.template_id).toBeNull()
+    expect(wrapper.find('#agent-editor-template-id-error').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('submits a valid UUID template id, trimmed', async () => {
+    apiPOST.mockResolvedValue({ data: { id: 'agent-12' }, error: undefined })
+
+    const wrapper = mountEdit()
+    await vi.waitFor(() => expect(wrapper.find('form').exists()).toBe(true))
+
+    await fillRequiredCreate(wrapper)
+    await wrapper
+      .find('[data-testid="agent-editor-template-id"]')
+      .setValue('  123e4567-e89b-12d3-a456-426614174000  ')
+    await wrapper.find('form').trigger('submit.prevent')
+    await vi.waitFor(() => expect(apiPOST).toHaveBeenCalledTimes(1))
+
+    expect(apiPOST.mock.calls[0][1].body.template_id).toBe('123e4567-e89b-12d3-a456-426614174000')
+    expect(wrapper.find('#agent-editor-template-id-error').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('rejects a non-UUID template id with a field error and does not submit', async () => {
+    const i18n = createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': enUS } })
+    const wrapper = mountEdit()
+    await vi.waitFor(() => expect(wrapper.find('form').exists()).toBe(true))
+
+    await fillRequiredCreate(wrapper)
+    // A name is not a template id: the API types template_id as a UUID FK.
+    await wrapper.find('[data-testid="agent-editor-template-id"]').setValue('opencode')
+    await wrapper.find('form').trigger('submit.prevent')
+    await nextTick()
+
+    expect(apiPOST).not.toHaveBeenCalled()
+    const fieldError = wrapper.find('#agent-editor-template-id-error')
+    expect(fieldError.exists()).toBe(true)
+    expect(fieldError.text()).toBe(i18n.global.t('views.AgentEditorView.template_id_invalid'))
+    expect(wrapper.find('[data-testid="agent-editor-submit-error"]').text()).toContain(
+      i18n.global.t('views.AgentEditorView.validation_failed'),
+    )
     wrapper.unmount()
   })
 
