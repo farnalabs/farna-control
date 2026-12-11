@@ -262,6 +262,29 @@ async def test_cancelled_error_during_append_propagates() -> None:
         await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
 
 
+async def test_cancelled_error_in_run_scoped_evidence_propagates() -> None:
+    """Cancellation of the RUN-SCOPED evidence append is never swallowed.
+
+    The legacy gate-level ``hitl.review_expired`` append succeeds; the
+    run-scoped ``hitl.gate_decided`` append is then cancelled mid-tick. The
+    best-effort wrapper re-raises instead of logging it as an audit failure, so
+    a torn-down tick is not recorded as "nothing was written".
+    """
+    factory = _factory([_undecided_gate()])
+
+    with (
+        patch("farna.db.background.set_rls_org", new=AsyncMock()),
+        patch("farna.db.background.set_rls_execution_context", new=AsyncMock()),
+        patch.object(
+            review_expiry,
+            "append_background_audit_event",
+            AsyncMock(side_effect=[True, asyncio.CancelledError]),
+        ),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
+
+
 async def test_append_returning_false_is_not_counted() -> None:
     """Both appends are attempted; a fail-open append records nothing."""
     factory = _factory([_undecided_gate()])

@@ -10,6 +10,7 @@ row's ``decision`` and the terminal ``outcome``.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -68,7 +69,7 @@ def _evidence_calls(mock_audit: AsyncMock) -> list:
     return [c for c in mock_audit.await_args_list if c.kwargs["event_type"] == RUN_EVIDENCE_EVENT_TYPE]
 
 
-def _resolver_session(*, result_value: Any = None, raise_error: Exception | None = None) -> tuple[MagicMock, dict[str, Any]]:
+def _resolver_session(*, result_value: Any = None, raise_error: BaseException | None = None) -> tuple[MagicMock, dict[str, Any]]:
     """A session whose ``execute`` drives the REAL ``resolve_actor_display_name``."""
     session = MagicMock()
     nested_cm = MagicMock()
@@ -271,6 +272,18 @@ async def test_resolve_actor_display_name_swallows_a_lookup_failure() -> None:
     """FIX 9: the savepoint-wrapped lookup returns None instead of raising."""
     session, _captured = _resolver_session(raise_error=RuntimeError("db down"))
     assert await resolve_actor_display_name(session, _ACTOR) is None
+
+
+async def test_resolve_actor_display_name_propagates_cancellation() -> None:
+    """Cancellation is never swallowed as a best-effort lookup failure.
+
+    The lookup is best-effort for ordinary failures, but ``CancelledError``
+    must tear the tick down rather than yielding a null display name and
+    letting the decision continue.
+    """
+    session, _captured = _resolver_session(raise_error=asyncio.CancelledError)
+    with pytest.raises(asyncio.CancelledError):
+        await resolve_actor_display_name(session, _ACTOR)
 
 
 async def test_resolve_actor_display_name_returns_none_without_an_account() -> None:
