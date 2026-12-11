@@ -1182,7 +1182,11 @@ jobs:
     #     workflow is declared in .github/pipeline-heartbeat.json. A PR adding
     #     a scheduled workflow is green on PR CI because affected-test
     #     selection never links a workflow file to that unit test; it failed
-    #     the train on coexistence-rehearsal.yml.
+    #     the train on coexistence-rehearsal.yml. The whole network-free file
+    #     runs (no ``-k`` subset): when only the checker changes,
+    #     ``run_affected_tests`` selects nothing and a ``-k manifest`` subset
+    #     would silently drop the checker decision tests and the
+    #     window-cadence band, letting those regress only on the train.
     # The integration and full unit suites stay train-only deliberately.
     name: Workflow and baseline contract
     needs: [current-head-gate, changes]
@@ -1221,7 +1225,7 @@ jobs:
         if: needs.changes.outputs.workflow_contract == 'true'
         working-directory: backend
         shell: bash
-        run: uv run --no-build --no-sync pytest tests/unit/scripts/test_check_pipeline_heartbeat.py --tb=short --timeout=120 -k "manifest" -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
+        run: uv run --no-build --no-sync pytest tests/unit/scripts/test_check_pipeline_heartbeat.py --tb=short --timeout=120 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
 
   contract-roundtrip:
     # FAR-2702: call a small, explicit sample of GET routes through the ASGI app
