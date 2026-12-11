@@ -256,6 +256,11 @@ _CASES: dict[str, tuple[str, str, str]] = {
         "sonar.coverage.exclusions=tests/**,docs/**,scripts/**\n",
         "sonar.coverage.exclusions=tests/**\n",
     ),
+    "sonar-issue-baseline": (
+        '{"bug": 0, "vulnerability": 0, "code_smell": 1}\n',
+        '{"bug": 0, "vulnerability": 0, "code_smell": 2}\n',
+        '{"bug": 0, "vulnerability": 0, "code_smell": 0}\n',
+    ),
     "complexity-budget": (
         '{"frontend/src/a.vue": {"lines": 1400}}\n',
         '{"frontend/src/a.vue": {"lines": 1500}}\n',
@@ -367,6 +372,47 @@ def test_mypy_unclassified_option_change_fails_closed():
 
     with pytest.raises(mod.RatchetError, match="no known polarity"):
         ratchet.loosenings(base, current)
+
+
+# ---------------------------------------------------------------------------
+# Sonar issue baseline (FAR-3080): a raised count is a loosening
+# ---------------------------------------------------------------------------
+def test_sonar_issue_baseline_raised_count_is_a_loosening():
+    ratchet = _ratchet("sonar-issue-baseline")
+    base = ratchet.parse('{"bug": 0, "vulnerability": 0, "code_smell": 1}\n', source="base")
+    current = ratchet.parse('{"bug": 0, "vulnerability": 0, "code_smell": 2}\n', source="current")
+
+    findings = ratchet.loosenings(base, current)
+
+    assert findings
+    assert "code_smell" in findings[0]
+    assert "1" in findings[0]
+    assert "2" in findings[0]
+
+
+def test_sonar_issue_baseline_lowered_count_is_a_tightening():
+    ratchet = _ratchet("sonar-issue-baseline")
+    base = ratchet.parse('{"bug": 1, "vulnerability": 0, "code_smell": 3}\n', source="base")
+    current = ratchet.parse('{"bug": 0, "vulnerability": 0, "code_smell": 2}\n', source="current")
+
+    assert not ratchet.loosenings(base, current)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"bug": "0", "vulnerability": 0, "code_smell": 0}\n',
+        '{"bug": 0, "vulnerability": 0, "code_smell": -1}\n',
+        '{"bug": 0, "vulnerability": 0, "code_smell": true}\n',
+        '{"bug": 0, "vulnerability": 0}\n',
+        '{"bug": 0, "vulnerability": 0, "code_smell": 0, "extra": 0}\n',
+        "not json\n",
+        "[]\n",
+    ],
+)
+def test_sonar_issue_baseline_malformed_fails_closed(text):
+    with pytest.raises(mod.RatchetError):
+        mod._parse_sonar_issue_baseline(text, source="t")
 
 
 # ---------------------------------------------------------------------------
@@ -504,6 +550,7 @@ _RATCHET_FIXTURES: dict[str, str] = {
     ".trivyignore": "# header\n",
     ".semgrepignore": "node_modules/\n",
     "sonar-project.properties": "sonar.coverage.exclusions=tests/**\n",
+    "sonar-issue-baseline.json": '{"bug": 0, "vulnerability": 0, "code_smell": 0}\n',
     "frontend/complexity-budget.json": '{"frontend/src/a.vue": {"lines": 1400}}\n',
     READ_CREDENTIAL_ALLOWLIST: _READ_CREDENTIAL_BASE,
     f"{ARCH}/transport_policy_baseline.json": _TRANSPORT_BASE,
@@ -953,6 +1000,19 @@ def test_end_to_end_all_ratchets_flags_a_loosened_ratchet_by_name(tmp_path):
     assert proc.returncode == 1, proc.stderr
     assert "[vulture-confidence]" in proc.stderr
     assert "RAISED" in proc.stderr
+
+
+def test_end_to_end_sonar_issue_baseline_raise_fails_naming_it(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _write_file(repo, "sonar-issue-baseline.json", '{"bug": 0, "vulnerability": 0, "code_smell": 1}\n')
+    _commit_all(repo, "raise the tolerated Sonar code-smell baseline")
+
+    proc = _run_script(repo, "--base", "HEAD^")
+
+    assert proc.returncode == 1, proc.stderr
+    assert "[sonar-issue-baseline]" in proc.stderr
+    assert "code_smell" in proc.stderr
+    assert "raised from 0 to 1" in proc.stderr
 
 
 def test_end_to_end_all_ratchets_missing_file_fails_closed_naming_it(tmp_path):

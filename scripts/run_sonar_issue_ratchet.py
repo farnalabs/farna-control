@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ratchet the TOTAL unresolved SonarCloud issue count per type (FAR-3080).
+"""Ratchet unresolved SonarCloud issue counts per type (FAR-3080).
 
 The PR-tier blocking gate (``.github/workflows/ci.yml``) fails a PR that
 introduces a new BUG, a new VULNERABILITY, or a new BLOCKER/CRITICAL code
@@ -7,16 +7,25 @@ smell. It deliberately does NOT stop MINOR/MAJOR code smells, so those can
 accumulate silently, one small smell per PR, with no single PR ever looking
 responsible.
 
-This ratchet closes that gap: the total unresolved issue count per type may
-never exceed the committed ``sonar-issue-baseline.json``. When it does, the
-PR fails and names the type and both numbers.
+This ratchet closes that gap. The committed ``sonar-issue-baseline.json``
+records the tolerated unresolved-issue count per type, and the script fails
+when the current count EXCEEDS it, naming the type and both numbers.
 
-The remedy is to fix the issue, or - for an intentional or known false
-positive - add a NARROW scoped ``sonar.issue.ignore`` entry (rule +
-resource only) to the analysis configs. The baseline is a shrink-only
-ratchet: never raise it to get green. ``--write`` exists for a human/agent to
-re-baseline deliberately (for example after a legitimate large cleanup), and
-CI never passes it.
+Scope is chosen by ``--pull-request``:
+
+* With ``--pull-request <n>`` (the wired CI usage in
+  ``.github/workflows/ci.yml``) the counts are scoped to that pull request's
+  analysis, so this is a NEW-CODE gate: the PR's changed code may introduce
+  zero unresolved issues above the baseline. This is what stops one small
+  MINOR/MAJOR smell slipping in per PR.
+* Without it the counts are the project/branch total, for a caller that wants
+  a whole-project ratchet.
+
+The baseline is shrink-only in BOTH modes: never raise it to get green. Fix
+the issue, or - for an intentional or known false positive - add a NARROW
+scoped ``sonar.issue.ignore`` entry (rule + resource only) to the analysis
+configs. ``--write`` exists for a human/agent to re-baseline deliberately (for
+example after a legitimate large cleanup), and CI never passes it.
 
 Usage::
 
@@ -49,7 +58,7 @@ REQUEST_TIMEOUT_SECONDS = 30
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     """Parse the command line. Kept separate so tests can call it directly."""
-    parser = argparse.ArgumentParser(description=("Fail when the total unresolved SonarCloud issue count per type exceeds sonar-issue-baseline.json."))
+    parser = argparse.ArgumentParser(description=("Fail when the unresolved SonarCloud issue count per type exceeds sonar-issue-baseline.json (PR-scoped new-code gate with --pull-request)."))
     parser.add_argument("--project", default="farnalabs_farna-control")
     parser.add_argument("--org", default="farnalabs")
     parser.add_argument("--host", default="https://sonarcloud.io")

@@ -1,18 +1,24 @@
 """Unit tests for scripts/run_sonar_issue_ratchet.py (FAR-3080).
 
-Only the pure comparison and the CLI wiring are exercised: the SonarCloud
-fetch is monkeypatched, so no test touches the network.
+The SonarCloud HTTP fetch is exercised with a monkeypatched ``urlopen`` (so no
+test touches the network) and the dated comparison and CLI wiring are covered.
+The committed ``ci.yml`` ratchet step is pinned by a workflow-contract test so
+the wiring cannot silently drift from the script's documented contract.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import sys
+import urllib.error
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
+from typing import Self
 
 import pytest
+import yaml
 
 for parent in Path(__file__).resolve().parents:
     script_path = parent / "scripts" / "run_sonar_issue_ratchet.py"
@@ -130,3 +136,123 @@ def test_write_mode_persists_fetched_totals(
     assert exit_code == 0
     written = json.loads(baseline_path.read_text(encoding="utf-8"))
     assert written == {"bug": 3, "vulnerability": 1, "code_smell": 7}
+
+
+# ---------------------------------------------------------------------------
+# fetch_total: Basic auth, retry loop, fail-closed non-integer / transport error
+# ---------------------------------------------------------------------------
+class _FakeResponse:
+    """A minimal ``urlopen`` context manager returning a URL-decoded payload."""
+
+    def __init__(self, total: object, status: int = 200) -> None:
+        self.status = status
+        self._total = total
+
+    def read(self) -> bytes:
+        return json.dumps({"total": self._total}).encode("utf-8")
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc: object) -> bool:
+        return False
+
+
+def _sequence_urlopen(
+    monkeypatch: pytest.MonkeyPatch,
+    behaviours: list[object],
+) -> list[object]:
+    """Patch ``urlopen`` to yield ``behaviours`` in order, recording each request."""
+    calls: list[object] = []
+    queue = list(behaviours)
+
+    def _fake_urlopen(request: object, timeout: float | None = None) -> object:
+        calls.append(request)
+        behaviour = queue.pop(0)
+        if isinstance(behaviour, BaseException):
+            raise behaviour
+        return behaviour
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", _fake_urlopen)
+    monkeypatch.setattr(mod.time, "sleep", lambda _seconds: None)
+    return calls
+
+
+def test_fetch_total_returns_the_total_and_sends_basic_auth(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _sequence_urlopen(monkeypatch, [_FakeResponse(7)])
+
+    total = mod.fetch_total(host="https://sonarcloud.io", org="farnalabs", project="p", issue_type="CODE_SMELL", token="tok", retries=2, retry_delay=0)
+
+    assert total == 7
+    assert len(calls) == 1
+    expected = "Basic " + base64.b64encode(b"tok:").decode()
+    assert calls[0].headers["Authorization"] == expected
+
+
+def test_fetch_total_scopes_the_url_to_a_pull_request_when_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    scoped = _sequence_urlopen(monkeypatch, [_FakeResponse(0)])
+    mod.fetch_total(host="https://sonarcloud.io", org="o", project="p", issue_type="BUG", token="t", pull_request=1234, retries=1, retry_delay=0)
+    assert "pullRequest=1234" in scoped[0].full_url
+
+    unscoped = _sequence_urlopen(monkeypatch, [_FakeResponse(0)])
+    mod.fetch_total(host="https://sonarcloud.io", org="o", project="p", issue_type="BUG", token="t", retries=1, retry_delay=0)
+    assert "pullRequest=" not in unscoped[0].full_url
+
+
+def test_fetch_total_retries_after_a_non_integer_total_then_succeeds(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _sequence_urlopen(monkeypatch, [_FakeResponse("7"), _FakeResponse(3)])
+
+    total = mod.fetch_total(host="https://sonarcloud.io", org="o", project="p", issue_type="BUG", token="t", retries=3, retry_delay=0)
+
+    assert total == 3
+    assert len(calls) == 2
+
+
+def test_fetch_total_retries_after_an_http_error_then_succeeds(monkeypatch: pytest.MonkeyPatch) -> None:
+    error = urllib.error.HTTPError("https://sonarcloud.io", 503, "busy", None, None)
+    calls = _sequence_urlopen(monkeypatch, [error, _FakeResponse(1)])
+
+    total = mod.fetch_total(host="https://sonarcloud.io", org="o", project="p", issue_type="BUG", token="t", retries=3, retry_delay=0)
+
+    assert total == 1
+    assert len(calls) == 2
+
+
+def test_fetch_total_raises_after_exhausted_retries_on_a_non_integer_total(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _sequence_urlopen(monkeypatch, [_FakeResponse(None), _FakeResponse(None)])
+
+    with pytest.raises(RuntimeError, match="2 attempt"):
+        mod.fetch_total(host="https://sonarcloud.io", org="o", project="p", issue_type="BUG", token="t", retries=2, retry_delay=0)
+
+    assert len(calls) == 2
+
+
+def test_fetch_total_raises_after_exhausted_retries_on_a_transport_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _sequence_urlopen(monkeypatch, [urllib.error.URLError("boom"), urllib.error.URLError("boom"), urllib.error.URLError("boom")])
+
+    with pytest.raises(RuntimeError, match="3 attempt"):
+        mod.fetch_total(host="https://sonarcloud.io", org="o", project="p", issue_type="BUG", token="t", retries=3, retry_delay=0)
+
+    assert len(calls) == 3
+
+
+# ---------------------------------------------------------------------------
+# ci.yml workflow contract: the ratchet step is wired + preflight-gated
+# ---------------------------------------------------------------------------
+def _ci_workflow() -> dict:
+    return yaml.safe_load((script_path.parent.parent / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+
+
+def test_ci_wires_the_ratchet_step_into_the_sonarcloud_job() -> None:
+    steps = _ci_workflow()["jobs"]["sonarcloud"]["steps"]
+    matching = [step for step in steps if "run_sonar_issue_ratchet.py" in (step.get("run") or "")]
+
+    assert len(matching) == 1, f"expected exactly one ratchet step in the sonarcloud job, found {len(matching)}"
+    step = matching[0]
+    assert step.get("if") == "steps.preflight.outputs.run == 'true'", "the ratchet step must be skipped wherever the SonarCloud preflight skips (fork / withheld secret)"
+    env = step.get("env") or {}
+    assert env.get("SONAR_TOKEN") == "${{ secrets.SONAR_TOKEN }}"
+    run = step.get("run") or ""
+    assert "scripts/run_sonar_issue_ratchet.py" in run
+    assert "--pull-request" in run
+    assert "PR_NUMBER" in run

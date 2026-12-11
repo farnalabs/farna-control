@@ -1459,13 +1459,15 @@ jobs:
             exit 1
           fi
           echo "No blocking SonarCloud issues on PR ${PR_NUMBER}."
-      - name: Ratchet on total unresolved SonarCloud issues (PR)
+      - name: Ratchet on new unresolved SonarCloud issues (PR, new code)
         # The blocking gate above stops new bugs/vulns and blocker/critical
-        # smells. This ratchet stops MINOR/MAJOR code smells accumulating
-        # silently: the total unresolved count per type may never exceed the
-        # committed sonar-issue-baseline.json. Fix the issue, or add a narrow
-        # scoped sonar.issue.ignore for an intentional/known false positive;
-        # never raise the baseline to get green.
+        # smells. This new-code ratchet stops MINOR/MAJOR code smells
+        # accumulating silently: the PR's own analysis may not exceed the
+        # committed sonar-issue-baseline.json per type (a PR-scoped query, so
+        # it measures the PR's changed code, not the project total). Fix the
+        # issue, or add a narrow scoped sonar.issue.ignore for an
+        # intentional/known false positive; never raise the baseline to get
+        # green.
         if: steps.preflight.outputs.run == 'true'
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
