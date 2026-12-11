@@ -150,6 +150,9 @@ jobs:
     #   renovate           - renovate.json itself changed, so the Renovate
     #                        config validator has a config to check. Matched on
     #                        the exact repo-root filename.
+    #   workflow_contract  - a workflow file, the pipeline-heartbeat manifest,
+    #                        or its checker changed, so the scheduled-workflow
+    #                        manifest test has something to validate.
     #
     # Every output is "true" for every event except pull_request (workflow
     # dispatch, merge-queue dispatches, release dispatches ALWAYS run
@@ -170,6 +173,7 @@ jobs:
       backend: ${{ steps.detect.outputs.backend }}
       e2e_route_methods: ${{ steps.detect.outputs.e2e_route_methods }}
       renovate: ${{ steps.detect.outputs.renovate }}
+      workflow_contract: ${{ steps.detect.outputs.workflow_contract }}
     steps:
       - name: Detect changed paths
         id: detect
@@ -186,6 +190,7 @@ jobs:
               echo "backend=true"
               echo "e2e_route_methods=true"
               echo "renovate=true"
+              echo "workflow_contract=true"
             } >> "$GITHUB_OUTPUT"
           }
           if [ "$EVENT_NAME" != "pull_request" ]; then
@@ -209,6 +214,7 @@ jobs:
           echo "Changed files (${COUNT}):"
           printf '%s\n' "$FILES" | sort -u | sed 's/^/  /'
           FRONTEND=false; BACKEND=true; E2E_ROUTE_METHODS=false; RENOVATE=false
+          WORKFLOW_CONTRACT=false
           if printf '%s\n' "$FILES" | grep -qE '^(frontend/|\.github/workflows/ci\.yml$)'; then
             FRONTEND=true
           fi
@@ -217,6 +223,9 @@ jobs:
           fi
           if printf '%s\n' "$FILES" | grep -qxE 'renovate\.json'; then
             RENOVATE=true
+          fi
+          if printf '%s\n' "$FILES" | grep -qE '^(\.github/workflows/|\.github/pipeline-heartbeat\.json$|\.github/scripts/check_pipeline_heartbeat\.py$)'; then
+            WORKFLOW_CONTRACT=true
           fi
           # backend: false only when everything is under frontend/ or docs.
           NON_BACKEND_FREE=$(printf '%s\n' "$FILES" | awk 'NF && !/^frontend\// && !/\.mdx?$/ && (/^docs\/api\/examples\// || !/^docs\//)' | wc -l)
@@ -228,8 +237,9 @@ jobs:
             echo "backend=${BACKEND}"
             echo "e2e_route_methods=${E2E_ROUTE_METHODS}"
             echo "renovate=${RENOVATE}"
+            echo "workflow_contract=${WORKFLOW_CONTRACT}"
           } >> "$GITHUB_OUTPUT"
-          echo "frontend=${FRONTEND} backend=${BACKEND} e2e_route_methods=${E2E_ROUTE_METHODS} renovate=${RENOVATE}"
+          echo "frontend=${FRONTEND} backend=${BACKEND} e2e_route_methods=${E2E_ROUTE_METHODS} renovate=${RENOVATE} workflow_contract=${WORKFLOW_CONTRACT}"
 
   renovate-config:
     name: Validate Renovate configuration
@@ -1152,6 +1162,71 @@ jobs:
           FARNA_STRICT_TRANSPORT_REPORT: ${{ runner.temp }}/transport-strict-report.jsonl
         run: uv run --no-sync pytest tests/architecture/test_transport_policy.py -q --tb=short --timeout=300 -W "error::pytest.PytestUnraisableExceptionWarning" -W "error::ResourceWarning" --disable-warnings
 
+  workflow-contract:
+    # These two gates are static and cost seconds: neither runs a test suite of
+    # substance, loads a database or reads a coverage report. Running them on
+    # the PR is what stops them failing the train 40-70 minutes later and
+    # landing nothing.
+    #   * scripts/run_check_ratchet_baseline.py is a shrink-only ratchet guard
+    #     and the ONLY defence against a PR loosening its own baseline. The
+    #     architecture suite compares against the PR's OWN baseline file, so a
+    #     PR that adds an entry (as #4131/FAR-3054 did for
+    #     brand_consistency_baseline.txt) passes the architecture suite and is
+    #     rejected only by this guard, which today runs only in the train. The
+    #     same shape applies to the coverage floors in backend/pyproject.toml
+    #     and .github/scripts/coverage-thresholds.sh, the Sonar coverage
+    #     exclusions, and the transport, contract-roundtrip, mutation,
+    #     complexity, gitleaks, trivy, semgrep, lint and credential baselines.
+    #   * tests/unit/scripts/test_check_pipeline_heartbeat.py's manifest tests
+    #     parse every .github/workflows/*.yml and assert each scheduled
+    #     workflow is declared in .github/pipeline-heartbeat.json. A PR adding
+    #     a scheduled workflow is green on PR CI because affected-test
+    #     selection never links a workflow file to that unit test; it failed
+    #     the train on coexistence-rehearsal.yml. The whole network-free file
+    #     runs (no ``-k`` subset): when only the checker changes,
+    #     ``run_affected_tests`` selects nothing and a ``-k manifest`` subset
+    #     would silently drop the checker decision tests and the
+    #     window-cadence band, letting those regress only on the train.
+    # The integration and full unit suites stay train-only deliberately.
+    name: Workflow and baseline contract
+    needs: [current-head-gate, changes]
+    if: needs.current-head-gate.outputs.current == 'true'
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Sync backend dependencies
+        working-directory: backend
+        run: bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR githubactions:S8541: backend lockfile pins source-archive deps (pytest-bdd, ibm-cos-sdk); --frozen pins exact revisions so builds are deterministic.
+      - name: Ratchet baselines are not loosened (every PR)
+        working-directory: .
+        shell: bash
+        run: |
+          set -euo pipefail
+          # actions/checkout checks out the PR merge commit; its first parent is
+          # the base branch tip (same reasoning as transport-policy above).
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            if git rev-parse -q --verify "HEAD^2" >/dev/null 2>&1; then BASE="HEAD^"; else BASE="origin/$GITHUB_BASE_REF"; fi
+          else
+            BASE="HEAD^"
+          fi
+          git rev-parse --verify --quiet "$BASE" >/dev/null || { echo "::error::cannot resolve the ratchet base ${BASE}; refusing to report a pass"; exit 1; }
+          uv run --no-build --project backend --no-sync python scripts/run_check_ratchet_baseline.py --base "$BASE"
+      - name: Scheduled-workflow manifest declares every schedule
+        if: needs.changes.outputs.workflow_contract == 'true'
+        working-directory: backend
+        shell: bash
+        run: uv run --no-build --no-sync pytest tests/unit/scripts/test_check_pipeline_heartbeat.py --tb=short --timeout=120 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
+
   contract-roundtrip:
     # FAR-2702: call a small, explicit sample of GET routes through the ASGI app
     # against Postgres and check each LIVE response against the OpenAPI schema
@@ -1510,7 +1585,7 @@ jobs:
     # with no `if:`, so it runs - and can fail - on every pull_request and must
     # stay listed here. `sonarcloud` (FAR-2949) is PR-only and CAN fail on a
     # pull_request, so its failure must reach the Branch Fixer and it is listed.
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, sonarcloud, renovate-config]
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, sonarcloud, renovate-config, workflow-contract]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write
@@ -1942,7 +2017,7 @@ jobs:
     # (`github.event_name == 'pull_request' && ...`) never runs on a push or
     # dispatch to main, so it cannot fail there.
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && always()
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, renovate-config]
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, renovate-config, workflow-contract]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write
