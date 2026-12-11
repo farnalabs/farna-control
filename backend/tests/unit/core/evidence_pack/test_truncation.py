@@ -2,9 +2,11 @@
 
 A run-scoped evidence pack is capped, and a long run's NEWEST events carry its
 terminal HITL gate decisions. Retention therefore keeps the newest events and
-always keeps terminal decisions, and the signed manifest states what was dropped
-plus the anchor the retained segment verifies from. These tests pin both the
-retention policy in isolation and its effect on an offline-verified pack.
+retains terminal decisions ahead of filler (subject to the cap: the newest
+pinned decisions are kept if they alone exceed it), and the signed manifest
+states what was dropped plus the anchor the retained segment verifies from.
+These tests pin both the retention policy in isolation and its effect on an
+offline-verified pack.
 """
 
 from __future__ import annotations

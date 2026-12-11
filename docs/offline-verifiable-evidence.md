@@ -111,10 +111,10 @@ assembled/scheduled compliance packs - remains Team-licensed under the
 ### Bounded exports
 
 A run-scoped pack embeds at most 10,000 of the run's events. Over that cap the
-exporter keeps the **newest** events. It also always keeps a terminal HITL gate
-decision (`hitl.gate_decided`) wherever it falls in the stream: pinned decisions
-are retained first, the remaining budget is filled from the newest other events,
-and the cap is never exceeded. If the pinned decisions alone exceed the cap the
+exporter keeps the **newest** events. It also keeps terminal HITL gate decisions
+(`hitl.gate_decided`) wherever they fall in the stream: pinned decisions are
+retained first, the remaining budget is filled from the newest other events, and
+the cap is never exceeded. If the pinned decisions alone exceed the cap the
 newest of them are kept and the older dropped, so a pinned decision is never
 dropped while an older pinned decision, or any unpinned event, is retained. The
 retained events stay in `(created_at, id)` order, and a `scope: "run"` chain
