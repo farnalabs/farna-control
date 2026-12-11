@@ -212,6 +212,24 @@ class _RefreshClaims(NamedTuple):
     client_kind: str
 
 
+class _RefreshAdvanceResult(NamedTuple):
+    """Outcome of re-reading the live account/membership and advancing the family.
+
+    ``is_system_admin`` (FAR-3094) is the LIVE account flag read in the refresh
+    transaction. The refresh route stamps it onto the rotated ACCESS token, so a
+    system admin keeps the claim across refreshes. It is deliberately NOT read
+    from (and not added to) the refresh-token claims: every refresh re-reads the
+    account row, so a revoked flag is lost on the next refresh and a newly
+    granted one is picked up.
+    """
+
+    live_org_role: str | None
+    new_sequence: int
+    theft_detected: bool
+    reuse_replay: bool
+    is_system_admin: bool
+
+
 def get_clock() -> datetime:
     """Application clock for the break-glass early-deny decision.
 
@@ -1152,15 +1170,19 @@ async def _advance_refresh_sequence(
     session: AsyncSession,
     claims: _RefreshClaims,
     settings: Settings,
-) -> tuple[str | None, int, bool, bool]:
+) -> _RefreshAdvanceResult:
     """Re-check live account status + org role (ADR 047), then advance the family.
 
-    Returns (live_org_role, new_sequence, theft_detected, reuse_replay).
+    Returns a :class:`_RefreshAdvanceResult`. The ``is_system_admin`` field is
+    the LIVE account flag (FAR-3094) the caller stamps onto the rotated access
+    token; it is ``False`` on the denied path because the route raises before
+    minting.
     """
     live_org_role: str | None = None
     new_sequence = 0
     theft_detected = False
     reuse_replay = False
+    is_system_admin = False
     account_denied = False
     async with session.begin():
         # FAR-463 defense-in-depth: re-read ACCOUNT.ACTIVE on every refresh.
@@ -1209,6 +1231,10 @@ async def _advance_refresh_sequence(
             # later reactivation cannot resurrect pre-deactivation tokens.
             account_denied = True
         else:
+            # FAR-3094: read the flag from the LIVE account row, not from a
+            # cached refresh-token claim. ``is True`` keeps a row shape that
+            # cannot report the flag fail-closed (never grants the privilege).
+            is_system_admin = getattr(account, "is_system_admin", False) is True
             # ADR 047: check live membership BEFORE advancing the token-family
             # sequence - a removed member's repeated refresh attempts must not
             # keep advancing sequences needlessly. PRE-ORG, pinned to
@@ -1264,24 +1290,36 @@ async def _advance_refresh_sequence(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Account no longer has access to this organisation",
         )
-    return live_org_role, new_sequence, theft_detected, reuse_replay
+    return _RefreshAdvanceResult(
+        live_org_role=live_org_role,
+        new_sequence=new_sequence,
+        theft_detected=theft_detected,
+        reuse_replay=reuse_replay,
+        is_system_admin=is_system_admin,
+    )
 
 
 def _mint_refresh_response(
     claims: _RefreshClaims,
     minted_org_role: object,
     new_sequence: int,
+    is_system_admin: bool,
     settings: Settings,
 ) -> JSONResponse:
     """Build the rotated access+refresh token pair and auth cookies."""
     # FAR-634: rotation propagates the ORIGINAL credential class — a browser
     # family stays browser, a (future) programmatic family stays programmatic.
+    # FAR-3094: the rotated ACCESS token carries the LIVE is_system_admin flag,
+    # re-read from the account row in ``_advance_refresh_sequence``. The rotated
+    # refresh token deliberately does NOT carry it — the privilege is never
+    # granted by the refresh token itself, only re-read on each refresh.
     new_access = create_access_token(
         claims.sub,
         settings.secret_key,
         organisation_id=claims.org_id,
         account_id=claims.account_id,
         org_role=str(minted_org_role),
+        is_system_admin=is_system_admin,
         ttl_minutes=settings.access_token_minutes,
         client_kind=claims.client_kind,
     )
@@ -1341,7 +1379,10 @@ async def refresh(
     bind_audit_org(request, claims.org_id)
 
     try:
-        live_org_role, new_sequence, theft_detected, _reuse_replay = await _advance_refresh_sequence(session, claims, settings)
+        advance_result = await _advance_refresh_sequence(session, claims, settings)
+        live_org_role = advance_result.live_org_role
+        new_sequence = advance_result.new_sequence
+        theft_detected = advance_result.theft_detected
     except IntegrityError:
         _log.exception(_CODE_AUTH_REFRESH)
         raise HTTPException(
@@ -1380,7 +1421,13 @@ async def refresh(
             detail="Refresh token has been revoked due to suspected theft",
         )
     minted_org_role = live_org_role if live_org_role is not None else claims.org_role
-    return _mint_refresh_response(claims, minted_org_role, new_sequence, settings)
+    return _mint_refresh_response(
+        claims,
+        minted_org_role,
+        new_sequence,
+        advance_result.is_system_admin,
+        settings,
+    )
 
 
 # ---------------------------------------------------------------------------

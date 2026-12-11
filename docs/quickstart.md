@@ -119,11 +119,12 @@ The API is now live at `http://localhost:8000`. OpenAPI docs at `http://localhos
 
 A fresh install with no human account sends the browser to `/setup` (or `/setup`
 inside the dev frontend) so the first administrator is created in the UI. That
-screen only works from the machine itself (loopback); this quickstart's
+screen is opt-in: set `FARNA_CONTROL_FIRST_RUN_SETUP=1` and open it from a
+loopback or private LAN address. This quickstart's
 `FARNA_CONTROL_USERS=admin:admin` seed is the equivalent scripted path and is
-what the rest of this guide signs in with. If you remove the seed and reach the
-API through a proxy, create the first admin with
-`farna-control users add <email> --admin` instead.
+what the rest of this guide signs in with. If you leave the flag off, or reach
+the API through a public client or a non-loopback proxy, create the first admin
+with `farna-control users add <email> --admin` instead.
 
 ## 3b. Start the SAQ workers (required for pipeline execution + cron)
 
