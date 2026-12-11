@@ -304,12 +304,13 @@ def _annotation_for(filename: str, lineno: int, cache: dict[str, list[str]]) -> 
 # ---------------------------------------------------------------------------
 # Classification
 # ---------------------------------------------------------------------------
-def _classify_add_column(op: RecordedOp) -> Violation | None:
+def _classify_add_column(op: RecordedOp, created_tables: set[str]) -> Violation | None:
+    table = op.args[0] if op.args and isinstance(op.args[0], str) else op.kwargs.get("table_name")
     column = op.args[1] if len(op.args) > 1 else op.kwargs.get("column")
     if column is None:
         return _unresolved(op, "add_column has no column argument")
     nullable = getattr(column, "nullable", True)
-    if nullable is not True:
+    if nullable is not True and table not in created_tables:
         return Violation(
             path=Path(op.filename).name,
             revision="",
@@ -362,8 +363,9 @@ def _classify_create_index(op: RecordedOp, created_tables: set[str]) -> Violatio
     )
 
 
-def _classify_create_constraint(op: RecordedOp) -> Violation | None:
-    if op.kwargs.get("postgresql_not_valid") is True:
+def _classify_create_constraint(op: RecordedOp, created_tables: set[str]) -> Violation | None:
+    table = op.args[1] if len(op.args) > 1 and isinstance(op.args[1], str) else op.kwargs.get("source_table")
+    if op.kwargs.get("postgresql_not_valid") is True or table in created_tables:
         return None
     return Violation(
         path=Path(op.filename).name,
@@ -447,11 +449,11 @@ def classify_ops(ops: list[RecordedOp], revision: str) -> list[Violation]:
         elif op.name == "bulk_insert":
             result = None  # bounded INSERT rows, additive data
         elif op.name == "add_column":
-            result = _classify_add_column(op)
+            result = _classify_add_column(op, created_tables)
         elif op.name == "create_index":
             result = _classify_create_index(op, created_tables)
         elif op.name in {"create_check_constraint", "create_unique_constraint", "create_foreign_key", "create_exclude_constraint", "create_primary_key"}:
-            result = _classify_create_constraint(op)
+            result = _classify_create_constraint(op, created_tables)
         elif op.name in {"execute", "bind.execute"}:
             result = _classify_execute(op, annotation_cache)
         elif op.name in {"drop_column", "drop_table", "drop_index", "drop_constraint", "drop_sequence", "drop_schema", "rename_table", "rename_schema"}:
