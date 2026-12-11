@@ -34,6 +34,12 @@ requires-python = ">=3.12,<3.15"
 dependencies = [
     # Settings
     "pydantic-settings>=2.14.2",
+    # Imported directly across the codebase (models, schemas, settings) but
+    # supplied transitively by pydantic-settings/fastapi; declared so the
+    # dependency contract is explicit (FAR-3171 deptry gate).
+    "pydantic>=2.14.4",
+    # Loaded by alembic's env.py at migration time.
+    "python-dotenv>=1.2.4",
     # API
     "fastapi>=0.116.2",
     "starlette>=0.48.0",
@@ -53,10 +59,18 @@ dependencies = [
     "langchain-google-genai>=4.2.6",
     "langchain-google-vertexai>=2.0.0",
     "langchain-mistralai>=0.2.0",
+    # Provider SDKs imported directly in model_backends (error classes) and
+    # supplied transitively by langchain-anthropic/openai and langchain-aws.
+    "anthropic>=2.17.0",
+    "openai>=3.65.0",
+    "boto3>=1.44.19",
     # Database
     "sqlalchemy[asyncio]>=2.0.30",
     "alembic>=1.16.0",
     "asyncpg>=0.29.0",
+    # psycopg (sync API) is imported directly by the backup/restore, plain-dump
+    # and launcher code paths; psycopg-binary only supplies the compiled libpq.
+    "psycopg>=3.3.9",
     "aiosqlite>=0.20.0",
     # HTTP client (GitHub connector)
     # SSRF pinned transport (farna.core.ssrf) installs the pin by overriding
@@ -67,6 +81,9 @@ dependencies = [
     # PinnedAsyncHTTPTransport). Known-good pair: httpx 0.28.1 -> httpcore 1.0.9.
     # A constraint tightening beyond this range must be reflected in uv.lock.
     "httpx>=0.28.1",
+    # farna.core.ssrf pins httpcore's private `_pool._network_backend` seam, so it
+    # is a genuine direct dependency rather than an httpx implementation detail.
+    "httpcore>=1.0.9",
     # Auth + crypto
     "PyJWT[crypto]>=2.10.1",
     "passlib[bcrypt]>=1.7.4",
@@ -117,6 +134,15 @@ dependencies = [
     # Time zone database for zoneinfo where the OS ships none (Windows). The
     # licence start-date limit is judged on the seller calendar (FAR-2876).
     "tzdata>=2024.1",
+    # Imported directly but supplied transitively by starlette/httpx and the
+    # standard library-adjacent tooling; declared so the contract is explicit.
+    "anyio>=4.16.0",
+    "typing-extensions>=4.16.0",
+    # Compression for the run-artifact store (farna.core.artifacts.store),
+    # supplied transitively by e2b/saq; declared directly.
+    "zstandard>=0.26.0",
+    # Process inspection for the launcher doctor (`farna.launcher.doctor`).
+    "psutil>=7.2.2",
 ]
 
 [project.urls]
@@ -701,9 +727,58 @@ pytest_add_cli_args_test_selection = [
 [tool.importlinter]
 root_package = "farna"
 
+[tool.deptry]
+# FAR-3171: dependency-contract gate over backend/src. It checks that every
+# imported module is declared (DEP001/DEP003) and that every declared runtime
+# dependency is used (DEP002). Run with: `uv run --no-sync deptry src` in backend/.
+#
+# [project.optional-dependencies] groups are treated as RUNTIME dependencies by
+# default, which reports the whole `dev` tooling group as unused when only `src`
+# is scanned. Declare `dev` as a development group so it is excluded from DEP002.
+optional_dependencies_dev_groups = ["dev"]
+
+# Distribution -> import-module name for packages whose wheel/module names differ.
+# Verified against the resolved environment (importlib.metadata.packages_distributions).
+[tool.deptry.package_module_name_map]
+PyJWT = ["jwt"]
+PyYAML = ["yaml"]
+python-json-logger = ["pythonjsonlogger"]
+python-dotenv = ["dotenv"]
+python-multipart = ["multipart", "python_multipart"]
+python3-saml = ["onelogin"]
+opentelemetry-sdk = ["opentelemetry"]
+opentelemetry-exporter-otlp = ["opentelemetry"]
+
+[tool.deptry.per_rule_ignores]
+# DEP001 - imported but not declared. These two are OPTIONAL runtime integrations,
+# guarded by try/except ImportError, that must not be forced onto every install.
+DEP001 = [
+    "hvac",        # optional HashiCorp Vault secrets backend (farna.core.secrets_backend.vault)
+    "sentry_sdk",  # optional Sentry error forwarder (farna.core.error_tracking.forwarders.sentry)
+]
+
+# DEP002 - declared but not imported in src because a framework/plugin/extra
+# supplies the behaviour with no importable module.
+DEP002 = [
+    "websockets",       # WebSocket protocol implementation used by uvicorn[standard] at runtime
+    "python-multipart", # FastAPI form/multipart parser plugin, loaded by the framework
+    "aiosqlite",        # SQLAlchemy async SQLite driver selected by dialect name (test-only backend)
+    "docker",           # Docker SDK required by testcontainers (integration suite); src uses aiodocker
+    "psycopg-binary",   # compiled libpq wheel consumed by psycopg; exposes no importable module
+    "tzdata",           # IANA tz database read by zoneinfo, never imported
+    "passlib",          # declared for its [bcrypt] extra; passlib itself is not imported
+]
+
+# DEP003 - imported but only reached transitively.
+DEP003 = [
+    "bcrypt",  # supplied by the declared passlib[bcrypt] extra; imported directly as `bcrypt`
+]
+
 [dependency-groups]
 dev = [
     "bandit>=1.9.4",
+    # Dependency-contract gate (FAR-3171): unused/missing/transitive-only imports.
+    "deptry>=0.25.1,<0.26",
     "factory-boy>=3.3.3",
     # In-process Redis double for the FAR-250 relay integration tests
     # (subscribe-before-publish, echo suppression, backfill dedupe) — no

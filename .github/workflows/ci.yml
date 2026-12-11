@@ -293,6 +293,11 @@ jobs:
         run: uv run --no-build --no-sync ruff format --check .
       - run: uv run --no-build --no-sync mypy src/farna/
       - run: uv run --no-build --no-sync bandit -r src/farna/ -ll
+      - name: Deptry (dependency contract)
+        # FAR-3171: every imported module must be declared and every declared
+        # runtime dependency used. Runs against the `uv sync --frozen`
+        # environment set up above; `src` only (config lives in pyproject.toml).
+        run: uv run --no-build --no-sync deptry src
       - name: Vulture (block new dead code)
         # BLOCKING: no continue-on-error, no `|| true`. The repo-root
         # .vulture_whitelist.py (framework-contract + test-referenced symbols)
