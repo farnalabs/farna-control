@@ -703,6 +703,18 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "put",
         "operation_id": "admin_set_org_license_api_v1_admin_orgs__org_id__license_put",
     },
+    {
+        # FAR-3056 changed ``create_agent_endpoint`` (``template_id`` is now a
+        # validated UUID FK instead of a silently-nulled string). A live call
+        # needs seeded input/output schemas and a model backend, which a
+        # fixed-sample harness cannot seed without a per-route fixture, so the
+        # success (201) wire shape is pinned deterministically against
+        # ``AgentResponse``.
+        "path": "/api/v1/agents",
+        "method": "post",
+        "operation_id": "create_agent_endpoint_api_v1_agents_post",
+        "status": "201",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -1629,6 +1641,37 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "features": ["sso"],
         "expires_at": "2027-01-02T03:04:05Z",
         "org_id": "00000000-0000-0000-0000-000000000001",
+    },
+    # FAR-3056 changed ``create_agent_endpoint``; its 201 body is
+    # ``AgentResponse``. Every required wire key is present; optional fields
+    # (``schema_profile``) are omitted so the declared shape is proven, and
+    # ``template_id`` round-trips a real UUID rather than a silently-nulled null.
+    "/api/v1/agents": {
+        "id": "00000000-0000-0000-0000-000000000051",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Agent",
+        "description": None,
+        "is_executable": True,
+        "input_schema_id": "00000000-0000-0000-0000-000000000052",
+        "input_schema_version": "latest",
+        "output_schema_id": "00000000-0000-0000-0000-000000000053",
+        "output_schema_version": "latest",
+        "prompt_template": "You are a contract round-trip agent.",
+        "prompt_version_history": [],
+        "model_backend_id": "00000000-0000-0000-0000-000000000054",
+        "connector_type_refs": [],
+        "evals": None,
+        "retry_policy": {},
+        "token_budget": None,
+        "max_input_length": None,
+        "library_id": None,
+        "prompt_always_visible": False,
+        "required_environment_capabilities": [],
+        "template_id": "00000000-0000-0000-0000-000000000055",
+        "agent_commands": None,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
     },
 }
 
