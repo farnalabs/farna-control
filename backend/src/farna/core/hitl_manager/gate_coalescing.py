@@ -160,8 +160,19 @@ async def evaluate_gate_coalescing(
     Runs INSIDE the caller's transaction (the executor's gate-raise session,
     RLS org context set by the caller). Side effects only ever happen on the
     ``supersede`` path (old gate closed + old run un-parked); ``reuse`` and
-    ``raise`` are pure reads plus audit events. Failures of the audit append
-    are fail-open (an audit loss must never block the gate raise).
+    ``raise`` are pure reads plus audit events.
+
+    That supersede path writes TWO records with DIFFERENT failure contracts
+    (FAR-3152):
+
+    * the RUN-SCOPED evidence append (the ``resource_type="run"`` pack event
+      for the system ``rejected`` decision) is FAIL-CLOSED. It rides this same
+      transaction and raises on failure, so the supersede is either committed
+      with its evidence in the old run's signed pack, or the whole decision
+      write rolls back. It can never be recorded half-way.
+    * the GATE-LEVEL audit append (``hitl.gate_superseded`` on the claim) is
+      still FAIL-OPEN. A lost audit line must never block the gate raise, so
+      the failure is logged and swallowed.
 
     Returns ``"reuse"`` when the caller must NOT create a gate for *run_id*
     (the existing open gate decides; the executor terminalises the duplicate
