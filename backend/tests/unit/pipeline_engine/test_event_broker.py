@@ -406,3 +406,88 @@ def test_map_lg_event_unknown_event_kind_returns_none():
         {"node-a"},
     )
     assert result is None
+
+
+# ---------------------------------------------------------------------------
+# Write-behind guard/defensive branches (changed-lines coverage, FAR-3134)
+# ---------------------------------------------------------------------------
+
+
+def test_publish_with_store_without_running_loop_skips_persistence(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A sync publish (no event loop) cannot start the writer: fail open + log."""
+    store = _RecordingStore()
+    broker = RunEventBroker(uuid.uuid4(), event_store=store)
+
+    with caplog.at_level(logging.WARNING, logger="farna.core.pipeline_engine.event_broker"):
+        event = broker.publish("node_started", {"node_id": "a"})
+
+    assert event.seq == 1
+    assert store.batches == []
+    assert any("persistence_skipped" in record.message for record in caplog.records)
+
+
+async def test_flush_is_a_noop_without_a_writer_task() -> None:
+    """A broker with no durable write-behind has nothing to flush."""
+    broker = RunEventBroker(uuid.uuid4())
+    await broker.flush()
+    assert broker._writer_task is None
+
+
+async def test_persist_batch_reraises_a_cancellation() -> None:
+    """A task cancellation must propagate, not be swallowed as a write failure."""
+
+    class _CancelStore:
+        async def append_batch(self, events):  # type: ignore[no-untyped-def]
+            raise asyncio.CancelledError
+
+    broker = RunEventBroker(uuid.uuid4(), event_store=_CancelStore())  # type: ignore[arg-type]
+    event = RunEvent(seq=1, event_type="node_started", run_id=broker.run_id, payload={})
+
+    with pytest.raises(asyncio.CancelledError):
+        await broker._persist_batch([event])
+
+
+def test_attach_store_keeps_an_existing_store() -> None:
+    """A second attach never replaces the store the write side already owns."""
+    first = _RecordingStore()
+    second = _RecordingStore()
+    broker = RunEventBroker(uuid.uuid4(), event_store=first)
+
+    broker.attach_store(second, 7)  # type: ignore[arg-type]
+
+    assert broker._event_store is first
+    assert broker._seq >= 7
+
+
+async def test_writer_coalesces_more_than_one_batch() -> None:
+    """A burst larger than the batch size drains in multiple batches (pending > 0)."""
+    from farna.core.pipeline_engine.event_broker import _WRITER_BATCH_SIZE
+
+    store = _RecordingStore()
+    broker = RunEventBroker(uuid.uuid4(), event_store=store)
+    for _ in range(_WRITER_BATCH_SIZE + 10):
+        broker.publish("node.stdout_chunk", {"node_id": "n1"})
+    await broker.flush()
+    await _close_and_wait(broker)
+
+    assert sum(len(batch) for batch in store.batches) == _WRITER_BATCH_SIZE + 10
+    assert len(store.batches) >= 2
+
+
+async def test_cancelled_writer_without_close_keeps_subscribers() -> None:
+    """A writer cancelled by loop shutdown must not end a still-running stream."""
+    broker = RunEventBroker(uuid.uuid4(), event_store=_RecordingStore())
+    q = broker.subscribe()
+    assert q is not None  # hold a strong reference so the WeakSet keeps it
+    broker.publish("node_started", {})
+    await asyncio.sleep(0)  # let the writer task start and reach its queue get()
+
+    assert broker._writer_task is not None
+    broker._writer_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await broker._writer_task
+
+    assert not broker.is_closed
+    assert broker.subscriber_count == 1

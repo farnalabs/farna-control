@@ -19,6 +19,7 @@ from starlette.websockets import WebSocketState
 from farna.api.routes.run_ws import (
     _consume_run_ws_token,
     _forward_run_events,
+    _read_run_status,
     _sanitize_event,
     run_websocket,
 )
@@ -606,3 +607,104 @@ async def test_ws_default_since_event_seq_zero():
 
     assert store.requested[0] == 0
     assert ws.sent[0]["payload"]["step"] == "ok"
+
+
+# ---------------------------------------------------------------------------
+# _read_run_status + durable paging + status-poll closure (FAR-3134)
+# ---------------------------------------------------------------------------
+
+
+class _AsyncCM:
+    """Minimal async context manager returning a fixed value."""
+
+    def __init__(self, value: object = None) -> None:
+        self._value = value
+
+    async def __aenter__(self) -> object:
+        return self._value
+
+    async def __aexit__(self, *_exc: object) -> bool:
+        return False
+
+
+async def test_read_run_status_returns_none_without_an_organisation() -> None:
+    """No org context means the run is out of scope: don't read unscoped."""
+    assert await _read_run_status(MagicMock(), None, uuid.uuid4()) is None
+
+
+async def test_read_run_status_reads_the_status_under_org_scope() -> None:
+    session = MagicMock()
+    session.begin = MagicMock(return_value=_AsyncCM())
+    session.scalar = AsyncMock(return_value="running")
+    factory = MagicMock(side_effect=lambda: _AsyncCM(session))
+
+    with patch("farna.api.routes.run_ws.set_rls_org", new_callable=AsyncMock) as set_org:
+        status = await _read_run_status(factory, uuid.uuid4(), uuid.uuid4())
+
+    assert status == "running"
+    set_org.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_forward_replays_across_multiple_durable_pages() -> None:
+    """A page with ``has_more=True`` makes the replay loop again for the rest."""
+    store = _FakeStore(
+        [
+            _page([_event({"node": "a"}, seq=1)], has_more=True),
+            _page([_event({"node": "b"}, seq=2)], has_more=False),
+        ]
+    )
+    ws = _FakeWebSocket()
+
+    await _forward_run_events(ws, store, None, uuid.uuid4(), 0, "complete", _no_status)
+
+    nodes = [frame.get("payload", {}).get("node") for frame in ws.sent if "payload" in frame]
+    assert nodes == ["a", "b"]
+    assert ws.sent[-1]["status"] == "terminal"
+
+
+@pytest.mark.asyncio
+async def test_forward_local_broker_close_drains_multiple_durable_pages() -> None:
+    """The drain-on-close loop keeps reading while a page reports ``has_more``."""
+    store = _FakeStore(
+        [
+            _page([]),  # replay since 0: nothing yet
+            _page([_event({"node": "x"}, seq=7)], has_more=True),
+            _page([_event({"node": "y"}, seq=8)], has_more=False),
+        ]
+    )
+    queue: asyncio.Queue[RunEvent | None] = asyncio.Queue()
+    queue.put_nowait(None)
+    ws = _FakeWebSocket()
+
+    await _forward_run_events(ws, store, queue, uuid.uuid4(), 0, "running", _no_status)
+
+    nodes = [frame.get("payload", {}).get("node") for frame in ws.sent if "payload" in frame]
+    assert nodes == ["x", "y"]
+    assert ws.sent[-1]["status"] == "terminal"
+
+
+@pytest.mark.asyncio
+async def test_ws_status_poll_invokes_the_run_status_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The handler's ``_read_status`` closure reads the run status on a poll tick."""
+    monkeypatch.setattr("farna.api.routes.run_ws._POLL_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr("farna.api.routes.run_ws._STATUS_POLL_EVERY", 1)
+    ws = _FakeWebSocket()
+    store = _FakeStore([])
+    fake_broker = _FakeBroker([])  # no live items -> idle ticks + status polls
+
+    with (
+        patch("farna.api.routes.run_ws._consume_run_ws_token", new_callable=AsyncMock, return_value=_ws_payload()),
+        patch("farna.api.routes.run_ws._load_run_with_rls", new_callable=AsyncMock, return_value=_FakeRun("running")),
+        patch("farna.api.routes.run_ws.RunEventStore", return_value=store),
+        patch("farna.api.routes.run_ws._read_run_status", new_callable=AsyncMock, return_value="complete") as read_status,
+        patch("farna.api.routes.run_ws.get_registry") as mock_get_reg,
+    ):
+        mock_reg = MagicMock()
+        mock_reg.get_or_create.return_value = fake_broker
+        mock_get_reg.return_value = mock_reg
+        await run_websocket(ws, uuid.uuid4(), token="tok")
+
+    read_status.assert_awaited()
+    assert ws.sent[-1]["status"] == "terminal"
+    assert ws.sent[-1]["run_status"] == "complete"

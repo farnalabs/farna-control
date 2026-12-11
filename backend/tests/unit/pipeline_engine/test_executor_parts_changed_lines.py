@@ -1057,3 +1057,100 @@ async def test_pin_gate_publishes_exactly_once_for_a_landed_mismatch() -> None:
         executor._publish_terminal_verdict.assert_awaited_once()  # type: ignore[attr-defined]
         published = executor._publish_terminal_verdict.await_args.kwargs["final_run"]  # type: ignore[attr-defined]
         assert published is halted
+
+
+# ---------------------------------------------------------------------------
+# FAR-3134: the terminal close path flushes a REAL broker's write-behind
+# ---------------------------------------------------------------------------
+
+
+from farna.core.pipeline_engine.event_broker import RunEventBroker  # noqa: E402
+
+
+class _FlushRecordingBroker(RunEventBroker):
+    """A real broker (so ``isinstance`` holds) that just records ``flush``."""
+
+    def __init__(self, run_id: uuid.UUID) -> None:
+        super().__init__(run_id)
+        self.flush_calls = 0
+
+    async def flush(self) -> None:
+        self.flush_calls += 1
+
+
+async def test_finalize_then_publish_completed_flushes_and_closes_a_real_broker() -> None:
+    executor = PipelineExecutor.__new__(PipelineExecutor)
+    run_id = uuid.uuid4()
+    final_run = SimpleNamespace(status="complete")
+    executor._finalize_run_after_stream = AsyncMock(return_value=final_run)  # type: ignore[method-assign]
+    executor._publish_run_completed = MagicMock()  # type: ignore[method-assign]
+    broker = _FlushRecordingBroker(run_id)
+    registry = MagicMock()
+    registry.get.return_value = broker
+
+    with patch.object(executor_mod, "get_registry", return_value=registry):
+        result = await executor._finalize_then_publish_completed(defer_close=True, run_id=run_id)
+
+    assert result is final_run
+    assert broker.flush_calls == 1
+    registry.close.assert_called_once_with(run_id)
+
+
+async def test_flush_and_close_broker_flushes_a_real_broker_then_closes() -> None:
+    from farna.core.pipeline_engine.executor_parts.run_execute import _flush_and_close_broker
+
+    run_id = uuid.uuid4()
+    broker = _FlushRecordingBroker(run_id)
+    registry = MagicMock()
+    registry.get.return_value = broker
+
+    with patch.object(executor_mod, "get_registry", return_value=registry):
+        await _flush_and_close_broker(run_id)
+
+    assert broker.flush_calls == 1
+    registry.close.assert_called_once_with(run_id)
+
+
+async def test_open_event_store_propagates_a_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core.pipeline_engine.executor_parts import run_execute as run_execute_mod
+
+    executor = PipelineExecutor.__new__(PipelineExecutor)
+    executor._session_factory = MagicMock()
+
+    async def _cancel(_self: object, _run_id: uuid.UUID) -> int:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(run_execute_mod.RunEventStore, "max_seq", _cancel)
+
+    with pytest.raises(asyncio.CancelledError):
+        await executor._open_event_store(uuid.uuid4())
+
+
+async def test_finalize_then_publish_completed_skips_flush_for_a_non_broker_double() -> None:
+    """A registry double (not a real RunEventBroker) must not be awaited on."""
+    executor = PipelineExecutor.__new__(PipelineExecutor)
+    run_id = uuid.uuid4()
+    final_run = SimpleNamespace(status="complete")
+    executor._finalize_run_after_stream = AsyncMock(return_value=final_run)  # type: ignore[method-assign]
+    executor._publish_run_completed = MagicMock()  # type: ignore[method-assign]
+    registry = MagicMock()
+    registry.get.return_value = None
+
+    with patch.object(executor_mod, "get_registry", return_value=registry):
+        result = await executor._finalize_then_publish_completed(defer_close=True, run_id=run_id)
+
+    assert result is final_run
+    registry.close.assert_called_once_with(run_id)
+
+
+async def test_flush_and_close_broker_skips_flush_for_a_non_broker_double() -> None:
+    from farna.core.pipeline_engine.executor_parts.run_execute import _flush_and_close_broker
+
+    run_id = uuid.uuid4()
+    registry = MagicMock()
+    registry.get.return_value = None
+
+    with patch.object(executor_mod, "get_registry", return_value=registry):
+        await _flush_and_close_broker(run_id)
+
+    registry.close.assert_called_once_with(run_id)

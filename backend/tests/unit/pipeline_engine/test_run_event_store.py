@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async
 
 from farna.core.pipeline_engine.event_broker import BrokerRegistry, RunEventBroker
 from farna.core.pipeline_engine.event_store import RunEvent, RunEventStore
+from farna.db.crud.run import batch_delete_old_terminal_runs
 from farna.db.crud.run_events import RUN_EVENT_RETENTION_DAYS, purge_expired_run_events
 from farna.db.models.base import Base
 from farna.db.models.run import Run
@@ -341,3 +342,106 @@ async def test_purge_removes_only_old_terminal_run_events(engine: AsyncEngine, s
     running_page = await store.read_since(running_run, 0)
     assert not terminal_page.events
     assert [event.seq for event in running_page.events] == [1]
+
+
+# ---------------------------------------------------------------------------
+# Store guard/defensive branches (changed-lines coverage, FAR-3134)
+# ---------------------------------------------------------------------------
+
+
+async def test_append_batch_with_no_events_is_a_noop(store: RunEventStore) -> None:
+    """An empty batch must not open a transaction or insert anything."""
+    await store.append_batch([])
+    run_id = uuid.uuid4()
+    assert not (await store.read_since(run_id, 0)).events
+
+
+async def test_read_since_filters_by_event_type(store: RunEventStore) -> None:
+    """A non-empty ``event_types`` narrows the returned rows via the IN filter."""
+    run_id = uuid.uuid4()
+    await store.append_batch(
+        [
+            RunEvent(seq=1, event_type="node_started", run_id=run_id, payload={"node_id": "n1"}),
+            RunEvent(seq=2, event_type="node_completed", run_id=run_id, payload={"node_id": "n1"}),
+        ]
+    )
+
+    page = await store.read_since(run_id, 0, event_types=["node_completed"])
+
+    assert [event.seq for event in page.events] == [2]
+    assert not page.cursor_expired
+
+
+async def test_read_since_filters_by_node_id(store: RunEventStore) -> None:
+    """A ``node_id`` filter reads the JSON payload path and returns only matches."""
+    run_id = uuid.uuid4()
+    await store.append_batch(
+        [
+            RunEvent(seq=1, event_type="node_started", run_id=run_id, payload={"node_id": "n1"}),
+            RunEvent(seq=2, event_type="node_started", run_id=run_id, payload={"node_id": "n2"}),
+        ]
+    )
+
+    page = await store.read_since(run_id, 0, node_id="n2")
+
+    assert [event.seq for event in page.events] == [2]
+
+
+# ---------------------------------------------------------------------------
+# Retention sweep paging + the run-purge callsite (FAR-3134)
+# ---------------------------------------------------------------------------
+
+
+async def test_purge_expired_run_events_returns_zero_on_empty_table(engine: AsyncEngine) -> None:
+    """An empty sweep takes the ``if not ids`` exit, not the batch-size exit."""
+    async with async_sessionmaker(engine, expire_on_commit=False)() as session, session.begin():
+        deleted = await purge_expired_run_events(session)
+
+    assert deleted == 0
+
+
+async def test_purge_expired_run_events_pages_until_the_table_is_empty(engine: AsyncEngine) -> None:
+    """A full batch (len == batch_size) loops again instead of stopping early."""
+    old = datetime.now(UTC) - timedelta(days=RUN_EVENT_RETENTION_DAYS + 1)
+    run_id = await _insert_run(engine, status="complete", created_at=old)
+
+    async with async_sessionmaker(engine, expire_on_commit=False)() as session, session.begin():
+        session.add_all(
+            [
+                RunEventRecord(run_id=run_id, seq=1, event_type="node_started", payload={}, event_timestamp=old, created_at=old),
+                RunEventRecord(run_id=run_id, seq=2, event_type="node_started", payload={}, event_timestamp=old, created_at=old),
+            ]
+        )
+
+    async with async_sessionmaker(engine, expire_on_commit=False)() as session, session.begin():
+        deleted = await purge_expired_run_events(session, batch_size=1)
+
+    assert deleted == 2
+    async with async_sessionmaker(engine, expire_on_commit=False)() as session, session.begin():
+        assert await purge_expired_run_events(session) == 0
+
+
+async def test_batch_delete_old_terminal_runs_sweeps_events_and_swallows_a_purge_failure(
+    engine: AsyncEngine,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The run purge always reaches the event sweep; a sweep failure is logged, not raised."""
+    old = datetime.now(UTC) - timedelta(days=200)
+    run_id = await _insert_run(engine, status="complete", created_at=old)
+
+    async def _boom(_session: object) -> int:
+        raise RuntimeError("event sweep down")
+
+    monkeypatch.setattr("farna.db.crud.run_events.purge_expired_run_events", _boom)
+
+    with caplog.at_level("ERROR", logger="farna.db.crud.run"):
+        async with async_sessionmaker(engine, expire_on_commit=False)() as session, session.begin():
+            deleted = await batch_delete_old_terminal_runs(session, max_age_days=90)
+
+    assert deleted == 1
+    assert any("run_retention.event_purge_failed" in record.message for record in caplog.records)
+
+    # The terminal run itself was deleted before the (failed) sweep.
+    async with async_sessionmaker(engine, expire_on_commit=False)() as session, session.begin():
+        assert await session.get(Run, run_id) is None
