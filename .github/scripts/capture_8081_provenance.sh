@@ -21,6 +21,10 @@
 #   FARNA_CONTROL_DATA_DIR           - a filesystem path (launcher/env_contract.py)
 set +e
 
+# One definition for the Actions log-group terminator, so the literal is not
+# duplicated five times (shell:S1192).
+ENDGROUP='::endgroup::'
+
 echo "::notice::FAR-3115 diagnostic: a previous step failed - capturing who holds 127.0.0.1:8081 and under which HOME/data dir. Evidence only; this step never fails the job."
 
 ss_8081() { sudo -n ss -ltnp 2>/dev/null || ss -ltnp 2>/dev/null; }
@@ -29,7 +33,7 @@ lsof_8081() { sudo -n lsof -nP -iTCP:8081 -sTCP:LISTEN 2>/dev/null || lsof -nP -
 echo "::group::FAR-3115 listeners on 127.0.0.1:8081"
 ss_8081 | grep -E '127\.0\.0\.1:8081|:8081[[:space:]]' || echo "(ss: no listener on 8081)"
 lsof_8081 || echo "(lsof: no listener on 8081)"
-echo "::endgroup::"
+echo "$ENDGROUP"
 
 # Collect the holder PIDs into an array so every expansion is quoted (SC2086).
 holder_pids=()
@@ -140,33 +144,33 @@ def main() -> None:
 if __name__ == "__main__":
     main()
 PY
-echo "::endgroup::"
+echo "$ENDGROUP"
 
 echo "::group::FAR-3115 runtime manifests (launcher data dirs this job used)"
 dirs_file="$(mktemp)"
 : > "${dirs_file}"
-[ -n "${DATA_DIR:-}" ] && printf '%s\n' "${DATA_DIR}" >> "${dirs_file}"
+[[ -n "${DATA_DIR:-}" ]] && printf '%s\n' "${DATA_DIR}" >> "${dirs_file}"
 # The launcher's manifest is runtime.json (supervisor.RUNTIME_FILENAME). The
 # canary's N-1 leg installs a previous release under a separate HOME at
 # ${RUNNER_TEMP}/n1-home, so its runtime.json is discovered from there (and from
 # any other HOME under RUNNER_TEMP) rather than from a hardcoded data-dir path.
 n1_home="${RUNNER_TEMP:-}/n1-home"
 for root in "${RUNNER_TEMP:-}" "${n1_home}"; do
-  [ -n "${root}" ] && [ -d "${root}" ] || continue
+  [[ -n "${root}" && -d "${root}" ]] || continue
   find "${root}" -maxdepth 8 -name runtime.json -print 2>/dev/null | head -n 20 | while IFS= read -r manifest; do
     dirname "${manifest}"
   done >> "${dirs_file}"
 done
 for pid in "${holder_pids[@]}"; do
   holder_cwd="$(readlink "/proc/${pid}/cwd" 2>/dev/null)"
-  if [ -n "${holder_cwd}" ] && [ -f "${holder_cwd}/runtime.json" ]; then
+  if [[ -n "${holder_cwd}" && -f "${holder_cwd}/runtime.json" ]]; then
     printf '%s\n' "${holder_cwd}" >> "${dirs_file}"
   fi
 done
 sort -u "${dirs_file}" | while IFS= read -r d; do
-  [ -n "${d}" ] || continue
+  [[ -n "${d}" ]] || continue
   echo "== ${d}"
-  if [ -f "${d}/runtime.json" ]; then
+  if [[ -f "${d}/runtime.json" ]]; then
     head -c 2000 "${d}/runtime.json"; echo
     python3 - "${d}/runtime.json" <<'PY_JSON'
 import json
@@ -197,15 +201,15 @@ PY_JSON
   fi
 done
 rm -f "${dirs_file}"
-echo "::endgroup::"
+echo "$ENDGROUP"
 
 echo "::group::FAR-3115 python3 processes (a stack under another HOME is visible here)"
 pgrep -af 'python3' || echo "(no python3 process)"
-echo "::endgroup::"
+echo "$ENDGROUP"
 
 echo "::group::FAR-3115 bundle-path processes"
 pgrep -af '\.local/opt/farna-control' || echo "(no bundle-path process)"
-echo "::endgroup::"
+echo "$ENDGROUP"
 
 echo "::notice::FAR-3115 diagnostic complete: the 8081 holder, its HOME/data-dir env, its ppid chain and the runtime manifests are in the groups above."
 exit 0
