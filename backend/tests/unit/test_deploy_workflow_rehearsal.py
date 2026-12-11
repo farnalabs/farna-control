@@ -715,6 +715,137 @@ exit 1
     assert "still held by PID 4321" in output
 
 
+_FAR3115_DIAGNOSTIC_STEP = "Capture 8081 holder provenance (FAR-3115 diagnostic)"
+#: The one shared composite action both jobs call on failure (FAR-3115). The
+#: step body lives once, in the action + script, so the two jobs cannot drift.
+_FAR3115_COMPOSITE_USES = "./.github/actions/capture-8081-provenance"
+_FAR3115_ACTION = REPO_ROOT / ".github" / "actions" / "capture-8081-provenance" / "action.yml"
+_FAR3115_SCRIPT = REPO_ROOT / ".github" / "scripts" / "capture_8081_provenance.sh"
+
+
+def _far3115_script_text() -> str:
+    return _FAR3115_SCRIPT.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("job_id", ["release-smoke", "canary"])
+def test_native_release_smoke_captures_the_8081_holder_via_one_composite_action(job_id: str) -> None:
+    """FAR-3115: the nightly canary failed because ``farna-control stop`` could
+    not reap a python3 PID holding 127.0.0.1:8081 - a holder that is NOT in that
+    data dir's runtime manifest, so a DIFFERENT stack (another HOME and data
+    dir) spawned it. Both jobs that perform the in-place upgrade must capture
+    the holder's provenance when they fail, through ONE shared composite action,
+    without changing how they fail.
+    """
+    step = _native_smoke_step(job_id, _FAR3115_DIAGNOSTIC_STEP)
+
+    # Evidence only: it runs after a failure and gates nothing on a green run.
+    assert step["if"] == "failure()"
+    # ONE shared composite action, so the two jobs cannot drift into two copies.
+    assert step["uses"] == _FAR3115_COMPOSITE_USES
+    assert "run" not in step
+    # The action is a composite that invokes the checked-in script (not inline).
+    action = yaml.safe_load(_FAR3115_ACTION.read_text(encoding="utf-8"))
+    assert action["runs"]["using"] == "composite"
+    runs = [str(run_step.get("run", "")) for run_step in action["runs"]["steps"]]
+    assert any("capture_8081_provenance.sh" in run for run in runs)
+    assert _FAR3115_SCRIPT.is_file()
+
+
+def test_native_release_smoke_8081_diagnostic_script_captures_holder_provenance() -> None:
+    """The composite action's script references the port, /proc, the launcher
+    manifest and the redaction form."""
+    script = _far3115_script_text()
+
+    # The port under investigation and both listener tools.
+    assert "8081" in script
+    assert "ss -ltnp" in script
+    assert "lsof -nP -iTCP:8081 -sTCP:LISTEN" in script
+    # Everything that identifies which stack spawned the holder.
+    for field in (
+        "/proc/{pid}/cmdline",
+        "/proc/{pid}/cwd",
+        "/proc/{pid}/environ",
+        "/proc/{pid}/stat",
+        "/proc/{pid}/status",
+        "VmRSS",
+        "Threads",
+        "starttime",
+    ):
+        assert field in script
+    # The environment filter names HOME, the product's own variables and the
+    # data-dir variables a second stack would differ on.
+    for prefix in ("HOME=", "FARNA_CONTROL_", "PWD=", "DATA_DIR=", "XDG_DATA_HOME="):
+        assert prefix in script
+    # The launcher's real manifest filename (runtime.json), discovered under
+    # RUNNER_TEMP - where the canary's N-1 home (${RUNNER_TEMP}/n1-home) lives.
+    # This is a meaningful field, not a pgrep pattern.
+    assert "runtime.json" in script
+    assert "${DATA_DIR:-}" in script
+    assert "${RUNNER_TEMP:-}/n1-home" in script
+    assert "-name runtime.json" in script
+    # A stack under a different HOME is visible via pgrep, never ps|grep.
+    assert "pgrep -af" in script
+    assert "ps -eo pid,ppid,pgid,sid,etime,args" not in script
+    # The redaction marker is the only form a non-allowlisted value may take.
+    assert "<redacted len=" in script
+    # Bounded evidence, never a new failure mode.
+    assert "set +e" in script
+    assert script.rstrip().endswith("exit 0")
+
+
+def _far3115_render_env_entry() -> Any:
+    """Load the script's embedded Python redaction function without running main.
+
+    The process-detail heredoc is pure definitions plus a ``__main__`` guard, so
+    exec'ing only the definitions and calling the render function exercises the
+    REAL redaction the script runs against a holder's environment.
+    """
+    script = _far3115_script_text()
+    match = re.search(r"<<'PY'\n(?P<body>.*?)\nPY\n", script, re.DOTALL)
+    assert match is not None, "the process-detail Python heredoc is missing"
+    definitions = textwrap.dedent(match.group("body")).split('if __name__ == "__main__":')[0]
+    namespace: dict[str, Any] = {"__name__": "capture_8081_provenance"}
+    exec(definitions, namespace)  # noqa: S102 - exec a checked-in heredoc's pure definitions
+    return namespace["render_env_entry"]
+
+
+def test_native_release_smoke_8081_diagnostic_redacts_secret_values() -> None:
+    """A secret-bearing key must never appear bare - only its redacted form."""
+    render = _far3115_render_env_entry()
+
+    # The four allowlisted keys are confirmed non-secret and print their value.
+    for key, value in (
+        ("HOME", "/home/runner"),
+        ("PWD", "/home/runner/work"),
+        ("FARNA_CONTROL_SUPERVISED_PARENT", "4321"),
+        ("FARNA_CONTROL_DATA_DIR", "/home/runner/.local/share/farna-control/data"),
+    ):
+        assert render(f"{key}={value}") == f"{key}={value}"
+    # A secret-bearing FARNA_CONTROL_ key cannot appear bare.
+    rendered = render("FARNA_CONTROL_SYSTEM_DATABASE_URL=postgres://user:hunter2@db.example/farna")
+    assert "hunter2" not in rendered
+    assert "postgres://" not in rendered
+    assert rendered.startswith("FARNA_CONTROL_SYSTEM_DATABASE_URL=<redacted len=")
+    # A non-allowlisted value is redacted even when it is not a FARNA_CONTROL_ key.
+    assert render("DATA_DIR=/home/runner/data").startswith("DATA_DIR=<redacted len=")
+
+
+@pytest.mark.posix_only
+def test_native_release_smoke_8081_diagnostic_script_is_executable_bash() -> None:
+    """The holder-provenance script is heredocs and all, so syntax-check it."""
+    bash = which("bash")
+    assert bash is not None
+    result = subprocess.run(  # noqa: S603 - a checked-in script is syntax-checked only
+        [bash, "-n", str(_FAR3115_SCRIPT)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "LC_ALL": "C"},
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_native_release_smoke_takes_the_data_dir_from_the_launcher() -> None:
     """The default data dir differs between releases, so no path is written down."""
     text = NATIVE_SMOKE_WORKFLOW.read_text(encoding="utf-8")

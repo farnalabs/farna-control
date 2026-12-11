@@ -586,6 +586,10 @@ jobs:
             || { echo "::error::could not stop the launcher at the end of the in-place upgrade step"; exit 1; }
           echo "upgrade success OK"
 
+      - name: Capture 8081 holder provenance (FAR-3115 diagnostic)
+        if: failure()
+        uses: ./.github/actions/capture-8081-provenance
+
   canary:
     name: Nightly canary (published artifact + N-1 upgrade)
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.rollback_version == '' && inputs.canary_version != '')
@@ -1410,6 +1414,10 @@ jobs:
           farna-control stop \
             || { echo "::error::could not stop the upgraded launcher at the end of the N-1 leg"; exit 1; }
           echo "N-1 upgrade leg OK (data intact + doctor green)"
+
+      - name: Capture 8081 holder provenance (FAR-3115 diagnostic)
+        if: failure()
+        uses: ./.github/actions/capture-8081-provenance
 
 
   canary-housekeeping:
