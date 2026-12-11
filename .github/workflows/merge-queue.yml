@@ -837,6 +837,7 @@ jobs:
               --jq '.[] | select(.body | contains("<!-- merge-train-excluded:")) | .id' 2>/dev/null | wc -l | tr -d ' ')
             case "$PRIOR_EXCLUSIONS" in
               ''|*[!0-9]*) PRIOR_EXCLUSIONS=0 ;;
+              *) ;;
             esac
             EXCLUSION_COUNT=$((PRIOR_EXCLUSIONS + 1))
             RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
