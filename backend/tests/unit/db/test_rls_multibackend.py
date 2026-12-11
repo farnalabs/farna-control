@@ -58,7 +58,7 @@ def _make_execute_state(
     org_id: uuid.UUID | None = _ORG_ID,
     is_select: bool = True,
     column_descriptions: list[dict] | None = None,
-    all_mapper_classes: list | None = None,
+    all_mappers: list | None = None,
 ) -> MagicMock:
     state = MagicMock()
     state.session.info = {_TENANT_KEY: org_id} if org_id else {}
@@ -68,8 +68,10 @@ def _make_execute_state(
     state.statement = MagicMock()
     if column_descriptions is not None:
         state.statement.column_descriptions = column_descriptions
-    if all_mapper_classes is not None:
-        state.all_mapper_classes = all_mapper_classes
+    # ``all_mappers`` is the real SQLAlchemy 2.1 attribute the filter reads for
+    # UPDATE/DELETE; always expose it (a real state always carries it) so the
+    # double cannot pass by fabricating the deleted ``all_mapper_classes``.
+    state.all_mappers = [] if all_mappers is None else all_mappers
     return state
 
 
@@ -169,14 +171,14 @@ class TestInjectTenantFilter:
         original_where.assert_called_once()
         original_where.return_value.where.assert_called_once()
 
-    def test_dml_uses_all_mapper_classes(self) -> None:
+    def test_dml_uses_all_mappers(self) -> None:
         mapper1 = MagicMock()
         mapper1.class_ = EntityWithOrg
         mapper2 = MagicMock()
         mapper2.class_ = EntityWithoutOrg
         state = _make_execute_state(
             is_select=False,
-            all_mapper_classes=[mapper1, mapper2],
+            all_mappers=[mapper1, mapper2],
         )
         state.is_update = True
         original_where = state.statement.where
@@ -190,7 +192,7 @@ class TestInjectTenantFilter:
         mapper.class_ = EntityWithoutOrg
         state = _make_execute_state(
             is_select=False,
-            all_mapper_classes=[mapper],
+            all_mappers=[mapper],
         )
         state.is_delete = True
 
@@ -217,7 +219,7 @@ class TestInjectTenantFilter:
         assert not caplog.records
 
     def test_statement_without_column_descriptions_and_no_mappers_is_untouched(self) -> None:
-        state = _make_execute_state(all_mapper_classes=[])
+        state = _make_execute_state(all_mappers=[])
         statement = MagicMock(spec=object)
         state.statement = statement
 

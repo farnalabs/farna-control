@@ -565,11 +565,22 @@ def _inject_from_mapper_classes(
     execute_state: ORMExecuteState,
     org_id: Any,
 ) -> tuple[Any, bool]:
-    """Inject for every entity exposed via ``all_mapper_classes`` (UPDATE/DELETE)."""
-    if not (hasattr(execute_state, "all_mapper_classes") and execute_state.all_mapper_classes):
+    """Inject for every mapper exposed via ``all_mappers`` (UPDATE/DELETE).
+
+    ``ORMExecuteState.all_mappers`` is the SQLAlchemy 2.1 API: for a Core bulk
+    ``UPDATE``/``DELETE`` it is ``[bind_mapper]`` (the statement's main subject)
+    and for a ``SELECT`` it is the column-description mappers. Iterating it —
+    rather than the fabricated ``all_mapper_classes`` attribute the old guard
+    keyed off, which SQLAlchemy never exposes — is what makes the DML arm
+    reachable. The read is a direct attribute access, never a ``getattr``
+    fallback, so a future SQLAlchemy rename fails loudly here instead of
+    silently disabling the tenant filter (fail-closed for a security control).
+    """
+    mappers = execute_state.all_mappers
+    if not mappers:
         return stmt, False
     injected = False
-    for mapper in execute_state.all_mapper_classes:
+    for mapper in mappers:
         stmt, applied = _apply_entity_tenant_filter(stmt, mapper.class_, org_id)
         injected = injected or applied
     return stmt, injected
@@ -595,7 +606,7 @@ def _inject_tenant_filter(execute_state: ORMExecuteState) -> None:
     # SELECT / bulk operations expose entities via column_descriptions.
     stmt, injected = _inject_from_column_descriptions(stmt, org_id)
 
-    # ORM UPDATE/DELETE expose entities via all_mapper_classes.
+    # ORM UPDATE/DELETE expose their main subject via all_mappers / bind_mapper.
     if not injected:
         stmt, injected = _inject_from_mapper_classes(stmt, execute_state, org_id)
 
