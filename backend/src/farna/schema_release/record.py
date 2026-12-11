@@ -27,10 +27,14 @@ RELEASE_VERSIONS: tuple[str, ...] = (
     "0.4.4",
     "0.4.5",
     "0.4.6",
-    "0.4.7",
     "0.4.8",
     "0.4.9",
 )
+
+KIND_BLOCKING_INDEX_BLOCKING_CONSTRAINT: str = "blocking-index, blocking-constraint"
+KIND_BLOCKING_INDEX_BLOCKING_CONSTRAINT_SUMMARY: str = "creates a non-concurrent index, locking writes on a populated table; adds an immediately-valid constraint, scanning the table under a lock"
+KIND_POLICY_REPLACEMENT: str = "policy-replacement"
+KIND_POLICY_REPLACEMENT_SUMMARY: str = "drops and recreates a row-level security policy, changing behaviour for the previous release"
 
 RELEASE_STOPS: tuple[ReleaseStop, ...] = (
     ReleaseStop(
@@ -69,48 +73,48 @@ RELEASE_STOPS: tuple[ReleaseStop, ...] = (
         version="0.3.330",
         migration="0365_runs_family_owner_team",
         path="backend/src/farna/db/migrations/versions/0365_runs_family_owner_team.py",
-        kind="blocking-index, blocking-constraint",
-        summary="creates a non-concurrent index, locking writes on a populated table; adds an immediately-valid constraint, scanning the table under a lock",
+        kind=KIND_BLOCKING_INDEX_BLOCKING_CONSTRAINT,
+        summary=KIND_BLOCKING_INDEX_BLOCKING_CONSTRAINT_SUMMARY,
         minimum_upgrade_from="0.3.329",
     ),
     ReleaseStop(
         version="0.3.330",
         migration="0366_onboarding_progress_rls_setting",
         path="backend/src/farna/db/migrations/versions/0366_onboarding_progress_rls_setting.py",
-        kind="policy-replacement",
-        summary="drops and recreates a row-level security policy, changing behaviour for the previous release",
+        kind=KIND_POLICY_REPLACEMENT,
+        summary=KIND_POLICY_REPLACEMENT_SUMMARY,
         minimum_upgrade_from="0.3.329",
     ),
     ReleaseStop(
         version="0.3.330",
         migration="0367_scoped_bootstrap_pre_auth_policies",
         path="backend/src/farna/db/migrations/versions/0367_scoped_bootstrap_pre_auth_policies.py",
-        kind="policy-replacement",
-        summary="drops and recreates a row-level security policy, changing behaviour for the previous release",
+        kind=KIND_POLICY_REPLACEMENT,
+        summary=KIND_POLICY_REPLACEMENT_SUMMARY,
         minimum_upgrade_from="0.3.329",
     ),
     ReleaseStop(
         version="0.3.331",
         migration="0368_invitations_quarantine_rls",
         path="backend/src/farna/db/migrations/versions/0368_invitations_quarantine_rls.py",
-        kind="policy-replacement",
-        summary="drops and recreates a row-level security policy, changing behaviour for the previous release",
+        kind=KIND_POLICY_REPLACEMENT,
+        summary=KIND_POLICY_REPLACEMENT_SUMMARY,
         minimum_upgrade_from="0.3.330",
     ),
     ReleaseStop(
         version="0.3.332",
         migration="0369_pipeline_family_owner_team",
         path="backend/src/farna/db/migrations/versions/0369_pipeline_family_owner_team.py",
-        kind="blocking-index, blocking-constraint",
-        summary="creates a non-concurrent index, locking writes on a populated table; adds an immediately-valid constraint, scanning the table under a lock",
+        kind=KIND_BLOCKING_INDEX_BLOCKING_CONSTRAINT,
+        summary=KIND_BLOCKING_INDEX_BLOCKING_CONSTRAINT_SUMMARY,
         minimum_upgrade_from="0.3.331",
     ),
     ReleaseStop(
         version="0.3.335",
         migration="0372_collection_install_owner_team",
         path="backend/src/farna/db/migrations/versions/0372_collection_install_owner_team.py",
-        kind="blocking-index, blocking-constraint",
-        summary="creates a non-concurrent index, locking writes on a populated table; adds an immediately-valid constraint, scanning the table under a lock",
+        kind=KIND_BLOCKING_INDEX_BLOCKING_CONSTRAINT,
+        summary=KIND_BLOCKING_INDEX_BLOCKING_CONSTRAINT_SUMMARY,
         minimum_upgrade_from="0.3.334",
     ),
     ReleaseStop(

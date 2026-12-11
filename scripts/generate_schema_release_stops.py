@@ -34,6 +34,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -272,6 +273,28 @@ def _ordered_kinds(kinds: list[str]) -> tuple[str, ...]:
     return tuple(kind for kind in _KIND_ORDER if kind in wanted)
 
 
+def _kind_for_violation(
+    violation: Any,
+    sql_texts: list[str],
+    sql_by_line: dict[int, str],
+    ops: list[Any],
+) -> str | None:
+    """Classify one gate violation; ``None`` means an annotation-only false positive."""
+    if violation.operation in {"op.execute", "bind.execute"}:
+        sql = sql_by_line.get(violation.lineno or -1)
+        if sql is None:
+            return "unresolved"
+        token = GATE._find_contraction(sql)
+        if token is None:
+            # Annotation-only false positive: additive SQL the gate
+            # cannot model, not a non-additive change.
+            return None
+        return _kind_for_token(token, sql_texts, ops)
+    if violation.operation in _OPERATION_STOPS:
+        return _kind_for_operation(violation, sql_texts, ops)
+    return "unresolved"
+
+
 def _impact_for_file(head: str, relative_path: str) -> _Impact | None:
     """Classify one added migration; ``None`` means it is not an upgrade stop."""
     with tempfile.TemporaryDirectory(prefix="schema-release-stops-") as tmp:
@@ -285,21 +308,9 @@ def _impact_for_file(head: str, relative_path: str) -> _Impact | None:
         sql_texts, sql_by_line = _sql_texts(ops)
         kinds: list[str] = []
         for violation in violations:
-            if violation.operation in {"op.execute", "bind.execute"}:
-                sql = sql_by_line.get(violation.lineno or -1)
-                if sql is None:
-                    kinds.append("unresolved")
-                    continue
-                token = GATE._find_contraction(sql)
-                if token is None:
-                    # Annotation-only false positive: additive SQL the gate
-                    # cannot model, not a non-additive change.
-                    continue
-                kinds.append(_kind_for_token(token, sql_texts, ops))
-            elif violation.operation in _OPERATION_STOPS:
-                kinds.append(_kind_for_operation(violation, sql_texts, ops))
-            else:
-                kinds.append("unresolved")
+            kind = _kind_for_violation(violation, sql_texts, sql_by_line, ops)
+            if kind is not None:
+                kinds.append(kind)
 
     ordered = _ordered_kinds(kinds)
     if not ordered:
@@ -334,8 +345,45 @@ def build_stops() -> tuple[ReleaseStop, ...]:
     return tuple(sorted(stops, key=lambda stop: (_tag_key("bundle-v" + stop.version), stop.migration)))
 
 
+def _identifier_slug(text: str) -> str:
+    """A stable, valid Python-identifier fragment for a literal's constant name."""
+    slug = re.sub(r"[^0-9A-Za-z]+", "_", text).strip("_").upper()
+    return slug[:48].rstrip("_") or "VALUE"
+
+
+def _shared_kind_constants(stops: tuple[ReleaseStop, ...]) -> dict[str, str]:
+    """Constants for ``kind``/``summary`` literals repeated across stops.
+
+    SonarCloud S1192 flags a string literal used three or more times. A generated
+    record repeats a composite kind (and its summary) whenever several releases
+    carry the same shape of non-additive migration, so each repeated kind/summary
+    is emitted once as a module constant and referenced from its entries.
+    """
+    counts = Counter(stop.kind for stop in stops)
+    summaries: dict[str, set[str]] = {}
+    for stop in stops:
+        summaries.setdefault(stop.kind, set()).add(stop.summary)
+    repeated = [kind for kind, count in counts.items() if count > 1 and len(summaries[kind]) == 1]
+    names: dict[str, str] = {}
+    used: set[str] = set()
+    for kind in repeated:
+        base = f"KIND_{_identifier_slug(kind)}"
+        name, suffix = base, 2
+        while name in used:
+            name = f"{base}_{suffix}"
+            suffix += 1
+        used.add(name)
+        names[kind] = name
+    return names
+
+
 def render_record(versions: tuple[str, ...], stops: tuple[ReleaseStop, ...]) -> str:
     """Render the generated ``record.py`` module."""
+    constant_names = _shared_kind_constants(stops)
+    summaries: dict[str, str] = {}
+    for stop in stops:
+        summaries.setdefault(stop.kind, stop.summary)
+
     lines = [
         '"""Released-version upgrade-stop record (FAR-3154).',
         "",
@@ -355,18 +403,30 @@ def render_record(versions: tuple[str, ...], stops: tuple[ReleaseStop, ...]) -> 
         [
             ")",
             "",
+        ]
+    )
+    for kind, name in constant_names.items():
+        lines.append(f"{name}: str = {json.dumps(kind)}")
+        lines.append(f"{name}_SUMMARY: str = {json.dumps(summaries[kind])}")
+    if constant_names:
+        lines.append("")
+    lines.extend(
+        [
             "RELEASE_STOPS: tuple[ReleaseStop, ...] = (",
         ]
     )
     for stop in stops:
+        const_name = constant_names.get(stop.kind)
+        kind_expr = const_name if const_name is not None else json.dumps(stop.kind)
+        summary_expr = f"{const_name}_SUMMARY" if const_name is not None else json.dumps(stop.summary)
         lines.extend(
             [
                 "    ReleaseStop(",
                 f"        version={json.dumps(stop.version)},",
                 f"        migration={json.dumps(stop.migration)},",
                 f"        path={json.dumps(stop.path)},",
-                f"        kind={json.dumps(stop.kind)},",
-                f"        summary={json.dumps(stop.summary)},",
+                f"        kind={kind_expr},",
+                f"        summary={summary_expr},",
                 f"        minimum_upgrade_from={json.dumps(stop.minimum_upgrade_from)},",
                 "    ),",
             ]
