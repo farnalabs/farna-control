@@ -34,6 +34,23 @@ function Copy-DirectoryContents {
     Get-ChildItem -LiteralPath $sourcePath -Force | Copy-Item -Destination $destinationPath -Recurse -Force
 }
 
+function Copy-OptionalVcRuntimeDlls {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$StagePath)
+    # The VC runtime DLLs are staged only when the PBS tree ships them (a clean
+    # host may lack them), and their output contract is conditional: if the
+    # source existed, the copy must exist too. Keeping the copy and its proof
+    # together here keeps Invoke-WindowsBundleStaging within the cognitive
+    # complexity budget (powershelldre:S3776).
+    foreach ($vcruntimeDll in @('vcruntime140.dll', 'vcruntime140_1.dll')) {
+        $source = Join-Path $StagePath "runtime/python/$vcruntimeDll"
+        if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { continue }
+        $destination = Join-Path $StagePath "runtime/bin/$vcruntimeDll"
+        Copy-Item -LiteralPath $source -Destination $destination -Force
+        if (-not (Test-Path -LiteralPath $destination -PathType Leaf)) { throw "Bundle staging output missing: runtime/bin/$vcruntimeDll" }
+    }
+}
+
 function Invoke-WindowsBundleStaging {
     [CmdletBinding()]
     param(
@@ -85,12 +102,7 @@ function Invoke-WindowsBundleStaging {
     # clean host may lack them). Everything that lands in runtime/bin is added to
     # the input/output contracts above and below so this can never silently regress.
     Copy-Item -LiteralPath (Join-Path $StagePath 'runtime/python/python3.dll') -Destination (Join-Path $StagePath 'runtime/bin/python3.dll') -Force
-    foreach ($vcruntimeDll in @('vcruntime140.dll', 'vcruntime140_1.dll')) {
-        $vcruntimeSource = Join-Path $StagePath "runtime/python/$vcruntimeDll"
-        if (Test-Path -LiteralPath $vcruntimeSource -PathType Leaf) {
-            Copy-Item -LiteralPath $vcruntimeSource -Destination (Join-Path $StagePath "runtime/bin/$vcruntimeDll") -Force
-        }
-    }
+    Copy-OptionalVcRuntimeDlls -StagePath $StagePath
     foreach ($required in @(
         (Join-Path $StagePath 'runtime/python/python.exe'),
         (Join-Path $StagePath 'runtime/python/python312.dll'),
@@ -103,13 +115,6 @@ function Invoke-WindowsBundleStaging {
         (Join-Path $StagePath 'bin/modulo.exe')
     )) {
         if (-not (Test-Path -LiteralPath $required)) { throw "Bundle staging output missing: $required" }
-    }
-    # The VC runtime DLLs are staged only when the PBS tree ships them, so their
-    # output contract is conditional: if the source existed, the copy must too.
-    foreach ($vcruntimeDll in @('vcruntime140.dll', 'vcruntime140_1.dll')) {
-        if (Test-Path -LiteralPath (Join-Path $StagePath "runtime/python/$vcruntimeDll") -PathType Leaf) {
-            if (-not (Test-Path -LiteralPath (Join-Path $StagePath "runtime/bin/$vcruntimeDll") -PathType Leaf)) { throw "Bundle staging output missing: runtime/bin/$vcruntimeDll" }
-        }
     }
     # deploy/windows/modulo.iss requires this marker at the bundle root and
     # nothing else writes it. "contract" is the field scripts/test-windows-installer.ps1

@@ -203,7 +203,7 @@ jobs:
           $help = & (Join-Path $stage 'bin/modulo.exe') --help 2>&1
           if ($LASTEXITCODE -ne 0 -or ($help -notmatch 'modulo')) { throw "Launcher verification failed: exit=$LASTEXITCODE output=$help" }
 
-      # FAR-3120: the real Windows check. `modulo.exe --help` above only proves
+      # FAR-3120: the real Windows check. The launcher --help step above only proves
       # the launcher binary runs; it never loads a compiled extension. The
       # bundle was red for 20 runs because cryptography ships the abi3 wheel and
       # its _rust.pyd links python3.dll, which was staged into runtime/python but
@@ -211,7 +211,7 @@ jobs:
       # search is the .pyd dir, the application dir (runtime/bin) and System32 -
       # never PATH - so _rust failed with "DLL load failed" the moment it was
       # imported. This gate runs the staged interpreter with the SAME environment
-      # the launcher (scripts/windows/modulo-launcher.c build_clean_environment)
+      # the launcher (the C launcher source's build_clean_environment)
       # builds and imports the abi3/cp312 extensions plus the launcher boot
       # graph. It fails loudly and never skips: a gate that exits success
       # without importing anything is worse than a red one.
@@ -223,7 +223,7 @@ jobs:
           $runtimeBin = Join-Path $stage 'runtime/bin'
           $pythonExe = Join-Path $runtimeBin 'python3.exe'
           if (-not (Test-Path -LiteralPath $pythonExe -PathType Leaf)) { throw "Boot import gate cannot run: $pythonExe is missing" }
-          # Mirror modulo-launcher.c build_clean_environment/build_pythonpath: the
+          # Mirror the C launcher's build_clean_environment/build_pythonpath: the
           # launcher exports PYTHONHOME=<bundle>\runtime\python, a PYTHONPATH of
           # backend\src + runtime\python\Lib\site-packages + runtime\Lib, and a
           # PATH of redis + pg\bin + runtime\bin. The last entry is what puts the
