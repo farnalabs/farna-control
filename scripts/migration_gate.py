@@ -376,6 +376,9 @@ def _classify_create_constraint(op: RecordedOp) -> Violation | None:
 
 
 def _classify_execute(op: RecordedOp, annotation_cache: dict[str, list[str]]) -> Violation | None:
+    # Report the public Alembic spelling for op.execute; keep bind.execute
+    # distinct so a raw-SQL hole on the connection is visible for what it is.
+    label = "op.execute" if op.name == "execute" else op.name
     raw = op.args[0] if op.args else op.kwargs.get("sqltext")
     sql = _sql_text(raw)
     if sql is None:
@@ -386,7 +389,7 @@ def _classify_execute(op: RecordedOp, annotation_cache: dict[str, list[str]]) ->
         return Violation(
             path=Path(op.filename).name,
             revision="",
-            operation=op.name,
+            operation=label,
             detail="raw SQL with no classification; the gate cannot decide whether it is additive and fails closed",
             remedy="add `# migration-gate: data-only` or `# migration-gate: additive-sql` on the call line or the comment directly above it",
             lineno=op.lineno,
@@ -398,7 +401,7 @@ def _classify_execute(op: RecordedOp, annotation_cache: dict[str, list[str]]) ->
             return Violation(
                 path=Path(op.filename).name,
                 revision="",
-                operation=op.name,
+                operation=label,
                 detail=f"declared data-only but the statement starts with {keyword or '<empty>'!r}, which is not DML",
                 remedy="declare it `additive-sql` if it is additive DDL/DCL, or remove the DDL from a data-only backfill",
                 lineno=op.lineno,
@@ -412,7 +415,7 @@ def _classify_execute(op: RecordedOp, annotation_cache: dict[str, list[str]]) ->
             return Violation(
                 path=Path(op.filename).name,
                 revision="",
-                operation=op.name,
+                operation=label,
                 detail=f"declared additive-sql but contains contraction token {match.group(0)!r}",
                 remedy="contraction belongs to a later release behind a declared upgrade stop; remove it from the pre-deploy path",
                 lineno=op.lineno,
