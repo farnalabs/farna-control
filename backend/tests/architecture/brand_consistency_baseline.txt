@@ -31,7 +31,7 @@
 .github/workflows/publish-images.yml	1
 .github/workflows/rc-validate.yml	12
 .github/workflows/release-unified.yml	7
-.github/workflows/windows-artifacts.yml	8
+.github/workflows/windows-artifacts.yml	7
 .github/workflows/windows-installer.yml	5
 .gitignore	1
 .gitleaks.toml	7
@@ -926,7 +926,7 @@ scripts/run_generate_api_types.py	2
 scripts/run_release_preflight.py	6
 scripts/smoke-compose.sh	3
 scripts/support-bundle.sh	13
-scripts/test-windows-installer.ps1	42
+scripts/test-windows-installer.ps1	39
 scripts/validate_pipeline_configs.py	4
 scripts/verify_backup_restore.py	6
 scripts/windows/build-launcher.ps1	7
