@@ -5,9 +5,11 @@
 actionable run statuses, so the expired review vanished with no gate-level
 evidence. These tests pin the recorder's contract without a database:
 
-* an undecided gate on an expiry-cancelled run gets exactly ONE
-  ``hitl.review_expired`` event whose payload says ``expired_undecided`` and
-  carries ``decision: null`` — never a fabricated verdict;
+* an undecided gate on an expiry-cancelled run gets a ``hitl.review_expired``
+  event whose payload says ``expired_undecided`` and carries ``decision: null``
+  — never a fabricated verdict — PLUS the run-scoped ``hitl.gate_decided``
+  evidence event (FAR-3152) that carries the ``expired_undecided`` outcome into
+  the run's signed evidence pack;
 * the selection predicate excludes gates that were already decided (the
   ``decision IS NULL`` guard) and runs that were not cancelled for expiry
   (the ``cancel_reason`` / ``error_code`` guard);
@@ -39,6 +41,8 @@ _ORG = uuid.uuid4()
 _RUN = uuid.uuid4()
 _CLAIM = uuid.uuid4()
 _GATE = "review-step"
+#: A fire-time briefing carrying a source node (FIX 5: node_id is derived from it).
+_DEFAULT_CONTEXT: dict[str, Any] = {"source_node_id": "release-node"}
 
 
 def _factory(rows: list[Any]) -> MagicMock:
@@ -59,13 +63,22 @@ def _factory(rows: list[Any]) -> MagicMock:
     return factory
 
 
-def _undecided_gate() -> tuple[uuid.UUID, uuid.UUID, str, str]:
-    """The (claim, run, review_id, cancel_reason) row the selection returns."""
-    return (_CLAIM, _RUN, _GATE, CANCEL_REASON_HITL_REVIEW_EXPIRED)
+def _undecided_gate(
+    *,
+    context: dict[str, Any] | None = _DEFAULT_CONTEXT,
+    revision: str | None = "abc123",
+) -> tuple[uuid.UUID, uuid.UUID, str, str, dict[str, Any], dict[str, Any] | None, str | None]:
+    """The (claim, run, review_id, cancel_reason, gate_config, context, revision) row."""
+    return (_CLAIM, _RUN, _GATE, CANCEL_REASON_HITL_REVIEW_EXPIRED, {"label": "Release approval"}, context, revision)
 
 
-async def test_undecided_gate_on_expiring_run_gets_one_expiry_event() -> None:
-    """Exactly one event, and it records a MISSING decision rather than a verdict."""
+async def test_undecided_gate_on_expiring_run_gets_both_expiry_and_run_evidence() -> None:
+    """Two events: the gate-level expiry event AND the run-scoped evidence event.
+
+    The gate-level event records a MISSING decision rather than a verdict; the
+    run-scoped ``hitl.gate_decided`` event carries the honest ``expired_undecided``
+    outcome into the run's signed evidence pack (FAR-3152).
+    """
     factory = _factory([_undecided_gate()])
     append = AsyncMock(return_value=True)
 
@@ -77,19 +90,65 @@ async def test_undecided_gate_on_expiring_run_gets_one_expiry_event() -> None:
         recorded = await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
 
     assert recorded == 1
-    append.assert_awaited_once()
-    kwargs = append.await_args.kwargs
-    assert kwargs["org_id"] == _ORG
-    assert kwargs["event_type"] == EXPIRY_EVENT_TYPE
-    assert kwargs["resource_type"] == "hitl_claim"
-    assert kwargs["resource_id"] == _CLAIM
-    payload = kwargs["payload_json"]
+    assert append.await_count == 2
+    gate_event, run_event = append.await_args_list
+
+    # Gate-level expiry event (hitl_claim) — unchanged contract.
+    assert gate_event.kwargs["org_id"] == _ORG
+    assert gate_event.kwargs["event_type"] == EXPIRY_EVENT_TYPE
+    assert gate_event.kwargs["resource_type"] == "hitl_claim"
+    assert gate_event.kwargs["resource_id"] == _CLAIM
+    payload = gate_event.kwargs["payload_json"]
     assert payload["pipeline_run_id"] == str(_RUN)
     assert payload["node_id"] == _GATE
     assert payload["outcome"] == EXPIRY_OUTCOME
     assert payload["decision"] is None
     assert payload["cancel_reason"] == CANCEL_REASON_HITL_REVIEW_EXPIRED
     assert payload["summary"] == "HITL review expired unanswered; no verdict was recorded"
+
+    # Run-scoped evidence event (run) — the one the run's evidence pack collects.
+    assert run_event.kwargs["org_id"] == _ORG
+    assert run_event.kwargs["event_type"] == "hitl.gate_decided"
+    assert run_event.kwargs["resource_type"] == "run"
+    assert run_event.kwargs["resource_id"] == _RUN
+    evidence = run_event.kwargs["payload_json"]
+    assert evidence["pipeline_run_id"] == str(_RUN)
+    assert evidence["review_id"] == _GATE
+    assert evidence["node_id"] == "release-node"
+    assert evidence["gate_label"] == "Release approval"
+    assert evidence["decision"] is None
+    assert evidence["outcome"] == "expired_undecided"
+    assert evidence["reason"] is None
+    assert evidence["output_modified"] is False
+    assert evidence["revision"] == "abc123"
+    assert evidence["actor_account_id"] is None
+    assert evidence["actor_display_name"] is None
+    assert evidence["decided_at"] is None
+    assert evidence["credential_class"] is None
+    assert evidence["required_approvals"] == 1
+
+
+async def test_expiry_evidence_reports_an_unknown_node_as_null() -> None:
+    """FIX 5: without a fire-time briefing the run evidence has node_id null.
+
+    The gate id is a synthetic handle, not a graph node, so it is never
+    substituted for the node id.
+    """
+    factory = _factory([_undecided_gate(context=None, revision=None)])
+    append = AsyncMock(return_value=True)
+
+    with (
+        patch("farna.db.background.set_rls_org", new=AsyncMock()),
+        patch("farna.db.background.set_rls_execution_context", new=AsyncMock()),
+        patch.object(review_expiry, "append_background_audit_event", append),
+    ):
+        await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
+
+    _gate_event, run_event = append.await_args_list
+    evidence = run_event.kwargs["payload_json"]
+    assert evidence["node_id"] is None
+    assert evidence["revision"] is None
+    assert evidence["review_id"] == _GATE
 
 
 def test_decided_gate_is_excluded_by_the_selection_predicate() -> None:
@@ -203,8 +262,31 @@ async def test_cancelled_error_during_append_propagates() -> None:
         await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
 
 
+async def test_cancelled_error_in_run_scoped_evidence_propagates() -> None:
+    """Cancellation of the RUN-SCOPED evidence append is never swallowed.
+
+    The legacy gate-level ``hitl.review_expired`` append succeeds; the
+    run-scoped ``hitl.gate_decided`` append is then cancelled mid-tick. The
+    best-effort wrapper re-raises instead of logging it as an audit failure, so
+    a torn-down tick is not recorded as "nothing was written".
+    """
+    factory = _factory([_undecided_gate()])
+
+    with (
+        patch("farna.db.background.set_rls_org", new=AsyncMock()),
+        patch("farna.db.background.set_rls_execution_context", new=AsyncMock()),
+        patch.object(
+            review_expiry,
+            "append_background_audit_event",
+            AsyncMock(side_effect=[True, asyncio.CancelledError]),
+        ),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
+
+
 async def test_append_returning_false_is_not_counted() -> None:
-    """A fail-open append that records nothing is not reported as recorded."""
+    """Both appends are attempted; a fail-open append records nothing."""
     factory = _factory([_undecided_gate()])
     append = AsyncMock(return_value=False)
 
@@ -216,4 +298,30 @@ async def test_append_returning_false_is_not_counted() -> None:
         recorded = await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
 
     assert recorded == 0
-    append.assert_awaited_once()
+    # Both appends are attempted independently even though neither records.
+    assert append.await_count == 2
+
+
+async def test_a_failed_legacy_event_never_suppresses_the_run_evidence() -> None:
+    """FIX 7: the two appends are independent.
+
+    The legacy gate-level ``hitl.review_expired`` append raises; the run-scoped
+    evidence append still runs and succeeds, so the packet the run's signed pack
+    collects is written and the gate is counted.
+    """
+    factory = _factory([_undecided_gate()])
+    append = AsyncMock(side_effect=[RuntimeError("legacy event down"), True])
+
+    with (
+        patch("farna.db.background.set_rls_org", new=AsyncMock()),
+        patch("farna.db.background.set_rls_execution_context", new=AsyncMock()),
+        patch.object(review_expiry, "append_background_audit_event", append),
+    ):
+        recorded = await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
+
+    assert recorded == 1
+    assert append.await_count == 2
+    first_event, second_event = append.await_args_list
+    assert first_event.kwargs["event_type"] == EXPIRY_EVENT_TYPE
+    assert second_event.kwargs["event_type"] == "hitl.gate_decided"
+    assert second_event.kwargs["resource_type"] == "run"
