@@ -234,8 +234,25 @@ class Evidence:
         self._transcript.write_text("", encoding="utf-8")
 
     def add_secret(self, value: str | None) -> None:
-        if value:
+        if value and value not in self.secrets:
             self.secrets.add(value)
+            self._scrub_written_files()
+
+    def _scrub_written_files(self) -> None:
+        """Re-redact artefacts written before this secret was known.
+
+        Runtime credentials (the login access token, the minted API-key value
+        and the HITL claim token) only exist after their HTTP response has been
+        captured, so the stdout/stderr artefacts and the transcript written by
+        ``record`` briefly hold them. Re-scrubbing on every newly learned secret
+        guarantees that the evidence directory uploaded as a CI artifact never
+        carries a minted credential.
+        """
+        for pattern in ("*.stdout", "*.stderr"):
+            for path in self.directory.glob(pattern):
+                path.write_text(_redact(path.read_text(encoding="utf-8"), self.secrets), encoding="utf-8")
+        if self._transcript.exists():
+            self._transcript.write_text(_redact(self._transcript.read_text(encoding="utf-8"), self.secrets), encoding="utf-8")
 
     def record(self, result: CommandResult, *, outcome: str) -> str:
         self._counter += 1
@@ -293,6 +310,9 @@ class Rehearsal:
         self.timeout = timeout
         self.result: list[AssertionResult] = []
         self._seeded: dict[str, Any] = {}
+        # The minted API-key value is used from memory only; it is never written
+        # to the evidence directory (the id is what the seeded state records).
+        self._api_key_value = ""
 
     # -- command / compose plumbing ---------------------------------------
 
@@ -514,7 +534,10 @@ class Rehearsal:
         key_value = api_key.get("key_value")
         if not key_value:
             raise RehearsalError("api key creation returned no key_value")
+        # Register the secret so the response body recorded by the create call is
+        # scrubbed, but keep the value OUT of the persisted seeded state.
         self.evidence.add_secret(key_value)
+        self._api_key_value = str(key_value)
 
         self._seeded = {
             "email": me.get("email"),
@@ -525,12 +548,12 @@ class Rehearsal:
             "completed_run_id": completed_run_id,
             "inflight_run_id": inflight_run_id,
             "api_key_id": api_key.get("id"),
-            "api_key_value": key_value,
         }
         self._record_json("seeded-state", self._seeded)
 
     def _record_json(self, name: str, payload: Any) -> None:
-        (self.evidence.directory / f"{name}.json").write_text(json.dumps(payload, indent=2, sort_keys=True, default=str), encoding="utf-8")
+        rendered = json.dumps(payload, indent=2, sort_keys=True, default=str)
+        (self.evidence.directory / f"{name}.json").write_text(_redact(rendered, self.evidence.secrets), encoding="utf-8")
 
     def _trigger_run(self, name: str, port: int, token: str, pipeline_id: str) -> str:
         created = self.api(name, port, "POST", "/api/v1/runs", token=token, body={"pipeline_id": pipeline_id, "input_payload": {"seed": name}}) or {}
@@ -834,14 +857,22 @@ class Rehearsal:
     def assert_events_across_reconnect(self, to_token: str, from_events: list[dict[str, Any]]) -> None:
         started = time.monotonic()
         run_id = self._seeded["inflight_run_id"]
-        last_from_seq = max((int(event.get("seq") or 0) for event in from_events), default=0)
-        to_events = self.read_run_events("to-reconnect-events", self.to_port, to_token, run_id, last_from_seq)
-        after_reconnect = [event for event in to_events if int(event.get("seq") or 0) > last_from_seq]
+        from_last_seq = max((int(event.get("seq") or 0) for event in from_events), default=0)
+        # The reconnecting client's cursor is relative to the instance it
+        # reconnects to. FROM's sequence numbers come from a different
+        # (process-local) registry, so reusing FROM's last seq as TO's
+        # ``since_seq`` is meaningless: it can skip TO's earlier events (false
+        # pass) or filter every TO event (false fail). Reconnect from a cursor
+        # of zero on TO so the assertion reflects only what TO can replay.
+        to_client_cursor = 0
+        to_events = self.read_run_events("to-reconnect-events", self.to_port, to_token, run_id, to_client_cursor)
+        after_reconnect = [event for event in to_events if int(event.get("seq") or 0) > to_client_cursor]
         evidence = {
             "run_id": run_id,
             "from_events_count": len(from_events),
-            "from_last_seq": last_from_seq,
+            "from_last_seq": from_last_seq,
             "from_event_types": [event.get("event_type") for event in from_events],
+            "to_client_cursor": to_client_cursor,
             "to_events_count": len(after_reconnect),
             "to_event_types": [event.get("event_type") for event in after_reconnect],
         }
@@ -851,7 +882,7 @@ class Rehearsal:
         # the TO instance cannot see events produced by the FROM instance.
         ok = len(after_reconnect) >= 1
         detail = (
-            f"FROM events={len(from_events)} (last seq {last_from_seq}), TO events after reconnect={len(after_reconnect)}. "
+            f"FROM events={len(from_events)} (last seq {from_last_seq}), TO events after reconnect={len(after_reconnect)}. "
             "Expected to fail: the run event broker/registry is process-local (backend/src/farna/core/pipeline_engine/event_broker.py) "
             "and run_ws.py/runs.py read only the local process's registry, so events never cross the FROM->TO gap."
         )
@@ -942,7 +973,7 @@ class Rehearsal:
         destination = self.evidence.directory / "pre-migration.dump"
         # pg_dump to stdout, captured by this process and written to the host.
         result = self.compose("pg-dump-pre-migration", "exec", "-T", _POSTGRES_SERVICE, "pg_dump", "-U", _POSTGRES_USER, "-d", _POSTGRES_DB)
-        destination.write_text(result.stdout, encoding="utf-8")
+        destination.write_text(_redact(result.stdout, self.evidence.secrets), encoding="utf-8")
         if not result.stdout.strip():
             raise RehearsalError("pre-migration pg_dump produced no output")
 
@@ -1247,7 +1278,7 @@ def _execute(rehearsal: Rehearsal) -> None:
     rehearsal.assert_handover(to_token)
     rehearsal.assert_queue_shared(from_token)
     rehearsal.assert_events_across_reconnect(to_token, from_events)
-    rehearsal.assert_seeded_data(from_token, to_token, rehearsal._seeded["api_key_value"])
+    rehearsal.assert_seeded_data(from_token, to_token, rehearsal._api_key_value)
 
 
 def main(argv: list[str] | None = None) -> int:
