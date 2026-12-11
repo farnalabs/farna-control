@@ -42,14 +42,19 @@ Contracts locked by tests (``tests/unit/launcher/test_supervisor.py``):
   pid) into the shim's environment, and the shim writes its own pid into the
   service's, so each child knows the exact parent it should see and a bare
   ``getppid() == 1`` is never read as death. A direct launch carries no such
-  variable and is untouched (no arm, no watcher, no exit). On Linux the shim and
-  the SAQ system worker each arm ``PR_SET_PDEATHSIG`` on themselves as their
-  first startup action (never via ``preexec_fn`` at the spawn seam, which is
-  unsafe from the monitor thread), so a SIGKILLed supervisor takes the shim with
-  it in the kernel and a SIGKILLed shim takes our service with it. The kernel
-  guard exists only for those self-arming processes; external binaries
-  (postgres, redis) never arm it and keep the shim's watcher and the FAR-3069
-  teardown. A platform
+  variable and is untouched (no arm, no watcher, no exit). The shim deliberately
+  does NOT arm ``PR_SET_PDEATHSIG`` against the supervisor: the kernel would
+  SIGKILL the shim the instant the supervisor died, before its one-second poll
+  could run, so the portable group kill that reaches a non-self-arming service
+  (postgres, redis) would never fire and the service would outlive its dead
+  supervisor. The shim therefore survives a dead supervisor by ~one poll, then
+  its watcher takes down its private group (service included) and exits. Only
+  the SAQ workers arm the kernel guard, each against the shim that spawned it
+  (never via ``preexec_fn`` at the spawn seam, which is unsafe from the monitor
+  thread), and their death cannot strand another process. When the shim is
+  itself SIGKILLed, the non-self-arming postgres/redis fall back to the FAR-3069
+  teardown reaper and boot-time orphan reconciliation — a documented residual.
+  A platform
   (or a backend that cannot read the launcher's identity) passes the argv
   through UNWRAPPED, because a wrapped shim would kill its child on the
   first watchdog tick; on Linux that sentinel is preserved exactly
@@ -1991,10 +1996,15 @@ def child_shim_main(argv: list[str]) -> int:
       the shim stays alive just long enough to reap the service and propagates
       its exit code (a lone SIGTERM to the shim pid is forwarded to the
       service for the direct-kill edge);
-    * arms ``PR_SET_PDEATHSIG`` on itself as its first action (Linux) ONLY when
-      the supervisor DECLARED supervision (``FARNA_CONTROL_SUPERVISED_PARENT``
-      names this shim's parent) — a direct launch never arms — so a SIGKILL of
-      the supervisor takes the shim with it in the kernel. The spawn seam
+    * deliberately does NOT arm ``PR_SET_PDEATHSIG`` against the supervisor. If it
+      did, a SIGKILL of the supervisor would take the shim down in the kernel
+      before the portable watcher below could run, and the service's group kill
+      — the only teardown that reaches the non-self-arming children (postgres,
+      redis) — would never fire, so a spawned service would survive its dead
+      supervisor. The shim therefore outlives a dead supervisor by ~one poll,
+      then its watcher killpgs the private group (service included) and exits.
+      The self-arm lives only in the SAQ children, which arm against this shim,
+      so their kernel death cannot strand another process. The spawn seam
       deliberately does NOT use ``preexec_fn`` (unsafe from a multi-threaded
       parent);
     * re-declares the same variable as its OWN pid for the service it spawns,
@@ -2009,7 +2019,6 @@ def child_shim_main(argv: list[str]) -> int:
     * exits with the service's exit code so the supervisor's crash bookkeeping
       sees the real failure.
     """
-    parent_liveness.arm_parent_death_signal_or_exit(parent_liveness.supervised_parent_from_env())
     ns, child_argv = _parse_shim_argv(argv)
     if not child_argv:
         _log.error("shim.no_child_argv")
@@ -2504,11 +2513,13 @@ class Supervisor:
 
         ``child.process`` is the shim, so waiting on it only proves the shim
         exited. The shim's own grace clock (30s) can outlast the supervisor's,
-        and on macOS there is no PDEATHSIG: killing the shim then leaves the
-        service running as an orphan — which is how the SAQ system worker kept
-        holding 127.0.0.1:8081 after a stop printed "stopped". The service
-        descendants are therefore captured BEFORE signalling and any that
-        outlive the shim are killed here and waited for.
+        and the shim no longer arms ``PR_SET_PDEATHSIG`` (see
+        :func:`child_shim_main`): a SIGKILLed shim leaves its non-self-arming
+        service (postgres, redis) running as an orphan — which is how the SAQ
+        system worker kept holding 127.0.0.1:8081 after a stop printed
+        "stopped". The service descendants are therefore captured BEFORE
+        signalling and any that outlive the shim are killed here and waited for,
+        with boot-time orphan reconciliation as the residual backstop.
         """
         process = child.process
         if process is None:

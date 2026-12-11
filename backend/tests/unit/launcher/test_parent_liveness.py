@@ -7,14 +7,20 @@ runs is the portable fix; ``PR_SET_PDEATHSIG`` is the Linux backstop.
 Supervision is DECLARED, never inferred: the spawn seam writes
 ``FARNA_CONTROL_SUPERVISED_PARENT=<supervisor pid>`` into the shim's
 environment, and the shim writes its own pid into the service's. The backstop is
-armed from INSIDE each child as the entry point's first action — never through
-``preexec_fn`` at the spawn seam, which is unsafe from the supervisor's monitor
-thread. The tests here prove the deployment semantics that matter:
+armed from INSIDE the SAQ children as their entry point's first action — never
+through ``preexec_fn`` at the spawn seam, which is unsafe from the supervisor's
+monitor thread. The shim itself deliberately does NOT arm: a kernel SIGKILL of
+the shim the instant the supervisor died would prevent its one-second watcher
+from running the group kill that reaps a non-self-arming service (postgres,
+redis), so the shim survives a dead supervisor by ~one poll and then takes its
+whole group down. The tests here prove the deployment semantics that matter:
 
 * no supervision env var -> the process does not arm and does not exit, even
   when its parent is PID 1 (a direct launch, all-in-one or supervisord shape);
 * a declared parent that changed -> the process exits (reparenting == death);
 * a declared parent still unchanged -> the process arms and lives;
+* the shim never arms, while the SAQ system worker and the runs wrapper do
+  (the arm matrix);
 * the supervisor declares its own pid for the shim, and the shim declares its
   own pid for the service.
 
@@ -24,8 +30,9 @@ They are mutation-proved:
   the changed-ppid unit test and the real-process test fail;
 * removing the watcher call from the shim's watch loop means the killed-parent
   real-process test never sees its sentinel;
-* removing the env-gated arm call from an entry point makes its call-asserted
-  test fail.
+* restoring the shim's self-arm makes the shim non-arm test fail;
+* removing the env-gated arm call from a SAQ entry point makes its call-asserted
+  test (and the arm matrix) fail.
 
 The real-process test is the one that proves the class is closed: it kills a
 child's actual parent and waits, bounded, for the child to take itself down.
@@ -495,8 +502,15 @@ def test_default_spawner_declares_supervision_with_the_supervisor_pid(monkeypatc
 
 
 @requires_posix
-def test_child_shim_main_declares_the_parent_and_redeclares_for_the_service(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The shim arms with the declared supervisor pid and re-declares itself for the service."""
+def test_child_shim_main_does_not_self_arm_and_redeclares_for_the_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shim deliberately does NOT arm against the supervisor; it re-declares itself for the service.
+
+    Arming the shim would let the kernel SIGKILL it the instant the supervisor
+    died, before its one-second watcher could group-kill the service, so a
+    non-self-arming child (postgres, redis) would outlive its dead supervisor.
+    The shim therefore trusts the watcher and never arms; the SAQ children arm
+    against the shim instead (see the arm-matrix test below).
+    """
     armed: list[int | None] = []
     captured: dict[str, dict[str, str]] = {}
 
@@ -529,7 +543,7 @@ def test_child_shim_main_declares_the_parent_and_redeclares_for_the_service(monk
     finally:
         for sig, handler in saved.items():
             signal.signal(sig, handler)
-    assert armed == [4321]
+    assert armed == []
     assert captured["env"][env_contract.SUPERVISED_PARENT_ENV] == str(os.getpid())
 
 
@@ -567,6 +581,73 @@ def test_system_worker_entry_passes_no_parent_for_a_direct_launch(monkeypatch: p
     saq_worker.main()
     assert order == ["arm", "serve"]
     assert seen == [None]
+
+
+# ---------------------------------------------------------------------------
+# The self-arm matrix: only the SAQ children arm; the shim never does
+# ---------------------------------------------------------------------------
+
+
+@requires_posix
+def test_self_arm_matrix_shim_no_worker_yes_wrapper_yes_direct_launch_no(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The full self-arm matrix, pinned in one place.
+
+    The shim must outlive a dead supervisor by ~one poll so its watcher can
+    group-kill the service (postgres/redis never self-arm), so a shim self-arm
+    would defeat the very teardown it exists to keep reliable. The SAQ children
+    arm against the shim: they own no other process, so a kernel death cannot
+    strand one. A direct launch (no declared parent) arms nothing.
+    """
+    from farna.core import saq_supervised, saq_worker
+
+    armed: list[int | None] = []
+    monkeypatch.setattr(
+        parent_liveness,
+        "arm_parent_death_signal_or_exit",
+        lambda expected, *_a, **_k: armed.append(expected) or False,
+    )
+
+    # Shim: a declared supervisor, yet it does NOT arm.
+    monkeypatch.setenv(env_contract.SUPERVISED_PARENT_ENV, "4321")
+    monkeypatch.setattr(supervisor_module.subprocess, "Popen", lambda _argv, **_kwargs: _FakeChild(exit_code=0))
+    monkeypatch.setattr(supervisor_module, "_shim_watch_loop", lambda *_a, **_k: 0)
+    shim_argv = [
+        "farna-child-shim",
+        "--parent-pid",
+        str(os.getpid()),
+        "--parent-starttime",
+        "1",
+        "--",
+        sys.executable,
+        "-c",
+        "pass",
+    ]
+    saved = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        assert supervisor_module.child_shim_main(shim_argv) == 0
+    finally:
+        for sig, handler in saved.items():
+            signal.signal(sig, handler)
+    assert armed == []
+
+    # SAQ system worker (the shim's service): arms against the shim.
+    monkeypatch.setenv(env_contract.SUPERVISED_PARENT_ENV, "5555")
+    monkeypatch.setattr(saq_worker, "run_system_web", lambda: None)
+    saq_worker.main()
+    assert armed == [5555]
+
+    # Runs wrapper: arms against the shim, then execs SAQ.
+    monkeypatch.setenv(env_contract.SUPERVISED_PARENT_ENV, "4343")
+    monkeypatch.setattr(saq_supervised.os, "execvpe", lambda *_a, **_k: None)
+    saq_supervised.main([saq_supervised.RUNS_SETTINGS_MODULE])
+    assert armed == [5555, 4343]
+
+    # Direct launch: no declared parent, so nothing is armed.
+    monkeypatch.delenv(env_contract.SUPERVISED_PARENT_ENV, raising=False)
+    saq_supervised.main([saq_supervised.RUNS_SETTINGS_MODULE])
+    assert armed == [5555, 4343]
 
 
 # ---------------------------------------------------------------------------

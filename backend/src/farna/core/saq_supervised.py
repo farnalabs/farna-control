@@ -16,10 +16,12 @@ runs worker the same kernel backstop by running BEFORE SAQ:
   SAQ, so the process is byte-for-byte what it is today.
 
 The exec target is the exact SAQ CLI argv the launcher's child shim passes:
-``python -m saq <settings>``. A bare invocation (no arguments) falls back to
-:data:`RUNS_SETTINGS_MODULE`, the same settings module the shim passes, so the
-two entry paths can never disagree. The launcher builds its shim argv from that
-constant (:func:`farna.launcher.entry._add_saq_children`).
+``python -B -m saq <settings>``. The interpreter flags are preserved (``-B``
+stops bytecode writes, so the re-exec behaves exactly like the launcher's own
+launch and writes nothing to disk). A bare invocation (no arguments) falls back
+to :data:`RUNS_SETTINGS_MODULE`, the same settings module the shim passes, so
+the two entry paths can never disagree. The launcher builds its shim argv from
+that constant (:func:`farna.launcher.entry._add_saq_children`).
 
 Both the launcher child, and every plain container/Fly entry that runs
 ``python -m saq ...`` directly, keep their current behaviour; only the native
@@ -42,13 +44,15 @@ RUNS_SETTINGS_MODULE = "farna.core.saq_worker.runs_settings"
 
 
 def saq_argv(args: list[str], *, executable: str) -> list[str]:
-    """Return the ``python -m saq ...`` argv this wrapper execs for *args*.
+    """Return the ``python -B -m saq ...`` argv this wrapper execs for *args*.
 
-    A bare invocation (no arguments) falls back to
-    :data:`RUNS_SETTINGS_MODULE` — the exact settings module the launcher's
-    shim passes — so the two entry paths cannot drift.
+    The interpreter flags are carried through byte-for-byte: ``-B`` (no
+    bytecode) matches the argv the launcher launched this wrapper with, so the
+    exec'd SAQ process writes nothing to disk. A bare invocation (no arguments)
+    falls back to :data:`RUNS_SETTINGS_MODULE` — the exact settings module the
+    launcher's shim passes — so the two entry paths cannot drift.
     """
-    return [executable, "-m", "saq", *(args or [RUNS_SETTINGS_MODULE])]
+    return [executable, "-B", "-m", "saq", *(args or [RUNS_SETTINGS_MODULE])]
 
 
 def main(argv: list[str] | None = None) -> None:

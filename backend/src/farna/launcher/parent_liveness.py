@@ -26,20 +26,28 @@ PID 1 (an all-in-one image, supervisord, a Fly entrypoint) is indistinguishable
 from a reparented orphan, so ``getppid() == 1`` is never read as death on its
 own — only a change away from the DECLARED parent is.
 
-The Linux-only ``PR_SET_PDEATHSIG`` backstop is armed from *inside* the child by
+The Linux-only ``PR_SET_PDEATHSIG`` backstop is armed from *inside* a child by
 :func:`arm_parent_death_signal_or_exit` only when a parent is declared, and it
 covers a SIGKILL of the parent that leaves no scheduled poll; it never replaces
-the watcher. It is armed by each spawned entry point itself (the shim arms
-against the supervisor, the SAQ worker arms against the shim), never through
-``preexec_fn`` at the spawn seam. ``preexec_fn`` is documented as unsafe in a
+the watcher. It is armed by each spawned entry point itself, never through
+``preexec_fn`` at the spawn seam: ``preexec_fn`` is documented as unsafe in a
 multi-threaded parent — the child can inherit a lock another thread holds and
 deadlock before ``exec`` — and the supervisor spawns from its monitor thread, so
 arming inside the child is the only race-safe placement, and it stays out.
 
-The kernel guard therefore exists only for the processes that arm themselves
-(the shim and the SAQ system worker). External binaries (postgres, redis) are
-not Python entry points and never arm it: they keep the shim's watcher and the
-supervisor's FAR-3069 teardown (descendant capture + identity-checked SIGKILL).
+The shim is deliberately the one process that does NOT arm it. Arming the shim
+against the supervisor would let the kernel SIGKILL the shim the instant the
+supervisor died, before its one-second poll could run, so the portable group
+kill that reaches a non-self-arming service (postgres, redis) would never fire
+and the service would survive its dead supervisor. The kernel guard therefore
+lives only in the SAQ workers, each armed against the shim that spawned it
+(:mod:`farna.core.saq_worker` and :mod:`farna.core.saq_supervised`), whose death
+by kernel signal cannot strand another process. External binaries (postgres,
+redis) are not Python entry points and never arm it: while the shim lives, its
+watcher's group kill reaps them. If the shim is itself SIGKILLed so its watcher
+never runs, they fall back to the supervisor's FAR-3069 teardown (descendant
+capture + identity-checked SIGKILL) and boot-time orphan reconciliation — a
+deliberate, documented residual.
 
 Contract:
 

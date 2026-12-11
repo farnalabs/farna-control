@@ -2,9 +2,10 @@
 
 The wrapper is the runs worker's kernel-backstop shim: it arms the declared
 parent-death signal (only when a parent is declared) and then execs the exact
-SAQ argv, unchanged. ``os.execvpe`` is replaced by a recorder so no real exec
-happens; the assertions pin the argv, the environment and whether the arm call
-ran.
+SAQ argv, unchanged — including the launcher's ``-B`` (no bytecode) interpreter
+flag, so the re-exec behaves like the original launch. ``os.execvpe`` is
+replaced by a recorder so no real exec happens; the assertions pin the argv, the
+environment and whether the arm call ran.
 """
 
 from __future__ import annotations
@@ -48,7 +49,7 @@ def test_direct_launch_execs_saq_unchanged_without_arming(
     assert exec_calls == [
         {
             "executable": sys.executable,
-            "argv": [sys.executable, "-m", "saq", "farna.core.saq_worker.runs_settings"],
+            "argv": [sys.executable, "-B", "-m", "saq", "farna.core.saq_worker.runs_settings"],
             "environ": saq_supervised.os.environ,
         }
     ]
@@ -73,7 +74,7 @@ def test_supervised_launch_arms_the_declared_parent_then_execs_the_same_argv(
     assert exec_calls == [
         {
             "executable": sys.executable,
-            "argv": [sys.executable, "-m", "saq", "farna.core.saq_worker.runs_settings"],
+            "argv": [sys.executable, "-B", "-m", "saq", "farna.core.saq_worker.runs_settings"],
             "environ": saq_supervised.os.environ,
         }
     ]
@@ -92,7 +93,7 @@ def test_bare_invocation_defaults_to_the_runs_settings_module(
     assert exec_calls == [
         {
             "executable": sys.executable,
-            "argv": [sys.executable, "-m", "saq", saq_supervised.RUNS_SETTINGS_MODULE],
+            "argv": [sys.executable, "-B", "-m", "saq", saq_supervised.RUNS_SETTINGS_MODULE],
             "environ": saq_supervised.os.environ,
         }
     ]
@@ -124,7 +125,7 @@ def test_module_entry_point_execs_saq_via_the_main_guard(
     assert exec_calls == [
         {
             "executable": sys.executable,
-            "argv": [sys.executable, "-m", "saq", saq_supervised.RUNS_SETTINGS_MODULE],
+            "argv": [sys.executable, "-B", "-m", "saq", saq_supervised.RUNS_SETTINGS_MODULE],
             "environ": saq_supervised.os.environ,
         }
     ]
