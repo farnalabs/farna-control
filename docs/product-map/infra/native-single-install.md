@@ -530,11 +530,13 @@ tracked as known residuals: the Helm frontend configmap
 ## First-run administrator
 
 A fresh native install has no human account, so the login page cannot sign
-anyone in. Browser first-run setup is opt-in via `FARNA_CONTROL_FIRST_RUN_SETUP`
-(default off). The macOS bundle enables it for this ticket (FAR-3083); the Linux
-bundle and the Windows Beta launcher do not set it, so their browser setup stays
-off by default and the operator bootstraps with `FARNA_CONTROL_USERS` or
-`farna-control users add <email> --admin` (or sets the flag explicitly).
+anyone in. The native launcher enables browser first-run setup for every
+single-user native install — macOS, Linux and the Windows Beta launcher — by
+writing `FARNA_CONTROL_FIRST_RUN_SETUP=1` into the `config.env` it composes on
+start (FAR-3080/FAR-3082). That default is not a lock: an operator's exported
+`FARNA_CONTROL_FIRST_RUN_SETUP`, or a persisted `config.env` value, wins, and
+setting it to `0` leaves the operator to bootstrap with `FARNA_CONTROL_USERS` or
+`farna-control users add <email> --admin`.
 
 When the flag is on and the launcher opens the UI on the machine itself
 (`http://127.0.0.1:<port>/`, including `farna-control open`), an unauthenticated
