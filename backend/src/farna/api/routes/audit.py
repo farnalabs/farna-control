@@ -61,10 +61,11 @@ _SCAN_NDJSON_MEDIA_TYPE = "application/x-ndjson"
 
 #: Upper bound on the events embedded in one evidence pack - the same 10,000
 #: ceiling ``verify_chain`` applies. A run that exceeds it keeps its NEWEST
-#: events (and always its terminal HITL decisions, so a long run's gate decision
-#: is never lost); the dropped oldest prefix is stated in the signed manifest's
-#: ``truncation`` descriptor with the anchor the retained segment verifies from
-#: (FAR-3161).
+#: events and, by type, its terminal decision events. That pin is dormant until
+#: FAR-3152 (in review) lands ``hitl.gate_decided``; once it does, pinned
+#: decisions are retained first and the newest of them are kept if they alone
+#: exceed the cap. The signed manifest's ``truncation`` descriptor states what
+#: was dropped and the anchor the retained segment verifies from (FAR-3161).
 _EVIDENCE_PACK_MAX_EVENTS = 10000
 
 _DESC_ACTOR_USER_ID = "Filter by actor user ID"
@@ -426,10 +427,11 @@ async def _collect_pack_events(settings: Settings, org_id: _UUID, run_id: _UUID)
     FAR-2903: the pack is scoped to a single run, so this streams only the events
     whose resource is that run (``resource_type="run"``) and never the wider org
     chain. FAR-3161: the events arrive in ascending ``(created_at, id)`` order, so
-    the retainer keeps the NEWEST events instead of the oldest and always keeps
-    the run's terminal decision events (``hitl.gate_decided``) even when they fall
-    in the dropped oldest prefix — a long run's gate decision is its governance
-    evidence, not filler. Returns ``(events, truncation_descriptor_or_None)``: the
+    the retainer keeps the NEWEST events instead of the oldest. Terminal decision
+    events (``hitl.gate_decided``) are retained by type, with the remaining budget
+    filled from the newest events; if pinned decisions alone exceed the cap the
+    newest of them are kept. That pin is dormant until FAR-3152 (in review) lands
+    the event type. Returns ``(events, truncation_descriptor_or_None)``: the
     descriptor states which end was dropped and the anchor the retained segment
     verifies from, and is ``None`` when the run fits inside the cap (so an
     under-cap pack's manifest is unchanged). Memory stays bounded: only a
