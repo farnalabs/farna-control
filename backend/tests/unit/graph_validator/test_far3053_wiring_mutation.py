@@ -221,7 +221,7 @@ async def test_load_bound_sandbox_agent_commands_without_nodes_skips_the_query()
     loaded = await _load_bound_sandbox_agent_commands({}, session)
 
     assert loaded == {}
-    assert session.statements == []
+    assert not session.statements
 
 
 async def test_load_bound_sandbox_agent_commands_with_no_bound_sandbox_skips_query():
