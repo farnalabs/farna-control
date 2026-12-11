@@ -195,9 +195,11 @@ def test_terminate_own_process_group_returns_false_when_the_signal_fails(monkeyp
     def _boom(*_args, **_kwargs):
         raise OSError("EPERM")
 
-    monkeypatch.setattr(os, "getsid", lambda _pid: os.getpid())
-    monkeypatch.setattr(os, "getpgid", lambda _pid: os.getpid())
-    monkeypatch.setattr(os, "killpg", _boom)
+    # ``os.getsid``/``os.getpgid``/``os.killpg`` do not exist on Windows; the
+    # OSError path is platform-independent, so stand them up with raising=False.
+    monkeypatch.setattr(os, "getsid", lambda _pid: os.getpid(), raising=False)
+    monkeypatch.setattr(os, "getpgid", lambda _pid: os.getpid(), raising=False)
+    monkeypatch.setattr(os, "killpg", _boom, raising=False)
     assert not terminate_own_process_group()
 
 
@@ -366,7 +368,7 @@ def test_set_parent_death_signal_is_false_off_linux(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(parent_liveness.ctypes, "CDLL", _forbidden)
-    assert parent_liveness.set_parent_death_signal(int(signal.SIGKILL)) is False
+    assert parent_liveness.set_parent_death_signal(parent_liveness.DEFAULT_SIGNAL_NUMBER) is False
 
 
 def test_set_parent_death_signal_returns_false_when_libc_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -375,7 +377,7 @@ def test_set_parent_death_signal_returns_false_when_libc_is_unavailable(monkeypa
 
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(parent_liveness.ctypes, "CDLL", _missing)
-    assert parent_liveness.set_parent_death_signal(int(signal.SIGKILL)) is False
+    assert parent_liveness.set_parent_death_signal(parent_liveness.DEFAULT_SIGNAL_NUMBER) is False
 
 
 class _FakeLibc:
@@ -391,13 +393,13 @@ class _FakeLibc:
 def test_set_parent_death_signal_true_when_libc_accepts(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(parent_liveness.ctypes, "CDLL", lambda *_args, **_kwargs: _FakeLibc(0))
-    assert parent_liveness.set_parent_death_signal(int(signal.SIGKILL)) is True
+    assert parent_liveness.set_parent_death_signal(parent_liveness.DEFAULT_SIGNAL_NUMBER) is True
 
 
 def test_set_parent_death_signal_false_when_libc_rejects(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(parent_liveness.ctypes, "CDLL", lambda *_args, **_kwargs: _FakeLibc(-1))
-    assert parent_liveness.set_parent_death_signal(int(signal.SIGKILL)) is False
+    assert parent_liveness.set_parent_death_signal(parent_liveness.DEFAULT_SIGNAL_NUMBER) is False
 
 
 def test_supervised_parent_from_env_is_none_when_unset(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -456,7 +458,7 @@ def test_arm_parent_death_signal_sets_sigkill_and_does_not_exit_when_parent_live
     monkeypatch.setattr(parent_liveness.os, "getppid", lambda: 4242)
     monkeypatch.setattr(parent_liveness.os, "_exit", lambda code: exited.append(code))
     assert parent_liveness.arm_parent_death_signal_or_exit(4242) is True
-    assert fake.calls == [(parent_liveness.PR_SET_PDEATHSIG, int(signal.SIGKILL))]
+    assert fake.calls == [(parent_liveness.PR_SET_PDEATHSIG, parent_liveness.DEFAULT_SIGNAL_NUMBER)]
     assert not exited
 
 
@@ -696,7 +698,7 @@ def test_shim_watch_loop_uses_the_portable_check_and_kills_the_group(monkeypatch
     """A session-leader shim whose watched pid is its parent takes the group down."""
     child = _FakeChild()
     terminated: list[bool] = []
-    monkeypatch.setattr(os, "getsid", lambda _pid: os.getpid())
+    monkeypatch.setattr(os, "getsid", lambda _pid: os.getpid(), raising=False)
     monkeypatch.setattr(os, "getppid", lambda: os.getpid())
     monkeypatch.setattr(parent_liveness, "parent_is_alive", lambda _pid: False)
     monkeypatch.setattr(parent_liveness, "terminate_own_process_group", lambda: terminated.append(True) or True)
@@ -722,7 +724,7 @@ def test_shim_watch_loop_keeps_running_while_the_parent_is_alive(monkeypatch: py
         return None if polls["count"] == 1 else 0
 
     monkeypatch.setattr(child, "poll", _poll)
-    monkeypatch.setattr(os, "getsid", lambda _pid: os.getpid())
+    monkeypatch.setattr(os, "getsid", lambda _pid: os.getpid(), raising=False)
     monkeypatch.setattr(os, "getppid", lambda: os.getpid())
     monkeypatch.setattr(parent_liveness, "DEFAULT_POLL_SECONDS", 0.0)
     monkeypatch.setattr(parent_liveness, "parent_is_alive", lambda _pid: True)
