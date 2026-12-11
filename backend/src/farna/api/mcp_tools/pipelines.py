@@ -1718,6 +1718,23 @@ async def _replace_pipeline_graph_txn(
         from farna.core.agent_command_sync import sync_agent_row_commands
 
         await sync_agent_row_commands(s, org_id=org_id, nodes=nodes, pipeline_id=pid)
+        # FAR-3144: an MCP full-graph write must reject a graph whose first run
+        # would fail SANDBOX_MISSING_COMMAND because the run snapshot overlays
+        # the bound Agent's ``agent_commands`` onto the node (FAR-3053 parity).
+        # ``_validate_graph_update`` runs on the RAW body before this session
+        # exists, so it cannot apply that overlay; the check runs HERE, after
+        # the FAR-488a sync, so it evaluates the Agent state the snapshot will
+        # actually materialise (a cleared-to-``[]`` Agent that this write just
+        # repopulated from the node's own commands is already fixed). It routes
+        # through the SHARED validator helper rather than re-deriving the rule,
+        # and is deliberately NOT the full ``validate_definition`` (FAR-688: that
+        # would reject legacy graphs for unrelated pre-existing issues).
+        from farna.core.graph_validator import validate_sandbox_command_overlay
+
+        sandbox_overlay = await validate_sandbox_command_overlay({"nodes": nodes}, s)
+        if not sandbox_overlay.is_valid:
+            first_error = next(issue for issue in sandbox_overlay.issues if issue.severity == "error")
+            return {"error": "validation_failed", "field": "nodes", "detail": first_error.message}
         # FAR-309 PR A review: the guardrail-binding strip guard runs in the
         # service layer (replace_pipeline_graph, under the row lock) — the
         # MCP surface inherits it via caller_type="mcp".

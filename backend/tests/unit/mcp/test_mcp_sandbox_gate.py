@@ -11,6 +11,10 @@ as an opaque instant-fail for every run of the pipeline.
 """
 
 import uuid
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
 
 from farna.api.mcp_server import _validate_sandbox_nodes
 
@@ -81,3 +85,106 @@ def test_mode_error_still_surfaced():
     assert err is not None
     assert err["error"] == "validation_failed"
     assert "mutually exclusive" in err["detail"]
+
+
+# ---------------------------------------------------------------------------
+# FAR-3144: the MCP FULL-GRAPH write seam must reject a graph whose run
+# snapshot would fail SANDBOX_MISSING_COMMAND because the bound Agent overlays
+# its ``agent_commands`` onto the node. ``_validate_sandbox_nodes`` runs on the
+# RAW body (no session, no overlay), so the parity check lives in the write
+# transaction, after the Agent-row sync, and routes through the shared validator.
+# ---------------------------------------------------------------------------
+
+_ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+
+
+class _GraphWriteSession:
+    """Minimal session double for ``_replace_pipeline_graph_txn``.
+
+    Serves the pipeline row lock and the bound-Agent load; the dialect reports
+    SQLite so the Postgres-only row-lock timeout is a no-op.
+    """
+
+    def __init__(self, pipeline_row: object, agent_rows: list[object]) -> None:
+        self._pipeline_row = pipeline_row
+        self._agent_rows = agent_rows
+        self.queries: list[str] = []
+
+    async def execute(self, stmt: object, *args: object, **kwargs: object):
+        sql = str(stmt)
+        self.queries.append(sql)
+        result = MagicMock()
+        if "FROM pipelines" in sql:
+            result.scalar_one_or_none.return_value = self._pipeline_row
+            return result
+        if "FROM agents" in sql:
+            result.scalars.return_value.all.return_value = self._agent_rows
+            return result
+        raise AssertionError(f"unexpected query: {sql}")
+
+    def get_bind(self):
+        bind = MagicMock()
+        bind.dialect.name = "sqlite"
+        return bind
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc: object) -> bool:
+        return False
+
+
+async def test_full_graph_write_rejects_snapshot_sandbox_conflict():
+    """FAR-3144 prove-the-fix: a script-mode node bound to an Agent whose
+    ``agent_commands`` is non-empty is rejected at the MCP write seam with the
+    SAME message REST returns, and the graph is never persisted. Without the
+    overlay check the write proceeds and the first run fails."""
+    from unittest.mock import AsyncMock, patch
+
+    from farna.api.mcp_tools.pipelines import _replace_pipeline_graph_txn
+    from farna.core.pipeline_engine.sandbox_mode import _validate_sandbox_mode_config
+
+    agent_id = uuid.uuid4()
+    pipeline_id = uuid.uuid4()
+    node = {
+        "id": str(uuid.uuid4()),
+        "node_type": "sandbox_agent",
+        "mode": "script",
+        "script_command": "python3 main.py",
+        "agent_id": str(agent_id),
+        "position": {"x": 0, "y": 0},
+    }
+    agent_row = MagicMock()
+    agent_row.id = agent_id
+    agent_row.agent_commands = ["opencode run"]
+    pipeline_row = SimpleNamespace(
+        id=pipeline_id,
+        owner_team_id=None,
+        graph_nodes_json=[],
+        run_context_defaults=None,
+    )
+    session = _GraphWriteSession(pipeline_row, [agent_row])
+
+    with (
+        patch("farna.api.mcp_server._session", MagicMock(return_value=session)),
+        patch("farna.db.crud.pipeline.get_pipeline", AsyncMock(return_value=pipeline_row)),
+        patch("farna.db.crud.pipeline.replace_pipeline_graph", AsyncMock()) as replace_mock,
+        patch("farna.core.team_visibility.find_connector_team_mismatches", AsyncMock(return_value=[])),
+    ):
+        outcome = await _replace_pipeline_graph_txn(
+            _ORG_ID,
+            pipeline_id,
+            str(pipeline_id),
+            [node],
+            [],
+            is_privileged=False,
+            graph_account_id=None,
+            is_guardrail_admin=False,
+        )
+
+    # The same message REST's save validation surfaces (issue.message ==
+    # str(ValueError) from the shared mode check on the OVERLAID node).
+    with pytest.raises(ValueError, match="mutually exclusive") as exc_info:
+        _validate_sandbox_mode_config({**node, "agent_commands": ["opencode run"]})
+    assert outcome == {"error": "validation_failed", "field": "nodes", "detail": str(exc_info.value)}
+    replace_mock.assert_not_awaited()
