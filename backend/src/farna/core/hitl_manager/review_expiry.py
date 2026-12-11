@@ -246,8 +246,6 @@ async def _append_expiry_run_evidence(
         reason=None,
         output_modified=False,
         revision=revision if isinstance(revision, str) and revision else None,
-        actor_account_id=None,
-        actor_display_name=None,
         decided_at=None,
         credential_class=None,
         required_approvals=REQUIRED_APPROVALS,

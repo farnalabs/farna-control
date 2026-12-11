@@ -396,8 +396,6 @@ async def _append_run_scoped_supersede_evidence(
         reason=REASON_GATE_SUPERSEDED,
         output_modified=False,
         revision=revision_from_gate(old_claim),
-        actor_account_id=None,
-        actor_display_name=None,
         decided_at=decided_at.isoformat(),
         credential_class=None,
         required_approvals=REQUIRED_APPROVALS,

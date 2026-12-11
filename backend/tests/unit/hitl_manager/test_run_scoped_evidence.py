@@ -360,8 +360,6 @@ def test_payload_builder_keeps_unknown_node_id_null() -> None:
         gate_label=None,
         decision=None,
         outcome=OUTCOME_EXPIRED_UNDECIDED,
-        actor_account_id=None,
-        actor_display_name=None,
         decided_at=None,
         credential_class=None,
     )

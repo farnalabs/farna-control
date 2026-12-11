@@ -67,6 +67,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
 
@@ -167,6 +168,23 @@ def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if isinstance(value, datetime) else None
 
 
+@dataclass(frozen=True)
+class ActorIdentity:
+    """Who decided a gate: the account id and its resolved display name.
+
+    Grouped as one value object because the two facts always travel together in
+    the run-scoped evidence payload. Both are ``None`` for an expiry or a
+    supersede -- no human decided those outcomes.
+    """
+
+    account_id: str | None
+    display_name: str | None
+
+
+#: The "no human decided" actor for outcomes that are not a person's decision.
+_NO_ACTOR: Final[ActorIdentity] = ActorIdentity(account_id=None, display_name=None)
+
+
 def build_run_scoped_gate_evidence_payload(
     *,
     review_id: str,
@@ -175,11 +193,10 @@ def build_run_scoped_gate_evidence_payload(
     gate_label: str | None,
     decision: str | None,
     outcome: str,
+    actor: ActorIdentity = _NO_ACTOR,
     reason: str | None = None,
     output_modified: bool = False,
     revision: str | None = None,
-    actor_account_id: str | None,
-    actor_display_name: str | None,
     decided_at: str | None,
     credential_class: str | None,
     required_approvals: int | None = REQUIRED_APPROVALS,
@@ -200,8 +217,8 @@ def build_run_scoped_gate_evidence_payload(
         "reason": reason,
         "output_modified": output_modified,
         "revision": revision,
-        "actor_account_id": actor_account_id,
-        "actor_display_name": actor_display_name,
+        "actor_account_id": actor.account_id,
+        "actor_display_name": actor.display_name,
         "decided_at": decided_at,
         "credential_class": credential_class,
         "required_approvals": required_approvals,
@@ -243,8 +260,10 @@ def gate_decision_evidence_payload(
         reason=reason,
         output_modified=output_modified,
         revision=revision_from_gate(gate),
-        actor_account_id=str(actor_account_id) if actor_account_id is not None else None,
-        actor_display_name=actor_display_name,
+        actor=ActorIdentity(
+            account_id=str(actor_account_id) if actor_account_id is not None else None,
+            display_name=actor_display_name,
+        ),
         decided_at=_iso(decided_at if isinstance(decided_at, datetime) else None),
         credential_class=credential_class,
         required_approvals=required_approvals,
