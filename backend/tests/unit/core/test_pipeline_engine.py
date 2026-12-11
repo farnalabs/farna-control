@@ -183,51 +183,26 @@ def _make_snapshot(
     )
 
 
-class TestRunEventBrokerReplay:
-    """WebSocket reconnect replay — ring-buffer ``replay_since`` coverage.
+class TestRunEventBrokerHistoryRetired:
+    """FAR-3134: the per-process ring-buffer replay is retired.
 
-    `replay_since()` is the reconnect-replay mechanism (100-event ring buffer
-    per run). Previously implemented but untested.
+    History now lives in the durable run-event log (``event_store``); the broker
+    is live fan-out only. This pins the retirement so a second replay path
+    cannot be reintroduced silently.
     """
 
-    def test_replay_returns_events_after_seq(self) -> None:
+    def test_broker_has_no_replay_history_api(self) -> None:
         broker = RunEventBroker(run_id=uuid.uuid4())
-        for i in range(3):
-            broker.publish(f"event_{i}", {"i": i})
+        assert not hasattr(broker, "replay_since")
+        assert not hasattr(broker, "buffered_count")
 
-        replayed = broker.replay_since(1)
-
-        assert [e.event_type for e in replayed] == ["event_1", "event_2"]
-
-    def test_replay_with_zero_seq_returns_all(self) -> None:
+    def test_live_fan_out_still_delivers_to_subscribers(self) -> None:
         broker = RunEventBroker(run_id=uuid.uuid4())
-        broker.publish("node_started", {})
-        broker.publish("node_completed", {})
-
-        replayed = broker.replay_since(0)
-
-        assert [e.event_type for e in replayed] == ["node_started", "node_completed"]
-
-    def test_replay_after_latest_returns_empty(self) -> None:
-        broker = RunEventBroker(run_id=uuid.uuid4())
-        broker.publish("run_completed", {})
-
-        assert not broker.replay_since(1)
-
-    def test_replay_empty_buffer_returns_empty(self) -> None:
-        broker = RunEventBroker(run_id=uuid.uuid4())
-        assert not broker.replay_since(0)
-
-    def test_replay_requested_seq_older_than_buffer_returns_empty(self) -> None:
-        from collections import deque
-
-        from farna.core.pipeline_engine.event_broker import RunEvent
-
-        broker = RunEventBroker(run_id=uuid.uuid4())
-        # Simulate a ring buffer where seq 1..4 were evicted and the oldest
-        # retained event is seq 5 — replaying from seq 1 must return [].
-        broker._buffer = deque([RunEvent(seq=5, event_type="node_started", run_id=uuid.uuid4(), payload={})])
-        assert not broker.replay_since(1)
+        queue = broker.subscribe()
+        broker.publish("node_started", {"node_id": "n1"})
+        event = queue.get_nowait()
+        assert event.event_type == "node_started"
+        assert event.seq == 1
 
 
 class TestOutputSchemaValidation:

@@ -28,6 +28,7 @@ from farna.core.exceptions import (
     PipelineNotRunnableError,
     RateLimitConflictError,
 )
+from farna.core.pipeline_engine.event_store import ReplayPage
 from farna.core.pipeline_engine.recovery import (
     ConcurrentRecoveryError,
     GuardrailOverrideError,
@@ -3241,14 +3242,12 @@ class TestGetRunEventsLifecycle:
             _make_run_event(3, "node_completed", {"node_id": "a"}, ts),
             _make_run_event(4, "node_failed", {"node_id": "b", "error": "boom"}, ts),
         ]
-        broker = MagicMock()
-        broker.replay_since.return_value = events
-        registry = MagicMock()
-        registry.get.return_value = broker
+        store = MagicMock()
+        store.read_since = AsyncMock(return_value=ReplayPage(events=events, cursor_expired=False, oldest_seq=1, has_more=False))
 
         with (
             patch("farna.api.routes.runs._do_get_run", return_value=run),
-            patch("farna.api.routes.runs.get_registry", return_value=registry),
+            patch("farna.api.routes.runs.RunEventStore", return_value=store),
             patch("farna.api.routes.runs.set_rls_org"),
         ):
             resp = client.get(f"/api/v1/runs/{_RUN_ID}/events")
@@ -3261,6 +3260,7 @@ class TestGetRunEventsLifecycle:
         assert "node_failed" in types
         assert "node.stdout_chunk" in types
         assert len(body["events"]) == 4
+        assert store.read_since.await_args.kwargs["node_id"] is None
 
     def test_events_filter_by_node_id(self, client: TestClient) -> None:
         run = _make_run(status="running")
@@ -3269,14 +3269,12 @@ class TestGetRunEventsLifecycle:
             _make_run_event(1, "node_started", {"node_id": "a"}, ts),
             _make_run_event(2, "node_started", {"node_id": "b"}, ts),
         ]
-        broker = MagicMock()
-        broker.replay_since.return_value = events
-        registry = MagicMock()
-        registry.get.return_value = broker
+        store = MagicMock()
+        store.read_since = AsyncMock(return_value=ReplayPage(events=[events[0]], cursor_expired=False, oldest_seq=1, has_more=False))
 
         with (
             patch("farna.api.routes.runs._do_get_run", return_value=run),
-            patch("farna.api.routes.runs.get_registry", return_value=registry),
+            patch("farna.api.routes.runs.RunEventStore", return_value=store),
             patch("farna.api.routes.runs.set_rls_org"),
         ):
             resp = client.get(f"/api/v1/runs/{_RUN_ID}/events?node_id=a")
@@ -3285,6 +3283,7 @@ class TestGetRunEventsLifecycle:
         body = resp.json()
         assert [e["event_type"] for e in body["events"]] == ["node_started"]
         assert all(e["payload"]["node_id"] == "a" for e in body["events"])
+        assert store.read_since.await_args.kwargs["node_id"] == "a"
 
 
 class TestListRunsObservability:
