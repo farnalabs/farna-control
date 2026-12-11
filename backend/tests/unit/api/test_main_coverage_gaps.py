@@ -1118,11 +1118,36 @@ async def test_warn_when_setup_flag_off_and_no_human_account(
     session = _mock_session(_result(scalar_one=0))
     _patch_db_seams(monkeypatch, _mock_engine(), _mock_factory(session))
     with caplog.at_level(logging.ERROR, logger="farna.api.main"):
-        await main._warn_if_first_run_setup_unavailable(_make_settings(first_run_setup=False))
+        await main._warn_if_first_run_setup_unavailable(_make_settings(first_run_setup=False, admin_password="", users=""))
     assert "startup.first_run_setup_unavailable" in caplog.text
+    assert any(record.levelno == logging.ERROR for record in caplog.records if "startup.first_run_setup_unavailable" in record.getMessage())
     out = capsys.readouterr().out
     assert "FARNA_CONTROL_USERS" in out
     assert "farna-control users add" in out
+    assert "current/launcher users add" in out
+
+
+@pytest.mark.anyio
+async def test_setup_warning_is_demoted_when_an_env_seed_is_configured(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A seed- or CLI-driven deployment must not be alarmed with a boot ERROR.
+
+    With an env seed configured but no human yet (the seed has not landed, e.g.
+    missing tables on a first boot), the operator already declared a bootstrap
+    path, so the same message is logged at WARNING (FAR-3080 review).
+    """
+    session = _mock_session(_result(scalar_one=0))
+    _patch_db_seams(monkeypatch, _mock_engine(), _mock_factory(session))
+    with caplog.at_level(logging.WARNING, logger="farna.api.main"):
+        await main._warn_if_first_run_setup_unavailable(_make_settings(first_run_setup=False, admin_password="testpass"))
+    assert "startup.first_run_setup_unavailable" in caplog.text
+    assert not any(record.levelno == logging.ERROR for record in caplog.records)
+    assert any(record.levelno == logging.WARNING for record in caplog.records if "startup.first_run_setup_unavailable" in record.getMessage())
+    out = capsys.readouterr().out
+    assert "FARNA_CONTROL_USERS" in out
 
 
 @pytest.mark.anyio

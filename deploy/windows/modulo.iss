@@ -35,6 +35,13 @@
 ; generates a 32-byte hex secret on first boot when the endpoint is set, and
 ; persists it in config.env, so the installer writes only the endpoint and the
 ; ON switch.
+;
+; Browser first-run setup (FAR-3085): the installer creates NO login account, and
+; a fresh install has no human account to log in with. The launcher's on-start
+; config.env composition writes FARNA_CONTROL_FIRST_RUN_SETUP=1 (off by default
+; elsewhere), and a fresh install creates its first administrator in the browser
+; at <FARNA_CONTROL_URL>/setup. The finished-page message below says so, scoped to
+; a new installation, so it stays true on an upgrade over an existing install.
 ; Build example:
 ;   iscc /DVERSION_NUM=0.4.0 /DBUNDLE_ARCH=amd64 /DBUNDLE_DIR=C:\bundle modulo.iss
 ;
@@ -125,6 +132,18 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[Messages]
+; FAR-3085: the finished page tells the operator where the first administrator
+; comes from. The installer creates no account; the launcher opts this bundle
+; into browser first-run setup (FARNA_CONTROL_FIRST_RUN_SETUP=1) and a fresh
+; install has zero human accounts, so the /setup screen is offered. The note is
+; scoped to a NEW installation because an upgrade over an existing install
+; already has an administrator and /setup then answers "already set up".
+; "%n" is Inno Setup's line break in a message string; {#FARNA_CONTROL_URL} is
+; expanded at compile time to the same URL the post-install check box opens.
+FinishedLabel=Setup has finished installing [name] on your computer.%n%nOn a new installation, you create the first administrator in your browser at {#FARNA_CONTROL_URL}/setup. The installer does not create a login account.%n%nTick "Open Farna Control in your browser" to open it now.
+FinishedLabelNoIcons=Setup has finished installing [name] on your computer.%n%nOn a new installation, you create the first administrator in your browser at {#FARNA_CONTROL_URL}/setup. The installer does not create a login account.%n%nStart Farna Control from the Start Menu to open it now.
 
 [Files]
 ; The compile-time contract above is the primary guard. These explicit entries

@@ -140,6 +140,28 @@ def test_first_run_setup_persists_and_an_operator_env_value_still_wins(monkeypat
     assert resolved[FIRST_RUN_SETUP_ENV] == "0"
 
 
+def test_a_persisted_config_env_opt_out_beats_the_derived_default(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A persisted ``config.env`` ``=0`` must win over the launcher-derived ``1``.
+
+    Regression for the FAR-3084 review: when the native launchers exported the
+    flag into the child process environment, that process value outranked this
+    file (operator environment > persisted ``config.env`` > launcher-derived) and
+    silently flipped a persisted opt-out back to ``1``. With no launcher injection
+    the composed default sits below ``config.env``, so the persisted ``0`` wins.
+    """
+    from farna.launcher.env_contract import FIRST_RUN_SETUP_ENV
+
+    monkeypatch.delenv(FIRST_RUN_SETUP_ENV, raising=False)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    config_path = data_dir / CONFIG_ENV_FILENAME
+    config_path.write_text(f"{FIRST_RUN_SETUP_ENV}=0\n", encoding="utf-8")
+
+    resolved = resolve_pinned_runtime_keys(dict(compose_config(_state(), _secrets())), config_path)
+
+    assert resolved[FIRST_RUN_SETUP_ENV] == "0"
+
+
 def test_compose_config_separates_application_from_owner_role() -> None:
     """FAR-2570: the app role is NOT the initdb superuser / owner role.
 

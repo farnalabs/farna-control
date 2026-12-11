@@ -620,6 +620,7 @@ end.
         @{ Name = "Product analytics opt-in writer"; Pattern = 'procedure WriteProductAnalyticsConfig' }
         @{ Name = "Product analytics endpoint"; Pattern = 'ANALYTICS_ENDPOINT_URL = ''https://telemetry\.farna\.dev''' }
         @{ Name = "Product analytics config directory"; Pattern = 'ANALYTICS_DATA_SUBDIR' }
+        @{ Name = "First-admin setup note"; Pattern = 'first administrator in your browser at \{#FARNA_CONTROL_URL\}/setup' }
     )
 
     $missingPatterns = @()
