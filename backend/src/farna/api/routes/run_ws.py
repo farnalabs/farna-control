@@ -225,27 +225,66 @@ async def _pump_until_terminal(
             await ws.send_json({"status": "terminal", "run_id": str(run_id)})
             return
         if item is not None:
-            if item.seq > last_seq:
-                last_seq = item.seq
-                await ws.send_json(_sanitize_event(item))
-                if item.event_type in _TERMINAL_EVENT_TYPES:
-                    await ws.send_json({"status": "terminal", "run_id": str(run_id)})
-                    return
+            last_seq, ended = await _forward_local_event(ws, run_id, item, last_seq)
+            if ended:
+                return
             continue
         # No local event in this tick: read the durable log (cross-instance) and
         # periodically check whether the run itself has ended.
         polls += 1
-        last_seq, saw_terminal = await _drain_durable(ws, store, run_id, last_seq)
-        if saw_terminal:
-            await ws.send_json({"status": "terminal", "run_id": str(run_id)})
+        last_seq, stop = await _poll_durable_tick(ws, store, run_id, last_seq, polls, read_run_status)
+        if stop:
             return
-        if polls % _STATUS_POLL_EVERY:
-            continue
-        status = await read_run_status()
-        if status is None or status in TERMINAL_STATUSES:
-            last_seq, _ = await _drain_durable(ws, store, run_id, last_seq)
-            await ws.send_json({"status": "terminal", "run_status": status, "run_id": str(run_id)})
-            return
+
+
+async def _poll_durable_tick(
+    ws: WebSocket,
+    store: RunEventStore,
+    run_id: uuid.UUID,
+    last_seq: int,
+    polls: int,
+    read_run_status: Callable[[], Awaitable[str | None]],
+) -> tuple[int, bool]:
+    """Advance one idle tick: drain the durable log, then poll the run status.
+
+    Returns ``(last_seq, stop)``. ``stop`` is True when a terminal event was
+    drained or the run has ended (the terminal frame has already been sent).
+    The status read happens once every ``_STATUS_POLL_EVERY`` idle polls so a
+    run that ends without a terminal event still closes the stream.
+    """
+    last_seq, saw_terminal = await _drain_durable(ws, store, run_id, last_seq)
+    if saw_terminal:
+        await ws.send_json({"status": "terminal", "run_id": str(run_id)})
+        return last_seq, True
+    if polls % _STATUS_POLL_EVERY:
+        return last_seq, False
+    status = await read_run_status()
+    if status is None or status in TERMINAL_STATUSES:
+        last_seq, _ = await _drain_durable(ws, store, run_id, last_seq)
+        await ws.send_json({"status": "terminal", "run_status": status, "run_id": str(run_id)})
+        return last_seq, True
+    return last_seq, False
+
+
+async def _forward_local_event(
+    ws: WebSocket,
+    run_id: uuid.UUID,
+    item: RunEvent,
+    last_seq: int,
+) -> tuple[int, bool]:
+    """Forward one local live item when it advances the cursor.
+
+    Returns ``(last_seq, ended)``. ``ended`` is True when a terminal event was
+    forwarded and the terminal frame has already been sent, so the caller stops.
+    A stale (already-seen) item is dropped without sending anything.
+    """
+    if item.seq <= last_seq:
+        return last_seq, False
+    await ws.send_json(_sanitize_event(item))
+    if item.event_type in _TERMINAL_EVENT_TYPES:
+        await ws.send_json({"status": "terminal", "run_id": str(run_id)})
+        return item.seq, True
+    return item.seq, False
 
 
 async def _drain_durable(

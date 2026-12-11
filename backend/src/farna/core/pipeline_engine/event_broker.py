@@ -236,16 +236,7 @@ class RunEventBroker:
                 item = await self._write_queue.get()
                 if item is _SENTINEL:
                     break
-                batch: list[RunEvent] = [item]  # type: ignore[list-item]
-                while len(batch) < _WRITER_BATCH_SIZE:
-                    try:
-                        nxt = self._write_queue.get_nowait()
-                    except asyncio.QueueEmpty:
-                        break
-                    if nxt is _SENTINEL:
-                        sentinel_pending = True
-                        break
-                    batch.append(nxt)  # type: ignore[arg-type]
+                batch, sentinel_pending = self._drain_write_batch(item)  # type: ignore[arg-type]
                 await self._persist_batch(batch)
                 for event in batch:
                     self._deliver(event)
@@ -261,6 +252,27 @@ class RunEventBroker:
             # never end a still-running stream early.
             if self._closed:
                 self._finish_subscribers()
+
+    def _drain_write_batch(self, first: RunEvent) -> tuple[list[RunEvent], bool]:
+        """Coalesce queued events behind *first* into one durable batch.
+
+        Returns ``(batch, sentinel_pending)``. Draining stops at
+        ``_WRITER_BATCH_SIZE`` or when an empty queue is reached; a terminal
+        sentinel encountered while draining is reported so the caller can stop
+        after persisting and delivering the batch already collected.
+        """
+        batch: list[RunEvent] = [first]
+        sentinel_pending = False
+        while len(batch) < _WRITER_BATCH_SIZE:
+            try:
+                nxt = self._write_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            if nxt is _SENTINEL:
+                sentinel_pending = True
+                break
+            batch.append(nxt)  # type: ignore[arg-type]
+        return batch, sentinel_pending
 
     def _finish_subscribers(self) -> None:
         """Send the terminal sentinel to every subscriber and clear the set."""
