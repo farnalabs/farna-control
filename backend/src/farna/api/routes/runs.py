@@ -3436,23 +3436,24 @@ async def get_run_events(
     factory: async_sessionmaker[AsyncSession] = Depends(_get_session_factory),
     principal: TenantPrincipal = require_permission_any_credential(_CODE_RUN_STATUS),
 ) -> RunEventsResponse:
+    # FAR-3134: reads the DURABLE event log (``run_events``), not an in-process
+    # ring buffer, so a run executed by a worker process — or by another
+    # instance, or by the previous release — serves the same stream. ``since_seq``
+    # is the cursor the client echoes back; the sequence is per run and monotonic.
+    # When ``since_seq`` is older than the retained window the response is
+    # ``410 Gone`` (RFC 9457 ``code: cursor_expired``), and the client refetches
+    # the run rather than treating the gap as a complete stream. See
+    # ``docs/operations/run-event-continuity.md`` for the wire contract.
+    # (Kept OUT of the docstring: the docstring is the OpenAPI operation
+    # description, and changing it would regenerate ``frontend/src/lib/api/
+    # schema.ts`` — a separate frontend slice.)
     """Return live events for a run since a sequence number.
-
-    FAR-3134: reads the DURABLE event log (``run_events``), not an in-process
-    ring buffer, so a run executed by a worker process — or by another instance,
-    or by the previous release — serves the same stream. ``since_seq`` is the
-    cursor the client echoes back; the sequence is per run and monotonic.
 
     Returns ``node.stdout_chunk`` / ``node.stderr_chunk`` (the live-output
     surface published by sandbox_agent nodes) plus the node lifecycle events
     ``node_started`` / ``node_completed`` / ``node_failed``. Optionally filter
     to a single ``node_id``. The run's org-scoped existence is validated first
     so callers can never observe another org's run events.
-
-    When ``since_seq`` is older than the retained window, the response is
-    ``410 Gone`` with a ``cursor_expired`` detail object: the client must
-    refetch the run rather than treat the gap as a complete stream. See
-    ``docs/operations/run-event-continuity.md`` for the wire contract.
     """
     try:
         run = await _run_with_retry(lambda: _do_get_run(factory, principal, run_id))
