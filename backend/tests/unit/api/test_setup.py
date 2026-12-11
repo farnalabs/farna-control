@@ -559,6 +559,136 @@ class TestStatus:
             resp = await client.get("/api/v1/setup/status", headers={"X-Forwarded-For": "192.168.1.20"})
         assert resp.json()["setup_allowed"] is False
 
+    async def test_bundled_proxy_marker_resolves_a_private_client_after_uvicorn_rewrites_the_peer(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        # FAR-3166: the all-in-one image runs uvicorn WITH proxy headers, so the
+        # bundled nginx's loopback connection is rewritten to the forwarded
+        # client - the host browser's private docker-bridge address (172.19.0.1
+        # in the FAR-3087 report). Without the marker that non-loopback peer
+        # fails closed; the marker nginx itself sets (and OVERWRITES) proves the
+        # request passed the bundled proxy, so the single private hop is trusted.
+        async with _client(make_app(FakeLimiter()), host="172.19.0.1") as client:
+            resp = await client.get(
+                "/api/v1/setup/status",
+                headers={
+                    "X-Forwarded-For": "172.19.0.1",
+                    "X-Real-IP": "172.19.0.1",
+                    "X-Farna-Bundled-Proxy": "1",
+                },
+            )
+        assert resp.status_code == 200
+        assert resp.json() == {"requires_setup": True, "setup_allowed": True}
+
+    async def test_bundled_proxy_marker_still_refuses_a_public_client(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        # The marker proves the path, not the client: a genuinely public client
+        # resolves to a public address and is refused, exactly as before.
+        async with _client(make_app(FakeLimiter()), host="203.0.113.5") as client:
+            resp = await client.get(
+                "/api/v1/setup/status",
+                headers={
+                    "X-Forwarded-For": "203.0.113.5",
+                    "X-Real-IP": "203.0.113.5",
+                    "X-Farna-Bundled-Proxy": "1",
+                },
+            )
+        assert resp.json() == {"requires_setup": True, "setup_allowed": False}
+
+    async def test_bundled_proxy_marker_refuses_a_multi_hop_chain(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        # A second proxy in front of the bundled nginx appends another hop; the
+        # chain fails closed even with the marker (trust one hop only).
+        async with _client(make_app(FakeLimiter()), host="172.19.0.1") as client:
+            resp = await client.get(
+                "/api/v1/setup/status",
+                headers={
+                    "X-Forwarded-For": "203.0.113.5, 172.19.0.1",
+                    "X-Real-IP": "172.19.0.1",
+                    "X-Farna-Bundled-Proxy": "1",
+                },
+            )
+        assert resp.json()["setup_allowed"] is False
+
+    async def test_bundled_proxy_marker_refuses_a_spoofed_private_first_entry(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        # A client can prepend its own XFF entry; nginx appends the real remote
+        # address, so the result is a chain and fails closed - the spoofed
+        # private first entry cannot launder a public client.
+        async with _client(make_app(FakeLimiter()), host="203.0.113.5") as client:
+            resp = await client.get(
+                "/api/v1/setup/status",
+                headers={
+                    "X-Forwarded-For": "192.168.1.20, 203.0.113.5",
+                    "X-Real-IP": "203.0.113.5",
+                    "X-Farna-Bundled-Proxy": "1",
+                },
+            )
+        assert resp.json()["setup_allowed"] is False
+
+    async def test_bundled_proxy_marker_refuses_conflicting_forwarding_headers(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter()), host="172.19.0.1") as client:
+            resp = await client.get(
+                "/api/v1/setup/status",
+                headers={
+                    "X-Forwarded-For": "172.19.0.1",
+                    "X-Real-IP": "10.0.0.7",
+                    "X-Farna-Bundled-Proxy": "1",
+                },
+            )
+        assert resp.json()["setup_allowed"] is False
+
+    async def test_a_private_non_loopback_peer_without_the_marker_is_still_refused(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        # The exact FAR-3087 peer without the marker: a non-loopback forwarding
+        # peer that is not the bundled proxy stays fail-closed (a private
+        # upstream proxy must not launder a client). The marker is load-bearing.
+        async with _client(make_app(FakeLimiter()), host="172.19.0.1") as client:
+            resp = await client.get(
+                "/api/v1/setup/status",
+                headers={"X-Forwarded-For": "172.19.0.1", "X-Real-IP": "172.19.0.1"},
+            )
+        assert resp.json()["setup_allowed"] is False
+
+    async def test_a_marker_without_a_forwarding_header_is_refused(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        # The bundled nginx always forwards XFF/X-Real-IP; a marker alone is
+        # malformed and must not make the peer itself trusted.
+        async with _client(make_app(FakeLimiter()), host="172.19.0.1") as client:
+            resp = await client.get("/api/v1/setup/status", headers={"X-Farna-Bundled-Proxy": "1"})
+        assert resp.json()["setup_allowed"] is False
+
+    async def test_a_non_matching_marker_value_is_ignored(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        # Only the exact value nginx writes is accepted; the marker is matched,
+        # not merely "present".
+        async with _client(make_app(FakeLimiter()), host="172.19.0.1") as client:
+            resp = await client.get(
+                "/api/v1/setup/status",
+                headers={
+                    "X-Forwarded-For": "172.19.0.1",
+                    "X-Real-IP": "172.19.0.1",
+                    "X-Farna-Bundled-Proxy": "0",
+                },
+            )
+        assert resp.json()["setup_allowed"] is False
+
     async def test_unresolved_forwarding_header_is_refused(
         self,
         make_app: Callable[[FakeLimiter | None], FastAPI],
@@ -879,6 +1009,65 @@ class TestCreateFirstAdmin:
                 "/api/v1/setup/admin",
                 json=_admin_payload(),
                 headers={"X-Forwarded-For": "192.168.1.20, 203.0.113.5"},
+            )
+        assert resp.status_code == 403
+        async with maker() as session:
+            accounts = (await session.execute(select(Account))).scalars().all()
+        assert not accounts
+
+    async def test_bundled_proxy_marker_allows_the_first_admin_from_a_private_client(
+        self,
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        # FAR-3166: the exact request shape the bundled Compose image produces -
+        # uvicorn has rewritten the peer to the private forwarded client, and the
+        # bundled nginx set its marker. This must create the first admin.
+        async with _client(make_app(FakeLimiter()), host="172.19.0.1") as client:
+            resp = await client.post(
+                "/api/v1/setup/admin",
+                json=_admin_payload(),
+                headers={
+                    "X-Forwarded-For": "172.19.0.1",
+                    "X-Real-IP": "172.19.0.1",
+                    "X-Farna-Bundled-Proxy": "1",
+                },
+            )
+        assert resp.status_code == 201, resp.text
+
+    async def test_bundled_proxy_marker_refuses_a_public_client(
+        self,
+        maker: async_sessionmaker[AsyncSession],
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter()), host="203.0.113.5") as client:
+            resp = await client.post(
+                "/api/v1/setup/admin",
+                json=_admin_payload(),
+                headers={
+                    "X-Forwarded-For": "203.0.113.5",
+                    "X-Real-IP": "203.0.113.5",
+                    "X-Farna-Bundled-Proxy": "1",
+                },
+            )
+        assert resp.status_code == 403
+        async with maker() as session:
+            accounts = (await session.execute(select(Account))).scalars().all()
+        assert not accounts
+
+    async def test_bundled_proxy_marker_refuses_a_multi_hop_chain(
+        self,
+        maker: async_sessionmaker[AsyncSession],
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+    ) -> None:
+        async with _client(make_app(FakeLimiter()), host="172.19.0.1") as client:
+            resp = await client.post(
+                "/api/v1/setup/admin",
+                json=_admin_payload(),
+                headers={
+                    "X-Forwarded-For": "203.0.113.5, 172.19.0.1",
+                    "X-Real-IP": "172.19.0.1",
+                    "X-Farna-Bundled-Proxy": "1",
+                },
             )
         assert resp.status_code == 403
         async with maker() as session:
