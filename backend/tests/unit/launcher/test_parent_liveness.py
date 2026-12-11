@@ -1,0 +1,443 @@
+"""Parent-liveness watcher and the Linux spawn backstop (FAR-3115).
+
+The class under test: a spawned worker that survives its supervisor because the
+supervisor was stopped while the worker was still starting. The watcher a child
+runs is the portable fix; ``PR_SET_PDEATHSIG`` at the spawn seam is the Linux
+backstop. Both are mutation-proved in the session that landed them:
+
+* neutering :func:`parent_liveness.parent_is_alive` to always return True makes
+  the changed-ppid unit test and the real-process test fail;
+* removing the watcher call from the real current means the killed-parent test
+  never sees its sentinel.
+
+The real-process test is the one that proves the class is closed: it kills a
+child's actual parent and waits, bounded, for the child to take itself down.
+"""
+
+import contextlib
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from subprocess import Popen
+
+import pytest
+
+import farna.launcher.parent_liveness as parent_liveness
+import farna.launcher.supervisor as supervisor_module
+from farna.launcher.parent_liveness import (
+    PARENT_GONE_EXIT_CODE,
+    parent_is_alive,
+    terminate_own_process_group,
+    watch_parent,
+)
+
+POSIX = sys.platform != "win32"
+requires_posix = pytest.mark.skipif(not POSIX, reason="POSIX-only process-group mechanics")
+
+
+def _wait_until(predicate, *, timeout_seconds: float = 5.0, interval_seconds: float = 0.05) -> bool:
+    """True when *predicate* holds before the deadline; bounded, constant poll."""
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(interval_seconds)
+    return predicate()
+
+
+def _pid_is_exited(pid: int) -> bool:
+    """True when *pid* no longer exists, or exists only as an unreaped zombie.
+
+    A watcher that SIGKILLs its own group is reparented to init/launchd and may
+    linger as a zombie for a moment before that new owner reaps it. A zombie
+    has exited (it owns no sockets and no process group), so it counts.
+    """
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return True
+    result = subprocess.run(  # noqa: S603 — fixed native ps on the supported platforms
+        ["ps", "-o", "stat=", "-p", str(pid)],  # noqa: S607 — resolved from PATH on the supported platforms
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if result.returncode != 0:
+        return True
+    return result.stdout.strip().startswith("Z")
+
+
+# ---------------------------------------------------------------------------
+# parent_is_alive
+# ---------------------------------------------------------------------------
+
+
+@requires_posix
+def test_parent_is_alive_when_parent_is_live_and_unchanged() -> None:
+    assert parent_is_alive(os.getppid())
+
+
+@requires_posix
+def test_parent_is_alive_rejects_a_changed_ppid() -> None:
+    """This process is not its own parent, so the ppid changed (reparented)."""
+    assert not parent_is_alive(os.getpid())
+
+
+@requires_posix
+def test_parent_is_alive_returns_false_for_a_dead_parent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ESRCH branch: getppid still names it, but the pid is gone."""
+    dead = Popen([sys.executable, "-c", "pass"])
+    dead.wait(timeout=10)
+    monkeypatch.setattr(os, "getppid", lambda: dead.pid)
+    assert not parent_is_alive(dead.pid)
+
+
+def test_parent_is_alive_refuses_nonpositive_ppid(monkeypatch: pytest.MonkeyPatch) -> None:
+    """kill(0, 0) targets the caller's group and kill(-1, 0) every process.
+
+    A malformed expected pid must be refused BEFORE it reaches ``os.kill``.
+    """
+    calls: list[tuple[int, int]] = []
+    monkeypatch.setattr(os, "kill", lambda pid, sig: calls.append((pid, sig)))
+    assert not parent_is_alive(0)
+    assert not parent_is_alive(-1)
+    assert not calls
+
+
+def test_parent_is_alive_accepts_permission_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """EPERM proves the parent exists (it belongs to another user)."""
+
+    def _denied(_pid: int, _sig: int) -> None:
+        raise PermissionError
+
+    monkeypatch.setattr(os, "getppid", lambda: 4242)
+    monkeypatch.setattr(os, "kill", _denied)
+    assert parent_is_alive(4242)
+
+
+def test_parent_is_alive_rejects_other_oserror(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Any other OSError cannot prove the parent is alive."""
+
+    def _broken(_pid: int, _sig: int) -> None:
+        raise OSError("EINVAL")
+
+    monkeypatch.setattr(os, "getppid", lambda: 4242)
+    monkeypatch.setattr(os, "kill", _broken)
+    assert not parent_is_alive(4242)
+
+
+# ---------------------------------------------------------------------------
+# terminate_own_process_group
+# ---------------------------------------------------------------------------
+
+
+@requires_posix
+def test_terminate_own_process_group_refuses_when_not_session_leader(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A shared group (test runner, shell) must never be blindly signalled."""
+    signalled: list[tuple[int, int]] = []
+    monkeypatch.setattr(os, "getsid", lambda _pid: os.getpid() + 1)
+    monkeypatch.setattr(os, "getpgid", lambda _pid: os.getpid() + 1)
+    monkeypatch.setattr(os, "killpg", lambda pgid, sig: signalled.append((pgid, sig)))
+    assert not terminate_own_process_group()
+    assert not signalled
+
+
+@requires_posix
+def test_terminate_own_process_group_signals_group_when_session_leader(monkeypatch: pytest.MonkeyPatch) -> None:
+    signalled: list[tuple[int, int]] = []
+    monkeypatch.setattr(os, "getsid", lambda _pid: os.getpid())
+    monkeypatch.setattr(os, "getpgid", lambda _pid: os.getpid())
+    monkeypatch.setattr(os, "killpg", lambda pgid, sig: signalled.append((pgid, sig)))
+    assert terminate_own_process_group()
+    assert signalled == [(os.getpid(), signal.SIGKILL)]
+
+
+def test_terminate_own_process_group_off_posix_returns_false(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delattr(os, "getsid", raising=False)
+    assert not terminate_own_process_group()
+
+
+# ---------------------------------------------------------------------------
+# watch_parent
+# ---------------------------------------------------------------------------
+
+
+def test_watch_parent_does_not_exit_while_parent_alive_then_exits_on_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Polls a live parent repeatedly; exits only once the parent changes."""
+    observations: list[bool] = []
+    gone: list[bool] = []
+
+    def _alive(_pid: int) -> bool:
+        observations.append(True)
+        if len(observations) > 10:
+            raise AssertionError("watcher kept polling a parent that had already changed")
+        return len(observations) < 3
+
+    monkeypatch.setattr(parent_liveness, "parent_is_alive", _alive)
+    monkeypatch.setattr(parent_liveness, "terminate_own_process_group", lambda: True)
+    result = watch_parent(os.getpid(), poll_seconds=0.001, on_parent_gone=lambda: gone.append(True))
+    assert result == PARENT_GONE_EXIT_CODE
+    assert len(observations) == 3
+    assert gone == [True]
+
+
+def test_watch_parent_exits_immediately_when_parent_already_gone(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(parent_liveness, "parent_is_alive", lambda _pid: False)
+    monkeypatch.setattr(parent_liveness, "terminate_own_process_group", lambda: True)
+    assert watch_parent(os.getpid(), poll_seconds=0.001) == PARENT_GONE_EXIT_CODE
+
+
+def test_watch_parent_still_terminates_when_the_hook_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A broken observation hook must not mask the teardown (no silent failure)."""
+    terminated: list[bool] = []
+
+    def _boom() -> None:
+        raise RuntimeError("sentinel write failed")
+
+    monkeypatch.setattr(parent_liveness, "parent_is_alive", lambda _pid: False)
+    monkeypatch.setattr(parent_liveness, "terminate_own_process_group", lambda: terminated.append(True) or True)
+    result = watch_parent(os.getpid(), poll_seconds=0.001, on_parent_gone=_boom)
+    assert result == PARENT_GONE_EXIT_CODE
+    assert terminated == [True]
+
+
+# ---------------------------------------------------------------------------
+# The proof: kill a real parent, the child takes itself down
+# ---------------------------------------------------------------------------
+
+
+_WATCHER_SCRIPT = """
+import sys
+from pathlib import Path
+
+from farna.launcher.parent_liveness import watch_parent
+
+sentinel = Path(sys.argv[1])
+expected_ppid = int(sys.argv[2])
+watch_parent(expected_ppid, on_parent_gone=lambda: sentinel.write_text("gone"))
+"""
+
+_PARENT_SCRIPT = """
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+pidfile = Path(sys.argv[1])
+sentinel = sys.argv[2]
+watcher = sys.argv[3]
+child = subprocess.Popen([sys.executable, watcher, sentinel, str(os.getpid())], start_new_session=True)
+pidfile.write_text(str(child.pid))
+while True:
+    time.sleep(0.1)
+"""
+
+
+def _source_root() -> Path:
+    # backend/tests/unit/launcher/test_parent_liveness.py -> backend/src
+    return Path(__file__).resolve().parents[3] / "src"
+
+
+def _child_env() -> dict[str, str]:
+    env = dict(os.environ)
+    existing = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = f"{_source_root()}{os.pathsep}{existing}" if existing else str(_source_root())
+    return env
+
+
+@requires_posix
+def test_watcher_child_exits_when_its_parent_is_killed(tmp_path: Path) -> None:
+    parent_py = tmp_path / "parent.py"
+    watcher_py = tmp_path / "watcher.py"
+    parent_py.write_text(_PARENT_SCRIPT, encoding="utf-8")
+    watcher_py.write_text(_WATCHER_SCRIPT, encoding="utf-8")
+    pidfile = tmp_path / "child.pid"
+    sentinel = tmp_path / "watcher-fired"
+
+    parent = Popen(  # noqa: S603 — fixed argv, test driver
+        [sys.executable, str(parent_py), str(pidfile), str(sentinel), str(watcher_py)],
+        start_new_session=True,
+        env=_child_env(),
+    )
+    child_pid: int | None = None
+    try:
+        assert _wait_until(pidfile.exists), "parent never reported its watcher child"
+        child_pid = int(pidfile.read_text(encoding="utf-8"))
+        parent.kill()
+        parent.wait(timeout=10)
+        # The watcher must notice the reparented ppid and fire within the bound.
+        assert _wait_until(sentinel.exists), "watcher never observed its parent die"
+        assert _wait_until(lambda: _pid_is_exited(child_pid)), "watcher child outlived its dead parent"
+    finally:
+        if parent.poll() is None:
+            parent.kill()
+            parent.wait(timeout=5)
+        if child_pid is not None and not _pid_is_exited(child_pid):
+            with contextlib.suppress(OSError):
+                os.kill(child_pid, signal.SIGKILL)
+
+
+# ---------------------------------------------------------------------------
+# Linux PR_SET_PDEATHSIG backstop at the spawn seam
+# ---------------------------------------------------------------------------
+
+
+class _FakePopen:
+    """Minimal Popen stand-in so `_default_spawner` can be inspected."""
+
+    def __init__(self, argv, **kwargs):
+        self.argv = argv
+        self.kwargs = kwargs
+        self.pid = 43210
+        self.stderr = None
+
+
+def test_spawn_preexec_is_set_only_on_linux(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert supervisor_module._spawn_preexec() is supervisor_module._set_pdeathsig
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert supervisor_module._spawn_preexec() is None
+
+
+def test_spawner_passes_pdeathsig_preexec_on_linux(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: list[_FakePopen] = []
+
+    def _fake_popen(argv, **kwargs):
+        proc = _FakePopen(argv, **kwargs)
+        captured.append(proc)
+        return proc
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(supervisor_module.subprocess, "Popen", _fake_popen)
+    supervisor_module._default_spawner(["redis-server"], None)
+    assert captured[0].kwargs["preexec_fn"] is supervisor_module._set_pdeathsig
+
+
+def test_spawner_passes_no_preexec_off_linux(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: list[_FakePopen] = []
+
+    def _fake_popen(argv, **kwargs):
+        proc = _FakePopen(argv, **kwargs)
+        captured.append(proc)
+        return proc
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(supervisor_module.subprocess, "Popen", _fake_popen)
+    supervisor_module._default_spawner(["redis-server"], None)
+    assert captured[0].kwargs["preexec_fn"] is None
+
+
+def test_set_pdeathsig_sets_the_signal_on_linux(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Assert the prctl call, not its kernel effect (it cannot run in-process)."""
+    calls: list[int] = []
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(supervisor_module, "_prctl_set_pdeathsig", lambda sig: calls.append(sig) or True)
+    # Never let the post-prctl race check think the parent is init (that exits).
+    monkeypatch.setattr(os, "getppid", lambda: os.getpid())
+    supervisor_module._set_pdeathsig()
+    assert calls == [int(signal.SIGKILL)]
+
+
+def test_set_pdeathsig_does_nothing_off_linux(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(supervisor_module, "_prctl_set_pdeathsig", lambda sig: calls.append(sig) or True)
+    supervisor_module._set_pdeathsig()
+    assert not calls
+
+
+def test_prctl_set_pdeathsig_returns_false_when_libc_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _missing(*_args, **_kwargs):
+        raise OSError("no libc.so.6")
+
+    monkeypatch.setattr(supervisor_module.ctypes, "CDLL", _missing)
+    assert supervisor_module._prctl_set_pdeathsig(int(signal.SIGKILL)) is False
+
+
+class _FakeLibc:
+    def __init__(self, result: int) -> None:
+        self.result = result
+
+    def prctl(self, *_args) -> int:
+        return self.result
+
+
+def test_prctl_set_pdeathsig_true_when_libc_accepts(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(supervisor_module.ctypes, "CDLL", lambda *_args, **_kwargs: _FakeLibc(0))
+    assert supervisor_module._prctl_set_pdeathsig(int(signal.SIGKILL)) is True
+
+
+def test_prctl_set_pdeathsig_false_when_libc_rejects(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(supervisor_module.ctypes, "CDLL", lambda *_args, **_kwargs: _FakeLibc(-1))
+    assert supervisor_module._prctl_set_pdeathsig(int(signal.SIGKILL)) is False
+
+
+# ---------------------------------------------------------------------------
+# Shim integration: the portable check drives a group kill, start-time does not
+# ---------------------------------------------------------------------------
+
+
+class _FakeChild:
+    """Minimal Popen stand-in for the shim watch-loop helpers."""
+
+    def __init__(self, exit_code: int | None = None) -> None:
+        self.exit_code = exit_code
+        self.killed = False
+        self.waited = False
+
+    def poll(self) -> int | None:
+        return self.exit_code
+
+    def kill(self) -> None:
+        self.killed = True
+
+    def wait(self, timeout: float | None = None) -> int:
+        self.waited = True
+        return 0
+
+
+def test_abandon_orphaned_shim_kills_group_when_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    child = _FakeChild()
+    terminated: list[bool] = []
+    monkeypatch.setattr(parent_liveness, "terminate_own_process_group", lambda: terminated.append(True) or True)
+    assert supervisor_module._abandon_orphaned_shim(child, parent_pid=os.getpid(), kill_group=True) == 2
+    assert child.killed
+    assert terminated == [True]
+
+
+def test_abandon_orphaned_shim_skips_group_kill_for_the_starttime_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    child = _FakeChild()
+    terminated: list[bool] = []
+    monkeypatch.setattr(parent_liveness, "terminate_own_process_group", lambda: terminated.append(True) or True)
+    assert supervisor_module._abandon_orphaned_shim(child, parent_pid=os.getpid(), kill_group=False) == 2
+    assert child.killed
+    assert not terminated
+
+
+def test_shim_watch_loop_uses_the_portable_check_and_kills_the_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A session-leader shim whose watched pid is its parent takes the group down."""
+    child = _FakeChild()
+    terminated: list[bool] = []
+    monkeypatch.setattr(os, "getsid", lambda _pid: os.getpid())
+    monkeypatch.setattr(os, "getppid", lambda: os.getpid())
+    monkeypatch.setattr(parent_liveness, "parent_is_alive", lambda _pid: False)
+    monkeypatch.setattr(parent_liveness, "terminate_own_process_group", lambda: terminated.append(True) or True)
+    result = supervisor_module._shim_watch_loop(
+        child,
+        parent_pid=os.getpid(),
+        recorded_starttime=0,
+        shutting_down=threading.Event(),
+    )
+    assert result == 2
+    assert child.killed
+    assert terminated == [True]

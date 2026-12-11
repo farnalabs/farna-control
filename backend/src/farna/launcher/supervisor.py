@@ -33,8 +33,12 @@ Contracts locked by tests (``tests/unit/launcher/test_supervisor.py``):
   PID-reuse safe — and kills the child when the parent is gone. The identity
   comes from ``/proc/<ppid>/stat`` STARTTIME (field 22) on Linux and from
   libproc's ``proc_pidinfo(PROC_PIDTBSDINFO)`` start time on macOS (one
-  platform seam, :func:`_process_backend`). On Linux the child additionally
-  carries PDEATHSIG (pre-exec) as a belt-and-braces optimisation. A platform
+  platform seam, :func:`_process_backend`). On top of that the shim checks the
+  portable ``getppid()``/``kill(0)`` liveness every second
+  (:mod:`farna.launcher.parent_liveness`), so reparenting is noticed even
+  before the next start-time sample — the fix for a worker whose supervisor
+  was stopped mid-start (FAR-3115). On Linux the child additionally carries
+  PDEATHSIG (pre-exec) as a belt-and-braces optimisation. A platform
   (or a backend that cannot read the launcher's identity) passes the argv
   through UNWRAPPED, because a wrapped shim would kill its child on the
   first watchdog tick; on Linux that sentinel is preserved exactly
@@ -135,7 +139,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any, Protocol, Self
 
-from farna.launcher import policy
+from farna.launcher import parent_liveness, policy
 from farna.launcher.initdb import _sweep_stale_tmp_dirs
 from farna.launcher.platform import binary_name, supports_posix_file_locking, supports_posix_process_groups
 from farna.launcher.port_holder import PortHolder, describe_port_holder, find_port_holder, loopback_port_is_free
@@ -1733,22 +1737,44 @@ def _child_shim_env(env: dict[str, str] | None) -> dict[str, str]:
     return shim_env
 
 
-def _set_pdeathsig() -> None:  # pragma: no cover - runs in the forked child
-    """Pre-exec hook: PR_SET_PDEATHSIG (Linux) — kernel-side orphan guard.
+def _prctl_set_pdeathsig(signal_number: int) -> bool:
+    """Set ``PR_SET_PDEATHSIG`` on the current process (Linux only).
 
-    Belt-and-braces on top of the shim's STARTTIME watchdog: if the shim dies
-    the kernel SIGKILLs the service immediately. Re-checks the parent after
-    setting the signal to close the classic pre-exec race.
+    The Linux backstop for a SIGKILLed parent: the kernel signals this process
+    the moment its parent dies, with no scheduled poll to miss. Returns True
+    when the ``prctl`` call was accepted; a platform without ``libc.so.6`` or
+    the symbol reports False so the caller can fall back to the portable
+    watcher instead of failing the spawn.
     """
-    if sys.platform != "linux":
-        return
-    import ctypes
+    try:
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        result = libc.prctl(1, signal_number)  # PR_SET_PDEATHSIG == 1
+    except (OSError, AttributeError):
+        return False
+    return int(result) == 0
 
-    libc = ctypes.CDLL("libc.so.6", use_errno=True)
-    pr_set_pdeathsig = 1
-    libc.prctl(pr_set_pdeathsig, signal.SIGKILL)
+
+def _set_pdeathsig() -> None:  # pragma: no cover - runs in the forked child
+    """Pre-exec hook: ``PR_SET_PDEATHSIG`` (Linux) — kernel-side orphan guard.
+
+    Belt-and-braces on top of the portable :mod:`farna.launcher.parent_liveness`
+    watcher: if the parent dies the kernel SIGKILLs this process immediately.
+    Re-checks the parent after setting the signal to close the classic
+    pre-exec race (the parent may have died between fork and ``prctl``). A
+    no-op on every other platform; a missing ``prctl`` only forfeits the
+    backstop, never the watcher.
+    """
+    if not sys.platform.startswith("linux"):
+        return
+    if not _prctl_set_pdeathsig(int(signal.SIGKILL)):
+        return
     if os.getppid() == 1:
         os._exit(2)
+
+
+def _spawn_preexec() -> Callable[[], None] | None:
+    """The child-setup hook the spawner passes to ``Popen`` (None off Linux)."""
+    return _set_pdeathsig if sys.platform.startswith("linux") else None
 
 
 def _shim_should_abandon(
@@ -1816,6 +1842,34 @@ def _drain_shim_child(child_proc: subprocess.Popen[bytes]) -> int:
         return child_proc.wait(timeout=5)
 
 
+def _abandon_orphaned_shim(
+    child_proc: subprocess.Popen[bytes],
+    *,
+    parent_pid: int,
+    kill_group: bool,
+) -> int:
+    """The supervisor is gone: kill + reap the service, then leave.
+
+    The portable parent check and the start-time watchdog share this exit so
+    the service teardown is identical either way. Only the portable branch
+    kills the shim's process group: that branch proves the watched pid was
+    this shim's real parent (see :func:`_shim_watch_loop`), so the group is
+    private and taking it down reaches any service descendants. The start-time
+    watchdog keeps its original contract — reap the direct service, return 2 —
+    because it also serves a harness that hands the shim a synthetic watched
+    pid whose group the shim does not own.
+    """
+    _log.warning(
+        "supervisor.shim_parent_gone parent_pid=%s actual_ppid=%s — killing service and exiting",
+        parent_pid,
+        os.getppid(),
+    )
+    code = _kill_child_and_abandon(child_proc)
+    if kill_group:
+        parent_liveness.terminate_own_process_group()
+    return code
+
+
 def _shim_watch_loop(
     child_proc: subprocess.Popen[bytes],
     *,
@@ -1823,20 +1877,42 @@ def _shim_watch_loop(
     recorded_starttime: int,
     shutting_down: threading.Event,
 ) -> int:
-    """Poll the launcher STARTTIME / child exit until the shim should return."""
+    """Poll the launcher's liveness / STARTTIME / child exit until return.
+
+    Two launcher signals are checked:
+
+    * the portable ``getppid``/``kill(0)`` check every second
+      (:mod:`farna.launcher.parent_liveness`) — immediate on reparenting, and
+      the reason a shim whose supervisor was stopped mid-start cannot leave a
+      service behind. It is armed only when this shim is its own session
+      leader AND the watched pid is its actual parent — the supervisor's
+      spawn shape. A harness that hands the shim a stand-in pid (the
+      ``test_orphan_is_reaped_when_its_launcher_dies`` shape) has no valid
+      ``getppid`` comparison;
+    * the PID-reuse-safe STARTTIME comparison every couple of seconds, the
+      original ADR 031 watchdog, which covers both the harness shape and a
+      parent that died before this loop's first tick.
+    """
+    owns_process_group = hasattr(os, "getsid") and os.getsid(0) == os.getpid()
+    check_live_ppid = owns_process_group and os.getppid() == parent_pid
     next_watchdog = 0.0
+    next_liveness = 0.0
     while True:
         code = child_proc.poll()
         if code is not None:
             return code
         now = time.monotonic()
+        if check_live_ppid and now >= next_liveness:
+            next_liveness = now + parent_liveness.DEFAULT_POLL_SECONDS
+            if not parent_liveness.parent_is_alive(parent_pid):
+                return _abandon_orphaned_shim(child_proc, parent_pid=parent_pid, kill_group=True)
         if now >= next_watchdog:
             next_watchdog = now + SHIM_POLL_SECONDS
             if _shim_should_abandon(
                 recorded_starttime=recorded_starttime,
                 current_starttime=read_proc_starttime(parent_pid),
             ):
-                return _kill_child_and_abandon(child_proc)
+                return _abandon_orphaned_shim(child_proc, parent_pid=parent_pid, kill_group=False)
         if shutting_down.is_set():
             return _drain_shim_child(child_proc)
         time.sleep(0.05)
@@ -1854,6 +1930,9 @@ def child_shim_main(argv: list[str]) -> int:
       pid is forwarded to the service for the direct-kill edge);
     * polls the launcher's STARTTIME at most every 2 s; a missing or changed
       STARTTIME (parent death or PID reuse) kills the service and exits;
+    * polls the portable parent-liveness check (``getppid``/``kill(0)``) every
+      second while it owns this session, so a supervisor stopped mid-start
+      cannot leave the service bound to its port (FAR-3115);
     * exits with the service's exit code so the supervisor's crash bookkeeping
       sees the real failure.
     """
@@ -1865,7 +1944,7 @@ def child_shim_main(argv: list[str]) -> int:
     child_holder: list[subprocess.Popen[bytes]] = []
     signal.signal(signal.SIGTERM, _make_forward_signal(shutting_down, child_holder))
     signal.signal(signal.SIGINT, _make_forward_signal(shutting_down, child_holder))
-    preexec = _set_pdeathsig if sys.platform == "linux" else None
+    preexec = _spawn_preexec()
     child_env = dict(os.environ)
     if not child_argv or not Path(child_argv[0]).name.startswith("python"):
         child_env.pop("PYTHONPATH", None)
@@ -2561,6 +2640,7 @@ def _default_spawner(argv: list[str], env: dict[str, str] | None) -> ChildProces
         shim_argv,
         env=_child_shim_env(env),
         stderr=subprocess.PIPE,
+        preexec_fn=_spawn_preexec(),
         start_new_session=sys.platform != "win32",
     )
     return _TailProcess(proc)
