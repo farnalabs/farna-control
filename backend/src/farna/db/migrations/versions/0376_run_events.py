@@ -70,6 +70,9 @@ _UUID_DEFAULT_SQL = "gen_random_uuid()"
 
 def _grant(table: str) -> None:
     for role in _APP_ROLES:
+        # Adding privileges to a role that already exists is additive; the gate
+        # cannot infer that from the DO block's SQL text.
+        # migration-gate: additive-sql
         op.execute(_GRANT_IF_ROLE_EXISTS.replace("__ROLE__", role).replace("__TABLE__", table))
 
 
