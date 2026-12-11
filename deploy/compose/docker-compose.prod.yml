@@ -131,6 +131,13 @@ services:
       # Settings.environment, and also read straight from os.environ by the
       # logging and error-tracking setup to label the environment of every event.
       FARNA_CONTROL_ENV: production
+      # FAR-3081: enable browser first-run setup so a fresh Compose install can
+      # create the first administrator in the UI instead of requiring a hidden
+      # env seed. The setup route is an ADDITIONAL gate on top of its own
+      # loopback/RFC1918-client and same-origin checks (FAR-3080), so enabling
+      # it never exposes the route to a public client. FARNA_CONTROL_USERS stays
+      # the documented fallback for public or automated installs.
+      FARNA_CONTROL_FIRST_RUN_SETUP: "1"
       # Settings.log_level.
       FARNA_CONTROL_LOG_LEVEL: ${FARNA_CONTROL_LOG_LEVEL:-info}
       # Settings.license_key.
