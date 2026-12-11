@@ -37,6 +37,7 @@ code:
   - deploy/nginx/all-in-one.conf
   - deploy/nginx/default.conf
   - deploy/helm/farna-control/templates/frontend-nginx-configmap.yaml
+  - frontend/Dockerfile.prod
   - .github/workflows/bundle-release.yml
   - .github/workflows/macos-installer.yml
   - .github/workflows/macos-staple-retry.yml
@@ -105,9 +106,12 @@ path:
   validation fuzz filter and pinned by the runtime-config architecture gate, and
 - the Helm frontend configmap
   (`deploy/helm/farna-control/templates/frontend-nginx-configmap.yaml`), whose
-  embedded `default.conf` is a YAML block scalar.
+  embedded `default.conf` is a YAML block scalar, and
+- the production frontend Dockerfile (`frontend/Dockerfile.prod`), whose nginx
+  server block is baked into the image with a `COPY <<'EOF'` heredoc rather than
+  a standalone file.
 
-All five expose the same two forms: the installer at a stable URL, and the
+All six expose the same two forms: the installer at a stable URL, and the
 installer as it shipped in a specific release.
 
 ```bash
@@ -139,14 +143,17 @@ A pinned install needs **both** steps, because the two pin different things:
   bundle. The URL alone does not pin the install; the two together do.
 
 The rule is an exact-path (`location =` / Caddy `path /install.sh`) match, so it
-can only ever match the single URI `/install.sh`. It cannot shadow `/healthz`,
-`/health`, `/api`, `/.well-known`, `/mcp`, `/ws`, `/robots.txt`,
-`/runtime-config.js` or the SPA catch-all, and the static-asset extension regex
-cannot capture it (`.sh` is not one of its extensions, and an exact match
-outranks a regex anyway). In the nginx configs the version validation uses an
-`if` in the documented safe form (the body only issues `return`); a `map` is not
-an option there because a map must live in the `http` context and those files
-are server-block includes.
+can only ever match the single URI `/install.sh`. It cannot shadow `/api`,
+`/.well-known`, `/mcp`, `/ws`, `/healthz`, `/health`, `/robots.txt` or
+`/runtime-config.js` where a given config declares them, nor the SPA catch-all.
+The Fly, all-in-one, reference `default.conf` and Helm nginx surfaces also carry
+a static-asset extension regex that cannot capture it (`.sh` is not one of its
+extensions, and an exact match outranks a regex anyway); the production frontend
+Dockerfile's smaller server block declares no static-asset regex at all, so
+there is nothing there to capture it. In the nginx configs the version validation
+uses an `if` in the documented safe form (the body only issues `return`); a `map`
+is not an option there because a map must live in the `http` context and those
+files are server-block includes.
 
 The live URL is observable only after a deploy; these are the post-deploy checks,
 with `X.Y.Z` standing in for a version the release assets actually name:
