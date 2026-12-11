@@ -284,7 +284,7 @@ def _first_keyword(sql: str) -> str:
     return match.group(1).upper() if match else ""
 
 
-_DOLLAR_QUOTE_RE = re.compile(r"\$[A-Za-z_0-9]*\$")
+_DOLLAR_QUOTE_RE = re.compile(r"\$\w*\$", re.ASCII)
 
 
 def _consume_quoted(sql: str, i: int, terminator: str, buffer: list[str]) -> tuple[int, str | None]:
