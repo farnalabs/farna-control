@@ -509,3 +509,15 @@ async def test_writer_cancelled_while_open_does_not_signal_terminal() -> None:
         items.append(queue.get_nowait())
     assert [event.seq for event in items] == [1]
     assert all(item is not None for item in items)
+
+
+def test_attach_store_keeps_an_existing_store() -> None:
+    """A second attach never replaces the store the write side already owns."""
+    first = _RecordingStore()
+    second = _RecordingStore()
+    broker = RunEventBroker(uuid.uuid4(), event_store=first)
+
+    broker.attach_store(second, 7)  # type: ignore[arg-type]
+
+    assert broker._event_store is first
+    assert broker._seq >= 7
