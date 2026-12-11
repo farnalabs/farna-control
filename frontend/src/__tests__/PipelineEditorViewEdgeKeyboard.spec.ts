@@ -79,6 +79,27 @@ const router = createRouter({
   routes: [{ path: '/pipelines/:id/editor', name: 'pipeline-editor', component: PipelineEditorView }],
 })
 
+const originalMatchMedia = window.matchMedia
+
+/** This spec exercises the mobile properties-sheet focus path: the sheet moves
+ *  focus to its first control when it opens (FAR-2464). jsdom 31.1+ implements
+ *  `matchMedia` and reports its default 1024px viewport as desktop, so
+ *  `useMediaQuery('(min-width: 768px)')` would read true and the sheet would be
+ *  treated as a docked, non-modal panel that never moves focus. Force the
+ *  narrow viewport so the focus-move path under test is the one that runs. */
+function forceMobileViewport() {
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  })) as unknown as typeof window.matchMedia
+}
+
 /** jsdom has no layout: report a size for everything and fire resize callbacks,
  *  which is what makes Vue Flow treat the nodes as measured. */
 function fakeLayout() {
@@ -134,12 +155,14 @@ beforeEach(async () => {
   })()
   route.params = { id: 'test-pipeline-id' }
   route.query = {}
+  forceMobileViewport()
   fakeLayout()
 })
 
 afterEach(() => {
   wrapper?.unmount()
   wrapper = undefined
+  window.matchMedia = originalMatchMedia
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })

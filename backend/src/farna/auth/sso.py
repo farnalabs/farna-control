@@ -417,6 +417,31 @@ class SsoProvisioningDeniedError(ValueError):
         self.org_id = org_id
 
 
+class SsoPrivilegedLinkDeniedError(ValueError):
+    """Refuse to bind an SSO identity to a privileged account without a pre-link.
+
+    SSO providers are configured with the admin-level ``sso.manage`` permission,
+    so an org admin can point a provider at an IdP they control and assert a
+    SYSTEM ADMIN's email. Before the FAR-3097 guard, ``_upsert_sso_identity``
+    bound that identity to the existing privileged account and the callback
+    minted an access token carrying ``is_system_admin=True`` — an in-product
+    path to instance root. A privileged (``is_system_admin`` or
+    ``is_break_glass``) account may now only be linked when it ALREADY carries
+    the matching ``sso_subject`` (an explicit pre-link); otherwise this refusal
+    fails the sign-in and the account must use its local password.
+
+    Subclasses ``ValueError`` but deliberately NOT ``SsoProvisioningDeniedError``
+    (its sibling): the SSO callback maps a plain ``ValueError`` to the generic
+    ``auth_failed`` login redirect, which is the honest outcome here. Routing it
+    through the join-gate error would tell a legitimate administrator they "have
+    not been invited" and would blur a security refusal with an invitation
+    denial. The message never discloses the account's privileged state.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("Single sign-on cannot be linked to this account; sign in with your local password instead.")
+
+
 def _sso_verified_domain(email: str) -> str | None:
     """Return the lowercased domain part of ``email`` (after the LAST ``@``)."""
     if "@" not in email:
@@ -515,6 +540,22 @@ async def _upsert_sso_identity(
     """Create the account for a JIT join, or bind the SSO identity to an existing one."""
     account = await get_account_by_email(session, email)
     if account is not None:
+        # FAR-3097 security guard: an SSO provider is admin-configured
+        # (``sso.manage``), so an org admin could point a provider at an IdP
+        # they control, assert a SYSTEM ADMIN's email, and receive an access
+        # token carrying ``is_system_admin=True`` — an in-product path to
+        # instance root. A privileged account (``is_system_admin`` or
+        # ``is_break_glass``) is therefore only linked when it ALREADY carries
+        # the matching ``sso_subject`` (an explicit pre-link); otherwise the
+        # link is refused and the identity must use its local password. A
+        # non-privileged account links exactly as before.
+        privileged = bool(account.is_system_admin) or bool(account.is_break_glass)
+        if privileged and account.sso_subject != sso_subject:
+            _log.warning(
+                "sso.privileged_account_link_denied",
+                extra={"account_id": str(account.id), "auth_provider": auth_provider},
+            )
+            raise SsoPrivilegedLinkDeniedError from None
         account.sso_subject = sso_subject
         account.auth_provider = auth_provider
         await session.flush()
@@ -659,6 +700,12 @@ async def issue_sso_tokens(account: Account, org_id: uuid.UUID, org_role: str, s
         organisation_id=str(org_id),
         account_id=str(account.id),
         org_role=org_role,
+        # FAR-3097: the SSO access token carries the LIVE account flag. Before
+        # this, an SSO system admin logged in without ``is_system_admin`` and was
+        # denied every strict system-admin surface. The refresh token below
+        # deliberately carries no such claim — the privilege is re-read on each
+        # refresh.
+        is_system_admin=account.is_system_admin,
         ttl_minutes=settings.access_token_minutes,
         # FAR-634: SSO completes a browser redirect flow — explicit browser
         # class, same as the password login mint.

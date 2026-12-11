@@ -54,7 +54,7 @@ def test_summary_states_the_two_ways_to_run_it_in_order() -> None:
     next_steps = text.index('info "Next steps (as your normal user). Run it one of these two ways:"')
     foreground = text.index('info "    farna-control start --detach        # prints the UI URL when ready"')
     service = text.index('info "    farna-control service install"')
-    admin = text.index('info "  farna-control users add you@example.com --admin"')
+    admin = text.index('info "  (Prefer the CLI? Seed one instead: farna-control users add you@example.com --admin)"')
     assert next_steps < foreground
     assert foreground < service
     assert service < admin

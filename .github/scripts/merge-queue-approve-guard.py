@@ -1,30 +1,30 @@
 #!/usr/bin/env python3
-"""Merge-queue SHA-pin TOCTOU guard (FAR-455).
+"""Merge-queue approval guard (FAR-455).
 
 Reads the GitHub API responses for a PR's reviews and commits (as written by
 `gh api --paginate`, which emits ONE JSON document PER PAGE, concatenated with no
 separator) plus the current head SHA, and prints exactly one verdict line to
 stdout::
 
-    ok|<reason>     -> the latest APPROVED review still covers the head; merge allowed
-    stale|<reason>  -> the approval is stale (or unverifiable); DO NOT merge (fail closed)
+    ok|<reason>     -> the PR carries an APPROVED review; merge allowed
+    stale|<reason>  -> no APPROVED review (or unverifiable); DO NOT merge (fail closed)
 
-The decision walks the FULL commit list and blocks when ANY non-merge (single
-parent) commit was committed AFTER the latest APPROVED review's ``submitted_at``.
-This is the timestamp-based staleness check documented in merge-queue.yml: it
-cannot be bypassed by pushing a post-approval fix commit and then hiding it
-behind a later merge (HEAD becomes 2-parent), and it correctly keeps the
-approval valid across merge-only head moves (every commit >= 2 parents).
+An approval PERSISTS across later pushes: a fix commit landed after the approval
+does NOT clear it, and neither does a missing or malformed committer date. That
+is the owner's directive -- a new push must not clear the approval -- and it
+replaces the old commit-after-approval TOCTOU rule that went stale every time
+the Branch Fixer pushed a fix. A later CHANGES_REQUESTED is caught by the
+separate ``reviewDecision == "APPROVED"`` gate at admission and again
+immediately before the merge in merge-queue.yml, not here.
 
-Crucially it merges the ``gh api --paginate`` pages into a single list FIRST, so
-the >100-item (multi-page) large-PR path -- which the prior bash implementation
-failed OPEN on (jq saw only the first page, the count became multi-line, and the
-``-gt 0`` test silently evaluated false) -- is handled correctly. Any
-parse/IO error returns ``stale`` (fail closed), never ``ok``.
+The guard still merges the ``gh api --paginate`` pages into a single list FIRST,
+so the >100-item (multi-page) large-PR path -- which the prior bash
+implementation failed OPEN on (jq saw only the first page, the count became
+multi-line, and the ``-gt 0`` test silently evaluated false) -- is handled
+correctly. Any parse/IO error returns ``stale`` (fail closed), never ``ok``.
 
-This is THE staleness rule (FAR-2871): ``pr-review-dedup.py`` and
-``merge_train_admit.py`` import this module rather than carrying a copy, so the
-reviewer dispatch cannot skip a head that the merge step refuses to merge. The
+This is THE review rule (FAR-2871): ``pr-review-dedup.py`` and
+``merge_train_admit.py`` import this module rather than carrying a copy. The
 logic lives in versioned, unit-tested Python rather than bash.
 
 Unit tests: backend/tests/unit/scripts/test_merge_queue_approve_guard.py.
@@ -79,22 +79,12 @@ def parse_concatenated(text: str) -> list:
     return items
 
 
-def _is_stale_commit(c: dict, approve_epoch: int) -> bool:
-    """Return True when *c* is a non-merge commit that invalidates the approval.
-
-    Merge commits keep the approval valid.
-    """
-    parents = c.get("parents") or []
-    if len(parents) != 1:
-        return False
-    return committed_after(c, approve_epoch)
-
-
 def committed_after(c: dict, epoch: int) -> bool:
     """Return True when *c* (merge or not) was committed after *epoch*.
 
     A missing or malformed committer date is unverifiable, so it fails closed
-    (counts as after), matching the reviews side and the documented contract.
+    (counts as after), for callers that treat an unverifiable commit as newer
+    than the review they are comparing against.
     """
     cd = (c.get("commit") or {}).get("committer", {}).get("date")
     if not cd:
@@ -107,29 +97,23 @@ def committed_after(c: dict, epoch: int) -> bool:
 
 
 def decide(reviews, commits, head_sha: str | None = None):
-    """Return (verdict, reason). verdict is ``'ok'`` or ``'stale'``."""
+    """Return (verdict, reason). verdict is ``'ok'`` or ``'stale'``.
+
+    An APPROVED review is valid regardless of any commits pushed after it: a
+    later push does NOT clear the approval (the owner's directive), so the
+    commit list plays no part in the verdict and no committer date is consulted.
+    ``commits`` is accepted for signature stability and ignored; ``head_sha``
+    only decorates the reason string. A later CHANGES_REQUESTED is caught by the
+    separate ``reviewDecision == "APPROVED"`` gate at admission and merge time,
+    not here.
+    """
     approved = [r for r in reviews if r.get("state") == "APPROVED"]
     if not approved:
         return "stale", "no APPROVED review found - treat as not-approved (fail closed)"
     last = approved[-1]  # GitHub returns reviews oldest-first
-    submitted = last.get("submitted_at")
-    if not submitted:
-        return "stale", "could not resolve approval timestamp - fail closed"
-    try:
-        approve_epoch = parse_iso(submitted)
-    except Exception:
-        return "stale", f"approval timestamp parse failed ({submitted!r}) - fail closed"
-
-    stale = sum(1 for c in commits if _is_stale_commit(c, approve_epoch))
-
-    if stale > 0:
-        return (
-            "stale",
-            f"{stale} non-merge commit(s) committed after approval ({submitted}) - approval stale, TOCTOU guard",
-        )
     approve_commit = last.get("commit_id") or "?"
     head = head_sha or "?"
-    return "ok", f"SHA-pin guard OK (approve commit_id={approve_commit}, head={head})"
+    return "ok", f"approval persists across later pushes (approve commit_id={approve_commit}, head={head})"
 
 
 def main(argv):

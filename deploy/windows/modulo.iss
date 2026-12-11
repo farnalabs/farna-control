@@ -37,10 +37,10 @@
 ; ON switch.
 ;
 ; Browser first-run setup (FAR-3085): the installer creates NO login account, and
-; a fresh install has no human account to log in with. The bundled launcher
-; therefore exports FARNA_CONTROL_FIRST_RUN_SETUP=1 (off by default elsewhere),
-; and a fresh install creates its first administrator in the browser at
-; <FARNA_CONTROL_URL>/setup. The finished-page message below says so, scoped to
+; a fresh install has no human account to log in with. The launcher's on-start
+; config.env composition writes FARNA_CONTROL_FIRST_RUN_SETUP=1 (off by default
+; elsewhere), and a fresh install creates its first administrator in the browser
+; at <FARNA_CONTROL_URL>/setup. The finished-page message below says so, scoped to
 ; a new installation, so it stays true on an upgrade over an existing install.
 ; Build example:
 ;   iscc /DVERSION_NUM=0.4.0 /DBUNDLE_ARCH=amd64 /DBUNDLE_DIR=C:\bundle modulo.iss
@@ -142,7 +142,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 ; already has an administrator and /setup then answers "already set up".
 ; "%n" is Inno Setup's line break in a message string; {#FARNA_CONTROL_URL} is
 ; expanded at compile time to the same URL the post-install check box opens.
-FinishedLabel=Setup has finished installing [name] on your computer.%n%nOn a new installation, you create the first administrator in your browser at {#FARNA_CONTROL_URL}/setup. The installer does not create a login account.%n%nLeave "Open Farna Control in your browser" ticked to open it now.
+FinishedLabel=Setup has finished installing [name] on your computer.%n%nOn a new installation, you create the first administrator in your browser at {#FARNA_CONTROL_URL}/setup. The installer does not create a login account.%n%nTick "Open Farna Control in your browser" to open it now.
 FinishedLabelNoIcons=Setup has finished installing [name] on your computer.%n%nOn a new installation, you create the first administrator in your browser at {#FARNA_CONTROL_URL}/setup. The installer does not create a login account.%n%nStart Farna Control from the Start Menu to open it now.
 
 [Files]

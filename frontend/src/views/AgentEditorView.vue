@@ -178,6 +178,7 @@
           id="agent-editor-template-id"
           :label="$t('views.AgentEditorView.template_id')"
           :help="$t('views.AgentEditorView.template_id_help')"
+          :error="fieldErrors.template_id"
         >
           <Input
             v-model="form.template_id"
@@ -417,6 +418,7 @@ const fieldErrors = computed(() => {
       model_backend_id: '',
       input_schema_id: '',
       output_schema_id: '',
+      template_id: '',
     }
   }
   return {
@@ -428,11 +430,33 @@ const fieldErrors = computed(() => {
       isCreate.value && !form.input_schema_id ? t('views.AgentEditorView.input_schema_required') : '',
     output_schema_id:
       isCreate.value && !form.output_schema_id ? t('views.AgentEditorView.output_schema_required') : '',
+    template_id: templateIdError(form.template_id),
   }
 })
 
 const hasFieldErrors = computed(() => Object.values(fieldErrors.value).some((message) => message.length > 0))
 
+/** A canonical hyphenated UUID, the form the API parses as ``uuid.UUID``. */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * The template id is a UUID foreign key to ``composite_templates.id``. The API
+ * types it as ``uuid.UUID``, so a name such as "opencode" is now a hard 422
+ * instead of a silently-nulled null (FAR-3056). An empty value stays valid and
+ * means "no template" (an inline agent).
+ */
+function templateIdError(raw: string): string {
+  const value = raw.trim()
+  if (value.length === 0) return ''
+  return UUID_RE.test(value) ? '' : t('views.AgentEditorView.template_id_invalid')
+}
+
+/**
+ * Trim the template id: empty means "no template" (inline agent) and is sent
+ * unchanged as null. UUID validation is the single ``fieldErrors.template_id``
+ * check, which blocks submit before either save path runs, so a non-empty value
+ * reaching here has already passed; return it trimmed.
+ */
 function normalizeTemplateId(raw: string): string | null {
   const value = raw.trim()
   return value.length > 0 ? value : null
