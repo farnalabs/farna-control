@@ -147,6 +147,11 @@
       "workflow": "windows-artifacts.yml",
       "expected_max_silence_minutes": 11520,
       "note": "Weekly Windows artifact build (Monday 06:00). Also runs on push and workflow_call; only a schedule or workflow_dispatch run counts as evidence. Eight days so one skipped Monday is not an alert."
+    },
+    {
+      "workflow": "coexistence-rehearsal.yml",
+      "expected_max_silence_minutes": 11520,
+      "note": "Weekly coexistence rehearsal of the previous and current release on one database (Monday 05:17). Also runs on workflow_dispatch. Eight days so one skipped Monday is not an alert."
     }
   ]
 }

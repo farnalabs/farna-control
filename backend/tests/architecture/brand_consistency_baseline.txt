@@ -1010,3 +1010,9 @@ scripts/rc_fuzz_checks.py	1
 # `farna-control-<version>-...` names, plus the rename it is documented against.
 # These are historical release artefacts, not brand copy.
 scripts/validate_release_tag.py	3
+
+# Added by FAR-3129 (coexistence rehearsal): the harness seeds and logs in as
+# the frozen legacy admin identity admin@modulo.run (FAR-3038) so it can act as
+# an org admin on both the previous and next release images. That seed email is
+# an internal identifier, not brand copy.
+scripts/verify_compose_coexistence.py	1
