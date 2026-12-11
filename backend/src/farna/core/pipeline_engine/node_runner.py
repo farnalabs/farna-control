@@ -46,7 +46,6 @@ import base64
 import difflib
 import hashlib
 import json
-import logging
 import math
 import os
 import re as _re
@@ -55,7 +54,6 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager, suppress
-from contextvars import ContextVar
 from dataclasses import asdict as _dc_asdict
 from dataclasses import dataclass, field
 from dataclasses import is_dataclass as _dc_is_dataclass
@@ -151,6 +149,16 @@ from farna.core.pipeline_engine.llm_judge import (
     resolve_model_judge_callable,
     run_coroutine_sync,
 )
+from farna.core.pipeline_engine.node_runner_common import (
+    _SANDBOX_LOG_PATH,
+    _conformance_ctx_cv,
+    _log,
+    _parse_uuid_opt,
+    _path_matches_any_glob,
+    _refuse_e2b_probe_when_air_gapped,
+    _runner_binding_env_profile_id,
+    get_conformance_ctx,
+)
 from farna.core.pipeline_engine.retry_policy import NO_OUTPUT_TRANSIENT_SIGNAL_ATTR
 from farna.core.pipeline_engine.sandbox_errors import (
     SandboxNodeFailedError as SandboxNodeFailedError,  # noqa: PLC0414 - explicit re-export
@@ -193,8 +201,6 @@ from farna.db.lifecycle_refs import (
 )
 from farna.db.rls import set_rls_execution_context, set_rls_org
 from farna.settings import get_settings, work_item_refs_cap
-
-_log = logging.getLogger(__name__)
 
 # FAR-2693: the pre-rename workspace-metadata keys. Stamped alongside the
 # current keys and read as a fallback, so a workspace created before the
@@ -546,27 +552,6 @@ class SandboxBindingResolutionError(SandboxNodeFailedError):
 AirGapProbeRefusedError = air_gap.AirGapProbeRefusedError
 
 
-def _refuse_e2b_probe_when_air_gapped(operation: str, sandbox_ref: str | None, provider_type: str | None) -> None:
-    """Refuse an E2B-route sandbox probe while air-gap mode is on (FAR-2977).
-
-    Thin delegate to :func:`farna.core.air_gap.refuse_e2b_probe_when_air_gapped`
-    — the ONE shared guard, so this module's post-run probes and
-    ``evidence``'s no-op evidence probe enforce the identical policy. Semantics
-    (unchanged from the pre-extraction helper):
-
-    * Air-gap OFF -> returns immediately; pre-FAR-2977 behaviour unchanged.
-    * A non-E2B route (``kubernetes`` / ``runner_docker``) -> returns
-      immediately; only the E2B route contacts the vendor-hosted API.
-    * Air-gap ON + the E2B route -> raises
-      :class:`AirGapProbeRefusedError` BEFORE the caller builds a provider or
-      issues a request.
-
-    The toggle is read at CALL time (never import time), so an admin override
-    takes effect on the next probe without a restart.
-    """
-    air_gap.refuse_e2b_probe_when_air_gapped(operation, sandbox_ref, provider_type)
-
-
 class DispatchWaitTimeoutError(Exception):
     """A ``dispatch`` node's ``await_completion`` window expired (FAR-1141).
 
@@ -792,7 +777,6 @@ _STREAM_FLUSH_INTERVAL = 1.0  # min seconds between live stdout/stderr chunk pub
 # while the probe's mere SUCCESS — a sandbox-CONNECTION signal, not agent
 # output — feeds only the separate `connection` channel (FAR-1088), so a
 # healthy connection can never mask output silence again.
-_SANDBOX_LOG_PATH = "/home/user/agent.log"
 
 
 def _wrap_sandbox_command_with_log_redirect(wrapped_cmd: str, log_path: str) -> str:
@@ -4120,7 +4104,6 @@ def _evaluate_eval_condition(score: float, threshold: float, operator: str) -> b
 # guardrail DTOs for the pipeline (one query per run) and a fail-closed marker
 # for a run-start load failure. ``_run_conformance_gate`` forwards these to
 # ``check_node_start`` so the per-node path pays zero guardrail-load queries.
-_conformance_ctx_cv: ContextVar[tuple[Any, ...] | None] = ContextVar("_conformance_ctx", default=None)
 
 
 def set_conformance_ctx(
@@ -4157,27 +4140,6 @@ def get_run_id_from_conformance_ctx() -> Any:
     if ctx is None or len(ctx) < 7:
         return None
     return ctx[6]
-
-
-def get_conformance_ctx() -> tuple[Any, ...] | None:
-    """Return the run-scoped conformance context, or ``None`` when absent.
-
-    The tuple is ``(session_factory, org_id, environment_profile_id,
-    pipeline_id, claimed_guardrails, claims_load_failed, run_id)``. ``run_id``
-    is the appended seventh slot (FAR-2939); older or partial contexts may
-    carry only the first six elements, so every reader indexes defensively.
-    """
-    return _conformance_ctx_cv.get()
-
-
-def _parse_uuid_opt(value: Any) -> uuid.UUID | None:
-    """Parse a UUID (or str) to a UUID, or None when absent/unparseable."""
-    if value is None:
-        return None
-    try:
-        return uuid.UUID(str(value))
-    except (ValueError, TypeError):
-        return None
 
 
 # FIX E: mode-resolution helper — single source of truth, replaces 3 copy-pasted blocks
@@ -8843,30 +8805,6 @@ def _delta_ratio(prev: str, new: str) -> float:
     return 1.0 - difflib.SequenceMatcher(None, prev, new).ratio()
 
 
-def _path_matches_any_glob(path: str, globs: list[str]) -> bool:
-    """True when *path* matches any of the filesystem-detector globs.
-
-    Supports ``*`` (any run of chars) and ``?`` (single char) via fnmatch,
-    matched against the basename, the bare path, and a leading-slash form so
-    user globs like ``*.log``, ``/home/user/out/*`` and ``output.json`` all
-    behave intuitively.
-    """
-    import fnmatch
-
-    candidates = (path, path.lstrip("/"))
-    base = path.rsplit("/", 1)[-1]
-    for glob in globs:
-        glob_str = str(glob)
-        if fnmatch.fnmatch(path, glob_str) or fnmatch.fnmatch(path.lstrip("/"), glob_str):
-            return True
-        if fnmatch.fnmatch(base, glob_str):
-            return True
-        for candidate in candidates:
-            if glob_str.endswith("/") and fnmatch.fnmatch(candidate, glob_str + "*"):
-                return True
-    return False
-
-
 # FAR-227: the E2B sandbox wrapper's fallback echo written to /home/user/output.json
 # when the opencode session dies without producing output. It is a PLACEHOLDER,
 # NOT an agent verdict — the agent never spoke; the session was interrupted. When
@@ -10800,25 +10738,6 @@ def _run_identity_strs(state: dict[str, Any]) -> tuple[str, str, str]:
         str(_pipeline_id) if _pipeline_id is not None else "",
         str(_org_id) if _org_id is not None else "",
     )
-
-
-def _runner_binding_env_profile_id() -> uuid.UUID | None:
-    """FAR-592 (D6): the run's environment profile id, for the Local refusal.
-
-    Read from the run-scoped conformance context (set by the executor via
-    ``set_conformance_ctx``). The tuple is
-    ``(session_factory, org_id, environment_profile_id, pipeline_id,
-    claimed_guardrails, claims_load_failed, run_id)`` — the THIRD slot (index 2)
-    carries ``environment_profile_id``, unpacked positionally below with a
-    named local so the slot contract is explicit. ``run_id`` is the appended
-    seventh slot (FAR-2939); this helper does not read it. Absent context (unit
-    tests, direct dispatch) -> None (no tier refusal applied).
-    """
-    ctx = get_conformance_ctx()
-    if ctx is None or len(ctx) < 3:
-        return None
-    _session_factory, _org_id, environment_profile_id = ctx[:3]
-    return _parse_uuid_opt(environment_profile_id)
 
 
 async def _resolve_sandbox_dispatch_route_for_run(state: dict[str, Any], session_factory: Any) -> Any:
