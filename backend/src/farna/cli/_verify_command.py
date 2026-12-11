@@ -24,10 +24,18 @@ parses the arguments, BEFORE ``run_verify_command`` runs, so it never reaches
 the outcome path: a ``2`` produced here always means ``unchecked``. The
 commands' help text states this, so a caller can read stderr to tell a usage
 error from an unchecked artefact.
+
+A file that exists but cannot be used (unparseable JSON, a non-object root, an
+unreadable key) is also reported through the outcome path, never as a bare
+``1``: the evidence-pack surface reads ``unchecked`` and exits ``2``, while the
+release-evidence surface keeps its ``valid=False`` / ``1`` contract. Either way
+the specific read error is carried in ``errors`` so an auditor is told the
+truth — a truncated download is not tampering.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -86,13 +94,25 @@ def exit_code_for_result(result: Any) -> int:
     return EXIT_VERIFIED if result.valid else EXIT_TAMPERED
 
 
+class _ArtefactReadError(Exception):
+    """A read failure that must read as "could not check", not "tampered".
+
+    Raised while loading the artefact or the public key, before the verifier
+    runs. ``run_verify_command`` turns it into the surface's own unusable-input
+    result carrying the specific read error, so the exit code comes from the
+    outcome mapping. A plain ``click.ClickException`` would exit ``1`` — the
+    code that now means specifically ``tampered`` — which would accuse a
+    truncated or unreadable download of tampering.
+    """
+
+
 def _read_json_object(path: Path, label: str) -> dict[str, Any]:
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        raise click.ClickException(f"could not read the {label} {path}: {exc}") from exc
+        raise _ArtefactReadError(f"could not read the {label} {path}: {exc}") from exc
     if not isinstance(document, dict):
-        raise click.ClickException(f"the {label} root must be a JSON object")
+        raise _ArtefactReadError(f"the {label} root must be a JSON object")
     return document
 
 
@@ -100,7 +120,30 @@ def _read_public_key(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8")
     except OSError as exc:
-        raise click.ClickException(f"could not read the public key {path}: {exc}") from exc
+        raise _ArtefactReadError(f"could not read the public key {path}: {exc}") from exc
+
+
+def _unreadable_result(verifier: Callable[[dict[str, Any], str], Any], message: str) -> Any:
+    """The verifier's own unusable-input result, carrying *message*.
+
+    A read failure is not a verification verdict, so it must not be dressed as
+    one. Asking the verifier how it reports an artefact it cannot check keeps
+    each surface's result type, JSON shape and formatter correct without those
+    concrete types leaking into this shared module: the evidence-pack surface
+    yields an ``unchecked`` outcome (exits ``2``), while the release-evidence
+    surface — whose result carries no outcome — keeps its ``valid=False`` /
+    ``1`` contract. The verifier is contractually never-raise on unusable
+    input, so a probe with an empty mapping is safe and side-effect free.
+    """
+    probe = verifier({}, "")
+    result = dataclasses.replace(probe, errors=(message,))
+    if hasattr(result, "outcome"):
+        # Imported here so the release-evidence path never pulls the evidence
+        # core (and through it ``farna.settings``) just to report a read error.
+        from farna.core.evidence_pack.verify import OUTCOME_UNCHECKED
+
+        result = dataclasses.replace(result, outcome=OUTCOME_UNCHECKED)
+    return result
 
 
 def run_verify_command(
@@ -114,9 +157,13 @@ def run_verify_command(
     formatter: Callable[[Any], str],
 ) -> None:
     """Read, verify and report one offline artefact, then exit with its outcome code."""
-    document = _read_json_object(artefact, artefact_label)
-    public_key_pem = _read_public_key(public_key_path)
-    result = verifier(document, public_key_pem)
+    try:
+        document = _read_json_object(artefact, artefact_label)
+        public_key_pem = _read_public_key(public_key_path)
+    except _ArtefactReadError as exc:
+        result = _unreadable_result(verifier, str(exc))
+    else:
+        result = verifier(document, public_key_pem)
     if as_json:
         click.echo(json.dumps(result.to_dict(), indent=2, sort_keys=True))
     else:

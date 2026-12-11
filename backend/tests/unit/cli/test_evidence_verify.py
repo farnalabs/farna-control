@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from click.testing import CliRunner
 
 from farna.cli.evidence import evidence as evidence_cli
@@ -184,6 +185,80 @@ class TestOutcomeExitCodes:
 
         assert result.exit_code == 2
         assert "Missing option" in result.output
+
+
+class TestUnreadableInput:
+    """A file that exists but cannot be used is "unchecked", never "tampered".
+
+    Before this fix the read helpers raised ``click.ClickException`` (exit 1),
+    which now means specifically "tampered" — so a truncated or malformed
+    download was reported as tampering. Each case below drives a real read
+    failure through the CLI and asserts the unchecked outcome and exit 2.
+    """
+
+    def test_unparseable_json_is_unchecked_and_exits_two(self, tmp_path: Path) -> None:
+        private_pem, public_pem = generate_keypair()
+        pack_path, key_path = _write(tmp_path, _pack(private_pem), public_pem)
+        pack_path.write_text("not json at all", encoding="utf-8")
+
+        human = _invoke(pack_path, key_path)
+        machine = _invoke(pack_path, key_path, "--json")
+
+        assert human.exit_code == 2, human.output
+        assert human.output.splitlines()[0] == "INVALID"
+        assert "unchecked" in human.output
+        assert "could not read the evidence pack" in human.output
+        payload = json.loads(machine.output)
+        assert machine.exit_code == 2
+        assert payload["outcome"] == OUTCOME_UNCHECKED
+        assert payload["valid"] is False
+
+    def test_non_object_root_is_unchecked_and_exits_two(self, tmp_path: Path) -> None:
+        private_pem, public_pem = generate_keypair()
+        pack_path, key_path = _write(tmp_path, _pack(private_pem), public_pem)
+        pack_path.write_text("[]", encoding="utf-8")
+
+        result = _invoke(pack_path, key_path, "--json")
+
+        assert result.exit_code == 2, result.output
+        payload = json.loads(result.output)
+        assert payload["outcome"] == OUTCOME_UNCHECKED
+        assert payload["valid"] is False
+        assert "root must be a JSON object" in " ".join(payload["errors"])
+
+    def test_unreadable_key_is_unchecked_and_exits_two(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        private_pem, public_pem = generate_keypair()
+        pack_path, key_path = _write(tmp_path, _pack(private_pem), public_pem)
+        original_read_text = Path.read_text
+
+        def _selective_read(path: Path, *args: object, **kwargs: object) -> str:
+            if path == key_path:
+                raise OSError("permission denied")
+            return original_read_text(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", _selective_read)
+
+        result = _invoke(pack_path, key_path, "--json")
+
+        assert result.exit_code == 2, result.output
+        payload = json.loads(result.output)
+        assert payload["outcome"] == OUTCOME_UNCHECKED
+        assert payload["valid"] is False
+        assert "could not read the public key" in " ".join(payload["errors"])
+
+    def test_genuine_tampering_still_exits_one(self, tmp_path: Path) -> None:
+        # Negative control: routing read failures to "unchecked" must not
+        # swallow a real contradiction in a parseable, signed pack.
+        private_pem, public_pem = generate_keypair()
+        pack = _pack(private_pem)
+        pack["manifest"]["created_at"] = "2030-01-01T00:00:00+00:00"
+        pack_path, key_path = _write(tmp_path, pack, public_pem)
+
+        result = _invoke(pack_path, key_path, "--json")
+
+        assert result.exit_code == 1, result.output
+        payload = json.loads(result.output)
+        assert payload["outcome"] == OUTCOME_TAMPERED
 
 
 class TestExitCodeMapping:
