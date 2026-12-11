@@ -373,11 +373,13 @@ def test_the_sweep_covers_the_windows_producer() -> None:
     launcher = (REPO_ROOT / "scripts" / "windows" / "modulo-launcher.c").read_text(encoding="utf-8")
     written = _matched_names(launcher, _pattern(C_APPEND_ENV_WRITE), relative_path="scripts/windows/modulo-launcher.c")
 
-    # Exactly the three service-contract appends: the inherited-env allowlist
+    # Exactly the four service-contract appends: the inherited-env allowlist
     # (L"SYSTEMROOT" and friends) is not a write, and the name class excludes
-    # PATH/PYTHONPATH/PYTHONHOME.
+    # PATH/PYTHONPATH/PYTHONHOME. FAR-3085 adds the browser first-run setup flag,
+    # which the Windows installer needs because it creates no account.
     assert written == {
         "FARNA_CONTROL_BUNDLED_BIN_DIR",
+        env_contract.FIRST_RUN_SETUP_ENV,
         env_contract.SERVE_SPA_ENV,
         env_contract.FRONTEND_DIST_ENV,
     }, written
