@@ -1,4 +1,4 @@
-"""FAR-488a / FAR-2008: node ``agent_commands`` → bound Agent row sync.
+"""Node ``agent_commands`` → bound Agent row sync.
 
 Every writer of a pipeline graph must keep the bound ``Agent`` rows in step
 with the node-level ``agent_commands`` that graph declares, inside the SAME
@@ -7,7 +7,7 @@ snapshot, and snapshot materialisation
 (:func:`farna.db.crud.pipeline_snapshot._apply_agent_fields`) lets a non-NULL
 Agent-row ``agent_commands`` OVERWRITE the node value. A graph write that only
 persisted ``graph_nodes_json`` therefore read back correctly while every run
-silently executed the stale Agent-row command (the FAR-488 incident).
+silently executed the stale Agent-row command.
 
 This module is the neutral home for that contract so every writer can share
 ONE implementation:
@@ -25,8 +25,7 @@ layer may not import api either and the import/pipeline writers are not db
 code. It imports only ``db.models.Agent`` and the pure Agent save gate in
 ``core.pipeline_engine.git_content``, so it sits happily inside ``core``.
 
-Field ownership contract (FAR-2008 decision — the sync is deliberately
-narrow)
+Field ownership contract (the sync is deliberately narrow)
 --------------------------------------------------------------------------
 
 At snapshot time ``_apply_agent_fields`` OVERWRITES five node fields from the
@@ -71,7 +70,7 @@ logger = logging.getLogger(__name__)
 
 
 def is_clean_agent_commands(value: object) -> TypeGuard[list[str]]:
-    """Whether ``value`` is a syncable node-level ``agent_commands`` list (FAR-2008).
+    """Whether ``value`` is a syncable node-level ``agent_commands`` list.
 
     The bound ``Agent`` row's column is typed ``list[str] | None``, so a list
     carrying ANY non-``str`` item cannot be persisted without breaking
@@ -104,7 +103,7 @@ def is_clean_agent_commands(value: object) -> TypeGuard[list[str]]:
 
 
 def extract_agent_command_sync_updates(nodes: list[dict[str, Any]]) -> dict[uuid.UUID, list[str]]:
-    """FAR-488a: full ``agent_commands`` list per distinct bound agent.
+    """Full ``agent_commands`` list per distinct bound agent.
 
     A node WITHOUT an ``agent_id`` needs no sync (its node-level command always
     stands at snapshot time — ``_apply_agent_fields`` only materializes bound
@@ -112,12 +111,12 @@ def extract_agent_command_sync_updates(nodes: list[dict[str, Any]]) -> dict[uuid
     sync. The WHOLE list is carried (not just its first item) so a multi-item
     bound node keeps every command at snapshot time — the Agent row is what
     actually runs, and truncating to the first item would be a silent
-    divergence (FAR-488-class). When several nodes bind the SAME agent, the
+    divergence. When several nodes bind the SAME agent, the
     FIRST node's list wins (deterministic; snapshot materialization applies one
     row value to every node bound to that agent, so per-node divergence is not
     representable).
 
-    Requirement (FAR-2008): the value must be a non-empty ``list[str]`` — every
+    Requirement: the value must be a non-empty ``list[str]`` — every
     item a ``str`` — with at least one non-empty string, per
     :func:`is_clean_agent_commands`. A mixed list such as ``["ok", 3]`` is
     skipped ENTIRELY (never partially synced): the target column is
@@ -149,13 +148,13 @@ async def sync_agent_row_commands(
     nodes: list[dict[str, Any]],
     pipeline_id: uuid.UUID,
 ) -> list[uuid.UUID]:
-    """FAR-488a: sync a written node ``agent_commands`` into the bound Agent row.
+    """Sync a written node ``agent_commands`` into the bound Agent row.
 
     At snapshot time ``_apply_agent_fields`` overwrites a bound node's
     ``agent_commands`` with the Agent row's non-NULL value, while a graph write
     that persisted node-level commands to ``graph_nodes_json`` only read back
-    correctly but every run silently executed the stale Agent-row command
-    (FAR-488 incident, 2026-08-29). Syncing the row inside the SAME
+    correctly but every run silently executed the stale Agent-row command.
+    Syncing the row inside the SAME
     transaction as the graph write makes "what you write is what runs" hold.
 
     Deliberate skip cases: a node without ``agent_id`` (nothing bound — the
@@ -165,12 +164,12 @@ async def sync_agent_row_commands(
     node, so re-saving an unchanged multi-item bound node does NOT drop items).
     Returns the IDs of the Agent rows updated (empty when nothing changed).
 
-    ``pipeline_id`` is required attribution (FAR-2008): every caller knows
+    ``pipeline_id`` is required attribution: every caller knows
     which pipeline's graph it is writing, so the structured log line names the
     pipeline as well as the Agent. It never affects which rows are selected or
     written.
 
-    FAR-220: every incoming command list passes the shared Agent save gate
+    Every incoming command list passes the shared Agent save gate
     (:func:`validate_agent_git_content_values`) BEFORE any write. The graph
     validator's git-content gate runs only for ``sandbox_agent`` nodes, so an
     ``agent``-type node could otherwise carry an unpinned ``git+`` ref into

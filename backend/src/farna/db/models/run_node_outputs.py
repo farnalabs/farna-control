@@ -1,4 +1,4 @@
-"""run_node_outputs — the per-node outputs/telemetry/markers store (FAR-583).
+"""run_node_outputs — the per-node outputs/telemetry/markers store.
 
 One row per ``(run_id, node_id, attempt_key)``. The legacy ``runs`` blob
 columns (``outputs_json`` / ``node_telemetry_json`` / ``raw_output_markers``)
@@ -26,7 +26,7 @@ Row kinds (the sentinel encoding):
   ``run:<run_id>:node:<node_id>:<suffix>``; the node id is derived by an
   anchored twin parser (literal ``run:<uuid>:node:`` prefix + split on the
   trailing ``:<suffix>``, safe for colon-containing node ids). Unparseable
-  keys are preserved as evidence (FAR-188) as
+  keys are preserved as evidence as
   ``(run_id, '__unknown__', <full original key>)`` — never dropped, never
   aborted on.
 
@@ -37,8 +37,8 @@ Deliberate deviations from the ``RunEvidence`` precedent:
   colons, unicode, or predate the nodes table), so an FK is impossible.
 * ``created_at``/``updated_at`` (``TimestampMixin``) are added: marker rows
   arrive mid-run at distinct write instants, so a row records both when it was
-  inserted and when its own value last changed. ``updated_at`` is PER-ROW
-  (FAR-2083): a write moves it only for a row whose own value actually changed,
+  inserted and when its own value last changed. ``updated_at`` is PER-ROW:
+  a write moves it only for a row whose own value actually changed,
   never for a sibling row re-sent unchanged. No reader currently consumes
   ``updated_at`` on this table — it is the row's own provenance, not an input
   to any query (``seed_demo`` and the retention purge read the payloads, never
@@ -52,7 +52,7 @@ them to ``jsonb`` on Postgres, so they are declared with
 ``JSON().with_variant(JSONB(), "postgresql")`` (``farna.db.models.base.
 JSONB_COL``) rather than a bare generic ``JSON`` — a bare ``JSON`` over a jsonb
 column binds equality/containment predicates as ``$1::JSON`` and Postgres
-raises ``operator does not exist: jsonb = json`` (FAR-1856's failure class).
+raises ``operator does not exist: jsonb = json``.
 The alias keeps parity with the SQLite (test-only) backend because the generic
 ``JSON`` is used there. JSONB is NOT migration-only in this repo — the alias
 lives in ``db/models``. Sentinel constants live here (the DB layer) because core imports
@@ -78,7 +78,7 @@ UNKNOWN_NODE_ID = "__unknown__"
 #: with this prefix is a bookkeeping row — ``__run_meta__`` (run metadata),
 #: ``__unknown__`` (unparseable-marker evidence), ``__mwi_audit__`` (workspace
 #: input audit) — never a genuine node return. Defined once here so consumers
-#: (e.g. the FAR-132 straggler sweep) can exclude the whole namespace rather
+#: (e.g. the straggler sweep) can exclude the whole namespace rather
 #: than maintain a drifting list of sentinel literals.
 SENTINEL_NODE_ID_PREFIX = "__"
 
@@ -89,10 +89,8 @@ def json_bytes(value: Any) -> int:
     The single shared estimator for run-blob accounting: the retention
     row-size estimate (``crud.run_retention._run_row_bytes``) and the
     ``run_node_outputs`` per-run blob-byte totals (``crud.run_node_outputs.
-    read_node_output_blob_bytes``) both use this formula. Hoisted here (qa
-    rider: it was duplicated as ``crud.run_retention._json_bytes`` and
-    ``crud.run_node_outputs._json_bytes``); this model module is a leaf, so
-    both consumers import it without a cycle.
+    read_node_output_blob_bytes``) both use this formula. This model module is
+    a leaf, so both consumers import it without a cycle.
     """
     if value is None:
         return 0
@@ -134,7 +132,7 @@ class RunNodeOutput(Base, TimestampMixin):
             "node_id <> '__run_meta__' OR outputs_json IS NOT NULL",
             name="ck_run_node_outputs_meta_present",
         ),
-        # FAR-902: '__final__' rows carry schema_enforcement_json only on
+        # '__final__' rows carry schema_enforcement_json only on
         # non-final attempts — the __final__ row is the terminal node output
         # and has no enforcement record.  Portable CHECK (no jsonb_typeof).
         CheckConstraint(
@@ -157,17 +155,17 @@ class RunNodeOutput(Base, TimestampMixin):
     owner_team_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("teams.id", ondelete="RESTRICT"), index=True)
     # Grammar-derived node id — deliberately NO FK (see module docstring).
     node_id: Mapped[str] = mapped_column(Text(), nullable=False)
-    # Marker rows: the FULL original attempt key (evidence preserved, FAR-188).
+    # Marker rows: the FULL original attempt key (evidence preserved).
     # '__final__' rows: the constant FINAL_ATTEMPT_KEY.
     attempt_key: Mapped[str] = mapped_column(Text(), nullable=False)
     outputs_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB_COL, nullable=True)
     node_telemetry_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB_COL, nullable=True)
     raw_output_markers: Mapped[Any] = mapped_column(JSONB_COL, nullable=True)
-    # FAR-582: per-node attempt artifact pointer list.
+    # Per-node attempt artifact pointer list.
     # Physical jsonb (0220). Stores ``list[pointer]`` — zero or more artifact
     # pointer dicts (stdout/stderr side-car files) for the node attempt.
     artifacts_json: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB_COL, nullable=True)
-    # FAR-902: per-attempt schema enforcement telemetry.  Stores the
+    # Per-attempt schema enforcement telemetry.  Stores the
     # SchemaEnforcementRecord payload (outcome, profile, native flag, repair/
     # wasted-attempt counts, validation errors) — bound to 64 KB at write time.
     # Written BEFORE update_run_status (D3 ordering guarantee).  On the ORM it
@@ -177,7 +175,7 @@ class RunNodeOutput(Base, TimestampMixin):
     # Contract columns).
     schema_enforcement_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
-    # FAR-2050: per-node completion timestamp. Written once when a node actually
+    # Per-node completion timestamp. Written once when a node actually
     # finishes work (the claim-token-derived attempt row for that node). NULL
     # means the node has not yet completed in this attempt. Used by the
     # node-deadline watchdog to

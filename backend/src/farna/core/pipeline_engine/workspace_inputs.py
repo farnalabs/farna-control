@@ -1,4 +1,4 @@
-"""Pure functions for managed workspace input resolution (FAR-796, ADR 033).
+"""Pure functions for managed workspace input resolution (ADR 033).
 
 This module owns three responsibilities in the managed-inputs lifecycle:
 
@@ -143,7 +143,7 @@ def resolve_movable_ref(refs: dict[str, str], kind: str, value: str) -> str:  # 
 def build_input_clone_script(*, url: str, dest: str, resolved_sha: str) -> str:  # vulture: ignore
     """Build a POSIX ``sh`` script string that clones and checks out a SHA.
 
-    Requirements (FAR-796 ADR 033 §5):
+    Requirements (ADR 033 §5):
 
     * Every interpolated value (url, dest, sha) is passed through
       ``shlex.quote()`` to prevent injection.

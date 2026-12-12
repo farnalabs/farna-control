@@ -1,4 +1,4 @@
-"""Shared operator-alert context rendering (FAR-1495).
+"""Shared operator-alert context rendering.
 
 Every operator alert email — the readiness-degradation alert
 (``core.health_alerts``) and the worker-liveness watchdog

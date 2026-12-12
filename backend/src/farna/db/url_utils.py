@@ -1,20 +1,14 @@
-"""Zero-dependency database-URL helpers shared by every boot path (FAR-671).
+"""Zero-dependency database-URL helpers shared by every boot path.
 
 This is a LEAF module: stdlib only, no SQLAlchemy, no ``farna`` imports, no
 logging side effects. It is importable from the container entrypoint
 (``deploy/fly/bootstrap_db.py``), the native launcher (ADR 031), and
 ``farna.settings`` — the single implementation of the boot URL contract.
 
-Unified semantics (FAR-1440, PostgreSQL-only since ADR 068):
+Unified semantics (PostgreSQL-only since ADR 068):
 
-* ``deploy/fly/bootstrap_db.py`` historically rewrote ``postgres://`` to the
-  asyncpg scheme and stripped **every** ``sslmode`` parameter (asyncpg 0.24
-  did not understand ``sslmode`` in URLs; on Fly's private networks the
-  driver's SSL default caused ``ConnectionResetError``).
-* ``farna.settings`` rewrote the same scheme.
-
-The current posture (FAR-1440): an operator's explicit ``sslmode`` on a
-Postgres-family URL is HONOURED, not silently stripped — the docs
+An operator's explicit ``sslmode`` on a Postgres-family URL is HONOURED,
+not silently stripped — the docs
 (``docs/deployment-security.md`` §3.2) recommend ``sslmode=require``, so the
 code must accept it. ``fix_database_url`` therefore only rewrites the legacy
 ``postgres://`` prefix and leaves the query string untouched; consumers
@@ -36,12 +30,10 @@ driver default, which on Fly's private networks caused
 ``sslmode=prefer``/``allow`` fail OPEN (CERT_NONE when the server refuses
 TLS), so :func:`split_postgres_sslmode` REJECTS them at boot instead.
 
-One deliberate narrowing: the historical deploy variant rewrote
-``postgres://`` wherever it first appeared in the string (``str.replace``),
-while this implementation only rewrites a ``postgres://`` PREFIX (matching the
-historical ``farna.settings`` variant, which used ``startswith``). A URL with
-``postgres://`` embedded after the scheme (e.g. inside a password) is not a
-real Postgres URL; prefix-only rewriting is strictly safer and matches the
+One deliberate narrowing: this implementation only rewrites a
+``postgres://`` PREFIX, not any occurrence embedded after the scheme. A URL
+with ``postgres://`` embedded after the scheme (e.g. inside a password) is not
+a real Postgres URL; prefix-only rewriting is strictly safer and matches the
 Settings contract.
 """
 
@@ -49,7 +41,7 @@ import os
 from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
 
 # ---------------------------------------------------------------------------
-# The three database role names (THE single definition, FAR-2570)
+# The three database role names (THE single definition)
 # ---------------------------------------------------------------------------
 #: The least-privilege LOGIN role the application connects as. It must be
 #: NOSUPERUSER and NOBYPASSRLS: tenant isolation relies on RLS policies, and a
@@ -60,11 +52,10 @@ APP_ROLE = "farna_control_app"
 SYSTEM_ROLE = "farna_control_system"
 #: The cluster owner / migration role ``initdb`` creates (superuser). It owns
 #: the schema and runs DDL (``DATABASE_ADMIN_URL``); the application must NEVER
-#: connect as it — that is exactly the regression FAR-2570 fixed (the launcher
-#: composed ``DATABASE_URL`` with this role, so the app ran as a superuser, RLS
-#: was bypassed, and the boot-time role-posture assertion failed).
+#: connect as it — doing so runs the app as a superuser, bypasses RLS, and fails
+#: the boot-time role-posture assertion.
 OWNER_ROLE = "farna_control"
-#: The pre-FAR-2570 bundle bootstrap/owner role. Shipped bundles (for example
+#: The legacy bundle bootstrap/owner role. Shipped bundles (for example
 #: ``bundle-v0.3.328``) initialised the bundled cluster with ``initdb -U
 #: modulo``, so an existing native install has this role (a SUPERUSER cluster
 #: owner) and no ``farna_control`` role. The launcher adopts such a cluster by
@@ -89,7 +80,7 @@ def fix_database_url(url: str) -> str:
     """Rewrite the legacy ``postgres://`` driver prefix.
 
     * ``postgres://`` → ``postgresql+asyncpg://`` (prefix only)
-    * ``sslmode`` is PRESERVED (FAR-1440: an operator's explicit TLS setting
+    * ``sslmode`` is PRESERVED (an operator's explicit TLS setting
       is honoured, translated to asyncpg's ``ssl`` connect arg by the engine
       factory). No MySQL-family prefix rewrite or ``sslmode`` stripping
       remains: PostgreSQL 16 is the only supported runtime database
@@ -253,7 +244,7 @@ def split_postgres_sslmode(url: str) -> tuple[str, str | bool]:
 def split_engine_sslmode(url: str) -> tuple[str, str | bool | None]:
     """Translate ``sslmode`` for a SQLAlchemy async engine, or leave it alone.
 
-    The ONE gate every asyncpg engine factory routes through (FAR-1440): a
+    The ONE gate every asyncpg engine factory routes through: a
     Postgres-family URL is split by :func:`split_postgres_sslmode`; any other
     scheme is returned unchanged with ``None``, signalling "not an asyncpg
     engine URL — pass no ``ssl``/``statement_cache_size`` connect args" so the
@@ -268,9 +259,8 @@ def split_engine_sslmode(url: str) -> tuple[str, str | bool | None]:
 
     Routing every factory through this one function is what keeps the TLS
     posture uniform: a factory that does its own scheme check can silently
-    drift (the FAR-1440 defect, where several orphan factories kept passing a
-    preserved ``sslmode`` straight to asyncpg and raised ``TypeError`` at
-    first connect).
+    drift and pass a preserved ``sslmode`` straight to asyncpg (``TypeError``
+    at first connect).
     """
     if not urlsplit(url).scheme.startswith("postgres"):
         return url, None
@@ -280,7 +270,7 @@ def split_engine_sslmode(url: str) -> tuple[str, str | bool | None]:
 def derive_database_url_with_role(url: str, role: str) -> str | None:
     """Return *url* with its userinfo username replaced by *role*.
 
-    THE one role swap (FAR-3088). Every caller that derives a sibling role's
+    THE one role swap. Every caller that derives a sibling role's
     connection URL from another role's URL — the system role for the boot path
     (:func:`derive_system_database_url`), the cluster owner for a bundled
     restore (:func:`farna.cli.backup._derive_owner_url`) — routes through this
