@@ -188,6 +188,16 @@ def test_verify_propagates_a_current_sid_failure(tmp_path: Path, monkeypatch: py
         win_acl.verify_owner_only(tmp_path / "secrets.json")
 
 
+def test_describe_violation_asserts_on_an_owner_only_dacl() -> None:
+    # The description helper is only ever called after _dacl_is_owner_only has
+    # rejected a DACL, so an owner-only DACL is an invariant violation, never a
+    # silent "not owner-only" fallback.
+    info = _owner_only("S-1-5-21-1000")
+
+    with pytest.raises(AssertionError, match="unreachable"):
+        win_acl._describe_violation(info, info.owner_sid)
+
+
 # ---------------------------------------------------------------------------
 # harden_owner_only: apply + verify, fail closed
 # ---------------------------------------------------------------------------

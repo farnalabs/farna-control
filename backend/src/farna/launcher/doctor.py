@@ -123,7 +123,9 @@ from functools import lru_cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from farna.launcher.config_source import CONFIG_ENV_FILENAME
 from farna.launcher.entry import PGDATA_DIRNAME
+from farna.launcher.evidence_key import EVIDENCE_SIGNING_KEY_FILENAME
 from farna.launcher.listener_table import decode_proc_address, parse_lsof_listen_row, read_proc_listen_rows, run_lsof_listeners
 from farna.launcher.service import LEGACY_UNIT_FILENAME
 from farna.util import callable_label, sanitise_log_value
@@ -520,7 +522,9 @@ def check_secrets_permissions(data_dir: Path, _state: Any, probes: DoctorProbes)
 
 
 #: Credential-bearing files whose Windows DACL the launcher pins owner-only.
-_ACL_GUARDED_FILENAMES = ("secrets.json", "config.env", "evidence-signing-key.pem")
+#: Sourced from their single definitions so this check cannot drift from the
+#: filenames the launcher actually writes.
+_ACL_GUARDED_FILENAMES = (_SECRETS_FILENAME, CONFIG_ENV_FILENAME, EVIDENCE_SIGNING_KEY_FILENAME)
 
 
 def check_acl_permissions(data_dir: Path, _state: Any, probes: DoctorProbes) -> CheckResult:

@@ -160,7 +160,7 @@ def _describe_violation(info: SecurityInfo, owner_sid: str) -> str:
             return f"it grants access to another principal ({entry.sid or '<unknown>'})"
         if (entry.access_mask & _FILE_ALL_ACCESS) != _FILE_ALL_ACCESS:
             return "its owner ACE does not grant full control"
-    return "it is not owner-only"
+    raise AssertionError("unreachable: _dacl_is_owner_only rejected a DACL with no describable violation")
 
 
 def verify_owner_only(path: Path, *, api: WindowsAclApi | None = None) -> None:
