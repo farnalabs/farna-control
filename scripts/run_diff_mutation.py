@@ -41,10 +41,10 @@ The two reviewed registers in the baseline file are DIFFERENT classes:
 * ``equivalent_survivors`` - mutants proven behaviour-equivalent to the original
   (no input can distinguish them). This is the honest remedy when a surviving
   mutant cannot be killed because it is not a real defect (FAR-3174): each entry
-  carries a ``justification`` and an ``owner``, the ratchet guard treats a
-  well-formed addition as tightenable rather than loosening, and this gate fails
-  closed if a registered equivalent is no longer generated for its (changed)
-  function, so the register cannot rot.
+  carries a ``justification``, an ``owner`` and a ``reviewed`` date, the ratchet
+  guard treats a well-formed addition as tightenable rather than loosening, and
+  this gate fails closed if a registered equivalent is no longer generated for
+  its (changed) function, so the register cannot rot.
 
 Fail closed - a run that measured nothing is never a pass. A gated function is
 CLEAN only when mutmut decided every one of its mutants and at least one was
@@ -741,7 +741,8 @@ def _reviewed_equivalents(payload: dict[str, Any], source: str) -> frozenset[str
 
     Every entry names ONE mutant that is provably behaviour-equivalent to the
     original (no input distinguishes the two), carries a ``justification`` (the
-    equivalence argument) and an ``owner`` (the ticket that reviewed it). This is
+    equivalence argument), an ``owner`` (the ticket that reviewed it) and a
+    ``reviewed`` ISO date (when a human last confirmed the equivalence). This is
     the honest remedy for the equivalent-mutant deadlock: the diff gate exempts
     exactly this mutant, a genuinely new survivor is still refused, and a
     well-formed addition is a reviewed decision rather than an unexplained
@@ -759,15 +760,22 @@ def _reviewed_equivalents(payload: dict[str, Any], source: str) -> frozenset[str
 
 
 def _require_equivalent_reviewed(entry: Any, *, source: str, name: str) -> None:
-    """An equivalent must state WHY it is equivalent (justification) and WHO reviewed it (owner)."""
+    """An equivalent must state WHY it is equivalent (justification), WHO reviewed it (owner), and WHEN (reviewed)."""
     if not isinstance(entry, dict):
         raise BaselineError(f"{source}: equivalent_survivors entry {name!r} must be an object")
     justification = entry.get("justification")
     owner = entry.get("owner")
+    reviewed = entry.get("reviewed")
     if not isinstance(justification, str) or not justification.strip():
         raise BaselineError(f"{source}: equivalent_survivors entry {name!r} needs a non-empty 'justification' (why the mutant is behaviour-equivalent)")
     if not isinstance(owner, str) or not _TICKET_RE.match(owner):
         raise BaselineError(f"{source}: equivalent_survivors entry {name!r} needs an 'owner' like FAR-1234, got {owner!r}")
+    if not isinstance(reviewed, str) or not _DATE_RE.match(reviewed):
+        raise BaselineError(f"{source}: equivalent_survivors entry {name!r} needs a 'reviewed' ISO date, got {reviewed!r}")
+    try:
+        dt.date.fromisoformat(reviewed)
+    except ValueError as exc:
+        raise BaselineError(f"{source}: equivalent_survivors entry {name!r} has an invalid 'reviewed' date: {reviewed!r}") from exc
 
 
 def _reviewed_kill_rates(payload: dict[str, Any], source: str) -> dict[str, float]:
