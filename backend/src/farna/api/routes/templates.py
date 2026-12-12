@@ -371,6 +371,25 @@ async def create_pipeline_from_template_endpoint(
             await materialise_connector_bindings(session, principal.organisation_id, resolved_nodes, item_name=template.name)
             # FAR-889: reject manual nodes without output schemas at write time.
             enforce_manual_node_output_schemas(resolved_nodes)
+            # FAR-3193: refuse a sandbox node whose command configuration the
+            # run snapshot would reject, BEFORE any row is written. This writer
+            # persists ``graph_nodes_json`` directly; it creates no Agent rows
+            # (the template binds agents by index to freshly allocated ids), so
+            # the shared overlay loader is a no-op here and the check runs
+            # against the node's own commands — exactly what the run
+            # evaluates. It routes through the SHARED
+            # ``validate_sandbox_command_overlay`` helper (never a copy of the
+            # rule) and is deliberately not the full ``validate_definition``
+            # (FAR-688).
+            from farna.core.graph_validator import validate_sandbox_command_overlay
+
+            sandbox_overlay = await validate_sandbox_command_overlay({"nodes": resolved_nodes}, session)
+            if not sandbox_overlay.is_valid:
+                first_error = next(issue for issue in sandbox_overlay.issues if issue.severity == "error")
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=first_error.message,
+                )
 
             pipeline = await create_pipeline(
                 session,
