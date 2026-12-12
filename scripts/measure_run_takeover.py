@@ -548,27 +548,36 @@ def _parse_ts(value: Any) -> datetime | None:
         return None
 
 
-def _phase_split(row: dict[str, Any]) -> dict[str, Any]:
-    """DB-timestamped phases: created -> claim -> first node (claim kept raw)."""
-    created = _parse_ts(row.get("created_at"))
-    history = row.get("dispatch_phase_history") or []
+def _load_history(value: Any) -> list[dict[str, Any]]:
+    """Decode ``dispatch_phase_history`` into a list of dict entries."""
+    history = value or []
     if isinstance(history, str):
         try:
             history = json.loads(history)
         except json.JSONDecodeError:
-            history = []
-    claim = None
-    first_node = None
-    for entry in history if isinstance(history, list) else []:
-        if not isinstance(entry, dict):
+            return []
+    if not isinstance(history, list):
+        return []
+    return [entry for entry in history if isinstance(entry, dict)]
+
+
+def _first_phase_ts(history: list[dict[str, Any]], phase: str) -> datetime | None:
+    """The ``entered_at`` of the first entry for *phase*, if any."""
+    for entry in history:
+        if entry.get("phase") != phase:
             continue
         entered = _parse_ts(entry.get("entered_at"))
-        if entered is None:
-            continue
-        if entry.get("phase") == "claimed" and claim is None:
-            claim = entered
-        if entry.get("phase") == "first_node_dispatched" and first_node is None:
-            first_node = entered
+        if entered is not None:
+            return entered
+    return None
+
+
+def _phase_split(row: dict[str, Any]) -> dict[str, Any]:
+    """DB-timestamped phases: created -> claim -> first node (claim kept raw)."""
+    created = _parse_ts(row.get("created_at"))
+    history = _load_history(row.get("dispatch_phase_history"))
+    claim = _first_phase_ts(history, "claimed")
+    first_node = _first_phase_ts(history, "first_node_dispatched")
     enqueue_to_claim = (claim - created).total_seconds() if claim is not None and created is not None else None
     claim_to_first_node = (first_node - claim).total_seconds() if first_node is not None and claim is not None else None
     return {
@@ -679,7 +688,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _run(args: argparse.Namespace) -> int:
+def _prepare_harness(args: argparse.Namespace) -> tuple[Rehearsal, TakeoverMeasurement, dict[str, Any]]:
+    """Validate inputs and build the compose project + measurement harness."""
     compose_file = args.compose_file.resolve()
     if not compose_file.is_file():
         raise MeasurementError(f"compose file does not exist: {compose_file}")
@@ -732,6 +742,75 @@ def _run(args: argparse.Namespace) -> int:
     )
     measurement = TakeoverMeasurement(rehearsal=rehearsal, poll_interval=args.poll_interval)
     measurement.drain_token = drain_token
+    context: dict[str, Any] = {
+        "compose_file": compose_file,
+        "compose_dir": compose_dir,
+        "image": image,
+        "evidence_dir": evidence_dir,
+        "project_name": project_name,
+        "env_file": env_file,
+        "evidence": evidence,
+    }
+    return rehearsal, measurement, context
+
+
+def _freeze_from_system_worker(measurement: TakeoverMeasurement) -> None:
+    """Freeze the FROM copy's system worker so the TO copy serves every reconcile.
+
+    The measurement must attribute reconciliation to the release under test.
+    Both app copies poll ONE shared system queue, so freeze the FROM copy's
+    system worker: every reconcile (cron or nudge) is then served by the TO
+    copy — the exact A/B, with no dependence on which process wins the
+    dequeue race.
+    """
+    from_system_freeze = measurement.signal_from_system_worker("SIGSTOP")
+    if not from_system_freeze.get("signalled") or any(state != "T" for state in (from_system_freeze.get("states") or {}).values()):
+        raise MeasurementError(f"could not freeze the FROM system worker: {from_system_freeze}")
+
+
+def _measure_queue(args: argparse.Namespace, rehearsal: Rehearsal, measurement: TakeoverMeasurement) -> None:
+    """The observed "previous release frozen" queue scenario.
+
+    Freeze the FROM runs worker so the shared-queue drain can only be performed
+    by the TO copy.
+    """
+    freeze = rehearsal._signal_from_runs_worker("SIGSTOP")
+    try:
+        if not freeze.get("signalled") or any(state != "T" for state in (freeze.get("states") or {}).values()):
+            raise MeasurementError(f"could not freeze the FROM runs worker: {freeze}")
+        measurement.measure_queue(args.iterations)
+    finally:
+        rehearsal._signal_from_runs_worker("SIGCONT")
+
+
+def _resume_from_system_worker(measurement: TakeoverMeasurement) -> None:
+    try:
+        measurement.signal_from_system_worker("SIGCONT")
+    except Exception:
+        print("could not resume the FROM system worker", file=sys.stderr)
+
+
+def _finish_run(args: argparse.Namespace, rehearsal: Rehearsal, context: dict[str, Any]) -> None:
+    _capture_worker_logs(rehearsal, context["evidence_dir"])
+    if not args.keep:
+        _teardown(
+            context["compose_file"],
+            context["project_name"],
+            context["env_file"],
+            context["compose_dir"],
+            timeout=args.timeout,
+            evidence=context["evidence"],
+        )
+    else:
+        print(f"--keep: leaving compose project {context['project_name']} up", flush=True)
+
+
+def _run_measurement(
+    args: argparse.Namespace,
+    rehearsal: Rehearsal,
+    measurement: TakeoverMeasurement,
+    context: dict[str, Any],
+) -> tuple[dict[str, Any] | None, Exception | None]:
     payload: dict[str, Any] | None = None
     step_error: Exception | None = None
     from_system_frozen = False
@@ -740,14 +819,7 @@ def _run(args: argparse.Namespace) -> int:
         rehearsal.compose("up-from", "up", "-d", "--remove-orphans", "from-app")
         rehearsal.wait_ready("from-ready", rehearsal.from_port)
         measurement.seed()
-        # The measurement must attribute reconciliation to the release under
-        # test. Both app copies poll ONE shared system queue, so freeze the FROM
-        # copy's system worker: every reconcile (cron or nudge) is then served
-        # by the TO copy — the exact A/B, with no dependence on which process
-        # wins the dequeue race.
-        from_system_freeze = measurement.signal_from_system_worker("SIGSTOP")
-        if not from_system_freeze.get("signalled") or any(state != "T" for state in (from_system_freeze.get("states") or {}).values()):
-            raise MeasurementError(f"could not freeze the FROM system worker: {from_system_freeze}")
+        _freeze_from_system_worker(measurement)
         from_system_frozen = True
         rehearsal.compose("up-to-alongside", "up", "-d", "--remove-orphans", "to-app")
         rehearsal.wait_ready("to-ready", rehearsal.to_port)
@@ -770,44 +842,42 @@ def _run(args: argparse.Namespace) -> int:
         # its own parked runs (which would otherwise hold the cap).
         if args.scenario in ("pending", "both"):
             measurement.measure_pending(args.pending_iterations)
-        # The queue scenario is the observed "previous release frozen" case:
-        # freeze the FROM runs worker so the shared-queue drain can only be
-        # performed by the TO copy.
         if args.scenario in ("queue", "both"):
-            freeze = rehearsal._signal_from_runs_worker("SIGSTOP")
-            try:
-                if not freeze.get("signalled") or any(state != "T" for state in (freeze.get("states") or {}).values()):
-                    raise MeasurementError(f"could not freeze the FROM runs worker: {freeze}")
-                measurement.measure_queue(args.iterations)
-            finally:
-                rehearsal._signal_from_runs_worker("SIGCONT")
+            _measure_queue(args, rehearsal, measurement)
         payload = measurement.report()
     except Exception as exc:  # recorded, then re-raised after evidence is written
         step_error = exc
     finally:
         if from_system_frozen:
-            try:
-                measurement.signal_from_system_worker("SIGCONT")
-            except Exception:
-                print("could not resume the FROM system worker", file=sys.stderr)
-        _capture_worker_logs(rehearsal, evidence_dir)
-        if not args.keep:
-            _teardown(compose_file, project_name, env_file, compose_dir, timeout=args.timeout, evidence=evidence)
-        else:
-            print(f"--keep: leaving compose project {project_name} up", flush=True)
+            _resume_from_system_worker(measurement)
+        _finish_run(args, rehearsal, context)
+    return payload, step_error
 
+
+def _emit_results(
+    args: argparse.Namespace,
+    payload: dict[str, Any] | None,
+    step_error: Exception | None,
+    context: dict[str, Any],
+) -> int:
     if payload is not None:
         if step_error is not None:
             payload["step_error"] = f"{type(step_error).__name__}: {step_error}"
-        report = render_report(payload, from_label=args.from_label, to_label=args.to_label, image=image)
-        (evidence_dir / "takeover-latency.json").write_text(json.dumps(payload, indent=2, sort_keys=True, default=str), encoding="utf-8")
-        (evidence_dir / "takeover-latency.txt").write_text(report, encoding="utf-8")
+        report = render_report(payload, from_label=args.from_label, to_label=args.to_label, image=context["image"])
+        (context["evidence_dir"] / "takeover-latency.json").write_text(json.dumps(payload, indent=2, sort_keys=True, default=str), encoding="utf-8")
+        (context["evidence_dir"] / "takeover-latency.txt").write_text(report, encoding="utf-8")
         print()
         print(report)
     if step_error is not None:
         print(f"takeover measurement did not complete: {type(step_error).__name__}: {step_error}", file=sys.stderr)
         return 1
     return 0
+
+
+def _run(args: argparse.Namespace) -> int:
+    rehearsal, measurement, context = _prepare_harness(args)
+    payload, step_error = _run_measurement(args, rehearsal, measurement, context)
+    return _emit_results(args, payload, step_error, context)
 
 
 def main(argv: list[str] | None = None) -> int:
