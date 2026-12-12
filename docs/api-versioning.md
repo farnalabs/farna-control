@@ -43,15 +43,25 @@ Adding a new endpoint, adding an optional request field, adding a response field
 
 ## The deprecation window
 
-A breaking change is announced before it is made. The window:
+A breaking change is announced before it is made, and the old surface keeps working while a consumer adapts. The policy is enforced at two levels, both already implemented.
 
-- A breaking change is announced at least one MINOR release before it is removed.
-- A breaking change is never removed in a PATCH release.
-- A breaking change is removed only in a MAJOR release.
-- The announcement names the replacement (the endpoint or field to move to) and the last version at which the old shape still worked.
-- The announcement period is at least 90 days between the first release that announces the deprecation and the first release that removes it.
+**Product version.** A breaking change is announced at least one MINOR release before it is removed, is never removed in a PATCH release, and is removed only in a MAJOR release. The announcement names the replacement (the endpoint or field to move to) and the last version at which the old shape still worked. The announcement period is at least 90 days between the first release that announces the deprecation and the sunset date at which the old surface stops serving.
 
-During the window both the old and the new shape work. The only exception is a status-code change that cannot coexist with the old one; in that case the old status code is kept until the MAJOR release that removes it.
+**HTTP deprecation headers.** Every response from a deprecated path carries the standard deprecation headers, so a consumer learns about the change at runtime as well as from the release notes:
+
+- `Deprecation: true` marks the path as deprecated;
+- `Sunset: <ISO-date>` names the date after which the path stops serving; and
+- `Link: <migration-url>; rel="deprecation"` links to the migration guide.
+
+The mechanism is `DeprecationHeaderMiddleware` (`backend/src/farna/api/middleware/deprecation_headers.py`). A path is registered as deprecated by calling `DeprecationHeaderMiddleware.deprecate(path, sunset=..., migration_url=...)` at startup in `backend/src/farna/api/main.py`. The live example is `/api/v1/system-admin/config`, deprecated with `Sunset: 2027-01-01` and the migration guide `/docs/operations/migrations/v1-config-to-admin`.
+
+**Grace period.** For 30 days after the sunset date the path answers `410 Gone` (still carrying `Deprecation: true` and `Sunset`) instead of its old response, giving a consumer that missed the headers a final, explicit signal; after those 30 days the route is removed. A breaking security fix may use a shorter window than 90 days, at the maintainer's discretion.
+
+During the announcement window both the old and the new shape work. The only exception is a status-code change that cannot coexist with the old one; in that case the old status code is kept until the MAJOR release that removes it.
+
+**URL-path majors.** The public surface is served under `/api/v1`. A breaking change is normally expressed by deprecating the affected endpoint or field in place (above), not by minting a new path. When a change is so broad that the old and new shapes cannot coexist under one major, a new URL-path major (`/api/v2`) is introduced and the previous major enters the same deprecation cycle: it stays served, with the headers above, through a minimum 90-day sunset and the 30-day `410 Gone` grace before it is removed. At most two URL-path majors are served at once.
+
+This page is the single authoritative API-versioning policy; `backend/docs/operations/api-versioning.md` redirects here.
 
 ## Migration note
 
