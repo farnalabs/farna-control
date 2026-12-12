@@ -546,6 +546,62 @@ def test_create_from_template_unexpected_error_returns_500(client: TestClient) -
     assert resp.json()["detail"] == "Internal server error"
 
 
+def test_create_from_template_refuses_a_sandbox_command_the_run_would_reject(
+    client: TestClient,
+) -> None:
+    """FAR-3193: the from-template writer is a graph writer and must run the
+    sandbox command overlay before persisting.
+
+    A template may declare a ``mode="script"`` sandbox node that ALSO carries
+    ``agent_commands``. The shared mode check rejects that node ('mutually
+    exclusive'), so the persisted pipeline's first run is refused. The writer
+    creates no Agent rows (``_allocate_template_agent_ids`` allocates fresh ids
+    with no rows), so the overlay's loader is a no-op here and the check runs
+    against the node's own commands — exactly the fields the run snapshot will
+    evaluate. The template write must reach the same verdict instead of
+    returning 201.
+    """
+    from farna.core.pipeline_engine.sandbox_mode import _validate_sandbox_mode_config
+
+    template_id = uuid.uuid4()
+    content = {
+        "agents": [],
+        "graph_nodes": [
+            {
+                "id": "sandbox",
+                "node_type": "sandbox_agent",
+                "label": "Code",
+                "position": {"x": 0, "y": 0},
+                "template_id": "opencode",
+                "mode": "script",
+                "script_command": "bash run.sh",
+                "agent_commands": ["opencode run -- conflicting"],
+            }
+        ],
+        "edges": [],
+        "connector_type_refs": [],
+        "schema_refs": [],
+    }
+    template_prim = _make_template_primitive(id=template_id, content_json=content)
+    mock_pipeline = MagicMock()
+    mock_pipeline.id = uuid.uuid4()
+    mock_pipeline.name = "Test (from template)"
+    mock_pipeline.owner_team_id = None
+
+    # The run path on this node refuses (the same shared mode check).
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        _validate_sandbox_mode_config(content["graph_nodes"][0])
+
+    with (
+        patch("farna.api.routes.templates.get_template", new_callable=AsyncMock, return_value=template_prim),
+        patch("farna.api.routes.templates.create_pipeline", new_callable=AsyncMock, return_value=mock_pipeline),
+    ):
+        resp = client.post(f"/api/v1/pipelines/from-template/{template_id}")
+
+    assert resp.status_code == 422
+    assert "mutually exclusive" in resp.json()["detail"]
+
+
 def test_create_from_template_below_operator_denied(client: TestClient) -> None:
     _set_tenant_principal("viewer")
     resp = client.post(f"/api/v1/pipelines/from-template/{uuid.uuid4()}")

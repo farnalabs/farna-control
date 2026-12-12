@@ -28,7 +28,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.core.agent_command_sync import is_clean_agent_commands, sync_agent_row_commands
 from farna.core.audit_logger import append_audit_event
 from farna.core.connector_refs import connector_ref_type_id
-from farna.core.graph_validator import GraphValidator, check_sandbox_only_field_placement
+from farna.core.graph_validator import (
+    GraphValidator,
+    check_sandbox_only_field_placement,
+    validate_sandbox_command_overlay,
+)
 from farna.core.graph_validator._types import ValidationResult
 from farna.core.pipeline_engine.git_content import GitContentRefError, validate_agent_git_content_values
 from farna.core.runner_bindings import BindingValidationError, validate_binding_pair
@@ -1654,6 +1658,28 @@ async def _materialize_pipeline_and_edges(
                 "agent_ids": [str(agent_id) for agent_id in synced_agent_ids],
             },
         )
+    # FAR-3193: refuse a sandbox node whose command configuration the run
+    # snapshot would reject. Runs AFTER the FAR-2008 Agent sync above (and
+    # BEFORE the graph is persisted) so it evaluates the same Agent state the
+    # run will: a node bound to an Agent CREATED by this import has just been
+    # synced to the node's declared commands, while a node bound to a
+    # pre-existing Agent is evaluated against that live row — which is exactly
+    # what the run snapshot materialises. The helper is the SHARED
+    # ``validate_sandbox_command_overlay`` (never a copy of the rule); this is
+    # deliberately not the full ``validate_definition`` (FAR-688).
+    #
+    # Behaviour when the source Agent rows changed since export: REFUSE with
+    # the shared clear message rather than reconcile. Rewriting a shared,
+    # pre-existing Agent row here would silently change every pipeline bound to
+    # it — the FAR-2008 trust-boundary violation — and reconciling a
+    # created-agent conflict would be overwriting the bundle's own declared
+    # State. A legitimate, internally consistent bundle (script node with
+    # script_command bound to an Agent without commands, or matching commands)
+    # passes unaffected.
+    sandbox_overlay = await validate_sandbox_command_overlay({"nodes": graph_nodes}, ctx.session)
+    if not sandbox_overlay.is_valid:
+        first_error = next(issue for issue in sandbox_overlay.issues if issue.severity == "error")
+        raise ValueError(first_error.message)
     pipeline.graph_nodes_json = list(graph_nodes)
     # FAR-889: detect imports that recreate schema-less manual nodes.  Unlike
     # the REST write path, import tolerates legacy bundles (FAR-874) and keeps

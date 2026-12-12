@@ -73,7 +73,11 @@ def client() -> Generator[TestClient, None, None]:
     mock_plan = MagicMock()
     mock_plan.feature_enabled.return_value = True
     app.dependency_overrides[get_plan_context] = lambda: mock_plan
-    yield TestClient(app)
+    test_client = TestClient(app)
+    # Expose the session double so a test can stub a specific SELECT result
+    # (the strict mock raises on an un-stubbed query).
+    test_client.mock_session = mock_session  # type: ignore[attr-defined]
+    yield test_client
     app.dependency_overrides.clear()
 
 
@@ -663,6 +667,87 @@ def test_create_pipeline_from_seeded_simplest_workflow_binds_resolved_agent(clie
     assert resp.status_code == 201, resp.text
     node = pipeline.graph_nodes_json[0]
     assert node["agent_id"] == str(resolved_agent_id)
+
+
+def test_create_pipeline_from_workflow_refuses_a_script_node_bound_to_agent_commands(
+    client: TestClient,
+) -> None:
+    """FAR-3193: library install is a graph writer and must run the sandbox
+    command overlay before persisting.
+
+    A workflow can name an Agent by slug (``agent`` on the node) and bind it to
+    a ``mode="script"`` sandbox node. The slug-sync binds an existing Agent that
+    may carry ``agent_commands``; at run-snapshot time ``_apply_agent_fields``
+    overlays those commands onto the script node, so the node ends up with BOTH
+    commands and the shared mode check rejects it ('mutually exclusive'). The
+    install must refuse that graph with the same message, after the slug bind
+    so it evaluates the Agent state the run will see — not persist it and let
+    the first run fail.
+    """
+    from types import SimpleNamespace
+
+    from farna.api.routes.library import _build_pipeline_from_template
+    from farna.core.pipeline_engine.sandbox_mode import _validate_sandbox_mode_config
+    from farna.db.crud.pipeline_snapshot import _apply_agent_fields
+
+    primitive = _make_primitive(primitive_type="workflow", name="Script Workflow")
+    primitive.content_json = {
+        "nodes": [
+            {
+                "id": "script-node",
+                "node_type": "sandbox_agent",
+                "mode": "script",
+                "script_command": "bash run.sh",
+                "agent": "spec-implementer",
+                "label": "Script",
+                "position": {"x": 0, "y": 0},
+            }
+        ],
+        "edges": [],
+        "agents": [],
+    }
+    pipeline = _make_pipeline()
+    pipeline.name = "Script Workflow"
+    agent_row = SimpleNamespace(
+        id=uuid.uuid4(),
+        agent_commands=["opencode run -- conflicting"],
+        token_budget=None,
+        prompt_template=None,
+        model_backend_id=None,
+        parameter_schema_id=None,
+        schema_profile=None,
+    )
+    agent_result = MagicMock()
+    agent_result.scalars.return_value.all.return_value = [agent_row]
+    client.mock_session.execute = AsyncMock(return_value=agent_result)  # type: ignore[attr-defined]
+
+    # RUN path: bind the Agent to the persisted node, overlay its commands, and
+    # the shared mode check rejects the resulting mode conflict.
+    _name, _desc, nodes, _edges, _agent_count, _edge_count = _build_pipeline_from_template(primitive, None, None)
+    node = nodes[0]
+    node["agent_id"] = str(agent_row.id)
+    _apply_agent_fields(node, agent_row)
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        _validate_sandbox_mode_config(node)
+
+    # WRITE path: the install must reach the SAME verdict before persisting.
+    with (
+        patch("farna.api.routes.library.get_primitive", return_value=primitive),
+        patch("farna.api.routes.library.create_pipeline", return_value=pipeline),
+        patch(
+            "farna.api.routes.library._resolve_agent_id_for_slug",
+            new=AsyncMock(return_value=agent_row.id),
+        ),
+        patch("farna.api.routes.library.set_rls_org"),
+        patch("farna.api.routes.library.set_rls_user_context"),
+    ):
+        resp = client.post(
+            f"/api/v1/libraries/{primitive.id}/create-pipeline",
+            json={},
+        )
+
+    assert resp.status_code == 422
+    assert "mutually exclusive" in resp.json()["detail"]
 
 
 def _one_backend_page(*, org_id: uuid.UUID, backend_id: uuid.UUID) -> PageResult:
