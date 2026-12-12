@@ -73,6 +73,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Check out the pull request HEAD, not the refs/pull/N/merge commit.
+          # The default merge checkout merges the CURRENT base branch into head,
+          # but the gate diffs against `pull_request.base.sha` (the fork point),
+          # so a merge checkout makes the diff span every change main gained
+          # since the fork - not this PR's changes - and can exhaust the budget
+          # measuring unrelated in-surface code. Checking out the head SHA makes
+          # `git diff base.sha` span exactly this PR's own commits.
+          ref: ${{ github.event.pull_request.head.sha }}
           # Full history so the pull request's base SHA is present for the diff.
           fetch-depth: 0
           persist-credentials: false
