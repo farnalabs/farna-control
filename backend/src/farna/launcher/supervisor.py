@@ -1034,13 +1034,21 @@ def _signal_windows_holder(holder: LockHolder, lock_path: Path, timeout: float) 
     ctrl_break = getattr(signal, "CTRL_BREAK_EVENT", None)
     try:
         if ctrl_break is not None:
-            os.kill(holder.pid, ctrl_break)
+            try:
+                os.kill(holder.pid, ctrl_break)
+            except ProcessLookupError:
+                raise
+            except OSError as exc:
+                # The event cannot be generated for a launcher that is not
+                # attached to this process's console (e.g. a separate
+                # ``farna-control stop process``). Terminate it directly, exactly
+                # as documented; the kill-on-close Job Object reaps the tree.
+                _log.warning("stop.ctrl_break_unavailable pid=%s error=%s", holder.pid, exc)
+                _terminate_pid_quietly(holder.pid)
         else:
             _terminate_pid_quietly(holder.pid)
     except ProcessLookupError:
         return 0 if _lock_is_free(lock_path) else _raise_still_locked(holder.pid, timeout)
-    except OSError as exc:
-        raise LauncherError(f"could not signal launcher PID {holder.pid}: {exc}") from exc
     return None
 
 
@@ -1935,10 +1943,14 @@ class _WindowsSupervision:
 
     def create_job(self) -> int:
         """Create an unnamed Job Object; return its handle (raises on failure)."""
-        handle = int(self._kernel32.CreateJobObjectW(None, None))
+        # ``c_void_p`` hands a NULL handle back as ``None``; ``int(None)`` would
+        # raise TypeError before the ``if not handle`` guard could convert it
+        # into the documented WindowsSupervisionError. Coerce to int only after
+        # the guard proves the handle is non-NULL.
+        handle = self._kernel32.CreateJobObjectW(None, None)
         if not handle:
             raise WindowsSupervisionError(f"CreateJobObjectW failed (winerror {self._last_error()})")
-        return handle
+        return int(handle)
 
     def bind_kill_on_close(self, job: int) -> None:
         """Set ``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`` so the tree dies with us."""
@@ -1950,7 +1962,7 @@ class _WindowsSupervision:
 
     def assign_process(self, job: int, pid: int) -> None:
         """Put *pid* in *job* (raises when the process cannot be opened/assigned)."""
-        handle = int(self._kernel32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, pid))
+        handle = self._kernel32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, pid)
         if not handle:
             raise WindowsSupervisionError(f"OpenProcess({pid}) failed (winerror {self._last_error()})")
         try:
@@ -1970,7 +1982,7 @@ class _WindowsSupervision:
 
     def terminate_process(self, pid: int) -> None:
         """TerminateProcess *pid* (the SIGKILL equivalent); a gone pid is a no-op."""
-        handle = int(self._kernel32.OpenProcess(_PROCESS_TERMINATE, False, pid))
+        handle = self._kernel32.OpenProcess(_PROCESS_TERMINATE, False, pid)
         if not handle:
             return
         try:
@@ -1980,8 +1992,8 @@ class _WindowsSupervision:
 
     def process_table(self) -> list[tuple[int, int]]:
         """A ``(pid, parent_pid)`` snapshot of every process (Toolhelp32)."""
-        snapshot = int(self._kernel32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0))
-        if snapshot in (0, -1):
+        snapshot = self._kernel32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
+        if not snapshot or snapshot == -1:
             raise WindowsSupervisionError(f"CreateToolhelp32Snapshot failed (winerror {self._last_error()})")
         try:
             entry = _ProcessEntry32W()
@@ -1999,7 +2011,7 @@ class _WindowsSupervision:
 
     def image_name(self, pid: int) -> str | None:
         """The executable path of *pid* (None when it cannot be read)."""
-        handle = int(self._kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid))
+        handle = self._kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:
             return None
         try:

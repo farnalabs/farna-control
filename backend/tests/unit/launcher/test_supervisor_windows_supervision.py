@@ -429,6 +429,22 @@ def test_signal_windows_holder_of_a_gone_process_reports_free_lock(monkeypatch: 
     assert _signal_windows_holder(_holder(5002), tmp_path / "data.lock", 1.0) == 0
 
 
+def test_signal_windows_holder_falls_back_to_terminate_when_ctrl_break_raises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    fake = install_fake_windows_supervision(monkeypatch)
+    monkeypatch.setattr(supervisor_module.sys, "platform", "win32")
+    monkeypatch.setattr(signal, "CTRL_BREAK_EVENT", 21, raising=False)
+
+    def _raise(_pid: int, _signum: int) -> None:
+        raise OSError("no console to deliver CTRL_BREAK to")
+
+    monkeypatch.setattr(supervisor_module.os, "kill", _raise)
+
+    result = _signal_windows_holder(_holder(5003), tmp_path / "data.lock", 1.0)
+
+    assert result is None
+    assert fake.terminated_pids == [5003]
+
+
 def test_await_lock_release_win32_returns_zero_when_the_lock_is_free(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(supervisor_module.sys, "platform", "win32")
     monkeypatch.setattr(supervisor_module, "_lock_is_free", lambda _path: True)
@@ -674,6 +690,42 @@ def test_adapter_image_name_success_and_failures() -> None:
     kernel.query_fails = True
     assert supervision.image_name(4242) is None
     kernel.open_fails = True
+    assert supervision.image_name(4242) is None
+
+
+class _NullHandleKernel32:
+    """A kernel32 whose handle-returning calls yield ``c_void_p``'s NULL → None.
+
+    A real ``c_void_p`` restype turns a NULL Win32 handle into ``None`` (not
+    ``0``): the case ``int(handle)`` used to raise ``TypeError`` on before the
+    ``if not handle`` guards could run.
+    """
+
+    def CreateJobObjectW(self, _attributes: object, _name: object) -> None:  # noqa: N802
+        return None
+
+    def OpenProcess(self, _access: int, _inherit: object, _pid: int) -> None:  # noqa: N802
+        return None
+
+    def CreateToolhelp32Snapshot(self, _flags: int, _pid: int) -> None:  # noqa: N802
+        return None
+
+    def CloseHandle(self, _handle: int) -> int:  # noqa: N802
+        return 1
+
+
+def test_adapter_null_handles_do_not_raise_type_error() -> None:
+    supervision = _WindowsSupervision(_NullHandleKernel32())
+
+    with pytest.raises(WindowsSupervisionError):
+        supervision.create_job()
+    with pytest.raises(WindowsSupervisionError):
+        supervision.assign_process(1, 4242)
+    with pytest.raises(WindowsSupervisionError):
+        supervision.process_table()
+
+    # A gone pid / unreadable image are best-effort no-ops, never a TypeError.
+    supervision.terminate_process(4242)
     assert supervision.image_name(4242) is None
 
 
