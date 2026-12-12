@@ -153,14 +153,69 @@ Supporting evidence recorded by the run:
    policy for readiness during the window is blocked on the skew ADR ticket
    named in FAR-3129. Until then a rolling upgrade cannot gate readiness on a
    skew-tolerant signal.
-3. **Run takeover latency varies with the dispatch path (assertion B, 3.5s–156s
-   observed).** With the FROM runs worker frozen, a run enqueued by FROM reached
-   the human gate in ~3.5s on one run and ~156s on another identical run. The
-   fast path is a direct enqueue; the slow path is a queued run waiting on the
-   system worker's `dispatcher_reconcile` cron (60s cadence) and the TO worker's
-   poll. That variability bounds how fast a new release actually takes over
-   queued work during a rollout; it is not a correctness failure, but it sets
-   the interruption budget and is worth measuring per release.
+3. **Run takeover latency: measured, and the slow path is not the one first
+   suspected (FAR-3149).** The single `B-queue-shared` observation (~3.5s on one
+   run, ~156s on another) was turned into a distribution with
+   `scripts/measure_run_takeover.py` (below). Two distinct paths, two distinct
+   bounds:
+
+   - **Shared-queue hand-off (the `B-queue-shared` shape).** With the FROM runs
+     worker `SIGSTOP`ped, a job pushed to the shared Redis queue is drained by
+     the TO worker in **~1s at the median** (8 samples: min 0.96s, median 1.00s,
+     p90 1.15s). The ~156s tail is **not** the reconcile cadence: it is the
+     frozen consumer winning the FIFO hand-off. Redis delivers a pushed element
+     to the first blocked client, and a `SIGSTOP`ped worker's outstanding
+     `BLMOVE` can win it, after which the job has left the queue into a stopped
+     process and nothing recovers it until that worker is resumed (measured:
+     one of eight samples waited 104-115s, released only by `SIGCONT`). A real
+     deploy does not freeze a worker for minutes — it `SIGTERM`s it, SAQ stops
+     dequeuing, and in-flight work takes the handback path below — so the
+     deploy budget is the handback bound, not this one. If a worker is hard
+     killed instead, the bound is the stale-heartbeat recovery path
+     (`SAQ_JOB_HEARTBEAT` = 300s) plus the reconcile re-enqueue window.
+   - **A run left `pending` with no SAQ job (the deploy handback shape).** The
+     worker-shutdown handback (`worker_handoff`) resets a drained worker's
+     in-flight runs to `pending` with no `dispatched_at`/`dispatcher`, and only
+     the system worker's 60s `dispatcher_reconcile` cron re-dispatched them.
+     Measured **before** the fix (8 samples, no nudge): min 21.72s, median
+     35.27s, p90 47.21s, max 53.30s — i.e. bounded by the cron cadence, exactly
+     the budget the rollout had to assume. **After** the fix (same stack, same
+     image, only the TO source differs): 8/8 samples dispatched within 5s of
+     the trigger, min 0.78s, median 1.11s, p90 1.15s, max 1.21s.
+
+   The fix is deliberately small (`backend/src/farna/core/takeover_redispatch.py`):
+   a best-effort **nudge** of the existing reconcile, enqueued on the system
+   queue at the two rollout moments — a `runs` worker starting, and the deploy
+   drain being released (`POST /api/v1/deployment/drain?active=false`). It
+   reimplements none of the reconcile (every recovery gate still applies), and
+   `dispatcher_reconcile` now takes a single-flight Redis lease so a nudge can
+   never interleave with a cron tick. The cron cadence itself is unchanged.
+
+   **Beta target:** takeover of a run left `pending` by a drained worker
+   **p90 <= 5s, hard bound one reconcile tick**. It is bounded by the nudge
+   (drain release / worker start) plus one reconcile sweep plus one SAQ dequeue
+   poll; it is not bounded by the 60s cron, and the measured p90 is 1.15s. The
+   shared-queue path is unchanged by the fix (~1s median) and its tail is the
+   frozen-consumer / stale-heartbeat recovery described above, which a graceful
+   drain avoids.
+
+   Reproduce with:
+
+   ```sh
+   python3 scripts/measure_run_takeover.py \
+     --from-src /path/to/previous/backend/src --to-src /path/to/next/backend/src \
+     --from-label previous --to-label next \
+     --iterations 8 --pending-iterations 8 --evidence-dir /tmp/takeover
+   ```
+
+   It reuses this rehearsal's stack (one pinned all-in-one image, two app copies,
+   one Postgres, one Redis), bind-mounts each source tree over `/app/src` so
+   before/after differ only in code, warms the workers first, and writes
+   `takeover-latency.json` / `takeover-latency.txt` with the per-phase split
+   from the run records (`created_at` -> first `claimed` phase -> first
+   `first_node_dispatched` -> the parked human gate). The agent-free
+   `pr-reviewer`/`branch-fixer` pipelines are unaffected; this is a rehearsal
+   measurement, not a deployment.
 4. **This pair is additive-only, which is why A passes.** The migration pair
    `0374_continuous_improvement` (new tables) and `0375_eval_collection_pins`
    (widened CHECK constraint) adds only, exactly as the expand/contract policy

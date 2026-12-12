@@ -113,6 +113,10 @@ class TestNoSaqEvictionRedispatch:
         redis.zrem = AsyncMock(return_value=1)
         redis.lrem = AsyncMock(return_value=1)
         redis.aclose = AsyncMock()
+        # FAR-3149: the reconcile single-flight lease acquires via
+        # ``set(key, token, nx=True, ex=...)`` and needs a truthy result.
+        redis.set = AsyncMock(return_value=True)
+        redis.eval = AsyncMock(return_value=1)
 
         class _Result:
             def __init__(self, rows: list[Any] | None = None, *, scalars: list[Any] | None = None) -> None:
