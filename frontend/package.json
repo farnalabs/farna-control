@@ -1,6 +1,6 @@
 {
     "name": "farna-control-frontend",
-    "version": "0.4.9",
+    "version": "0.4.10",
     "private": true,
     "scripts": {
         "generate:api": "uv run --project ../backend --no-sync python ../scripts/run_generate_api_types.py",
