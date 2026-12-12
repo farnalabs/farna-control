@@ -443,6 +443,45 @@ def test_subquery_count_is_not_wrongly_scoped() -> None:
     assert "organisation_id" not in sql, f"a nested table must not be scoped at the outer level: {sql}"
 
 
+def test_compound_select_is_left_unchanged_not_raised() -> None:
+    """A compound (UNION) select is left unchanged, never raising.
+
+    ``CompoundSelect`` is a ``SelectBase`` but not a ``Select``: it exposes no
+    single outer FROM and has no ``get_final_froms``/``where``. The third arm must
+    return it unchanged (unscoped), which is what the shape did before FAR-3178.
+    Guarding on ``SelectBase`` instead raised
+    ``AttributeError: 'CompoundSelect' object has no attribute 'get_final_froms'``.
+    """
+    org_a = uuid.uuid4()
+    session, captured = _real_model_capture([Team.__table__])
+    session.add_all(
+        [
+            Team(id=uuid.uuid4(), organisation_id=org_a, name="a", account_id=uuid.uuid4()),
+            Team(id=uuid.uuid4(), organisation_id=uuid.uuid4(), name="b", account_id=uuid.uuid4()),
+        ]
+    )
+    session.commit()
+    session.info["org_id"] = org_a
+    captured.clear()
+
+    stmt = select(func.count()).select_from(Team).union(select(func.count()).select_from(Team))
+    rows = session.execute(stmt).scalars().all()
+
+    sql = captured[-1][0]
+    assert rows == [2], f"a compound select must execute unscoped over both orgs, got {rows}"
+    assert "organisation_id = " not in sql, f"a compound select must be left unchanged: {sql}"
+
+
+def test_compound_select_passed_directly_is_returned_by_identity() -> None:
+    """``_inject_from_from_tables`` returns a compound select unchanged (by identity),
+    the same signal the caller uses to detect that nothing was scoped."""
+    stmt = select(func.count()).select_from(Team).union(select(func.count()).select_from(Team))
+
+    scoped = _inject_from_from_tables(stmt, uuid.uuid4())
+
+    assert scoped is stmt
+
+
 def test_entity_select_is_not_double_injected_by_the_third_arm() -> None:
     """When the column-description arm already scoped, the third arm adds nothing."""
     org_a = uuid.uuid4()

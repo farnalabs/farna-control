@@ -38,15 +38,18 @@ Deliberate exceptions covered *explicitly* (each justified where it is asserted)
    ``PostgresRepository.apply_tenant_filter`` returns the statement unchanged
    because RLS scopes it at the database. Both are asserted, not assumed.
 
-The generic backend scopes every shape that names an org-scoped table: ORM SELECTs
-(including ``COUNT(col)`` / ``SUM(col)``), Core bulk ``UPDATE``/``DELETE`` (via
-``ORMExecuteState.all_mappers``), and — since FAR-3178 — a bare ``count(*)`` via
-``select(func.count()).select_from(Model)``, whose outer FROM tables are recovered
-by the filter's third arm. A table that lives only INSIDE a subquery or CTE is
-deliberately left unscoped: it is not addressable from the outer query, so scoping
-it would pull it into the outer FROM as a cartesian product and change the result.
-Production scopes every shape at the database via Postgres RLS regardless; the
-integration module proves it.
+The generic backend scopes the plain-select shapes that name an org-scoped table:
+ORM SELECTs (including ``COUNT(col)`` / ``SUM(col)``), Core bulk ``UPDATE``/``DELETE``
+(via ``ORMExecuteState.all_mappers``), and — since FAR-3178 — a bare ``count(*)`` via
+``select(func.count()).select_from(Model)``, whose plain outer FROM tables are
+recovered by the filter's third arm. That third arm deliberately leaves some shapes
+unscoped, and this module names them rather than implying full coverage: a table that
+lives only INSIDE a subquery or CTE (not addressable from the outer query — scoping it
+would pull it into the outer FROM as a cartesian product and change the result); an
+ALIASED table (``Table.alias()`` / ``aliased(Model)``, which appears as ``Alias`` in
+the FROM, not a plain ``Table``); and a COMPOUND select (``UNION``/``EXCEPT``/
+``INTERSECT``, which has no single outer FROM to recover). Production scopes every
+shape at the database via Postgres RLS regardless; the integration module proves it.
 """
 
 from __future__ import annotations

@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 from sqlalchemy.orm import ORMExecuteState
 from sqlalchemy.orm import Session as SASession
 from sqlalchemy.sql.schema import Table
-from sqlalchemy.sql.selectable import Join, SelectBase
+from sqlalchemy.sql.selectable import Join, Select
 from typing_extensions import TypeIs
 
 from farna.settings import get_settings
@@ -650,14 +650,18 @@ def _inject_from_from_tables(
     (possibly rewritten) statement; the caller detects an injected predicate by
     object identity, so an unscoped statement is returned unchanged.
     """
-    if not isinstance(stmt, SelectBase):
-        # Only a real selectable exposes a FROM to recover. ``execute_state.is_select``
-        # is a flag a test double can set on a non-selectable object; guarding on the
-        # actual type keeps a statement with no introspectable FROM (nothing to scope)
-        # untouched instead of raising on a missing ``get_final_froms``.
+    if not isinstance(stmt, Select):
+        # Only a real ``Select`` exposes a single outer FROM to recover.
+        # ``CompoundSelect`` (UNION/EXCEPT/INTERSECT) and ``TextualSelect`` are
+        # ``SelectBase`` subclasses that lack ``get_final_froms``/``where``, so
+        # narrowing to ``Select`` leaves a compound/textual statement unchanged
+        # (nothing to scope) instead of raising on a missing method. Guarding on the
+        # actual type also keeps a statement with no introspectable FROM untouched —
+        # ``execute_state.is_select`` is a flag a test double can set on a
+        # non-selectable object.
         return stmt
-    # ``get_final_froms`` / ``where`` live on the concrete selectable subclasses, not
-    # the ``SelectBase`` the isinstance guard narrows to, so work through ``Any``.
+    # ``get_final_froms`` / ``where`` are declared on ``Select``; the parameter is
+    # typed ``Any``, so alias it to a fresh ``Any`` for the rewrite chain.
     selectable: Any = stmt
     table_names = _org_scoped_table_names()
     outer_tables: list[Table] = []
