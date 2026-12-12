@@ -211,7 +211,7 @@
   },
   "src/__tests__/RunDetailView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 44
+      "count": 45
     }
   },
   "src/__tests__/RunDetailViewBranch.spec.ts": {
