@@ -1020,3 +1020,9 @@ scripts/validate_release_tag.py	3
 # an org admin on both the previous and next release images. That seed email is
 # an internal identifier, not brand copy.
 scripts/verify_compose_coexistence.py	1
+
+# Added by FAR-3191 (ticket-id comment lint): the baseline lists production
+# source paths that already carry a bracketed Linear ticket id. One listed module
+# is named modulo_saver.py, so its path contains the retired name - an internal
+# identifier, not brand copy. Count frozen at the two occurrences in that file.
+backend/tests/architecture/ticket_id_comment_baseline.txt	2
