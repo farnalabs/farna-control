@@ -3785,11 +3785,61 @@ def test_backend_architecture_suite_runs_on_every_backend_pr() -> None:
 # fast source scan, so the unconditional `backend-lint` job runs it on every PR -
 # the same fast-tier home as the product-map and behaviour-bindings architecture
 # scans - as a single-file invocation, never the whole architecture suite. This
-# pin keeps it wired and keeps it narrow.
+# pin keeps it wired, keeps it narrow, and keeps it BLOCKING: a gate whose step
+# can be made advisory (`continue-on-error: true`), whose command ends in a
+# swallowed exit (`|| true` / `|| exit 0`), or that carries an `if:` that can be
+# false does not stop the regression it exists for (FAR-3202).
+
+#: A `||` arm that DISCARDS a gate's exit status: `|| true`, `|| exit 0`,
+#: `|| :`, `|| echo ...`. Matched against the unquoted statement view, so a
+#: quoted string that merely mentions `|| true` cannot trigger it.
+_GATE_NOOP_FALLBACK = re.compile(r"\|\|\s*(?:true\b|exit\s+0\b|:(?![\w:])|echo\b)")
+
+
+def _brand_scan_step(job: dict) -> dict:
+    """The single ``backend-lint`` step that runs the brand scan."""
+    steps = [step for step in (job.get("steps") or []) if isinstance(step, dict)]
+    brand_steps = [step for step in steps if "tests/architecture/test_brand_consistency.py" in str(step.get("run") or "")]
+    assert len(brand_steps) == 1, f"ci.yml `Lint (Backend)` must run `tests/architecture/test_brand_consistency.py` exactly once on every PR, found {len(brand_steps)}"
+    return brand_steps[0]
+
+
+def _brand_scan_violations(job: dict) -> list[str]:
+    """Every way the brand scan can be made non-blocking or unreachable.
+
+    The step is only a gate while three things hold: the job cannot be skipped,
+    the step cannot be skipped, and a failing scan cannot be swallowed. Each is
+    checked here so a future edit that downgrades the gate fails loudly instead
+    of leaving a pin that still passes.
+    """
+    violations: list[str] = []
+    if "if" in job:
+        violations.append(f"  the `backend-lint` job carries an `if:` ({job.get('if')!r}) - a job-level condition stops the brand scan running on some PRs")
+    if "needs" in job:
+        violations.append("  the `backend-lint` job carries a `needs:` - a skipped dependency would skip the brand scan")
+
+    step = _brand_scan_step(job)
+    if "if" in step:
+        violations.append(f"  the brand step carries an `if:` ({step.get('if')!r}) - any condition (including `if: false`) can skip the whole-tree scan on some PR; it must stay unconditional")
+    if step.get("continue-on-error") is True:
+        violations.append("  the brand step is advisory (`continue-on-error: true`) - a failing scan would no longer fail the job")
+    run = str(step.get("run") or "")
+    if "uv run --no-build --no-sync" not in run:
+        violations.append("  the brand scan does not run against the synced venv via `uv run --no-build --no-sync`")
+    tokens = run.split()
+    if "tests/architecture/test_brand_consistency.py" not in tokens:
+        violations.append("  the brand step does not name `tests/architecture/test_brand_consistency.py` explicitly")
+    if "tests/architecture/" in tokens:
+        violations.append("  the brand step runs the whole `tests/architecture/` suite, not the single brand file")
+    for _raw, code in _shell_statements(run):
+        fallback = _GATE_NOOP_FALLBACK.search(code)
+        if fallback is not None:
+            violations.append(f"  the brand step's run command can swallow a failure with a no-op fallback ({fallback.group(0)!r})")
+    return violations
 
 
 def test_brand_consistency_runs_on_every_pr_from_the_fast_lint_job() -> None:
-    """The whole-tree brand scan must run on every PR, not only backend PRs.
+    """The whole-tree brand scan must run as a blocking gate on every PR.
 
     ``test_brand_consistency`` reads ``git ls-files``/``git grep`` over the
     WHOLE tracked tree, frontend files included, so gating it behind the
@@ -3798,24 +3848,16 @@ def test_brand_consistency_runs_on_every_pr_from_the_fast_lint_job() -> None:
     single-file invocation rather than the ~13-minute ``tests/architecture/``
     suite, so every PR pays seconds for the gate while the merge train still
     proves the whole suite on the composed tree.
+
+    It is only a gate while it is *blocking*: a `continue-on-error: true`, a
+    `|| true` / `|| exit 0` suffix on the run command, or an `if:` that can be
+    false all let the step stop nothing while this pin stayed green (FAR-3202).
     """
     jobs = _load_yaml(CI_YML).get("jobs") or {}
     job = jobs.get("backend-lint")
     assert isinstance(job, dict), "ci.yml: `backend-lint` job missing - the whole-tree brand scan has no fast-tier home"
-    assert "if" not in job, "the `backend-lint` job must stay unconditional - a job-level if: would stop the brand scan running on some PRs"
-    assert "needs" not in job, "the `backend-lint` job must stay dependency-free - a skipped needs: dependency would skip the brand scan"
-
-    steps = [step for step in (job.get("steps") or []) if isinstance(step, dict)]
-    brand_steps = [step for step in steps if "tests/architecture/test_brand_consistency.py" in str(step.get("run") or "")]
-    assert len(brand_steps) == 1, f"ci.yml `Lint (Backend)` must run `tests/architecture/test_brand_consistency.py` exactly once on every PR, found {len(brand_steps)}"
-
-    step = brand_steps[0]
-    assert "if" not in step, "the brand-consistency step must not be path-gated - the scan is whole-tree, so it must run on every PR"
-    run = str(step.get("run") or "")
-    assert "uv run --no-build --no-sync" in run, "the brand scan must run against the synced venv via `uv run --no-build --no-sync`"
-    tokens = run.split()
-    assert "tests/architecture/test_brand_consistency.py" in tokens, "the brand step must name the brand test file explicitly"
-    assert "tests/architecture/" not in tokens, "the brand step must run only the brand file, never the whole `tests/architecture/` suite on every PR"
+    violations = _brand_scan_violations(job)
+    assert not violations, "ci.yml no longer runs the whole-tree brand scan as a blocking gate on every PR:\n" + "\n".join(violations)
 
 
 # --- FAR-2949: a coverage-only train failure holds ONLY the culprit PR ------
