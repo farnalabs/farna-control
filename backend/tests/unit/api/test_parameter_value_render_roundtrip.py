@@ -136,6 +136,23 @@ def _render_sandbox(prompt_template: str, command: str, resolved: dict[str, Any]
         ({"type": "integer"}, {"a": 1}, None),
         ({}, 1, ["Expected a string value."]),
     ],
+    ids=[
+        "string-rejects-int",
+        "string-rejects-bool",
+        "string-accepts-empty",
+        "number-rejects-quoted",
+        "number-accepts-bool",
+        "number-accepts-nan",
+        "number-rejects-below-minimum",
+        "number-rejects-above-maximum",
+        "boolean-rejects-int",
+        "boolean-accepts-true",
+        "select-compares-the-string-form",
+        "select-rejects-outside-options",
+        "select-without-options-accepts-anything",
+        "unknown-type-accepts-anything",
+        "missing-type-defaults-to-string",
+    ],
 )
 def test_accepted_type_set_per_declared_type(p_def: dict[str, Any], value: Any, expected_messages: list[str] | None) -> None:
     """Pin the exact acceptance verdict for every declared-type branch.
