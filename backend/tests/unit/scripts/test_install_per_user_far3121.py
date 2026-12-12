@@ -17,6 +17,7 @@ cannot creep back:
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -30,12 +31,15 @@ _INSTALLER = _REPO_ROOT / "deploy" / "windows" / "modulo.iss"
 _MACHINE_WIDE_TOKENS = ("commonappdata", "autopf", "commondesktop")
 
 
-def _section_entries(source: str, section: str) -> list[dict[str, str]]:
+def _kv_section_entries(source: str, section: str) -> list[dict[str, str]]:
     """Return the ``Key: Value; Key: Value`` entries declared in ``[section]``.
 
     Comment lines (leading ``;``) and blank lines are skipped, so a
     comment-only section parses as an empty list - which is the correct reading
     of a ``[UninstallDelete]`` block that deliberately declares no entries.
+    This is distinct from the raw-line ``_section_entries`` helper in
+    ``test_windows_installer_service.py``: it folds each ``Key: Value;`` entry
+    into a dict keyed by the lowercased key.
     """
     entries: list[dict[str, str]] = []
     in_section = False
@@ -66,13 +70,19 @@ def installer_source() -> str:
 
 
 def test_installer_requires_lowest_privileges(installer_source: str) -> None:
-    assert "PrivilegesRequired=lowest" in installer_source
+    # Anchor to the directive line, not a substring: the explanatory comment in
+    # [Setup] above the directive mentions ``PrivilegesRequired=lowest`` too, so a
+    # plain ``in`` check would still pass after the directive regressed to
+    # ``admin``. Mirrors scripts/test-windows-installer.ps1 (the compile proof).
+    assert re.search(r"(?m)^PrivilegesRequired=lowest[ \t]*$", installer_source), "the Windows installer source must set the [Setup] directive PrivilegesRequired=lowest on its own line (the inline comment containing the same text does not count)"
 
 
 def test_installer_cannot_be_overridden_to_all_users(installer_source: str) -> None:
-    # An explicit, empty override list keeps the dialog per-user: Inno Setup then
-    # offers no way to switch the install to an all-users scope.
-    assert "PrivilegesRequiredOverridesAllowed=" in installer_source
+    # An explicit, EMPTY override list keeps the dialog per-user: Inno Setup then
+    # offers no way to switch the install to an all-users scope. Assert the value
+    # is empty - a prefix-only check would still pass for a value such as
+    # ``commandline dialog``, which re-enables all-users escalation.
+    assert re.search(r"(?m)^PrivilegesRequiredOverridesAllowed=[ \t]*$", installer_source), "the Windows installer source must leave PrivilegesRequiredOverridesAllowed empty (a non-empty value such as 'commandline dialog' allows all-users escalation)"
 
 
 def test_installer_installs_into_localappdata(installer_source: str) -> None:
@@ -100,7 +110,7 @@ def test_uninstall_has_no_recursive_delete_of_the_install_root(installer_source:
     # FAR-3121 / ADR 031 Decision 6: uninstall PRESERVES the runtime data
     # directory. Data lives at {app}\data (a child of {app}), so a broad
     # filesandordirs entry on {app} would wipe the database and config.
-    entries = _section_entries(installer_source, "UninstallDelete")
+    entries = _kv_section_entries(installer_source, "UninstallDelete")
     forbidden_names = {"{app}", "{app}\\data"}
     for entry in entries:
         if entry.get("type", "").lower() != "filesandordirs":
@@ -112,7 +122,7 @@ def test_uninstall_has_no_recursive_delete_of_the_install_root(installer_source:
 def test_uninstall_never_names_the_data_directory(installer_source: str) -> None:
     # Even a narrower (files / dirs) delete of the data path would remove the
     # runtime database or config, so no [UninstallDelete] entry may name it.
-    entries = _section_entries(installer_source, "UninstallDelete")
+    entries = _kv_section_entries(installer_source, "UninstallDelete")
     data_path = "{app}\\data"
     for entry in entries:
         name = entry.get("name", "").rstrip("\\")
