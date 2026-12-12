@@ -569,6 +569,20 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: uv run --no-build --project backend --no-sync python scripts/run_behaviour_bindings_baseline.py --check-base "$BASE_SHA"
+      - name: Brand consistency (retired product name)
+        # BLOCKING, and deliberately in the fast lint job rather than only in
+        # `backend-architecture`. That job runs the architecture suite on a
+        # BACKEND change only, but the brand gate (`test_brand_consistency.py`)
+        # is a WHOLE-TREE source scan over `git ls-files`/`git grep` - it reads
+        # frontend specs, docs and every other tracked file too. So a
+        # frontend-only PR used to skip it entirely: a literal spelling of the
+        # retired product name injected in a frontend spec passed PR CI and
+        # only failed the merge train, withholding the whole composed batch
+        # (FAR-3187). The scan is a pure source scan (no app imports, ~seconds),
+        # so it belongs on every PR here. This runs the ONE file, never the
+        # ~13-minute `tests/architecture/` suite; the train still runs the whole
+        # suite on the composed tree as the final proof.
+        run: uv run --no-build --no-sync python -m pytest tests/architecture/test_brand_consistency.py -q --tb=short --timeout=120 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
       - name: Trivy filesystem scan (dependency CVEs + misconfigs)
         uses: aquasecurity/trivy-action@d2a0b60797ff03db6132bd4e2b293f9b37081297
         # Pin the vulnerability DB to the canonical GHCR repository instead of

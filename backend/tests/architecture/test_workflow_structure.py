@@ -3774,6 +3774,50 @@ def test_backend_architecture_suite_runs_on_every_backend_pr() -> None:
     assert not violations, "ci.yml no longer runs the backend architecture suite on every backend PR:\n" + "\n".join(violations)
 
 
+# --- FAR-3187: the whole-tree brand scan must run on EVERY PR ---------------
+#
+# `test_brand_consistency.py` scans every tracked file (frontend specs and docs
+# included) via `git ls-files`/`git grep`, but it lived only in the
+# `backend-architecture` job, which is gated on a BACKEND change. A
+# frontend-only PR therefore skipped it: a retired-name literal added in a
+# frontend spec stayed green on the PR and failed the merge train twice,
+# withholding two composed batches, until it was replaced. The scan is a pure,
+# fast source scan, so the unconditional `backend-lint` job runs it on every PR -
+# the same fast-tier home as the product-map and behaviour-bindings architecture
+# scans - as a single-file invocation, never the whole architecture suite. This
+# pin keeps it wired and keeps it narrow.
+
+
+def test_brand_consistency_runs_on_every_pr_from_the_fast_lint_job() -> None:
+    """The whole-tree brand scan must run on every PR, not only backend PRs.
+
+    ``test_brand_consistency`` reads ``git ls-files``/``git grep`` over the
+    WHOLE tracked tree, frontend files included, so gating it behind the
+    backend-only ``backend-architecture`` job lets a frontend-only PR skip it
+    (FAR-3187). It runs in the unconditional ``backend-lint`` job instead, as a
+    single-file invocation rather than the ~13-minute ``tests/architecture/``
+    suite, so every PR pays seconds for the gate while the merge train still
+    proves the whole suite on the composed tree.
+    """
+    jobs = _load_yaml(CI_YML).get("jobs") or {}
+    job = jobs.get("backend-lint")
+    assert isinstance(job, dict), "ci.yml: `backend-lint` job missing - the whole-tree brand scan has no fast-tier home"
+    assert "if" not in job, "the `backend-lint` job must stay unconditional - a job-level if: would stop the brand scan running on some PRs"
+    assert "needs" not in job, "the `backend-lint` job must stay dependency-free - a skipped needs: dependency would skip the brand scan"
+
+    steps = [step for step in (job.get("steps") or []) if isinstance(step, dict)]
+    brand_steps = [step for step in steps if "tests/architecture/test_brand_consistency.py" in str(step.get("run") or "")]
+    assert len(brand_steps) == 1, f"ci.yml `Lint (Backend)` must run `tests/architecture/test_brand_consistency.py` exactly once on every PR, found {len(brand_steps)}"
+
+    step = brand_steps[0]
+    assert "if" not in step, "the brand-consistency step must not be path-gated - the scan is whole-tree, so it must run on every PR"
+    run = str(step.get("run") or "")
+    assert "uv run --no-build --no-sync" in run, "the brand scan must run against the synced venv via `uv run --no-build --no-sync`"
+    tokens = run.split()
+    assert "tests/architecture/test_brand_consistency.py" in tokens, "the brand step must name the brand test file explicitly"
+    assert "tests/architecture/" not in tokens, "the brand step must run only the brand file, never the whole `tests/architecture/` suite on every PR"
+
+
 # --- FAR-2949: a coverage-only train failure holds ONLY the culprit PR ------
 #
 # The changed-lines coverage gate is one of the two dominant merge-train
