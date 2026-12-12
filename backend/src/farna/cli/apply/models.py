@@ -1204,10 +1204,11 @@ class TriggerEntity(BaseModel):
 
 
 # The API mask's sensitive-KEY pattern set (api.middleware.sensitive_mask),
-# replicated LOCALLY so the CLI never imports the FastAPI/DB-heavy middleware
-# module at validation time (the apply CLI runs without server settings). The
-# pair (this set + the substring matching rule) is pinned byte-identical to
-# the middleware by tests/unit/cli/test_apply_models.py — the drift alarm.
+# mirrored LOCALLY and pinned byte-identical to the canonical set in
+# ``farna.core.secret_patterns`` by tests/unit/cli/test_apply_models.py — the
+# drift alarm. The classifier below delegates to that canonical helper, so the
+# exact credential-field tier (FAR-3207) and the substring tier cannot drift;
+# this frozen set stays local only to keep the alarm's byte-identical pin.
 _SENSITIVE_KEY_PATTERNS: frozenset[str] = frozenset(
     {
         "token",
@@ -1228,22 +1229,23 @@ _SENSITIVE_KEY_PATTERNS: frozenset[str] = frozenset(
 def is_sensitive_key(key: str) -> bool:
     """Local twin of api.middleware.sensitive_mask.is_sensitive_key.
 
-    Mirrors BOTH tiers of the canonical classifier: the exact credential-field
-    names the connector registry declares (:data:`SENSITIVE_CREDENTIAL_FIELD_NAMES`,
-    FAR-3207) and the substring pattern set. Keeping the twin in lockstep is what
-    stops the desired/current graph hash from swinging when a masked env key is
-    classified on one side only.
+    Delegates to the canonical classifier in :mod:`farna.core.secret_patterns`,
+    a leaf module with no ``farna.*`` imports, so importing it here does NOT
+    pull in the FastAPI/DB-heavy mask middleware the apply CLI must avoid. Both
+    tiers — the exact credential-field names the connector registry declares
+    (:data:`SENSITIVE_CREDENTIAL_FIELD_NAMES`, FAR-3207) and the substring
+    pattern set — are applied by that one helper, so the twin cannot drift from
+    the server side and swing the desired/current graph hash.
     """
-    key_lower = key.lower().replace("-", "_").replace(" ", "_")
-    if key_lower in SENSITIVE_CREDENTIAL_FIELD_NAMES:
-        return True
-    return any(pattern in key_lower for pattern in _SENSITIVE_KEY_PATTERNS)
+    from farna.core.secret_patterns import is_sensitive_key as _canonical_is_sensitive_key
+
+    return _canonical_is_sensitive_key(key)
 
 
 # FAR-1232: the graph env tier classifies env keys through the same
 # middleware classifier (server side of the parity); the CLI re-export keeps
 # the twin surface explicit the way ``is_sensitive_key`` does.
-from farna.core.secret_patterns import SENSITIVE_CREDENTIAL_FIELD_NAMES, is_sensitive_env_key  # noqa: E402
+from farna.core.secret_patterns import is_sensitive_env_key  # noqa: E402
 
 # ─── System Maps (FAR-2288) ───
 
