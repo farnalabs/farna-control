@@ -26,7 +26,7 @@
 ; Product analytics (FAR-2741): the wizard shows ONE optional page, defaulting to
 ; "do not send". Choosing to send writes the
 ; FARNA_CONTROL_PRODUCT_ANALYTICS_* settings into the native config file
-; (the launcher's data-dir config.env under commonappdata) before the launcher
+; (the launcher's per-user data-dir config.env) before the launcher
 ; ever starts.
 ; Declining writes nothing at all, so "no telemetry by default" stays true.
 ; FAR-2747: the per-instance secret is NOT generated here. Pascal Script has
@@ -94,13 +94,19 @@ AppPublisher=Farna Labs Ltd
 AppPublisherURL=https://farna.dev/control/
 AppSupportURL=https://farna.dev/control/docs/
 AppUpdatesURL=https://github.com/farnalabs/farna-control/releases
-DefaultDirName={autopf}\Farna Control
+DefaultDirName={localappdata}\Farna Control
 DefaultGroupName=Farna Control
 OutputDir=build/windows
 OutputBaseFilename=farna-control-{#VERSION_NUM}-windows-{#BUNDLE_ARCH}
 Compression=lzma2/ultra64
 SolidCompression=yes
-PrivilegesRequired=admin
+; FAR-3121 / ADR 031 Decision 9: per-user install. postgres.exe refuses to run
+; elevated, and a machine-wide (ProgramData) install would leave the runtime
+; credentials readable by every local user. PrivilegesRequired=lowest keeps the
+; install un-elevated, and an explicit EMPTY override list stops the dialog
+; offering an all-users scope.
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=
 ; x64compatible was introduced by Inno Setup 6.3, which deprecated x64. The
 ; release workflow still pins 6.2.2, which only knows x64, so the identifier is
 ; version-gated rather than swapped: the newer compiler then emits no
@@ -159,7 +165,7 @@ Source: "{#BUNDLE_DIR}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 
 [Icons]
 Name: "{group}\Farna Control"; Filename: "{app}\bin\modulo.exe"; WorkingDir: "{app}"
-Name: "{commondesktop}\Farna Control"; Filename: "{app}\bin\modulo.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{userdesktop}\Farna Control"; Filename: "{app}\bin\modulo.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
 ; The only post-install action is opening the local URL. Nothing here touches
@@ -182,10 +188,13 @@ const
   SUPPORT_REF_LENGTH = 8;
   HEX_CHARS = '0123456789abcdef';
   { Product analytics (FAR-2741): the launcher's config file lives in its data
-    directory - the same product folder name used for logs (LOG_DIR_NAME) plus
-    a 'data' subfolder, rooted at commonappdata - and the endpoint analytics is
-    sent to. The instance secret is deliberately NOT generated here (FAR-2747) -
-    the launcher mints and persists it on first boot. }
+    directory. The Windows data dir is per-user (FAR-3121 / ADR 031 D9):
+    %LOCALAPPDATA%\Farna Control\data, so DATA_DIR_NAME is the data-root folder
+    under localappdata (distinct from LOG_DIR_NAME, which stays under
+    localappdata for install logs). The endpoint analytics is sent to. The
+    instance secret is deliberately NOT generated here (FAR-2747) - the launcher
+    mints and persists it on first boot. }
+  DATA_DIR_NAME = 'Farna Control';
   ANALYTICS_DATA_SUBDIR = '\data';
   ANALYTICS_ENDPOINT_URL = 'https://telemetry.farna.dev';
 
@@ -546,7 +555,7 @@ end;
 
 function AnalyticsConfigPath: String;
 begin
-  Result := ExpandConstant('{commonappdata}') + '\' + LOG_DIR_NAME + ANALYTICS_DATA_SUBDIR + '\config.env';
+  Result := ExpandConstant('{localappdata}') + '\' + DATA_DIR_NAME + ANALYTICS_DATA_SUBDIR + '\config.env';
 end;
 
 { True when a previous run already recorded an analytics decision in config.env.
@@ -586,7 +595,7 @@ begin
     WriteInstallLog('Product analytics: not enabled (default). No analytics settings written.');
     Exit;
   end;
-  ConfigDir := ExpandConstant('{commonappdata}') + '\' + LOG_DIR_NAME + ANALYTICS_DATA_SUBDIR;
+  ConfigDir := ExpandConstant('{localappdata}') + '\' + DATA_DIR_NAME + ANALYTICS_DATA_SUBDIR;
   ConfigPath := ConfigDir + '\config.env';
   if not ForceDirectories(ConfigDir) then
   begin

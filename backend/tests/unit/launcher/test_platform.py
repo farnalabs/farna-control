@@ -66,11 +66,19 @@ def test_legacy_data_dir_is_under_application_support(monkeypatch: pytest.Monkey
     assert legacy == legacy.parent / "data"
 
 
-def test_windows_data_dir_uses_programdata_without_importing_windows_modules(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(platform_module.sys, "platform", "win32")
-    monkeypatch.setenv("PROGRAMDATA", str(tmp_path))
+def test_windows_data_dir_is_per_user_under_localappdata(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """FAR-3121: the Windows data dir is per-user under LOCALAPPDATA (ADR 031 D9).
 
-    assert platform_module.default_data_dir() == tmp_path / "Modulo" / "data"
+    ``postgres.exe`` refuses to run elevated and a machine-wide ``ProgramData``
+    root inherits read for every local user, exposing the runtime credentials,
+    so the install is per-user.
+    """
+    monkeypatch.setattr(platform_module.sys, "platform", "win32")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    # Prove the per-user branch never reaches for PROGRAMDATA.
+    monkeypatch.delenv("PROGRAMDATA", raising=False)
+
+    assert platform_module.default_data_dir() == tmp_path / "Farna Control" / "data"
     assert platform_module.binary_name("postgres") == "postgres.exe"
     assert platform_module.initdb_locale() == "C"
     assert platform_module.supports_posix_file_locking() is False
@@ -78,11 +86,11 @@ def test_windows_data_dir_uses_programdata_without_importing_windows_modules(mon
     assert platform_module.supports_posix_security_bits() is False
 
 
-def test_windows_data_dir_fails_closed_when_programdata_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_windows_data_dir_fails_closed_when_localappdata_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(platform_module.sys, "platform", "win32")
-    monkeypatch.delenv("PROGRAMDATA", raising=False)
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
 
-    with pytest.raises(platform_module.LauncherPlatformError, match="PROGRAMDATA"):
+    with pytest.raises(platform_module.LauncherPlatformError, match="LOCALAPPDATA"):
         platform_module.default_data_dir()
 
 

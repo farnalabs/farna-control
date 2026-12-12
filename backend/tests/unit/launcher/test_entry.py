@@ -1013,13 +1013,13 @@ def test_default_data_dir_is_posix_root(monkeypatch: pytest.MonkeyPatch, tmp_pat
     home.mkdir()
     monkeypatch.setattr(Path, "home", lambda: home)
     if sys.platform == "win32":
-        # Windows now resolves through the platform seam (PROGRAMDATA) and only
-        # translates a missing PROGRAMDATA into BootError; the XDG contract
-        # below is POSIX-only.
-        monkeypatch.setenv("PROGRAMDATA", str(home / "programdata-test"))
-        assert default_data_dir() == home / "programdata-test" / "Modulo" / "data"
-        monkeypatch.delenv("PROGRAMDATA", raising=False)
-        with pytest.raises(BootError, match="PROGRAMDATA is required"):
+        # Windows resolves through the platform seam (LOCALAPPDATA, per-user;
+        # FAR-3121 / ADR 031 D9) and only translates a missing LOCALAPPDATA into
+        # BootError; the XDG contract below is POSIX-only.
+        monkeypatch.setenv("LOCALAPPDATA", str(home / "localappdata-test"))
+        assert default_data_dir() == home / "localappdata-test" / "Farna Control" / "data"
+        monkeypatch.delenv("LOCALAPPDATA", raising=False)
+        with pytest.raises(BootError, match="LOCALAPPDATA is required"):
             default_data_dir()
         return
     # This asserts the LINUX XDG branch; darwin (Application Support) has its
@@ -1038,16 +1038,16 @@ def test_default_data_dir_translates_a_platform_refusal_into_boot_error(
     """The platform seam owns the native policy; entry only reports it as BootError.
 
     Driven through the platform module's own seam so the translation executes on
-    every host (the Windows PROGRAMDATA refusal is a Windows-only state).
+    every host (the Windows LOCALAPPDATA refusal is a Windows-only state).
     """
     from farna.launcher import platform as platform_module
 
     def _refuse() -> Path:
-        raise platform_module.LauncherPlatformError("PROGRAMDATA is required for the Windows native launcher")
+        raise platform_module.LauncherPlatformError("LOCALAPPDATA is required for the Windows native launcher")
 
     monkeypatch.setattr(platform_module, "default_data_dir", _refuse)
 
-    with pytest.raises(BootError, match="PROGRAMDATA is required") as excinfo:
+    with pytest.raises(BootError, match="LOCALAPPDATA is required") as excinfo:
         default_data_dir()
     assert isinstance(excinfo.value.__cause__, platform_module.LauncherPlatformError)
 

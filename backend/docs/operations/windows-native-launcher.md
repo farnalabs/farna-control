@@ -6,9 +6,12 @@ seam used by launcher code and keeps Linux and macOS implementations intact.
 
 ## Supported runtime contract
 
-- The Windows data directory is `%PROGRAMDATA%\Modulo\data`. The launcher
-  fails closed when `PROGRAMDATA` is unavailable rather than choosing an
-  unexpected user directory.
+- The Windows install is per-user (ADR 031 Decision 9): the data directory is
+  `%LOCALAPPDATA%\Farna Control\data`. The launcher fails closed when
+  `LOCALAPPDATA` is unavailable rather than choosing an unexpected directory. A
+  machine-wide `ProgramData` root is deliberately rejected: the bundled
+  PostgreSQL refuses to run elevated, and `ProgramData` inherits read for every
+  local user, so it would expose the runtime credentials on the box.
 - Bundled executable names use the `.exe` suffix on Windows. The launcher does
   not import Windows-only modules on Linux.
 - Windows PostgreSQL bootstrap uses the invariant `C` locale rather than the

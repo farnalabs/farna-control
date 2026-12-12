@@ -94,6 +94,15 @@ Everything else under `BUNDLE_DIR` is copied into the install directory.
 Required defines: `VERSION_NUM`, `BUNDLE_ARCH` (only `amd64` is accepted) and
 `BUNDLE_DIR`; `FARNA_CONTROL_URL` is optional.
 
+The install is **per-user** (ADR 031 Decision 9): `PrivilegesRequired=lowest`,
+`DefaultDirName={localappdata}\Farna Control`, and a per-user desktop shortcut
+(`{userdesktop}`). No path uses an all-users folder. The launcher keeps its data
+(`config.env`, secrets, the Postgres data dir) under
+`%LOCALAPPDATA%\Farna Control\data`, because the bundled PostgreSQL refuses to
+run elevated and a machine-wide data root would expose the runtime credentials
+to every local user. `scripts/test-windows-installer.ps1` fails the build if the
+admin/`ProgramData` shape reappears.
+
 ## Compiling
 
 ```powershell

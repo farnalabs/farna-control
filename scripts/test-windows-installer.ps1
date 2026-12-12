@@ -757,7 +757,7 @@ end.
         @{ Name = "Installer never generates a PRNG instance secret"; Pattern = 'GenerateInstanceSecret'; Forbidden = $true }
         @{ Name = "Instance switch written"; Pattern = 'FARNA_CONTROL_PRODUCT_ANALYTICS_ENABLED=true' }
         @{ Name = "Decline writes no OFF switch"; Pattern = 'FARNA_CONTROL_PRODUCT_ANALYTICS_ENABLED=false'; Forbidden = $true }
-        @{ Name = "Config path is the launcher data dir"; Pattern = 'LOG_DIR_NAME \+ ANALYTICS_DATA_SUBDIR' }
+        @{ Name = "Config path is the launcher data dir"; Pattern = 'DATA_DIR_NAME \+ ANALYTICS_DATA_SUBDIR' }
         @{ Name = "Writer runs at post-install"; Pattern = '(?s)ssPostInstall.*WriteProductAnalyticsConfig' }
         @{ Name = "Page-skip hook exists"; Pattern = 'function ShouldSkipPage' }
         @{ Name = "Configured-detection helper exists"; Pattern = 'function AnalyticsConfigured' }
@@ -777,11 +777,46 @@ end.
         throw "Product-analytics opt-in contract is not satisfied: $($analyticsFailures -join ', ')"
     }
     # `{...}` is a Pascal comment, so the comment-stripped text cannot show the
-    # ProgramData constant; assert it against the raw source instead.
-    if ($issContent -notmatch 'ExpandConstant\(''\{commonappdata\}''\)') {
-        throw "Product-analytics opt-in contract is not satisfied: Config path is not resolved from ProgramData"
+    # localappdata constant; assert it against the raw source instead.
+    if ($issContent -notmatch 'ExpandConstant\(''\{localappdata\}''\)') {
+        throw "Product-analytics opt-in contract is not satisfied: Config path is not resolved from localappdata"
     }
     Write-Output "  PASS: product-analytics opt-in defaults to OFF, writes only the endpoint and switch, and leaves the instance secret to the launcher ($($analyticsChecks.Count) checks)."
+
+    # FAR-3121 / ADR 031 Decision 9: the Windows install is PER-USER. postgres.exe
+    # refuses to run elevated, and a machine-wide ProgramData install leaves the
+    # runtime credentials readable by every local user (ProgramData inherits read
+    # for all local users, and POSIX 0600 bits are a no-op on Windows). These
+    # checks pin the [Setup] shape and the absence of every all-users folder
+    # constant, so a regression back to admin/ProgramData fails here.
+    Write-Output "Checking the per-user install contract (lowest privileges, localappdata)..."
+    $perUserFailures = @()
+    if ($issContent -notmatch '(?m)^PrivilegesRequired=lowest[ \t]*$') {
+        $perUserFailures += 'PrivilegesRequired=lowest'
+    }
+    if ($issContent -notmatch '(?m)^PrivilegesRequiredOverridesAllowed=[ \t]*$') {
+        $perUserFailures += 'PrivilegesRequiredOverridesAllowed (empty, no all-users escalation)'
+    }
+    if ($issContent -notmatch '(?m)^DefaultDirName=\{localappdata\}\\Farna Control[ \t]*$') {
+        $perUserFailures += 'DefaultDirName under localappdata'
+    }
+    if (-not $issContent.Contains('{userdesktop}')) {
+        $perUserFailures += 'per-user desktop icon'
+    }
+    $machineWideTokens = @('commonappdata', 'autopf', 'commondesktop')
+    $machineWideFound = @()
+    foreach ($token in $machineWideTokens) {
+        if ($issContent -match [regex]::Escape($token)) {
+            $machineWideFound += $token
+        }
+    }
+    if ($machineWideFound.Count -gt 0) {
+        throw "Per-user install contract is not satisfied: machine-wide folder token(s) present: $($machineWideFound -join ', ')"
+    }
+    if ($perUserFailures.Count -gt 0) {
+        throw "Per-user install contract is not satisfied: $($perUserFailures -join ', ')"
+    }
+    Write-Output "  PASS: per-user install (lowest privileges, localappdata, no machine-wide folder) (4 required checks, $($machineWideTokens.Count) forbidden tokens)."
 
     # Windows service mode is deferred to Beta (FAR-2347): Alpha installs a
     # foreground-start shortcut and records the limitation with
