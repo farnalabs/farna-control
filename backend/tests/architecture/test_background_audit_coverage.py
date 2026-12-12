@@ -255,6 +255,12 @@ INVENTORY: dict[str, PathRecord] = {
     ),
     "reconcile_runner_dispatch_markers": _audited(("src/farna/core/runner_capacity.py", 'event_type="run.sweep_terminalised"')),
     "reconcile_cron_registrations": _exempt("internal_bookkeeping"),
+    # FAR-3149: the takeover nudge only ENQUEUES the already-classified
+    # ``dispatcher_reconcile`` job onto the system queue; it mutates no
+    # org-owned entity row. The write path it triggers is classified above as
+    # ``dispatcher_reconcile`` (audited), so the enqueue itself is scheduler
+    # bookkeeping.
+    "nudge_dispatcher_reconcile": _exempt("internal_bookkeeping"),
     "stale_run_recovery_sweep": _audited(
         ("src/farna/core/pipeline_execution.py", 'source="stale_run_recovery"'),
         _TERMINAL_ADVANCE,
