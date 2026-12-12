@@ -86,11 +86,11 @@ def _validate_feed_url(feed_url: str) -> None:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="feed_url must be an http or https URL")
 
 
-@router.get("", response_model=UpdateCheckStatusPayload, responses={500: {"description": "Internal Server Error"}})
+@router.get("", responses={500: {"description": "Internal Server Error"}})
 @handle_db_errors("admin.update_check.get_status")
 async def get_update_check_status(
     _current_user: Annotated[AuthenticatedPrincipal, require_system_permission(_UPDATE_CHECK_PERMISSION)],
-    session: AsyncSession = Depends(get_db_session),
+    session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> UpdateCheckStatusPayload:
     store = SessionUpdateCheckStore(session)
     service = UpdateCheckService()
@@ -100,7 +100,6 @@ async def get_update_check_status(
 
 @router.put(
     "/config",
-    response_model=UpdateCheckStatusPayload,
     dependencies=[Depends(audited("update_check_config_updated", "update_check", principal_dep=resolve_audit_principal))],
     responses={500: {"description": "Internal Server Error"}},
 )
@@ -108,7 +107,7 @@ async def get_update_check_status(
 async def set_update_check_config(
     payload: UpdateCheckConfigPayload,
     _current_user: Annotated[AuthenticatedPrincipal, require_system_permission(_UPDATE_CHECK_PERMISSION)],
-    session: AsyncSession = Depends(get_db_session),
+    session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> UpdateCheckStatusPayload:
     _validate_feed_url(payload.feed_url)
     config = UpdateCheckConfig(enabled=payload.enabled, feed_url=payload.feed_url, interval_seconds=payload.interval_seconds)
@@ -121,14 +120,13 @@ async def set_update_check_config(
 
 @router.post(
     "/run",
-    response_model=UpdateCheckStatusPayload,
     dependencies=[Depends(audited("update_check_run", "update_check", principal_dep=resolve_audit_principal))],
     responses={500: {"description": "Internal Server Error"}},
 )
 @handle_db_errors("admin.update_check.run")
 async def run_update_check(
     _current_user: Annotated[AuthenticatedPrincipal, require_system_permission(_UPDATE_CHECK_PERMISSION)],
-    session: AsyncSession = Depends(get_db_session),
+    session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> UpdateCheckStatusPayload:
     store = SessionUpdateCheckStore(session)
     service = UpdateCheckService()
@@ -138,7 +136,6 @@ async def run_update_check(
 
 @router.post(
     "/import",
-    response_model=UpdateCheckStatusPayload,
     dependencies=[Depends(audited("update_check_manifest_imported", "update_check", principal_dep=resolve_audit_principal))],
     responses={
         400: {"description": "The manifest or an artifact failed verification"},
@@ -150,14 +147,14 @@ async def import_update_check_manifest(
     _current_user: Annotated[AuthenticatedPrincipal, require_system_permission(_UPDATE_CHECK_PERMISSION)],
     manifest: Annotated[UploadFile, File(description="The signed RELEASE_MANIFEST.json bytes")],
     signature: Annotated[UploadFile, File(description="The RELEASE_MANIFEST.json.sig JSON")],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
     artifacts: Annotated[list[UploadFile] | None, File(description="Optional artifact files named by the manifest")] = None,
-    session: AsyncSession = Depends(get_db_session),
 ) -> UpdateCheckStatusPayload:
     manifest_bytes = await manifest.read()
     signature_bytes = await signature.read()
     try:
         signature_obj: Any = json.loads(signature_bytes.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError) as exc:
+    except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"signature file is not valid JSON: {exc}") from None
     artifact_bytes: dict[str, bytes] = {}
     for uploaded in artifacts or []:
