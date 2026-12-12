@@ -60,31 +60,14 @@ def preflight(
     as_json: bool,
 ) -> None:
     """Report what an upgrade will do before the operator commits (read-only)."""
-    from farna.schema_release.db_reader import (
-        SchemaReadError,
-        database_url_from_env,
-        open_read_only_engine,
-        read_alembic_revisions,
-        read_stored_release,
-    )
-    from farna.schema_release.migration_classifier import ClassifierUnavailableError, classify_migrations
+    from farna.schema_release.db_reader import database_url_from_env
     from farna.schema_release.preflight import (
         EXIT_USAGE,
-        SOURCE_OVERRIDE,
         SOURCE_UNRECORDED,
-        derive_current_release,
         discover_pre_upgrade_backup,
         evaluate_preflight,
     )
     from farna.schema_release.query import normalise_version
-    from farna.schema_release.record import RELEASE_VERSIONS
-    from farna.schema_release.schema_tree import (
-        SchemaTreeError,
-        UnknownRevisionError,
-        all_migrations,
-        migrations_between,
-        release_head,
-    )
     from farna.version import get_version
 
     target = normalise_version(target_release) if target_release else normalise_version(get_version())
@@ -94,52 +77,131 @@ def preflight(
         click.echo("upgrade preflight: no database URL; pass --db-url or set DATABASE_ADMIN_URL/DATABASE_URL", err=True)
         ctx.exit(EXIT_USAGE)
 
-    engine = None
+    revisions, stored_release = _read_database(ctx, url)
+    revision, revision_note = _single_revision(revisions)
+    head = _read_release_head()
+    resolved_current, current_source = _resolve_current_release(current_release, revision, target, head, stored_release)
+    migrations, unclassified, classifier_note, migrations_note = _collect_migrations(revision, head)
+
+    backup = discover_pre_upgrade_backup(
+        _resolve_backup_dir(backup_dir, data_dir),
+        fresh_seconds=int(fresh_hours * 3600),
+    )
+
+    report = evaluate_preflight(
+        target_release=target,
+        current_revision=revision,
+        current_release=resolved_current,
+        current_release_source=current_source if resolved_current is not None else SOURCE_UNRECORDED,
+        migrations=migrations,
+        migrations_note=migrations_note,
+        backup=backup,
+        unclassified=unclassified,
+        classifier_note=classifier_note,
+    )
+
+    _emit_report(report, as_json=as_json, revision_note=revision_note)
+    ctx.exit(report.exit_code)
+
+
+def _read_database(ctx: click.Context, url: str) -> tuple[frozenset[str] | None, str | None]:
+    """Open the database read-only and read its revisions and stored release.
+
+    A schema-read fault or a connection/engine fault is an environment error, so
+    it exits with the usage code after disposing of any engine that was opened.
+    """
+    from farna.schema_release.db_reader import (
+        SchemaReadError,
+        open_read_only_engine,
+        read_alembic_revisions,
+        read_stored_release,
+    )
+    from farna.schema_release.preflight import EXIT_USAGE
+
     try:
         engine = open_read_only_engine(url)
-        with engine.connect() as connection:
-            revisions = read_alembic_revisions(connection)
-            stored_release = read_stored_release(connection)
     except SchemaReadError as exc:
         click.echo(f"upgrade preflight: {exc}", err=True)
         ctx.exit(EXIT_USAGE)
     except Exception as exc:  # a connection/engine fault is an environment error
         click.echo(f"upgrade preflight: could not read the database: {exc}", err=True)
         ctx.exit(EXIT_USAGE)
-    finally:
-        if engine is not None:
-            engine.dispose()
 
-    revision: str | None = None
-    revision_note = ""
-    if revisions:
-        if len(revisions) == 1:
-            revision = next(iter(revisions))
-        else:
-            revision_note = f"the database records multiple revisions ({', '.join(sorted(revisions))}); no single release can be derived"
-
-    head: str | None = None
     try:
-        head = release_head()
-    except SchemaTreeError:
-        head = None
+        with engine.connect() as connection:
+            revisions = read_alembic_revisions(connection)
+            stored_release = read_stored_release(connection)
+    except SchemaReadError as exc:
+        click.echo(f"upgrade preflight: {exc}", err=True)
+        ctx.exit(EXIT_USAGE)
+    except Exception as exc:  # a connection fault is an environment error
+        click.echo(f"upgrade preflight: could not read the database: {exc}", err=True)
+        ctx.exit(EXIT_USAGE)
+    finally:
+        engine.dispose()
+    return revisions, stored_release
 
-    resolved_current: str | None
-    current_source: str
+
+def _single_revision(revisions: frozenset[str] | None) -> tuple[str | None, str]:
+    """The one recorded revision, or a note explaining why no release is derivable."""
+    if not revisions:
+        return None, ""
+    if len(revisions) == 1:
+        return next(iter(revisions)), ""
+    return None, f"the database records multiple revisions ({', '.join(sorted(revisions))}); no single release can be derived"
+
+
+def _read_release_head() -> str | None:
+    """This release's schema head, or ``None`` when the tree cannot be read."""
+    from farna.schema_release.schema_tree import SchemaTreeError, release_head
+
+    try:
+        return release_head()
+    except SchemaTreeError:
+        return None
+
+
+def _resolve_current_release(
+    current_release: str | None,
+    revision: str | None,
+    target: str,
+    head: str | None,
+    stored_release: str | None,
+) -> tuple[str | None, str]:
+    """The database's current release and where that answer came from."""
+    from farna.schema_release.preflight import SOURCE_OVERRIDE, derive_current_release
+    from farna.schema_release.query import normalise_version
+    from farna.schema_release.record import RELEASE_VERSIONS
+
     if current_release is not None:
-        resolved_current = normalise_version(current_release)
-        current_source = SOURCE_OVERRIDE
-    else:
-        resolved_current, current_source = derive_current_release(revision, target, head)
-        if resolved_current is None and stored_release is not None and normalise_version(stored_release) in RELEASE_VERSIONS:
-            resolved_current = normalise_version(stored_release)
-            current_source = "system_config"
+        return normalise_version(current_release), SOURCE_OVERRIDE
+    resolved_current, current_source = derive_current_release(revision, target, head)
+    if resolved_current is None and stored_release is not None and normalise_version(stored_release) in RELEASE_VERSIONS:
+        return normalise_version(stored_release), "system_config"
+    return resolved_current, current_source
+
+
+def _collect_migrations(
+    revision: str | None,
+    head: str | None,
+) -> tuple[tuple[MigrationImpact, ...], tuple[str, ...], str | None, str]:
+    """The migrations that would run, classified, plus their notes.
+
+    Returns ``(migrations, unclassified, classifier_note, migrations_note)``.
+    """
+    from farna.schema_release.migration_classifier import ClassifierUnavailableError, classify_migrations
+    from farna.schema_release.schema_tree import (
+        SchemaTreeError,
+        UnknownRevisionError,
+        all_migrations,
+        migrations_between,
+    )
 
     migrations: tuple[MigrationImpact, ...] = ()
     unclassified: tuple[str, ...] = ()
     classifier_note: str | None = None
-    scripts: tuple[MigrationFile, ...] = ()
     migrations_note = ""
+    scripts: tuple[MigrationFile, ...] = ()
     if revision is None:
         try:
             scripts = all_migrations()
@@ -163,31 +225,17 @@ def preflight(
             unclassified = tuple(script.revision for script in scripts)
             classifier_note = f"the migration classifier is unavailable in this artefact ({exc})"
             migrations_note = f"{len(scripts)} migrations; classification unavailable"
+    return migrations, unclassified, classifier_note, migrations_note
 
-    backup = discover_pre_upgrade_backup(
-        _resolve_backup_dir(backup_dir, data_dir),
-        fresh_seconds=int(fresh_hours * 3600),
-    )
 
-    report = evaluate_preflight(
-        target_release=target,
-        current_revision=revision,
-        current_release=resolved_current,
-        current_release_source=current_source if resolved_current is not None else SOURCE_UNRECORDED,
-        migrations=migrations,
-        migrations_note=migrations_note,
-        backup=backup,
-        unclassified=unclassified,
-        classifier_note=classifier_note,
-    )
-
+def _emit_report(report: PreflightReport, *, as_json: bool, revision_note: str) -> None:
+    """Print the report as JSON or text, appending the revision note when set."""
     if as_json:
         click.echo(json.dumps(_as_dict(report), indent=2, sort_keys=True))
-    else:
-        click.echo(report.render())
-        if revision_note:
-            click.echo(f"Note:              {revision_note}")
-    ctx.exit(report.exit_code)
+        return
+    click.echo(report.render())
+    if revision_note:
+        click.echo(f"Note:              {revision_note}")
 
 
 def _resolve_backup_dir(backup_dir: Path | None, data_dir: Path | None) -> Path | None:
