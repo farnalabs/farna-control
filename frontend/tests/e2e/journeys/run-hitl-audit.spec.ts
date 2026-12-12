@@ -136,7 +136,45 @@ test.describe('Real-stack journeys: run parks at HITL and completes on approval'
       await page.getByTestId('hitl-gate-claim').click()
       await expect(page.getByTestId('hitl-gate-approve')).toBeVisible({ timeout: 15_000 })
       await page.getByTestId('hitl-gate-notes').fill('E2E journey approval')
+
+      // Observable effect: the decision is hoisted as success feedback (FAR-631)
+      // the moment the approve SUCCEEDS. Assert it here, at the point the
+      // product emits it — NOT after the completion wait below. The hoisted
+      // toast auto-dismisses after 5 s (RunDetailView.hoistHitlMessage), while
+      // the run can take far longer than that to reach `complete` on staging
+      // (observed: the approve POST returns 2xx in well under a second, then
+      // the run resumes and completes ~50 s later). Asserting the toast after
+      // the wait therefore races the dismiss timer and flakes on any run that
+      // completes slower than the timer.
+      //
+      // Assert the DECISION-specific copy, not bare visibility: the preceding
+      // `hitl-gate-claim` click hoists a claim banner into the SAME element
+      // (same 5 s timer, FAR-631), so a bare visibility check could be
+      // satisfied by the stale "Gate claimed" banner before the decision
+      // message replaces it — passing even if the decision hoist regressed.
+      // Pinning the approve text keeps this the regression gate it exists to
+      // be.
+      //
+      // A transient approve failure is the one case where the decision message
+      // is correctly never emitted; the recovery loop below then carries the
+      // run to completion. `waitForResponse` REJECTS (it does not resolve with
+      // a non-2xx response) when the request gets no HTTP response at all — a
+      // connection drop — so swallow that rejection and let control fall
+      // through to the bounded recovery loop, which owns the re-issue, instead
+      // of throwing here before the loop can run.
+      const approveResponse = page
+        .waitForResponse(
+          (r) => r.url().includes('/hitl/') && r.url().endsWith('/approve'),
+          { timeout: 30_000 },
+        )
+        .catch(() => null)
       await page.getByTestId('hitl-gate-approve').click()
+      if ((await approveResponse)?.ok()) {
+        await expect(page.getByTestId('run-detail-hitl-message')).toContainText(
+          'Gate approved. Pipeline resuming.',
+          { timeout: 5_000 },
+        )
+      }
 
       // The run must really resume and complete on the backend. A GENUINE
       // transient failure of the approve request (an explicit 502/503/504 from
@@ -178,9 +216,6 @@ test.describe('Real-stack journeys: run parks at HITL and completes on approval'
             `${outcome.lastError}`,
         )
       }
-
-      // Observable effect: the decision is hoisted as success feedback...
-      await expect(page.getByTestId('run-detail-hitl-message')).toBeVisible({ timeout: 15_000 })
 
       // The completed run is listed on /runs with its pipeline name.
       await page.goto('/runs')
