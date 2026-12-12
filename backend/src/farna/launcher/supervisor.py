@@ -71,8 +71,9 @@ Contracts locked by tests (``tests/unit/launcher/test_supervisor.py``):
   marks them healthy (their death remains the crash signal).
 * **Ordered teardown on every exit path**: SAQ children → Postgres
   (fast shutdown via SIGINT to the process group, then smart SIGTERM, then
-  SIGKILL) → Redis. Ctrl-C exits 0 with all children reaped.
-  TODO(P3): Windows CTRL_BREAK_EVENT.
+  SIGKILL) → Redis. Ctrl-C exits 0 with all children reaped. On Windows the
+  per-child signal is ``CTRL_BREAK_EVENT`` to the child's group and the
+  kill-on-close Job Object is the orphan-free backstop (FAR-3122).
 * **Teardown reaps the SERVICE, not only its shim (FAR-3069)**: the shim
   process is the supervisor's direct child, but it is not the process that
   serves anything. A service that outlives the shim's grace clock (a long SAQ
@@ -1004,12 +1005,14 @@ def _stop_with_stale_identity(holder: LockHolder, lock_path: Path) -> int:
 
 
 def _signal_holder(holder: LockHolder, lock_path: Path, timeout: float) -> int | None:
-    """SIGTERM the verified holder.
+    """SIGTERM (POSIX) / CTRL_BREAK (Windows) the verified holder.
 
     Returns an exit code when the holder is already gone but the lock proves
     still held; None when the signal was delivered (the caller then awaits
     the lock release).
     """
+    if sys.platform == "win32":
+        return _signal_windows_holder(holder, lock_path, timeout)
     try:
         os.kill(holder.pid, signal.SIGTERM)
     except ProcessLookupError:
@@ -1019,15 +1022,46 @@ def _signal_holder(holder: LockHolder, lock_path: Path, timeout: float) -> int |
     return None
 
 
+def _signal_windows_holder(holder: LockHolder, lock_path: Path, timeout: float) -> int | None:
+    """Windows stop: CTRL_BREAK the launcher group so its ordered teardown runs.
+
+    The Python launcher is started ``CREATE_NEW_PROCESS_GROUP`` (the C shim and
+    ``_default_spawner`` both do this), so ``CTRL_BREAK_EVENT`` targeted at its
+    pid reaches its group and its console/SIGINT path. When the event cannot be
+    generated the process is terminated directly; the kill-on-close Job Object
+    then reaps the child tree.
+    """
+    ctrl_break = getattr(signal, "CTRL_BREAK_EVENT", None)
+    try:
+        if ctrl_break is not None:
+            os.kill(holder.pid, ctrl_break)
+        else:
+            _terminate_pid_quietly(holder.pid)
+    except ProcessLookupError:
+        return 0 if _lock_is_free(lock_path) else _raise_still_locked(holder.pid, timeout)
+    except OSError as exc:
+        raise LauncherError(f"could not signal launcher PID {holder.pid}: {exc}") from exc
+    return None
+
+
 def _await_lock_release(lock_path: Path, pid: int, timeout: float) -> int:
-    """Wait for the flock to clear after signalling *pid* (0) or report 1."""
+    """Wait for the lock to clear after signalling *pid* (0) or report 1."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if _lock_is_free(lock_path):
             return 0
-        try:
-            os.kill(pid, 0)
-        except OSError:
+        # ``os.kill(pid, 0)`` is a POSIX liveness probe; on Windows it opens a
+        # handle that can wedge later waits (see _pid_alive), so use the
+        # OpenProcess-based probe there instead.
+        if sys.platform == "win32":
+            alive = _pid_alive(pid)
+        else:
+            try:
+                os.kill(pid, 0)
+                alive = True
+            except OSError:
+                alive = False
+        if not alive:
             if _lock_is_free(lock_path):
                 return 0
             return 1
@@ -1270,6 +1304,12 @@ def _poll_until_gone(
 
 
 def _signal_quietly(pid: int, signum: int) -> None:
+    if sys.platform == "win32":
+        # Windows has no per-pid signal semantics beyond TerminateProcess; the
+        # caller already verified identity, so a hard terminate is the stop-path
+        # equivalent of the POSIX SIGTERM offer.
+        _terminate_pid_quietly(pid)
+        return
     with contextlib.suppress(OSError):
         os.kill(pid, signum)
 
@@ -1297,14 +1337,15 @@ def request_stop(
     """Ask the launcher holding *data_dir* to stop (the ``farna-control stop`` path).
 
     The recorded holder's start-time identity token is verified BEFORE
-    signalling — a recycled PID is never SIGTERMed. Completion is detected
-    by probing
-    the flock (not the holder JSON). POSIX-only; returns 0 when the
-    launcher stopped (or no live holder exists), 1 when it could not be
+    signalling — a recycled PID is never signalled. Completion is detected
+    by probing the kernel lock (``flock`` on POSIX, the named mutex on
+    Windows — see :func:`_lock_is_free`) rather than the holder JSON; the
+    Windows arm signals with ``CTRL_BREAK_EVENT`` (FAR-3122). Returns 0 when
+    the launcher stopped (or no live holder exists), 1 when it could not be
     confirmed stopped.
 
-    A launcher that ignores SIGTERM for the whole confirmation window is
-    SIGKILLed (identity-checked) and awaited once more, so a wedged stack
+    A launcher that ignores the stop request for the whole confirmation window
+    is terminated (identity-checked) and awaited once more, so a wedged stack
     cannot survive a stop with every child still up (FAR-3095).
 
     "Stopped" also requires the supervised children to be GONE (FAR-3069): the
@@ -1318,8 +1359,6 @@ def request_stop(
     the unit stop reparents the children, after which their ownership can no
     longer be proven and they would be left running (FAR-3095).
     """
-    if not supports_posix_file_locking():
-        raise LauncherError("farna-control stop requires a Windows service-control implementation and installer validation (FAR-2229); refusing to signal an unverified Windows launcher")
     lock_path = data_dir.parent / (data_dir.name + LOCK_SUFFIX)
     captured: list[ProcessIdentity] = list(children or [])
     holder = _read_lock_holder(lock_path)
@@ -1688,12 +1727,16 @@ _PROCESS_BACKENDS: dict[str, _ProcessBackend] = {
 
 
 def _process_backend() -> _ProcessBackend | None:
-    """The ONE place ``sys.platform`` selects a process-identity backend.
+    """The ONE place ``sys.platform`` selects a /proc or libproc backend.
 
     ``None`` means no /proc/libproc backend exists for this platform (Windows).
-    Callers then keep their "unknown" contract; the one exception is
-    :func:`read_proc_starttime`, which falls back to the Windows creation-time
-    identity in :mod:`farna.launcher.win_lock` (FAR-2346).
+    The Windows arm answers through the Windows supervision seam instead: the
+    creation-time identity comes from :mod:`farna.launcher.win_lock`
+    (FAR-2346), and children/parent/start-epoch/postgres identity come from
+    :func:`_windows_process_table`, :func:`_windows_start_epoch` and
+    :func:`_windows_is_postgres` (FAR-3122). The shim decision deliberately
+    still reads only this backend, so Windows passes its children through
+    UNWRAPPED (the Job Object owns their death).
     """
     return _PROCESS_BACKENDS.get(sys.platform)
 
@@ -1727,17 +1770,415 @@ def read_proc_starttime(pid: int) -> int | None:
 def _children_of(pid: int) -> list[int]:
     """Direct child PIDs of *pid* (empty when the platform cannot tell)."""
     backend = _process_backend()
-    if backend is None:
-        return []
-    return backend.children(pid)
+    if backend is not None:
+        return backend.children(pid)
+    if sys.platform == "win32":
+        return [child for child, parent in _windows_process_table() if parent == pid]
+    return []
 
 
 def _parent_of(pid: int) -> int | None:
     """The parent PID of *pid* (None when the platform cannot tell)."""
     backend = _process_backend()
-    if backend is None:
+    if backend is not None:
+        return backend.parent(pid)
+    if sys.platform == "win32":
+        for child, parent in _windows_process_table():
+            if child == pid:
+                return parent
         return None
-    return backend.parent(pid)
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Platform seam — Windows supervision (Job Objects, process tree, teardown)
+# ---------------------------------------------------------------------------
+#
+# POSIX owns child death with process groups (``setpgrp``) and, for the SAQ
+# children, ``PR_SET_PDEATHSIG``. Windows has neither: there is no process
+# group that survives the parent and no parent-death signal. The equivalent
+# "kill the whole tree when the launcher dies" primitive is a JOB OBJECT created
+# with ``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE``: the kernel terminates every
+# member the instant the last handle closes, which a shortcut close or a
+# launcher crash does for us. Console Ctrl-C / Ctrl-Break is owned by the C
+# launcher (``scripts/windows/modulo-launcher.c``), which forwards the event to
+# the Python child's process group so the ordinary SIGINT → KeyboardInterrupt
+# ordered-teardown path runs.
+#
+# Every Win32 call goes through ONE seam (:func:`_windows_supervision`) so the
+# reconciliation / teardown STATE MACHINE — the descendant walk, the identity
+# check, the job lifecycle — is driven on Linux against a fake, exactly as
+# ``win_lock`` drives the named-mutex state machine. Importing this module on
+# Linux never touches a real Win32 symbol: the concrete adapter is built lazily
+# and only when a caller is already on Windows.
+
+#: Seconds between the Win32 FILETIME epoch (1601-01-01) and the Unix epoch.
+_FILETIME_EPOCH_OFFSET = 11_644_473_600.0
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+_JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
+_PROCESS_TERMINATE = 0x0001
+_PROCESS_SET_QUOTA = 0x0100
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_TH32CS_SNAPPROCESS = 0x00000002
+
+
+class WindowsSupervisionError(RuntimeError):
+    """Raised when a Windows supervision primitive cannot be used."""
+
+
+class _IoCounters(ctypes.Structure):
+    """``IO_COUNTERS`` (winnt.h) — the tail of the extended job limit struct."""
+
+    _fields_ = [
+        ("ReadOperationCount", ctypes.c_uint64),
+        ("WriteOperationCount", ctypes.c_uint64),
+        ("OtherOperationCount", ctypes.c_uint64),
+        ("ReadTransferCount", ctypes.c_uint64),
+        ("WriteTransferCount", ctypes.c_uint64),
+        ("OtherTransferCount", ctypes.c_uint64),
+    ]
+
+
+class _BasicLimitInformation(ctypes.Structure):
+    """``JOBOBJECT_BASIC_LIMIT_INFORMATION`` (winnt.h)."""
+
+    _fields_ = [
+        ("PerProcessUserTimeLimit", ctypes.c_int64),
+        ("PerJobUserTimeLimit", ctypes.c_int64),
+        ("LimitFlags", ctypes.c_uint32),
+        ("MinimumWorkingSetSize", ctypes.c_size_t),
+        ("MaximumWorkingSetSize", ctypes.c_size_t),
+        ("ActiveProcessLimit", ctypes.c_uint32),
+        ("Affinity", ctypes.c_size_t),
+        ("PriorityClass", ctypes.c_uint32),
+        ("SchedulingClass", ctypes.c_uint32),
+    ]
+
+
+class _ExtendedLimitInformation(ctypes.Structure):
+    """``JOBOBJECT_EXTENDED_LIMIT_INFORMATION`` (winnt.h)."""
+
+    _fields_ = [
+        ("BasicLimitInformation", _BasicLimitInformation),
+        ("IoInfo", _IoCounters),
+        ("ProcessMemoryLimit", ctypes.c_size_t),
+        ("JobMemoryLimit", ctypes.c_size_t),
+        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+        ("PeakJobMemoryUsed", ctypes.c_size_t),
+    ]
+
+
+class _ProcessEntry32W(ctypes.Structure):
+    """``PROCESSENTRY32W`` (tlhelp32.h) — one Toolhelp process-table row."""
+
+    _fields_ = [
+        ("dwSize", ctypes.c_uint32),
+        ("cntUsage", ctypes.c_uint32),
+        ("th32ProcessID", ctypes.c_uint32),
+        ("th32DefaultHeapID", ctypes.c_void_p),
+        ("th32ModuleID", ctypes.c_uint32),
+        ("cntThreads", ctypes.c_uint32),
+        ("th32ParentProcessID", ctypes.c_uint32),
+        ("pcPriClassBase", ctypes.c_int),
+        ("dwFlags", ctypes.c_uint32),
+        ("szExeFile", ctypes.c_wchar * 260),
+    ]
+
+
+#: Keeps every registered console-control callback wrapper alive for the whole
+#: process. A CFUNCTYPE object that is garbage-collected while Windows still
+#: holds its pointer crashes the interpreter on the next console event.
+_CONSOLE_HANDLER_KEEPALIVE: list[Any] = []
+
+
+class _WindowsSupervision:
+    """Thin ctypes wrappers over the Win32 supervision primitives (Windows only).
+
+    Only the OS calls live here; every decision (which pid is a descendant of
+    which, whether an identity is current, when the job closes) stays in
+    ordinary module functions so the state machine is exercised on Linux
+    against :func:`_windows_supervision`'s fake. Constructing this on a
+    non-Windows host raises — the seam is only ever built on Windows.
+    """
+
+    def __init__(self, kernel32: Any | None = None) -> None:
+        # The optional ``kernel32`` is the test seam: a fake Win32 object with
+        # the same camelCase methods exercises every method below on Linux,
+        # exactly as ``win_lock`` drives its state machine through FakeKernel32.
+        if kernel32 is not None:
+            self._kernel32 = kernel32
+            return
+        if not hasattr(ctypes, "WinDLL"):
+            raise WindowsSupervisionError("Windows Job Object supervision is only available on Windows")
+        bound: Any = ctypes.WinDLL("kernel32", use_last_error=True)
+        binding = (
+            ("CreateJobObjectW", ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_wchar_p]),
+            ("SetInformationJobObject", ctypes.c_int, [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]),
+            ("AssignProcessToJobObject", ctypes.c_int, [ctypes.c_void_p, ctypes.c_void_p]),
+            ("TerminateJobObject", ctypes.c_int, [ctypes.c_void_p, ctypes.c_uint32]),
+            ("OpenProcess", ctypes.c_void_p, [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]),
+            ("TerminateProcess", ctypes.c_int, [ctypes.c_void_p, ctypes.c_uint32]),
+            ("CloseHandle", ctypes.c_int, [ctypes.c_void_p]),
+            ("CreateToolhelp32Snapshot", ctypes.c_void_p, [ctypes.c_uint32, ctypes.c_uint32]),
+            ("Process32FirstW", ctypes.c_int, [ctypes.c_void_p, ctypes.c_void_p]),
+            ("Process32NextW", ctypes.c_int, [ctypes.c_void_p, ctypes.c_void_p]),
+            ("QueryFullProcessImageNameW", ctypes.c_int, [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_wchar_p, ctypes.c_void_p]),
+            ("SetConsoleCtrlHandler", ctypes.c_int, [ctypes.c_void_p, ctypes.c_int]),
+        )
+        for name, restype, argtypes in binding:
+            function = getattr(bound, name)
+            function.restype = restype
+            function.argtypes = argtypes
+        self._kernel32 = bound
+
+    def _last_error(self) -> int:
+        getter = getattr(ctypes, "get_last_error", None)
+        if getter is None:
+            return 0
+        return int(getter())
+
+    def create_job(self) -> int:
+        """Create an unnamed Job Object; return its handle (raises on failure)."""
+        handle = int(self._kernel32.CreateJobObjectW(None, None))
+        if not handle:
+            raise WindowsSupervisionError(f"CreateJobObjectW failed (winerror {self._last_error()})")
+        return handle
+
+    def bind_kill_on_close(self, job: int) -> None:
+        """Set ``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`` so the tree dies with us."""
+        limits = _ExtendedLimitInformation()
+        limits.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        ok = int(self._kernel32.SetInformationJobObject(job, _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS, ctypes.byref(limits), ctypes.sizeof(limits)))
+        if not ok:
+            raise WindowsSupervisionError(f"SetInformationJobObject failed (winerror {self._last_error()})")
+
+    def assign_process(self, job: int, pid: int) -> None:
+        """Put *pid* in *job* (raises when the process cannot be opened/assigned)."""
+        handle = int(self._kernel32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, pid))
+        if not handle:
+            raise WindowsSupervisionError(f"OpenProcess({pid}) failed (winerror {self._last_error()})")
+        try:
+            if not int(self._kernel32.AssignProcessToJobObject(job, handle)):
+                raise WindowsSupervisionError(f"AssignProcessToJobObject({pid}) failed (winerror {self._last_error()})")
+        finally:
+            self._kernel32.CloseHandle(handle)
+
+    def terminate_job(self, job: int) -> None:
+        """Terminate every process in *job*."""
+        self._kernel32.TerminateJobObject(job, 1)
+
+    def close_handle(self, handle: int) -> None:
+        """Close a kernel handle (closing the job handle triggers kill-on-close)."""
+        if handle:
+            self._kernel32.CloseHandle(handle)
+
+    def terminate_process(self, pid: int) -> None:
+        """TerminateProcess *pid* (the SIGKILL equivalent); a gone pid is a no-op."""
+        handle = int(self._kernel32.OpenProcess(_PROCESS_TERMINATE, False, pid))
+        if not handle:
+            return
+        try:
+            self._kernel32.TerminateProcess(handle, 1)
+        finally:
+            self._kernel32.CloseHandle(handle)
+
+    def process_table(self) -> list[tuple[int, int]]:
+        """A ``(pid, parent_pid)`` snapshot of every process (Toolhelp32)."""
+        snapshot = int(self._kernel32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0))
+        if snapshot in (0, -1):
+            raise WindowsSupervisionError(f"CreateToolhelp32Snapshot failed (winerror {self._last_error()})")
+        try:
+            entry = _ProcessEntry32W()
+            entry.dwSize = ctypes.sizeof(entry)
+            table: list[tuple[int, int]] = []
+            if not int(self._kernel32.Process32FirstW(snapshot, ctypes.byref(entry))):
+                return table
+            while True:
+                table.append((int(entry.th32ProcessID), int(entry.th32ParentProcessID)))
+                if not int(self._kernel32.Process32NextW(snapshot, ctypes.byref(entry))):
+                    break
+            return table
+        finally:
+            self._kernel32.CloseHandle(snapshot)
+
+    def image_name(self, pid: int) -> str | None:
+        """The executable path of *pid* (None when it cannot be read)."""
+        handle = int(self._kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid))
+        if not handle:
+            return None
+        try:
+            buffer = ctypes.create_unicode_buffer(32_768)
+            size = ctypes.c_uint32(len(buffer))
+            if not int(self._kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size))):
+                return None
+            return buffer.value or None
+        finally:
+            self._kernel32.CloseHandle(handle)
+
+    def install_console_ctrl_handler(self, handler: Callable[[int], bool]) -> None:
+        """Register *handler* for Ctrl-C / Ctrl-Break console control events.
+
+        The callback returns True to claim the event or False to let the next
+        handler (Python's own SIGINT trampoline, then the default terminator)
+        see it. The CFUNCTYPE wrapper is kept alive in
+        :data:`_CONSOLE_HANDLER_KEEPALIVE`: a garbage-collected callback would
+        crash the interpreter on the next console event.
+        """
+        winfunc = getattr(ctypes, "WINFUNCTYPE", None)
+        if winfunc is None:
+            raise WindowsSupervisionError("console control handlers are only available on Windows")
+        callback = winfunc(ctypes.c_int, ctypes.c_uint32)(handler)
+        if not int(self._kernel32.SetConsoleCtrlHandler(callback, True)):
+            raise WindowsSupervisionError(f"SetConsoleCtrlHandler failed (winerror {self._last_error()})")
+        _CONSOLE_HANDLER_KEEPALIVE.append(callback)
+
+
+#: The lazily-built concrete adapter. Tests replace :func:`_windows_supervision`
+#: with a fake, so this sentinel stays None on Linux.
+_WINDOWS_SUPERVISION: _WindowsSupervision | None = None
+
+
+def _windows_supervision() -> _WindowsSupervision:
+    """The single Windows-supervision OS-call seam (tests replace this)."""
+    global _WINDOWS_SUPERVISION
+    if _WINDOWS_SUPERVISION is None:
+        _WINDOWS_SUPERVISION = _WindowsSupervision()
+    return _WINDOWS_SUPERVISION
+
+
+def _windows_process_table() -> list[tuple[int, int]]:
+    """The current ``(pid, parent_pid)`` table (empty when unavailable).
+
+    A snapshot that cannot be taken is logged and read as "no children known":
+    reconciliation stays a best-effort path that never crashes the launcher.
+    """
+    try:
+        return _windows_supervision().process_table()
+    except WindowsSupervisionError as exc:
+        _log.debug("supervisor.windows_process_table_unavailable error=%s", exc)
+        return []
+
+
+def _windows_start_epoch(pid: int) -> float | None:
+    """Approximate the epoch *pid* started, from its creation FILETIME."""
+    try:
+        token = win_lock.process_starttime(pid)
+    except win_lock.WindowsMutexError as exc:
+        # Best-effort identity read: an unavailable Win32 seam degrades to
+        # "unknown", never a crash (the documented contract of this helper).
+        _log.debug("supervisor.windows_start_epoch_unavailable pid=%s error=%s", pid, exc)
+        return None
+    if token is None:
+        return None
+    return token / 10_000_000.0 - _FILETIME_EPOCH_OFFSET
+
+
+def _windows_is_postgres(pid: int) -> bool | None:
+    """True/False when the executable identity is readable; None if not."""
+    try:
+        name = _windows_supervision().image_name(pid)
+    except WindowsSupervisionError:
+        return None
+    if name is None:
+        return None
+    return name.replace("/", "\\").rsplit("\\", 1)[-1].lower() in {"postgres", "postgres.exe"}
+
+
+# The supervisor's process-global kill-on-close Job Object. A single handle is
+# kept for the process lifetime so the kernel's kill-on-close fires when the
+# launcher dies (a crash closes the handle for us). Guarded by a lock because a
+# spawn from the monitor thread races the first assignment.
+_JOB_LOCK = threading.Lock()
+_LAUNCHER_JOB: int | None = None
+
+
+def _launcher_job() -> int:
+    """The supervisor's kill-on-close Job Object, created on first use."""
+    global _LAUNCHER_JOB
+    with _JOB_LOCK:
+        if _LAUNCHER_JOB is None:
+            supervision = _windows_supervision()
+            job = supervision.create_job()
+            supervision.bind_kill_on_close(job)
+            _LAUNCHER_JOB = job
+        return _LAUNCHER_JOB
+
+
+def _assign_child_to_launcher_job(pid: int) -> None:
+    """Put a freshly spawned child in the kill-on-close Job (best effort + log).
+
+    Assignment can legitimately fail (the child may already sit in a
+    non-nestable job on a locked-down host), so a failure is logged and the
+    spawn continues: explicit teardown still kills the child, and the Job is
+    only the durable "launcher died" backstop — never the only kill.
+    """
+    try:
+        _windows_supervision().assign_process(_launcher_job(), pid)
+    except WindowsSupervisionError as exc:
+        _log.warning("supervisor.job_assign_failed pid=%s error=%s", pid, exc)
+
+
+def _release_launcher_job(*, terminate: bool) -> None:
+    """Terminate (kill the tree) and/or close the Job Object (idempotent)."""
+    global _LAUNCHER_JOB
+    with _JOB_LOCK:
+        job = _LAUNCHER_JOB
+        if job is None:
+            return
+        supervision = _windows_supervision()
+        try:
+            if terminate:
+                supervision.terminate_job(job)
+        except WindowsSupervisionError as exc:
+            _log.warning("supervisor.job_terminate_failed error=%s", exc)
+        finally:
+            # Closing the last handle triggers kill-on-close, so even the
+            # terminate=False path (ordered teardown already ran) reaps stragglers.
+            supervision.close_handle(job)
+            _LAUNCHER_JOB = None
+
+
+def _terminate_pid_quietly(pid: int) -> None:
+    """TerminateProcess *pid* on Windows, ignoring races (the SIGKILL equivalent)."""
+    with contextlib.suppress(WindowsSupervisionError):
+        _windows_supervision().terminate_process(pid)
+
+
+def _install_console_ctrl_handler(handler: Callable[[int], bool]) -> bool:
+    """Register a Windows console control handler through the seam.
+
+    Returns True once the handler is installed, False (with a warning) when it
+    could not be — a console-handler failure must never stop the launcher
+    booting, because the C launcher's own handler and the Job Object remain.
+    """
+    try:
+        _windows_supervision().install_console_ctrl_handler(handler)
+        return True
+    except WindowsSupervisionError as exc:
+        _log.warning("supervisor.console_ctrl_handler_unavailable error=%s", exc)
+        return False
+
+
+def _signal_windows_child(process: ChildProcess, signum: int) -> None:
+    """Signal a Windows child's process GROUP, or terminate it as a fallback.
+
+    A child is spawned ``CREATE_NEW_PROCESS_GROUP`` (see
+    :func:`_default_spawner`), so ``CTRL_BREAK_EVENT`` targeted at its pid
+    reaches the whole group and lets a console-aware service (postgres, redis)
+    shut down gracefully. When the group id is not deliverable (or the host
+    declines the generated event) the child is terminated directly so the
+    teardown still makes progress; the Job Object is the last-resort backstop.
+    """
+    ctrl_break = getattr(signal, "CTRL_BREAK_EVENT", None)
+    if ctrl_break is not None:
+        try:
+            os.kill(process.pid, ctrl_break)
+            return
+        except OSError:
+            pass
+    with contextlib.suppress(OSError):
+        process.terminate()
+    _terminate_pid_quietly(process.pid)
 
 
 # How often teardown polls for a descendant that must die (real elapsed time,
@@ -1786,7 +2227,14 @@ def _identity_is_current(identity: ProcessIdentity) -> bool:
 
 
 def _kill_quietly(pid: int) -> None:
-    """SIGKILL *pid*, ignoring 'already gone' and permission races."""
+    """SIGKILL *pid*, ignoring 'already gone' and permission races.
+
+    ``signal.SIGKILL`` does not exist on Windows, whose SIGKILL equivalent is
+    ``TerminateProcess`` reached through the supervision seam.
+    """
+    if sys.platform == "win32":
+        _terminate_pid_quietly(pid)
+        return
     with contextlib.suppress(OSError):
         os.kill(pid, signal.SIGKILL)
 
@@ -1807,7 +2255,8 @@ def child_shim_argv(argv: list[str], *, parent_pid: int | None = None) -> list[s
     platform — and a backend that cannot read this process's identity — has
     no way to tell a live launcher from a recycled PID, so the argv passes
     through UNWRAPPED rather than wrapping a shim that would kill the service
-    it just spawned. TODO(P3): Windows Job Objects own death there instead.
+    it just spawned. Windows owns child death with a kill-on-close Job Object
+    instead (FAR-3122), so it too passes through unwrapped.
     """
     backend = _process_backend()
     if backend is None:
@@ -2264,12 +2713,30 @@ class Supervisor:
 
     def start(self, *, start_monitor: bool = True) -> None:
         """Spawn immediately-ready children and (optionally) the monitor thread."""
+        if sys.platform == "win32":
+            # Register a console handler for Ctrl-C / Ctrl-Break. It requests a
+            # graceful monitor stop and returns False so the default SIGINT
+            # trampoline (and the C launcher's forwarded Ctrl-C) still drive the
+            # serve loop's ordered teardown (FAR-3122).
+            _install_console_ctrl_handler(self._console_ctrl_event)
         self._installed_bundle_pg_version = _resolve_bundled_postgres_version()
         self.tick()
         if start_monitor:
             thread = threading.Thread(target=self.monitor_loop, name="modulo-supervisor", daemon=True)
             self._monitor_thread = thread
             thread.start()
+
+    def _console_ctrl_event(self, ctrl_type: int) -> bool:
+        """Windows console control callback: request a stop, never swallow it.
+
+        Returning False leaves the event for Python's own SIGINT handler and
+        then the default terminator, so the ordinary KeyboardInterrupt shutdown
+        path (and the C launcher's forwarded Ctrl-C) still runs. The explicit
+        ``request_stop`` only shortens the monitor thread's exit.
+        """
+        _log.info("supervisor.console_ctrl_event type=%s", ctrl_type)
+        self.request_stop()
+        return False
 
     def request_stop(self) -> None:
         self._stop_event.set()
@@ -2600,6 +3067,10 @@ class Supervisor:
             ordered = sorted(self._children.values(), key=lambda child: (child.spec.shutdown_priority, child.spec.name))
             for child in ordered:
                 self._teardown_child_locked(child)
+            if sys.platform == "win32":
+                # Final backstop: terminate + close the kill-on-close Job so any
+                # process the per-child teardown could not reach dies with it.
+                _release_launcher_job(terminate=True)
             self._stop_event.set()
             self._record_runtime_locked()
 
@@ -2677,10 +3148,7 @@ class Supervisor:
     def _signal_group(process: ChildProcess, signum: int) -> None:
         """Signal the child's whole process group (shim + service together)."""
         if not supports_posix_process_groups():
-            # Windows child teardown remains an explicit installer/runtime
-            # validation boundary; this fallback never pretends to own a Job Object.
-            with contextlib.suppress(OSError):
-                process.terminate()
+            _signal_windows_child(process, signum)
             return
         try:
             pgid = os.getpgid(process.pid)
@@ -2833,12 +3301,19 @@ def _default_spawner(argv: list[str], env: dict[str, str] | None) -> ChildProces
     shim_argv = child_shim_argv(argv)
     shim_env = _child_shim_env(env)
     shim_env[env_contract.SUPERVISED_PARENT_ENV] = str(os.getpid())
-    proc = subprocess.Popen(  # noqa: S603 — argv fully constructed by the supervisor
-        shim_argv,
-        env=shim_env,
-        stderr=subprocess.PIPE,
-        start_new_session=sys.platform != "win32",
-    )
+    popen_kwargs: dict[str, Any] = {
+        "env": shim_env,
+        "stderr": subprocess.PIPE,
+        "start_new_session": sys.platform != "win32",
+    }
+    if sys.platform == "win32":
+        # A new process group lets the Windows teardown target the child tree
+        # with CTRL_BREAK_EVENT; the kill-on-close Job Object makes the tree die
+        # with the launcher (there is no POSIX process group or PDEATHSIG here).
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    proc = subprocess.Popen(shim_argv, **popen_kwargs)  # noqa: S603 — argv fully constructed by the supervisor
+    if sys.platform == "win32":
+        _assign_child_to_launcher_job(proc.pid)
     return _TailProcess(proc)
 
 
@@ -2873,9 +3348,13 @@ def _pause_at(gate: str) -> None:
 def _pid_starttime_epoch(pid: int) -> float | None:
     """Approximate the epoch time *pid* started (None when unknown)."""
     backend = _process_backend()
-    if backend is None:
-        return None
-    return backend.start_epoch(pid)
+    if backend is not None:
+        return backend.start_epoch(pid)
+    if sys.platform == "win32":
+        # Windows has no /proc/libproc backend; its creation FILETIME gives the
+        # same "when did this process start" fact (FAR-3122).
+        return _windows_start_epoch(pid)
+    return None
 
 
 def reconcile_orphans(pgdata: Path, *, tolerance_seconds: float = PROCESS_START_TOLERANCE_SECONDS) -> str | None:
@@ -3219,15 +3698,18 @@ def _is_postgres_process(pid: int) -> bool | None:
     """True/False when the executable identity is readable; None when unknowable.
 
     Linux reads ``/proc/<pid>/cmdline``; macOS resolves the executable path
-    with libproc's ``proc_pidpath``. When the identity is UNKNOWABLE
+    with libproc's ``proc_pidpath``; Windows resolves it with
+    ``QueryFullProcessImageNameW`` (FAR-3122). When the identity is UNKNOWABLE
     (permission denied, no backend, a raced-away process) the only safe
     answer is None: returning False would let reconciliation delete a live
     foreign postgres's pidfile.
     """
     backend = _process_backend()
-    if backend is None:
-        return None
-    return backend.is_postgres(pid)
+    if backend is not None:
+        return backend.is_postgres(pid)
+    if sys.platform == "win32":
+        return _windows_is_postgres(pid)
+    return None
 
 
 # ---------------------------------------------------------------------------
