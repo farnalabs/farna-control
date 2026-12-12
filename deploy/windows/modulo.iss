@@ -175,8 +175,16 @@ Filename: "{#FARNA_CONTROL_URL}"; Description: "Open Farna Control in your brows
 ; No [UninstallRun] section: no Windows service is registered at install time,
 ; so there is no service to stop or delete on uninstall.
 
+; FAR-3121 / ADR 031 Decision 6: uninstall PRESERVES the runtime data directory.
+; Since the per-user install (FAR-3121) the data dir is %LOCALAPPDATA%\Farna
+; Control\data - a CHILD of {app} - so a broad "{app}" UninstallDelete would
+; delete the runtime database and config on uninstall. Inno Setup's normal
+; uninstall already removes only the files it installed and leaves untracked
+; data in place, so this section deliberately declares no entries. Do NOT add a
+; filesandordirs entry for "{app}" or "{app}\data"; the installer test
+; (test_install_per_user_far3121.py) fails if either reappears.
 [UninstallDelete]
-Type: filesandordirs; Name: "{app}"
+; (intentionally empty: the data directory under {app}\data must survive)
 
 [Code]
 const

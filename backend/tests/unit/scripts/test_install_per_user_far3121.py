@@ -30,6 +30,35 @@ _INSTALLER = _REPO_ROOT / "deploy" / "windows" / "modulo.iss"
 _MACHINE_WIDE_TOKENS = ("commonappdata", "autopf", "commondesktop")
 
 
+def _section_entries(source: str, section: str) -> list[dict[str, str]]:
+    """Return the ``Key: Value; Key: Value`` entries declared in ``[section]``.
+
+    Comment lines (leading ``;``) and blank lines are skipped, so a
+    comment-only section parses as an empty list - which is the correct reading
+    of a ``[UninstallDelete]`` block that deliberately declares no entries.
+    """
+    entries: list[dict[str, str]] = []
+    in_section = False
+    for raw in source.splitlines():
+        line = raw.strip()
+        if line.startswith("["):
+            in_section = line == f"[{section}]"
+            continue
+        if not in_section:
+            continue
+        if not line or line.startswith(";"):
+            continue
+        fields: dict[str, str] = {}
+        for part in line.split(";"):
+            key, sep, value = part.partition(":")
+            if not sep:
+                continue
+            fields[key.strip().lower()] = value.strip().strip('"')
+        if fields:
+            entries.append(fields)
+    return entries
+
+
 @pytest.fixture(scope="module")
 def installer_source() -> str:
     assert _INSTALLER.is_file(), f"installer script not found at {_INSTALLER}"
@@ -65,6 +94,30 @@ def test_analytics_config_is_written_under_localappdata(installer_source: str) -
     # analytics opt-in must write to that same per-user path.
     config_fragment = "ExpandConstant('{localappdata}') + '\\' + DATA_DIR_NAME + ANALYTICS_DATA_SUBDIR"
     assert config_fragment in installer_source
+
+
+def test_uninstall_has_no_recursive_delete_of_the_install_root(installer_source: str) -> None:
+    # FAR-3121 / ADR 031 Decision 6: uninstall PRESERVES the runtime data
+    # directory. Data lives at {app}\data (a child of {app}), so a broad
+    # filesandordirs entry on {app} would wipe the database and config.
+    entries = _section_entries(installer_source, "UninstallDelete")
+    forbidden_names = {"{app}", "{app}\\data"}
+    for entry in entries:
+        if entry.get("type", "").lower() != "filesandordirs":
+            continue
+        name = entry.get("name", "").rstrip("\\")
+        assert name not in forbidden_names, f"a filesandordirs [UninstallDelete] entry recursively deletes {name!r}, which contains the runtime data directory (ADR 031 Decision 6)"
+
+
+def test_uninstall_never_names_the_data_directory(installer_source: str) -> None:
+    # Even a narrower (files / dirs) delete of the data path would remove the
+    # runtime database or config, so no [UninstallDelete] entry may name it.
+    entries = _section_entries(installer_source, "UninstallDelete")
+    data_path = "{app}\\data"
+    for entry in entries:
+        name = entry.get("name", "").rstrip("\\")
+        assert name != data_path, f"an [UninstallDelete] entry names the runtime data directory {data_path}"
+        assert not name.startswith(data_path + "\\"), f"an [UninstallDelete] entry deletes inside the runtime data directory {data_path}: {name}"
 
 
 def test_windows_data_dir_is_under_localappdata(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
