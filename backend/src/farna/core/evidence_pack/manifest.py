@@ -10,6 +10,7 @@ to re-derive is named here; the signature covers the manifest whole.
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -61,6 +62,7 @@ def build_manifest(
     run_ids: list[str],
     files: list[EvidenceFile],
     audit_chain: dict[str, Any],
+    truncation: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble the manifest payload that gets signed.
 
@@ -70,6 +72,11 @@ def build_manifest(
     ``run_record_file`` is added only when the pack actually carries the run
     record (FAR-2814), so a pack without one keeps its historical manifest shape
     byte-for-byte.
+
+    ``truncation`` is the descriptor stating what the exporter dropped and the
+    anchor the retained segment is verified from (FAR-3161). It is added only
+    when events were actually dropped, so an under-cap pack keeps its historical
+    manifest shape byte-for-byte.
     """
     manifest: dict[str, Any] = {
         "pack_version": EVIDENCE_PACK_VERSION,
@@ -83,4 +90,6 @@ def build_manifest(
     }
     if any(entry.path == RUN_RECORD_FILE for entry in files):
         manifest["run_record_file"] = RUN_RECORD_FILE
+    if truncation is not None:
+        manifest["truncation"] = dict(truncation)
     return manifest

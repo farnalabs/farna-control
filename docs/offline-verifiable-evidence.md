@@ -56,7 +56,9 @@ pack:
 4. A **canonical manifest** is built: pack version, organization id, exporter
    identity, creation time, run ids, the file list with per-file SHA-256 + size,
    and the chain summary. When the pack carries a run record, the manifest also
-   sets `run_record_file` to its bundle path.
+   sets `run_record_file` to its bundle path. When the exporter dropped events
+   to stay within the event cap, the manifest also carries a signed `truncation`
+   descriptor (see "Bounded exports" below).
 5. The manifest is serialized canonically (compact JSON, sorted keys,
    `ensure_ascii=False`, UTF-8) and signed with the instance's Ed25519 key.
 6. The pack is returned as a self-contained object: `pack_version`, `manifest`,
@@ -105,6 +107,58 @@ the compliance evidence index, long-term retention, cross-run chaining and
 assembled/scheduled compliance packs - remains Team-licensed under the
 `audit_evidence` entitlement, which bundles the `audit_viewer` and
 `admin_run_retention` flags, plus the `audit.manage` permission.
+
+### Bounded exports
+
+A run-scoped pack embeds at most 10,000 of the run's events. Over that cap the
+exporter keeps the **newest** events. It also keeps terminal HITL gate decisions
+(`hitl.gate_decided`) wherever they fall in the stream: pinned decisions are
+retained first, the remaining budget is filled from the newest other events, and
+the cap is never exceeded. If the pinned decisions alone exceed the cap the
+newest of them are kept and the older dropped, so a pinned decision is never
+dropped while an older pinned decision, or any unpinned event, is retained. The
+retained events stay in `(created_at, id)` order, and a `scope: "run"` chain
+re-anchors on the first retained event's recorded predecessor, so it remains
+verifiable over the retained segment.
+
+> **Dormant until FAR-3152 lands.** The `hitl.gate_decided` event type is
+> introduced by FAR-3152 (in review). Until that merges, no event carries the
+> type, so the pin is dormant and the retainer's newest-N behaviour is the live
+> part. This section describes the retention policy the retainer implements, not
+> a guarantee about event types that no code writes yet.
+
+What was dropped is stated in a signed `truncation` object on the manifest, not
+left implicit:
+
+- `dropped_end` — which end was dropped: `"oldest"` for a clean oldest-prefix
+  drop, or `"mixed"` when the retained set is not a contiguous newest suffix (a
+  pinned decision kept ahead of a dropped younger event, or more pinned
+  decisions than the cap);
+- `dropped_event_count`, `retained_event_count`, `total_event_count`;
+- `first_retained_id` and `first_retained_previous_hash` — the boundary and the
+  recorded predecessor hash the retained segment's chain walk anchors on;
+- `pinned_event_count` / `pinned_event_types` — retained terminal decisions
+  that sit outside the contiguous newest suffix, so the retained set is not a
+  clean suffix when one is kept.
+
+The verifier cross-checks the descriptor for **consistency** against the events
+file (the retained count, the first event's id and its recorded predecessor)
+and rejects one contradiction outright: a descriptor claiming an oldest-prefix
+drop (`"oldest"`) with `dropped_event_count > 0` must carry a non-null
+`first_retained_previous_hash` (a clean oldest-prefix drop necessarily dropped
+the run's genesis event, so the first retained event has a predecessor). The
+descriptor is a **signed assertion by the exporter** of what it dropped: it
+cannot be altered without breaking the manifest signature, and it cannot
+contradict the bytes the pack retains. It does **not** prove the stated loss is
+correct — `dropped_event_count`, `total_event_count` and the `pinned_*` fields
+are signed but are not independently verifiable against any external truth, so
+they state what the exporter did, not that the loss was the right one. A pack
+at or under the cap carries no `truncation` object, so its manifest is unchanged.
+
+Because truncation can now drop interior events while keeping an older pinned
+decision, a run-scoped chain's `gaps` count can reflect exporter truncation as
+well as genuinely interleaved events: dropping events that sat between two
+retained ones leaves a predecessor discontinuity the chain walk records as a gap.
 
 ## Publishing the verification key
 

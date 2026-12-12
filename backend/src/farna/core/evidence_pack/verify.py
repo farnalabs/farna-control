@@ -35,6 +35,7 @@ from farna.core.evidence_pack.canonical import canonical_json_bytes, decode_ndjs
 from farna.core.evidence_pack.chain import recompute_chain
 from farna.core.evidence_pack.manifest import sha256_hex
 from farna.core.evidence_pack.signing import key_fingerprint
+from farna.core.evidence_pack.truncation import DROPPED_END_OLDEST, DROPPED_END_VALUES
 
 __all__ = [
     "OUTCOME_NOT_VERIFIED",
@@ -75,6 +76,20 @@ _CHAIN_FIELDS = (
     "truncated",
     "scope",
     "gaps",
+)
+
+#: Fields the signed truncation descriptor must carry (FAR-3161). A pack whose
+#: audit chain claims truncation must state what was dropped and the anchor the
+#: retained segment is verified from — a truncated pack cannot be signed as if
+#: nothing was lost.
+_TRUNCATION_REQUIRED_FIELDS = (
+    "dropped_end",
+    "dropped_event_count",
+    "retained_event_count",
+    "total_event_count",
+    "first_retained_id",
+    "first_retained_previous_hash",
+    "pinned_event_count",
 )
 
 
@@ -271,10 +286,86 @@ def _validate_manifest(manifest: Mapping[str, Any]) -> list[str]:
     if isinstance(chain, Mapping):
         required_chain_fields = tuple(field for field in _CHAIN_FIELDS if field not in {"scope", "gaps"})
         errors.extend(f"manifest audit_chain is missing {field!r}" for field in required_chain_fields if field not in chain)
+    errors.extend(_truncation_errors(manifest))
     entries = manifest.get("files")
     if isinstance(entries, list):
         errors.extend(_file_entry_errors(entries))
         errors.extend(_run_record_pointer_errors(manifest.get("run_record_file"), entries))
+    return errors
+
+
+def _declares_truncated(chain: Any) -> bool:
+    """Whether a manifest ``audit_chain`` strictly declares truncation.
+
+    One predicate is used everywhere a truncation is inferred, so a truthy
+    non-``True`` value cannot satisfy one site (``bool(...)``) while failing the
+    other (``is True``) and slip past the descriptor requirement.
+    """
+    return isinstance(chain, Mapping) and chain.get("truncated") is True
+
+
+def _truncation_errors(manifest: Mapping[str, Any]) -> list[str]:
+    """Validate the optional truncation descriptor against the chain claim.
+
+    A truncated chain MUST carry the descriptor (FAR-3161): silently dropping
+    events without saying so is exactly what this rules out. A descriptor on a
+    non-truncated chain is the reverse inconsistency and is rejected too.
+    """
+    chain = manifest.get("audit_chain")
+    truncated = _declares_truncated(chain)
+    truncation = manifest.get("truncation")
+    if truncation is None:
+        if truncated:
+            return ["manifest declares a truncated audit chain but carries no 'truncation' descriptor"]
+        return []
+    if not isinstance(truncation, Mapping):
+        return ["manifest 'truncation' must be an object"]
+    if not truncated:
+        return ["manifest carries a 'truncation' descriptor but its audit chain is not truncated"]
+    errors = [f"manifest 'truncation' is missing {field!r}" for field in _TRUNCATION_REQUIRED_FIELDS if field not in truncation]
+    if errors:
+        return errors
+    return _truncation_value_errors(truncation)
+
+
+def _as_count(value: Any) -> int | None:
+    """*value* as a non-negative integer, or ``None`` when it is not one."""
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
+
+
+def _truncation_value_errors(truncation: Mapping[str, Any]) -> list[str]:
+    """Value-check a truncation descriptor whose required fields are present."""
+    errors: list[str] = []
+    if truncation.get("dropped_end") not in DROPPED_END_VALUES:
+        errors.append("manifest 'truncation.dropped_end' must be 'oldest' or 'mixed'")
+    dropped = _as_count(truncation.get("dropped_event_count"))
+    retained = _as_count(truncation.get("retained_event_count"))
+    total = _as_count(truncation.get("total_event_count"))
+    pinned = _as_count(truncation.get("pinned_event_count"))
+    if dropped is None or retained is None or total is None or pinned is None:
+        errors.append("manifest 'truncation' counts must be non-negative integers")
+        return errors
+    if dropped < 1:
+        errors.append("manifest 'truncation.dropped_event_count' must be at least 1")
+    if retained < 1:
+        errors.append("manifest 'truncation.retained_event_count' must be at least 1")
+    if dropped + retained != total:
+        errors.append("manifest 'truncation' counts do not reconcile")
+    if pinned > retained:
+        errors.append("manifest 'truncation.pinned_event_count' exceeds the retained event count")
+    if not isinstance(truncation.get("first_retained_id"), str):
+        errors.append("manifest 'truncation.first_retained_id' must name the first retained event")
+    anchor = truncation.get("first_retained_previous_hash")
+    if anchor is not None and not isinstance(anchor, str):
+        errors.append("manifest 'truncation.first_retained_previous_hash' must be a string or null")
+    if dropped >= 1 and truncation.get("dropped_end") == DROPPED_END_OLDEST and anchor is None:
+        # A clean oldest-prefix drop necessarily dropped the run's genesis event,
+        # so the first retained event must have a recorded predecessor. A null
+        # anchor here means the pack kept the genesis event and dropped NEWER
+        # events, which is a mixed drop and cannot be labelled "oldest".
+        errors.append("manifest 'truncation' claims an oldest-prefix drop but retains an event with no recorded predecessor")
     return errors
 
 
@@ -427,14 +518,48 @@ def _check_chain(manifest: Mapping[str, Any], files: Mapping[str, Any], errors: 
     recomputed = recompute_chain(
         events,
         str(manifest.get("organisation_id")),
-        truncated=bool(chain.get("truncated")),
+        truncated=_declares_truncated(chain),
         scope=scope if isinstance(scope, str) else "org",
     )
     mismatches = [field for field in _CHAIN_FIELDS if recomputed.get(field) != signed_chain.get(field)]
     if mismatches:
         errors.append("re-derived audit chain disagrees with the signed manifest on: " + ", ".join(mismatches))
         return _CheckOutcome(ok=False, tampered=True, unavailable=False)
+    anchor_errors = _truncation_anchor_errors(manifest, events)
+    if anchor_errors:
+        errors.extend(anchor_errors)
+        return _CheckOutcome(ok=False, tampered=True, unavailable=False)
     return _CheckOutcome(ok=True, tampered=False, unavailable=False)
+
+
+def _truncation_anchor_errors(manifest: Mapping[str, Any], events: list[dict[str, Any]]) -> list[str]:
+    """Cross-check the signed truncation descriptor for CONSISTENCY with the events.
+
+    The descriptor is signed, so it cannot be altered without breaking the
+    signature; this check proves it AGREES with the events file the pack actually
+    carries — the retained count, the first event's id and the predecessor hash
+    the run-scoped walk re-anchors on. It is a consistency check, not a proof
+    that the stated loss is correct: ``dropped_event_count``,
+    ``total_event_count`` and the ``pinned_*`` fields are the exporter's signed
+    assertion and are not verified against any external truth. A descriptor that
+    contradicts the bytes it travels with fails, rather than passing because
+    verification was weakened.
+    """
+    truncation = manifest.get("truncation")
+    if not isinstance(truncation, Mapping):
+        return []
+    errors: list[str] = []
+    if truncation.get("retained_event_count") != len(events):
+        errors.append("manifest 'truncation.retained_event_count' does not match the events file")
+    # An empty retained set cannot carry a valid descriptor (retained_event_count
+    # is at least 1), so the sentinel only keeps this check total for a hostile
+    # artefact while the shape check above already reports the empty count.
+    first: Mapping[str, Any] = events[0] if events else {}
+    if first.get("id") != truncation.get("first_retained_id"):
+        errors.append("manifest 'truncation.first_retained_id' does not name the first exported event")
+    if first.get("previous_hash") != truncation.get("first_retained_previous_hash"):
+        errors.append("manifest 'truncation.first_retained_previous_hash' does not match the first exported event's predecessor")
+    return errors
 
 
 def check_embedded_key(pack: Mapping[str, Any], public_key_pem: str, errors: list[str]) -> None:
