@@ -257,6 +257,20 @@ repos:
         language: system
         files: ^frontend/src/(locales/.*\.js|views/.*\.vue|components/.*\.vue)$
         pass_filenames: false
+      # FAR-3191: forbids NEW bracketed Linear ticket ids (e.g. "(FAR-1234)") in
+      # production comments/docstrings, so the pattern the FAR-3189 sweep removes
+      # cannot re-accumulate. A shrink-only baseline ratchet
+      # (backend/tests/architecture/ticket_id_comment_baseline.txt) freezes the
+      # current set; only a NEW (file, ticket-id) pair fails. Scope is
+      # backend/src + frontend/src production files (tests/migrations excluded);
+      # ADR references carry no FAR-\\d+ token and are never flagged.
+      - id: check-ticket-id-comments
+        name: forbid new bracketed ticket ids in production comments
+        entry: uv run --project backend --no-sync --frozen python scripts/run_check_ticket_id_comments.py
+        language: system
+        files: ^(backend/src/|frontend/src/|scripts/run_check_ticket_id_comments\.py|backend/tests/architecture/ticket_id_comment_baseline\.txt)
+        pass_filenames: false
+        stages: [pre-commit]
       - id: validate-pipeline-configs
         name: validate pipeline configs (agent_prompt, timeout_seconds, template_id)
         entry: uv run --directory backend --no-sync --frozen python ../scripts/validate_pipeline_configs.py
