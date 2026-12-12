@@ -25,11 +25,11 @@ FAR-3190 adds the bounded pending re-drive (``record_pending_expiry_evidence``):
 an event lost to a transient failure in one tick is picked up and recorded
 exactly once by a later tick, a fully recorded gate is never touched, only the
 recorder whose marker is NULL is called (no no-op UPDATE on an already-set
-marker), a non-positive limit short-circuits, the query keeps only terminal
-expiry gates that still owe evidence (org-scoped, oldest-first, bounded), every
-event the re-drive writes carries a backfill marker (absent on the normal path),
-and the partial index predicate is pinned to the query's claim-side predicate so
-they cannot drift.
+marker), a non-positive limit short-circuits, an empty selection is a quiet
+no-op, the query keeps only terminal expiry gates that still owe evidence
+(org-scoped, oldest-first, bounded), every event the re-drive writes carries a
+backfill marker (absent on the normal path), and the partial index predicate is
+pinned to the query's claim-side predicate so they cannot drift.
 """
 
 from __future__ import annotations
@@ -612,6 +612,27 @@ async def test_redrive_calls_only_the_missing_recorder() -> None:
     assert gate_recorded == 0
     assert len(_calls_for(gate_append, EXPIRY_EVENT_TYPE)) == 1
     assert not _calls_for(gate_append, RUN_EVIDENCE_EVENT_TYPE)
+
+
+async def test_redrive_with_no_pending_gates_returns_zero_and_logs_nothing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The empty-selection arm: no pending gates -> return 0, no log, nothing written.
+
+    This is the ``if gates:`` FALSE arc. Every other re-drive test returns a
+    non-empty selection (or returns before the query on ``limit <= 0`` / a read
+    failure), so this pins the "nothing to do" path separately: the loop body
+    never runs, nothing is appended, and the quiet-tick log line is skipped.
+    """
+    factory = _factory([], gate_claims=[], run_claims=[])
+    append = AsyncMock(return_value=MagicMock())
+
+    with _patches(append), caplog.at_level(logging.INFO):
+        recorded = await record_pending_expiry_evidence(factory, _ORG)
+
+    assert recorded == 0
+    append.assert_not_awaited()
+    assert not any("cron_helpers.review_expiry_redrive" in record.message for record in caplog.records)
 
 
 async def test_redrive_never_executes_the_gate_update_when_its_marker_is_set() -> None:
