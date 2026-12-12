@@ -540,3 +540,69 @@ class TestScimNeverWritesGlobalActive:
             await scim_create_user(mock_session, org_id=_ORG_ID, email="scim-user@example.com", display_name="SCIM User", active=True)
         assert banned.active is False
         assert membership.deactivated_at is None
+
+
+class TestScimAgainstARealSession:
+    """A REAL session (SQLite) proves the account row keeps its global state.
+
+    The Postgres-only deactivation path (``deactivate_break_glass``) cannot run
+    on SQLite, so the create/update arms are exercised here and the DELETE /
+    PUT/PATCH-active=false arms are covered by the mock tests above plus the
+    real-Postgres integration suite (deferred in this worktree).
+    """
+
+    @pytest.fixture
+    async def real_session(self, tmp_path: Any):
+        from sqlalchemy import ARRAY
+        from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+        import farna.db.models  # noqa: F401 - registers the metadata
+        from farna.db.models.base import Base
+
+        engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'scim-crud.db'}")
+        tables = [t for t in Base.metadata.sorted_tables if not any(isinstance(c.type, ARRAY) for c in t.columns)]
+        async with engine.begin() as conn:
+            await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=tables))
+        async with AsyncSession(engine) as session:
+            yield session
+        await engine.dispose()
+
+    async def test_create_and_update_leave_a_banned_account_inactive(self, real_session: AsyncSession) -> None:
+        from farna.db.crud.org_membership import create_membership
+        from farna.db.crud.scim import scim_create_user, scim_update_user
+        from farna.db.models.account import Account
+        from farna.db.models.organisation import Organisation
+
+        org_id = uuid.uuid4()
+        banned_id = uuid.uuid4()
+        band = Organisation(id=org_id, name="SCIM Org", slug="scim-org")
+        # Set the boolean flag explicitly: SQLite renders the model's string
+        # server_default as text, which a Boolean read coerces to True. In
+        # PostgreSQL the server default is a real boolean FALSE.
+        banned = Account(id=banned_id, email="banned@example.com", display_name="Banned", active=False, is_break_glass=False)
+        real_session.add_all([band, banned])
+        await real_session.flush()
+        await create_membership(real_session, account_id=banned_id, org_id=org_id)
+        await real_session.flush()
+
+        await scim_create_user(
+            real_session,
+            org_id=org_id,
+            email="banned@example.com",
+            display_name="Banned",
+            active=True,
+        )
+        await real_session.refresh(banned)
+        assert banned.active is False
+
+        await scim_update_user(
+            real_session,
+            banned,
+            org_id=org_id,
+            email="banned@example.com",
+            display_name="Renamed",
+            active=True,
+        )
+        await real_session.refresh(banned)
+        assert banned.active is False
+        assert banned.display_name == "Renamed"
