@@ -411,7 +411,6 @@
     "post /api/v1/composite-templates/{template_id}/publish",
     "post /api/v1/composite-templates/{template_id}/restore",
     "post /api/v1/connectors",
-    "post /api/v1/deployment/drain",
     "post /api/v1/determination/compare",
     "post /api/v1/determination/draft",
     "post /api/v1/determination/rerun",
