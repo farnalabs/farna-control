@@ -1302,7 +1302,7 @@ function openOverrideDialog() {
 async function submitOverride() {
   const runId = route.params.id as string
   if (!runId || overrideSubmitting.value) return
-  let inputData: unknown
+  let inputData: Record<string, unknown> = {}
   try {
     inputData = JSON.parse(overrideInput.value || '{}')
   } catch {
@@ -1317,7 +1317,7 @@ async function submitOverride() {
   try {
     const { data, error: err } = await api.POST('/api/v1/runs/{run_id}/guardrail-override', {
       params: { path: { run_id: runId } },
-      body: { input_data: inputData } as any,
+      body: { input_data: inputData },
     })
     if (err) {
       const status = (err as Record<string, unknown>)?.status
@@ -2423,7 +2423,7 @@ async function fetchHitlReviews(runId: string) {
       params: { path: { run_id: runId } },
     })
     if (data) {
-      pendingReviews.value = ((data as any).reviews || []) as components['schemas']['ReviewResponse'][]
+      pendingReviews.value = data.reviews ?? []
     }
   } catch (e: unknown) {
     console.warn('Failed to load pending HITL gates', e)

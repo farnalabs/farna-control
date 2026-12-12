@@ -549,6 +549,11 @@ import { shortId } from '../utils/format'
 import Select from '../components/shared/AppSelect.vue'
 import TableSkeleton from '../components/shared/TableSkeleton.vue'
 import { useCurrentUser } from '../composables/useCurrentUser'
+import type { paths } from '../lib/api/schema'
+
+type AuditListQuery = paths['/api/v1/admin/audit']['get']['parameters']['query']
+type SystemAuditQuery = paths['/api/v1/admin/system-audit']['get']['parameters']['query']
+type AuditExportQuery = paths['/api/v1/admin/audit/export']['get']['parameters']['query']
 
 const { t } = useI18n()
 
@@ -665,7 +670,7 @@ const filterTargetType = ref('__all__')
 
 const { data: auditData, loading, error, load: loadEvents } = useDataFetch(
   async () => {
-    const res = await api.GET('/api/v1/admin/audit', { params: { query: buildQuery() as any } })
+    const res = await api.GET('/api/v1/admin/audit', { params: { query: buildQuery() } })
     nextCursor.value = (res.data as unknown as AuditPage | null)?.next_cursor ?? null
     return res
   },
@@ -770,8 +775,8 @@ function toggleExpand(id: string) {
   expandedEvent.value = events.value.find(e => e.id === id) ?? null
 }
 
-function buildQuery() {
-  const q: Record<string, unknown> = { limit: 50 }
+function buildQuery(): AuditListQuery {
+  const q: AuditListQuery = { limit: 50 }
   if (cursor.value) q.cursor = cursor.value
   if (filterEventType.value) q.event_type = filterEventType.value
   if (filterActor.value) q.user_id = filterActor.value
@@ -819,8 +824,8 @@ function resetFilters() {
   void loadEvents()
 }
 
-function buildSystemQuery() {
-  const q: Record<string, unknown> = { page: systemPage.value, page_size: SYSTEM_PAGE_SIZE }
+function buildSystemQuery(): SystemAuditQuery {
+  const q: SystemAuditQuery = { page: systemPage.value, page_size: SYSTEM_PAGE_SIZE }
   if (systemFilterEventType.value) q.event_type = systemFilterEventType.value
   if (systemFilterOrgId.value) q.org_id = systemFilterOrgId.value
   if (systemFilterDateFrom.value) q.from_date = systemFilterDateFrom.value
@@ -833,7 +838,7 @@ async function loadSystemEvents() {
   systemError.value = null
   try {
     const { data, error: err } = await api.GET('/api/v1/admin/system-audit', {
-      params: { query: buildSystemQuery() as any },
+      params: { query: buildSystemQuery() },
     })
     if (err) {
       systemError.value = formatError(err)
@@ -935,7 +940,7 @@ async function fetchAllExportEvents(format: 'csv' | 'jsonl'): Promise<AuditEvent
           entity_type: filterTargetType.value !== '__all__' ? filterTargetType.value : undefined,
           from_date: filterDateFrom.value || undefined,
           to_date: filterDateTo.value || undefined,
-        } as any,
+        } satisfies AuditExportQuery,
       },
     })
     if (err) {
