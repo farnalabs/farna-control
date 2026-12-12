@@ -693,6 +693,14 @@ run_pre_upgrade_dump() {
   else
     die "cannot run the pre-upgrade pg_dump: the installed bundle predates the launcher upgrade helper (looked for backend/src/farna/launcher/upgrade.py)"
   fi
+  # Run the helper inside the OLD bundle's OWN environment: its import chain
+  # reaches third-party packages that live there, not beside backend/src. With
+  # only backend/src on PYTHONPATH the helper died importing cryptography, after
+  # the harmless "predates --target-bundle" warning and before any dump
+  # (FAR-3179). Prefer the bundle's venv interpreter; extend PYTHONPATH below.
+  if [[ -x "${old_root}/backend/.venv/bin/python3" ]]; then
+    py="${old_root}/backend/.venv/bin/python3"
+  fi
   [[ -x "${py}" ]] || die "cannot run the pre-upgrade pg_dump: no bundled runtime at ${py} (no prior native install to upgrade — remove the populated data dir or ignore)"
   info "Pre-upgrade pg_dump (enforced by FAR-672) — the bundled stack must be running..."
   # The helper runs from the OLD installation, so if it understands
@@ -711,13 +719,27 @@ run_pre_upgrade_dump() {
   local FARNA_CONTROL_BUNDLED_BIN_DIR
   FARNA_CONTROL_BUNDLED_BIN_DIR="${old_root}/pg/bin"
   export FARNA_CONTROL_BUNDLED_BIN_DIR
-  if PYTHONPATH="${old_root}/backend/src${PYTHONPATH:+:${PYTHONPATH}}" \
+  # The old bundle's src tree alone is not an environment: its third-party
+  # dependencies sit in its venv (Linux/macOS) or its bundled Python (Windows).
+  # Include every site-packages the old bundle actually has, then any inherited
+  # PYTHONPATH, so both invocations below resolve the helper's imports.
+  local helper_pythonpath="${old_root}/backend/src"
+  local site_dir
+  for site_dir in "${old_root}/backend/.venv/lib/python"*/site-packages \
+      "${old_root}/runtime/python/Lib/site-packages"; do
+    [[ -d "${site_dir}" ]] || continue
+    helper_pythonpath="${helper_pythonpath}:${site_dir}"
+  done
+  if [[ -n "${PYTHONPATH:-}" ]]; then
+    helper_pythonpath="${helper_pythonpath}:${PYTHONPATH}"
+  fi
+  if PYTHONPATH="${helper_pythonpath}" \
       "${py}" -m "${module}" --help 2>/dev/null | grep -q -- "--target-bundle"; then
     dump_args+=(--target-bundle "${bundle_dir}")
   else
     info "WARNING: the installed upgrade helper predates --target-bundle; taking a plain --data-dir dump (it cannot detect whether the new bundle migrates, so a snapshot is always taken)."
   fi
-  if snapshot_path="$(PYTHONPATH="${old_root}/backend/src${PYTHONPATH:+:${PYTHONPATH}}" \
+  if snapshot_path="$(PYTHONPATH="${helper_pythonpath}" \
       "${py}" -m "${module}" "${dump_args[@]}")"; then
     :
   else
