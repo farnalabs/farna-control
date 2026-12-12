@@ -9767,6 +9767,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/update-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Update Check Status */
+        get: operations["get_update_check_status_api_v1_admin_update_check_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/update-check/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set Update Check Config */
+        put: operations["set_update_check_config_api_v1_admin_update_check_config_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/update-check/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run Update Check */
+        post: operations["run_update_check_api_v1_admin_update_check_run_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/update-check/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Import Update Check Manifest */
+        post: operations["import_update_check_manifest_api_v1_admin_update_check_import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/notifications/in-app/dashboard": {
         parameters: {
             query?: never;
@@ -11994,6 +12062,21 @@ export interface components {
             /** Expected Updated At */
             expected_updated_at?: string | null;
         };
+        /** AdvisoryPayload */
+        AdvisoryPayload: {
+            /** Identifier */
+            identifier: string;
+            /** Severity */
+            severity: string;
+            /** Fixed In */
+            fixed_in: string;
+            /** Summary */
+            summary: string;
+            /** Url */
+            url: string;
+            /** Affected */
+            affected: boolean;
+        };
         /** AgentBindingListResponse */
         AgentBindingListResponse: {
             /** Items */
@@ -13141,6 +13224,26 @@ export interface components {
         BindingsReplaceRequest: {
             /** Bindings */
             bindings: components["schemas"]["BindingSpec"][];
+        };
+        /** Body_import_update_check_manifest_api_v1_admin_update_check_import_post */
+        Body_import_update_check_manifest_api_v1_admin_update_check_import_post: {
+            /**
+             * Manifest
+             * Format: binary
+             * @description The signed RELEASE_MANIFEST.json bytes
+             */
+            manifest: string;
+            /**
+             * Signature
+             * Format: binary
+             * @description The RELEASE_MANIFEST.json.sig JSON
+             */
+            signature: string;
+            /**
+             * Artifacts
+             * @description Optional artifact files named by the manifest
+             */
+            artifacts?: string[] | null;
         };
         /** Body_upload_zip_and_analyse_endpoint_api_v1_libraries_import_upload_zip_post */
         Body_upload_zip_and_analyse_endpoint_api_v1_libraries_import_upload_zip_post: {
@@ -24790,6 +24893,62 @@ export interface components {
             confidence: "high" | "medium" | "low" | "unknown";
             /** Evidence Refs */
             evidence_refs?: components["schemas"]["EvidenceReference"][];
+        };
+        /** UpdateCheckConfigPayload */
+        UpdateCheckConfigPayload: {
+            /** Enabled */
+            enabled: boolean;
+            /**
+             * Feed Url
+             * @default
+             */
+            feed_url: string;
+            /**
+             * Interval Seconds
+             * @default 86400
+             */
+            interval_seconds: number;
+        };
+        /** UpdateCheckStatusPayload */
+        UpdateCheckStatusPayload: {
+            /** Running Version */
+            running_version: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Feed Url */
+            feed_url: string;
+            /** Interval Seconds */
+            interval_seconds: number;
+            /** Last Check At */
+            last_check_at: string | null;
+            /**
+             * Last Check Result
+             * @enum {string}
+             */
+            last_check_result: "ok" | "failed" | "never";
+            /** Last Check Error */
+            last_check_error: string | null;
+            /** Latest Version */
+            latest_version: string | null;
+            /** Update Available */
+            update_available: boolean | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "disabled" | "unknown" | "up_to_date" | "update_available";
+            /** Message */
+            message: string;
+            /** Channel */
+            channel?: string | null;
+            /** Minimum Upgrade From */
+            minimum_upgrade_from?: string | null;
+            /** Release Date */
+            release_date?: string | null;
+            /** Notes Url */
+            notes_url?: string | null;
+            /** Advisories */
+            advisories?: components["schemas"]["AdvisoryPayload"][];
         };
         /** UpdateCostControlsRequest */
         UpdateCostControlsRequest: {
@@ -46496,6 +46655,173 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ProblemDetail"];
                 };
+            };
+        };
+    };
+    get_update_check_status_api_v1_admin_update_check_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateCheckStatusPayload"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    set_update_check_config_api_v1_admin_update_check_config_put: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateCheckConfigPayload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateCheckStatusPayload"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    run_update_check_api_v1_admin_update_check_run_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateCheckStatusPayload"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    import_update_check_manifest_api_v1_admin_update_check_import_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_import_update_check_manifest_api_v1_admin_update_check_import_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateCheckStatusPayload"];
+                };
+            };
+            /** @description The manifest or an artifact failed verification */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
