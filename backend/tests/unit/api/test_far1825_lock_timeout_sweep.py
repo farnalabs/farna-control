@@ -122,7 +122,7 @@ _ROW_LOCK_FILES: frozenset[str] = frozenset(
         "core/lifecycle_map/service.py",
         "core/mcp_setup_handoff/__init__.py",
         "core/pipeline_engine/classify.py",
-        "core/pipeline_engine/node_runner.py",
+        "core/pipeline_engine/node_markers.py",
         "core/pipeline_engine/recovery.py",
         "core/reports/scheduler.py",
         "core/secrets_backend/fernet.py",
