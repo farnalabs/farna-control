@@ -7,10 +7,15 @@ this package stubs them. ``tests/unit/api/conftest.py`` supplies the settings
 env and monkeypatches ``_verify_identity`` so no test here opens a socket.
 """
 
+import ast
 import asyncio
+import re
+import tokenize
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from datetime import UTC, datetime
+from io import StringIO
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -746,3 +751,35 @@ def test_system_payload_does_not_fabricate_a_principal_kind() -> None:
     payload = audit_coverage._system_payload(_bare_request(), "success", "unauthenticated")
     assert "principal_kind" not in payload
     assert payload["actor"] == "system"
+
+
+_AUDIT_COVERAGE_SOURCE = Path(__file__).resolve().parents[3] / "src" / "farna" / "core" / "audit_coverage.py"
+_TICKET_ID_RE = re.compile(r"\bFAR-\d+\b")
+
+
+def _audit_coverage_comment_text() -> list[str]:
+    source = _AUDIT_COVERAGE_SOURCE.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    texts: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            doc = ast.get_docstring(node, clean=False)
+            if doc:
+                texts.append(doc)
+    for token in tokenize.generate_tokens(StringIO(source).readline):
+        if token.type == tokenize.COMMENT:
+            texts.append(token.string)
+    return texts
+
+
+def test_audit_coverage_comments_carry_no_bracketed_ticket_ids() -> None:
+    """The runtime module's comments name rationale, not historical ticket ids.
+
+    FAR-3189 stripped the ``(FAR-<n>)`` narration from ``farna.core.audit_coverage``
+    while keeping the load-bearing rationale (ADR references, fail-open/closed
+    policy, principal-resolution layering, honest-provenance invariants). This guard
+    fails if a bracketed ticket id creeps back into that module's comments or
+    docstrings; a tree-wide lint is out of scope, so it pins this one module only.
+    """
+    offenders = [text for text in _audit_coverage_comment_text() if _TICKET_ID_RE.search(text)]
+    assert offenders == [], f"audit_coverage comments/docstrings must not carry ticket ids: {offenders}"
