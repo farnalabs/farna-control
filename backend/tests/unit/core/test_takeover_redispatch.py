@@ -140,6 +140,22 @@ class TestNudgeEnqueue:
         ):
             assert await tr.nudge_dispatcher_reconcile(source="runs-worker-start") is None
 
+    @pytest.mark.asyncio
+    async def test_cancellation_propagates_instead_of_being_swallowed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A cancelled caller must observe CancelledError, not a clean None."""
+        import asyncio
+
+        _patch_env(monkeypatch)
+        redis_cls, _redis_client, queue = _nudge_doubles()
+        queue.enqueue.side_effect = asyncio.CancelledError()
+        with (
+            patch.object(tr, "get_settings", return_value=_settings()),
+            patch.object(tr, "AsyncRedis", redis_cls),
+            patch.object(tr, "RedisQueue", MagicMock(return_value=queue)),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await tr.nudge_dispatcher_reconcile(source="runs-worker-start")
+
     def test_bucket_key_coalesces_within_a_window_and_moves_between_windows(self) -> None:
         first = tr._nudge_key(now_seconds=0.0)
         same_bucket = tr._nudge_key(now_seconds=tr.NUDGE_BUCKET_SECONDS - 0.1)
@@ -248,7 +264,19 @@ class TestReconcileLease:
     async def test_release_failure_never_raises(self) -> None:
         redis_client = AsyncMock()
         redis_client.eval.side_effect = RuntimeError("redis down")
+        # The call returns normally (no exception escapes) AND it actually
+        # attempted the compare-and-delete — the TTL is the backstop.
         await ch.release_dispatcher_reconcile_lease(redis_client, "tok")
+        assert redis_client.eval.await_args.args[3] == "tok"
+
+    @pytest.mark.asyncio
+    async def test_release_cancellation_propagates(self) -> None:
+        import asyncio
+
+        redis_client = AsyncMock()
+        redis_client.eval.side_effect = asyncio.CancelledError()
+        with pytest.raises(asyncio.CancelledError):
+            await ch.release_dispatcher_reconcile_lease(redis_client, "tok")
 
 
 class TestReconcileSingleFlight:
