@@ -1,0 +1,126 @@
+"""Unit coverage for the upgrade-stop policy (FAR-3138).
+
+The record generator and the preflight share this policy; these tests pin each
+kind mapping and the annotation-only exclusion directly.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from farna.migration_gate import stops
+from farna.migration_gate.model import Violation
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+VERSIONS = REPO_ROOT / "backend" / "src" / "farna" / "db" / "migrations" / "versions"
+
+
+def _violation(operation: str, detail: str = "", lineno: int = 1) -> Violation:
+    return Violation(path="m.py", revision="r", operation=operation, detail=detail, remedy="x", lineno=lineno)
+
+
+@pytest.mark.parametrize(
+    ("token", "expected"),
+    [
+        ("DROP TABLE t", "drop-table"),
+        ("DROP INDEX ix", "drop-index"),
+        ("DROP CONSTRAINT c", "drop-constraint"),
+        ("DROP POLICY p", "drop-policy"),
+        ("RENAME TO x", "rename"),
+        ("SET NOT NULL", "set-not-null"),
+        ("ALTER COLUMN t TYPE int", "column-type-change"),
+        ("TRUNCATE t", "truncate"),
+        ("CREATE OR REPLACE VIEW v", "replace-object"),
+        ("DROP SEQUENCE s", "drop-object"),
+        ("SOMETHING ELSE", "sql-contraction"),
+    ],
+    ids=["drop-table", "drop-index", "drop-constraint", "drop-policy", "rename", "set-not-null", "column-type", "truncate", "create-or-replace", "drop-other", "unknown"],
+)
+def test_kind_for_token(token: str, expected: str) -> None:
+    assert stops._kind_for_token(token, [], []) == expected
+
+
+def test_drop_constraint_with_a_recreate_is_a_replacement() -> None:
+    assert stops._kind_for_token("DROP CONSTRAINT c", ["ALTER TABLE t ADD CONSTRAINT c CHECK (x)"], []) == "constraint-replacement"
+
+
+def test_drop_constraint_operation_with_a_recreate_is_a_replacement() -> None:
+    op = SimpleNamespace(name="create_check_constraint")
+    assert stops._kind_for_operation(_violation("drop_constraint"), [], [op]) == "constraint-replacement"
+    assert stops._kind_for_operation(_violation("drop_constraint"), [], []) == "drop-constraint"
+
+
+@pytest.mark.parametrize(
+    ("detail", "expected"),
+    [
+        ("renames a column; ...", "column-rename"),
+        ("changes a column type; ...", "column-type-change"),
+        ("sets NOT NULL; ...", "set-not-null"),
+        ("alters an existing column; ...", "alter-column"),
+    ],
+)
+def test_kind_for_alter_column_operation(detail: str, expected: str) -> None:
+    assert stops._kind_for_operation(_violation("alter_column", detail), [], []) == expected
+
+
+def test_kind_for_simple_operation_and_unknown() -> None:
+    assert stops._kind_for_operation(_violation("drop_table"), [], []) == "drop-table"
+    assert stops._kind_for_operation(_violation("something_new"), [], []) == "unresolved"
+
+
+def test_ordered_kinds_follows_the_canonical_order() -> None:
+    assert stops._ordered_kinds(["rename", "drop-table", "rename"]) == ("drop-table", "rename")
+
+
+def test_has_add_constraint_and_create_policy_from_sql() -> None:
+    assert stops._has_add_constraint(["ALTER TABLE t ADD CONSTRAINT c CHECK (x)"], [])
+    assert not stops._has_add_constraint(["SELECT 1"], [])
+    assert stops._has_create_policy(["CREATE POLICY p ON t"])
+    assert not stops._has_create_policy(["SELECT 1"])
+
+
+def test_sql_texts_skips_non_sql_operations() -> None:
+    ops = [
+        SimpleNamespace(name="add_column", args=("t",), lineno=1),
+        SimpleNamespace(name="execute", args=(), lineno=2),
+        SimpleNamespace(name="execute", args=(123,), lineno=3),
+        SimpleNamespace(name="execute", args=("SELECT 1",), lineno=4),
+    ]
+    texts, by_line = stops._sql_texts(ops)
+    assert texts == ["SELECT 1"]
+    assert by_line == {4: "SELECT 1"}
+
+
+def test_kind_for_violation_excludes_annotation_only_raw_sql() -> None:
+    violation = _violation("op.execute", lineno=9)
+    assert stops._kind_for_violation(violation, [], {}, []) == "unresolved"
+    assert stops._kind_for_violation(violation, ["UPDATE t SET x = 1"], {9: "UPDATE t SET x = 1"}, []) is None
+    assert stops._kind_for_violation(violation, ["DROP TABLE t"], {9: "DROP TABLE t"}, []) == "drop-table"
+
+
+def test_kind_for_violation_maps_structured_and_unknown_operations() -> None:
+    assert stops._kind_for_violation(_violation("drop_index"), [], {}, []) == "drop-index"
+    assert stops._kind_for_violation(_violation("mystery"), [], {}, []) == "unresolved"
+
+
+def test_classify_stop_is_additive_for_a_clean_migration() -> None:
+    assert stops.classify_stop(VERSIONS / "0376_run_events.py") is None
+
+
+def test_classify_stop_reports_a_recorded_stop() -> None:
+    impact = stops.classify_stop(VERSIONS / "0375_eval_collection_pins.py")
+    assert impact is not None
+    assert "constraint" in impact.kind
+    assert impact.revision == "0375_eval_collection_pins"
+
+
+def test_classify_stop_reports_a_broken_migration_as_unresolved(tmp_path: Path) -> None:
+    broken = tmp_path / "broken.py"
+    broken.write_text("def upgrade():\n    raise RuntimeError('boom')\n", encoding="utf-8")
+    impact = stops.classify_stop(broken)
+    assert impact is not None
+    assert impact.kind == "unresolved"
+    assert impact.revision == "broken"
