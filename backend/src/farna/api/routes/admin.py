@@ -46,6 +46,7 @@ from farna.api.routes.library import _can_access_lifecycle_map_primitives
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.passwords import hash_password, validate_password_strength
+from farna.auth.permissions import PermissionDenied, assert_org_role
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
 from farna.core.eval_engine.okr import track_okr_progress
@@ -264,13 +265,40 @@ router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
 # ── Shared helpers ──────────────────────────────────────────────────────────
 
 
-def _require_admin(current_user: TenantPrincipal, action: str) -> None:
-    """Raise 403 unless the principal holds the admin role."""
-    if current_user.org_role != "admin":
+def _require_org_admin(current_user: TenantPrincipal, action: str) -> None:
+    """Raise 403 unless the principal holds the org-admin role.
+
+    Routed through the central comparator ``assert_org_role`` (the same
+    primitive ``require_permission`` uses internally) instead of a hand-rolled
+    ``org_role != "admin"`` compare, so the admin floor is declared once by the
+    auth comparator and never re-implemented per route module. This mirrors the
+    api_keys retirement (FAR-3177). The 403 detail is preserved verbatim. The
+    check is a HARD gate (``kill_switch_eligible=False``): the retired inline
+    compare was never lifted by the org authz kill switch, so neither is this.
+    """
+    try:
+        assert_org_role(current_user.org_role, "admin", _CODE_ROUTES_ADMIN, kill_switch_eligible=False)
+    except PermissionDenied:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Only admin users can {action}",
-        )
+        ) from None
+
+
+def _require_org_operator(current_user: TenantPrincipal) -> None:
+    """Raise 403 unless the principal holds at least the operator org role.
+
+    Used by the org-wide read tiles (global search, overdue HITL claims) whose
+    documented floor is admin-OR-operator. Central comparator, exact detail,
+    and a HARD gate (``kill_switch_eligible=False``) like the retired compare.
+    """
+    try:
+        assert_org_role(current_user.org_role, "operator", _CODE_ROUTES_ADMIN, kill_switch_eligible=False)
+    except PermissionDenied:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Insufficient permissions",
+        ) from None
 
 
 def _reject_active_org_deletion(
@@ -733,11 +761,7 @@ async def global_search(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> SearchResponse:
-    if current_user.org_role not in ("admin", "operator"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Insufficient permissions",
-        )
+    _require_org_operator(current_user)
 
     try:
         async with session.begin():
@@ -945,7 +969,7 @@ async def admin_create_user(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> CreateUserResponse:
-    _require_admin(current_user, "create users")
+    _require_org_admin(current_user, "create users")
     _assert_create_user_role(req)
 
     try:
@@ -1028,7 +1052,7 @@ async def admin_create_team(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> AdminCreateTeamResponse:
-    _require_admin(current_user, "create teams")
+    _require_org_admin(current_user, "create teams")
 
     try:
         async with session.begin():
@@ -1112,7 +1136,7 @@ async def admin_get_org(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> OrgProfileResponse:
-    _require_admin(current_user, "view org profile")
+    _require_org_admin(current_user, "view org profile")
 
     try:
         async with session.begin():
@@ -1155,7 +1179,7 @@ async def admin_update_org(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> OrgProfileResponse:
-    _require_admin(current_user, "update org profile")
+    _require_org_admin(current_user, "update org profile")
 
     settings_after: dict[str, object] = {}
     try:
@@ -1225,7 +1249,7 @@ async def admin_regenerate_api_key(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, str]:
-    _require_admin(current_user, "regenerate API key")
+    _require_org_admin(current_user, "regenerate API key")
 
     from farna.auth.api_key import create_api_key
 
@@ -1291,7 +1315,7 @@ async def admin_list_users(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> UserListResponse:
-    _require_admin(current_user, "list users")
+    _require_org_admin(current_user, "list users")
     validate_page(page)
 
     try:
@@ -1460,7 +1484,7 @@ async def admin_update_user(
     revocation (FAR-537). Reactivating cannot un-revoke what a prior
     deactivation revoked — revoked families/keys are re-minted by re-login.
     """
-    _require_admin(current_user, "update users")
+    _require_org_admin(current_user, "update users")
 
     if req.is_active is False and user_id == current_user.account_id:
         raise HTTPException(
@@ -1645,7 +1669,7 @@ async def admin_deactivate_user(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> UserListItem:
-    _require_admin(current_user, "deactivate users")
+    _require_org_admin(current_user, "deactivate users")
 
     if current_user.account_id == user_id:
         raise HTTPException(
@@ -1757,7 +1781,7 @@ async def admin_reactivate_user(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> UserListItem:
-    _require_admin(current_user, "reactivate users")
+    _require_org_admin(current_user, "reactivate users")
 
     try:
         async with session.begin():
@@ -1869,7 +1893,7 @@ async def admin_reset_password(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> AdminResetPasswordResponse:
-    _require_admin(current_user, "reset passwords")
+    _require_org_admin(current_user, "reset passwords")
 
     try:
         async with session.begin():
@@ -2062,7 +2086,7 @@ async def admin_invite_user(
     machine/proxy and self-hosted deployments set this once globally; deriving
     from the request's Host header would mint proxy-dependent URLs.
     """
-    _require_admin(current_user, "invite users")
+    _require_org_admin(current_user, "invite users")
 
     if req.org_role not in ("admin", "operator", "runner", "viewer"):
         raise HTTPException(
@@ -2137,7 +2161,7 @@ async def admin_list_invitations(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> InvitationListResponse:
-    _require_admin(current_user, "list invitations")
+    _require_org_admin(current_user, "list invitations")
     validate_page(page)
 
     try:
@@ -2187,7 +2211,7 @@ async def admin_revoke_invitation(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> None:
-    _require_admin(current_user, "revoke invitations")
+    _require_org_admin(current_user, "revoke invitations")
 
     try:
         async with session.begin():
@@ -2246,7 +2270,7 @@ async def admin_list_teams(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> AdminTeamListResponse:
-    _require_admin(current_user, "list teams")
+    _require_org_admin(current_user, "list teams")
     validate_page(page)
 
     try:
@@ -2352,7 +2376,7 @@ async def admin_update_team(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> AdminTeamItem:
-    _require_admin(current_user, "update teams")
+    _require_org_admin(current_user, "update teams")
 
     updates = req.model_dump(exclude_unset=True)
     updates.pop("expected_updated_at", None)
@@ -2433,7 +2457,7 @@ async def admin_reassign_all_team_resources(
     ``team_has_resources``. Idempotent: a team with no owned resources returns
     ``reassigned=0``; reassigning already-org resources succeeds.
     """
-    _require_admin(current_user, "reassign team resources")
+    _require_org_admin(current_user, "reassign team resources")
 
     try:
         async with session.begin():
@@ -2494,7 +2518,7 @@ async def admin_delete_team(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> None:
-    _require_admin(current_user, "delete teams")
+    _require_org_admin(current_user, "delete teams")
 
     try:
         async with session.begin():
@@ -2582,7 +2606,7 @@ async def admin_dashboard_summary(
     session: AsyncSession = Depends(get_db_session),
     plan: PlanContext = Depends(get_plan_context),
 ) -> dict[str, object]:
-    _require_admin(current_user, "view dashboard summary")
+    _require_org_admin(current_user, "view dashboard summary")
     from farna.api.routes.dashboard import build_dashboard_summary
 
     # FAR-2860: call the shared builder, never the route handler. The handler's
@@ -2673,7 +2697,7 @@ async def admin_billing_overview(
     session: AsyncSession = Depends(get_db_session),
     settings: Settings = Depends(get_settings),
 ) -> BillingOverviewResponse:
-    _require_admin(current_user, "view billing")
+    _require_org_admin(current_user, "view billing")
 
     try:
         async with session.begin():
@@ -3143,7 +3167,7 @@ async def eval_dashboard(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> EvalDashboardResponse:
-    _require_admin(current_user, "access the eval dashboard")
+    _require_org_admin(current_user, "access the eval dashboard")
 
     try:
         async with session.begin():
@@ -3220,7 +3244,7 @@ async def eval_regressions(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> RegressionAlertsResponse:
-    _require_admin(current_user, "access eval regressions")
+    _require_org_admin(current_user, "access eval regressions")
 
     if trend is not None and trend not in VALID_TRENDS:
         raise HTTPException(
@@ -3315,7 +3339,7 @@ async def okr_progress(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> OkrProgressResponse:
-    _require_admin(current_user, "access OKR progress")
+    _require_org_admin(current_user, "access OKR progress")
 
     try:
         async with session.begin():
@@ -3418,7 +3442,7 @@ async def admin_list_publishers(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> PublisherListResponse:
-    _require_admin(current_user, "list publishers")
+    _require_org_admin(current_user, "list publishers")
     validate_page(page)
 
     try:
@@ -3458,7 +3482,7 @@ async def admin_create_publisher(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> PublisherResponse:
-    _require_admin(current_user, "create publishers")
+    _require_org_admin(current_user, "create publishers")
 
     try:
         async with session.begin():
@@ -3552,7 +3576,7 @@ async def admin_update_publisher(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> PublisherResponse:
-    _require_admin(current_user, "update publishers")
+    _require_org_admin(current_user, "update publishers")
 
     updates: dict[str, object] = req.model_dump(exclude_unset=True)
 
@@ -3619,7 +3643,7 @@ async def admin_delete_publisher(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> None:
-    _require_admin(current_user, "delete publishers")
+    _require_org_admin(current_user, "delete publishers")
 
     try:
         async with session.begin():
@@ -3666,7 +3690,7 @@ async def admin_retention_purge_runs(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, int]:
-    _require_admin(current_user, "trigger run retention purge")
+    _require_org_admin(current_user, "trigger run retention purge")
 
     try:
         async with session.begin():
@@ -3719,7 +3743,7 @@ async def admin_manual_purge(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, int]:
-    _require_admin(current_user, "purge runs")
+    _require_org_admin(current_user, "purge runs")
 
     try:
         async with session.begin():
@@ -3785,7 +3809,7 @@ async def admin_purge_stale_runs(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> PurgeRunsResponse:
-    _require_admin(current_user, "purge stale runs")
+    _require_org_admin(current_user, "purge stale runs")
 
     cutoff = datetime.now(UTC) - timedelta(days=request.older_than_days)
     terminal_states = TERMINAL_STATUSES
@@ -3899,7 +3923,7 @@ async def admin_get_retention(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> RetentionConfigResponse:
-    _require_admin(current_user, "view retention")
+    _require_org_admin(current_user, "view retention")
     row = await _load_org_retention_setting(session, current_user.organisation_id)
     return RetentionConfigResponse(retention_days=_retention_days_from_setting(row))
 
@@ -3917,7 +3941,7 @@ async def admin_update_retention(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> RetentionConfigResponse:
-    _require_admin(current_user, "update retention")
+    _require_org_admin(current_user, "update retention")
     try:
         async with session.begin():
             await set_rls_org(session, current_user.organisation_id)
@@ -4008,8 +4032,10 @@ async def _run_admin_rls_txn(
     text). Route-specific errors should be raised from *body* as ``HTTPException``
     (e.g. a missing-org 404) so they pass through untouched.
     """
-    if current_user.org_role != "admin":
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail_admin)
+    try:
+        assert_org_role(current_user.org_role, "admin", _CODE_ROUTES_ADMIN, kill_switch_eligible=False)
+    except PermissionDenied as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail_admin) from exc
     try:
         return await body()
     except asyncio.CancelledError:
@@ -4598,8 +4624,7 @@ async def admin_get_storage(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> StorageInfoResponse:
-    if current_user.org_role != "admin":
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only admin users can view storage")
+    _require_org_admin(current_user, "view storage")
     try:
         async with session.begin():
             await set_rls_org(session, current_user.organisation_id)
@@ -4651,11 +4676,7 @@ async def admin_overdue_hitl_claims(
     session: AsyncSession = Depends(get_db_session),
 ) -> OverdueClaimsResponse:
     """List overdue HITL claims across the organisation."""
-    if current_user.org_role not in ("admin", "operator"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Insufficient permissions",
-        )
+    _require_org_operator(current_user)
 
     try:
         async with session.begin():
