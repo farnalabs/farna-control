@@ -123,7 +123,9 @@ from functools import lru_cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from farna.launcher.config_source import CONFIG_ENV_FILENAME
 from farna.launcher.entry import PGDATA_DIRNAME
+from farna.launcher.evidence_key import EVIDENCE_SIGNING_KEY_FILENAME
 from farna.launcher.listener_table import decode_proc_address, parse_lsof_listen_row, read_proc_listen_rows, run_lsof_listeners
 from farna.launcher.service import LEGACY_UNIT_FILENAME
 from farna.util import callable_label, sanitise_log_value
@@ -247,6 +249,10 @@ class DoctorProbes:
     # lowest permission bits of the secrets file (None = unknown platform /
     # absent file; Windows ACL support is deferred P3 work and returns None).
     secrets_mode: Callable[[Path], int | None] = field(default=lambda _data_dir: None)
+    # Windows owner-only DACL verdict for one credential file (FAR-3123):
+    # True = owner-only protected DACL, False = widened/inherited, None = not
+    # applicable on this platform (POSIX enforces 0600 bits) or absent file.
+    acl_owner_only: Callable[[Path], bool | None] = field(default=lambda _path: None)
     # names of launcher-hostile variables present in the inherited env.
     ambient_env_names: Callable[[], list[str]] = field(default=list)
     # the raw value of one process-environment variable (or None).
@@ -513,6 +519,48 @@ def check_secrets_permissions(data_dir: Path, _state: Any, probes: DoctorProbes)
             f"secrets.json permissions are {oct(mode)} — the launcher credentials must be owner-only: chmod 600 {secrets_path}",
         )
     return CheckResult("secrets-permissions", True, "secrets.json is 0600 owner-only")
+
+
+#: Credential-bearing files whose Windows DACL the launcher pins owner-only.
+#: Sourced from their single definitions so this check cannot drift from the
+#: filenames the launcher actually writes.
+_ACL_GUARDED_FILENAMES = (_SECRETS_FILENAME, CONFIG_ENV_FILENAME, EVIDENCE_SIGNING_KEY_FILENAME)
+
+
+def check_acl_permissions(data_dir: Path, _state: Any, probes: DoctorProbes) -> CheckResult:
+    """Check 9b — Windows owner-only DACLs on the credential-bearing files.
+
+    POSIX enforces ``0o600`` bits (check 9); Windows has no such bits, so the
+    launcher pins an owner-only, inheritance-disabled DACL on each credential
+    file and this check reads it back. A widened or inherited DACL FAILS. On
+    POSIX the probe returns ``None`` for every file (not applicable), so the
+    check is a transparent pass there and POSIX behaviour is unchanged.
+    """
+    seen_file = False
+    checked = 0
+    for name in _ACL_GUARDED_FILENAMES:
+        path = data_dir / name
+        if not path.is_file():
+            continue
+        seen_file = True
+        try:
+            verdict = probes.acl_owner_only(path)
+        except Exception as exc:
+            return CheckResult("acl-permissions", False, f"ACL probe failed for {name}: {exc}")
+        if verdict is None:
+            continue
+        if not verdict:
+            return CheckResult(
+                "acl-permissions",
+                False,
+                f"{name} has an inherited or widened Windows DACL — the launcher credentials must be owner-only; re-run the launcher to re-pin the DACL",
+            )
+        checked += 1
+    if not seen_file:
+        return CheckResult("acl-permissions", True, "no credential files (data dir not initialized)")
+    if checked == 0:
+        return CheckResult("acl-permissions", True, "owner-only ACLs are not applicable on this platform (POSIX 0600 bits are enforced)")
+    return CheckResult("acl-permissions", True, f"{checked} credential file(s) have an owner-only, non-inherited DACL")
 
 
 def check_ambient_pg_env(_data_dir: Path, _state: Any, probes: DoctorProbes) -> CheckResult:
@@ -1260,6 +1308,7 @@ _CHECKS: tuple[Callable[[Path, Any, DoctorProbes], CheckResult], ...] = (
     check_cwd_env_influence,
     check_privileges,
     check_secrets_permissions,
+    check_acl_permissions,
     check_ambient_pg_env,
     check_settings_source,
     check_cloud_sync_root,
@@ -1286,6 +1335,7 @@ _CRASH_NAMES: dict[str, str] = {
     "check_cwd_env_influence": "env-influence",
     "check_privileges": "privileges",
     "check_secrets_permissions": "secrets-permissions",
+    "check_acl_permissions": "acl-permissions",
     "check_ambient_pg_env": "ambient-pg-env",
     "check_settings_source": "settings-source",
     "check_cloud_sync_root": "cloud-sync-root",
@@ -1799,6 +1849,28 @@ def _probe_secrets_mode(root: Path) -> int | None:
     return secrets_path.stat().st_mode & 0o777
 
 
+def _probe_acl_owner_only(path: Path) -> bool | None:
+    """Windows owner-only DACL verdict for *path* (None = not applicable).
+
+    POSIX (and any non-Windows host) enforces 0600 bits instead, so this returns
+    ``None`` and the ACL check reports "not applicable". On Windows it reads the
+    DACL back through :mod:`farna.launcher.win_acl` and returns ``False`` for a
+    widened or inherited DACL (the check then fails), never raising for a
+    verdict that is the answer.
+    """
+    if sys.platform != "win32":
+        return None
+    if not path.is_file():
+        return None
+    from farna.launcher import win_acl
+
+    try:
+        win_acl.verify_owner_only(path)
+    except win_acl.WindowsAclError:
+        return False
+    return True
+
+
 def _probe_degraded_reason(data_dir: Path) -> str | None:
     from farna.launcher.supervisor import RUNTIME_FILENAME, read_degraded_reason
 
@@ -1887,6 +1959,7 @@ def default_probes(data_dir: Path, state: Any) -> DoctorProbes:
         username_of_uid=_probe_username_of_uid,
         file_owner=_probe_file_owner,
         secrets_mode=_probe_secrets_mode,
+        acl_owner_only=_probe_acl_owner_only,
         ambient_env_names=_probe_ambient_env_names,
         env_value=partial(_probe_env_value, env_snapshot),
         service_installed=lambda: False,  # FAR-674's service registry is not landed yet
