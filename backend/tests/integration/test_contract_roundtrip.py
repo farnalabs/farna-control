@@ -737,6 +737,160 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "post",
         "operation_id": "submit_manual_output_api_v1_runs__run_id__manual__review_id__submit_post",
     },
+    # FAR-3177 retired the inline admin/operator checks onto the central
+    # ``assert_org_role`` comparator. That changed every admin.py route
+    # handler, so the ratchet requires a deterministic round-trip case for
+    # each (wire shapes are unchanged; these pin the existing contract).
+    {
+        "path": "/api/v1/admin/billing/overview",
+        "method": "get",
+        "operation_id": "admin_billing_overview_api_v1_admin_billing_overview_get",
+    },
+    {
+        "path": "/api/v1/admin/dashboard/summary",
+        "method": "get",
+        "operation_id": "admin_dashboard_summary_api_v1_admin_dashboard_summary_get",
+    },
+    {
+        "path": "/api/v1/admin/evals/dashboard",
+        "method": "get",
+        "operation_id": "eval_dashboard_api_v1_admin_evals_dashboard_get",
+    },
+    {
+        "path": "/api/v1/admin/evals/okr-progress/{suite_id}",
+        "method": "get",
+        "operation_id": "okr_progress_api_v1_admin_evals_okr_progress__suite_id__get",
+    },
+    {
+        "path": "/api/v1/admin/evals/regressions",
+        "method": "get",
+        "operation_id": "eval_regressions_api_v1_admin_evals_regressions_get",
+    },
+    {
+        "path": "/api/v1/admin/hitl/overdue",
+        "method": "get",
+        "operation_id": "admin_overdue_hitl_claims_api_v1_admin_hitl_overdue_get",
+    },
+    {
+        "path": "/api/v1/admin/org",
+        "method": "get",
+        "operation_id": "admin_get_org_api_v1_admin_org_get",
+    },
+    {
+        "path": "/api/v1/admin/publishers",
+        "method": "get",
+        "operation_id": "admin_list_publishers_api_v1_admin_publishers_get",
+    },
+    {
+        "path": "/api/v1/admin/runs/retention",
+        "method": "get",
+        "operation_id": "admin_get_retention_api_v1_admin_runs_retention_get",
+    },
+    {
+        "path": "/api/v1/admin/runs/storage",
+        "method": "get",
+        "operation_id": "admin_get_storage_api_v1_admin_runs_storage_get",
+    },
+    {
+        "path": "/api/v1/admin/teams",
+        "method": "get",
+        "operation_id": "admin_list_teams_api_v1_admin_teams_get",
+    },
+    {
+        "path": "/api/v1/admin/users",
+        "method": "get",
+        "operation_id": "admin_list_users_api_v1_admin_users_get",
+    },
+    {
+        "path": "/api/v1/admin/users/invitations",
+        "method": "get",
+        "operation_id": "admin_list_invitations_api_v1_admin_users_invitations_get",
+    },
+    {
+        "path": "/api/v1/admin/org/regenerate-api-key",
+        "method": "post",
+        "operation_id": "admin_regenerate_api_key_api_v1_admin_org_regenerate_api_key_post",
+    },
+    {
+        "path": "/api/v1/admin/publishers",
+        "method": "post",
+        "operation_id": "admin_create_publisher_api_v1_admin_publishers_post",
+    },
+    {
+        "path": "/api/v1/admin/purge",
+        "method": "post",
+        "operation_id": "admin_manual_purge_api_v1_admin_purge_post",
+    },
+    {
+        "path": "/api/v1/admin/purge/runs",
+        "method": "post",
+        "operation_id": "admin_retention_purge_runs_api_v1_admin_purge_runs_post",
+    },
+    {
+        "path": "/api/v1/admin/runs/purge",
+        "method": "post",
+        "operation_id": "admin_purge_stale_runs_api_v1_admin_runs_purge_post",
+    },
+    {
+        "path": "/api/v1/admin/teams",
+        "method": "post",
+        "operation_id": "admin_create_team_api_v1_admin_teams_post",
+    },
+    {
+        "path": "/api/v1/admin/teams/{team_id}/reassign-all",
+        "method": "post",
+        "operation_id": "admin_reassign_all_team_resources_api_v1_admin_teams__team_id__reassign_all_post",
+    },
+    {
+        "path": "/api/v1/admin/users",
+        "method": "post",
+        "operation_id": "admin_create_user_api_v1_admin_users_post",
+    },
+    {
+        "path": "/api/v1/admin/users/invite",
+        "method": "post",
+        "operation_id": "admin_invite_user_api_v1_admin_users_invite_post",
+    },
+    {
+        "path": "/api/v1/admin/users/{user_id}/deactivate",
+        "method": "post",
+        "operation_id": "admin_deactivate_user_api_v1_admin_users__user_id__deactivate_post",
+    },
+    {
+        "path": "/api/v1/admin/users/{user_id}/reactivate",
+        "method": "post",
+        "operation_id": "admin_reactivate_user_api_v1_admin_users__user_id__reactivate_post",
+    },
+    {
+        "path": "/api/v1/admin/users/{user_id}/reset-password",
+        "method": "post",
+        "operation_id": "admin_reset_password_api_v1_admin_users__user_id__reset_password_post",
+    },
+    {
+        "path": "/api/v1/admin/org",
+        "method": "put",
+        "operation_id": "admin_update_org_api_v1_admin_org_put",
+    },
+    {
+        "path": "/api/v1/admin/publishers/{publisher_id}",
+        "method": "put",
+        "operation_id": "admin_update_publisher_api_v1_admin_publishers__publisher_id__put",
+    },
+    {
+        "path": "/api/v1/admin/runs/retention",
+        "method": "put",
+        "operation_id": "admin_update_retention_api_v1_admin_runs_retention_put",
+    },
+    {
+        "path": "/api/v1/admin/teams/{team_id}",
+        "method": "put",
+        "operation_id": "admin_update_team_api_v1_admin_teams__team_id__put",
+    },
+    {
+        "path": "/api/v1/admin/users/{user_id}",
+        "method": "put",
+        "operation_id": "admin_update_user_api_v1_admin_users__user_id__put",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -1722,6 +1876,44 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
     },
+    # FAR-3177 admin route round-trip payloads (required keys + types,
+    # validated against both the OpenAPI schema and the generated frontend
+    # type). Multi-method paths also get a qualified "<method> <path>" key.
+    "/api/v1/admin/billing/overview": {"plan_tier": "", "total_users": 0, "total_teams": 0, "total_pipelines": 0, "total_runs_this_month": 0},  # FAR-3177 admin round-trip
+    "/api/v1/admin/dashboard/summary": {},  # FAR-3177 admin round-trip
+    "/api/v1/admin/evals/dashboard": {"summary": {"total_results": 0, "passed": 0, "failed": 0, "pass_rate": 0, "total_definitions": 0}, "trend": [], "by_type": [], "coverage_gaps": [], "recent_results": []},  # FAR-3177 admin round-trip
+    "/api/v1/admin/evals/okr-progress/{suite_id}": {"suite_id": "", "suite_name": "", "current_score": 0, "pass_threshold": 0, "trend": [], "trend_direction": "", "days_to_target": 0, "breach": False},  # FAR-3177 admin round-trip
+    "/api/v1/admin/evals/regressions": {"alerts": [], "total_regressions": 0, "threshold": 0, "recent_window_ratio": 0, "lookback_days": 0},  # FAR-3177 admin round-trip
+    "/api/v1/admin/hitl/overdue": {"claims": []},  # FAR-3177 admin round-trip
+    "/api/v1/admin/org": {"id": "", "name": "", "slug": "", "created_at": ""},  # FAR-3177 admin round-trip
+    "get /api/v1/admin/org": {"id": "", "name": "", "slug": "", "created_at": ""},
+    "put /api/v1/admin/org": {"id": "", "name": "", "slug": "", "created_at": ""},
+    "/api/v1/admin/publishers": {"items": [], "total": 0, "page": 0, "page_size": 0},  # FAR-3177 admin round-trip
+    "get /api/v1/admin/publishers": {"items": [], "total": 0, "page": 0, "page_size": 0},
+    "post /api/v1/admin/publishers": {"id": "", "name": "", "contact_email": "", "public_key_hex": "", "trust_tier": "", "verified_since": "", "website_url": "", "created_at": "", "updated_at": ""},
+    "/api/v1/admin/runs/retention": {"retention_days": 0},  # FAR-3177 admin round-trip
+    "get /api/v1/admin/runs/retention": {"retention_days": 0},
+    "put /api/v1/admin/runs/retention": {"retention_days": 0},
+    "/api/v1/admin/runs/storage": {"total_runs": 0, "status_breakdown": {}, "estimated_saved_bytes": 0},  # FAR-3177 admin round-trip
+    "/api/v1/admin/teams": {"items": [], "total": 0, "page": 0, "page_size": 0},  # FAR-3177 admin round-trip
+    "get /api/v1/admin/teams": {"items": [], "total": 0, "page": 0, "page_size": 0},
+    "post /api/v1/admin/teams": {"id": "", "name": "", "description": "", "account_id": "", "created_at": ""},
+    "/api/v1/admin/users": {"items": [], "total": 0, "page": 0, "page_size": 0},  # FAR-3177 admin round-trip
+    "get /api/v1/admin/users": {"items": [], "total": 0, "page": 0, "page_size": 0},
+    "post /api/v1/admin/users": {"id": "", "email": "", "display_name": "", "org_role": ""},
+    "/api/v1/admin/users/invitations": {"items": [], "total": 0, "page": 0, "page_size": 0},  # FAR-3177 admin round-trip
+    "/api/v1/admin/org/regenerate-api-key": {},  # FAR-3177 admin round-trip
+    "/api/v1/admin/purge": {},  # FAR-3177 admin round-trip
+    "/api/v1/admin/purge/runs": {},  # FAR-3177 admin round-trip
+    "/api/v1/admin/runs/purge": {"purged_count": 0},  # FAR-3177 admin round-trip
+    "/api/v1/admin/teams/{team_id}/reassign-all": {"reassigned": 0},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/invite": {"id": "", "invite_url": "", "expires_at": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}/deactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}/reactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}/reset-password": {"temporary_password": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/publishers/{publisher_id}": {"id": "", "name": "", "contact_email": "", "public_key_hex": "", "trust_tier": "", "verified_since": "", "website_url": "", "created_at": "", "updated_at": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/teams/{team_id}": {"id": "", "name": "", "account_id": "", "created_at": "", "member_count": 0, "owned_resource_count": 0, "updated_at": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
 }
 
 
@@ -3486,6 +3678,39 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "response_shape": "empty",
         "seed": "user_skill",
     },
+    {
+        # FAR-3177 changed this admin DELETE handler; it answers 204 with no
+        # body, so it is a shaped ``empty`` case. The live case seeds the row
+        # through the same real API first (``seed``).
+        "path": "/api/v1/admin/publishers/{publisher_id}",
+        "request_path": "/api/v1/admin/publishers/{publisher_id}",
+        "method": "delete",
+        "operation_id": "admin_delete_publisher_api_v1_admin_publishers__publisher_id__delete",
+        "response_shape": "empty",
+        "seed": "admin_publisher",
+    },
+    {
+        # FAR-3177 changed this admin DELETE handler; it answers 204 with no
+        # body, so it is a shaped ``empty`` case. The live case seeds the row
+        # through the same real API first (``seed``).
+        "path": "/api/v1/admin/teams/{team_id}",
+        "request_path": "/api/v1/admin/teams/{team_id}",
+        "method": "delete",
+        "operation_id": "admin_delete_team_api_v1_admin_teams__team_id__delete",
+        "response_shape": "empty",
+        "seed": "admin_team",
+    },
+    {
+        # FAR-3177 changed this admin DELETE handler; it answers 204 with no
+        # body, so it is a shaped ``empty`` case. The live case seeds the row
+        # through the same real API first (``seed``).
+        "path": "/api/v1/admin/users/invitations/{invitation_id}",
+        "request_path": "/api/v1/admin/users/invitations/{invitation_id}",
+        "method": "delete",
+        "operation_id": "admin_revoke_invitation_api_v1_admin_users_invitations__invitation_id__delete",
+        "response_shape": "empty",
+        "seed": "admin_invitation",
+    },
 )
 
 _EVENT_STREAM = "text/event-stream"
@@ -3944,6 +4169,30 @@ async def test_live_shaped_response_matches_its_contract(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/me/assistant/skills -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{skill_id}", seeded.json()["id"])
+    elif sample.get("seed") == "admin_publisher":
+        seeded = await integration_client.post(
+            "/api/v1/admin/publishers",
+            json={"name": f"contract-publisher-{uuid.uuid4().hex[:8]}", "public_key_hex": uuid.uuid4().hex + uuid.uuid4().hex},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/admin/publishers -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{publisher_id}", seeded.json()["id"])
+    elif sample.get("seed") == "admin_team":
+        seeded = await integration_client.post(
+            "/api/v1/admin/teams",
+            json={"name": f"contract-team-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/admin/teams -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{team_id}", seeded.json()["id"])
+    elif sample.get("seed") == "admin_invitation":
+        seeded = await integration_client.post(
+            "/api/v1/admin/users/invite",
+            json={"email": f"contract-invite-{uuid.uuid4().hex[:8]}@example.com", "display_name": "Contract Invite", "org_role": "runner"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/admin/users/invite -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{invitation_id}", seeded.json()["id"])
     body = {"json": sample["request_json"]} if "request_json" in sample else {}
     response = await integration_client.request(sample["method"].upper(), url, headers=headers, **body)
 
