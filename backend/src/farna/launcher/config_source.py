@@ -31,6 +31,7 @@ also refuses a symlink squatting on the contract path.
 """
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import logging
@@ -408,7 +409,15 @@ def write_pinned_env_file(
         pass  # unreadable existing file: the overwrite proceeds and is logged by the writer
     _write_env_file(str(path), rendered)
     if is_windows():
-        _harden_windows_config_acl(path)
+        try:
+            _harden_windows_config_acl(path)
+        except LauncherConfigError:
+            # Fail closed: a hardening failure must never leave the freshly
+            # written credential-bearing config on disk with its inherited
+            # DACL. Mirror secrets_file/evidence_key and unlink the file.
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+            raise
     return path
 
 

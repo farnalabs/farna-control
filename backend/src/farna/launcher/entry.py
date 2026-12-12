@@ -1068,7 +1068,14 @@ def _write_redis_conf(data_dir: Path, port: int, password: str) -> Path:
     if is_windows():
         from farna.launcher import win_acl
 
-        win_acl.harden_owner_only(conf_path)
+        try:
+            win_acl.harden_owner_only(conf_path)
+        except win_acl.WindowsAclError:
+            # Fail closed: never leave the freshly written redis config (which
+            # carries requirepass) on disk with its inherited Windows ACL.
+            with contextlib.suppress(OSError):
+                conf_path.unlink(missing_ok=True)
+            raise
     return conf_path
 
 

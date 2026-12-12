@@ -37,7 +37,7 @@ def test_config_env_gets_an_owner_only_dacl_on_windows(tmp_path: Path, monkeypat
 
 
 def test_config_env_dacl_failure_is_fatal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from farna.launcher.config_source import LauncherConfigError
+    from farna.launcher.config_source import CONFIG_ENV_FILENAME, LauncherConfigError
 
     monkeypatch.setattr(config_source, "is_windows", lambda: True)
     fake = install_fake_win_acl(monkeypatch)
@@ -45,6 +45,8 @@ def test_config_env_dacl_failure_is_fatal(tmp_path: Path, monkeypatch: pytest.Mo
 
     with pytest.raises(LauncherConfigError, match="owner-only Windows ACL"):
         write_pinned_env_file(tmp_path, _state(), _secrets())
+
+    assert not (tmp_path / CONFIG_ENV_FILENAME).exists()
 
 
 def test_posix_writes_no_windows_acl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

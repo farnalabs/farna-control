@@ -28,12 +28,16 @@ def test_redis_conf_gets_an_owner_only_dacl_on_windows(tmp_path: Path, monkeypat
 
 
 def test_redis_conf_dacl_failure_fails_the_boot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.launcher.supervisor import REDIS_CONF_PREFIX
+
     monkeypatch.setattr(platform_module, "is_windows", lambda: True)
     fake = install_fake_win_acl(monkeypatch)
     fake.set_raises = win_acl.WindowsAclError("denied")
 
     with pytest.raises(win_acl.WindowsAclError, match="denied"):
         entry._write_redis_conf(tmp_path, 16379, "secret-pass")
+
+    assert not list(tmp_path.glob(f"{REDIS_CONF_PREFIX}*"))
 
 
 def test_redis_conf_writes_no_windows_acl_on_posix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
