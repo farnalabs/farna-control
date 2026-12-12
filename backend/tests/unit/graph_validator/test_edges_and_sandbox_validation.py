@@ -416,7 +416,8 @@ def test_overlay_tags_the_supplying_agent_only_when_it_supplied_the_commands():
 async def test_sandbox_command_overlay_names_the_agent_that_supplied_the_conflict():
     """FAR-3203: the install/import refusal names the bound Agent whose
     ``agent_commands`` the overlay injected — the author's node carried only
-    ``script_command``, so the conflict is invisible in their input."""
+    ``script_command``, so the conflict is invisible in their input. Only the
+    writers that opt in (``name_bound_agent=True``) name the Agent."""
     from types import SimpleNamespace
 
     from farna.core.graph_validator import validate_sandbox_command_overlay
@@ -427,11 +428,37 @@ async def test_sandbox_command_overlay_names_the_agent_that_supplied_the_conflic
     node = _sandbox_node(agent_id=str(agent_id), mode="script", script_command="bash run.sh")
     node.pop("agent_commands")
 
-    result = await validate_sandbox_command_overlay({"nodes": [node], "edges": []}, session_returning([row]))
+    result = await validate_sandbox_command_overlay({"nodes": [node], "edges": []}, session_returning([row]), name_bound_agent=True)
 
     message = next(i.message for i in result.issues if i.code == "SANDBOX_MISSING_COMMAND")
     assert "has BOTH agent_commands and script_command" in message
     assert "supplied by Agent 'Script Agent'" in message
+
+
+async def test_sandbox_command_overlay_default_keeps_the_base_message_for_an_overlaid_conflict():
+    """FAR-3203/FAR-3144: the default (``name_bound_agent=False``) keeps the
+    base refusal byte-for-byte — the extended callers (REST save, MCP full-graph
+    write, connector bind) pin that the MCP refusal is the SAME message REST's
+    save validation produces. The conflict is still detected; only the naming
+    clause is withheld."""
+    from types import SimpleNamespace
+
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+    from farna.core.pipeline_engine.sandbox_mode import _validate_sandbox_mode_config
+    from tests.unit.graph_validator._helpers import session_returning
+
+    agent_id = uuid.uuid4()
+    row = SimpleNamespace(id=agent_id, agent_commands=["opencode run"], name="Script Agent")
+    node = _sandbox_node(agent_id=str(agent_id), mode="script", script_command="bash run.sh")
+    node.pop("agent_commands")
+
+    result = await validate_sandbox_command_overlay({"nodes": [node], "edges": []}, session_returning([row]))
+
+    message = next(i.message for i in result.issues if i.code == "SANDBOX_MISSING_COMMAND")
+    with pytest.raises(ValueError, match="mutually exclusive") as exc_info:
+        _validate_sandbox_mode_config({**node, "agent_commands": ["opencode run"]})
+    assert message == str(exc_info.value)
+    assert "supplied by Agent" not in message
 
 
 async def test_sandbox_command_overlay_falls_back_to_the_agent_id_when_unnamed():
@@ -446,7 +473,7 @@ async def test_sandbox_command_overlay_falls_back_to_the_agent_id_when_unnamed()
     node = _sandbox_node(agent_id=str(agent_id), mode="script", script_command="bash run.sh")
     node.pop("agent_commands")
 
-    result = await validate_sandbox_command_overlay({"nodes": [node], "edges": []}, session_returning([row]))
+    result = await validate_sandbox_command_overlay({"nodes": [node], "edges": []}, session_returning([row]), name_bound_agent=True)
 
     message = next(i.message for i in result.issues if i.code == "SANDBOX_MISSING_COMMAND")
     assert f"supplied by Agent '{agent_id}'" in message
@@ -464,7 +491,7 @@ async def test_sandbox_command_overlay_does_not_name_an_agent_for_a_node_own_con
     row = SimpleNamespace(id=agent_id, agent_commands=["opencode run"], name="Script Agent")
     node = _sandbox_node(agent_id=str(agent_id), mode="script", script_command="bash run.sh")
 
-    result = await validate_sandbox_command_overlay({"nodes": [node], "edges": []}, session_returning([row]))
+    result = await validate_sandbox_command_overlay({"nodes": [node], "edges": []}, session_returning([row]), name_bound_agent=True)
 
     message = next(i.message for i in result.issues if i.code == "SANDBOX_MISSING_COMMAND")
     assert "has BOTH agent_commands and script_command" in message

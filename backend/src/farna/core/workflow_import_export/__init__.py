@@ -1676,7 +1676,7 @@ async def _materialize_pipeline_and_edges(
     # State. A legitimate, internally consistent bundle (script node with
     # script_command bound to an Agent without commands, or matching commands)
     # passes unaffected.
-    sandbox_overlay = await validate_sandbox_command_overlay({"nodes": graph_nodes}, ctx.session)
+    sandbox_overlay = await validate_sandbox_command_overlay({"nodes": graph_nodes}, ctx.session, name_bound_agent=True)
     if not sandbox_overlay.is_valid:
         first_error = next(issue for issue in sandbox_overlay.issues if issue.severity == "error")
         raise ValueError(first_error.message)

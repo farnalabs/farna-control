@@ -718,6 +718,8 @@ def _check_sandbox_command(node: dict[str, Any], nid: str, result: ValidationRes
 async def validate_sandbox_command_overlay(
     graph_json: dict[str, Any],
     session: AsyncSession,
+    *,
+    name_bound_agent: bool = False,
 ) -> ValidationResult:
     """Save-path sandbox command checks that reproduce the run snapshot.
 
@@ -763,10 +765,28 @@ async def validate_sandbox_command_overlay(
       (``core/workflow_import_export/__init__.py``) — an explicit
       out-of-scope residual.
 
+    *name_bound_agent* (FAR-3203) opts a caller in to naming the bound Agent in
+    the both-commands refusal. It is reserved for the graph-write surfaces where
+    the conflicting commands are invisible in the author's input because the
+    overlay SUPPLIED them: library install, workflow import and template apply.
+    Every other caller — the REST save (via ``_check_sandbox_agent_config``),
+    the MCP full-graph write and the connector bind — keeps the default
+    ``False``, so its refusal is the byte-identical base message and the
+    MCP/REST parity this helper exists to guarantee (FAR-3144 / FAR-3180) holds.
+
+    Template apply, library install and workflow import now DO run this overlay
+    (FAR-3193); there is no longer a graph writer that assigns
+    ``graph_nodes_json`` without the run-snapshot command check.
+
     Returns a ``ValidationResult``; the caller decides how to surface the error.
     """
     result = ValidationResult()
     bound_agent_commands = await _load_bound_sandbox_agent_commands(graph_json, session)
+    if not name_bound_agent and bound_agent_commands:
+        # Drop the loader's Agent labels. A plain mapping carries no labels, so
+        # ``_overlay_bound_agent_commands`` tags no supplying Agent and the
+        # refusal stays the base message every parity caller pins (FAR-3203).
+        bound_agent_commands = dict(bound_agent_commands)
     for raw_node in graph_json.get("nodes", []):
         if not isinstance(raw_node, dict) or raw_node.get("node_type") != "sandbox_agent":
             continue
