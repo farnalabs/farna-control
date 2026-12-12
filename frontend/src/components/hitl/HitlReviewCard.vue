@@ -348,6 +348,7 @@ const emit = defineEmits<{
   (e: 'claimed', payload: HitlMessage): void
   (e: 'decided', payload: HitlMessage): void
   (e: 'claim-failed', payload: HitlMessage): void
+  (e: 'actioning', value: boolean): void
 }>()
 
 const { t } = useI18n()
@@ -722,6 +723,12 @@ async function decideGate(decision: 'approve' | 'reject') {
     return
   }
   actioning.value = decision
+  // FAR-631: a decision action can outlive the run-status window that keeps
+  // this card mounted (a slow approve + the run-status poll that flips the run
+  // out of the actionable states). Signal the parent so it keeps the section
+  // mounted until the `decided` emit lands — otherwise the card unmounts
+  // mid-request and the hoisted success toast is never shown.
+  emit('actioning', true)
   message.value = null
   const reason = decision === 'reject' ? notes.value || t('hitl.gate.rejected_by_reviewer') : null
   const errorKey = decision === 'approve' ? 'hitl.gate.approve_failed' : 'hitl.gate.reject_failed'
@@ -755,6 +762,7 @@ async function decideGate(decision: 'approve' | 'reject') {
     showMessage({ type: 'error', text: `${t(errorKey)} ${formatApiError(e)}` }, false)
   } finally {
     actioning.value = null
+    emit('actioning', false)
   }
 }
 
@@ -817,6 +825,7 @@ async function modifyAndApprove() {
     return
   }
   actioning.value = 'modify-approve'
+  emit('actioning', true)
   message.value = null
   // Shape-preserving reconstruction: clone the parent, replace only the
   // subject leaf.  structuredClone(toRaw(parent)) gives a deep plain-object
@@ -856,6 +865,7 @@ async function modifyAndApprove() {
     showMessage({ type: 'error', text: `${t('hitl.gate.approve_failed')} ${formatApiError(e)}` }, false)
   } finally {
     actioning.value = null
+    emit('actioning', false)
   }
 }
 </script>

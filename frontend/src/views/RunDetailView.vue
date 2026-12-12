@@ -126,7 +126,17 @@
            include `claimed` too: otherwise the approve/reject controls unmount
            on the next poll while the gate is still undecided (and a transient
            approve failure can no longer be retried). -->
-      <BaseCard v-if="isHitlActionableStatus(run.status) && pendingReviews.length > 0" padding="lg" class="mb-6">
+      <!-- FAR-631: `hitlActioning` keeps the section (and its card) mounted
+           while an approve/reject is in flight. A slow decide request can
+           outlast the run-status window: a concurrent poll flips the run out
+           of the actionable states and would otherwise unmount the card before
+           its `decided` emit lands, losing the hoisted success toast. Holding
+           it open until the card settles keeps that feedback reliable. -->
+      <BaseCard
+        v-if="(isHitlActionableStatus(run.status) || hitlActioning) && pendingReviews.length > 0"
+        padding="lg"
+        class="mb-6"
+      >
         <CardHeader heading-level="h2" :title="$t('views.RunDetailView.hitl_review')" />
         <!-- Shared card (FAR-686): the component owns claim token, notes and
              approve/reject actions. The FAR-631 invariant is preserved by
@@ -140,6 +150,7 @@
           :gate="gate"
           @claimed="onHitlClaimed"
           @decided="onHitlDecided"
+          @actioning="onHitlActioning"
         />
       </BaseCard>
 
@@ -1212,6 +1223,10 @@ const pipelineRetryPolicy = ref<Record<string, unknown> | null>(null)
 const pipelineDefaultNodeTimeout = ref<number | null>(null)
 const nodeTimeoutOverrides = ref<Record<string, number>>({})
 const pendingReviews = ref<components['schemas']['ReviewResponse'][]>([])
+// FAR-631: true while a HITL approve/reject is in flight. Keeps the review
+// section mounted so the card can still emit `decided` (and the toast render)
+// even if a run-status poll flips the run out of the actionable states first.
+const hitlActioning = ref(false)
 const hitlLoading = ref(false)
 const hitlMessage = ref<{ type: string; text: string } | null>(null)
 const liveOutput = ref<Record<string, string>>({})
@@ -2019,6 +2034,10 @@ function hoistHitlMessage(payload: { type: string; text: string }) {
 
 function onHitlClaimed(payload: { type: string; text: string }) {
   hoistHitlMessage(payload)
+}
+
+function onHitlActioning(value: boolean) {
+  hitlActioning.value = value
 }
 
 function onHitlDecided(payload: { type: string; text: string }) {
