@@ -31,7 +31,20 @@ The pipeline is four explicit steps, each independently testable:
 3. ``mutant_prefixes`` - span -> ``<module>.<mangled-name>__mutmut_``; a mutant
    belongs to a function when its name starts with that prefix.
 4. ``new_survivors``  - survived mutants inside the changed functions, minus the
-   reviewed baseline.
+   reviewed baseline AND minus the reviewed-equivalent register.
+
+The two reviewed registers in the baseline file are DIFFERENT classes:
+
+* ``survivors`` - tolerated-but-unkilled mutants; the ratchet guard freezes it
+  against additions (adding one is a loosening), so this is effectively a
+  shrink-only list.
+* ``equivalent_survivors`` - mutants proven behaviour-equivalent to the original
+  (no input can distinguish them). This is the honest remedy when a surviving
+  mutant cannot be killed because it is not a real defect (FAR-3174): each entry
+  carries a ``justification``, an ``owner`` and a ``reviewed`` date, the ratchet
+  guard treats a well-formed addition as tightenable rather than loosening, and
+  this gate fails closed if a registered equivalent is no longer generated for
+  its (changed) function, so the register cannot rot.
 
 Fail closed - a run that measured nothing is never a pass. A gated function is
 CLEAN only when mutmut decided every one of its mutants and at least one was
@@ -547,10 +560,51 @@ def mutants_for_prefixes(statuses: dict[str, str], prefixes: tuple[str, ...]) ->
     return {name: status for name, status in statuses.items() if any(name.startswith(prefix) for prefix in prefixes)}
 
 
-def new_survivors(statuses: dict[str, str], prefixes: tuple[str, ...], baseline: frozenset[str]) -> list[str]:
-    """Survivors inside the gated functions that the reviewed baseline does not allow."""
+def new_survivors(statuses: dict[str, str], prefixes: tuple[str, ...], baseline: frozenset[str], equivalents: frozenset[str] = frozenset()) -> list[str]:
+    """Survivors inside the gated functions that neither the reviewed baseline
+    nor the reviewed-equivalent register allows.
+
+    ``equivalents`` is the FAR-3174 remedy: a survived mutant named there is a
+    proven behaviour-equivalent, not an untested change, so it is exempt exactly
+    like a ``survivors`` entry - but it lives in a distinct register the ratchet
+    guard treats as tightenable (a well-formed addition passes) instead of as a
+    loser baseline (an addition fails).
+    """
     in_scope = mutants_for_prefixes(statuses, prefixes)
-    return sorted(name for name, status in in_scope.items() if status == "survived" and name not in baseline)
+    allowed = baseline | equivalents
+    return sorted(name for name, status in in_scope.items() if status == "survived" and name not in allowed)
+
+
+def stale_equivalents(statuses: dict[str, str], gated_prefixes: tuple[str, ...], equivalents: frozenset[str]) -> list[str]:
+    """Registered equivalent mutants that are no longer a needed exemption.
+
+    An ``equivalent_survivors`` entry only earns its place while the mutant it
+    names actually SURVIVES a gated function. If this run measured that function
+    (the key starts with a gated prefix) and the mutant is not surviving, the
+    exemption is no longer needed and the gate fails closed so the register is
+    cleaned instead of lingering forever:
+
+    * the mutant is ABSENT from the generated mutants - the code changed under
+      the exemption, so the entry names a mutant that no longer exists;
+    * the mutant is PRESENT but KILLED (a test now distinguishes it) or UNDECIDED
+      (``not checked`` / ``timeout`` / ``suspicious``) - it is no longer a
+      survivor, so exempting it is decoration.
+
+    This is the anti-rot half the ratchet guard cannot provide (it validates the
+    entry's shape but never sees mutants). An entry for a function this run did
+    not touch is left alone: it cannot be verified here and is inert until that
+    function is next mutation-tested.
+    """
+    stale: list[str] = []
+    for name in sorted(equivalents):
+        if not any(name.startswith(prefix) for prefix in gated_prefixes):
+            continue
+        status = statuses.get(name)
+        if status is None:
+            stale.append(f"{name}: registered as an equivalent mutant but no longer generated for its changed function; remove the stale equivalent_survivors entry")
+        elif status != "survived":
+            stale.append(f"{name}: registered as an equivalent mutant but it is {status!r}, not surviving, for its changed function - the exemption is no longer needed; remove the equivalent_survivors entry")
+    return stale
 
 
 def kill_rate(statuses: dict[str, str], prefixes: tuple[str, ...]) -> tuple[int, int]:
@@ -615,12 +669,22 @@ def inconclusive_verdicts(verdicts: list[ScopeVerdict]) -> list[ScopeVerdict]:
 
 
 # ---------------------------------------------------------------------------
-# Baseline (shrink-only; registered in scripts/run_check_ratchet_baseline.py)
+# Baseline (survivors + kill-rate are shrink-only, registered in
+# scripts/run_check_ratchet_baseline.py; equivalent_survivors is a reviewed
+# register the ratchet guard treats as tightenable - FAR-3174)
 # ---------------------------------------------------------------------------
 @dataclasses.dataclass(frozen=True)
 class MutationBaseline:
     survivors: frozenset[str]
     kill_rate: dict[str, float]
+    #: Proven-equivalent survivors (FAR-3174). A DISTINCT class from
+    #: ``survivors``: each names one mutant no input can distinguish from the
+    #: original, so the diff gate must not report it as a new survivor. Adding a
+    #: well-formed entry here is not a loosening (the ratchet guard allows it),
+    #: whereas adding to ``survivors`` is. Kept separate from ``survivors`` in the
+    #: dataclass so a caller can tell an accepted-but-unkilled mutant apart from
+    #: a proven-equivalent one.
+    equivalents: frozenset[str] = frozenset()
 
 
 def _require_reviewed(entry: Any, *, source: str, name: str) -> None:
@@ -653,7 +717,11 @@ def load_baseline(text: str, *, source: str = "baseline") -> MutationBaseline:
         raise BaselineError(f"{source}: expected a JSON object")
     if payload.get("version") != 1:
         raise BaselineError(f"{source}: expected 'version': 1, got {payload.get('version')!r}")
-    return MutationBaseline(survivors=_reviewed_survivors(payload, source), kill_rate=_reviewed_kill_rates(payload, source))
+    return MutationBaseline(
+        survivors=_reviewed_survivors(payload, source),
+        kill_rate=_reviewed_kill_rates(payload, source),
+        equivalents=_reviewed_equivalents(payload, source),
+    )
 
 
 def _reviewed_survivors(payload: dict[str, Any], source: str) -> frozenset[str]:
@@ -666,6 +734,48 @@ def _reviewed_survivors(payload: dict[str, Any], source: str) -> frozenset[str]:
             raise BaselineError(f"{source}: survivor key {name!r} is not a mutmut mutant name")
         _require_reviewed(entry, source=source, name=name)
     return frozenset(survivors)
+
+
+def _reviewed_equivalents(payload: dict[str, Any], source: str) -> frozenset[str]:
+    """Validate the ``equivalent_survivors`` register (FAR-3174).
+
+    Every entry names ONE mutant that is provably behaviour-equivalent to the
+    original (no input distinguishes the two), carries a ``justification`` (the
+    equivalence argument), an ``owner`` (the ticket that reviewed it) and a
+    ``reviewed`` ISO date (when a human last confirmed the equivalence). This is
+    the honest remedy for the equivalent-mutant deadlock: the diff gate exempts
+    exactly this mutant, a genuinely new survivor is still refused, and a
+    well-formed addition is a reviewed decision rather than an unexplained
+    allowance. An ill-formed entry fails closed so the register can never become
+    a silent loosening.
+    """
+    equivalents = payload.get("equivalent_survivors", {})
+    if not isinstance(equivalents, dict):
+        raise BaselineError(f"{source}: 'equivalent_survivors' must be an object keyed by mutant name")
+    for name, entry in equivalents.items():
+        if not isinstance(name, str) or MUTANT_SUFFIX not in name:
+            raise BaselineError(f"{source}: equivalent_survivors key {name!r} is not a mutmut mutant name")
+        _require_equivalent_reviewed(entry, source=source, name=name)
+    return frozenset(equivalents)
+
+
+def _require_equivalent_reviewed(entry: Any, *, source: str, name: str) -> None:
+    """An equivalent must state WHY it is equivalent (justification), WHO reviewed it (owner), and WHEN (reviewed)."""
+    if not isinstance(entry, dict):
+        raise BaselineError(f"{source}: equivalent_survivors entry {name!r} must be an object")
+    justification = entry.get("justification")
+    owner = entry.get("owner")
+    reviewed = entry.get("reviewed")
+    if not isinstance(justification, str) or not justification.strip():
+        raise BaselineError(f"{source}: equivalent_survivors entry {name!r} needs a non-empty 'justification' (why the mutant is behaviour-equivalent)")
+    if not isinstance(owner, str) or not _TICKET_RE.match(owner):
+        raise BaselineError(f"{source}: equivalent_survivors entry {name!r} needs an 'owner' like FAR-1234, got {owner!r}")
+    if not isinstance(reviewed, str) or not _DATE_RE.match(reviewed):
+        raise BaselineError(f"{source}: equivalent_survivors entry {name!r} needs a 'reviewed' ISO date, got {reviewed!r}")
+    try:
+        dt.date.fromisoformat(reviewed)
+    except ValueError as exc:
+        raise BaselineError(f"{source}: equivalent_survivors entry {name!r} has an invalid 'reviewed' date: {reviewed!r}") from exc
 
 
 def _reviewed_kill_rates(payload: dict[str, Any], source: str) -> dict[str, float]:
@@ -949,9 +1059,11 @@ def run_diff(args: argparse.Namespace, *, emit: Any) -> int:
         return status_exit
 
     verdicts = scope_verdicts(statuses, plan.scopes)
-    survivors = new_survivors(statuses, plan.prefixes, baseline.survivors)
-    _report_run_summary(runs, statuses, plan, survivors, baseline, verdicts, emit)
+    survivors = new_survivors(statuses, plan.prefixes, baseline.survivors, baseline.equivalents)
+    stale = stale_equivalents(statuses, plan.prefixes, baseline.equivalents)
+    _report_run_summary(runs, statuses, plan, survivors, baseline, verdicts, stale, emit)
     inconclusive = [reason for verdict in inconclusive_verdicts(verdicts) for reason in verdict.reasons]
+    inconclusive += stale
     return _finish(
         args,
         plan,
@@ -959,6 +1071,8 @@ def run_diff(args: argparse.Namespace, *, emit: Any) -> int:
         statuses=statuses,
         verdicts=verdicts,
         inconclusive=inconclusive,
+        equivalents=baseline.equivalents,
+        stale=stale,
         budget_seconds=budget_seconds,
         started=started,
         emit=emit,
@@ -999,6 +1113,28 @@ def _condense(lines: list[int]) -> str:
     return ", ".join(ranges)
 
 
+def _format_status_counts(in_scope: dict[str, str]) -> str:
+    """Render ``survived=2, killed=5`` for the recorded mutants, or ``none``."""
+    counts: dict[str, int] = {}
+    for status in in_scope.values():
+        counts[status] = counts.get(status, 0) + 1
+    return ", ".join(f"{key}={value}" for key, value in sorted(counts.items())) or "none"
+
+
+def _survivors_matching(in_scope: dict[str, str], names: frozenset[str]) -> list[str]:
+    """Surviving mutant ids that are members of ``names``, sorted."""
+    return sorted(name for name, status in in_scope.items() if status == "survived" and name in names)
+
+
+def _emit_section(emit: Any, title: str, items: list[str], prefix: str = "") -> None:
+    """Emit a ``title: count`` line then one indented line per item, when any."""
+    if not items:
+        return
+    emit(f"[diff-mutation] {title}: {len(items)}")
+    for item in items:
+        emit(f"  {prefix}{item}")
+
+
 def _report_run_summary(
     runs: list[MutmutRun],
     statuses: dict[str, str],
@@ -1006,18 +1142,14 @@ def _report_run_summary(
     survivors: list[str],
     baseline: MutationBaseline,
     verdicts: list[ScopeVerdict],
+    stale: list[str],
     emit: Any,
 ) -> None:
     in_scope = mutants_for_prefixes(statuses, plan.prefixes)
-    counts: dict[str, int] = {}
-    for status in in_scope.values():
-        counts[status] = counts.get(status, 0) + 1
-    emit(f"[diff-mutation] mutants recorded for the changed functions: {len(in_scope)} ({', '.join(f'{k}={v}' for k, v in sorted(counts.items())) or 'none'})")
-    allowed = sorted(name for name, status in in_scope.items() if status == "survived" and name in baseline.survivors)
-    if allowed:
-        emit(f"[diff-mutation] survivors already reviewed in the baseline: {len(allowed)}")
-        for name in allowed:
-            emit(f"  (allowed) {name}")
+    emit(f"[diff-mutation] mutants recorded for the changed functions: {len(in_scope)} ({_format_status_counts(in_scope)})")
+    _emit_section(emit, "survivors already reviewed in the baseline", _survivors_matching(in_scope, baseline.survivors), "(allowed) ")
+    _emit_section(emit, "survivors exempted as proven equivalent", _survivors_matching(in_scope, baseline.equivalents), "(equivalent) ")
+    _emit_section(emit, "STALE equivalent_survivors entries (mutant no longer generated)", stale)
     for run in runs:
         emit(f"[diff-mutation] {'+'.join(run.modules)}: exit {run.returncode} in {run.seconds:.1f}s")
     for verdict in verdicts:
@@ -1066,6 +1198,8 @@ def _build_diff_report(
     started: float,
     inconclusive: list[str],
     verdicts: list[ScopeVerdict] | None,
+    equivalents: frozenset[str] = frozenset(),
+    stale: list[str] | None = None,
 ) -> _DiffReport:
     """Assemble the machine-readable diff report and the values its emit needs."""
     elapsed = time.monotonic() - started
@@ -1094,6 +1228,9 @@ def _build_diff_report(
         "decided_mutants_in_scope": sum(1 for status in in_scope.values() if status in DIFF_DECIDED),
         "killed_mutants_in_scope": sum(1 for status in in_scope.values() if status == DIFF_PROVEN),
         "survivors_in_scope": sorted(name for name, status in in_scope.items() if status == "survived"),
+        # Why an unused entry is present even when some survivors are unreported.
+        "equivalent_survivors_exempted": sorted(name for name, status in in_scope.items() if status == "survived" and name in equivalents),
+        "stale_equivalents": list(stale or []),
         "new_survivors": survivors,
         "gated_function_verdicts": [{"qualname": verdict.scope.qualname, "module": verdict.scope.module, "mutants": verdict.mutants, "killed": verdict.killed, "clean": verdict.clean, "reasons": list(verdict.reasons)} for verdict in (verdicts or [])],
         "inconclusive": inconclusive,
@@ -1122,7 +1259,14 @@ def _emit_annotations(args: argparse.Namespace, disposition: str, inconclusive: 
         emit(_annotate(level, "Mutation diff inconclusive", "\n".join(inconclusive) + "\nAdd a test that fails without the mutation: a 'no tests' function is a fail, not a pass."))
     if survivors and args.github_annotations:
         listing = "\n".join(f"{name} (new surviving mutant in a changed function)" for name in survivors)
-        emit(_annotate(level, "Mutation survivors in changed functions", listing + "\nAdd a test that fails without the mutation, or triage it into the baseline with a ticket."))
+        emit(
+            _annotate(
+                level,
+                "Mutation survivors in changed functions",
+                listing
+                + "\nAdd a test that fails without the mutation. If the mutant is PROVABLY behaviour-equivalent (no input can distinguish it), register it under 'equivalent_survivors' in backend/tests/architecture/mutation_survivor_baseline.json with a 'justification' and an 'owner' ticket - NOT under 'survivors', which the ratchet guard freezes against additions.",
+            )
+        )
     if disposition == "nothing-in-surface" and args.github_annotations:
         emit(_annotate("notice", "Mutation diff not applicable", "Nothing changed inside the mutation surface, so no mutant was measured. This is not a pass; do not read the green check as one."))
 
@@ -1138,6 +1282,8 @@ def _finish(
     emit: Any,
     inconclusive: list[str] | None = None,
     verdicts: list[ScopeVerdict] | None = None,
+    equivalents: frozenset[str] = frozenset(),
+    stale: list[str] | None = None,
 ) -> int:
     inconclusive = list(inconclusive or [])
     built = _build_diff_report(
@@ -1149,6 +1295,8 @@ def _finish(
         started=started,
         inconclusive=inconclusive,
         verdicts=verdicts,
+        equivalents=equivalents,
+        stale=stale,
     )
     if args.json_out:
         refusal = _write_json_report(args.json_out, built.report, repo_root=Path(args.repo_root).resolve(), emit=emit, prefix="[diff-mutation]", announce=True)

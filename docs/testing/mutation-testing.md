@@ -51,8 +51,9 @@ independently unit-tested in `backend/tests/unit/scripts/test_run_diff_mutation.
    silently blinding the gate.
 4. **results -> new survivors.** Mutant verdicts are read from mutmut's own
    `backend/mutants/**/*.meta` store (the same data `mutmut results` prints). A
-   survivor is *new* when it falls inside a changed function's prefix and is not
-   listed in the reviewed baseline.
+   survivor is *new* when it falls inside a changed function's prefix, is not
+   listed in `survivors`, and is not registered in `equivalent_survivors` (a
+   proven behaviour-equivalent mutant).
 
 Three honest limits are reported, never hidden:
 
@@ -75,7 +76,7 @@ every mutant mutmut recorded for it is a real verdict** (`killed` or
 | verdict mutmut recorded | meaning | gate |
 | --- | --- | --- |
 | `killed` | a test noticed the mutation | counts as proof |
-| `survived` | no test noticed the mutation | new survivor, unless reviewed in the baseline |
+| `survived` | no test noticed the mutation | new survivor, unless in `survivors` or the reviewed-equivalent register |
 | `no tests` (exit 33) | no selected test covers the function | **fail** |
 | `not checked` (exit `None`) | written at generation time and never run | **fail** |
 | `timeout`, `suspicious`, `skipped`, `segfault` | no usable verdict | **fail** |
@@ -92,7 +93,9 @@ Two more outcomes are not passes either, and the JSON report says so in its
   **not applicable**, not green: the job still exits 0 (there is no defect to
   report) but emits a `::notice` and a log line saying it measured nothing.
 - `inconclusive` - an in-surface change resolved to no mutatable function (for
-  example only module-level lines, or only a nested-class method). Exits 1.
+  example only module-level lines, or only a nested-class method), or a
+  registered equivalent is stale (its mutant is no longer generated, or no
+  longer survives - remove the entry; see section 3.3). Exits 1.
 
 The scope of the gate is the *mutable surface* from `backend/pyproject.toml`:
 
@@ -140,7 +143,8 @@ request (fewer changed functions) rather than raise the budget past 15 minutes.
 
 ## 3. The baseline, and how to shrink it
 
-`backend/tests/architecture/mutation_survivor_baseline.json` has two sections:
+`backend/tests/architecture/mutation_survivor_baseline.json` has three reviewed
+sections:
 
 ```json
 {
@@ -149,7 +153,14 @@ request (fewer changed functions) rather than raise the budget past 15 minutes.
     "farna.core.graph_validator.mask_sentinel.x_find_mask_sentinel_values__mutmut_4": {
       "ticket": "FAR-2706",
       "reviewed": "2026-11-29",
-      "reason": "equivalent: the mutant only changes a redundant membership test"
+      "reason": "tolerated for now: the redundant membership test is on the list to remove"
+    }
+  },
+  "equivalent_survivors": {
+    "farna.db.rls.x__inject_from_mapper_classes__mutmut_4": {
+      "justification": "the returned flag is consumed only by truthiness, so False and None are indistinguishable to every caller",
+      "owner": "FAR-3174",
+      "reviewed": "2026-12-11"
     }
   },
   "kill_rate": {
@@ -159,26 +170,80 @@ request (fewer changed functions) rather than raise the budget past 15 minutes.
 }
 ```
 
+### 3.1 `survivors` and `kill_rate` are shrink-only
+
 - Every entry names the **ticket** that triaged it and the **date** a human last
   reviewed it. An entry without both is rejected; the file does not accept
   anonymous growth.
-- The file is **shrink-only**, enforced by `scripts/run_check_ratchet_baseline.py`
-  (ratchets `mutation-survivor-baseline` and `mutation-kill-rate-baseline`):
-  adding a survivor, removing a kill-rate floor or lowering one is a *loosening*
-  and fails the pull request that tries it. Removing a survivor or raising a
-  floor is a tightening and always passes.
+- These two sections are **shrink-only**, enforced by
+  `scripts/run_check_ratchet_baseline.py` (ratchets `mutation-survivor-baseline`
+  and `mutation-kill-rate-baseline`): adding a survivor, removing a kill-rate
+  floor or lowering one is a *loosening* and fails the pull request that tries
+  it. Removing a survivor or raising a floor is a tightening and always passes.
 
-Adding an entry is a deliberate, reviewed acceptance - never a way to get green.
-Triage every survivor into exactly one of:
+Adding a survivor is a deliberate, reviewed acceptance - never a way to get
+green. Triage every survivor into exactly one of:
 
 | class | what it means | action |
 | --- | --- | --- |
 | **real gap** | a test executes the code and does not constrain it | add a test that **fails without the mutation**; the survivor disappears and the baseline shrinks |
 | **unreachable** | no input can reach the mutated path | delete the dead code, or a `# pragma: no mutate` with the reason; do not baseline it |
-| **equivalent** | the mutation cannot change behaviour | the only class that belongs in `survivors`, with the proof in `reason` |
+| **equivalent** | the mutation cannot change behaviour (no input distinguishes it) | register it in `equivalent_survivors` with the equivalence argument, an owner ticket and a review date - never in `survivors` |
 
-Shrinking the file is the goal of every triage. A survivor left in the baseline
-is a test that does not exist yet.
+Shrinking `survivors` is the goal of every triage. A survivor left in the
+baseline is a test that does not exist yet.
+
+### 3.2 `equivalent_survivors` is a reviewed register, not a loosening
+
+`equivalent_survivors` is a **distinct class** from `survivors`. It is the honest
+remedy for the equivalent-mutant deadlock: some mutants cannot be killed because
+they are not real defects (no input can distinguish the mutant from the
+original), and a gate that demands a kill for them either blocks forever or is
+dodged by padding `survivors`. Registering the proven equivalent instead exempts
+exactly that mutant while a genuinely new survivor is still refused.
+
+- It is keyed by **mutant name** - one entry per proven-equivalent mutant.
+- Each entry must carry:
+  - `justification` - the equivalence argument (why no input distinguishes the
+    mutant from the original), non-empty;
+  - `owner` - the ticket that reviewed it, like `FAR-1234`;
+  - `reviewed` - an ISO date (`YYYY-MM-DD`) of the last human review.
+
+  The mutation gate's baseline loader (`load_baseline` in
+  `scripts/run_diff_mutation.py`) rejects an entry missing any of the three, or
+  carrying an invalid `reviewed` date. An ill-formed entry fails closed, so the
+  register can never become a silent loosening.
+- The `mutation-equivalent-survivors` ratchet in
+  `scripts/run_check_ratchet_baseline.py` treats this section differently from
+  the shrink-only pair: a **well-formed addition is tightenable** - it removes no
+  test strength, because the mutant is provably not a defect - so it passes. What
+  fails is an entry that has lost its review (no `justification` or no `owner`):
+  an unexplained exemption is exactly the loosening the guard exists to prevent.
+
+Because a well-formed addition passes, adding an equivalent is never a way to
+silence a *real* gap: the mutant still has to be proven behaviour-equivalent, in
+writing, and a real gap that is not equivalent stays a new survivor that fails
+the gate.
+
+### 3.3 The equivalent register is self-cleaning
+
+An `equivalent_survivors` entry earns its place only while the mutant it names
+actually **survives a gated (changed) function** in a run that measures it. The
+mutation gate (`stale_equivalents` in `scripts/run_diff_mutation.py`) fails
+closed when a registered mutant is no longer a needed exemption, so the register
+cannot rot:
+
+- the mutant is **no longer generated** for its changed function (the code
+  changed under the exemption) - the entry names a mutant that no longer exists;
+- the mutant is **present but killed** (a test now distinguishes it) or
+  **undecided** (`not checked`, `timeout`, `suspicious`) - it is no longer a
+  survivor, so exempting it is decoration.
+
+In both cases the run exits 1 and the entry **must be removed**. An entry for a
+function this run did not touch is left alone: it cannot be verified here and is
+inert until that function is next mutation-tested. This is the anti-rot half the
+ratchet guard cannot provide - the guard validates an entry's shape, but it never
+sees the generated mutants, which only the gate has.
 
 ## 4. Advisory to blocking
 
@@ -252,7 +317,9 @@ fail-closed error, `2` budget exhausted (inconclusive), `3` configuration error.
 The JSON report (`--json-out`) carries `disposition` (`measured`,
 `nothing-in-surface`, `inconclusive` or `failed`), `blocking` (what the repository
 variable made the run), the per-function verdicts, `inconclusive` reasons,
-`unmutatable_functions` and `unmutatable_lines`. A `0` with
+`equivalent_survivors_exempted` (the surviving mutants exempted via the reviewed
+register), `stale_equivalents` (registered equivalents that are no longer needed
+and must be removed), `unmutatable_functions` and `unmutatable_lines`. A `0` with
 `"disposition": "nothing-in-surface"` means the check measured nothing.
 
 ## 7. Explicit non-goals
@@ -260,7 +327,9 @@ variable made the run), the per-function verdicts, `inconclusive` reasons,
 - **No repo-wide mutation score.** Tens of thousands of core-hours, and 5-15%
   equivalent mutants make an absolute number uninterpretable. The gate only asks
   whether *this change* left new logic unverified.
-- **No attempt to kill equivalent mutants.** They are triaged into the baseline
-  with a reason, not chased.
+- **No attempt to kill equivalent mutants.** A mutant proven behaviour-equivalent
+  is registered in `equivalent_survivors` (with its argument, owner and review
+  date) and exempted, not chased; the register is self-cleaning, so an entry that
+  stops being needed fails the run until it is removed.
 - **No other mutation engines.** Not Stryker, not PIT - mutmut is the only
   supported runner here.

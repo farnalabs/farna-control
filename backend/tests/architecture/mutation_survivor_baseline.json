@@ -1,6 +1,13 @@
 {
   "version": 1,
   "survivors": {},
+  "equivalent_survivors": {
+    "farna.db.rls.x__inject_from_mapper_classes__mutmut_4": {
+      "justification": "Mutant changes `injected = False` to `injected = None` before the loop. The returned flag is consumed only by truthiness in `_inject_tenant_filter` (`if not injected:` then `if injected:` - db/rls.py lines 610 and 613), and the listener returns None, so no production caller compares it with `is`/`==`. For every real `ORMExecuteState`, `execute_state.all_mappers` is a plain list: the `if not mappers:` guard returns `stmt, False` when it is empty (before `injected` is touched), and when it is non-empty the loop `for mapper in mappers:` runs at least once and `injected = injected or applied` rebinds `injected` to `bool(applied)` on the first iteration. `False` and `None` are therefore indistinguishable to every consumer, so the mutant is behaviour-equivalent and correctly survives the test suite. (FAR-3174 removed the white-box test that fed a synthetic truthy-but-empty sequence to assert `injected is False`, an internal identity contract nothing consumes.) Owner FAR-3174.",
+      "owner": "FAR-3174",
+      "reviewed": "2026-12-11"
+    }
+  },
   "kill_rate": {
     "farna.core.graph_validator": {
       "min_rate": 0.79,

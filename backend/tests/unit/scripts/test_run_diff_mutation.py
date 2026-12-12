@@ -365,6 +365,66 @@ def test_new_survivors_excludes_a_reviewed_baseline_entry():
     assert mod.new_survivors(statuses, (f"{MODULE}.x_a__mutmut_",), baseline) == [f"{MODULE}.x_a__mutmut_2"]
 
 
+def test_new_survivors_excludes_a_reviewed_equivalent_but_keeps_a_new_survivor():
+    """FAR-3174: a proven-equivalent survivor is exempt; a genuinely new one still fails."""
+    equivalent = f"{MODULE}.x_a__mutmut_1"
+    new = f"{MODULE}.x_a__mutmut_2"
+    statuses = {equivalent: "survived", new: "survived"}
+
+    survivors = mod.new_survivors(statuses, (f"{MODULE}.x_a__mutmut_",), frozenset(), frozenset({equivalent}))
+
+    assert survivors == [new]
+
+
+# ---------------------------------------------------------------------------
+# 4b. Stale equivalent register (anti-rot, FAR-3174)
+# ---------------------------------------------------------------------------
+def test_stale_equivalents_flags_a_registered_mutant_no_longer_generated():
+    prefix = f"{MODULE}.x_a__mutmut_"
+    statuses = {f"{MODULE}.x_a__mutmut_2": "survived"}  # mutant 1 is gone
+
+    stale = mod.stale_equivalents(statuses, (prefix,), frozenset({f"{MODULE}.x_a__mutmut_1"}))
+
+    assert len(stale) == 1
+    assert "no longer generated" in stale[0]
+
+
+def test_stale_equivalents_accepts_a_registered_mutant_that_still_exists():
+    prefix = f"{MODULE}.x_a__mutmut_"
+    statuses = {f"{MODULE}.x_a__mutmut_1": "survived"}
+
+    assert not mod.stale_equivalents(statuses, (prefix,), frozenset({f"{MODULE}.x_a__mutmut_1"}))
+
+
+def test_stale_equivalents_flags_a_registered_mutant_that_is_now_killed():
+    """A killed registered equivalent is an unnecessary exemption (anti-rot, FAR-3174)."""
+    prefix = f"{MODULE}.x_a__mutmut_"
+    statuses = {f"{MODULE}.x_a__mutmut_1": "killed"}
+
+    stale = mod.stale_equivalents(statuses, (prefix,), frozenset({f"{MODULE}.x_a__mutmut_1"}))
+
+    assert len(stale) == 1
+    assert "not surviving" in stale[0]
+
+
+def test_stale_equivalents_flags_a_registered_mutant_that_is_undecided():
+    """An undecided registered equivalent is not a surviving exemption either."""
+    prefix = f"{MODULE}.x_a__mutmut_"
+    statuses = {f"{MODULE}.x_a__mutmut_1": "not checked"}
+
+    stale = mod.stale_equivalents(statuses, (prefix,), frozenset({f"{MODULE}.x_a__mutmut_1"}))
+
+    assert len(stale) == 1
+    assert "not surviving" in stale[0]
+
+
+def test_stale_equivalents_ignores_an_entry_outside_this_runs_gated_functions():
+    """An entry for a function not measured here cannot be verified and must not false-fail."""
+    statuses = {f"{MODULE}.x_other__mutmut_1": "survived"}
+
+    assert not mod.stale_equivalents(statuses, (f"{MODULE}.x_a__mutmut_",), frozenset({f"{MODULE}.x_b__mutmut_9"}))
+
+
 def test_kill_rate_excludes_mutants_that_never_had_a_test():
     statuses = {
         f"{MODULE}.x_a__mutmut_1": "killed",
@@ -529,6 +589,56 @@ def test_load_baseline_rejects_an_out_of_range_kill_rate():
 def test_load_baseline_fails_closed_on_malformed_json():
     with pytest.raises(mod.BaselineError, match="not valid JSON"):
         mod.load_baseline("{")
+
+
+def test_load_baseline_reads_the_equivalent_register():
+    payload = _baseline_payload(equivalent_survivors={f"{MODULE}.x_a__mutmut_10": {"justification": "loop always overwrites the initial value", "owner": "FAR-3174", "reviewed": "2026-12-11"}})
+
+    baseline = mod.load_baseline(json.dumps(payload))
+
+    assert baseline.equivalents == frozenset({f"{MODULE}.x_a__mutmut_10"})
+
+
+def test_load_baseline_defaults_the_equivalent_register_to_empty():
+    baseline = mod.load_baseline(json.dumps(_baseline_payload()))
+
+    assert not baseline.equivalents
+
+
+def test_load_baseline_rejects_an_equivalent_without_justification():
+    payload = _baseline_payload(equivalent_survivors={f"{MODULE}.x_a__mutmut_10": {"owner": "FAR-3174", "reviewed": "2026-12-11"}})
+
+    with pytest.raises(mod.BaselineError, match="justification"):
+        mod.load_baseline(json.dumps(payload))
+
+
+def test_load_baseline_rejects_an_equivalent_without_owner():
+    payload = _baseline_payload(equivalent_survivors={f"{MODULE}.x_a__mutmut_10": {"justification": "equivalent", "reviewed": "2026-12-11"}})
+
+    with pytest.raises(mod.BaselineError, match="owner"):
+        mod.load_baseline(json.dumps(payload))
+
+
+def test_load_baseline_rejects_an_equivalent_without_reviewed_date():
+    """The equivalent register honours ``reviewed`` exactly like a survivor entry."""
+    payload = _baseline_payload(equivalent_survivors={f"{MODULE}.x_a__mutmut_10": {"justification": "equivalent", "owner": "FAR-3174"}})
+
+    with pytest.raises(mod.BaselineError, match="reviewed"):
+        mod.load_baseline(json.dumps(payload))
+
+
+def test_load_baseline_rejects_an_equivalent_with_an_invalid_reviewed_date():
+    payload = _baseline_payload(equivalent_survivors={f"{MODULE}.x_a__mutmut_10": {"justification": "equivalent", "owner": "FAR-3174", "reviewed": "2026-13-45"}})
+
+    with pytest.raises(mod.BaselineError, match="invalid 'reviewed' date"):
+        mod.load_baseline(json.dumps(payload))
+
+
+def test_load_baseline_rejects_an_equivalent_key_that_is_not_a_mutant_name():
+    payload = _baseline_payload(equivalent_survivors={"farna.db.rls": {"justification": "equivalent", "owner": "FAR-3174", "reviewed": "2026-12-11"}})
+
+    with pytest.raises(mod.BaselineError, match="not a mutmut mutant name"):
+        mod.load_baseline(json.dumps(payload))
 
 
 # ---------------------------------------------------------------------------
@@ -934,6 +1044,82 @@ def test_run_diff_fails_when_the_only_mutant_is_a_baselined_survivor(monkeypatch
     assert any("no mutant was killed" in line for line in lines)
 
 
+def _baseline_with_equivalent(repo: Path) -> None:
+    """Register FREE_SURVIVOR as a proven-equivalent mutant in the repo baseline."""
+    _write(
+        repo,
+        mod.DEFAULT_BASELINE,
+        json.dumps(
+            {
+                "version": 1,
+                "survivors": {},
+                "equivalent_survivors": {
+                    FREE_SURVIVOR: {
+                        "justification": "no input distinguishes the mutant from the original",
+                        "owner": "FAR-3174",
+                        "reviewed": "2026-12-11",
+                    }
+                },
+                "kill_rate": {},
+            }
+        ),
+    )
+
+
+def test_run_diff_exempts_a_registered_equivalent_survivor_end_to_end(monkeypatch, tmp_path):
+    """FAR-3174: run_diff() must pass the equivalent register through to the gate.
+
+    A function-level test of ``new_survivors`` cannot catch the pass-through being
+    deleted from ``run_diff``, so this drives the whole path: a registered
+    equivalent survives, the function also has a kill, and the run is clean with
+    the mutant named in the report's ``equivalent_survivors_exempted``.
+    """
+    repo = _synthetic_repo(tmp_path)
+    _baseline_with_equivalent(repo)
+    monkeypatch.setattr(mod, "_git_diff", lambda base, *, repo_root: _diff("@@ -5,0 +5,1 @@"))
+    monkeypatch.setattr(mod, "_run_modules", _fake_run)
+    monkeypatch.setattr(mod, "read_mutant_statuses", lambda mutants_dir: {FREE_SURVIVOR: "survived", f"{FREE_PREFIX}free__mutmut_2": "killed"})
+    report = tmp_path / "report.json"
+    lines, emit = _collect()
+
+    exit_code = mod.run_diff(_Args(repo_root=str(repo), json_out=str(report)), emit=emit)
+
+    assert exit_code == mod.EXIT_CLEAN
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    assert payload["equivalent_survivors_exempted"] == [FREE_SURVIVOR]
+    assert not payload["new_survivors"]
+    assert not payload["stale_equivalents"]
+    assert payload["disposition"] == "measured"
+    assert any("survivors exempted as proven equivalent: 1" in line for line in lines)
+
+
+def test_run_diff_fails_when_a_registered_equivalent_is_now_killed(monkeypatch, tmp_path):
+    """FAR-3174: a registered equivalent a test now kills is stale and must fail.
+
+    The anti-rot half: the exemption only earns its place while the mutant
+    survives a gated function. Driven end to end so deleting the run_diff
+    pass-through of ``stale`` from the outcome would fail this test.
+    """
+    repo = _synthetic_repo(tmp_path)
+    _baseline_with_equivalent(repo)
+    monkeypatch.setattr(mod, "_git_diff", lambda base, *, repo_root: _diff("@@ -5,0 +5,1 @@"))
+    monkeypatch.setattr(mod, "_run_modules", _fake_run)
+    # The registered equivalent is now KILLED - the exemption is no longer needed.
+    monkeypatch.setattr(mod, "read_mutant_statuses", lambda mutants_dir: {FREE_SURVIVOR: "killed", f"{FREE_PREFIX}free__mutmut_2": "killed"})
+    report = tmp_path / "report.json"
+    lines, emit = _collect()
+
+    exit_code = mod.run_diff(_Args(repo_root=str(repo), json_out=str(report)), emit=emit)
+
+    assert exit_code == mod.EXIT_FAILED
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    assert len(payload["stale_equivalents"]) == 1
+    assert "not surviving" in payload["stale_equivalents"][0]
+    assert payload["disposition"] == "inconclusive"
+    assert any("STALE equivalent_survivors entries" in line for line in lines)
+    assert any("not surviving" in line for line in lines)
+
+
 def test_run_diff_treats_an_exhausted_budget_as_inconclusive(monkeypatch, tmp_path):
     repo = _synthetic_repo(tmp_path)
     monkeypatch.setattr(mod, "_git_diff", lambda base, *, repo_root: _diff("@@ -5,0 +5,1 @@"))
@@ -1025,6 +1211,9 @@ def test_the_committed_baseline_parses():
 
     assert "farna.db.rls" in baseline.kill_rate
     assert "farna.core.graph_validator" in baseline.kill_rate
+    # FAR-3174: the committed reviewed-equivalent register parses and names the
+    # provably-equivalent RLS mutant (id re-derived after FAR-3142's rewrite).
+    assert "farna.db.rls.x__inject_from_mapper_classes__mutmut_4" in baseline.equivalents
 
 
 # ---------------------------------------------------------------------------

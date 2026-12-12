@@ -41,11 +41,26 @@ backend/tests/architecture/transport_policy_baseline.json
 backend/tests/architecture/contract_roundtrip_baseline.json
                                              an added uncovered route
 backend/tests/architecture/mutation_survivor_baseline.json
-                                             an added survivor, or a LOWERED kill-rate floor
+   .survivors                                an added survivor
+backend/tests/architecture/mutation_survivor_baseline.json
+   .kill_rate                                a LOWERED kill-rate floor
+backend/tests/architecture/mutation_survivor_baseline.json
+   .equivalent_survivors                     an entry missing its justification/owner
 ===========================================  ==================================
 
 Tightening any of them passes: a removed entry, a lowered count, a raised
 coverage floor, a lowered vulture confidence, an added lint rule.
+
+The mutation baseline holds THREE reviewed sections. ``survivors`` and
+``kill_rate`` are shrink-only in the direction above. ``equivalent_survivors``
+(FAR-3174) is different: it is a register of PROVEN behaviour-equivalent
+mutants, so a well-formed addition (each entry carrying a ``justification`` and
+an ``owner`` ticket) is tightenable, not a loosening - it removes no test
+strength. What fails is an entry that lost its review (no justification or no
+owner), because an unexplained exemption is exactly the loosening this guard
+prevents. Whether a registered mutant still exists is enforced by the mutation
+gate (``run_diff_mutation.py``), which is the only place the generated mutants
+are available.
 
 New files are the one exception to "an added brand entry is a loosening". The
 brand gate tells a contributor to add a genuinely new file (a data-rewrite
@@ -215,10 +230,13 @@ _PYPROJECT_TOML = "backend/pyproject.toml"
 #: The shrink-only read-credential allowlist introduced by FAR-2727.
 _READ_CREDENTIAL_ALLOWLIST = "backend/tests/unit/api/read_credential_jwt_only_allowlist.txt"
 
-#: FAR-2706: the reviewed mutation baseline. One file holds two shrink-only
-#: ratchets - the tolerated SURVIVORS (added key = loosening) and the per-module
-#: kill-rate FLOORS (lowered floor = loosening) - because both are reviewed
-#: together and a second file would be a second thing to forget.
+#: FAR-2706: the reviewed mutation baseline. One file carries three reviewed
+#: sections, each its own ratchet key: ``survivors`` (ratchet
+#: ``mutation-survivor-baseline``, an added key = loosening), ``kill_rate``
+#: (``mutation-kill-rate-baseline``, a lowered floor = loosening) and
+#: ``equivalent_survivors`` (``mutation-equivalent-survivors``, tightenable - a
+#: well-formed addition removes no test strength). They share a file because they
+#: are reviewed together; a second file would be a second thing to forget.
 _MUTATION_BASELINE = f"{_ARCH}/mutation_survivor_baseline.json"
 
 _MISSING = object()
@@ -1023,6 +1041,55 @@ def _parse_mutation_kill_rate(text: str, source: str) -> dict[str, float]:
     return floors
 
 
+def _parse_mutation_equivalents(text: str, source: str) -> dict[str, dict[str, Any]]:
+    """The reviewed-equivalent register: ``mutant_name -> entry`` (FAR-3174).
+
+    A DISTINCT class from ``survivors``. Where an added survivor is a loosening
+    (it tolerates an untested change), an added *reviewed equivalent* is not: the
+    mutant is provably behaviour-equivalent, so exempting it removes no test
+    strength. This ratchet therefore does NOT flag size - it enforces the one
+    invariant that makes the register an honest exemption rather than a dumping
+    ground: every entry must carry its review (a ``justification`` and an
+    ``owner`` ticket). Whether a registered mutant still *exists* is checked by
+    the mutation gate (``run_diff_mutation.py``), which is the only place the
+    generated mutants are available; a stale entry there fails the run.
+    """
+    payload = _mutation_payload(text, source)
+    equivalents = payload.get("equivalent_survivors", {})
+    if not isinstance(equivalents, dict):
+        raise RatchetError(f"{source}: 'equivalent_survivors' must be an object keyed by mutant name")
+    parsed: dict[str, dict[str, Any]] = {}
+    for name, entry in equivalents.items():
+        if not isinstance(name, str) or "__mutmut_" not in name:
+            raise RatchetError(f"{source}: equivalent_survivors key {name!r} is not a mutmut mutant name")
+        if not isinstance(entry, dict):
+            raise RatchetError(f"{source}: equivalent_survivors entry {name!r} must be an object")
+        parsed[name] = entry
+    return parsed
+
+
+def _mutation_equivalent_loosenings(base: dict[str, dict[str, Any]], current: dict[str, dict[str, Any]]) -> list[str]:
+    """An equivalent entry that lost its review is a loosening; a reviewed entry is not.
+
+    Additions of well-formed (justified + owned) entries pass - that is the whole
+    point of the class - and so do removals (a tightening). What fails is an entry
+    that no longer carries a non-empty ``justification`` or an ``owner`` like
+    ``FAR-1234``: an unexplained exemption is exactly the "loser baseline" this
+    guard exists to prevent. Missing-review is flagged on the CURRENT entry only,
+    so an entry malformed at the base but clean now is a tightening.
+    """
+    findings: list[str] = []
+    for name in sorted(current):
+        entry = current[name]
+        justification = entry.get("justification")
+        owner = entry.get("owner")
+        if not isinstance(justification, str) or not justification.strip():
+            findings.append(f"{name}: equivalent_survivors entry has no 'justification' (an unreviewed exemption is a loosening)")
+        if not isinstance(owner, str) or not _MUTATION_TICKET_RE.match(owner):
+            findings.append(f"{name}: equivalent_survivors entry has no 'owner' ticket like FAR-1234, got {owner!r}")
+    return findings
+
+
 def _read_credential_header_counts(text: str, source: str) -> dict[str, int]:
     """The frozen counts from the ``#`` header block, exactly one of each."""
     header = "\n".join(line for line in text.splitlines() if line.lstrip().startswith("#"))
@@ -1412,6 +1479,13 @@ RATCHETS: tuple[Ratchet, ...] = (
         "committed per-module mutation kill-rate floors (lower = looser)",
         _parse_mutation_kill_rate,
         _mutation_kill_rate_loosenings,
+    ),
+    Ratchet(
+        "mutation-equivalent-survivors",
+        _MUTATION_BASELINE,
+        "reviewed-equivalent mutant register (a well-formed addition is tightenable, not a loosening; an entry missing its justification/owner is a loosening)",
+        _parse_mutation_equivalents,
+        _mutation_equivalent_loosenings,
     ),
 )
 
