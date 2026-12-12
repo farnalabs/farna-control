@@ -63,7 +63,6 @@
 {"constant": "_RATE_LIMIT_REFUSAL_ERROR_DETAIL", "modules": ["api/routes/slack.py", "api/routes/webhooks.py"], "value": "Pipeline rate limit reached \u2014 delivery not executed"}
 {"constant": "_RATE_LIMIT_REFUSAL_VALIDATION_RESULT", "modules": ["api/routes/slack.py", "api/routes/webhooks.py"], "value": "rate_limited"}
 {"constant": "_REFS_EVENT_CAP_DROPPED", "modules": ["core/cost_controller/finalize.py", "core/lifecycle_map/reconcile.py"], "value": "refs_cap_dropped"}
-{"constant": "_SANDBOX_LOG_PATH", "modules": ["core/pipeline_engine/node_runner_common.py", "core/runtime_provider/k8s.py"], "value": "/home/user/agent.log"}
 {"constant": "_SCAN_NDJSON_MEDIA_TYPE", "modules": ["api/routes/analytics.py", "api/routes/audit.py"], "value": "application/x-ndjson"}
 {"constant": "_SECRETS_FILENAME", "modules": ["launcher/doctor.py", "launcher/upgrade.py"], "value": "secrets.json"}
 {"constant": "_SQL_SET_STATEMENT_TIMEOUT", "modules": ["core/analytics/guardrails.py", "core/analytics/service.py", "db/crud/run_retention.py"], "value": "SELECT set_config('statement_timeout', :ms, true)"}
