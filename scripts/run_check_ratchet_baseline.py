@@ -230,10 +230,13 @@ _PYPROJECT_TOML = "backend/pyproject.toml"
 #: The shrink-only read-credential allowlist introduced by FAR-2727.
 _READ_CREDENTIAL_ALLOWLIST = "backend/tests/unit/api/read_credential_jwt_only_allowlist.txt"
 
-#: FAR-2706: the reviewed mutation baseline. One file holds two shrink-only
-#: ratchets - the tolerated SURVIVORS (added key = loosening) and the per-module
-#: kill-rate FLOORS (lowered floor = loosening) - because both are reviewed
-#: together and a second file would be a second thing to forget.
+#: FAR-2706: the reviewed mutation baseline. One file carries three reviewed
+#: sections, each its own ratchet key: ``survivors`` (ratchet
+#: ``mutation-survivor-baseline``, an added key = loosening), ``kill_rate``
+#: (``mutation-kill-rate-baseline``, a lowered floor = loosening) and
+#: ``equivalent_survivors`` (``mutation-equivalent-survivors``, tightenable - a
+#: well-formed addition removes no test strength). They share a file because they
+#: are reviewed together; a second file would be a second thing to forget.
 _MUTATION_BASELINE = f"{_ARCH}/mutation_survivor_baseline.json"
 
 _MISSING = object()
