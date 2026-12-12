@@ -1047,15 +1047,30 @@ jobs:
           fi
           read -r -a ADMITTED_ARR <<< "$ADMITTED"
 
-          # Per-PR added line ranges from each PR's diff patch.
-          PR_PAYLOAD='{}'
+          # Per-PR added line ranges from each PR's diff patch. The payloads are
+          # written to files and read with `jq --slurpfile`: passing a large JSON
+          # payload as a command-line argument overflows the OS argument-size
+          # limit (a large-diff PR in a batch), so `jq` exits 126 with
+          # `Argument list too long`, the input file is left empty, and the whole
+          # batch is held instead of the culprit (FAR-3164, run 48844003650).
+          PR_PIECES_DIR="$(mktemp -d)"
           for NUM in "${ADMITTED_ARR[@]}"; do
-            FILES_JSON="$(gh api --paginate --slurp "repos/$REPO/pulls/$NUM/files?per_page=100" 2>/dev/null | jq -c '[.[][] | {filename, patch}]' 2>/dev/null || echo '[]')"
-            PR_PAYLOAD=$(jq -c --arg num "$NUM" --argjson files "${FILES_JSON:-[]}" '. + {($num): $files}' <<<"$PR_PAYLOAD" 2>/dev/null || printf '%s' "$PR_PAYLOAD")
+            gh api --paginate --slurp "repos/$REPO/pulls/$NUM/files?per_page=100" 2>/dev/null > "$PR_PIECES_DIR/$NUM.raw.json" || true
+            # An unreadable or empty response means "no known added lines" for
+            # this PR and is treated exactly like the previous `${FILES_JSON:-[]}`:
+            # the PR is included with an empty file list (and so is told it is
+            # not implicated), never silently omitted.
+            jq -c '[.[][] | {filename, patch}]' "$PR_PIECES_DIR/$NUM.raw.json" > "$PR_PIECES_DIR/$NUM.files.json" 2>/dev/null || printf '[]' > "$PR_PIECES_DIR/$NUM.files.json"
+            if [ ! -s "$PR_PIECES_DIR/$NUM.files.json" ]; then
+              printf '[]' > "$PR_PIECES_DIR/$NUM.files.json"
+            fi
+            jq -nc --arg num "$NUM" --slurpfile files "$PR_PIECES_DIR/$NUM.files.json" '{($num): $files[0]}' > "$PR_PIECES_DIR/$NUM.piece.json" 2>/dev/null || continue
           done
-          jq -n --argjson uncovered "$(jq -c '.uncovered // []' /tmp/coverage-violations.json 2>/dev/null || echo '[]')" \
-                --argjson prs "$PR_PAYLOAD" \
-                '{uncovered: $uncovered, prs: $prs}' > /tmp/coverage_culprit_input.json
+          jq -s 'reduce .[] as $piece ({}; . + $piece)' "$PR_PIECES_DIR"/*.piece.json > /tmp/coverage_culprit_prs.json 2>/dev/null || printf '{}' > /tmp/coverage_culprit_prs.json
+          jq -c '.uncovered // []' /tmp/coverage-violations.json 2>/dev/null > /tmp/coverage_culprit_uncovered.json || printf '[]' > /tmp/coverage_culprit_uncovered.json
+          jq -n --slurpfile uncovered /tmp/coverage_culprit_uncovered.json \
+                --slurpfile prs /tmp/coverage_culprit_prs.json \
+                '{uncovered: $uncovered[0], prs: $prs[0]}' > /tmp/coverage_culprit_input.json
           RESULT="$(python3 .github/scripts/merge_train_coverage_culprits.py < /tmp/coverage_culprit_input.json 2>/dev/null || echo '')"
           MATCHED=$(printf '%s' "$RESULT" | jq -r '.matched // false' 2>/dev/null || echo false)
           CULPRITS=$(printf '%s' "$RESULT" | jq -r '.culprits // {} | keys[]' 2>/dev/null || true)
