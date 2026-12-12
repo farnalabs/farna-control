@@ -1060,6 +1060,15 @@ def _write_redis_conf(data_dir: Path, port: int, password: str) -> Path:
     )
     conf_path = data_dir / f"{REDIS_CONF_PREFIX}{secrets_module.token_hex(8)}"
     _write_env_file(str(conf_path), content)
+    # 0600 is a no-op on Windows; the Redis config carries requirepass, so give
+    # it the same owner-only, non-inherited DACL the other credential files get
+    # (FAR-3123). Lazy import: entry imports only env_safety at module level.
+    from farna.launcher.platform import is_windows
+
+    if is_windows():
+        from farna.launcher import win_acl
+
+        win_acl.harden_owner_only(conf_path)
     return conf_path
 
 
