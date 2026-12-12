@@ -101,6 +101,15 @@ class HitlClaim(OrgScoped):
     # been dispatched for this claim — keeps the job idempotent (one warning
     # per claim, no re-alerting every tick).
     overdue_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # FAR-3162: the once-only guard for a gate's run-scoped expiry evidence.
+    # ``review_expiry._record_run_evidence`` stamps it with an atomic
+    # ``UPDATE ... WHERE expiry_evidence_recorded_at IS NULL RETURNING id`` in the
+    # SAME transaction that appends the run-scoped ``hitl.gate_decided`` expiry
+    # event, so a retried/re-driven reconcile tick (or a concurrent invocation)
+    # cannot append a second terminal outcome for the same gate, while a failed
+    # append rolls the marker back so a later tick can still record it. NULL means
+    # "not yet recorded". Mirrors migration 0377.
+    expiry_evidence_recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # FAR-613: the fire-time decision briefing, captured by the executor's
     # interrupt handler — {description, condition, trigger, source_node_id,
     # source_node_label, artifacts, reason, pipeline_name}. Persisted on the
