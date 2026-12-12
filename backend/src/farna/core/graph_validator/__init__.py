@@ -36,6 +36,9 @@ from farna.connectors.base import (
 )
 from farna.connectors.rest import _DEFAULT_MAX_FANOUT_CARDINALITY, _DEFAULT_TIMEOUT
 from farna.core.graph_validator._types import (
+    _GRAPH_EDGE_FIELDS,
+    _GRAPH_NODE_FIELDS,
+    _GRAPH_TOP_LEVEL_FIELDS,
     ValidationIssue,
     ValidationResult,
     try_parse_uuid,
@@ -106,6 +109,17 @@ _DEFERRED_SCHEMA_KEYWORDS = frozenset({"$ref", "oneOf", "anyOf", "allOf", "not",
 
 # Maximum recursion depth for the field-level schema compatibility check.
 _SCHEMA_MAX_DEPTH = 20
+
+# FAR-3248: the runtime compiler rejects payload fields outside its canonical
+# graph contract (``graph_cache._reject_unknown_graph_fields``), but the
+# validator used to read only the fields it knew and ignore the rest. A graph
+# carrying a mistyped or stale field therefore passed validation and failed the
+# first run. These codes report that unsound direction so the validator now
+# agrees with the runtime. The field sets live in the shared graph types module
+# (``_types``), which the runtime compiler also reads, so the two cannot drift.
+GRAPH_UNKNOWN_TOP_LEVEL_FIELD = "GRAPH_UNKNOWN_TOP_LEVEL_FIELD"
+GRAPH_UNKNOWN_NODE_FIELD = "GRAPH_UNKNOWN_NODE_FIELD"
+GRAPH_UNKNOWN_EDGE_FIELD = "GRAPH_UNKNOWN_EDGE_FIELD"
 
 # Known-good E2B sandbox templates. "opencode" is the product default (has the
 # opencode CLI pre-installed); "modulo-opencode" is the managed cache-warmed
@@ -1823,6 +1837,11 @@ class GraphValidator:
         self._check_guardrail_caps(guardrail_definitions or [], result)
         self._check_guardrail_correction_bindings(guardrail_definitions or [], result)
 
+        # FAR-3248: reject fields the runtime compiler rejects, so a graph that
+        # bypassed the API write path cannot pass validation and fail its first
+        # run. Runs last so every other check still reports on the same graph.
+        self._check_unknown_graph_fields(graph_json, result)
+
         return result
 
     async def validate_for_run(
@@ -1945,6 +1964,12 @@ class GraphValidator:
         # Parameter schema / set validation.
         await self._check_parameter_references(snapshot.graph_json, session, result)
 
+        # FAR-3248: reject fields the runtime compiler rejects. Runs last (and
+        # after the earlier early-returns, each of which already rejects the
+        # graph) so a snapshot restored/imported with a stale field fails here
+        # instead of failing its first run.
+        self._check_unknown_graph_fields(snapshot.graph_json, result)
+
         return self._strip_warnings(result)
 
     def _strip_warnings(self, result: ValidationResult) -> ValidationResult:
@@ -1952,6 +1977,56 @@ class GraphValidator:
         out = ValidationResult()
         out.issues = [issue for issue in result.issues if issue.severity == "error"]
         return out
+
+    @staticmethod
+    def _check_unknown_graph_fields(graph_json: dict[str, Any], result: ValidationResult) -> None:
+        """Reject payload fields the runtime compiler rejects, mirroring it exactly.
+
+        Mirrors ``graph_cache._reject_unknown_graph_fields`` exactly, so a graph
+        the validator accepts is a graph the runtime will compile. Unknown fields
+        reach a snapshot by a route the API write model normalises: a restored
+        snapshot, a workflow import or a direct database write. The runtime
+        already fails such a graph closed at compile time; this surfaces the
+        same failure at validation time, with a specific issue code, instead of
+        letting it pass validation and fail the first run.
+
+        Underscore-prefixed keys are the engine's internal namespace (snapshot
+        materialisation stamps ``_resolved_model`` / ``_model_origin`` /
+        ``_resolved_parameters``; the composite expander stamps
+        ``_composite_parent_id`` and friends), so they are exempt on nodes and
+        edges exactly as ``_reject_unknown_graph_fields`` exempts them. The
+        top-level graph has no such namespace, matching the runtime.
+
+        The field sets come from the shared graph types module
+        (``farna.core.graph_validator._types``), which the runtime compiler
+        (``graph_cache``) also reads, so the validator and the compiler cannot
+        drift apart. They live there rather than in ``graph_cache`` because
+        importing ``graph_cache`` pulls in LangGraph, and the API layer must not
+        reach LangGraph transitively through this validator.
+        """
+        unknown_top = set(graph_json) - _GRAPH_TOP_LEVEL_FIELDS
+        if unknown_top:
+            result.error(
+                GRAPH_UNKNOWN_TOP_LEVEL_FIELD,
+                f"graph_json contains unknown fields: {sorted(unknown_top)}",
+            )
+        for kind, entries, allowed, code in (
+            ("node", graph_json.get("nodes", []), _GRAPH_NODE_FIELDS, GRAPH_UNKNOWN_NODE_FIELD),
+            ("edge", graph_json.get("edges", []), _GRAPH_EDGE_FIELDS, GRAPH_UNKNOWN_EDGE_FIELD),
+        ):
+            if not isinstance(entries, list):
+                continue
+            for index, entry in enumerate(entries):
+                if not isinstance(entry, dict):
+                    continue
+                unknown = {key for key in entry if not key.startswith("_")} - allowed
+                if unknown:
+                    identifier = entry.get("id", index)
+                    result.error(
+                        code,
+                        f"graph_json {kind} {identifier!r} contains unknown fields: {sorted(unknown)}",
+                        node_id=str(identifier) if kind == "node" else None,
+                    )
 
     # ------------------------------------------------------------------
     # Topology

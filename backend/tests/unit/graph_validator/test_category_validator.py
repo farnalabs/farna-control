@@ -246,8 +246,17 @@ async def test_partial_missing_categories_reported():
 # ---------------------------------------------------------------------------
 
 
-async def test_validator_passes_through_graph_validator():
-    """GraphValidator.validate() should run the category check."""
+async def test_validator_runs_category_check_then_rejects_the_unknown_field():
+    """GraphValidator.validate() runs the category check for a categorised node.
+
+    FAR-3248: ``node_category_id`` is read by this category check but is NOT in
+    the runtime compiler's canonical node field set (``graph_cache``), so the
+    validator now mirrors the runtime and reports it as an unknown field. The
+    category resolution itself still runs (no ``CATEGORY_NOT_FOUND``), but the
+    graph is rejected because the runtime would reject it at compile time. That
+    the runtime contract omits ``node_category_id`` is a separate decision —
+    the validator does not paper over it by accepting a graph the runtime fails.
+    """
     cat_id = uuid.uuid4()
     category = _mock_category(cat_id, name="analysis")
     graph = {
@@ -261,7 +270,9 @@ async def test_validator_passes_through_graph_validator():
 
     validator = GraphValidator()
     result = await validator.validate(snap, session)
-    assert result.is_valid
+    codes = {i.code for i in result.issues}
+    assert "CATEGORY_NOT_FOUND" not in codes
+    assert "GRAPH_UNKNOWN_NODE_FIELD" in codes
 
 
 async def test_validator_returns_category_error():
