@@ -63,8 +63,8 @@ documentation and tests before relying on a capability.
 ## Core concepts
 
 **Pipelines.** Farna Control is a visual, composable pipeline of atomic AI
-agents — agent, manual, and approval (human-in-the-loop gate) nodes, with
-conditional routing and parallel fan-out — that automates work between your
+agents: agent, manual, and approval (human-in-the-loop gate) nodes, with
+conditional routing and parallel fan-out. It automates work between your
 existing tools. Runs are executed, evaluated, and audited.
 
 **Bring your own agent runtime.** Agents run in an agentic sandbox platform of
@@ -133,7 +133,7 @@ docker compose up -d
 </details>
 
 `FERNET_KEY` encrypts every stored credential (model backends, connectors). It
-must be a real Fernet key — url-safe base64 of exactly 32 bytes — so it can
+must be a real Fernet key, url-safe base64 of exactly 32 bytes, so it can
 never be a fixed value in the Compose file. Compose refuses to start without
 it and prints the generation command, rather than starting a stack that boots,
 lets you sign in, and then fails the first time you save a credential.
@@ -161,7 +161,7 @@ with the local demo credentials `admin` / `admin`. These credentials and the
 Compose secrets are for local evaluation only.
 
 To prove the stack can actually store a credential and initialize the
-checkpointer — the two things a healthy-looking stack can still be broken at —
+checkpointer, the two things a healthy-looking stack can still be broken at,
 run the smoke check:
 
 ```bash
@@ -169,7 +169,7 @@ run the smoke check:
 ```
 
 The Compose stack includes PostgreSQL and Redis. Redis is required for pipeline
-execution and scheduled triggers — it is started automatically by
+execution and scheduled triggers: it is started automatically by
 `docker compose up -d`.
 
 For a development setup with the API and frontend running outside containers,
@@ -199,6 +199,10 @@ Apple Silicon artifact. For any given release, the release assets are the
 authority on which platforms it covers.
 
 macOS is also installable from the Homebrew cask: `brew install --cask farnalabs/tap/farna-control`.
+
+The first launch, and the first launch after each `brew upgrade --cask`, shows a macOS
+permission prompt because Homebrew quarantines the download. Click Open; the app
+does not run until you do.
 
 On Linux, use the published `scripts/install.sh` bundle path.
 

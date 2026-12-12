@@ -39,7 +39,9 @@ runtimes and validated separately from the Linux bundle. Intel Macs use the x86_
 artifact; Apple Silicon Macs use arm64. Rosetta is not required. The
 macOS installer's trust boundary is Apple Developer ID signing/notarization and
 stapling, verified with `codesign`, `spctl` and `hdiutil verify`; it does not
-consume the Linux signed release manifest.
+consume the Linux signed release manifest. On first launch, and again after each
+`brew upgrade --cask`, macOS asks for permission to open the app because the
+download is quarantined, and the app does not run until you click Open.
 
 Windows native support is in Beta scope and is opt-in only. The native Windows
 installer is delivered by FAR-2337 / FAR-2338 (see
@@ -83,7 +85,7 @@ SQLite is not an install path: it is used only by the automated test suite.
 
 The native installer (`scripts/install.sh`) distributes a self-contained
 bundle: the backend, a bundled CPython runtime, PostgreSQL 16 (the lowest
-tested major of the supported 16–18 server range), Redis 8, and
+tested major of the supported 16-18 server range), Redis 8, and
 the built SPA, laid out under `~/.local/opt/farna-control/` with the
 `farna-control` command on `PATH`. The table below is
 the honest v1 envelope (ADR 031; recenter on what `bundle-v*` artifacts
@@ -287,7 +289,7 @@ leg.
 
 The bundled Docker Compose stack ships PostgreSQL 16 (the lowest tested major)
 and the native installer bundles PostgreSQL 16, so a self-hosted deployment may
-point `DATABASE_URL` at any PostgreSQL server in the 16–18 range (including a
+point `DATABASE_URL` at any PostgreSQL server in the 16-18 range (including a
 managed 17 or 18 instance) without standing up a second database engine. Majors
 newer than 18 are untested and not yet supported. The bundled `pg_dump` and
 `psql` client is PostgreSQL 16 as well, so pointing at an external 17 or 18
@@ -297,7 +299,7 @@ partial dump.
 
 | Database | Version | Status | Production Ready | Notes |
 |----------|---------|--------|-----------------|-------|
-| **PostgreSQL** | 16, 17, 18 | **Supported** | **Yes – 16, 17, 18** | The only supported runtime and production database engine. 16 is the bundled default. Nightly proof covers backup/restore on 16, 17 and 18; schemathesis covers all five groups on 16 plus `pipelines` on 17 and 18; BDD remains 16-only |
+| **PostgreSQL** | 16, 17, 18 | **Supported** | **Yes: 16, 17, 18** | The only supported runtime and production database engine. 16 is the bundled default. Nightly proof covers backup/restore on 16, 17 and 18; schemathesis covers all five groups on 16 plus `pipelines` on 17 and 18; BDD remains 16-only |
 | **SQLite** | 3.x | Test-only | **No** | Used by the automated test suite (in-memory `create_all`), behind the test-only `FARNA_CONTROL_ALLOW_SQLITE=1` opt-in; not deployable |
 | **MySQL** | 8+ | Not supported | **No** | `FARNA_CONTROL_DB=mysql` is rejected at startup; there is no production path |
 | **MariaDB** | 11+ | Not supported | **No** | `FARNA_CONTROL_DB=mariadb` is rejected at startup; there is no production path |

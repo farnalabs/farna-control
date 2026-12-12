@@ -29,8 +29,8 @@ The script fails loudly (non-zero exit, nothing written) if any mirror has drift
 
 ## Before You Start
 
-1. **Read the release notes** for the target version – check for breaking changes, new required env vars, and deprecated features.
-2. **Check the Alembic migration chain** – review what schema changes will be applied:
+1. **Read the release notes** for the target version: check for breaking changes, new required env vars, and deprecated features.
+2. **Check the Alembic migration chain**: review what schema changes will be applied:
    ```bash
    uv run alembic history
    uv run alembic upgrade heads --sql  # preview SQL without applying
@@ -40,13 +40,13 @@ The script fails loudly (non-zero exit, nothing written) if any mirror has drift
    in `backend/`. `backend/alembic.ini` deliberately carries no default URL, so
    Alembic refuses with an explicit error when neither is configured rather
    than silently targeting a local database (FAR-2183).
-3. **Back up the database** – always take a backup before upgrading
+3. **Back up the database**: always take a backup before upgrading
    (from the repository root - `scripts/` lives at the repo root, not in
    `backend/`):
    ```bash
    uv run scripts/backup.py --output /backups/pre-upgrade-$(date +%Y%m%d).tar.gz.enc
    ```
-4. **Test in staging first** – apply the upgrade to a staging environment with a copy of production data.
+4. **Test in staging first**: apply the upgrade to a staging environment with a copy of production data.
 
 ---
 
@@ -94,6 +94,11 @@ data location explicitly (`FARNA_CONTROL_INSTALL_ROOT` alone does not).
 A macOS install from the Homebrew cask upgrades with `brew upgrade --cask
 farna-control`, then open the app. There is no in-app self-update on macOS and
 the package manager owns the app bytes, so do not hand-edit the installed `.app`.
+
+On macOS, Homebrew quarantines the downloaded app, so macOS asks for permission
+to open it on the first launch and again after each `brew upgrade --cask`. This
+is Gatekeeper asking for permission for a quarantined download, and it is
+expected. The app does not run until you click Open.
 
 The native upgrade swaps the `current` symlink after a verified data
 snapshot; migrations run through the new bundle's boot lifespan. On macOS, install the signed/notarized DMG matching the host architecture:
@@ -146,13 +151,13 @@ install root is `~/.local/opt/farna-control`, and the bundle artifact is
 pre-rename install (`~/.local/opt/modulo` and `~/.local/bin/modulo`) is migrated
 automatically on the next install run: the root is renamed, the marker file
 becomes `.farna-control-native-install`, and the old shim is removed. The
-installer refuses – rather than guessing – when both an old and a new install
+installer refuses, rather than guessing, when both an old and a new install
 root exist. A RUNNING pre-rebrand install is migrated in two passes, because the
 root rename needs it stopped while the enforced dump needs a live stack: take an
 out-of-band database backup first (see
-[backup](./operations/backup.md) – a `--data-dir` backup cannot run while the
+[backup](./operations/backup.md): a `--data-dir` backup cannot run while the
 launcher is live, so use its `--db-url`/`pg_dump` form), stop it
-(`farna-control stop`), then re-run this installer with `--skip-backup` – the loud
+(`farna-control stop`), then re-run this installer with `--skip-backup`: the loud
 acknowledgement that the out-of-band backup is the authoritative snapshot (a
 stopped stack cannot be dumped). A fresh install uses
 `~/.local/share/farna-control/data`; a pre-rename install keeps its existing
@@ -662,7 +667,7 @@ only while it is being rolled forward.
 ### Application Rollback
 
 ```bash
-# Docker Compose – pin the previous image version and restart
+# Docker Compose: pin the previous image version and restart
 docker compose -f deploy/compose/docker-compose.prod.yml stop farna-control
 docker tag ghcr.io/farnalabs/farna-control:old ghcr.io/farnalabs/farna-control:<previous-version>
 TAG=<previous-version> docker compose -f deploy/compose/docker-compose.prod.yml up -d
@@ -690,7 +695,7 @@ docker compose -f deploy/compose/docker-compose.prod.yml exec farna-control uv r
 # Preview the downgrade SQL
 docker compose -f deploy/compose/docker-compose.prod.yml exec farna-control uv run alembic downgrade --sql -1
 
-# Downgrade (use with extreme caution – data loss possible)
+# Downgrade (use with extreme caution: data loss possible)
 docker compose -f deploy/compose/docker-compose.prod.yml exec farna-control uv run alembic downgrade -1
 ```
 
@@ -709,12 +714,12 @@ uv run scripts/restore.py --input /backups/pre-upgrade-<date>.tar.gz.enc --full
 
 When upgrading, check for changes to:
 
-1. **New required environment variables** – the application refuses to start if missing
-2. **Deprecated environment variables** – log warnings indicate removal in a future version
-3. **Changed defaults** – review [`docs/configuration-reference.md`](./configuration-reference.md) for current defaults
-4. **New service dependencies** – e.g., Redis becoming required for new features
-5. **API changes** – breaking endpoint changes are documented in release notes
-6. **Provider registration changes (FAR-996)** – Docker providers are now registered exclusively via `FARNA_CONTROL_DOCKER_HOST` or `DOCKER_HOST`. An unrelated `FARNA_CONTROL_RUNNER_*` variable (e.g. `FARNA_CONTROL_RUNNER_MACHINE_ID`) no longer registers the Docker provider. If your `runner_docker` pipelines were relying on a `FARNA_CONTROL_RUNNER_*` variable to register Docker, you must now set `FARNA_CONTROL_DOCKER_HOST` (or `DOCKER_HOST`) and restart. The error message on `ProviderNotConfiguredError` already names the required env var.
+1. **New required environment variables**: the application refuses to start if missing
+2. **Deprecated environment variables**: log warnings indicate removal in a future version
+3. **Changed defaults**: review [`docs/configuration-reference.md`](./configuration-reference.md) for current defaults
+4. **New service dependencies**: e.g., Redis becoming required for new features
+5. **API changes**: breaking endpoint changes are documented in release notes
+6. **Provider registration changes (FAR-996)**: Docker providers are now registered exclusively via `FARNA_CONTROL_DOCKER_HOST` or `DOCKER_HOST`. An unrelated `FARNA_CONTROL_RUNNER_*` variable (e.g. `FARNA_CONTROL_RUNNER_MACHINE_ID`) no longer registers the Docker provider. If your `runner_docker` pipelines were relying on a `FARNA_CONTROL_RUNNER_*` variable to register Docker, you must now set `FARNA_CONTROL_DOCKER_HOST` (or `DOCKER_HOST`) and restart. The error message on `ProviderNotConfiguredError` already names the required env var.
 
 ---
 
