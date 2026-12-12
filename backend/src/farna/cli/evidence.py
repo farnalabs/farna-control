@@ -111,6 +111,10 @@ def _format_result(result: OfflineVerificationResult) -> str:
         f"  audit chain: {status[result.chain_ok]}",
         f"  manifest:    {status[result.manifest_ok]}",
     ]
+    if result.redaction:
+        rule_set = ", ".join(result.redaction.get("rule_set", []))
+        event_count = result.redaction.get("redacted_event_count", 0)
+        lines.append(f"  redaction:   applied (rule set: {rule_set}; {event_count} event(s); chain re-derived over redacted events - proves integrity of the redacted set, not linkage to the unredacted source)")
     lines.extend(f"  error: {message}" for message in result.errors)
     return "\n".join(lines)
 

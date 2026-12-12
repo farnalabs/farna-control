@@ -112,6 +112,7 @@ class OfflineVerificationResult:
     chain_ok: bool
     errors: tuple[str, ...]
     outcome: str
+    redaction: Mapping[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -122,6 +123,7 @@ class OfflineVerificationResult:
             "files_ok": self.files_ok,
             "chain_ok": self.chain_ok,
             "errors": list(self.errors),
+            "redaction": self.redaction,
         }
 
 
@@ -193,7 +195,20 @@ def verify_evidence_pack(pack: Mapping[str, Any], *, public_key_pem: str) -> Off
         chain_ok=chain_check.ok,
         errors=tuple(errors),
         outcome=outcome,
+        redaction=_redaction_descriptor(manifest),
     )
+
+
+def _redaction_descriptor(manifest: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The pack's signed ``redaction`` descriptor, when it carries one (FAR-3215).
+
+    Returned as a plain dict (or ``None`` for an unredacted pack) so a caller —
+    the CLI, a UI — can surface that the pack was redacted and that its chain is
+    an integrity check over the redacted event set, not a linkage proof to the
+    unredacted source. Does not affect any verification outcome.
+    """
+    redaction = manifest.get("redaction")
+    return dict(redaction) if isinstance(redaction, Mapping) else None
 
 
 def _classify_outcome(
@@ -282,6 +297,9 @@ def _validate_manifest(manifest: Mapping[str, Any]) -> list[str]:
         errors.append("manifest 'files' must be a list")
     if "audit_chain" in manifest and not isinstance(manifest.get("audit_chain"), Mapping):
         errors.append("manifest 'audit_chain' must be an object")
+    redaction = manifest.get("redaction")
+    if redaction is not None and not isinstance(redaction, Mapping):
+        errors.append("manifest 'redaction' must be an object")
     chain = manifest.get("audit_chain")
     if isinstance(chain, Mapping):
         required_chain_fields = tuple(field for field in _CHAIN_FIELDS if field not in {"scope", "gaps"})

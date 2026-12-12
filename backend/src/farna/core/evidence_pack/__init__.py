@@ -23,6 +23,13 @@ from farna.core.evidence_pack.manifest import (
     build_manifest,
     sha256_hex,
 )
+from farna.core.evidence_pack.redaction import (
+    PACK_REDACTION_CLASSES,
+    PACK_STRUCTURAL_REDACTED_KEYS,
+    build_redaction_descriptor,
+    redact_event_payloads,
+    redact_run_record,
+)
 from farna.core.evidence_pack.signing import (
     EvidenceSigningError,
     configured_public_key_pem,
@@ -36,11 +43,14 @@ from farna.core.evidence_pack.verify import OfflineVerificationResult, verify_ev
 __all__ = [
     "AUDIT_EVENTS_FILE",
     "EVIDENCE_PACK_VERSION",
+    "PACK_REDACTION_CLASSES",
+    "PACK_STRUCTURAL_REDACTED_KEYS",
     "EvidenceFile",
     "EvidenceSigningError",
     "OfflineVerificationResult",
     "build_evidence_pack",
     "build_manifest",
+    "build_redaction_descriptor",
     "canonical_json_bytes",
     "configured_public_key_pem",
     "decode_ndjson",
@@ -48,6 +58,8 @@ __all__ = [
     "key_fingerprint",
     "public_key_pem_from_private",
     "recompute_chain",
+    "redact_event_payloads",
+    "redact_run_record",
     "resolve_signing_key_pem",
     "sha256_hex",
     "sign_manifest",
