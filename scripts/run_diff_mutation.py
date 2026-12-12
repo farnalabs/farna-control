@@ -56,7 +56,11 @@ never delivered a verdict, so the change is unproven either way.
 
 Exit codes: 0 clean, 1 gate failure (new survivor / inconclusive / regression /
 fail-closed), 2 budget exhausted (inconclusive - the run is not evidence either
-way), 3 configuration error (bad budget, missing mutmut, unknown module).
+way), 3 configuration error (bad budget, missing mutmut, unknown module),
+4 NOT APPLICABLE (nothing changed inside ``[tool.mutmut] only_mutate``, so no
+mutant was measured - a distinct non-zero code so "measured nothing" is
+machine-distinguishable from a clean pass; the CI workflow surfaces it as a
+warning and keeps the job green, never red - FAR-3201).
 """
 
 from __future__ import annotations
@@ -98,6 +102,13 @@ EXIT_CLEAN = 0
 EXIT_FAILED = 1
 EXIT_BUDGET = 2
 EXIT_CONFIG = 3
+#: Nothing changed inside ``[tool.mutmut] only_mutate``, so the gate measured
+#: nothing. This is deliberately NON-ZERO and distinct from :data:`EXIT_CLEAN`:
+#: a caller (or a log parser) can tell "no mutant was measured" from "every
+#: gated function is proven" without scraping English. The CI workflow maps it
+#: to a green job with a ::warning:: annotation, because a docs-only or
+#: out-of-surface PR must be visibly NOT APPLICABLE, never red (FAR-3201).
+EXIT_NOT_APPLICABLE = 4
 
 #: mutmut 3.8's separator between class and method in a mangled function name
 #: (``mutmut.mutation.trampoline_templates.CLASS_NAME_SEPARATOR``). Pinned
@@ -1204,9 +1215,17 @@ def _build_diff_report(
     """Assemble the machine-readable diff report and the values its emit needs."""
     elapsed = time.monotonic() - started
     blocking = bool(getattr(args, "blocking", False))
-    exit_code = EXIT_FAILED if survivors or inconclusive else EXIT_CLEAN
-    in_scope = mutants_for_prefixes(statuses, plan.prefixes) if statuses else {}
     disposition = _diff_disposition(plan, survivors, inconclusive)
+    # FAR-3201: "nothing-in-surface" is a distinct exit code, not EXIT_CLEAN.
+    # A green pass must mean "every gated function is proven"; measuring nothing
+    # is NOT APPLICABLE and must be machine-distinguishable from that pass.
+    if survivors or inconclusive:
+        exit_code = EXIT_FAILED
+    elif disposition == "nothing-in-surface":
+        exit_code = EXIT_NOT_APPLICABLE
+    else:
+        exit_code = EXIT_CLEAN
+    in_scope = mutants_for_prefixes(statuses, plan.prefixes) if statuses else {}
     report = {
         "mode": "diff",
         "base": args.base,
@@ -1268,7 +1287,12 @@ def _emit_annotations(args: argparse.Namespace, disposition: str, inconclusive: 
             )
         )
     if disposition == "nothing-in-surface" and args.github_annotations:
-        emit(_annotate("notice", "Mutation diff not applicable", "Nothing changed inside the mutation surface, so no mutant was measured. This is not a pass; do not read the green check as one."))
+        # FAR-3201: a WARNING, not a notice, and worded so a reader of the check
+        # cannot mistake the green tick for "a test constrains this change". The
+        # exit code is EXIT_NOT_APPLICABLE (4); the workflow keeps the job green
+        # (the merge queue's checks_pass requires `success`) but carries this
+        # annotation and the step summary so the non-pass is impossible to miss.
+        emit(_annotate("warning", "Mutation diff not applicable", "NOT APPLICABLE: nothing changed inside [tool.mutmut] only_mutate, so NO mutant was measured. A green check here does NOT mean a test constrains this change - do not read it as a pass."))
 
 
 def _finish(

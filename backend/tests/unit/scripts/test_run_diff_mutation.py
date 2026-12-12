@@ -826,19 +826,26 @@ def test_run_diff_fails_closed_when_the_diff_cannot_be_parsed(monkeypatch):
 
 
 def test_run_diff_reports_nothing_in_surface_as_not_applicable_not_a_pass(monkeypatch, tmp_path):
-    """An empty diff measured nothing: exit 0 is honest only if it SAYS so."""
+    """An empty diff measured nothing: it must be EXIT_NOT_APPLICABLE and SAY so.
+
+    FAR-3201: a distinct non-zero exit code makes "measured nothing" machine-
+    distinguishable from a clean pass, and the annotation is a WARNING (not a
+    bare notice) so a reader of the check cannot mistake the green tick for a
+    result.
+    """
     repo = _synthetic_repo(tmp_path)
     monkeypatch.setattr(mod, "_git_diff", lambda base, *, repo_root: "")
     report = tmp_path / "report.json"
     lines, emit = _collect()
 
-    assert mod.run_diff(_Args(repo_root=str(repo), json_out=str(report), github_annotations=True), emit=emit) == mod.EXIT_CLEAN
+    assert mod.run_diff(_Args(repo_root=str(repo), json_out=str(report), github_annotations=True), emit=emit) == mod.EXIT_NOT_APPLICABLE
     payload = json.loads(report.read_text(encoding="utf-8"))
     assert not payload["modules"]
     assert payload["disposition"] == "nothing-in-surface"
+    assert payload["exit_code"] == mod.EXIT_NOT_APPLICABLE
     assert any("NOTHING IN SURFACE" in line for line in lines)
     assert any("measured nothing" in line for line in lines)
-    assert any("::notice title=Mutation diff not applicable" in line for line in lines)
+    assert any("::warning title=Mutation diff not applicable" in line for line in lines)
 
 
 def test_run_diff_flags_in_surface_changes_outside_only_mutate_as_unmeasured(monkeypatch, tmp_path):
@@ -849,10 +856,11 @@ def test_run_diff_flags_in_surface_changes_outside_only_mutate_as_unmeasured(mon
     report = tmp_path / "report.json"
     lines, emit = _collect()
 
-    assert mod.run_diff(_Args(repo_root=str(repo), json_out=str(report)), emit=emit) == mod.EXIT_CLEAN
+    assert mod.run_diff(_Args(repo_root=str(repo), json_out=str(report)), emit=emit) == mod.EXIT_NOT_APPLICABLE
     payload = json.loads(report.read_text(encoding="utf-8"))
     assert payload["outside_surface"] == ["backend/src/farna/api/routes/agents.py"]
     assert payload["disposition"] == "nothing-in-surface"
+    assert payload["exit_code"] == mod.EXIT_NOT_APPLICABLE
     assert any("NOT MEASURED by this gate" in line for line in lines)
 
 
