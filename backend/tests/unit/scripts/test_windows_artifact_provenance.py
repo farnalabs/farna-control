@@ -14,6 +14,11 @@ from pathlib import Path
 import pytest
 import yaml
 
+#: The bundled Windows launcher executable filename. The installer and the build
+#: script refer to it too; the fixtures here stage it, so the name lives in one
+#: place rather than repeated as a literal in every test (FAR-2556).
+LAUNCHER_EXE_NAME = "modulo.exe"
+
 
 def resolve_powershell() -> str | None:
     """Return the path of a PowerShell interpreter this host can run, else ``None``.
@@ -269,7 +274,7 @@ def test_offline_staged_payload_contract(tmp_path: Path, repo_root: Path) -> Non
     backend_source = fixture / "backend-src"
     site_packages = fixture / "site-packages"
     frontend_dist = fixture / "frontend-dist"
-    launcher = fixture / "modulo.exe"
+    launcher = fixture / LAUNCHER_EXE_NAME
     for directory in (python_root, backend_source / "farna", site_packages / "modulo_dep", frontend_dist):
         directory.mkdir(parents=True)
     (python_root / "python.exe").write_bytes(b"python")
@@ -292,7 +297,7 @@ def test_offline_staged_payload_contract(tmp_path: Path, repo_root: Path) -> Non
         stage / "backend/src/farna/__init__.py",
         stage / "runtime/python/Lib/site-packages/modulo_dep/__init__.py",
         stage / "frontend-dist/index.html",
-        stage / "bin/modulo.exe",
+        stage / "bin" / LAUNCHER_EXE_NAME,
     ]
     for path in expected_files:
         assert path.is_file(), path
@@ -353,7 +358,7 @@ def test_staging_flattens_the_postgres_and_redis_payload_into_the_resolver_layou
     backend_source = fixture / "backend-src"
     site_packages = fixture / "site-packages"
     frontend_dist = fixture / "frontend-dist"
-    launcher = fixture / "modulo.exe"
+    launcher = fixture / LAUNCHER_EXE_NAME
     for directory in (python_root, backend_source / "farna", site_packages, frontend_dist):
         directory.mkdir(parents=True)
     (python_root / "python.exe").write_bytes(b"python")
@@ -392,7 +397,7 @@ def test_staging_flattens_the_postgres_and_redis_payload_into_the_resolver_layou
     # One layout only: the pre-FAR-2556 trees must not be produced as well.
     assert not (stage / "pg").exists()
     assert not (stage / "redis").exists()
-    assert (stage / "bin/modulo.exe").is_file()
+    assert (stage / "bin" / LAUNCHER_EXE_NAME).is_file()
 
     # The produced tree passes the real build-time gate, which reads the
     # resolver's own requirement tuple.
@@ -411,7 +416,7 @@ def test_payload_gate_fails_the_pre_fix_layout(tmp_path: Path, repo_root: Path) 
     (bundle / "redis" / "valkey-server.exe").write_bytes(b"server")
     (bundle / "redis" / "valkey-cli.exe").write_bytes(b"cli")
     (bundle / "bin").mkdir(parents=True, exist_ok=True)
-    (bundle / "bin" / "modulo.exe").write_bytes(b"launcher")
+    (bundle / "bin" / LAUNCHER_EXE_NAME).write_bytes(b"launcher")
 
     gate = _run_payload_gate(repo_root, bundle)
     assert gate.returncode == 1
@@ -429,7 +434,7 @@ def test_staged_bundle_writes_the_runtime_marker_the_installer_requires(tmp_path
     backend_source = fixture / "backend-src"
     site_packages = fixture / "site-packages"
     frontend_dist = fixture / "frontend-dist"
-    launcher = fixture / "modulo.exe"
+    launcher = fixture / LAUNCHER_EXE_NAME
     for directory in (python_root, backend_source / "farna", site_packages, frontend_dist):
         directory.mkdir(parents=True)
     (python_root / "python.exe").write_bytes(b"python")
@@ -446,8 +451,8 @@ def test_staged_bundle_writes_the_runtime_marker_the_installer_requires(tmp_path
     marker = json.loads((stage / "modulo-runtime.json").read_text(encoding="utf-8"))
     assert marker["contract"] == "native-windows-v1"
     assert marker["version"] == "1.2.3"
-    assert (stage / "bin" / "modulo.exe").is_file()
-    assert not (stage / "modulo.exe").exists()
+    assert (stage / "bin" / LAUNCHER_EXE_NAME).is_file()
+    assert not (stage / LAUNCHER_EXE_NAME).exists()
 
 
 @requires_powershell
@@ -462,7 +467,7 @@ def test_staging_twice_is_byte_identical_and_never_nests(tmp_path: Path, repo_ro
     backend_source = fixture / "src"
     site_packages = fixture / "site-packages"
     frontend_dist = fixture / "frontend-dist"
-    launcher = fixture / "modulo.exe"
+    launcher = fixture / LAUNCHER_EXE_NAME
     for directory in (
         python_root / "DLLs",
         python_root / "Lib" / "encodings",
