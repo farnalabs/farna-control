@@ -149,7 +149,24 @@ _LOG_PIPELINE_NOT_RUNNABLE_SKIP = "pipeline.not_runnable.skip trigger=%s org=%s 
 CATCHUP_GRACE_SECONDS = 300  # a fire more than cadence + grace behind is "missed"
 CATCHUP_BOUND_SECONDS = 48 * 3600  # only re-fire misses within the last 48h
 _CATCHUP_MARKER_PREFIX = "saq:cron:catchup"
-_CATCHUP_MARKER_TTL = FIRE_JOB_TIMEOUT * (FIRE_JOB_RETRIES + 1) + 60  # 960s >= worst-case in-flight (300*3)
+# How long a consumed epoch stays "already fired". It must outlive the LATEST
+# instant at which a fire job for that epoch can still START, and then the
+# worst-case delay before that started job stamps ``last_fired_at``:
+#
+#   latest possible start  = E + SAQ_QUEUED_JOB_TTL
+#                            (a queued job's hash is shed then; after that it
+#                            can never start)
+#   worst-case stamp delay = FIRE_JOB_TIMEOUT * (FIRE_JOB_RETRIES + 1)
+#                            (a started job that fails and is retried may not
+#                            have stamped ``last_fired_at`` yet)
+#
+# DERIVED from the queue TTL on purpose: a literal (or a marker tuned only to
+# the in-flight window, as it was at 960s) expires while the job is still queued
+# and the catch-up scan then re-fires the epoch -> two runs for one scheduled
+# instant. The dependency runs ONE way: ``SAQ_QUEUED_JOB_TTL`` is the outer bound
+# and this marker derives from it, so a future queue-TTL change carries the
+# marker with it instead of silently reopening the window.
+_CATCHUP_MARKER_TTL = SAQ_QUEUED_JOB_TTL + FIRE_JOB_TIMEOUT * (FIRE_JOB_RETRIES + 1)  # 4500s
 
 # SAQ task path for the per-item suite-run fire job (FAR-377) — the SAME task
 # path the worker registers in saq_worker._runs_functions(); both sides import
@@ -3518,36 +3535,48 @@ def _suppress_aclose() -> Any:
 #                                      B = CATCHUP_BOUND_SECONDS   (48h)
 #
 # i.e. it can fire only for ``E + G < now <= E + W(c) - c``, where
-# ``W(c) = min(B, 3c)``. Two independent conditions must therefore hold:
+# ``W(c) = min(B, 3c)``.
 #
-#   (1) HASH LIFETIME — the epoch must STILL be eligible when the shed hash
-#       disappears, or the occurrence is already unrecoverable before any scan
-#       can act:                       c + Q <= W(c)
+#   (1) HASH LIFETIME — repair needs the epoch to STILL be eligible when the
+#       shed hash disappears, or the lost fire is already unrecoverable before
+#       any scan can act:              c + Q <= W(c)
+#
+#       With ``W(c) = min(B, 3c)`` that is the CLOSED interval
+#
+#         lower:  c + Q <= 3c   =>   c >= Q / 2 = 1800s   (30 min)
+#         upper:  c + Q <= B    =>   c <= B - Q = 169200s (47 h)
+#
+#       (both equalities are eligible: the scan rejects ``age > W``, not
+#       ``>=``), so the repairable range is [1800, 169200] seconds.
 #
 #   (2) MARKER — the normal fire path writes the epoch's catch-up marker
-#       (``_CATCHUP_MARKER_TTL`` M = 960s; >= the worst-case 300s x 3 in-flight
-#       window) and ``_claim_catchup_marker`` refuses the epoch until it
-#       expires, so the FIRST catch-up attempt is at ``E + max(G, M) = E + M``
-#       and must still be eligible:    c + M <= W(c)
+#       (``_CATCHUP_MARKER_TTL`` M) and both ``_claim_catchup_marker`` and
+#       ``_fire_missed_cron_epochs`` refuse the epoch until it expires, so no
+#       catch-up can fire before E + M. M is DERIVED from the queue TTL
+#       (M = Q + FIRE_JOB_TIMEOUT * (RETRIES + 1) = 4500s, see the constant),
+#       so M > Q by construction: the marker outlives the shed hash and (1) is
+#       the binding repairability constraint. (2) now only decides where a shed
+#       fire can still be REPAIRED once the marker has gone:
+#                                    c + M <= W(c)   <=>   c >= M / 2 = 2250s
 #
-# Q (3600s) > M (960s), so (1) implies (2): the hash lifetime is the binding
-# constraint. With ``W(c) = min(B, 3c)`` it splits into
-#
-#   lower:  c + Q <= 3c   =>   c >= Q / 2 = 1800s   (30 min)
-#   upper:  c + Q <= B    =>   c <= B - Q = 169200s (47 h)
-#
-# and both equalities are eligible (the scan rejects ``age > W``, not ``>=``),
-# so the repairable range is the CLOSED interval [1800, 169200] seconds.
+#       For a cadence in [1800, 2250) the marker outlives the whole eligibility
+#       window, so a shed fire is LOST rather than duplicated. That is the
+#       intended trade: during (E + G, E + Q] the scan cannot distinguish a
+#       lost fire from a fire job that is still queued, and firing there is
+#       exactly the duplicate this derivation must prevent. A 30-minute cadence
+#       loses at most one occurrence and resumes at its next epoch
+#       (``next_fire_at`` was already advanced); it is never fired twice for one
+#       instant.
 #
 # Just below 1800s the hash outlives the catch-up window: e.g. ``*/5`` (c=300)
-# is eligible only for ages in (600, 900], while the hash dies at age 3900, and
-# its 960s marker means the earliest catch-up attempt is age 1260 — so that
-# epoch can NEVER be re-fired and the occurrence is lost silently (the
-# missed-fire alert skips sub-hourly periods). Above 169200s the miss falls
-# outside the 48h bound before the hash even disappears. Cadences outside the
-# range are therefore EXEMPT from the queued TTL: their hash stays unbounded
-# while queued (the deployment ``maxmemory`` bound and the capacity alert are
-# the backstop) rather than being shed into a repair path that cannot reach it.
+# is eligible only for ages in (600, 900], while the hash dies at age 3900 — and
+# its 4500s marker means no catch-up attempt is possible at all — so that epoch
+# can NEVER be re-fired and the occurrence is lost silently (the missed-fire
+# alert skips sub-hourly periods). Above 169200s the miss falls outside the 48h
+# bound before the hash even disappears. Cadences outside the range are
+# therefore EXEMPT from the queued TTL: their hash stays unbounded while queued
+# (the deployment ``maxmemory`` bound and the capacity alert are the backstop)
+# rather than being shed into a repair path that cannot reach it.
 _CATCHUP_REPAIRABLE_MIN_CADENCE = SAQ_QUEUED_JOB_TTL // 2
 _CATCHUP_REPAIRABLE_MAX_CADENCE = CATCHUP_BOUND_SECONDS - SAQ_QUEUED_JOB_TTL
 
@@ -3557,14 +3586,18 @@ def _cron_fire_ttl_is_repairable(row: Any, now: datetime) -> bool:
 
     ``True`` only for a cadence inside the derived repairable interval
     ``_CATCHUP_REPAIRABLE_MIN_CADENCE <= cadence <= _CATCHUP_REPAIRABLE_MAX_CADENCE``
-    (30 min .. 47 h) — see the derivation above: that is the range in which the
-    shed hash (gone at ``cadence + 3600s`` past the last fire) and the epoch's
-    960s catch-up marker both expire while the missed epoch is still inside the
-    ``min(48h, cadence * 3)`` catch-up window. ``False`` for a shorter cadence
-    (the hash outlives the window, so the catch-up can never re-fire it), a
-    longer one (the miss falls outside the 48h bound), or an uncomputable
-    cadence — all of those must keep an unbounded queued hash rather than risk
-    silently losing an occurrence.
+    (30 min .. 47 h) — see the derivation above: that is the range in which a
+    shed hash (gone at ``cadence + 3600s`` past the last fire) still leaves the
+    missed epoch inside the ``min(48h, cadence * 3)`` catch-up window. Whether a
+    shed fire is actually REACHED before the window closes depends on the
+    catch-up marker: once ``_CATCHUP_MARKER_TTL`` (4500s) has expired the epoch
+    is re-fired for every cadence at or above ``_CATCHUP_MARKER_TTL // 2``
+    (2250s); below that the marker outlives the window and the occurrence is
+    lost rather than duplicated. ``False`` for a shorter cadence (the hash
+    outlives the window, so the catch-up can never re-fire it), a longer one
+    (the miss falls outside the 48h bound), or an uncomputable cadence — all of
+    those must keep an unbounded queued hash rather than risk silently losing an
+    occurrence.
     """
     cadence = _cron_cadence_seconds(row.cron_expression, getattr(row, "cron_timezone", None), now)
     if cadence is None:
@@ -3763,11 +3796,15 @@ async def _claim_catchup_marker(redis_client: AsyncRedis, trigger_id: uuid.UUID,
     The claim is a single atomic ``SET key 1 NX EX`` so concurrent catch-up
     scans across worker machines can never both fire the same missed epoch
     (TOCTOU-free; review PR #982 finding 3). Returns True only when THIS call
-    won the claim. The marker lives for the worst-case fire-job in-flight
-    window (``_CATCHUP_MARKER_TTL`` >= FIRE_JOB_TIMEOUT * (RETRIES+1)); once the
-    job runs, ``last_fired_at`` is fresh and the trigger is no longer eligible
-    anyway. A Redis failure fails OPEN (the fire is allowed) — if Redis is down
-    the enqueue itself fails and the tick logs the failure.
+    won the claim. The marker lives for ``_CATCHUP_MARKER_TTL``, which is
+    DERIVED from ``SAQ_QUEUED_JOB_TTL`` plus the worst-case in-flight window:
+    it must outlive the latest instant a queued fire job can still start, and
+    then the worst-case delay before that job stamps ``last_fired_at``.
+    (A marker tuned only to the in-flight window expires while the job is still
+    queued and lets the scan re-fire the epoch.) Once the job runs,
+    ``last_fired_at`` is fresh and the trigger is no longer eligible anyway. A
+    Redis failure fails OPEN (the fire is allowed) — if Redis is down the
+    enqueue itself fails and the tick logs the failure.
     """
     key = f"{_CATCHUP_MARKER_PREFIX}:{trigger_id}:{missed_epoch}"
     try:
@@ -3920,9 +3957,9 @@ async def _fire_missed_cron_epochs(
         exact value this scan observed), so a concurrent catch-up or a manual
         edit blocks the advance and only ONE machine fires the epoch.
       - No double-fire: rows this tick already advanced AND enqueued are
-        excluded (``advanced_this_tick``), and a short-lived Redis marker
-        (keyed by the stable missed epoch) prevents re-firing the same missed
-        epoch while its fire job is still pending.
+        excluded (``advanced_this_tick``), and a TTL'd Redis marker (keyed by
+        the stable missed epoch) prevents re-firing the same missed epoch while
+        its fire job can still start.
     """
     from farna.db.models.trigger import Trigger
 
