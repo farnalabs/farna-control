@@ -57,6 +57,14 @@ installer is published and that validation is recorded, a Windows-hosted deploym
 means Windows Server running the Linux stack in a VM or container host, not native
 Windows binaries.
 
+The native Windows install is **per-user** (ADR 031 Decision 9): the installer
+runs un-elevated and places the runtime and its data under
+`%LOCALAPPDATA%\Farna Control`, scoped to the account that installs it, rather
+than a machine-wide `Program Files` / `ProgramData` layout. The bundled
+PostgreSQL refuses to run elevated, and a machine-wide data root would leave the
+runtime credentials readable by every local user, so the per-user shape is
+required, not just a preference.
+
 ### Install paths
 
 | Platform | Status | Documentation |

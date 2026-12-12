@@ -629,6 +629,9 @@ backend/tests/unit/scripts/test_install_activation_file.py	12
 # directory and the `legacy=True` branch that keeps it, for backward compatibility.
 backend/tests/unit/scripts/test_install_data_dir_far3046.py	6
 backend/tests/unit/scripts/test_install_manifest_verification.py	7
+# FAR-3121: the test pins the real ``deploy/windows/modulo.iss`` installer
+# filename (an internal identifier, not brand copy).
+backend/tests/unit/scripts/test_install_per_user_far3121.py	2
 backend/tests/unit/scripts/test_install_support_block.py	1
 backend/tests/unit/scripts/test_install_unreadable_cwd.py	6
 backend/tests/unit/scripts/test_linux_deb_contract.py	3

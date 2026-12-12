@@ -44,11 +44,14 @@ def is_windows() -> bool:
 def default_data_dir() -> Path:
     """Return the native install's data directory for the current OS.
 
-    Windows uses ``PROGRAMDATA`` so the bundled service and its child
-    processes share one stable machine-wide data root.  The environment is
-    required rather than guessed: a launcher started with a damaged Windows
-    environment must fail closed instead of writing into an unexpected user
-    directory.
+    Windows installs per-user under ``%LOCALAPPDATA%`` (ADR 031 Decision 9).
+    The machine-wide ``ProgramData`` shape is deliberately rejected: the bundled
+    ``postgres.exe`` refuses to run elevated, and a ``ProgramData`` root inherits
+    read for every local user, so the runtime credentials would be readable by
+    any account on the box (POSIX 0600 bits are a no-op on Windows). The
+    environment is required rather than guessed: a launcher started with a
+    damaged Windows environment must fail closed instead of writing into an
+    unexpected user directory.
 
     On Linux the data dir is the ``farna-control`` root (FAR-3046). An existing
     install that still lives under the pre-rename ``modulo`` root keeps using
@@ -58,10 +61,10 @@ def default_data_dir() -> Path:
     launcher and ``status`` both go through.
     """
     if is_windows():
-        program_data = os.environ.get("PROGRAMDATA")
-        if not program_data:
-            raise LauncherPlatformError("PROGRAMDATA is required for the Windows native launcher data directory")
-        return Path(program_data) / "Modulo" / "data"
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if not local_app_data:
+            raise LauncherPlatformError("LOCALAPPDATA is required for the Windows native launcher data directory")
+        return Path(local_app_data) / "Farna Control" / "data"
     xdg = os.environ.get("XDG_DATA_HOME")
     if sys.platform == "darwin":
         if xdg:
