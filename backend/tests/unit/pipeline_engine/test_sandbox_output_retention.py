@@ -527,7 +527,7 @@ async def test_db_hang_persist_fails_open_and_node_stays_retryable(caplog):
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._RAW_OUTPUT_MARKER_PERSIST_TIMEOUT", 0.1),
+        patch("farna.core.pipeline_engine.node_markers._RAW_OUTPUT_MARKER_PERSIST_TIMEOUT", 0.1),
         pytest.raises(SandboxNodeFailedError, match=r"no parseable output\.json"),
     ):
         await hang_fn(_run_state())
@@ -732,7 +732,7 @@ async def test_redaction_failure_never_blocks_retention():
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch(
-            "farna.core.pipeline_engine.node_runner._TOKENIZED_GIT_URL_PATTERN",
+            "farna.core.pipeline_engine.node_runner_common._TOKENIZED_GIT_URL_PATTERN",
             new=_boom_pattern,
         ),
         pytest.raises(SandboxNodeFailedError),
