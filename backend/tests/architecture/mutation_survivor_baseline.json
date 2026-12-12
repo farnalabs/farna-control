@@ -20,6 +20,12 @@
       "ticket": "FAR-2706",
       "reviewed": "2026-11-29",
       "reason": "measured 0.685 on the first full weekly run (FAR-2706); floor set just under it so any real regression alerts immediately - raise-only from here"
+    },
+    "farna.core.runtime_config.key_bridge": {
+      "min_rate": 0.71,
+      "ticket": "FAR-3172",
+      "reviewed": "2026-12-12",
+      "reason": "measured 0.732 on the first FAR-3172 widening slice; floor set just under it so a regression alerts immediately"
     }
   }
 }
