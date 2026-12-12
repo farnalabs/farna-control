@@ -49,7 +49,7 @@ export interface UsePipelineRestoreOptions {
   /** Pipeline id from the route params, as the view resolved it. */
   pipelineId: string
   /** The version-DESCENDING snapshot catalog; its head is the live config. */
-  snapshots: Ref<any[]>
+  snapshots: Ref<components['schemas']['SnapshotResponse'][]>
   /** The currently resolved historic snapshot id, if any. */
   resolvedSnapshotId: Ref<string | null>
   /** The snapshot detail the historic view is showing, if any. */
@@ -165,7 +165,7 @@ export function usePipelineRestore({
     // config. Without it (or when the target IS the current snapshot) there is
     // nothing to compare — but that outcome must still be stated explicitly
     // (C2), never left as an empty box.
-    const latest = snapshots.value.at(0)?.id as string | undefined
+    const latest: string | undefined = snapshots.value.at(0)?.id
     if (!target || !latest) {
       restoreDiffNoBaseline.value = true
       return
