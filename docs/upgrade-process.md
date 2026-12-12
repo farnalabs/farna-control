@@ -636,9 +636,12 @@ It reports:
 | `5` | unknown - the revision or release is not in the record, so the verdict cannot be given |
 
 `--json` emits the same report as a stable object for scripting. The
-migration classifier is the repository's expand-only gate; when it is not present
-in an artefact (the Docker image and the native bundle ship `backend/src` only),
-the command reports the migrations as unclassified and never guesses "additive".
+migration classifier is the expand-only gate shipped in
+`farna.migration_gate` (`backend/src/farna/migration_gate/`), the same
+implementation the release gate and the stop-record generator use. The Docker
+image and the native bundle ship `backend/src`, so the installed release
+classifies migrations exactly as CI does; it does not depend on the repository
+`scripts/` directory.
 
 ### The legacy `owner` org role on an upgraded database
 
