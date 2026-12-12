@@ -25,7 +25,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from hypothesis import HealthCheck, assume, given, settings
 from hypothesis import strategies as st
-from sqlalchemy import Column, Integer, Uuid, create_engine, delete, event, update
+from sqlalchemy import Column, Integer, Uuid, create_engine, delete, event, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import ORMExecuteState, declarative_base
 from sqlalchemy.orm import Session as SASession
@@ -37,6 +37,9 @@ from farna.auth.team_rbac import (
     org_role_level,
     team_role_level,
 )
+from farna.db.models.base import Base as RealBase
+from farna.db.models.team import Team
+from farna.db.models.team_membership import TeamMembership
 from farna.db.rls import _inject_tenant_filter, set_rls_org
 
 _Base = declarative_base()
@@ -344,6 +347,123 @@ def test_real_bulk_delete_is_tenant_scoped() -> None:
     statements = [stmt for stmt, _params in captured]
     assert any("organisation_id" in stmt for stmt in statements), statements
     assert any(org_a.hex in str(params) for _stmt, params in captured), captured
+
+
+# ── RLS: the third arm scopes a bare count(*) (FAR-3178) ────────────────────
+# The two arms above anchor on a column entity / mapper; a bare
+# ``select(func.count()).select_from(Model)`` exposes neither. The third arm
+# recovers the outer FROM tables and scopes each org-scoped one. These tests drive
+# REAL org-scoped models through the real listener and inspect the SQL the driver
+# actually received (``organisation_id = `` is the WHERE predicate form; the bare
+# ``organisation_id`` also appears in a column projection, so the marker is exact).
+
+
+def _real_model_capture(tables: list[Any]) -> tuple[SASession, list[tuple[str, Any]]]:
+    """A real SQLite session over REAL org-scoped models, capturing emitted SQL."""
+    engine = create_engine("sqlite://")
+    RealBase.metadata.create_all(engine, tables=list(tables))
+    captured: list[tuple[str, Any]] = []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def _capture(
+        _conn: object,
+        _cursor: object,
+        statement: str,
+        parameters: Any,
+        _context: object,
+        _executemany: bool,
+    ) -> None:
+        captured.append((statement, parameters))
+
+    session = SASession(engine)
+    event.listen(session, "do_orm_execute", _inject_tenant_filter)
+    return session, captured
+
+
+def test_bare_count_star_emits_exactly_one_org_predicate() -> None:
+    """A bare count gains exactly one org predicate, bound to the caller's org."""
+    org_a = uuid.uuid4()
+    org_b = uuid.uuid4()
+    session, captured = _real_model_capture([Team.__table__])
+    session.add_all(
+        [
+            Team(id=uuid.uuid4(), organisation_id=org_a, name="a", account_id=uuid.uuid4()),
+            Team(id=uuid.uuid4(), organisation_id=org_b, name="b", account_id=uuid.uuid4()),
+        ]
+    )
+    session.commit()
+    session.info["org_id"] = org_a
+    captured.clear()
+
+    count = session.execute(select(func.count()).select_from(Team)).scalar_one()
+
+    sql = captured[-1][0]
+    assert count == 1, f"bare count(*) leaked a foreign org: {count}"
+    assert sql.count("organisation_id = ") == 1, f"expected exactly one org predicate, got: {sql}"
+    assert org_a.hex in str(captured[-1][1]), captured
+
+
+def test_join_count_emits_one_org_predicate_per_scoped_table() -> None:
+    """A join of two org-scoped tables gains exactly one predicate per table."""
+    org_a = uuid.uuid4()
+    session, captured = _real_model_capture([Team.__table__, TeamMembership.__table__])
+    team_a = Team(id=uuid.uuid4(), organisation_id=org_a, name="a", account_id=uuid.uuid4())
+    session.add(team_a)
+    session.add(TeamMembership(id=uuid.uuid4(), organisation_id=org_a, team_id=team_a.id, account_id=uuid.uuid4()))
+    session.commit()
+    session.info["org_id"] = org_a
+    captured.clear()
+
+    session.execute(select(func.count()).select_from(TeamMembership).join(Team, TeamMembership.team_id == Team.id))
+
+    sql = captured[-1][0]
+    assert sql.count("organisation_id = ") == 2, f"expected one predicate per scoped table, got: {sql}"
+    assert "team_memberships.organisation_id = " in sql, sql
+    assert "teams.organisation_id = " in sql, sql
+
+
+def test_subquery_count_is_not_wrongly_scoped() -> None:
+    """A table only inside a subquery is skipped, never scoped at the outer level."""
+    org_a = uuid.uuid4()
+    session, captured = _real_model_capture([Team.__table__])
+    session.add(Team(id=uuid.uuid4(), organisation_id=org_a, name="a", account_id=uuid.uuid4()))
+    session.commit()
+    session.info["org_id"] = org_a
+    captured.clear()
+
+    count = session.execute(select(func.count()).select_from(select(Team.id).subquery())).scalar_one()
+
+    sql = captured[-1][0]
+    assert count == 1, f"subquery count should return its own row, got {count}"
+    assert "organisation_id" not in sql, f"a nested table must not be scoped at the outer level: {sql}"
+
+
+def test_entity_select_is_not_double_injected_by_the_third_arm() -> None:
+    """When the column-description arm already scoped, the third arm adds nothing."""
+    org_a = uuid.uuid4()
+    session, captured = _real_model_capture([Team.__table__])
+    session.add(Team(id=uuid.uuid4(), organisation_id=org_a, name="a", account_id=uuid.uuid4()))
+    session.commit()
+    session.info["org_id"] = org_a
+    captured.clear()
+
+    session.execute(select(Team))
+
+    sql = captured[-1][0]
+    assert sql.count("organisation_id = ") == 1, f"entity SELECT was double-injected: {sql}"
+
+
+def test_bare_count_star_with_no_org_context_emits_no_predicate() -> None:
+    """With no org bound the third arm injects nothing (deny-by-default no-context)."""
+    session, captured = _real_model_capture([Team.__table__])
+    session.add(Team(id=uuid.uuid4(), organisation_id=uuid.uuid4(), name="a", account_id=uuid.uuid4()))
+    session.commit()
+    captured.clear()
+
+    session.execute(select(func.count()).select_from(Team))
+
+    sql = captured[-1][0]
+    assert "organisation_id" not in sql, f"no org context must not inject: {sql}"
 
 
 # ── RLS: tenant scoping is org-aware ───────────────────────────────────────
