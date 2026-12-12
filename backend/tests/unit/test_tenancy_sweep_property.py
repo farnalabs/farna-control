@@ -38,14 +38,15 @@ Deliberate exceptions covered *explicitly* (each justified where it is asserted)
    ``PostgresRepository.apply_tenant_filter`` returns the statement unchanged
    because RLS scopes it at the database. Both are asserted, not assumed.
 
-Known residual of the GENERIC backend, pinned rather than silently passed:
-``_inject_tenant_filter`` scopes ORM SELECTs (including ``COUNT(col)`` / ``SUM(col)``)
-and Core bulk ``UPDATE``/``DELETE`` (via ``ORMExecuteState.all_mappers``), but **not**
-a bare ``count(*)`` via ``select(func.count()).select_from(Model)`` — that shape
-exposes no column entity to anchor on. Production is unaffected for the bare count
-because Postgres RLS scopes it at the database; the integration module proves it.
-The bare-count boundary is asserted as its own documented test so the assurance it
-gives is never overclaimed.
+The generic backend scopes every shape that names an org-scoped table: ORM SELECTs
+(including ``COUNT(col)`` / ``SUM(col)``), Core bulk ``UPDATE``/``DELETE`` (via
+``ORMExecuteState.all_mappers``), and — since FAR-3178 — a bare ``count(*)`` via
+``select(func.count()).select_from(Model)``, whose outer FROM tables are recovered
+by the filter's third arm. A table that lives only INSIDE a subquery or CTE is
+deliberately left unscoped: it is not addressable from the outer query, so scoping
+it would pull it into the outer FROM as a cartesian product and change the result.
+Production scopes every shape at the database via Postgres RLS regardless; the
+integration module proves it.
 """
 
 from __future__ import annotations
@@ -83,6 +84,7 @@ from farna.db.models.base import Base
 from farna.db.models.daily_run_count import OrgDailyRunCount
 from farna.db.models.secret import Secret
 from farna.db.models.team import Team
+from farna.db.models.team_membership import TeamMembership
 from farna.db.repositories.generic import GenericRepository
 from farna.db.repositories.postgres import PostgresRepository
 from farna.db.rls import _inject_tenant_filter, set_rls_org
@@ -385,25 +387,88 @@ async def test_bulk_update_and_delete_are_tenant_scoped_on_the_generic_backend()
             assert delete_result.rowcount == 0, "generic bulk DELETE removed a foreign-org row — the tenant arm did not scope it"
 
 
-async def test_bare_count_star_is_outside_the_generic_orm_filter() -> None:
-    """KNOWN LIMITATION: bare ``count(*)`` via ``select_from(Model)`` is not scoped.
+async def test_bare_count_star_is_scoped_on_the_generic_backend() -> None:
+    """FAR-3178: a bare ``count(*)`` via ``select_from(Model)`` IS tenant-scoped.
 
-    ``select(func.count())`` exposes no column entity for the filter to anchor on,
-    so ``_inject_tenant_filter`` injects nothing and the count spans every org on
-    the generic backend. ``count(Model.id)`` (a column reference) IS scoped — the
-    difference is the boundary this test pins. Production counts are scoped by
-    Postgres RLS (integration module); every canonical org-level helper additionally
-    carries an explicit ``organisation_id`` predicate so it is correct everywhere.
+    ``select(func.count()).select_from(Model)`` exposes no column entity, so the
+    first two arms of ``_inject_tenant_filter`` have nothing to anchor on. The
+    third arm recovers the statement's outer FROM tables and scopes every
+    org-scoped one, so under org A the bare count returns only A's two ledger
+    rows and never org B's. This retires the FAR-3118 pin that asserted the old
+    unscoped behaviour.
     """
     async with _sqlite_session([OrgDailyRunCount.__table__]) as session:
         _seed_daily_counts(session)
         await session.commit()
         async with _tenant_scoped(session, _ORG_A):
-            anchored = (await session.execute(select(func.count(OrgDailyRunCount.id)))).scalar_one()
             bare = (await session.execute(select(func.count()).select_from(OrgDailyRunCount))).scalar_one()
-            # The explicit-filter helpers are safe: they do not use the bare shape.
-            assert anchored == 2, f"count(Model.id) should be tenant-scoped, got {anchored}"
-            assert bare == 4, f"bare count(*) unexpectedly scoped ({bare}); update this documented-gap test"
+            assert bare == 2, f"bare count(*) leaked a foreign org: org A should count its 2 rows, got {bare}"
+            # The column-anchored count is unchanged — the third arm is additive.
+            anchored = (await session.execute(select(func.count(OrgDailyRunCount.id)))).scalar_one()
+            assert anchored == 2, f"count(Model.id) should still be tenant-scoped, got {anchored}"
+
+
+async def test_bare_count_star_is_unscoped_without_an_org_context() -> None:
+    """The same bare count with the listener attached but no org bound is unscoped.
+
+    The generic backend is deny-by-default only when an org is bound; with no
+    context the filter returns early and the count spans every org. Asserting this
+    proves the scoping in the test above comes from the bound org, not from some
+    other change — and it is the documented no-context behaviour of the test-only
+    backend (production is Postgres, where RLS fails closed).
+    """
+    async with _sqlite_session([OrgDailyRunCount.__table__]) as session:
+        _seed_daily_counts(session)
+        await session.commit()
+        event.listen(session.sync_session, "do_orm_execute", _inject_tenant_filter)
+        try:
+            async with session.begin():
+                bare = (await session.execute(select(func.count()).select_from(OrgDailyRunCount))).scalar_one()
+        finally:
+            event.remove(session.sync_session, "do_orm_execute", _inject_tenant_filter)
+        assert bare == 4, f"with no org context the bare count should span both orgs, got {bare}"
+
+
+async def test_join_count_is_scoped_on_both_org_tables() -> None:
+    """A bare count over a join of two org-scoped tables is scoped on both sides.
+
+    ``TeamMembership JOIN Team`` names two org-scoped tables in its FROM. Under
+    org A the join count returns only A's membership rows, never org B's — a leak
+    on either side of the join would surface a foreign row. The per-table
+    predicate emission (exactly one per scoped table) is proved on the emitted SQL
+    in ``test_rls_property.py``.
+    """
+    async with _sqlite_session([Team.__table__, TeamMembership.__table__]) as session:
+        team_a = Team(id=uuid.uuid4(), organisation_id=_ORG_A, name="A-team", account_id=uuid.uuid4())
+        team_b = Team(id=uuid.uuid4(), organisation_id=_ORG_B, name="B-team", account_id=uuid.uuid4())
+        session.add_all([team_a, team_b])
+        session.add_all(
+            [
+                TeamMembership(id=uuid.uuid4(), organisation_id=_ORG_A, team_id=team_a.id, account_id=uuid.uuid4()),
+                TeamMembership(id=uuid.uuid4(), organisation_id=_ORG_A, team_id=team_a.id, account_id=uuid.uuid4()),
+                TeamMembership(id=uuid.uuid4(), organisation_id=_ORG_B, team_id=team_b.id, account_id=uuid.uuid4()),
+            ]
+        )
+        await session.commit()
+        async with _tenant_scoped(session, _ORG_A):
+            joined = (await session.execute(select(func.count()).select_from(TeamMembership).join(Team, TeamMembership.team_id == Team.id))).scalar_one()
+            assert joined == 2, f"join count leaked a foreign org: org A should count its 2 memberships, got {joined}"
+
+
+async def test_subquery_count_still_executes_and_is_not_wrongly_scoped() -> None:
+    """A count over a subquery executes and is not scoped with a broken predicate.
+
+    A table that lives only inside a subquery is not addressable from the outer
+    query, so the third arm skips it rather than injecting a predicate that would
+    pull the table into the outer FROM as a cartesian product. The statement still
+    executes and returns the subquery's own (unscoped) row count.
+    """
+    async with _sqlite_session([OrgDailyRunCount.__table__]) as session:
+        _seed_daily_counts(session)
+        await session.commit()
+        async with _tenant_scoped(session, _ORG_A):
+            nested = (await session.execute(select(func.count()).select_from(select(OrgDailyRunCount.id).subquery()))).scalar_one()
+            assert nested == 4, f"subquery count was wrongly scoped (should be the subquery's own 4 rows), got {nested}"
 
 
 # ---------------------------------------------------------------------------
