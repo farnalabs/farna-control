@@ -11,9 +11,11 @@ the run's breakdown and its total together
 and of the reported-token accumulation
 (:func:`farna.core.cost_controller.breakdown.params._record_reported_tokens`):
 
-1. **Additivity** — the total equals the sum of its component amounts for ANY
-   component set, and a partition of the set sums to the same total. A
-   component whose amount is zero is a PRESENT component, not an absent one.
+1. **Additivity** — the total equals the sum of its BILLABLE component amounts
+   for ANY component set, and a partition of the set sums to the same total. A
+   component whose amount is zero is a PRESENT component, not an absent one,
+   and the one documented non-billable entry (an agent's declared self-reported
+   cost) is present in the breakdown while contributing nothing to the total.
 2. **Order independence and non-negativity** — reordering the components, or
    reordering a list of amounts, never changes the total, and the total is
    never negative.
@@ -169,6 +171,39 @@ class TestAdditivity:
         # The two states share a total but are distinguishable by the breakdown.
         assert zero_total == empty_total
         assert zero_total == Decimal(0)
+
+    def test_a_self_reported_component_is_present_but_not_billable(self) -> None:
+        """The one documented exclusion: declared money renders but never sums.
+
+        ``total == sum(billable amounts)`` is the pinned invariant (FAR-1780) —
+        the agent's own declared cost is a ``billable: false`` entry, so it is
+        never silently dropped from the breakdown and never inflates the total.
+        """
+        telemetry = RunCostTelemetry(
+            wall_clock_elapsed_s=Decimal(3600),
+            reported={"model_cost_usd": Decimal("2.25")},
+            raw_reported={"node_1": 2.25},
+            eligible_sandbox_node_count=1,
+        )
+        components = [
+            _component(0, Decimal(1)),
+            CostComponentConfig(
+                name="model_tokens",
+                display_name="Model cost (self-reported)",
+                kind="self_reported",
+                report_key="model_cost_usd",
+                sort_order=1,
+            ),
+        ]
+
+        breakdown, total = build_cost_breakdown(telemetry, components)
+        billable_amounts = [Decimal(str(entry["amount_usd"])) for entry in breakdown if entry.get("billable", True)]
+
+        assert len(breakdown) == 2
+        assert breakdown[1]["billable"] is False
+        assert breakdown[1]["amount_usd"] == "2.250000"
+        assert total == sum(billable_amounts, Decimal(0))
+        assert total == Decimal("1.000000")
 
 
 class TestOrderAndDrift:
