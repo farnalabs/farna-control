@@ -490,17 +490,23 @@ async def _admit_gate_action(
 
 
 def _client_type(principal: TenantPrincipal) -> str:
-    """The caller's credential kind for HITL audit enrichment (FAR-611).
+    """The caller's credential class for HITL audit enrichment (FAR-611).
 
-    FAR-609 fix: the previous implementation returned ``"browser"`` for every
-    JWT — but FAR-634 minted programmatic JWTs (``client_kind !=
-    "browser"``) that can claim explicitly opted-out gates, so a programmatic
-    claim was audited as a browser claim and polluted the FAR-611
-    sweep-alarm input. The audit field now records the principal's ACTUAL
-    credential class: ``"api_key"`` for mk_ principals, the JWT's
-    ``client_kind`` value (typically ``"programmatic"``) for non-browser JWT
-    logins, and ``"browser"`` for browser logins. MCP callers pass ``"mcp"``
-    directly in ``mcp_server.py``.
+    The recorded domain is exactly what the principal can distinguish:
+    ``"api_key"`` for an ``mk_`` API-key principal, ``"browser"`` for a browser
+    JWT login (``client_kind == CLIENT_KIND_BROWSER``), and the JWT's actual
+    ``client_kind`` otherwise -- in practice ``"programmatic"`` for the
+    non-browser programmatic JWTs minted by FAR-634. FAR-609 fixed the earlier
+    implementation that returned ``"browser"`` for EVERY JWT, which audited a
+    programmatic claim as a browser claim and polluted the FAR-611 sweep-alarm
+    input.
+
+    MCP callers pass ``"mcp"`` directly in ``mcp_tools/hitl.py``. ``"mcp"`` is
+    the MCP TRANSPORT, not the underlying credential: an MCP call backed by a
+    browser-linked OAuth token or a user-scoped API key is stamped ``"mcp"``
+    either way, and the underlying credential is not distinguishable today. So
+    the honest domain is ``browser`` / ``programmatic`` / ``api_key`` / ``mcp``
+    -- do not read ``mcp`` as more precision than that.
     """
     if principal.via_api_key:
         return "api_key"
@@ -1570,6 +1576,12 @@ async def submit_manual_output(
         claim_token=req.claim_token,
         decision_payload=resume_data,
         client_type=_client_type(principal),
+        # FAR-3152: an EXPLICIT signal that this is a manual-node OUTPUT
+        # submission, not a gate approval. It must come from this route, not be
+        # inferred from a missing gate config (legacy gates share that shape), so
+        # the run's evidence pack records outcome="manual_output_submitted" with
+        # no approval count instead of a false gate approval.
+        manual_output=True,
         # FAR-2705: admit the resume's PIPELINE slot BEFORE the decision commits.
         admit_capacity=True,
     )

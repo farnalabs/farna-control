@@ -49,6 +49,10 @@ describe('FAR-3038: login-page setup hint', () => {
     expect(hint.exists()).toBe(true)
     expect(hint.text()).toContain('No account exists yet')
     expect(hint.text()).toContain('farna-control users add you@example.com --admin')
+    expect(hint.text()).toContain('FARNA_CONTROL_USERS')
+    expect(hint.text()).toContain('farna-control users add on the server')
+    expect(hint.text()).toContain('The first account becomes')
+    expect(hint.text()).toContain('system administrator')
   })
 
   it('shows no hint when setup is not required', async () => {

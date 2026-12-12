@@ -1016,9 +1016,21 @@ async def test_mcp_graph_writer_syncs_agent_rows_before_the_graph_write() -> Non
         def scalar_one_or_none(self) -> Any:
             return pipeline
 
-    async def _record_pipeline_lock(stmt: Any, *_args: Any, **_kwargs: Any) -> _LockResult:
+    class _AgentQueryResult:
+        """FAR-3144: the FAR-3144 overlay loader issues a second ``execute`` (the
+        bound-Agent select) after the sync. It reads ``scalars().all()``, which
+        ``_LockResult`` does not expose. Returning no Agent rows keeps this test
+        dialled to the ORDERING assertions below: no bound Agent means the
+        overlay evaluates each node's OWN commands (present here) and passes."""
+
+        def scalars(self) -> Any:
+            return SimpleNamespace(all=list)
+
+    async def _record_pipeline_lock(stmt: Any, *_args: Any, **_kwargs: Any) -> Any:
         # FAR-1845: capture the statement, not just the ordering. Without this
         # the test still passes if the lock degrades to a plain ``select``.
+        if "FROM agents" in str(stmt):
+            return _AgentQueryResult()
         lock_statements.append(stmt)
         order.append("lock")
         return _LockResult()

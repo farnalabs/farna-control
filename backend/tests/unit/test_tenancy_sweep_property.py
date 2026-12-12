@@ -38,15 +38,14 @@ Deliberate exceptions covered *explicitly* (each justified where it is asserted)
    ``PostgresRepository.apply_tenant_filter`` returns the statement unchanged
    because RLS scopes it at the database. Both are asserted, not assumed.
 
-Known limitation of the GENERIC backend, pinned rather than silently passed:
+Known residual of the GENERIC backend, pinned rather than silently passed:
 ``_inject_tenant_filter`` scopes ORM SELECTs (including ``COUNT(col)`` / ``SUM(col)``)
-but **not** Core bulk ``UPDATE``/``DELETE`` (its ``all_mapper_classes`` probe keys
-off an attribute SQLAlchemy 2.1 no longer exposes, so the branch never fires) and
-**not** a bare ``count(*)`` via ``select(func.count()).select_from(Model)`` (no
-column entity to anchor on). Production is unaffected because Postgres RLS scopes
-those statements at the database; the integration module proves it. These two
-boundaries are asserted as their own documented tests so the assurance they give
-is never overclaimed.
+and Core bulk ``UPDATE``/``DELETE`` (via ``ORMExecuteState.all_mappers``), but **not**
+a bare ``count(*)`` via ``select(func.count()).select_from(Model)`` — that shape
+exposes no column entity to anchor on. Production is unaffected for the bare count
+because Postgres RLS scopes it at the database; the integration module proves it.
+The bare-count boundary is asserted as its own documented test so the assurance it
+gives is never overclaimed.
 """
 
 from __future__ import annotations
@@ -359,24 +358,21 @@ async def test_org_level_total_excludes_team_rows_and_foreign_org() -> None:
             assert len(rows) == 2
 
 
-async def test_bulk_update_and_delete_are_not_tenant_scoped_on_the_generic_backend() -> None:
-    """KNOWN LIMITATION: the generic ORM filter does NOT scope Core bulk DML.
+async def test_bulk_update_and_delete_are_tenant_scoped_on_the_generic_backend() -> None:
+    """The generic ORM filter scopes Core bulk DML to the caller's org.
 
-    ``_inject_tenant_filter``'s update/delete arm probes
-    ``execute_state.all_mapper_classes``, an attribute SQLAlchemy 2.1 no longer
-    exposes (it is now ``all_mappers`` / ``bind_mapper``), so the branch never
-    fires and the statement runs with no tenant predicate. This test PINS that
-    observed boundary rather than overclaiming isolation:
+    ``_inject_tenant_filter``'s UPDATE/DELETE arm reads
+    ``ORMExecuteState.all_mappers`` (the SQLAlchemy 2.1 API), so a bulk statement
+    that targets another org's row under org A's context matches nothing. This is
+    the generic backend's second line; on Postgres RLS scopes the same statements
+    at the database (proved by ``tests/integration/test_tenancy_aggregate_rls.py``).
 
-    * a bulk ``UPDATE`` of org B's row under org A's context is NOT filtered here;
-    * production is unaffected because Postgres RLS scopes UPDATE/DELETE at the
-      database (proved by ``tests/integration/test_tenancy_aggregate_rls.py``).
-
-    If this assertion ever flips because the filter is fixed to use
-    ``all_mappers``/``bind_mapper``, update this test to assert ``rowcount == 0``
-    — a good change, not a regression. A follow-up should correct both the dead
-    branch and the sibling test in ``test_rls_property.py`` that fabricates the
-    same non-existent attribute.
+    This retires the FAR-3118 documented-gap pin: before FAR-3142 the arm keyed
+    off the non-existent ``all_mapper_classes`` attribute and matched the foreign
+    row (rowcount 1). The assertion is now the fixed behaviour: a bulk statement
+    aimed at another org's row while org A is bound matches nothing (rowcount 0),
+    which is the direct observation that the cross-org row was neither updated nor
+    deleted.
     """
     async with _sqlite_session([Secret.__table__]) as session:
         foreign = Secret(id=uuid.uuid4(), organisation_id=_ORG_B, key="b-key", encrypted_value=b"b")
@@ -385,8 +381,8 @@ async def test_bulk_update_and_delete_are_not_tenant_scoped_on_the_generic_backe
         async with _tenant_scoped(session, _ORG_A):
             update_result = cast(CursorResult[Any], await session.execute(update(Secret).where(Secret.id == foreign.id).values(key="hijacked")))
             delete_result = cast(CursorResult[Any], await session.execute(delete(Secret).where(Secret.id == foreign.id)))
-            assert update_result.rowcount == 1, "generic bulk UPDATE is now tenant-scoped — see this test's docstring and tighten it to rowcount == 0"
-            assert delete_result.rowcount == 1, "generic bulk DELETE is now tenant-scoped — see this test's docstring and tighten it to rowcount == 0"
+            assert update_result.rowcount == 0, "generic bulk UPDATE mutated a foreign-org row — the tenant arm did not scope it"
+            assert delete_result.rowcount == 0, "generic bulk DELETE removed a foreign-org row — the tenant arm did not scope it"
 
 
 async def test_bare_count_star_is_outside_the_generic_orm_filter() -> None:

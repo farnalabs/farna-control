@@ -81,6 +81,16 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.audit_logger import append_audit_event
+from farna.core.hitl_manager.evidence import (
+    OUTCOME_SUPERSEDED,
+    REASON_GATE_SUPERSEDED,
+    REQUIRED_APPROVALS,
+    RUN_EVIDENCE_EVENT_TYPE,
+    build_run_scoped_gate_evidence_payload,
+    gate_label,
+    gate_node_id,
+    revision_from_gate,
+)
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
 from farna.db.crud.run import (
     COALESCE_CANDIDATE_LIMIT,
@@ -150,8 +160,19 @@ async def evaluate_gate_coalescing(
     Runs INSIDE the caller's transaction (the executor's gate-raise session,
     RLS org context set by the caller). Side effects only ever happen on the
     ``supersede`` path (old gate closed + old run un-parked); ``reuse`` and
-    ``raise`` are pure reads plus audit events. Failures of the audit append
-    are fail-open (an audit loss must never block the gate raise).
+    ``raise`` are pure reads plus audit events.
+
+    That supersede path writes TWO records with DIFFERENT failure contracts
+    (FAR-3152):
+
+    * the RUN-SCOPED evidence append (the ``resource_type="run"`` pack event
+      for the system ``rejected`` decision) is FAIL-CLOSED. It rides this same
+      transaction and raises on failure, so the supersede is either committed
+      with its evidence in the old run's signed pack, or the whole decision
+      write rolls back. It can never be recorded half-way.
+    * the GATE-LEVEL audit append (``hitl.gate_superseded`` on the claim) is
+      still FAIL-OPEN. A lost audit line must never block the gate raise, so
+      the failure is logged and swallowed.
 
     Returns ``"reuse"`` when the caller must NOT create a gate for *run_id*
     (the existing open gate decides; the executor terminalises the duplicate
@@ -312,6 +333,18 @@ async def evaluate_gate_coalescing(
         }
         if claimed_by is not None:
             audit_payload["released_claimant"] = str(claimed_by)
+        # FAR-3152: the run-scoped evidence of the supersede decision. Fail
+        # CLOSED (unlike the fail-open gate-level audit below): the supersede is
+        # a real decision on the old claim row, so it must not be recorded with
+        # no evidence in that run's signed pack. Appended in the same
+        # transaction as the decision write, so a failure rolls the whole
+        # supersede back.
+        await _append_run_scoped_supersede_evidence(
+            session,
+            org_id=org_id,
+            old_claim=old_claim,
+            decided_at=now,
+        )
         await _audit(
             session,
             org_id,
@@ -330,6 +363,51 @@ async def evaluate_gate_coalescing(
             review_id,
         )
     return "raise"
+
+
+async def _append_run_scoped_supersede_evidence(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    old_claim: HitlClaim,
+    decided_at: datetime,
+) -> None:
+    """Append the run-scoped supersede evidence, FAIL-CLOSED (FAR-3152).
+
+    The supersede close-out writes a SYSTEM ``rejected`` decision directly on the
+    claim row, bypassing :meth:`HITLManager._log_audit_and_deliver`, so the run's
+    signed evidence pack (which collects only ``resource_type="run"`` events)
+    would otherwise carry nothing for it. This appends the run-scoped
+    ``hitl.gate_decided`` event with ``decision="rejected"`` (the row's value),
+    ``outcome="superseded"`` and ``reason="gate_superseded"``, scoped to the old
+    claim's OWN run.
+
+    It rides the caller's transaction (the same one that wrote the decision) and
+    raises on failure, so a supersede is either recorded with its evidence or
+    rolled back -- never half-recorded.
+    """
+    payload = build_run_scoped_gate_evidence_payload(
+        review_id=str(old_claim.review_id),
+        run_id=str(old_claim.run_id),
+        node_id=gate_node_id(old_claim),
+        gate_label=gate_label(old_claim),
+        decision="rejected",
+        outcome=OUTCOME_SUPERSEDED,
+        reason=REASON_GATE_SUPERSEDED,
+        output_modified=False,
+        revision=revision_from_gate(old_claim),
+        decided_at=decided_at.isoformat(),
+        credential_class=None,
+        required_approvals=REQUIRED_APPROVALS,
+    )
+    await append_audit_event(
+        session,
+        org_id=org_id,
+        event_type=RUN_EVIDENCE_EVENT_TYPE,
+        resource_type="run",
+        resource_id=old_claim.run_id,
+        payload_json=payload,
+    )
 
 
 async def _audit(

@@ -5257,6 +5257,11 @@ export interface paths {
          *     ``node_started`` / ``node_completed`` / ``node_failed``. Optionally filter
          *     to a single ``node_id``. The run's org-scoped existence is validated first
          *     so callers can never observe another org's run events.
+         *
+         *     When ``since_seq`` is older than the retained run-event window, returns
+         *     ``410 Gone`` with the RFC 9457 problem body and ``code: cursor_expired``;
+         *     the client must refetch the run state rather than treat the gap as a
+         *     complete stream.
          */
         get: operations["get_run_events_api_v1_runs__run_id__events_get"];
         put?: never;
@@ -36873,6 +36878,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["RunEventsResponse"];
                 };
+            };
+            /** @description `since_seq` is older than the retained run-event window. RFC 9457 problem body with `code: cursor_expired`; the client must refetch the run state. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

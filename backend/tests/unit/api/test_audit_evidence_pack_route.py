@@ -31,6 +31,7 @@ from farna.core.evidence_pack import (
     verify_evidence_pack,
 )
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
+from farna.core.hitl_manager.evidence import RUN_EVIDENCE_EVENT_TYPE
 
 _ORG = uuid.UUID("00000000-0000-0000-0000-0000000000b1")
 _ACCOUNT = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
@@ -109,6 +110,43 @@ class TestEvidencePackRoute:
         result = verify_evidence_pack(pack, public_key_pem=public_pem)
         assert result.valid is True
         assert not result.errors
+
+    async def test_run_scoped_hitl_decision_event_travels_in_the_pack(self) -> None:
+        """FAR-3152: the pack's FILTER keeps a run-scoped ``hitl.gate_decided`` event.
+
+        This guards the pack route's scoping, not the manager that emits the
+        event: given a run-scoped event of this type in the audit stream, the
+        pack collects it and the run-scoped chain still verifies offline. (The
+        manager's own emission is proven in the hitl_manager unit tests and the
+        integration end-to-end.)
+        """
+        private_pem, public_pem = generate_keypair()
+        gate_event = _event("evt-hitl-decision")
+        gate_event["event_type"] = RUN_EVIDENCE_EVENT_TYPE
+        gate_event["actor_user_id"] = str(_ACCOUNT)
+        gate_event["payload_json"] = {
+            "pipeline_run_id": str(_RUN_ID),
+            "review_id": "hitl_review_build_release",
+            "node_id": "release-node",
+            "gate_label": "Build release",
+            "decision": "approved",
+            "actor_account_id": str(_ACCOUNT),
+            "actor_display_name": "Dana Reviewer",
+            "decided_at": "2026-12-11T09:30:00+00:00",
+            "credential_class": "browser",
+            "required_approvals": 1,
+        }
+        login = _event("evt-login", resource_type="account", resource_id=str(_ACCOUNT))
+        streamer = lambda **_: _stream(login, gate_event)  # noqa: E731
+
+        pack = await _call_pack(key_pem=private_pem, stream=streamer)
+
+        events = decode_ndjson(base64.b64decode(pack["files"][AUDIT_EVENTS_FILE]["content_b64"]))
+        assert [event["id"] for event in events] == ["evt-hitl-decision"]
+        assert events[0]["event_type"] == RUN_EVIDENCE_EVENT_TYPE
+        assert events[0]["payload_json"]["decision"] == "approved"
+        assert pack["manifest"]["audit_chain"]["scope"] == "run"
+        assert verify_evidence_pack(pack, public_key_pem=public_pem).valid is True
 
     async def test_pack_contains_only_the_named_run_events(self) -> None:
         """A stream carrying other runs' events must be scoped down to this run."""

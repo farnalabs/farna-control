@@ -1,18 +1,21 @@
-"""Behavioural tests for ``pr-review.yml``'s ``Set PR details`` step (FAR-2111).
+"""Behavioural tests for ``pr-review.yml``'s ``Set PR details`` step (FAR-2111/FAR-3067).
 
 ``Set PR details`` is the single place that decides whether a review is
 dispatched at all: it resolves the PR for whichever event fired and applies the
-gates (draft, ``manual-delivery`` label) before every later step can act. Until
-FAR-2111 it was only ever reached by a ``workflow_run`` event, so the branch that
-handles a pull-request event — and every gate on it — was dead code that nobody
-executed.
+gates (draft, ``manual-delivery`` label) before every later step can act.
 
-FAR-2111 added a ``pull_request_target`` trigger, which makes that branch live
-and makes the gates load-bearing on it: a ``manual-delivery`` PR must not be
-auto-reviewed, and a draft must not be reviewed early. These tests run the
-step's REAL ``run:`` block under ``bash -eo pipefail`` with a stubbed ``gh``, so
-a gate that is bypassed, duplicated or wedged inside one event branch fails
-here rather than in production.
+FAR-2111 added an early dispatch so a review starts with product CI instead of
+behind it. FAR-3067 replaced that dispatch's ``pull_request_target`` trigger —
+which never started (every PR got a zero-second ``startup_failure`` on it) —
+with a ``workflow_run`` on ``in_progress``. Both automatic paths (the early
+``in_progress`` and the post-CI ``completed``) are ``workflow_run`` events, so
+they share ONE resolution block, and the gates are load-bearing on both: a
+``manual-delivery`` PR must not be auto-reviewed, and a draft must not be
+reviewed early (the ``completed`` dispatch still reviews it).
+
+These tests run the step's REAL ``run:`` block under ``bash -eo pipefail`` with a
+stubbed ``gh``, so a gate that is bypassed, duplicated or wedged inside one event
+branch fails here rather than in production.
 
 The structural companion
 (``tests/architecture/test_workflow_structure.py``) pins the trigger and the
@@ -51,10 +54,9 @@ _DEFAULT_EXPRESSIONS = {
     "github.token": "ghs_test_token",
     "github.repository": "farnalabs/modulo",
     "github.event_name": "workflow_dispatch",
-    "github.event.pull_request.number": "",
-    "github.event.pull_request.head.sha": "",
-    "github.event.pull_request.head.ref": "",
-    "github.event.pull_request.draft": "",
+    # The ``workflow_run`` activity type: ``in_progress`` (early) or
+    # ``completed`` (post-CI). Empty for a manual dispatch, which never reads it.
+    "github.event.action": "",
     "inputs.pr_number": "",
     "inputs.head_sha": "",
     "inputs.head_branch": "",
@@ -62,9 +64,11 @@ _DEFAULT_EXPRESSIONS = {
     "github.event.workflow_run.head_branch": "",
 }
 
-#: The stub answers the step's ``gh api`` reads from its environment, keyed by the
-#: ``--jq`` program in the call, so one stub serves every API surface the step
-#: uses (PR lookup by commit, current head, head ref, labels).
+#: The stub answers the step's ``gh api`` reads from its environment, keyed by
+#: the ``--jq`` program or the API path in the call, so one stub serves every API
+#: surface the step uses (PR lookup by commit, the combined PR read, labels).
+#: The combined PR read returns a JSON object because the step pipes it through
+#: ``jq``; the stub composes it from the same values the case describes.
 _GH_STUB = """#!/usr/bin/env bash
 set -u
 {
@@ -74,8 +78,14 @@ set -u
 joined=" $* "
 if printf '%s' "$joined" | grep -q 'labels\\[\\]\\.name'; then printf '%s' "${STUB_LABELS:-}"; exit 0; fi
 if printf '%s' "$joined" | grep -q '/commits/.*/pulls'; then printf '%s' "${STUB_PR_FOR_SHA:-}"; exit 0; fi
-if printf '%s' "$joined" | grep -q '\\.head\\.sha'; then printf '%s' "${STUB_CURRENT_SHA:-}"; exit 0; fi
-if printf '%s' "$joined" | grep -q '\\.head\\.ref'; then printf '%s' "${STUB_HEAD_REF:-}"; exit 0; fi
+if printf '%s' "$joined" | grep -q '\\.draft'; then
+  printf '{"head_sha":"%s","head_ref":"%s","draft":%s}' "${STUB_PR_HEAD_SHA:-}" "${STUB_PR_HEAD_REF:-}" "${STUB_PR_DRAFT:-false}"
+  exit 0
+fi
+if printf '%s' "$joined" | grep -q '\\.head_branch'; then
+  printf '{"head_sha":"%s","head_branch":"%s"}' "${STUB_PR_HEAD_SHA:-}" "${STUB_PR_HEAD_REF:-}"
+  exit 0
+fi
 printf ''
 exit 0
 """
@@ -146,8 +156,9 @@ def _run_step(tmp_path: Path, **expressions: str) -> StepRun:
     env["STUB_DIR"] = str(stub_dir)
     env["STUB_LABELS"] = str(expressions.get("gh_labels", ""))
     env["STUB_PR_FOR_SHA"] = str(expressions.get("gh_pr_for_sha", ""))
-    env["STUB_CURRENT_SHA"] = str(expressions.get("gh_current_sha", ""))
-    env["STUB_HEAD_REF"] = str(expressions.get("gh_head_ref", ""))
+    env["STUB_PR_HEAD_SHA"] = str(expressions.get("gh_current_sha", ""))
+    env["STUB_PR_HEAD_REF"] = str(expressions.get("gh_head_ref", ""))
+    env["STUB_PR_DRAFT"] = str(expressions.get("gh_draft", "false"))
 
     bash = shutil.which("bash") or "/bin/bash"
     completed = subprocess.run(  # noqa: S603 — fixed argv: an interpreter and a test-written script path
@@ -168,24 +179,28 @@ def _run_step(tmp_path: Path, **expressions: str) -> StepRun:
     return StepRun(completed.returncode, completed.stdout, completed.stderr, outputs, gh_calls)
 
 
-# --- The early path: a PR opened ready is reviewed immediately ----------------
+# --- The early path: product CI started (``in_progress``) --------------------
 
 
-def test_early_event_resolves_the_pr_from_the_event_payload(tmp_path: Path) -> None:
-    """A ready PR opened resolves its PR number / head from the event, with no API read.
+def test_early_event_resolves_the_pr_from_the_head_sha(tmp_path: Path) -> None:
+    """A ready PR's starting product-CI run resolves the PR and dispatches at once.
 
     This is what lets the review start in minutes instead of after the ~50-minute
-    product-CI run: ``pull_request_target`` carries the whole PR, so nothing has
-    to be looked up before the webhook can fire.
+    product-CI run: the ``workflow_run`` payload carries the triggering run's
+    ``head_sha``, so the open PR for that commit is resolved immediately. The
+    payload has no ``pull_request`` object (and so no ``pull_request.draft``
+    flag), which is why the draft gate reads ``.draft`` from the resolved PR.
     """
     run = _run_step(
         tmp_path,
         **{
-            "github.event_name": "pull_request_target",
-            "github.event.pull_request.number": "2246",
-            "github.event.pull_request.head.sha": "a" * 40,
-            "github.event.pull_request.head.ref": "deliver/far-2246",
-            "github.event.pull_request.draft": "false",
+            "github.event_name": "workflow_run",
+            "github.event.action": "in_progress",
+            "github.event.workflow_run.head_sha": "a" * 40,
+            "github.event.workflow_run.head_branch": "deliver/far-2246",
+            "gh_pr_for_sha": "2246",
+            "gh_current_sha": "a" * 40,
+            "gh_head_ref": "deliver/far-2246",
             "gh_labels": "changelog: feature,agent-generated",
         },
     )
@@ -194,23 +209,28 @@ def test_early_event_resolves_the_pr_from_the_event_payload(tmp_path: Path) -> N
     assert run.outputs["pr_number"] == "2246"
     assert run.outputs["head_sha"] == "a" * 40
     assert run.outputs["head_branch"] == "deliver/far-2246"
+    assert f"/commits/{'a' * 40}/pulls" in run.gh_calls
 
 
 def test_early_event_does_not_review_a_draft(tmp_path: Path) -> None:
-    """``opened`` fires for a draft too; a draft is not ready, so no review is dispatched.
+    """An ``in_progress`` run for a draft PR is not reviewed early.
 
-    The completion path still reviews a draft, so nothing is stranded — this only
-    stops the early trigger reviewing work in progress (and spending a reviewer
-    sandbox slot on it).
+    A draft is work in progress, so no reviewer slot is spent on it; the
+    ``completed`` dispatch reviews it once CI finishes, so nothing is stranded.
+    ``in_progress`` fires for a draft too — the payload carries no draft flag,
+    so the gate reads it from the resolved PR.
     """
     run = _run_step(
         tmp_path,
         **{
-            "github.event_name": "pull_request_target",
-            "github.event.pull_request.number": "2300",
-            "github.event.pull_request.head.sha": "b" * 40,
-            "github.event.pull_request.head.ref": "wip/thing",
-            "github.event.pull_request.draft": "true",
+            "github.event_name": "workflow_run",
+            "github.event.action": "in_progress",
+            "github.event.workflow_run.head_sha": "b" * 40,
+            "github.event.workflow_run.head_branch": "wip/thing",
+            "gh_pr_for_sha": "2300",
+            "gh_current_sha": "b" * 40,
+            "gh_head_ref": "wip/thing",
+            "gh_draft": "true",
         },
     )
     assert run.exit_code == 0, run.stderr
@@ -221,18 +241,20 @@ def test_early_event_does_not_review_a_draft(tmp_path: Path) -> None:
 def test_early_event_skips_a_manual_delivery_pr(tmp_path: Path) -> None:
     """A ``manual-delivery`` PR must not be auto-reviewed on the early path.
 
-    This is the defect the naive "just add the trigger" change ships: the gate
-    used to live inside the ``workflow_run`` branch, so the early path bypassed
-    it and a PR a human was driving manually got an automatic review.
+    The gate is shared by both ``workflow_run`` paths; shipping the early
+    dispatch without it is the defect (a PR a human is driving manually would be
+    auto-reviewed the moment product CI starts).
     """
     run = _run_step(
         tmp_path,
         **{
-            "github.event_name": "pull_request_target",
-            "github.event.pull_request.number": "2301",
-            "github.event.pull_request.head.sha": "c" * 40,
-            "github.event.pull_request.head.ref": "fix/manual",
-            "github.event.pull_request.draft": "false",
+            "github.event_name": "workflow_run",
+            "github.event.action": "in_progress",
+            "github.event.workflow_run.head_sha": "c" * 40,
+            "github.event.workflow_run.head_branch": "fix/manual",
+            "gh_pr_for_sha": "2301",
+            "gh_current_sha": "c" * 40,
+            "gh_head_ref": "fix/manual",
             "gh_labels": "agent-generated,manual-delivery",
         },
     )
@@ -250,6 +272,7 @@ def test_completion_event_resolves_the_pr_from_the_head_sha(tmp_path: Path) -> N
         tmp_path,
         **{
             "github.event_name": "workflow_run",
+            "github.event.action": "completed",
             "github.event.workflow_run.head_sha": "d" * 40,
             "github.event.workflow_run.head_branch": "deliver/far-1",
             "gh_pr_for_sha": "101",
@@ -265,11 +288,39 @@ def test_completion_event_resolves_the_pr_from_the_head_sha(tmp_path: Path) -> N
     assert run.outputs["head_branch"] == "deliver/far-1"
 
 
+def test_completion_event_reviews_a_draft_the_early_path_skipped(tmp_path: Path) -> None:
+    """A ``completed`` run reviews a draft the early ``in_progress`` path withheld.
+
+    The draft skip is scoped to the early path: a draft must still be reviewed
+    once product CI finishes, or a draft CI run is never reviewed at all.
+    """
+    run = _run_step(
+        tmp_path,
+        **{
+            "github.event_name": "workflow_run",
+            "github.event.action": "completed",
+            "github.event.workflow_run.head_sha": "9" * 40,
+            "github.event.workflow_run.head_branch": "wip/thing",
+            "gh_pr_for_sha": "105",
+            "gh_current_sha": "9" * 40,
+            "gh_head_ref": "wip/thing",
+            "gh_draft": "true",
+            "gh_labels": "agent-generated",
+        },
+    )
+    assert run.exit_code == 0, run.stderr
+    assert run.outputs["ready"] == "true"
+    assert run.outputs["pr_number"] == "105"
+    assert run.outputs["head_sha"] == "9" * 40
+    assert run.outputs["head_branch"] == "wip/thing"
+
+
 def test_completion_event_still_skips_a_manual_delivery_pr(tmp_path: Path) -> None:
     run = _run_step(
         tmp_path,
         **{
             "github.event_name": "workflow_run",
+            "github.event.action": "completed",
             "github.event.workflow_run.head_sha": "e" * 40,
             "gh_pr_for_sha": "102",
             "gh_current_sha": "e" * 40,
@@ -288,6 +339,7 @@ def test_completion_event_still_skips_a_superseded_run(tmp_path: Path) -> None:
         tmp_path,
         **{
             "github.event_name": "workflow_run",
+            "github.event.action": "completed",
             "github.event.workflow_run.head_sha": "f" * 40,
             "gh_pr_for_sha": "103",
             "gh_current_sha": "1" * 40,
@@ -305,6 +357,7 @@ def test_completion_event_for_a_non_pr_ci_run_dispatches_nothing(tmp_path: Path)
         tmp_path,
         **{
             "github.event_name": "workflow_run",
+            "github.event.action": "completed",
             "github.event.workflow_run.head_sha": "2" * 40,
             "github.event.workflow_run.head_branch": "main",
             "gh_pr_for_sha": "",

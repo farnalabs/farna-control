@@ -1,6 +1,7 @@
 """Unit tests for PipelineExecutor using mocked DB sessions."""
 
 import asyncio
+import logging
 import uuid
 from contextlib import asynccontextmanager
 from decimal import Decimal
@@ -6696,3 +6697,81 @@ async def test_execute_retry_policy_none_when_eligible_but_no_policy() -> None:
     assert status == "failed"
     assert code == "script.failed"
     mock_maybe.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# FAR-3134: finalize drains the durable write-behind before closing
+# ---------------------------------------------------------------------------
+
+
+async def test_finalize_flushes_a_real_broker_before_close() -> None:
+    """The terminal event is durable before close, so a reconnect can replay it."""
+    from farna.core.pipeline_engine.event_broker import BrokerRegistry, RunEventBroker
+
+    class _RecordingFlushBroker(RunEventBroker):
+        def __init__(self, run_id: uuid.UUID) -> None:
+            super().__init__(run_id)
+            self.flushed = False
+
+        async def flush(self) -> None:
+            self.flushed = True
+            await super().flush()
+
+    run_id = uuid.uuid4()
+    broker = _RecordingFlushBroker(run_id)
+    registry = BrokerRegistry()
+    registry._brokers[run_id] = broker
+    executor = PipelineExecutor(MagicMock())
+    final_run = MagicMock(status="complete")
+
+    with (
+        patch("farna.core.pipeline_engine.executor.get_registry", lambda: registry),
+        patch.object(PipelineExecutor, "_finalize_run_after_stream", new_callable=AsyncMock, return_value=final_run),
+    ):
+        result = await executor._finalize_then_publish_completed(defer_close=True, run_id=run_id)
+
+    assert result is final_run
+    assert broker.flushed is True
+    assert broker.is_closed is True
+
+
+async def test_open_event_store_reraises_cancelled_seed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cancellation while seeding the cursor must propagate, never be swallowed."""
+    executor = PipelineExecutor(MagicMock())
+
+    class _CancellingStore:
+        def __init__(self, factory: object) -> None:
+            self.factory = factory
+
+        async def max_seq(self, run_id: uuid.UUID) -> int:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr("farna.core.pipeline_engine.executor_parts.run_execute.RunEventStore", _CancellingStore)
+
+    with pytest.raises(asyncio.CancelledError):
+        await executor._open_event_store(uuid.uuid4())
+
+
+async def test_open_event_store_falls_back_to_zero_on_seed_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failed cursor read still yields the store with a zero start cursor."""
+    executor = PipelineExecutor(MagicMock())
+
+    class _FailingStore:
+        def __init__(self, factory: object) -> None:
+            self.factory = factory
+
+        async def max_seq(self, run_id: uuid.UUID) -> int:
+            raise RuntimeError("db down")
+
+    monkeypatch.setattr("farna.core.pipeline_engine.executor_parts.run_execute.RunEventStore", _FailingStore)
+    run_id = uuid.uuid4()
+
+    with caplog.at_level(logging.WARNING, logger="farna.core.pipeline_engine.executor_parts.run_execute"):
+        store, start_seq = await executor._open_event_store(run_id)
+
+    assert isinstance(store, _FailingStore)
+    assert start_seq == 0
+    assert any("pipeline.event_store_seed_failed" in record.message for record in caplog.records)

@@ -22,11 +22,20 @@ Security posture (deliberately narrow):
   earlier entry) fails CLOSED rather than trusting any entry. ``X-Real-IP`` is
   used only when it is the sole forwarded value, and when both headers are
   present they must name the same single address. A forwarded request is
-  trusted ONLY from the loopback bundled proxy: any forwarding header on a
-  non-loopback peer (a private-address upstream proxy) fails CLOSED. A direct
-  LAN client with NO forwarding header uses its peer address, held to the same
-  private/loopback rule. A public, hostname or unresolved value is refused; the
-  check fails CLOSED and turning the flag on never weakens it.
+  trusted from the bundled proxy in exactly two shapes. (1) The TCP peer is
+  loopback (uvicorn without proxy headers: the bundled nginx connects from
+  ``127.0.0.1``). (2) The bundled nginx sets its own ``X-Farna-Bundled-Proxy``
+  marker header with ``proxy_set_header`` (so it OVERWRITES whatever a client
+  sent) and uvicorn runs with proxy headers, which rewrites the peer to the
+  single forwarded client - the marker is the proof the request passed the
+  bundled nginx. In shape (2) the forwarded client must itself be a single
+  private/loopback address; a public client is refused. Any forwarding header
+  on a non-loopback peer WITHOUT the marker (a private-address upstream proxy,
+  the Helm/Caddy paths) fails CLOSED, and a multi-entry chain or conflicting
+  headers fail CLOSED in both shapes. A direct LAN client with NO forwarding
+  header uses its peer address, held to the same private/loopback rule. A
+  public, hostname or unresolved value is refused; the check fails CLOSED and
+  turning the flag on never weakens it.
 * Because the route is CSRF-exempt, a cross-site browser request is also
   refused: an ``Origin`` header must name an http loopback or RFC1918 origin
   (``localhost``, a loopback/private IP literal) and carry no userinfo, and when
@@ -195,6 +204,17 @@ def _client_ip(request: Request) -> str:
 #: bundled nginx appended; ``X-Real-IP`` carries the same value.
 _FORWARDING_HEADERS = ("x-forwarded-for", "x-real-ip", "forwarded")
 
+#: Marker header the bundled all-in-one nginx sets with ``proxy_set_header``,
+#: which OVERWRITES any value a client supplied. It proves a request traversed
+#: the bundled proxy even after uvicorn has rewritten ``request.client`` to the
+#: forwarded client (uvicorn runs with proxy headers in that image), which is
+#: what lets a host browser's private docker-bridge address be resolved instead
+#: of being mistaken for a non-loopback upstream proxy (FAR-3166). A client
+#: cannot smuggle a different value through the bundled nginx because nginx
+#: replaces it, and nothing else on the bundled image sets it.
+_BUNDLED_PROXY_HEADER = "x-farna-bundled-proxy"
+_BUNDLED_PROXY_VALUE = "1"
+
 
 def _single_forwarded_address(value: str | None) -> str | None:
     """Return the one address in ``value``, or ``None`` for a chain/empty value.
@@ -238,23 +258,41 @@ def _forwarded_client_ip(request: Request) -> str | None:
 def resolve_client_ip(request: Request) -> str | None:
     """Resolve the effective client address, or ``None`` when it is untrustworthy.
 
-    * A forwarded request is trusted ONLY from the bundled loopback proxy. Any
-      forwarding header on a NON-loopback peer answers ``None``: a private-
-      address upstream proxy (Helm frontend nginx -> backend pod, a Caddy with
-      ``BACKEND_HOST=backend:8000``, or an exposed Compose frontend) must not
-      launder a public client into the first-admin bootstrap.
-    * No forwarding header: the peer IS the client (native loopback, or a direct
-      LAN client), held to the same private/loopback rule by the caller.
     * Loopback peer behind the bundled proxy: exactly ONE forwarded hop is
       accepted (a single ``X-Forwarded-For`` entry, or ``X-Real-IP``).
-    * Loopback peer with a multi-hop chain, conflicting headers, or no
-      resolvable address: ``None`` (fail closed).
+    * Non-loopback peer WITHOUT the bundled-proxy marker: any forwarding header
+      answers ``None``. A private-address upstream proxy (Helm frontend nginx ->
+      backend pod, a Caddy with ``BACKEND_HOST=backend:8000``, or an exposed
+      Compose frontend) must not launder a public client into the first-admin
+      bootstrap.
+    * Non-loopback peer WITH the bundled-proxy marker (the all-in-one image,
+      where uvicorn's proxy headers have already rewritten the peer to the
+      forwarded client): exactly ONE forwarded hop is accepted, and it must
+      itself resolve to a private or loopback address. The marker is set (and
+      therefore overwritten) by the bundled nginx, so a client cannot forge it,
+      and a genuinely public client still resolves to a public address and is
+      refused.
+    * No forwarding header: the peer IS the client (native loopback, or a direct
+      LAN client), held to the same private/loopback rule by the caller.
+    * A multi-hop chain, conflicting headers, a marker with no forwarding header,
+      or no resolvable address: ``None`` (fail closed).
     """
     peer = _client_ip(request)
+    marker = request.headers.get(_BUNDLED_PROXY_HEADER) == _BUNDLED_PROXY_VALUE
     if any(request.headers.get(header) for header in _FORWARDING_HEADERS):
-        if not is_loopback_host(peer):
+        if is_loopback_host(peer):
+            return _forwarded_client_ip(request)
+        if marker:
+            forwarded = _forwarded_client_ip(request)
+            if forwarded is not None and is_private_or_loopback_host(forwarded):
+                return forwarded
             return None
-        return _forwarded_client_ip(request)
+        return None
+    if marker:
+        # The bundled proxy always forwards X-Forwarded-For and X-Real-IP, so a
+        # marker with no forwarding header is not a genuine bundled-proxy
+        # request. Fail closed rather than trusting the peer.
+        return None
     return peer
 
 
