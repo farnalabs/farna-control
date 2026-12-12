@@ -49,8 +49,8 @@ def get_override(key: str) -> str | None:
     """Return the runtime override for ``key``, or None when not set.
 
     Distinguishes "no override" (None) from an explicit empty-string
-    override ("") — an empty SCIM token override, for example, must
-    disable SCIM rather than fall back to the Settings value.
+    override ("") — an empty ``FARNA_CONTROL_E2B_API_KEY`` override, for
+    example, must disable the key rather than fall back to the env value.
     """
     if not key:
         return None

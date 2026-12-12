@@ -771,8 +771,50 @@ opt-in for development and validation only.
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `FARNA_CONTROL_SCIM_ENABLED` | No | `false` | Mount the SCIM 2.0 router. Explicit opt-in; when false the `/scim/v2/...` routes and OpenAPI paths do not exist. |
-| `FARNA_CONTROL_SCIM_TOKEN` | No | – | SCIM bearer token for identity provider provisioning. Read only when the surface is enabled. |
+| `FARNA_CONTROL_SCIM_TOKEN` | No | – | SCIM bearer token for identity provider provisioning. **Boot-only:** an admin runtime-config override is rejected, and rotating it is an environment change plus a restart. At least 32 characters, with a basic entropy bar (no all-identical, repeated-block or long sequential value). An enabled surface behind a weak token fails at startup. |
 | `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` | When SCIM is enabled | – | The organisation SCIM provisions into. **Required when `FARNA_CONTROL_SCIM_ENABLED=true`:** there is no first-org fallback, and an enabled request with this unset fails closed with `SCIM is enabled but no target organisation is configured — set FARNA_CONTROL_SCIM_DEFAULT_ORG_ID to the organisation SCIM should provision into`. |
+| `FARNA_CONTROL_SCIM_RATE_LIMIT_ENABLED` | No | `true` | Enable the dedicated `/scim` rate limit and failed-auth lockout. |
+| `FARNA_CONTROL_SCIM_RATE_LIMIT_REQUESTS` | No | `60` | Request ceiling per bucket per window. Each request consumes a bucket keyed by the presented bearer token (a hash, never the raw credential) **and** one keyed by the source IP; exceeding either returns 429. |
+| `FARNA_CONTROL_SCIM_RATE_LIMIT_WINDOW_SECONDS` | No | `60` | Sliding window, in seconds, for the request ceiling. |
+| `FARNA_CONTROL_SCIM_AUTH_MAX_FAILURES` | No | `10` | Failed authentications per identity within the failure window before a lockout starts. The identity is the presented token and the source IP, tracked separately. |
+| `FARNA_CONTROL_SCIM_AUTH_FAILURE_WINDOW_SECONDS` | No | `60` | Window over which failures are counted for the lockout. |
+
+### Rotating the SCIM token
+
+The SCIM bearer is boot-only secret material, not a hot-reloadable setting. It
+is read from the process environment at start and never from the runtime-config
+store, so an override set through the admin UI has no effect and is rejected
+with a `boot-only` reason. To rotate it — for example after a leak — set the new
+`FARNA_CONTROL_SCIM_TOKEN` in the environment and restart every process. A
+restart deliberately cannot resurrect the previous value: there is no in-memory
+override to lose and no fallback to the boot-time value.
+
+The value must be at least 32 characters and pass a basic entropy check (not a
+single repeated character, a short repeated block, or a long sequential run).
+Generate one with `openssl rand -base64 32`. An enabled SCIM surface that is
+configured with a weak token fails at startup with a clear message naming the
+variable; the token itself is never logged.
+
+### SCIM rate limiting and lockout
+
+`RateLimitMiddleware` covers `/api/v1` and `/mcp`, and the auth limiter covers
+`/api/v1/auth`; neither previously matched `/scim`, which left the shared bearer
+as an unthrottled online guessing oracle. The SCIM surface now has its own
+bucket:
+
+- a request ceiling per presented token (keyed by a hash of the credential, so
+  the raw token never appears in a cache key or log) and per source IP — a valid
+  token is never throttled by guesses made with a different token, while the
+  per-IP bucket bounds an attacker rotating tokens from one source;
+- failed-authentication counting with exponential backoff (60 seconds, doubling
+  per additional failure tier, capped at one hour), checked before the request
+  reaches a route.
+
+An exhausted bucket or an active lockout returns HTTP `429` with a `Retry-After`
+header and a JSON problem body. The request ceiling uses the shared Redis
+registry, like the auth limiter; without Redis it is disabled with a startup
+warning, while the failed-auth lockout stays active per process (a multi-machine
+deployment keeps one counter per process).
 
 ---
 
