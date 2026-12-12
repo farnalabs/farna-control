@@ -400,7 +400,8 @@ For the production launch checklist, see [`docs/public-launch-checklist.md`](./p
 | `DATABASE_URL` | **Yes** | – | `postgresql+asyncpg://user:pass@host:port/db` |
 | `SECRET_KEY` | **Yes** | – | 32+ byte random string for JWT signing |
 | `FERNET_KEY` | **Yes** | – | 44-char base64 Fernet key for credential encryption |
-| `FARNA_CONTROL_USERS` | No | – | Comma-separated `email:password` pairs for initial user seed (plaintext is bcrypt-hashed at seed time; `admin` gets the admin role). A fresh direct/loopback install with `FARNA_CONTROL_FIRST_RUN_SETUP=1` (default off) can instead create the first admin in the browser at `/setup`; the request must arrive from a loopback or RFC1918 private client, a forwarded request is trusted only through a single loopback hop, and behind a non-loopback reverse proxy or a multi-hop forwarded chain that screen is refused (403), so seed this or use `farna-control users add`. Without either, no account exists and login returns `401`; see *Docker Compose* step 1 |
+| `FARNA_CONTROL_USERS` | No | – | Comma-separated `email:password` (or `email:$2b$...` bcrypt hash) pairs for the initial user seed (plaintext is bcrypt-hashed at seed time). The first human account becomes the organisation admin and the instance system administrator regardless of its email; a later account keeps the legacy rule (`admin` for the literal `admin` address or the seeder's built-in first-party admin address, otherwise `runner`). This is the fallback bootstrap for a public, automated or TLS-proxied install; a fresh direct/loopback install with `FARNA_CONTROL_FIRST_RUN_SETUP=1` (default off) can instead create the first admin in the browser at `/setup` (see *Docker Compose* step 1). Without either, no account exists and login returns `401`. |
+| `FARNA_CONTROL_FIRST_RUN_SETUP` | No | `false` | Enables the browser first-run admin setup route (`GET /api/v1/setup/status`, `POST /api/v1/setup/admin`). The route requires this flag AND zero human accounts AND a loopback/RFC1918 client AND a passing browser-origin check; the flag never weakens those gates, and an https `Origin` is refused by design. The Compose release and the native bundles set it to `1`; the Helm chart sets it to `false` and takes the first admin from a Secret. See *First admin* under Docker Compose and Kubernetes |
 | `FARNA_CONTROL_DB` | No | `postgres` | Supported: `postgres` only. `sqlite` is refused unless the test-only `FARNA_CONTROL_ALLOW_SQLITE=1` opt-in is also set (never an operator option, never a deployment backend). `mariadb` and `mysql` are rejected at startup. |
 | `FARNA_CONTROL_ALLOW_SQLITE` | No | `false` | **TEST-ONLY escape hatch, not an operator option.** Permits `FARNA_CONTROL_DB=sqlite` for the automated test suite, and only together with a SQLite `DATABASE_URL`. Never set it in a deployment. |
 | `REDIS_URL` | **Yes** | `redis://localhost:6379/0` | Redis URL for the SAQ broker, scheduling, event coordination, and rate limiting. The API refuses to boot when this is explicitly empty. |
@@ -474,24 +475,38 @@ Those five start the stack, but **none of them creates a login**: with no user
 in the database, `POST /api/v1/auth/login` answers **401** and a perfectly
 healthy deployment looks broken.
 
-On a fresh install whose UI is opened directly on the host (`127.0.0.1`) and
-with `FARNA_CONTROL_FIRST_RUN_SETUP=1` (default off), the browser sends the
-operator to `/setup` to create the first administrator. The create route is
-gated by client address: the request must arrive from a loopback or RFC1918
-private client, and a forwarded request is trusted only from the bundled
-loopback proxy. The bundled all-in-one image serves through its own loopback
-nginx, so a browser on the host or the same private network reaches it through a
-single forwarded hop; a public client, a non-loopback reverse proxy, or a
-multi-hop forwarded chain still answers **403**, and the login page names the
-CLI fallback. For a proxied deployment, create the first account with one
-of:
+**First admin.** The Compose release enables browser first-run setup by default
+(`FARNA_CONTROL_FIRST_RUN_SETUP: "1"` in `deploy/compose/docker-compose.prod.yml`).
+On a fresh install with no human account whose UI is opened directly on the host
+(`127.0.0.1`) or the same private network, the browser sends the operator to
+`/setup`, where they create the first administrator. The bundled all-in-one image
+serves through its own loopback nginx, so a browser on the host or the same
+private network reaches it through a single forwarded hop. That first human
+account becomes the organisation admin role **and** the instance system
+administrator regardless of its email; a later account keeps the legacy rule
+(`admin` for the literal `admin` / legacy admin address, otherwise `runner`).
 
-- **Seed it at boot (simplest).** Add `FARNA_CONTROL_USERS=admin:<password>`
+The setup route is deliberately narrow. It requires the flag AND zero human
+accounts AND a loopback/RFC1918 client AND a passing browser-origin check, and it
+refuses an https `Origin` by design. So the browser path does **not** apply when:
+
+- the browser reaches the API through a reverse proxy, so the client the API
+  sees is the proxy (the setup endpoint answers **403** there and the login page
+  names the fallbacks); or
+- the operator serves a private host behind a TLS reverse proxy (the https
+  `Origin` is refused by design); or
+- the install is public or fully automated (no browser on the host).
+
+Those installs keep the env seed, or create the account with the CLI after the
+stack is up:
+
+- **Seed it at boot (the fallback).** Add `FARNA_CONTROL_USERS=admin:<password>`
   to the compose env file you created in step 1, **before** step 2. The boot
-  seeder creates the account; only an email of exactly `admin` or
-  `admin@modulo.run` gets the admin role, so any other address (for example
-  `admin@example.com`) is seeded as a `runner` with no admin rights.
-  Plaintext is bcrypt-hashed at seed time.
+  seeder creates the account and the setup screen does not appear. The first
+  seeded human is org admin and system admin; only when a human already exists
+  does the legacy rule apply (literal `admin` / `admin@modulo.run` gets the admin
+  role, any other address is a `runner`). Plaintext is bcrypt-hashed at seed
+  time.
 - **Create it after the stack is up.** From the `farna-control` container:
 
   ```bash
@@ -741,6 +756,27 @@ One further limitation is by design for now and is **not** validated behaviour:
 the chart takes no pre-upgrade database snapshot (FAR-2675 is open), so a failed
 migration on the Helm path has nothing to restore, and `helm rollback` reverts
 Kubernetes objects only, never data. Recovery on Kubernetes is unproven.
+
+**First admin on Kubernetes.** The Kubernetes path is the automated path, so the
+chart sets `FARNA_CONTROL_FIRST_RUN_SETUP: "false"`: browser first-run setup is
+closed, and the first administrator is seeded from a Kubernetes Secret through
+the chart's `backend.admin` values:
+
+- `backend.admin.existingSecret` (preferred) names a Secret you already manage
+  (External Secrets, Vault, SOPS, sealed-secrets). The chart references a key in
+  it with a `secretKeyRef` and never renders the value; the key defaults to
+  `FARNA_CONTROL_USERS` and can be changed with `backend.admin.existingSecretKey`.
+- `backend.admin.users` sets `"email:password"` (or `"email:$2b$..."` for a
+  bcrypt hash) and is rendered into the chart's **own** Secret, only when no
+  `existingSecret` is set.
+
+`backend.env.FARNA_CONTROL_USERS` is retired on the chart and the render fails if
+it is set - a breaking change with no migration path, acceptable pre-alpha. A
+missing `backend.admin`, or a `backend.admin.users` with no colon, also fails at
+render rather than leaving the install without a login. The seeded first human
+becomes the organisation admin and the instance system administrator regardless
+of its email; later accounts keep the legacy rule. `deploy/helm/farna-control/README.md`
+carries the field-by-field detail.
 
 **Stack versus runtime provider.** The chart installs the stack, not the agent
 runtime. The Kubernetes *runtime provider*, which runs agent workspaces as
