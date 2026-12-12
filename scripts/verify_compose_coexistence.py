@@ -301,8 +301,13 @@ class Rehearsal:
         to_port: int,
         evidence: Evidence,
         timeout: int,
+        extra_compose_files: list[Path] | None = None,
     ) -> None:
         self.compose_file = compose_file
+        # FAR-3149: additive compose overrides (e.g. a source bind-mount used by
+        # the takeover measurement to A/B two source trees on one image). The
+        # weekly rehearsal itself passes none, so its behaviour is unchanged.
+        self.extra_compose_files = list(extra_compose_files or ())
         self.compose_dir = compose_dir
         self.env_file = env_file
         self.project_name = project_name
@@ -345,7 +350,18 @@ class Rehearsal:
         return captured
 
     def compose(self, name: str, *args: str, expected: str = "success", timeout: int | None = None) -> CommandResult:
-        argv = build_compose_command(self.compose_file, self.project_name, self.env_file, *args)
+        argv = [
+            "docker",
+            "compose",
+            "-p",
+            self.project_name,
+            "--env-file",
+            str(self.env_file),
+            "-f",
+            str(self.compose_file),
+            *(part for override in self.extra_compose_files for part in ("-f", str(override))),
+            *args,
+        ]
         return self.command(name, argv, expected=expected, timeout=timeout)
 
     # -- HTTP helpers ------------------------------------------------------
@@ -1157,7 +1173,17 @@ def _build_head_image(repo_root: Path) -> str:
     return image
 
 
-def _write_env_file(path: Path, *, from_image: str, to_image: str, from_version: str, to_version: str, from_port: int, to_port: int) -> set[str]:
+def _write_env_file(
+    path: Path,
+    *,
+    from_image: str,
+    to_image: str,
+    from_version: str,
+    to_version: str,
+    from_port: int,
+    to_port: int,
+    extra_env: dict[str, str] | None = None,
+) -> set[str]:
     """Generate the compose interpolation + application environment."""
     db_password = os.environ.get("FARNA_CONTROL_DB_PASSWORD") or uuid.uuid4().hex
     secret_key = os.environ.get("SECRET_KEY") or (uuid.uuid4().hex + uuid.uuid4().hex)
@@ -1182,8 +1208,13 @@ def _write_env_file(path: Path, *, from_image: str, to_image: str, from_version:
         "TO_PORT": str(to_port),
         "FARNA_CONTROL_LOG_LEVEL": os.environ.get("FARNA_CONTROL_LOG_LEVEL", "info"),
     }
+    if extra_env:
+        values.update(extra_env)
     path.write_text("".join(f"{key}={value}\n" for key, value in values.items()), encoding="utf-8")
-    return {db_password, secret_key, fernet_key, saq_password, admin_password}
+    # Extra values are redacted too: an added value may itself be a credential
+    # (the takeover measurement's deploy drain token), and redacting a harmless
+    # one costs nothing.
+    return {db_password, secret_key, fernet_key, saq_password, admin_password, *(extra_env or {}).values()}
 
 
 def _generate_fernet_key() -> str:

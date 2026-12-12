@@ -292,10 +292,12 @@ async def test_two_connections_no_double_redispatch(saq_settings_env: str, db_en
     """Two concurrent dispatcher_reconcile() passes (separate NullPool engines,
     real Redis) must not double-execute the same staled run.
 
-    Reconcile re-dispatch never evicts SAQ internals (B2) — the worker's
-    ATOMIC claim UPDATE is the real at-most-once dedupe. Even when both passes
-    select the same stale row, exactly one subsequent claim wins, so the run is
-    re-dispatched (dispatcher='saq', a job exists) and executed exactly once.
+    FAR-3149: the shared single-flight lease lets exactly one pass run the
+    body; the other returns ``{"status": "skipped", "reason": "in_flight"}``
+    without touching the run. On top of that, reconcile re-dispatch never
+    evicts SAQ internals (B2) — the worker's ATOMIC claim UPDATE is the real
+    at-most-once dedupe — so the run is re-dispatched (dispatcher='saq', a job
+    exists) and executed exactly once.
     """
     from sqlalchemy import event as sa_event
     from sqlalchemy.ext.asyncio import create_async_engine
@@ -364,8 +366,17 @@ async def test_two_connections_no_double_redispatch(saq_settings_env: str, db_en
         for e in engines:
             await e.dispose()
 
-    assert summary_a["redis_errors"] + summary_b["redis_errors"] == 0
-    assert summary_a["repaired"] + summary_b["repaired"] >= 1, f"{summary_a} {summary_b}"
+    # FAR-3149: the single-flight lease serialises the two concurrent passes, so
+    # exactly one runs the body and the other is a no-op that reports why. The
+    # skipped pass writes no stats blob, so it carries no summary counters.
+    summaries = [summary_a, summary_b]
+    ran = [s for s in summaries if s.get("status") != "skipped"]
+    skipped = [s for s in summaries if s.get("status") == "skipped"]
+    assert len(ran) == 1, f"{summary_a} {summary_b}"
+    assert len(skipped) == 1, f"{summary_a} {summary_b}"
+    assert skipped[0]["reason"] == "in_flight"
+    assert ran[0]["redis_errors"] == 0
+    assert ran[0]["repaired"] >= 1, f"{summary_a} {summary_b}"
 
     # The run was re-dispatched (dispatcher='saq') and a SAQ job now exists.
     assert await _job_exists(saq_settings_env, f"run:{run_id}")
