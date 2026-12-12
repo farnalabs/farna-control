@@ -182,6 +182,35 @@ function Test-WindowsStagedRuntime {
     return $true
 }
 
+function Save-ProcessEnvVar {
+    # Capture the current process value of each named variable so a finally block
+    # can put the environment back exactly as it was. An unset variable is
+    # captured as $null, which Restore-ProcessEnvVar turns back into "unset".
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string[]]$Name
+    )
+
+    $snapshot = [ordered]@{}
+    foreach ($variable in $Name) {
+        $snapshot[$variable] = [System.Environment]::GetEnvironmentVariable($variable, 'Process')
+    }
+    return $snapshot
+}
+
+function Restore-ProcessEnvVar {
+    # .NET deletes a process environment variable when the value is $null, which
+    # matches the originally-unset case on Windows PowerShell 5.1 and pwsh.
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] $Snapshot
+    )
+
+    foreach ($variable in $Snapshot.Keys) {
+        [System.Environment]::SetEnvironmentVariable($variable, $Snapshot[$variable], 'Process')
+    }
+}
+
 function Test-WindowsFirstRunSetupRoute {
     [CmdletBinding()]
     param(
@@ -207,14 +236,10 @@ function Test-WindowsFirstRunSetupRoute {
     $pythonHome = Join-Path $StagePath 'runtime/python'
     $pythonPath = @($backendSrc, $sitePackages, (Join-Path $StagePath 'runtime/Lib')) -join [System.IO.Path]::PathSeparator
 
-    $previousHome = $env:PYTHONHOME
-    $previousPath = $env:PATH
-    $previousPythonPath = $env:PYTHONPATH
-    $previousSecret = $env:SECRET_KEY
-    $previousFernet = $env:FERNET_KEY
-    $previousDb = $env:DATABASE_URL
-    $previousUsers = $env:FARNA_CONTROL_USERS
-    $previousFirstRun = $env:FARNA_CONTROL_FIRST_RUN_SETUP
+    $envSnapshot = Save-ProcessEnvVar -Name @(
+        'PYTHONHOME', 'PATH', 'PYTHONPATH', 'SECRET_KEY', 'FERNET_KEY',
+        'DATABASE_URL', 'FARNA_CONTROL_USERS', 'FARNA_CONTROL_FIRST_RUN_SETUP'
+    )
     $scriptPath = Join-Path ([System.IO.Path]::GetTempPath()) ("farna-setup-route-" + [guid]::NewGuid().ToString('N') + ".py")
     try {
         # Mirror the launcher's environment (PYTHONHOME + runtime\bin on PATH),
@@ -291,16 +316,7 @@ _main()
         Write-Output ("  " + (($output | Out-String).Trim()))
     } finally {
         Remove-Item -LiteralPath $scriptPath -Force -ErrorAction SilentlyContinue
-        # Windows PowerShell 5.1 and pwsh differ on assigning $null to an env
-        # var, so remove an originally-unset variable explicitly.
-        if ($null -eq $previousHome) { Remove-Item -Path Env:PYTHONHOME -ErrorAction SilentlyContinue } else { $env:PYTHONHOME = $previousHome }
-        if ($null -eq $previousPath) { Remove-Item -Path Env:PATH -ErrorAction SilentlyContinue } else { $env:PATH = $previousPath }
-        if ($null -eq $previousPythonPath) { Remove-Item -Path Env:PYTHONPATH -ErrorAction SilentlyContinue } else { $env:PYTHONPATH = $previousPythonPath }
-        if ($null -eq $previousSecret) { Remove-Item -Path Env:SECRET_KEY -ErrorAction SilentlyContinue } else { $env:SECRET_KEY = $previousSecret }
-        if ($null -eq $previousFernet) { Remove-Item -Path Env:FERNET_KEY -ErrorAction SilentlyContinue } else { $env:FERNET_KEY = $previousFernet }
-        if ($null -eq $previousDb) { Remove-Item -Path Env:DATABASE_URL -ErrorAction SilentlyContinue } else { $env:DATABASE_URL = $previousDb }
-        if ($null -eq $previousUsers) { Remove-Item -Path Env:FARNA_CONTROL_USERS -ErrorAction SilentlyContinue } else { $env:FARNA_CONTROL_USERS = $previousUsers }
-        if ($null -eq $previousFirstRun) { Remove-Item -Path Env:FARNA_CONTROL_FIRST_RUN_SETUP -ErrorAction SilentlyContinue } else { $env:FARNA_CONTROL_FIRST_RUN_SETUP = $previousFirstRun }
+        Restore-ProcessEnvVar -Snapshot $envSnapshot
     }
     return $true
 }
