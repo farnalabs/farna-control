@@ -350,8 +350,8 @@ trust-anchor caveat) are documented in
 
 - **License-driven gating is not applied to EVERY registered `feat-*` surface**
   - `require_feature` / `get_plan_context` gate the licensed Team-tier surfaces
-  (SSO providers, `/api/v1/teams`, the audit read surfaces - browse, verify,
-  export, scan, evidence pack - and admin spend limits), not the whole feature
+  (SSO providers, `/api/v1/teams`, the multi-run audit read estate - browse/list,
+  batch-detail, export and scan - and admin spend limits), not the whole feature
   registry (tracked as the manifest `feat-license` unchecked
   deferral). The previously-tracked "`stripe_webhook.py` and `admin_tiers.py`
   are cited as adjacents but not behavior-covered" gap was closed by the
