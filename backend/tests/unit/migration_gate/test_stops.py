@@ -37,6 +37,7 @@ def _violation(operation: str, detail: str = "", lineno: int = 1) -> Violation:
         ("DROP SEQUENCE s", "drop-object"),
         ("SOMETHING ELSE", "sql-contraction"),
     ],
+    ids=["drop-table", "drop-index", "drop-constraint", "drop-policy", "rename", "set-not-null", "column-type", "truncate", "create-or-replace", "drop-other", "unknown"],
 )
 def test_kind_for_token(token: str, expected: str) -> None:
     assert stops._kind_for_token(token, [], []) == expected

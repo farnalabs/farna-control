@@ -16,7 +16,7 @@ from farna.migration_gate.model import GateError
 
 
 def _run_git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True)  # noqa: S603, S607
+    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, timeout=30)  # noqa: S603, S607
 
 
 @pytest.fixture

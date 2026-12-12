@@ -95,7 +95,7 @@ def test_sql_text_handles_strings_text_clauses_and_others() -> None:
 
 def test_first_keyword_strips_comments_and_handles_empty() -> None:
     assert gate._first_keyword("/* x */ -- y\n  UPDATE t") == "UPDATE"
-    assert gate._first_keyword("   ") == ""
+    assert not gate._first_keyword("   ")
 
 
 def test_split_sql_statements_handles_quotes_dollar_and_comments() -> None:
