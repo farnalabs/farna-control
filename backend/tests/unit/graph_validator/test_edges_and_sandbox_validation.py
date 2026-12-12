@@ -656,6 +656,120 @@ async def test_sandbox_command_overlay_does_not_jinja_check_a_script_mode_node()
     assert "SANDBOX_BAD_JINJA_TEMPLATE" not in _codes(result)
 
 
+# ---------------------------------------------------------------------------
+# FAR-3180 residual: the run path keeps checking the overlaid agent_commands
+# beyond the mode/Jinja checks. Two of those reads are cheap and reachable
+# through an Agent row (Agent create/update does not validate them), so the
+# overlay must run them too or a save still passes and the first run fails.
+# ---------------------------------------------------------------------------
+
+_HEREDOC_ITEM_COMMANDS = ["cat <<'PY' > /tmp/x.py\nprint(1)\nPY", "python3 /tmp/x.py"]
+_LITERAL_GIT_CLONE_COMMANDS = ["git clone https://github.com/org/repo.git repo"]
+_VALID_WORKSPACE_INPUT = {"dest": "/home/user/repo", "url": "https://github.com/org/repo.git", "ref": {"kind": "branch"}}
+
+
+async def test_sandbox_command_overlay_rejects_heredoc_terminator_in_the_bound_agent_commands():
+    """FAR-3180 prove-the-fix (heredoc): a bound Agent whose ``agent_commands``
+    has a multi-item entry ending in its own heredoc terminator is rejected on
+    SAVE with ``SANDBOX_HEREDOC_TERMINATOR_IN_LIST_ITEM`` — the same verdict the
+    run snapshot reaches. Without the overlay heredoc check the save passes and
+    the first run fails once the list is joined with the concatenation operator.
+    The node's OWN commands are valid, so the raw MCP gate is satisfied."""
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+    from tests.unit.graph_validator._helpers import session_returning
+
+    agent_id = uuid.uuid4()
+    node = _sandbox_node(agent_id=str(agent_id), agent_commands=["opencode run --auto"])
+
+    result = await validate_sandbox_command_overlay(
+        {"nodes": [node], "edges": []},
+        session_returning([_bound_agent(agent_id, _HEREDOC_ITEM_COMMANDS)]),
+    )
+
+    issue = next(i for i in result.issues if i.code == "SANDBOX_HEREDOC_TERMINATOR_IN_LIST_ITEM")
+    assert issue.severity == "error"
+    assert issue.node_id == node["id"]
+    assert not result.is_valid
+
+
+async def test_sandbox_command_overlay_heredoc_check_reads_the_overlaid_commands_not_the_rawnode():
+    """FAR-3180 (heredoc): the snapshot replaces the node's own ``agent_commands``
+    with the Agent row's, so a bad heredoc item in the node body the run never
+    joins must not block the save — the check must run on the OVERLAID node."""
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+    from tests.unit.graph_validator._helpers import session_returning
+
+    agent_id = uuid.uuid4()
+    node = _sandbox_node(agent_id=str(agent_id), agent_commands=_HEREDOC_ITEM_COMMANDS)
+
+    result = await validate_sandbox_command_overlay(
+        {"nodes": [node], "edges": []},
+        session_returning([_bound_agent(agent_id, ["opencode run --auto"])]),
+    )
+
+    assert "SANDBOX_HEREDOC_TERMINATOR_IN_LIST_ITEM" not in _codes(result)
+    assert result.is_valid
+
+
+async def test_sandbox_command_overlay_rejects_literal_git_clone_in_the_bound_agent_commands():
+    """FAR-3180 prove-the-fix (managed inputs): a bound Agent whose
+    ``agent_commands`` carries a literal ``git clone`` is rejected on SAVE with
+    ``SANDBOX_MANAGED_INPUTS_INVALID`` when the node declares managed workspace
+    inputs — the same verdict the run snapshot reaches. Without the overlay
+    managed-inputs check the raw gate only sees the node's own (valid) commands
+    and the save passes; the first run then fails the shared helper."""
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+    from farna.core.pipeline_engine.sandbox_mode import _validate_sandbox_managed_inputs_config
+    from tests.unit.graph_validator._helpers import session_returning
+
+    agent_id = uuid.uuid4()
+    node = _sandbox_node(
+        agent_id=str(agent_id),
+        agent_commands=["opencode run --auto"],
+        workspace_inputs=[_VALID_WORKSPACE_INPUT],
+    )
+
+    result = await validate_sandbox_command_overlay(
+        {"nodes": [node], "edges": []},
+        session_returning([_bound_agent(agent_id, _LITERAL_GIT_CLONE_COMMANDS)]),
+    )
+
+    issue = next(i for i in result.issues if i.code == "SANDBOX_MANAGED_INPUTS_INVALID")
+    assert issue.severity == "error"
+    assert issue.node_id == node["id"]
+    assert not result.is_valid
+
+    # Save-time and run-time reach the SAME shared-helper message.
+    with pytest.raises(ValueError, match="literal 'git clone'") as exc_info:
+        _validate_sandbox_managed_inputs_config(
+            {**node, "agent_commands": _LITERAL_GIT_CLONE_COMMANDS},
+        )
+    assert str(exc_info.value) in issue.message
+
+
+async def test_sandbox_command_overlay_managed_inputs_check_reads_the_overlaid_commands_not_the_raw_node():
+    """FAR-3180 (managed inputs): a literal ``git clone`` in the node body that
+    the Agent row overrides away must not block the save — the managed-inputs
+    check must run on the OVERLAID node."""
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+    from tests.unit.graph_validator._helpers import session_returning
+
+    agent_id = uuid.uuid4()
+    node = _sandbox_node(
+        agent_id=str(agent_id),
+        agent_commands=_LITERAL_GIT_CLONE_COMMANDS,
+        workspace_inputs=[_VALID_WORKSPACE_INPUT],
+    )
+
+    result = await validate_sandbox_command_overlay(
+        {"nodes": [node], "edges": []},
+        session_returning([_bound_agent(agent_id, ["opencode run --auto"])]),
+    )
+
+    assert "SANDBOX_MANAGED_INPUTS_INVALID" not in _codes(result)
+    assert result.is_valid
+
+
 def test_sandbox_invalid_mode_error():
     """FAR-296: an unknown mode value is a hard error."""
     node = _sandbox_node(mode="docker")

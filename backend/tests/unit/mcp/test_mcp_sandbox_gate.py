@@ -749,3 +749,79 @@ async def test_bind_still_persists_a_valid_changed_graph_and_mints_its_snapshot(
     assert result["status"] == "bound", result
     assert pipeline_row.graph_nodes_json[0]["connector_binding"]["resource"] == "pr_files"
     snapshot_mock.assert_awaited_once()
+
+
+# ---------------------------------------------------------------------------
+# FAR-3180 residual: two more run-path checks read the OVERLAID agent_commands
+# and are reachable through an Agent row (Agent create/update does not validate
+# them). The bind path re-persists the graph and mints a snapshot WITHOUT the
+# FAR-488a Agent-row sync, so a bind can re-save an Agent edit made after the
+# graph was written — the reachable surface where the first run would then fail.
+# ---------------------------------------------------------------------------
+
+_HEREDOC_ITEM_COMMANDS = ["cat <<'PY' > /tmp/x.py\nprint(1)\nPY", "python3 /tmp/x.py"]
+_LITERAL_GIT_CLONE_COMMANDS = ["git clone https://github.com/org/repo.git repo"]
+_VALID_WORKSPACE_INPUT = {"dest": "/home/user/repo", "url": "https://github.com/org/repo.git", "ref": {"kind": "branch"}}
+
+
+async def test_bind_refuses_to_resave_a_graph_whose_bound_agent_supplies_a_heredoc_terminator_item():
+    """FAR-3180 prove-the-fix (heredoc, real write path): the node's own commands
+    are valid; the Agent row was edited afterwards to a multi-item list whose item
+    ends in its own heredoc terminator. The bind mints a snapshot from that row,
+    so it must refuse with ``SANDBOX_HEREDOC_TERMINATOR_IN_LIST_ITEM`` rather than
+    re-save a graph whose first run fails it."""
+    node_id = uuid.uuid4()
+    agent_id = uuid.uuid4()
+    connector_node = {"id": str(node_id), "node_type": "connector"}
+    graph_nodes = [_sandbox_overlay_node(agent_id), connector_node]
+
+    snapshot_mock = AsyncMock(return_value=SimpleNamespace(snapshot_version=1))
+    result, pipeline_row = await _invoke_bind_on_graph(
+        graph_nodes=graph_nodes,
+        agent_rows=[_bound_agent_row(agent_id, _HEREDOC_ITEM_COMMANDS)],
+        node_id=node_id,
+        snapshot_mock=snapshot_mock,
+    )
+
+    from farna.core.graph_validator import ValidationResult, _check_sandbox_heredoc_list_item
+
+    check = ValidationResult()
+    _check_sandbox_heredoc_list_item({**graph_nodes[0], "agent_commands": _HEREDOC_ITEM_COMMANDS}, graph_nodes[0]["id"], check)
+    expected = next(i.message for i in check.issues if i.code == "SANDBOX_HEREDOC_TERMINATOR_IN_LIST_ITEM")
+
+    assert result == {"error": "validation_failed", "field": "nodes", "detail": expected}
+    assert "connector_binding" not in pipeline_row.graph_nodes_json[1]
+    snapshot_mock.assert_not_awaited()
+
+
+async def test_bind_refuses_to_resave_a_graph_whose_bound_agent_supplies_a_literal_git_clone():
+    """FAR-3180 prove-the-fix (managed inputs, real write path): the node declares
+    managed workspace inputs and its OWN commands are valid; the Agent row was
+    edited afterwards to a literal ``git clone``. The bind mints a snapshot from
+    that row, so it must refuse with ``SANDBOX_MANAGED_INPUTS_INVALID``."""
+    node_id = uuid.uuid4()
+    agent_id = uuid.uuid4()
+    connector_node = {"id": str(node_id), "node_type": "connector"}
+    graph_nodes = [
+        _sandbox_overlay_node(agent_id, workspace_inputs=[_VALID_WORKSPACE_INPUT]),
+        connector_node,
+    ]
+
+    snapshot_mock = AsyncMock(return_value=SimpleNamespace(snapshot_version=1))
+    result, pipeline_row = await _invoke_bind_on_graph(
+        graph_nodes=graph_nodes,
+        agent_rows=[_bound_agent_row(agent_id, _LITERAL_GIT_CLONE_COMMANDS)],
+        node_id=node_id,
+        snapshot_mock=snapshot_mock,
+    )
+
+    from farna.core.graph_validator import ValidationResult, _check_sandbox_managed_inputs
+
+    check = ValidationResult()
+    _check_sandbox_managed_inputs({**graph_nodes[0], "agent_commands": _LITERAL_GIT_CLONE_COMMANDS}, graph_nodes[0]["id"], check)
+    expected = next(i.message for i in check.issues if i.code == "SANDBOX_MANAGED_INPUTS_INVALID")
+
+    assert result == {"error": "validation_failed", "field": "nodes", "detail": expected}
+    assert "literal 'git clone'" in result["detail"]
+    assert "connector_binding" not in pipeline_row.graph_nodes_json[1]
+    snapshot_mock.assert_not_awaited()
