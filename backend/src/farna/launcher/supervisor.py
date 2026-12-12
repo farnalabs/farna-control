@@ -1897,6 +1897,12 @@ class _ProcessEntry32W(ctypes.Structure):
 #: holds its pointer crashes the interpreter on the next console event.
 _CONSOLE_HANDLER_KEEPALIVE: list[Any] = []
 
+#: ``(HANDLE)-1`` at the platform pointer width. A ``c_void_p`` restype renders
+#: a Win32 ``INVALID_HANDLE_VALUE`` failure as this *unsigned* integer (only a
+#: NULL handle becomes ``None``), so e.g. the Toolhelp32 failure guard must
+#: compare against it rather than the signed ``-1`` the real binding never emits.
+_INVALID_HANDLE_VALUE: int = ctypes.c_void_p(-1).value  # type: ignore[assignment]
+
 
 class _WindowsSupervision:
     """Thin ctypes wrappers over the Win32 supervision primitives (Windows only).
@@ -1993,7 +1999,7 @@ class _WindowsSupervision:
     def process_table(self) -> list[tuple[int, int]]:
         """A ``(pid, parent_pid)`` snapshot of every process (Toolhelp32)."""
         snapshot = self._kernel32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
-        if not snapshot or snapshot == -1:
+        if not snapshot or snapshot == _INVALID_HANDLE_VALUE:
             raise WindowsSupervisionError(f"CreateToolhelp32Snapshot failed (winerror {self._last_error()})")
         try:
             entry = _ProcessEntry32W()

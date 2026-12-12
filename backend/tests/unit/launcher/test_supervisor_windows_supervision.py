@@ -541,7 +541,9 @@ class _FakeWinKernel32:
 
     def CreateToolhelp32Snapshot(self, _flags: int, _pid: int) -> int:  # noqa: N802
         if self.snapshot_fails:
-            return -1
+            # A real ``c_void_p`` restype renders ``(HANDLE)-1`` as the *unsigned*
+            # pointer-width value, not the signed ``-1``.
+            return ctypes.c_void_p(-1).value
         self._snapshot_index = 0
         return 0x500
 
