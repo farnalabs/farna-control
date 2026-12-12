@@ -27,6 +27,16 @@ from farna.core import air_gap
 # after the move.
 _log = logging.getLogger("farna.core.pipeline_engine.node_runner")
 
+# FAR-97 pipe-buffer fix: the agent command's stdout/stderr are redirected to a
+# log file inside the sandbox so the process can never block on a full stdout
+# pipe (a long session emitting >64KB before completion would otherwise stall on
+# write). A periodic drain probe reads that file: GROWTH of the file feeds the
+# idle watchdog's output-liveness channel (the `output`/`heartbeat` channels),
+# while the probe's mere SUCCESS — a sandbox-CONNECTION signal, not agent
+# output — feeds only the separate `connection` channel (FAR-1088), so a
+# healthy connection can never mask output silence again.
+_SANDBOX_LOG_PATH = "/home/user/agent.log"
+
 
 def _refuse_e2b_probe_when_air_gapped(operation: str, sandbox_ref: str | None, provider_type: str | None) -> None:
     """Refuse an E2B-route sandbox probe while air-gap mode is on (FAR-2977).

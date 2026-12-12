@@ -156,6 +156,9 @@ from farna.core.pipeline_engine.node_cost import _recover_token_usage_from_raw_o
 from farna.core.pipeline_engine.node_cost import merge_recovered_token_usage as merge_recovered_token_usage  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_cost import recovered_reported_token_usage as recovered_reported_token_usage  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_runner_common import (
+    _SANDBOX_LOG_PATH as _SANDBOX_LOG_PATH,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_runner_common import (
     _conformance_ctx_cv as _conformance_ctx_cv,  # noqa: PLC0414 - explicit re-export
 )
 from farna.core.pipeline_engine.node_runner_common import (
@@ -786,15 +789,6 @@ _SANDBOX_IO_TIMEOUT = 30.0  # max seconds for a single sandbox file read/write
 # never as a false-stall kill of a legitimately silent buffered child.
 _SANDBOX_IDLE_TIMEOUT = 600.0
 _STREAM_FLUSH_INTERVAL = 1.0  # min seconds between live stdout/stderr chunk publishes per node (FAR-98)
-# FAR-97 pipe-buffer fix: the agent command's stdout/stderr are redirected to a
-# log file inside the sandbox so the process can never block on a full stdout
-# pipe (a long session emitting >64KB before completion would otherwise stall on
-# write). A periodic drain probe reads that file: GROWTH of the file feeds the
-# idle watchdog's output-liveness channel (the `output`/`heartbeat` channels),
-# while the probe's mere SUCCESS — a sandbox-CONNECTION signal, not agent
-# output — feeds only the separate `connection` channel (FAR-1088), so a
-# healthy connection can never mask output silence again.
-_SANDBOX_LOG_PATH = "/home/user/agent.log"
 
 
 def _wrap_sandbox_command_with_log_redirect(wrapped_cmd: str, log_path: str) -> str:
