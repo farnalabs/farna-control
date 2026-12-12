@@ -10,9 +10,12 @@ Rules enforced here, all locked by tests:
   ``farna.db.url_utils``). Composing the app URL with this role is the
   FAR-2570 regression: the app then ran as a superuser, RLS was bypassed, and
   the boot-time role-posture assertion failed.
-* Locale pinned to ``C.UTF-8`` (TODO(P3): Windows initdb has no C.UTF-8
-  locale; the P3 delivery must pick the Windows-appropriate locale or ship
-  one — this module refuses loudly rather than guessing).
+* Locale pinned to ``C.UTF-8`` on POSIX. Windows PostgreSQL has no
+  ``C.UTF-8`` locale name, so the Windows arm pins the portable ``C`` locale
+  AND an explicit ``UTF8`` encoding (a Windows build otherwise derives the
+  cluster encoding from the console code page, which can yield SQL_ASCII).
+  Both arms are built by :func:`initdb_argv` from the single
+  :func:`farna.launcher.platform.initdb_locale` seam (FAR-2346).
 * initdb runs into a fresh temp dir inside the data-dir parent and the
   result is moved into place with an atomic rename that FAILS if the target
   exists — a kill mid-bootstrap can therefore never leave a half-initialised
@@ -146,8 +149,21 @@ def validate_target_dir(pgdata: Path) -> None:
 
 
 def initdb_argv(tmp_pgdata: Path, bin_dir: Path, username: str, pwfile: Path) -> list[str]:
-    """Build the pinned initdb invocation (every argument explicit)."""
-    return [
+    """Build the pinned initdb invocation (every argument explicit).
+
+    The POSIX bundle's ``C.UTF-8`` locale already selects UTF8, so its argv is
+    unchanged. The Windows build derives its default encoding from the console
+    code page, so the Windows arm additionally pins ``--encoding UTF8`` next to
+    the ``C`` locale — a cluster initialised as SQL_ASCII would accept the
+    schema but reject non-ASCII data later (FAR-2346).
+
+    Every value is passed as its own argv element (never a shell string), so a
+    data dir or pwfile under a path with spaces is quoted by the process
+    launcher, not by hand. The binary resolves through
+    :func:`farna.launcher.platform.binary_name`, giving ``initdb.exe`` on
+    Windows and ``initdb`` on POSIX.
+    """
+    argv = [
         _binary(bin_dir, "initdb"),
         "--pgdata",
         str(tmp_pgdata),
@@ -159,6 +175,9 @@ def initdb_argv(tmp_pgdata: Path, bin_dir: Path, username: str, pwfile: Path) ->
         "--pwfile",
         str(pwfile),
     ]
+    if is_windows():
+        argv.extend(["--encoding", "UTF8"])
+    return argv
 
 
 def postgres_server_argv(pgdata: Path, host: str, port: int, bin_dir: Path) -> list[str]:
@@ -232,11 +251,30 @@ def _validate_pause_env() -> None:
 def assert_supported_platform() -> None:
     """Validate the platform contract before touching a bundled cluster.
 
-    The command and locale seams are testable on Linux, but actual Windows
-    bundled-Postgres bootstrap still requires installer-host validation.
+    Both supported platforms are boot-capable: POSIX uses the ``C.UTF-8``
+    locale, Windows uses ``C`` with an explicit UTF8 encoding (FAR-2346). This
+    hook stays as the single place a future platform precondition belongs; it
+    is intentionally a no-op today and every caller keeps calling it, so adding
+    a precondition later needs no caller change.
     """
-    if is_windows():
-        raise InitdbError("Bundled Postgres bootstrap on Windows requires validation with the shipped Windows binary and installer test environment (FAR-2229); refusing unvalidated runtime bootstrap")
+
+
+def _promote_cluster(tmp_pgdata: Path, pgdata: Path) -> None:
+    """Atomically move the fresh cluster into place (fails if the target exists).
+
+    ``os.replace`` is atomic on both platforms. On Windows a concurrent
+    directory that appears between the caller's existence check and the move
+    surfaces as an ``OSError`` (WinError 5/183) rather than the POSIX
+    ``ENOTEMPTY``; map it to the same clear :class:`InitdbError` the caller
+    raises for the checked case, instead of leaking a raw traceback through the
+    boot. The POSIX failure path is left exactly as it was.
+    """
+    try:
+        tmp_pgdata.replace(pgdata)
+    except OSError as exc:
+        if not is_windows():
+            raise
+        raise InitdbError(f"could not promote the fresh cluster from {tmp_pgdata} to {pgdata}: {exc} (check no other process or scanner is using the path)") from exc
 
 
 def bootstrap_pgdata(
@@ -266,7 +304,13 @@ def bootstrap_pgdata(
     tmp_pgdata = pgdata.parent / f"{_TMP_DIR_PREFIX}{_secrets.token_hex(8)}"
     tmp_pgdata.mkdir()
     pwfile = pgdata.parent / f"{_PWFILE_PREFIX}{_secrets.token_hex(8)}"
-    fd = os.open(str(pwfile), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    # O_BINARY keeps the Windows CRT from rewriting the password's ``\n`` into
+    # ``\r\n`` (which initdb would read as part of the password). On POSIX the
+    # flag does not exist and ``getattr`` yields 0, so the open is unchanged.
+    # The 0o600 mode is the POSIX restriction; on Windows the file inherits the
+    # per-user data-dir ACL (ADR 031 Decision 9), which is the boot-relevant
+    # restriction — explicit DACL hardening is FAR-3123.
+    fd = os.open(str(pwfile), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
     try:
         os.write(fd, f"{password}\n".encode())
     finally:
@@ -281,7 +325,7 @@ def bootstrap_pgdata(
             _pause_at(GATE_INITDB_PRE_RENAME)
         if pgdata.exists():
             raise InitdbError(f"Refusing to promote the fresh cluster: {pgdata} appeared mid-bootstrap")
-        tmp_pgdata.replace(pgdata)
+        _promote_cluster(tmp_pgdata, pgdata)
     finally:
         pwfile.unlink(missing_ok=True)
         if tmp_pgdata.exists():

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import ctypes
 import errno
+import json
 import logging
 import os
 import signal
@@ -36,6 +37,7 @@ from typing import Any
 import pytest
 
 import farna.launcher.supervisor as supervisor_module
+import farna.launcher.win_lock as win_lock
 from farna.launcher.supervisor import (
     SHIM_POLL_SECONDS,
     ChildSpec,
@@ -58,6 +60,7 @@ from farna.launcher.supervisor import (
     child_shim_main,
     read_proc_starttime,
 )
+from tests.unit.launcher.test_launcher_shared import install_fake_win_kernel32
 
 macos_only = pytest.mark.skipif(
     sys.platform != "darwin",
@@ -378,7 +381,9 @@ def test_module_helpers_delegate_to_the_selected_backend(monkeypatch: pytest.Mon
 
 
 def test_helpers_keep_the_unknown_contract_without_a_backend(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(sys, "platform", "win32")
+    # A platform with no identity backend at all (not Windows: Windows now has
+    # a creation-time identity, see the read_proc_starttime tests below).
+    monkeypatch.setattr(sys, "platform", "sunos5")
     assert read_proc_starttime(os.getpid()) is None
     assert not _children_of(os.getpid())
     assert _pid_starttime_epoch(os.getpid()) is None
@@ -1030,11 +1035,129 @@ def test_data_dir_lock_acquire_uses_the_file_locking_seam(fake_fcntl: FakeFcntl,
         lock.release()
 
 
-def test_data_dir_lock_acquire_refuses_without_file_locking(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_data_dir_lock_windows_acquire_writes_the_holder_record(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """FAR-2346: the Windows arm takes the named mutex AND writes the record."""
+    fake = install_fake_win_kernel32(monkeypatch)
+    monkeypatch.setattr(supervisor_module, "supports_posix_file_locking", lambda: False)
+    lock = supervisor_module.DataDirLock(tmp_path / "data", mode="serve")
+
+    lock.acquire()
+    try:
+        holder = lock.holder
+        assert holder is not None
+        assert holder.pid == os.getpid()
+        assert holder.mode == "serve"
+        assert lock.path.exists()
+        assert fake.created == [win_lock.mutex_name(lock.path)]
+    finally:
+        lock.release()
+
+
+def test_data_dir_lock_windows_same_process_reentry_is_refused(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A recursive Windows mutex must not let one process start twice."""
+    install_fake_win_kernel32(monkeypatch)
+    monkeypatch.setattr(supervisor_module, "supports_posix_file_locking", lambda: False)
+    first = supervisor_module.DataDirLock(tmp_path / "data", mode="serve")
+    first.acquire()
+    try:
+        with pytest.raises(supervisor_module.DataDirLockError, match="same-process re-entry"):
+            supervisor_module.DataDirLock(tmp_path / "data", mode="serve").acquire()
+    finally:
+        first.release()
+
+
+def test_data_dir_lock_windows_refuses_a_concurrent_holder_naming_pid_and_mode(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    fake = install_fake_win_kernel32(monkeypatch)
+    monkeypatch.setattr(supervisor_module, "supports_posix_file_locking", lambda: False)
+    lock = supervisor_module.DataDirLock(tmp_path / "data", mode="serve")
+    lock.path.parent.mkdir(parents=True, exist_ok=True)
+    lock.path.write_text(json.dumps({"pid": 4321, "mode": "restore", "acquired_at": 1.0, "starttime": 99}), encoding="utf-8")
+    fake.wait_results[win_lock.mutex_name(lock.path)] = win_lock._WAIT_TIMEOUT
+
+    with pytest.raises(supervisor_module.DataDirLockError, match=r"holder PID 4321, mode 'restore'"):
+        lock.acquire()
+
+    assert lock._mutex is None
+    assert fake.closed  # the losing handle was closed
+
+
+def test_data_dir_lock_windows_refuses_a_concurrent_holder_without_a_record(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    fake = install_fake_win_kernel32(monkeypatch)
+    monkeypatch.setattr(supervisor_module, "supports_posix_file_locking", lambda: False)
+    lock = supervisor_module.DataDirLock(tmp_path / "data", mode="serve")
+    fake.wait_results[win_lock.mutex_name(lock.path)] = win_lock._WAIT_TIMEOUT
+
+    with pytest.raises(supervisor_module.DataDirLockError, match="locked by another process"):
+        lock.acquire()
+
+
+def test_data_dir_lock_windows_recovers_an_abandoned_mutex(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A crashed holder leaves an ABANDONED mutex: the next start takes it."""
+    fake = install_fake_win_kernel32(monkeypatch)
+    monkeypatch.setattr(supervisor_module, "supports_posix_file_locking", lambda: False)
+    lock = supervisor_module.DataDirLock(tmp_path / "data", mode="serve")
+    fake.wait_results[win_lock.mutex_name(lock.path)] = win_lock._WAIT_ABANDONED
+
+    lock.acquire()
+    try:
+        holder = lock.holder
+        assert holder is not None
+        assert holder.pid == os.getpid()
+    finally:
+        lock.release()
+
+
+def test_data_dir_lock_windows_create_failure_is_a_lock_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    fake = install_fake_win_kernel32(monkeypatch)
+    fake.create_fails = True
     monkeypatch.setattr(supervisor_module, "supports_posix_file_locking", lambda: False)
 
-    with pytest.raises(supervisor_module.DataDirLockError, match="not implemented on Windows yet"):
+    with pytest.raises(supervisor_module.DataDirLockError, match="could not take the Windows data-dir mutex"):
         supervisor_module.DataDirLock(tmp_path / "data", mode="serve").acquire()
+
+
+def test_data_dir_lock_windows_release_truncates_the_record_and_frees_the_mutex(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    install_fake_win_kernel32(monkeypatch)
+    monkeypatch.setattr(supervisor_module, "supports_posix_file_locking", lambda: False)
+    lock = supervisor_module.DataDirLock(tmp_path / "data", mode="serve")
+    lock.acquire()
+
+    lock.release()
+
+    assert lock.holder is None  # the stale identity cannot outlive the lock
+    assert lock.path.exists()  # the file itself is never unlinked
+    assert not win_lock._OWNED
+    assert supervisor_module._lock_is_free(lock.path) is True
+
+
+def test_data_dir_lock_windows_release_is_idempotent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    install_fake_win_kernel32(monkeypatch)
+    monkeypatch.setattr(supervisor_module, "supports_posix_file_locking", lambda: False)
+    lock = supervisor_module.DataDirLock(tmp_path / "data", mode="serve")
+    lock.acquire()
+
+    lock.release()
+    lock.release()  # a second release is a no-op, never an error
+
+    assert lock._mutex is None
+
+
+def test_data_dir_lock_windows_holder_write_failure_releases_the_mutex(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    fake = install_fake_win_kernel32(monkeypatch)
+    monkeypatch.setattr(supervisor_module, "supports_posix_file_locking", lambda: False)
+
+    def _boom(_self: object, _holder: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(supervisor_module.DataDirLock, "_write_holder_record", _boom)
+    lock = supervisor_module.DataDirLock(tmp_path / "data", mode="serve")
+
+    with pytest.raises(OSError, match="disk full"):
+        lock.acquire()
+
+    assert lock._mutex is None  # the mutex was released on the failure path
+    assert not win_lock._OWNED
+    assert fake.closed
 
 
 def test_data_dir_lock_release_unlocks_through_the_seam(fake_fcntl: FakeFcntl, tmp_path: Path) -> None:
@@ -1064,12 +1187,51 @@ def test_data_dir_lock_release_without_file_locking_closes_without_flock(monkeyp
         os.close(fd)  # release already closed it
 
 
-def test_lock_is_free_is_false_without_file_locking(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_lock_is_free_windows_probes_the_named_mutex(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    fake = install_fake_win_kernel32(monkeypatch)
     monkeypatch.setattr(supervisor_module, "supports_posix_file_locking", lambda: False)
     lock_path = tmp_path / "data.lock"
 
+    assert supervisor_module._lock_is_free(lock_path) is True
+    fake.wait_results[win_lock.mutex_name(lock_path)] = win_lock._WAIT_TIMEOUT
     assert supervisor_module._lock_is_free(lock_path) is False
-    assert not lock_path.exists()  # the probe never opens a file on this arm
+    assert not lock_path.exists()  # the Windows probe never opens the record file
+
+
+def test_lock_is_free_windows_fails_closed_when_the_probe_cannot_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(supervisor_module, "supports_posix_file_locking", lambda: False)
+
+    def _unavailable(_path: Path) -> bool:
+        raise win_lock.WindowsMutexError("kernel32 unavailable")
+
+    monkeypatch.setattr(win_lock, "is_free", _unavailable)
+
+    assert supervisor_module._lock_is_free(tmp_path / "data.lock") is False
+
+
+def test_read_proc_starttime_uses_the_windows_identity_on_win32(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(supervisor_module.sys, "platform", "win32")
+    monkeypatch.setattr(win_lock, "process_starttime", lambda pid: 777)
+
+    assert supervisor_module.read_proc_starttime(1234) == 777
+
+
+def test_read_proc_starttime_degrades_to_unknown_when_the_identity_seam_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A best-effort identity read must degrade to None, never crash the boot."""
+    monkeypatch.setattr(supervisor_module.sys, "platform", "win32")
+
+    def _unavailable(_pid: int) -> int | None:
+        raise win_lock.WindowsMutexError("kernel32 unavailable")
+
+    monkeypatch.setattr(win_lock, "process_starttime", _unavailable)
+
+    assert supervisor_module.read_proc_starttime(1234) is None
+
+
+def test_read_proc_starttime_is_unknown_without_a_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(supervisor_module.sys, "platform", "sunos5")
+
+    assert supervisor_module.read_proc_starttime(1234) is None
 
 
 def test_lock_is_free_probes_through_the_file_locking_seam(fake_fcntl: FakeFcntl, tmp_path: Path) -> None:
