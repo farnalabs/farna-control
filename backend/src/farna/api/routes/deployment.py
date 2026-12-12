@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import get_system_db_session
 from farna.core.system_audit_logger import append_system_audit_event
+from farna.core.takeover_redispatch import nudge_dispatcher_reconcile
 from farna.db.crud._gate_advisory_lock import acquire_deployment_drain_lock
 from farna.db.crud.run import count_active_runner_dispatches_for_deployment
 from farna.db.crud.system_config import update_config
@@ -104,7 +105,20 @@ async def set_deployment_drain(
     session: AsyncSession = Depends(get_system_db_session),
 ) -> dict[str, object]:
     """Enter or leave the deploy drain; workflow failures must fail closed."""
+    # FAR-3149: RELEASING the drain is the point a rollout declares itself done
+    # — the deploy workflow calls this after the new release's workers are
+    # healthy. A runs worker drained during the rollout hands its in-flight runs
+    # back as pending with no SAQ job, and only the 60s dispatcher_reconcile
+    # cron would re-dispatch them. Nudge that same reconcile immediately, so
+    # takeover of handed-back work is bounded by one reconcile instead of one
+    # cron cadence. Best-effort and deliberately after the drain write commits:
+    # a nudge that cannot be enqueued must never fail the drain release — the
+    # cron remains the backstop. (Kept OUT of the docstring: a docstring is the
+    # route's OpenAPI description, and changing it would force a generated
+    # schema.ts update in this change.)
     _require_drain_token(authorization)
     async with session.begin():
         await _set_drain(session, active)
+    if not active:
+        await nudge_dispatcher_reconcile(source="deploy-drain-released")
     return {"active": active}
