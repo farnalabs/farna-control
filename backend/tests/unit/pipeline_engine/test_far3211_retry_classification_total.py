@@ -5,8 +5,9 @@ was retried, burning 11.3 slot-hours on attempts that were guaranteed to fail.
 Two explicit, non-retryable provider categories (``provider.authentication`` /
 ``provider.billing``, plus the equally-permanent ``model.insufficient_funds``)
 were introduced to stop that. This module proves the resulting classification
-is total and that a non-retryable refusal is never retried on any rung of a
-fallback chain, for any attempt number.
+is total and that a non-retryable refusal is never retried, for any attempt
+number. Rung invariance is structural: the retry decision is a function of the
+error code alone and neither run-level path accepts a rung/fallback position.
 
 The taxonomy is established against the WRITE SITES, not display names:
 
@@ -24,7 +25,9 @@ The taxonomy is established against the WRITE SITES, not display names:
 Properties pinned here:
 
 1. A non-retryable refusal is never retried (run transient-fence path, run
-   policy path, and the node-level inline selector), on any rung, any attempt.
+   policy path, and the node-level inline selector), at any attempt. Rung
+   invariance is structural: neither run-level path takes a rung/fallback-position
+   argument, so the verdict is identical by construction rather than sampled.
 4. Classification is TOTAL: every code the executor can write has a declared
    retry decision; a new undeclared classifier code fails the totality guard.
 5. An unclassifiable error follows an explicit, stated default. The defaults are
@@ -61,13 +64,11 @@ from farna.core.pipeline_engine.sandbox_errors import (
     SandboxTierRefusedError,
 )
 
-#: Rung positions explored: primary (0) plus three fallback hops. The retry
-#: decision is a function of the error code alone, so a verdict that changed
-#: with the rung would be a defect the invariance assertion catches.
-RUNGS: tuple[int, ...] = (0, 1, 2, 3)
-
 #: Attempt numbers explored: first attempt plus a spread of retries, including
 #: past any class cap, so "never retried for any attempt count" is exercised.
+#: There is deliberately no rung axis: the retry decision is a function of the
+#: error code alone and neither run-level path accepts a rung/fallback position,
+#: so rung invariance is structural rather than a sampled dimension.
 ATTEMPTS: tuple[int, ...] = (1, 2, 3, 5, 10)
 
 #: A budget large enough that the policy/transport budget never binds the
@@ -184,7 +185,7 @@ def test_sandbox_failure_error_code_never_collapses_to_unknown(exc: Exception) -
 
 
 # ---------------------------------------------------------------------------
-# Property 1: a non-retryable refusal is never retried, on any rung / attempt
+# Property 1: a non-retryable refusal is never retried, at any attempt
 # ---------------------------------------------------------------------------
 def test_refusal_codes_are_all_declared_non_retryable() -> None:
     """Every refusal code is a registered, non-retryable code (sanity of the set)."""
@@ -195,22 +196,23 @@ def test_refusal_codes_are_all_declared_non_retryable() -> None:
 
 
 @pytest.mark.parametrize("code", sorted(REFUSAL_CODES))
-def test_non_retryable_refusal_never_retried_on_any_rung_or_attempt(code: str) -> None:
-    """A refusal is never retried by either run-level path, at any rung/attempt.
+def test_non_retryable_refusal_never_retried_at_any_attempt(code: str) -> None:
+    """A refusal is never retried by either run-level path, at any attempt.
 
-    The verdicts are collected across all rungs and attempts; the explicit
-    invariance assertion (the verdict tuple is the same every time) is what
-    proves a fallback-chain position can never unlock a retry of a refusal.
+    The verdicts are collected across all attempt numbers; the explicit
+    invariance assertion (the verdict tuple is the same every time) proves an
+    attempt count can never unlock a retry of a refusal. Rung invariance is
+    structural - neither run-level path takes a rung/fallback-position input -
+    so there is no rung axis to sample.
     """
     verdicts: set[tuple[bool, bool]] = set()
-    for rung in RUNGS:
-        for attempt in ATTEMPTS:
-            transient = _run_transient_retry(code, attempt)
-            policy = _run_policy_retry(code)
-            assert transient is False, (code, rung, attempt)
-            assert policy is False, (code, rung, attempt)
-            verdicts.add((transient, policy))
-    # Rung- and attempt-invariant: the single verdict is "no retry on either path".
+    for attempt in ATTEMPTS:
+        transient = _run_transient_retry(code, attempt)
+        policy = _run_policy_retry(code)
+        assert transient is False, (code, attempt)
+        assert policy is False, (code, attempt)
+        verdicts.add((transient, policy))
+    # Attempt-invariant: the single verdict is "no retry on either path".
     assert verdicts == {(False, False)}
 
 
@@ -237,24 +239,62 @@ def test_node_level_selector_never_retries_a_provider_refusal(code: str) -> None
 # ---------------------------------------------------------------------------
 # Property 4: classification is TOTAL (exhaustive decision table + taxonomy)
 # ---------------------------------------------------------------------------
-def _build_decision_table() -> dict[tuple[str, bool, int, int], set[tuple[bool, bool]]]:
-    """The (category x retryable x rung x attempt) table, run-level verdicts.
+#: The documented taxonomy: every ``(error_class, retryable)`` pair the
+#: classification MUST decide. This is a hand-maintained golden set, deliberately
+#: NOT derived from ``ERROR_CODE_REGISTRY``. The decision table below IS built
+#: from the registry, so comparing the table to this literal makes the totality
+#: claim falsifiable: a registry entry that is added, removed, renamed (its
+#: ``error_class`` changes) or has its ``retryable`` flag flipped leaves a gap
+#: between table and expectation and fails until this literal is updated on
+#: purpose.
+EXPECTED_DECISION_PAIRS: frozenset[tuple[str, bool]] = frozenset(
+    {
+        ("agent", False),
+        ("capacity", True),
+        ("config", False),
+        ("config", True),
+        ("connector", False),
+        ("connector", True),
+        ("contract", False),
+        ("eval", False),
+        ("harness", False),
+        ("harness", True),
+        ("hitl", False),
+        ("judge", False),
+        ("judge", True),
+        ("model", False),
+        ("model", True),
+        ("node", False),
+        ("node", True),
+        ("provider", False),
+        ("provider", True),
+        ("run", False),
+        ("sandbox", False),
+        ("sandbox", True),
+        ("scope", False),
+        ("script", False),
+    }
+)
+
+
+def _build_decision_table() -> dict[tuple[str, bool, int], set[tuple[bool, bool]]]:
+    """The (category x retryable x attempt) table, run-level verdicts.
 
     Each cell collects the ``(transient_fence, policy_path)`` verdict pair of
     every registry code that maps to that cell. A well-defined table has exactly
-    one verdict pair per cell (the decision is a function of the four axes).
+    one verdict pair per cell (the decision is a function of these axes). There
+    is no rung axis: rung invariance is structural (no rung input exists).
     """
-    table: dict[tuple[str, bool, int, int], set[tuple[bool, bool]]] = defaultdict(set)
+    table: dict[tuple[str, bool, int], set[tuple[bool, bool]]] = defaultdict(set)
     for code, spec in ec.ERROR_CODE_REGISTRY.items():
-        for rung in RUNGS:
-            for attempt in ATTEMPTS:
-                key = (spec.error_class, spec.retryable, rung, attempt)
-                table[key].add((_run_transient_retry(code, attempt), _run_policy_retry(code)))
+        for attempt in ATTEMPTS:
+            key = (spec.error_class, spec.retryable, attempt)
+            table[key].add((_run_transient_retry(code, attempt), _run_policy_retry(code)))
     return table
 
 
-def test_decision_table_verdict_is_a_function_of_the_four_axes() -> None:
-    """No (category, retryable, rung, attempt) cell has two different verdicts.
+def test_decision_table_verdict_is_a_function_of_the_three_axes() -> None:
+    """No (category, retryable, attempt) cell has two different verdicts.
 
     If two codes in the same category+flag disagreed, the retry decision would
     not be a function of the classification axes and the table would be
@@ -266,15 +306,17 @@ def test_decision_table_verdict_is_a_function_of_the_four_axes() -> None:
 
 
 def test_decision_table_is_total_over_the_taxonomy() -> None:
-    """Every (category, retryable) the registry declares is decided on every axis.
+    """Every documented (category, retryable) pair is decided on every attempt.
 
-    The covered key set is exactly the cross product of the registry's own
-    ``(error_class, retryable)`` pairs with every rung and attempt, so no
-    combination of the four axes is left without a decision.
+    The table is built from ``ERROR_CODE_REGISTRY`` while the expectation is the
+    independent, hand-maintained ``EXPECTED_DECISION_PAIRS`` golden set crossed
+    with every attempt. Because the two sides are derived from different sources,
+    a registry entry that is added, removed, renamed or has its retryability
+    flipped produces a mismatch here — so this is a real totality guard, not a
+    tautology.
     """
     table = _build_decision_table()
-    declared_pairs = {(spec.error_class, spec.retryable) for spec in ec.ERROR_CODE_REGISTRY.values()}
-    expected = {(category, retryable, rung, attempt) for (category, retryable) in declared_pairs for rung in RUNGS for attempt in ATTEMPTS}
+    expected = {(category, retryable, attempt) for (category, retryable) in EXPECTED_DECISION_PAIRS for attempt in ATTEMPTS}
     assert set(table) == expected
 
 
