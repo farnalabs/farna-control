@@ -4,19 +4,20 @@
 ``farna-control evidence verify`` for an outside auditor who has only Python and
 ``cryptography``. Because it carries its own copy of the checks (it must not
 import ``farna``), it can drift from the platform. This test runs BOTH verifiers
-over the same fixtures and fails if their verdict or exit code diverges.
+over the same fixtures and fails if their verdict, exit code or full result dict
+diverges.
 
 For every fixture it:
 
 1. builds the pack in-process with the real ``build_evidence_pack`` and the real
    ``generate_keypair``;
-2. derives the platform verdict and exit code from the real
-   ``verify_evidence_pack`` + ``exit_code_for_result`` (and, for a raw-text
-   fixture that cannot be a pack object, from the CLI's own read path);
+2. derives the platform verdict from the real ``verify_evidence_pack`` (and, for
+   a raw-text fixture that cannot be a pack object, from the CLI's own read
+   path) and the exit code from ``exit_code_for_result``;
 3. writes the pack and key to ``tmp_path`` and runs the standalone script as a
    subprocess with the current interpreter;
-4. asserts the script's exit code and its ``--json`` outcome/``valid`` equal the
-   platform's.
+4. asserts the script's exit code equals the platform's AND the script's
+   ``--json`` result dict equals ``platform_result.to_dict()``.
 
 The assertion is always *script == platform*; no expected code is hard-coded, so
 the test cannot encode a wrong expectation as a passing check.
@@ -48,24 +49,9 @@ CREATED_AT = "2026-12-12T12:00:00+00:00"
 #: The repository-root script under test.
 SCRIPT = Path(__file__).resolve().parents[4] / "scripts" / "verify_evidence_pack.py"
 
-#: Third-party roots the standalone verifier is allowed to import. Everything
-#: else must be the standard library; ``farna`` is never permitted.
+#: The only non-stdlib package the standalone verifier may import. Everything
+#: else must be in ``sys.stdlib_module_names``; ``farna`` is never permitted.
 ALLOWED_THIRD_PARTY_ROOTS = frozenset({"cryptography"})
-
-STDLIB_ROOTS = frozenset(
-    {
-        "__future__",
-        "argparse",
-        "base64",
-        "collections",
-        "dataclasses",
-        "hashlib",
-        "json",
-        "pathlib",
-        "sys",
-        "typing",
-    }
-)
 
 
 def _api() -> SimpleNamespace:
@@ -147,6 +133,7 @@ def _build_pack(
     *,
     events: list[dict[str, Any]] | None = None,
     extra_files: dict[str, bytes] | None = None,
+    scope: str = "org",
 ) -> dict[str, Any]:
     return _api().build_evidence_pack(
         organisation_id=ORG,
@@ -156,6 +143,35 @@ def _build_pack(
         exporter_identity="test-suite",
         created_at=CREATED_AT,
         private_key_pem=private_pem,
+        scope=scope,
+    )
+
+
+def _truncated_pack(private_pem: str) -> dict[str, Any]:
+    """A valid run-scope pack retaining only the newest of two linked events."""
+    api = _api()
+    events = _linked_events(2)
+    retained = events[1]
+    descriptor = {
+        "dropped_end": "oldest",
+        "dropped_event_count": 1,
+        "retained_event_count": 1,
+        "total_event_count": 2,
+        "first_retained_id": retained["id"],
+        "first_retained_previous_hash": retained["previous_hash"],
+        "pinned_event_count": 0,
+        "pinned_event_types": [],
+    }
+    return api.build_evidence_pack(
+        organisation_id=ORG,
+        events=[retained],
+        run_ids=["run-1"],
+        exporter_identity="test-suite",
+        created_at=CREATED_AT,
+        private_key_pem=private_pem,
+        truncated=True,
+        truncation=descriptor,
+        scope="run",
     )
 
 
@@ -200,6 +216,31 @@ def _fixture_falsified_chain_resigned() -> tuple[str, str, dict[str, Any] | None
     return json.dumps(pack), public_pem, pack
 
 
+def _fixture_gapped_run_chain() -> tuple[str, str, dict[str, Any] | None]:
+    private_pem, public_pem = _api().generate_keypair()
+    events = _linked_events(2)
+    # A foreign predecessor for the second event: the run-scope walk records a
+    # gap instead of a break, and re-anchors on the recorded hash.
+    events[1]["previous_hash"] = "f" * 64
+    pack = _build_pack(private_pem, events=events, scope="run")
+    return json.dumps(pack), public_pem, pack
+
+
+def _fixture_truncated_pack() -> tuple[str, str, dict[str, Any] | None]:
+    private_pem, public_pem = _api().generate_keypair()
+    pack = _truncated_pack(private_pem)
+    return json.dumps(pack), public_pem, pack
+
+
+def _fixture_truncation_anchor_mismatch() -> tuple[str, str, dict[str, Any] | None]:
+    api = _api()
+    private_pem, public_pem = api.generate_keypair()
+    pack = _truncated_pack(private_pem)
+    pack["manifest"]["truncation"]["first_retained_previous_hash"] = "deadbeef"
+    pack["signature"] = api.sign_manifest(pack["manifest"], private_pem)
+    return json.dumps(pack), public_pem, pack
+
+
 def _fixture_wrong_supplied_key() -> tuple[str, str, dict[str, Any] | None]:
     api = _api()
     private_pem, _ = api.generate_keypair()
@@ -208,10 +249,26 @@ def _fixture_wrong_supplied_key() -> tuple[str, str, dict[str, Any] | None]:
     return json.dumps(pack), other_public, pack
 
 
+def _fixture_embedded_key_mismatch() -> tuple[str, str, dict[str, Any] | None]:
+    api = _api()
+    private_pem, public_pem = api.generate_keypair()
+    _, other_public = api.generate_keypair()
+    pack = _build_pack(private_pem)
+    pack["verification_key"]["public_key_pem"] = other_public
+    return json.dumps(pack), public_pem, pack
+
+
 def _fixture_unsigned() -> tuple[str, str, dict[str, Any] | None]:
     private_pem, public_pem = _api().generate_keypair()
     pack = _build_pack(private_pem)
     del pack["signature"]
+    return json.dumps(pack), public_pem, pack
+
+
+def _fixture_non_ed25519_signature() -> tuple[str, str, dict[str, Any] | None]:
+    private_pem, public_pem = _api().generate_keypair()
+    pack = _build_pack(private_pem)
+    pack["signature"] = {"algorithm": "rsa", "value": "x"}
     return json.dumps(pack), public_pem, pack
 
 
@@ -251,25 +308,42 @@ def _fixture_non_object_root() -> tuple[str, str, dict[str, Any] | None]:
     return "[1, 2, 3]", public_pem, None
 
 
+def _fixture_deeply_nested_root() -> tuple[str, str, dict[str, Any] | None]:
+    _, public_pem = _api().generate_keypair()
+    return "[" * 50_000 + "]" * 50_000, public_pem, None
+
+
+def _fixture_huge_integer_root() -> tuple[str, str, dict[str, Any] | None]:
+    _, public_pem = _api().generate_keypair()
+    return '{"n": ' + "9" * 5000 + "}", public_pem, None
+
+
 _CASES = [
     pytest.param(_fixture_valid, id="valid"),
     pytest.param(_fixture_digest_mismatch, id="digest-mismatch"),
     pytest.param(_fixture_manifest_edited_after_signing, id="manifest-edited"),
     pytest.param(_fixture_broken_chain_honestly_signed, id="broken-chain-honestly-signed"),
     pytest.param(_fixture_falsified_chain_resigned, id="falsified-chain-resigned"),
+    pytest.param(_fixture_gapped_run_chain, id="gapped-run-chain"),
+    pytest.param(_fixture_truncated_pack, id="truncated-pack"),
+    pytest.param(_fixture_truncation_anchor_mismatch, id="truncation-anchor-mismatch"),
     pytest.param(_fixture_wrong_supplied_key, id="wrong-supplied-key"),
+    pytest.param(_fixture_embedded_key_mismatch, id="embedded-key-mismatch"),
     pytest.param(_fixture_unsigned, id="unsigned"),
+    pytest.param(_fixture_non_ed25519_signature, id="non-ed25519-signature"),
     pytest.param(_fixture_unlisted_file, id="unlisted-file"),
     pytest.param(_fixture_missing_listed_file, id="missing-listed-file"),
     pytest.param(_fixture_unknown_key_id, id="unknown-key-id"),
     pytest.param(_fixture_empty_pack, id="empty-pack"),
     pytest.param(_fixture_unparseable_pack, id="unparseable-pack"),
     pytest.param(_fixture_non_object_root, id="non-object-root"),
+    pytest.param(_fixture_deeply_nested_root, id="deeply-nested-root"),
+    pytest.param(_fixture_huge_integer_root, id="huge-integer-root"),
 ]
 
 
 # ---------------------------------------------------------------------------
-# Platform verdict derivation
+# Platform verdict derivation and script invocation
 # ---------------------------------------------------------------------------
 
 
@@ -278,14 +352,17 @@ def _cli_verifier(document: dict[str, Any], key: str) -> Any:
     return _api().verify_evidence_pack(document, public_key_pem=key)
 
 
-def _platform_result_via_cli(pack_path: Path, key_text: str) -> Any:
+def _platform_result(pack_path: Path, key_text: str, pack_obj: dict[str, Any] | None) -> Any:
     """Derive the platform verdict exactly as ``run_verify_command`` does.
 
-    Used for a raw-text fixture that is not a pack object: the CLI's own read
-    path decides the result, so the parity comparison derives the platform side
-    from the platform code rather than a hand-written expectation.
+    A pack object is verified in-process. A raw-text fixture (unparseable, a
+    non-object root, hostile JSON) goes through the CLI's own read path, so the
+    platform side is derived from platform code rather than a hand-written
+    expectation.
     """
     api = _api()
+    if pack_obj is not None:
+        return api.verify_evidence_pack(pack_obj, public_key_pem=key_text)
     try:
         document = api.read_json_object(pack_path, "evidence pack")
     except api.ArtefactReadError as exc:
@@ -293,8 +370,26 @@ def _platform_result_via_cli(pack_path: Path, key_text: str) -> Any:
     return api.verify_evidence_pack(document, public_key_pem=key_text)
 
 
+def _write_inputs(tmp_path: Path, pack_text: str, key_text: str) -> tuple[Path, Path]:
+    pack_path = tmp_path / "pack.json"
+    key_path = tmp_path / "key.pem"
+    pack_path.write_text(pack_text, encoding="utf-8")
+    key_path.write_text(key_text, encoding="utf-8")
+    return pack_path, key_path
+
+
+def _run_script(pack_path: Path, key_path: Path, *extra: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603 - fixed argv, no shell, no untrusted input
+        [sys.executable, str(SCRIPT), str(pack_path), "--public-key", str(key_path), *extra],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+
 # ---------------------------------------------------------------------------
-# The parity check
+# The parity checks
 # ---------------------------------------------------------------------------
 
 
@@ -302,36 +397,45 @@ def _platform_result_via_cli(pack_path: Path, key_text: str) -> Any:
 def test_standalone_verifier_matches_platform(build_fixture: Any, tmp_path: Path) -> None:
     api = _api()
     pack_text, key_text, pack_obj = build_fixture()
+    pack_path, key_path = _write_inputs(tmp_path, pack_text, key_text)
 
-    pack_path = tmp_path / "pack.json"
-    key_path = tmp_path / "key.pem"
-    pack_path.write_text(pack_text, encoding="utf-8")
-    key_path.write_text(key_text, encoding="utf-8")
-
-    platform_result = api.verify_evidence_pack(pack_obj, public_key_pem=key_text) if pack_obj is not None else _platform_result_via_cli(pack_path, key_text)
+    platform_result = _platform_result(pack_path, key_text, pack_obj)
     platform_code = api.exit_code_for_result(platform_result)
 
-    completed = subprocess.run(  # noqa: S603 - fixed argv, no shell, no untrusted input
-        [sys.executable, str(SCRIPT), str(pack_path), "--public-key", str(key_path), "--json"],
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-    )
+    completed = _run_script(pack_path, key_path, "--json")
 
     standalone = json.loads(completed.stdout)
     assert completed.returncode == platform_code, completed.stderr
-    assert standalone["valid"] == platform_result.valid
-    assert standalone["outcome"] == platform_result.outcome
+    assert standalone == platform_result.to_dict()
+
+
+@pytest.mark.parametrize(
+    "build_fixture",
+    [
+        pytest.param(_fixture_valid, id="valid"),
+        pytest.param(_fixture_manifest_edited_after_signing, id="tampered"),
+    ],
+)
+def test_human_output_first_line_matches_platform_validity(build_fixture: Any, tmp_path: Path) -> None:
+    api = _api()
+    pack_text, key_text, pack_obj = build_fixture()
+    pack_path, key_path = _write_inputs(tmp_path, pack_text, key_text)
+
+    platform_result = _platform_result(pack_path, key_text, pack_obj)
+    completed = _run_script(pack_path, key_path)
+
+    expected_first_line = "VALID" if platform_result.valid else "INVALID"
+    assert completed.stdout.splitlines()[0] == expected_first_line
+    assert completed.returncode == api.exit_code_for_result(platform_result)
 
 
 # ---------------------------------------------------------------------------
-# Import hygiene: the script must be stdlib + cryptography only
+# Import hygiene: the script must be stdlib + cryptography only, with no dynamic
+# import or exec escape hatch.
 # ---------------------------------------------------------------------------
 
 
-def test_standalone_verifier_imports_only_stdlib_and_cryptography() -> None:
-    tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
+def _import_roots(tree: ast.Module) -> set[str]:
     roots: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -341,7 +445,33 @@ def test_standalone_verifier_imports_only_stdlib_and_cryptography() -> None:
                 roots.add("")
             elif node.module:
                 roots.add(node.module.split(".")[0])
+    return roots
+
+
+def test_standalone_verifier_imports_are_stdlib_or_cryptography() -> None:
+    tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
+    roots = _import_roots(tree)
 
     assert "farna" not in roots
-    unexpected = roots - STDLIB_ROOTS - ALLOWED_THIRD_PARTY_ROOTS
-    assert not unexpected, f"unexpected import roots: {sorted(unexpected)}"
+    unexpected = roots - sys.stdlib_module_names - ALLOWED_THIRD_PARTY_ROOTS - {""}
+    assert not unexpected, f"non-stdlib import roots: {sorted(unexpected)}"
+
+
+def test_standalone_verifier_has_no_dynamic_imports_or_exec() -> None:
+    tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
+    banned = {"__import__", "import_module", "exec", "eval"}
+    dynamic_calls: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name):
+            name = func.id
+        elif isinstance(func, ast.Attribute):
+            name = func.attr
+        else:
+            continue
+        if name in banned:
+            dynamic_calls.append(name)
+
+    assert not dynamic_calls, f"dynamic import/exec calls: {dynamic_calls}"

@@ -133,7 +133,7 @@ def decode_ndjson(data: bytes) -> list[dict[str, Any]]:
             continue
         try:
             parsed = json.loads(line)
-        except json.JSONDecodeError as exc:
+        except (ValueError, RecursionError) as exc:
             raise ValueError(f"audit-events file contains a non-JSON line: {exc}") from exc
         if not isinstance(parsed, dict):
             raise ValueError("audit-events file contains a non-object record")
@@ -314,7 +314,7 @@ def _verify_signature(public_key_pem: str, data: bytes, signature: str) -> bool:
         return False
     try:
         key.verify(sig_bytes, data)
-    except InvalidSignature:
+    except (InvalidSignature, TypeError, ValueError, UnsupportedAlgorithm):
         return False
     return True
 
@@ -887,7 +887,11 @@ class _ArtefactReadError(Exception):
 def _read_json_object(path: Path, label: str) -> dict[str, Any]:
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
+        # ``ValueError`` covers a malformed document and a value Python's JSON
+        # decoder refuses (a >4300-digit integer exceeds the int-string limit);
+        # ``RecursionError`` covers a pathologically nested document. Both are a
+        # read failure ("could not check"), never a traceback.
         raise _ArtefactReadError(f"could not read the {label} {path}: {exc}") from exc
     if not isinstance(document, dict):
         raise _ArtefactReadError(f"the {label} root must be a JSON object")

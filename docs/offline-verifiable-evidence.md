@@ -184,9 +184,10 @@ key, verification fails - so a pack cannot be silently re-keyed.
 ## Verifying a pack offline
 
 Given the pack and the public key, verification needs nothing else. The CLI is
-the `farna-control` distribution on PyPI, which requires **Python 3.12 or newer**
-(pip on an older Python reports `No matching distribution found`). Install a
-pinned release that ships `evidence` (0.4.9 as of 2026-12-12) and verify:
+the `farna-control` distribution on PyPI, which requires **Python 3.12 to 3.14**
+(the distribution declares `>=3.12,<3.15`; pip on an older or newer Python
+reports `No matching distribution found`). Install a pinned release that ships
+`evidence` (0.4.9 as of 2026-12-12) and verify:
 
 ```
 pip install 'farna-control==0.4.9'
@@ -213,6 +214,11 @@ not verified (integrity is intact, but the pack's signed audit chain does not
 declare the evidence verified). Click also exits `2` for a usage error, which is
 raised before verification runs, so read stderr to tell the two apart.
 
+The `0`-`4` mapping above is implemented by the current source (0.4.10 and
+later). The published 0.4.9 predates the finer mapping and exits `0`/`1` for a
+non-verified pack; confirm the installed release with
+`farna-control evidence verify --help`.
+
 The output names the outcome. After the `VALID`/`INVALID` first line, an
 `outcome:` line states the result in plain words with a one-line reason, for
 example `not verified - integrity is intact, but the pack's signed audit chain
@@ -238,24 +244,23 @@ returns an `OfflineVerificationResult` broken out by check.
 
 ## Verifying a pack with a single file (Python + cryptography only)
 
-Installing the whole `farna-control` CLI pulls the platform's full dependency
-set (about 189 packages). When that is unnecessary, verification is also
-available as one self-contained file, `scripts/verify_evidence_pack.py`, which
-requires only **Python 3.12 or newer** and the `cryptography` package. It does
-not import Farna Control (or any package the platform installs), so it runs
-anywhere those two are present.
+When installing the full CLI is unnecessary, verification is also available as
+one self-contained file, `scripts/verify_evidence_pack.py`, which requires only
+**Python 3.12 or newer** (no upper bound) and the `cryptography` package. It does
+not import any Farna Control module; it needs only the standard library and
+`cryptography`, so it runs anywhere those two are present.
 
-Download it (attaching it to GitHub releases as a signed asset is tracked as a
-follow-up):
+Download it (it tracks `main` until the signed release asset lands, tracked as
+FAR-3216):
 
 ```bash
-curl -O https://raw.githubusercontent.com/farnalabs/farna-control/main/scripts/verify_evidence_pack.py
+curl -fsSL -o verify_evidence_pack.py https://raw.githubusercontent.com/farnalabs/farna-control/main/scripts/verify_evidence_pack.py
 ```
 
 The command shape matches the CLI command:
 
 ```bash
-python scripts/verify_evidence_pack.py pack.json --public-key verification-key.pem
+python verify_evidence_pack.py pack.json --public-key verification-key.pem
 ```
 
 It makes the same checks and uses the same `VALID`/`INVALID` output and the same
@@ -274,7 +279,7 @@ built with the platform's `build_evidence_pack` and a fresh Ed25519 keypair; the
 tampered copy had one bundle file's bytes changed after signing.
 
 ```
-$ python scripts/verify_evidence_pack.py pack.json --public-key verification-key.pem
+$ python verify_evidence_pack.py pack.json --public-key verification-key.pem
 VALID
   outcome:     verified - the pack is intact and its evidence is verified
   authorship:  ok
@@ -282,7 +287,7 @@ VALID
   audit chain: ok
   manifest:    ok
 
-$ python scripts/verify_evidence_pack.py tampered-pack.json --public-key verification-key.pem
+$ python verify_evidence_pack.py tampered-pack.json --public-key verification-key.pem
 INVALID
   outcome:     tampered - a value contradicts the signed manifest
   authorship:  ok
@@ -402,8 +407,8 @@ CLI's own result formatter.
 - On the air-gapped host: Linux, bash, coreutils (for `sha256sum`), and one
   working isolation mechanism (see [the air-gap mechanism](#the-air-gap-mechanism)).
 - The `farna-control` CLI installed on the air-gapped host; the native bundle
-  provides one. The distribution requires **Python 3.12 or newer**; install a
-  pinned release while you still have network access
+  provides one. The distribution requires **Python 3.12 to 3.14** (it declares
+  `>=3.12,<3.15`); install a pinned release while you still have network access
   (`pip install 'farna-control==0.4.9'`). Do **not** use `uv run` here: uv may
   resolve packages over the network, which would make the offline claim
   meaningless.

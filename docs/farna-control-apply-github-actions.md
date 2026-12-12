@@ -31,12 +31,18 @@ the CLI would write – as a comment on the PR, and merging to `main` runs the
 - **CLI installation in CI** – the `farna-control` distribution (declared in
   `backend/pyproject.toml` as `[project].name`) installs the `farna-control`
   command from `[project.scripts]`. It is published on PyPI and requires
-  **Python 3.12 or newer**; pip on an older Python reports
-  `No matching distribution found`. Install a pinned release that ships the
-  `apply` subcommand (0.4.9 as of 2026-12-12):
+  **Python 3.12 to 3.14** (the distribution declares `>=3.12,<3.15`); pip on an
+  older or newer Python reports `No matching distribution found`. Install a
+  pinned release that ships the `apply` subcommand (0.4.9 as of 2026-12-12),
+  with either:
 
   ```bash
   pip install 'farna-control==0.4.9'
+  ```
+
+  or:
+
+  ```bash
   uv tool install --python 3.12 --from farna-control==0.4.9 farna-control
   ```
 
@@ -90,7 +96,7 @@ jobs:
           python-version: "3.12"
       - name: Install farna-control CLI
         # Pin a release that ships `apply` (see Prerequisites).
-        run: pip install farna-control
+        run: pip install 'farna-control==0.4.9'
       - name: Plan
         run: |
           set -o pipefail
@@ -129,7 +135,7 @@ jobs:
           python-version: "3.12"
       - name: Install farna-control CLI
         # Pin a release that ships `apply` (see Prerequisites).
-        run: pip install farna-control
+        run: pip install 'farna-control==0.4.9'
       - name: Plan
         run: |
           set -o pipefail
@@ -163,7 +169,7 @@ jobs:
           python-version: "3.12"
       - name: Install farna-control CLI
         # Pin a release that ships `apply` (see Prerequisites).
-        run: pip install farna-control
+        run: pip install 'farna-control==0.4.9'
       - name: Apply
         run: farna-control apply -f farna-control.yaml
 
@@ -182,7 +188,7 @@ jobs:
           python-version: "3.12"
       - name: Install farna-control CLI
         # Pin a release that ships `apply` (see Prerequisites).
-        run: pip install farna-control
+        run: pip install 'farna-control==0.4.9'
       - name: Apply
         run: farna-control apply -f farna-control.yaml
 ```

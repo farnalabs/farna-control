@@ -226,6 +226,52 @@ class TestUnreadableInput:
         assert payload["valid"] is False
         assert "root must be a JSON object" in " ".join(payload["errors"])
 
+    def test_huge_integer_pack_is_unchecked_and_exits_two(self, tmp_path: Path) -> None:
+        # A >4300-digit integer exceeds Python's int-string limit, so json.loads
+        # raises ValueError. That is a read failure ("could not check"), never a
+        # traceback that exits 1 (which would read as tampering).
+        _, public_pem = generate_keypair()
+        pack_path = tmp_path / "pack.json"
+        key_path = tmp_path / "key.pem"
+        pack_path.write_text('{"n": ' + "9" * 5000 + "}", encoding="utf-8")
+        key_path.write_text(public_pem, encoding="utf-8")
+
+        human = _invoke(pack_path, key_path)
+        machine = _invoke(pack_path, key_path, "--json")
+
+        assert human.exit_code == 2, human.output
+        assert human.output.splitlines()[0] == "INVALID"
+        assert "unchecked" in human.output
+        assert "could not read the evidence pack" in human.output
+        assert "Traceback" not in human.output
+        payload = json.loads(machine.output)
+        assert machine.exit_code == 2
+        assert payload["outcome"] == OUTCOME_UNCHECKED
+        assert payload["valid"] is False
+
+    def test_deeply_nested_pack_is_unchecked_and_exits_two(self, tmp_path: Path) -> None:
+        # ~50000 levels of nesting exhausts the JSON decoder's recursion limit, so
+        # json.loads raises RecursionError. That too is "could not check", never a
+        # traceback.
+        _, public_pem = generate_keypair()
+        pack_path = tmp_path / "pack.json"
+        key_path = tmp_path / "key.pem"
+        pack_path.write_text("[" * 50_000 + "]" * 50_000, encoding="utf-8")
+        key_path.write_text(public_pem, encoding="utf-8")
+
+        human = _invoke(pack_path, key_path)
+        machine = _invoke(pack_path, key_path, "--json")
+
+        assert human.exit_code == 2, human.output
+        assert human.output.splitlines()[0] == "INVALID"
+        assert "unchecked" in human.output
+        assert "could not read the evidence pack" in human.output
+        assert "Traceback" not in human.output
+        payload = json.loads(machine.output)
+        assert machine.exit_code == 2
+        assert payload["outcome"] == OUTCOME_UNCHECKED
+        assert payload["valid"] is False
+
     def test_unreadable_key_is_unchecked_and_exits_two(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         private_pem, public_pem = generate_keypair()
         pack_path, key_path = _write(tmp_path, _pack(private_pem), public_pem)
