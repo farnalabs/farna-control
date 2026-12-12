@@ -132,10 +132,14 @@ class PreflightReport:
         lines.extend(self._render_rolling_lines())
         lines.append(f"Migrations to run: {self._render_migration_count()}")
         lines.extend(self._render_migrations())
-        lines.append(f"Pre-upgrade backup: {self.backup.detail}")
-        lines.append("  Recovery:        restore from that backup; never downgrade the schema. This command does not verify restorability.")
-        lines.append("Next step:         see docs/upgrade-process.md. Helm runs migrations through the single migration step (the migration Job per ADR 072), not each pod's boot; if this chart still migrates in the pod entrypoint, take an out-of-band backup first (the chart takes no snapshot).")
-        lines.append("")
+        lines.extend(
+            [
+                f"Pre-upgrade backup: {self.backup.detail}",
+                "  Recovery:        restore from that backup; never downgrade the schema. This command does not verify restorability.",
+                "Next step:         see docs/upgrade-process.md. Helm runs migrations through the single migration step (the migration Job per ADR 072), not each pod's boot; if this chart still migrates in the pod entrypoint, take an out-of-band backup first (the chart takes no snapshot).",
+                "",
+            ]
+        )
         lines.append(f"Verdict:           {self.verdict.upper()} - {self.verdict_detail}")
         return "\n".join(lines)
 

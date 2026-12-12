@@ -108,7 +108,7 @@ def _version(tag: str) -> str:
 def release_tags() -> list[str]:
     """Every published ``bundle-vX.Y.Z`` tag, oldest first, resolved from git."""
     argv = ["git", "-C", str(REPO_ROOT), "tag", "--list", "bundle-v*"]
-    result = subprocess.run(argv, capture_output=True, text=True, check=False)  # noqa: S603 - fixed argv, git resolved from PATH
+    result = subprocess.run(argv, capture_output=True, text=True, check=False)  # noqa: S603  # fixed argv, git resolved from PATH
     if result.returncode != 0:
         raise SystemExit(f"git tag failed: {result.stderr.strip()}")
     tags = sorted(
