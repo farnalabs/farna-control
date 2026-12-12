@@ -177,6 +177,16 @@ repos:
         language: system
         files: ^\.github/workflows/.*\.ya?ml$
         pass_filenames: false
+      # A scheduled workflow the manifest does not declare is silently unwatched
+      # by the pipeline heartbeat, so this fires at commit time and prints the
+      # exact JSON entry to add. Single source of truth: the same
+      # verify_manifest_against_tree() the backend test calls.
+      - id: check-pipeline-heartbeat
+        name: check pipeline heartbeat manifest
+        entry: uv run --project backend --no-sync --frozen python scripts/run_check_pipeline_heartbeat.py
+        language: system
+        files: ^(\.github/workflows/.*\.ya?ml|\.github/pipeline-heartbeat\.json)$
+        pass_filenames: false
       - id: validate-graph-schema
         name: validate canonical frontend graph writes
         entry: uv run --project backend --no-sync --frozen python scripts/run_validate_graph_schema.py

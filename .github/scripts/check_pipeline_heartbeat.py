@@ -112,6 +112,19 @@ FRESH = "fresh"
 SILENT = "silent"
 UNREADABLE = "unreadable"
 
+#: The monitor itself is the one scheduled workflow the manifest cannot declare:
+#: a scheduler that has stopped firing cannot run the monitor that would report
+#: it, so self-monitoring can only raise a false alert on its own first run.
+SELF_WORKFLOW = "pipeline-heartbeat.yml"
+
+#: Weekly cadence in minutes (7 days).
+_WEEKLY_INTERVAL_MINUTES = 7 * 24 * 60
+#: Weekly window: eight days, so one skipped run is not an alert.
+_WEEKLY_WINDOW_MINUTES = 8 * 24 * 60
+#: A starter window for a missing manifest entry is two cron intervals plus an
+#: hour of slack, matching the manifest's own ``_window_rule``.
+_WINDOW_SLACK_MINUTES = 60
+
 _REQUIRED_ENTRY_KEYS = frozenset({"workflow", "expected_max_silence_minutes"})
 _OPTIONAL_ENTRY_KEYS = frozenset({"note"})
 
@@ -129,6 +142,14 @@ class GithubApiError(RuntimeError):
 
     Distinct from "silent": silence is a measured fact, an unreadable history is
     an absence of measurement. Both fail the run, with different wording.
+    """
+
+
+class CronParseError(ValueError):
+    """A cron expression is outside the shapes this checker models.
+
+    Raised instead of guessing an interval: a wrong estimate would suggest a
+    wrong window for a new manifest entry, and a window is never invented.
     """
 
 
@@ -194,8 +215,8 @@ class HeartbeatVerdict:
 # ---------------------------------------------------------------------------
 
 
-def resolve_manifest_path(raw_path: Path) -> Path:
-    """Resolve ``raw_path`` and require it to sit inside this repository checkout.
+def resolve_manifest_path(raw_path: Path, *, root: Path | None = None) -> Path:
+    """Resolve ``raw_path`` and require it to sit inside the checkout at ``root``.
 
     The manifest is a repo-owned artefact: the workflow runs from a checkout and
     reads ``.github/pipeline-heartbeat.json``. Resolving the path and confining
@@ -204,20 +225,26 @@ def resolve_manifest_path(raw_path: Path) -> Path:
     can never make the monitor read a file outside the repository. Raising here
     - before the read - removes the tainted input rather than suppressing the
     finding (Sonar S8707).
+
+    ``root`` overrides the checkout boundary for the commit-time gate, which
+    verifies a temporary tree in tests; it defaults to this module's own
+    repository root.
     """
+    boundary = _REPO_ROOT if root is None else Path(root).resolve()
     resolved = Path(raw_path).resolve()
-    if not resolved.is_relative_to(_REPO_ROOT):
-        raise ManifestError(f"heartbeat manifest {raw_path} resolves outside the repository root {_REPO_ROOT}: {resolved}")
+    if not resolved.is_relative_to(boundary):
+        raise ManifestError(f"heartbeat manifest {raw_path} resolves outside the repository root {boundary}: {resolved}")
     return resolved
 
 
-def load_manifest(path: Path) -> tuple[Pipeline, ...]:
+def load_manifest(path: Path, *, root: Path | None = None) -> tuple[Pipeline, ...]:
     """Read and validate the manifest at ``path``.
 
-    ``path`` is confined to the repository checkout before it is opened (see
-    :func:`resolve_manifest_path`).
+    ``path`` is confined to the checkout before it is opened (see
+    :func:`resolve_manifest_path`). ``root`` names the checkout boundary, which
+    the commit-time gate points at the tree it is verifying.
     """
-    resolved = resolve_manifest_path(path)
+    resolved = resolve_manifest_path(path, root=root)
     try:
         raw = resolved.read_text(encoding="utf-8")
     except OSError as exc:
@@ -292,6 +319,135 @@ def _parse_entry(index: int, entry: Any, seen: set[str]) -> Pipeline:
         raise ManifestError(f"{where}.note must be a string")
 
     return Pipeline(workflow=workflow, expected_max_silence_minutes=window, note=note.strip())
+
+
+# ---------------------------------------------------------------------------
+# The workflow tree vs the manifest (the commit-time gate's source of truth)
+# ---------------------------------------------------------------------------
+
+
+def scheduled_workflows(repo_root: Path) -> dict[str, list[str]]:
+    """Every workflow filename carrying a ``schedule:`` trigger, with its crons.
+
+    This is the ONE enumeration of scheduled workflows: the commit-time gate
+    (:func:`verify_manifest_against_tree`) and the backend tests that keep the
+    manifest honest both read it, so the two cannot drift.
+
+    ``yaml`` is imported lazily: this module also runs under a plain ``python3``
+    in ``.github/workflows/pipeline-heartbeat.yml``, where PyYAML is not
+    installed and this function is never called.
+    """
+    import yaml  # lazy import; see the docstring (the plain-python3 monitor has no PyYAML)
+
+    workflows_dir = Path(repo_root) / ".github" / "workflows"
+    scheduled: dict[str, list[str]] = {}
+    for path in sorted([*workflows_dir.glob("*.yml"), *workflows_dir.glob("*.yaml")]):
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        # PyYAML's YAML 1.1 parser reads an unquoted ``on:`` key as boolean True.
+        on_block = document.get("on", document.get(True)) if isinstance(document, dict) else None
+        if not isinstance(on_block, dict) or "schedule" not in on_block:
+            continue
+        entries = on_block.get("schedule") or []
+        crons = [entry["cron"] for entry in entries if isinstance(entry, dict) and entry.get("cron")]
+        scheduled[path.name] = crons
+    return scheduled
+
+
+def _cron_step_minutes(field: str, cron: str) -> int:
+    """The positive step of a ``*/N`` cron field."""
+    try:
+        step = int(field[2:])
+    except ValueError as exc:
+        raise CronParseError(f"unsupported cron expression (non-numeric step {field!r}): {cron!r}") from exc
+    if step <= 0:
+        raise CronParseError(f"unsupported cron expression (non-positive step {field!r}): {cron!r}")
+    return step
+
+
+def minimum_interval_minutes(cron: str) -> int:
+    """The gap between consecutive fires of a five-field cron, in minutes.
+
+    Only the shapes this repo uses are modelled (``*``, ``*/N``, a literal hour,
+    and a weekly day-of-week), so an unsupported expression raises
+    :class:`CronParseError` instead of being silently mis-estimated.
+    """
+    fields = cron.split()
+    if len(fields) != 5:
+        raise CronParseError(f"unsupported cron expression (expected five fields): {cron!r}")
+    minute, hour, day_of_month, _month, day_of_week = fields
+    if day_of_month == "*" and day_of_week != "*":
+        # A day-of-week LIST ("1,4") fires more often than weekly, so treating it
+        # as weekly would over-state the interval. Refuse it instead.
+        if not day_of_week.isdigit():
+            raise CronParseError(f"unsupported cron expression (day-of-week {day_of_week!r}): {cron!r}")
+        return _WEEKLY_INTERVAL_MINUTES
+    if day_of_month != "*":
+        raise CronParseError(f"unsupported cron expression (day-of-month {day_of_month!r}): {cron!r}")
+    if hour.startswith("*/"):
+        return _cron_step_minutes(hour, cron) * 60
+    if hour != "*":
+        return 24 * 60
+    if minute.startswith("*/"):
+        return _cron_step_minutes(minute, cron)
+    return 60
+
+
+def _suggested_window_minutes(crons: Sequence[str]) -> tuple[int | None, str]:
+    """Derive a starter window for a missing entry, with a one-line explanation.
+
+    Follows the manifest's documented ``_window_rule``: two intervals plus an
+    hour of slack, and eight days for a weekly cadence. Returns ``None`` (never
+    an invented number) when a cron is outside the modelled shapes or absent.
+    """
+    if not crons:
+        return None, "no cron expression was found under the schedule: trigger"
+    intervals: list[int] = []
+    for cron in crons:
+        try:
+            intervals.append(minimum_interval_minutes(cron))
+        except CronParseError as exc:
+            return None, str(exc)
+    interval = min(intervals)
+    if interval >= _WEEKLY_INTERVAL_MINUTES:
+        return _WEEKLY_WINDOW_MINUTES, "eight days, so one skipped run is not an alert"
+    return interval * 2 + _WINDOW_SLACK_MINUTES, f"two intervals of {interval} min plus an hour of slack"
+
+
+def _missing_entry_problem(workflow: str, crons: Sequence[str]) -> str:
+    """One problem for a scheduled workflow the manifest does not declare.
+
+    The message carries the exact JSON object to paste into the manifest's
+    ``pipelines`` list, so the author never has to reconstruct the window rule.
+    """
+    cron_text = ", ".join(crons) if crons else "<none>"
+    window, explanation = _suggested_window_minutes(crons)
+    suffix = "; set the window by hand." if window is None else "."
+    note = f"Scheduled workflow (cron {cron_text}): {explanation}{suffix}"
+    entry = {"workflow": workflow, "expected_max_silence_minutes": window, "note": note}
+    lead = f"missing manifest entry for scheduled workflow {workflow}: it carries a schedule: trigger but .github/pipeline-heartbeat.json does not declare it. Add this object to the 'pipelines' list:"
+    if window is None:
+        lead += f" (no window could be derived from {cron_text!r}; replace null with the intended number of minutes)"
+    return f"{lead}\n{json.dumps(entry, indent=2)}"
+
+
+def verify_manifest_against_tree(repo_root: Path) -> list[str]:
+    """Every disagreement between the scheduled workflows and the manifest.
+
+    One human-readable problem per scheduled workflow that the manifest does not
+    declare (carrying the exact JSON entry to add) and one per manifest entry
+    that names a workflow with no ``schedule:`` trigger. An empty list means the
+    manifest matches the tree.
+
+    The monitor itself (:data:`SELF_WORKFLOW`) is the one scheduled workflow the
+    manifest must not declare, so it is excluded from the "missing" side.
+    """
+    root = Path(repo_root).resolve()
+    scheduled = scheduled_workflows(root)
+    declared = {pipeline.workflow for pipeline in load_manifest(root / DEFAULT_MANIFEST, root=root)}
+
+    missing = [_missing_entry_problem(workflow, scheduled[workflow]) for workflow in sorted(set(scheduled) - declared - {SELF_WORKFLOW})]
+    phantom = [f"phantom manifest entry {workflow}: no .github/workflows/{workflow} carries a schedule: trigger - remove it from .github/pipeline-heartbeat.json" for workflow in sorted(declared - set(scheduled))]
+    return [*missing, *phantom]
 
 
 # ---------------------------------------------------------------------------
