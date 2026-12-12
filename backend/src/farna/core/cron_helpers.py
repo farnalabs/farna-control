@@ -64,7 +64,10 @@ from farna.core.exceptions import PIPELINE_NOT_RUNNABLE_SKIP_REASON, PipelineNot
 # FAR-1854: the gate-level record of an EXPIRED-UNANSWERED HITL review. The
 # module is deliberately import-safe (no cron_helpers import), so this edge
 # adds no cycle.
-from farna.core.hitl_manager.review_expiry import record_review_expiry_outcomes
+from farna.core.hitl_manager.review_expiry import (
+    record_pending_expiry_evidence,
+    record_review_expiry_outcomes,
+)
 from farna.core.logging_config import org_id_var
 from farna.core.pipeline_engine.error_codes import (
     _CODE_HARNESS_RETRY_BUDGET_EXHAUSTED,
@@ -7550,6 +7553,13 @@ _RECONCILE_POST_ORGS_RESERVE_SECONDS = 15
 # Smallest org slice worth starting: below this the remaining budget goes to
 # record_facts / the compensating sweeps and the org is deferred, not cut.
 _RECONCILE_ORG_MIN_SECONDS = 1.0
+# FAR-3190: the expiry-evidence re-drive is best-effort backfill that runs AFTER
+# the tick's whole tail (facts, sweeps, telemetry, stats write). It gets a small
+# hard per-tick budget so it can never push the tick past its outer deadline; a
+# budget hit is logged and the remainder drains on the next 60s tick. The safety
+# margin guarantees its OWN asyncio.timeout fires before the outer deadline.
+_REDRIVE_BUDGET_SECONDS = 5.0
+_REDRIVE_SAFETY_MARGIN_SECONDS = 1.0
 # FAR-1643: MAXIMUM headroom kept for the per-row loop to exit CLEANLY before
 # the caller's per-org slice cuts the whole transaction. The prod episodes
 # localise the cut to the row loop (last observed stage ``row_loop:13/15``),
@@ -9436,6 +9446,12 @@ async def _dispatcher_reconcile_body(
     inner budget, and ``record_facts`` + the compensating sweeps are always
     reached.
 
+    FAR-3190: the expiry-evidence re-drive runs at the very END, AFTER facts,
+    sweeps, telemetry and the stats write, under its own hard budget clamped to
+    the time left — so it can never starve the tail, and a re-drive failure or
+    timeout is logged and swallowed and never turns a completed tick into a
+    failed or timed-out one.
+
     The FAR-1993 mid-graph derived-cost accumulator (``age_gate_run_ids``) is
     created here: this body is its only producer AND its only consumer (via
     ``_terminalize_run_facts``), so it needs no caller-supplied handle.
@@ -9532,6 +9548,24 @@ async def _dispatcher_reconcile_body(
     await _update_reconcile_telemetry(summary)
     set_dispatcher_reconcile_stats(summary)
     await write_dispatcher_reconcile_stats(redis_client, summary)
+    # FAR-3190 - bounded re-drive of expiry evidence whose marker(s) are still
+    # NULL (a transient append failure in an earlier tick lost one event, and the
+    # run has left awaiting_human, so the recorder never sees it again). It runs
+    # at the very END of the tick, AFTER the facts / compensating sweeps / telemetry
+    # / stats write, so it can never starve the established tail. The budget is
+    # clamped to the time actually left minus a safety margin, so its own timeout
+    # fires BEFORE the tick's outer deadline: a re-drive timeout is logged and
+    # swallowed and can never turn a completed tick into a timed-out one. Runs for
+    # EVERY org, INDEPENDENT of this tick's terminalizations. Never re-opens or
+    # alters run state.
+    redrive_budget_seconds = min(
+        _REDRIVE_BUDGET_SECONDS,
+        (outer_budget_seconds - (time.monotonic() - body_started)) - _REDRIVE_SAFETY_MARGIN_SECONDS,
+    )
+    if redrive_budget_seconds > 0:
+        if stage is not None:
+            stage["op"] = "redrive_pending_expiry_evidence"
+        await _redrive_pending_expiry_evidence(factory, org_ids, budget_seconds=redrive_budget_seconds)
     return summary
 
 
@@ -9973,6 +10007,62 @@ async def _terminalize_run_facts(
         raise
     except Exception:
         _log.warning("cron_helpers.review_expiry_outcomes_failed", exc_info=True)
+
+
+async def _redrive_pending_expiry_evidence(
+    factory: async_sessionmaker[AsyncSession],
+    org_ids: list[uuid.UUID],
+    *,
+    budget_seconds: float,
+) -> None:
+    """Re-drive expiry evidence whose marker(s) are still NULL, for every org (FAR-3190).
+
+    ``record_review_expiry_outcomes`` above is handed only THIS tick's
+    terminalized run ids, so a transient append failure loses an expiry event
+    permanently once its run has left ``awaiting_human``. This runs on EVERY
+    reconcile tick, INDEPENDENT of whether any run terminalized, and asks
+    :func:`record_pending_expiry_evidence` to record the missing event(s) for
+    each organisation's terminal expiry gates whose run-scoped OR gate-level
+    marker is still NULL (bounded per org). It never re-opens or alters run
+    state -- it only appends evidence and stamps the claim markers.
+
+    Best-effort: this runs at the very END of the tick (after facts, sweeps,
+    telemetry and the stats write), under a hard ``budget_seconds`` timeout that
+    the body clamps to the budget actually left minus a safety margin, so its own
+    timeout always fires BEFORE the tick's outer deadline. A budget hit, a per-org
+    failure, or an append failure is logged and swallowed -- none of them can turn
+    an otherwise-completed tick into a failed or timed-out one. ``factory`` is the
+    injectable session factory the caller already holds (never a fresh real
+    engine), so a unit test drives it against a mock.
+
+    Isolation is per-EXCEPTION, not per-time: one org RAISING is logged and does
+    not stop the rest, but the single ``budget_seconds`` spans the WHOLE loop, so
+    a HUNG org can consume the shared budget and starve later orgs of their turn
+    THIS tick (the remainder is re-selected next tick). ``CancelledError`` (the
+    tick itself being torn down) always propagates.
+    """
+    if not org_ids or budget_seconds <= 0:
+        return
+    try:
+        async with asyncio.timeout(budget_seconds):
+            for org_id in org_ids:
+                try:
+                    await record_pending_expiry_evidence(factory, org_id)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    _log.warning(
+                        "cron_helpers.review_expiry_redrive_failed",
+                        extra={"org_id": str(org_id)},
+                        exc_info=True,
+                    )
+    except asyncio.CancelledError:
+        raise
+    except TimeoutError:
+        _log.warning(
+            "cron_helpers.review_expiry_redrive_budget_exhausted",
+            extra={"org_count": len(org_ids), "budget_seconds": budget_seconds},
+        )
 
 
 def _dispatcher_summary() -> dict[str, Any]:
