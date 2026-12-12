@@ -16,6 +16,7 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from sqlalchemy.exc import InvalidRequestError, ProgrammingError, SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from farna.api.mcp_tools.admin import export_evidence_pack, get_verification_key
@@ -151,6 +152,62 @@ class TestExportEvidencePack(_AdminContext):
         assert result["error"] == "validation_failed"
         assert result["status"] == 422
 
+    @patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True))
+    async def test_missing_relation_maps_to_migration_required(self) -> None:
+        exc = StarletteHTTPException(status_code=501, detail="This feature is not available on this deployment.")
+        with _route_patch("farna.api.routes.audit.evidence_pack_endpoint", side_effect=exc):
+            result = await export_evidence_pack(run_id=_RUN_ID)
+
+        assert result["error"] == "migration_required"
+
+    @patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True))
+    async def test_structured_detail_without_markers_is_a_database_error(self) -> None:
+        exc = StarletteHTTPException(status_code=503, detail={"error": "something_else"})
+        with _route_patch("farna.api.routes.audit.evidence_pack_endpoint", side_effect=exc):
+            result = await export_evidence_pack(run_id=_RUN_ID)
+
+        assert result["error"] == "database_unavailable"
+
+    @patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True))
+    async def test_programming_error_maps_to_migration_required(self) -> None:
+        with _route_patch(
+            "farna.api.routes.audit.evidence_pack_endpoint",
+            side_effect=ProgrammingError("SELECT", {}, Exception()),
+        ):
+            result = await export_evidence_pack(run_id=_RUN_ID)
+
+        assert result["error"] == "migration_required"
+
+    @patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True))
+    async def test_sqlalchemy_error_maps_to_database_unavailable(self) -> None:
+        with _route_patch(
+            "farna.api.routes.audit.evidence_pack_endpoint",
+            side_effect=SQLAlchemyError("connection refused"),
+        ):
+            result = await export_evidence_pack(run_id=_RUN_ID)
+
+        assert result["error"] == "database_unavailable"
+
+    @patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True))
+    async def test_session_contract_error_keeps_its_own_code(self) -> None:
+        with _route_patch(
+            "farna.api.routes.audit.evidence_pack_endpoint",
+            side_effect=InvalidRequestError("bad session state"),
+        ):
+            result = await export_evidence_pack(run_id=_RUN_ID)
+
+        assert result["error"] == "session_contract_error"
+
+    @patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True))
+    async def test_unexpected_error_maps_to_server_error(self) -> None:
+        with _route_patch(
+            "farna.api.routes.audit.evidence_pack_endpoint",
+            side_effect=RuntimeError("boom"),
+        ):
+            result = await export_evidence_pack(run_id=_RUN_ID)
+
+        assert result["error"] == "server_error"
+
 
 class TestExportEvidencePackPermission(_OperatorContext):
     @patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True))
@@ -191,6 +248,70 @@ class TestGetVerificationKey(_AdminContext):
 
         assert result["error"] == "evidence_signing_not_configured"
         assert result["status"] == 404
+
+    @patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True))
+    async def test_bare_404_maps_to_not_found(self) -> None:
+        exc = StarletteHTTPException(status_code=404, detail="Not found")
+        with _route_patch("farna.api.routes.audit.verification_key_endpoint", side_effect=exc):
+            result = await get_verification_key()
+
+        assert result["error"] == "not_found"
+
+    @patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True))
+    async def test_structured_404_without_a_code_maps_to_not_found(self) -> None:
+        exc = StarletteHTTPException(status_code=404, detail={"detail": "missing"})
+        with _route_patch("farna.api.routes.audit.verification_key_endpoint", side_effect=exc):
+            result = await get_verification_key()
+
+        assert result["error"] == "not_found"
+
+    @patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True))
+    async def test_server_error_maps_to_server_error(self) -> None:
+        exc = StarletteHTTPException(status_code=500, detail="Internal error")
+        with _route_patch("farna.api.routes.audit.verification_key_endpoint", side_effect=exc):
+            result = await get_verification_key()
+
+        assert result["error"] == "server_error"
+
+    @patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True))
+    async def test_programming_error_maps_to_migration_required(self) -> None:
+        with _route_patch(
+            "farna.api.routes.audit.verification_key_endpoint",
+            side_effect=ProgrammingError("SELECT", {}, Exception()),
+        ):
+            result = await get_verification_key()
+
+        assert result["error"] == "migration_required"
+
+    @patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True))
+    async def test_sqlalchemy_error_maps_to_database_unavailable(self) -> None:
+        with _route_patch(
+            "farna.api.routes.audit.verification_key_endpoint",
+            side_effect=SQLAlchemyError("connection refused"),
+        ):
+            result = await get_verification_key()
+
+        assert result["error"] == "database_unavailable"
+
+    @patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True))
+    async def test_session_contract_error_keeps_its_own_code(self) -> None:
+        with _route_patch(
+            "farna.api.routes.audit.verification_key_endpoint",
+            side_effect=InvalidRequestError("bad session state"),
+        ):
+            result = await get_verification_key()
+
+        assert result["error"] == "session_contract_error"
+
+    @patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True))
+    async def test_unexpected_error_maps_to_server_error(self) -> None:
+        with _route_patch(
+            "farna.api.routes.audit.verification_key_endpoint",
+            side_effect=RuntimeError("boom"),
+        ):
+            result = await get_verification_key()
+
+        assert result["error"] == "server_error"
 
 
 class TestGetVerificationKeyPermission(_OperatorContext):
