@@ -352,6 +352,9 @@ async def _run_reconcile(
         # asyncpg engine; patch it so a unit test never needs Postgres.
         stack.enter_context(patch.object(ch, "_emit_terminal_run_telemetry", new_callable=AsyncMock))
         attribute_age_gate = stack.enter_context(patch.object(ch, "_attribute_age_gate_derived_cost", new_callable=AsyncMock))
+        # FAR-3190: the tail re-drive is patched so a body test never dials a
+        # real engine through it; a wiring test asserts on the returned mock.
+        redrive = stack.enter_context(patch.object(ch, "_redrive_pending_expiry_evidence", new_callable=AsyncMock))
         if capacity_free is False:
             stack.enter_context(patch("farna.db.crud.run.count_active_runs_for_pipeline", new_callable=AsyncMock, return_value=5))
         else:
@@ -360,6 +363,7 @@ async def _run_reconcile(
 
     session.record_facts = record_facts
     session.attribute_age_gate = attribute_age_gate
+    session.redrive = redrive
     if terminalizer is not None:
         session.terminalizer = terminalizer
     if terminalizer_missing is not None:
@@ -3000,6 +3004,39 @@ class TestHitlReviewExpiryTerminalizerWiring:
                 terminalizer=AsyncMock(return_value=[uuid.uuid4()]),
                 review_expiry=review_expiry,
             )
+
+
+class TestPendingExpiryRedriveWiring:
+    """FAR-3190: the reconcile tick drives the bounded expiry-evidence re-drive.
+
+    These pin the WIRING (the tick calls the hook with the org list and a live
+    budget); the hook's own behaviour is covered in
+    ``test_redrive_pending_expiry_evidence.py``. The harness patches the hook so
+    a body test never dials a real engine through it.
+    """
+
+    @pytest.mark.asyncio
+    async def test_redrive_called_once_per_org_with_a_live_budget(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _summary, _reenqueue, _ingest, _redis, _awaiting, session = await _run_reconcile(monkeypatch, [])
+
+        session.redrive.assert_awaited_once()
+        args = session.redrive.await_args
+        # (factory, org_ids) positional, budget_seconds keyword.
+        assert args.args[1] == [ORG]
+        assert args.kwargs["budget_seconds"] > 0
+
+    @pytest.mark.asyncio
+    async def test_redrive_runs_even_when_nothing_terminalized(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The re-drive is independent of this tick's terminalizations."""
+        summary, _reenqueue, _ingest, _redis, _awaiting, session = await _run_reconcile(
+            monkeypatch,
+            [],
+            terminalizer_ids={},
+        )
+
+        assert summary["hitl_review_expired_terminalized"] == 0
+        session.redrive.assert_awaited_once()
+        assert session.redrive.await_args.args[1] == [ORG]
 
 
 class TestTerminalizeHitlReviewMissing:

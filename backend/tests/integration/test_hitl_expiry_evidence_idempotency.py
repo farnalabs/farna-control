@@ -20,10 +20,14 @@ contended row fails fast rather than hanging a tick.
 
 FAR-3190 adds the bounded pending re-drive (``record_pending_expiry_evidence``):
 this module proves, against the migrated schema, that an event lost to a
-transient failure is filled by the re-drive exactly once, the batch bound is
-honoured, a legacy gate whose events pre-date the markers is NOT duplicated once
-the 0378 migration backfills those markers, and the query is org-scoped under the
-production-like non-superuser (RLS) engine.
+transient failure is filled by the re-drive exactly once (marked backfilled), the
+batch bound is honoured, a legacy gate whose events pre-date the markers is NOT
+duplicated once the 0378 migration backfills those markers, a pre-FAR-3152 gate
+gets its missing run-scoped event added once (marked backfilled), the backfill
+never stamps a marker from a non-matching event (approved decision / wrong
+review_id / wrong claim / non-expiry run), a cross-org backfill never crosses the
+org boundary, and the query is org-scoped under the production-like
+non-superuser (RLS) engine.
 """
 
 from __future__ import annotations
@@ -427,6 +431,35 @@ async def _insert_legacy_expiry_events(
         )
 
 
+async def _insert_event(
+    db_engine: AsyncEngine,
+    *,
+    org_id: uuid.UUID,
+    event_type: str,
+    resource_type: str,
+    resource_id: uuid.UUID,
+    payload: dict[str, object],
+) -> None:
+    """Insert one audit event directly (no marker stamp) for a negative-proof test."""
+    async with db_engine.begin() as conn:
+        await conn.execute(
+            text("INSERT INTO audit_events (organisation_id, event_type, resource_type, resource_id, payload_json) VALUES (:oid, :et, :rt, :rid, CAST(:p AS jsonb))"),
+            {"oid": str(org_id), "et": event_type, "rt": resource_type, "rid": str(resource_id), "p": json.dumps(payload)},
+        )
+
+
+async def _run_scoped_reasons(db_engine: AsyncEngine, run_id: uuid.UUID, review_id: str) -> list[str | None]:
+    """The ``payload_json->>'reason'`` of each run-scoped expiry event for a run/gate."""
+    async with db_engine.connect() as conn:
+        rows = (
+            await conn.execute(
+                text("SELECT payload_json->>'reason' FROM audit_events WHERE event_type = :et AND resource_type = 'run' AND resource_id = CAST(:rid AS uuid) AND payload_json->>'review_id' = :rev ORDER BY created_at"),
+                {"et": RUN_EVIDENCE_EVENT_TYPE, "rid": str(run_id), "rev": review_id},
+            )
+        ).all()
+    return [row[0] for row in rows]
+
+
 class TestPendingRedrive:
     async def test_transient_failure_then_redrive_records_exactly_once(
         self,
@@ -469,6 +502,8 @@ class TestPendingRedrive:
         assert gate_marker_after is not None
         assert await _count_run_scoped(db_engine, run_id) == 1
         assert await _count_gate_level(db_engine, claim_id) == 1
+        # The re-driven run-scoped evidence is marked as created after the fact.
+        assert await _run_scoped_reasons(db_engine, run_id, "review-1") == ["evidence_backfill"]
 
         # Nothing left: a further tick writes nothing (no duplicate).
         third = await record_pending_expiry_evidence(factory, org_id)
@@ -556,3 +591,143 @@ class TestPendingRedrive:
         assert recorded_b == 1
         assert await _count_run_scoped(db_engine, run_b) == 1
         assert await _count_gate_level(db_engine, claim_b) == 1
+
+    async def test_pre_far_3152_gate_gets_its_run_scoped_event_backfilled_once(
+        self,
+        db_engine: AsyncEngine,
+    ) -> None:
+        """A gate with ONLY the gate-level event gets its run-scoped event added, once.
+
+        Before FAR-3152 only the gate-level ``hitl.review_expired`` existed. The
+        backfill stamps the gate-level marker from it, leaving the run-scoped marker
+        NULL (no event to backfill from), so the re-drive adds that one run-scoped
+        event -- marked ``reason="evidence_backfill"`` -- and never a second gate-level
+        event.
+        """
+        org_id, pipeline_id, run_id = await _seed_expired_run(db_engine, "F3190Pre3152")
+        claim_id = await _seed_undecided_claim(db_engine, org_id, run_id, pipeline_id, "pre3152")
+        await _insert_event(
+            db_engine,
+            org_id=org_id,
+            event_type=EXPIRY_EVENT_TYPE,
+            resource_type="hitl_claim",
+            resource_id=claim_id,
+            payload={"outcome": "expired_undecided"},
+        )
+        assert await _markers(db_engine, claim_id) == (None, None)
+
+        await _run_backfill(db_engine)
+
+        run_marker, gate_marker = await _markers(db_engine, claim_id)
+        assert gate_marker is not None  # backfilled from the gate-level event
+        assert run_marker is None  # no run-scoped event to backfill from
+
+        factory = _factory(db_engine)
+        recorded = await record_pending_expiry_evidence(factory, org_id)
+
+        assert recorded == 1
+        assert await _count_gate_level(db_engine, claim_id) == 1  # unchanged, not duplicated
+        assert await _count_run_scoped(db_engine, run_id, "pre3152") == 1  # added once
+        assert await _run_scoped_reasons(db_engine, run_id, "pre3152") == ["evidence_backfill"]
+
+        # A further re-drive is a no-op.
+        assert await record_pending_expiry_evidence(factory, org_id) == 0
+        assert await _count_run_scoped(db_engine, run_id, "pre3152") == 1
+
+
+class TestBackfillNegativeProof:
+    """The backfill must NOT stamp a marker from a non-matching event (MAJOR 3).
+
+    Each test seeds the ONE event a naive backfill might mistake for the real
+    evidence and asserts the marker stays NULL -- so the claim is never falsely
+    marked as recorded and a duplicate can never be suppressed by a wrong event.
+    """
+
+    async def test_approved_decision_on_same_run_and_review_does_not_stamp(self, db_engine: AsyncEngine) -> None:
+        org_id, pipeline_id, run_id = await _seed_expired_run(db_engine, "F3190NegApproved")
+        claim_id = await _seed_undecided_claim(db_engine, org_id, run_id, pipeline_id, "r1")
+        # An ORDINARY decision event for the same run + review id (outcome=approved).
+        await _insert_event(
+            db_engine,
+            org_id=org_id,
+            event_type=RUN_EVIDENCE_EVENT_TYPE,
+            resource_type="run",
+            resource_id=run_id,
+            payload={"review_id": "r1", "outcome": "approved", "decision": "approved"},
+        )
+        await _run_backfill(db_engine)
+        assert await _markers(db_engine, claim_id) == (None, None)
+
+    async def test_different_review_id_on_same_run_does_not_stamp(self, db_engine: AsyncEngine) -> None:
+        org_id, pipeline_id, run_id = await _seed_expired_run(db_engine, "F3190NegReview")
+        claim_id = await _seed_undecided_claim(db_engine, org_id, run_id, pipeline_id, "r1")
+        # A run-scoped expiry event for a DIFFERENT review id on the same run.
+        await _insert_event(
+            db_engine,
+            org_id=org_id,
+            event_type=RUN_EVIDENCE_EVENT_TYPE,
+            resource_type="run",
+            resource_id=run_id,
+            payload={"review_id": "other", "outcome": "expired_undecided", "decision": None},
+        )
+        await _run_backfill(db_engine)
+        assert await _markers(db_engine, claim_id) == (None, None)
+
+    async def test_gate_event_for_a_different_claim_does_not_stamp(self, db_engine: AsyncEngine) -> None:
+        org_id, pipeline_id, run_id = await _seed_expired_run(db_engine, "F3190NegClaim")
+        claim_id = await _seed_undecided_claim(db_engine, org_id, run_id, pipeline_id, "r1")
+        # A gate-level expiry event for a DIFFERENT claim id.
+        await _insert_event(
+            db_engine,
+            org_id=org_id,
+            event_type=EXPIRY_EVENT_TYPE,
+            resource_type="hitl_claim",
+            resource_id=uuid.uuid4(),
+            payload={"outcome": "expired_undecided"},
+        )
+        await _run_backfill(db_engine)
+        assert await _markers(db_engine, claim_id) == (None, None)
+
+    async def test_non_expiry_terminal_run_is_not_selected(self, db_engine: AsyncEngine) -> None:
+        """A terminal run NOT cancelled for expiry never enters the pending query."""
+        org_id, user_id = await _seed_org_account(db_engine, "F3190NegRun", cap=None)
+        pipeline_id = await _seed_pipeline(db_engine, org_id, "PipeNegRun", user_id)
+        snapshot_id = await _seed_snapshot(db_engine, org_id, pipeline_id, _SANDBOX_GRAPH)
+        run_id = await _seed_run(db_engine, org_id, pipeline_id, snapshot_id, status="failed")
+        claim_id = await _seed_undecided_claim(db_engine, org_id, run_id, pipeline_id, "r1")
+        factory = _factory(db_engine)
+
+        recorded = await record_pending_expiry_evidence(factory, org_id)
+
+        assert recorded == 0
+        assert await _markers(db_engine, claim_id) == (None, None)
+        assert await _count_run_scoped(db_engine, run_id) == 0
+        assert await _count_gate_level(db_engine, claim_id) == 0
+
+
+class TestCrossTenantBackfill:
+    async def test_backfill_does_not_stamp_another_orgs_markers(self, db_engine: AsyncEngine) -> None:
+        """The backfill (migration role, RLS-bypassing) scopes to the event's org.
+
+        Org A has a full legacy claim+events; org B has an undecided claim with NO
+        events. After the backfill, org A's markers are stamped from its own events
+        and org B's stay NULL -- org A's events never crossed the org boundary.
+        """
+        org_a, pipeline_a, run_a = await _seed_expired_run(db_engine, "F3190CrossA")
+        claim_a = await _seed_undecided_claim(db_engine, org_a, run_a, pipeline_a, "r-a")
+        await _insert_legacy_expiry_events(db_engine, org_id=org_a, claim_id=claim_a, run_id=run_a, review_id="r-a")
+        org_b, pipeline_b, run_b = await _seed_expired_run(db_engine, "F3190CrossB")
+        claim_b = await _seed_undecided_claim(db_engine, org_b, run_b, pipeline_b, "r-b")
+
+        await _run_backfill(db_engine)
+
+        run_a_marker, gate_a_marker = await _markers(db_engine, claim_a)
+        assert run_a_marker is not None
+        assert gate_a_marker is not None
+        # Org B's markers are untouched by org A's events.
+        assert await _markers(db_engine, claim_b) == (None, None)
+
+        # Org B's own re-drive then creates its own evidence (a backfill, not org A's).
+        factory = _factory(db_engine)
+        assert await record_pending_expiry_evidence(factory, org_b) == 1
+        assert await _run_scoped_reasons(db_engine, run_b, "r-b") == ["evidence_backfill"]

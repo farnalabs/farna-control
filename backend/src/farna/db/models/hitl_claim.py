@@ -54,15 +54,20 @@ class HitlClaim(OrgScoped):
         # (review_expiry.record_pending_expiry_evidence) filters
         # ``organisation_id = ? AND decision IS NULL AND (expiry_evidence_
         # recorded_at IS NULL OR expiry_gate_event_recorded_at IS NULL)`` and
-        # orders oldest-first by ``expires_at``. Without this index that
+        # orders oldest-first by ``(expires_at, id)``. Without this index that
         # predicate scans ``hitl_claims`` on every dispatcher reconcile tick
-        # (every 60s, every org). Partial: only gates that still owe expiry
-        # evidence enter - the vast majority are decided or fully recorded, so
-        # the index stays tiny. Mirrors migration 0378.
+        # (every 60s, every org). Partial: the predicate keeps only UNDECIDED
+        # gates with at least one marker still NULL -- that includes currently
+        # OPEN gates (undecided, both markers NULL) as well as expired gates that
+        # still owe evidence; the re-drive's ``runs`` join (expiry cancel +
+        # terminal status) is what narrows it to the EXPIRED set. The index
+        # carries ``(organisation_id, expires_at, id)`` so the oldest-first scan
+        # is index-ordered with no sort. Mirrors migration 0378.
         Index(
             "ix_hitl_claims_pending_expiry",
             "organisation_id",
             "expires_at",
+            "id",
             postgresql_where=text("decision IS NULL AND (expiry_evidence_recorded_at IS NULL OR expiry_gate_event_recorded_at IS NULL)"),
             sqlite_where=text("decision IS NULL AND (expiry_evidence_recorded_at IS NULL OR expiry_gate_event_recorded_at IS NULL)"),
         ),

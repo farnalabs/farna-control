@@ -973,10 +973,11 @@ class TestPerOrgTimeBound:
             stage=stage,
         )
 
-        # The tick COMPLETED: the second org ran and the sweeps were reached.
+        # The tick COMPLETED: the second org ran and the tail (sweeps, then the
+        # FAR-3190 re-drive as the final stage) was reached.
         assert summary["scanned"] == 1
         assert sweeps.await_count == 1
-        assert stage.get("op") == "compensating_sweeps"
+        assert stage.get("op") == "redrive_pending_expiry_evidence"
         # ... and it failed VISIBLY: a truthful bounded marker, not "ok".
         assert summary["org_timeouts"] == 1
         assert summary["status"] == "timeout"

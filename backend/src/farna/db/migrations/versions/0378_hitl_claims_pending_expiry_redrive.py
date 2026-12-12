@@ -19,16 +19,16 @@ migration supplies the two things the re-drive needs.
 
 1. Legacy backfill (safety, not optional)
 -----------------------------------------
-Gates that expired BEFORE FAR-3162 (migration 0377) wrote their expiry events
-with the OLD code, which stamped no marker. Those rows therefore carry the
-evidence but a NULL marker. A naive re-drive would see a NULL marker, assume the
-event is missing, and append a DUPLICATE -- permanently corrupting the signed
-pack with two terminal outcomes for one gate.
+Gates that expired BEFORE the markers existed (migration 0377) wrote their
+event(s) with the OLD code, which stamped no marker, so they carry the evidence
+with a NULL marker. A naive re-drive would see a NULL marker, assume the event is
+missing, and append a DUPLICATE -- permanently corrupting the signed pack with
+two terminal outcomes for one gate.
 
 This migration backfills each marker from the event the old code already wrote,
-so the re-drive skips those rows. It runs at deploy time, before the application
-boots (the release command runs ``alembic upgrade heads`` first), so the re-drive
-can never observe a legacy row with a NULL marker once it is live:
+so the re-drive skips what is already recorded. It runs at deploy time, before
+the application boots (the release command runs ``alembic upgrade heads`` first),
+so the re-drive can never observe a legacy row with a NULL marker once it is live:
 
 * ``expiry_gate_event_recorded_at`` <- the ``hitl.review_expired`` event with
   ``resource_type='hitl_claim'`` and ``resource_id = claim.id``;
@@ -37,13 +37,25 @@ can never observe a legacy row with a NULL marker once it is live:
   ``outcome`` is ``expired_undecided`` (the discriminator that separates an
   expiry record from an ordinary decision on the same run).
 
-Both statements are bounded, idempotent DML (``WHERE <marker> IS NULL``) and
-deterministic (``MIN(created_at)`` of the matching events). Re-running sets
-nothing new. Cost: one pass over the ``hitl.review_expired`` events (small --
-one per expired gate) and one pass over the ``expired_undecided`` subset of
-``hitl.gate_decided`` events (the ``event_type`` single-column index narrows the
-scan; the payload filter then discards ordinary decisions). A single UPDATE each,
-no table rewrite, no row locks held beyond the statement.
+Two cases, and they differ:
+
+* a gate that expired AFTER FAR-3152 has BOTH events, so BOTH markers are
+  backfilled and the re-drive skips it entirely;
+* a gate that expired BEFORE FAR-3152 has ONLY the gate-level event (the
+  run-scoped event did not exist yet). Its gate-level marker is backfilled, but
+  its run-scoped marker has no matching event, so it stays NULL -- and the
+  re-drive then adds that one run-scoped event exactly once, marked as backfilled
+  (``reason="evidence_backfill"``) so it is honest about being created after the
+  fact. That is a bounded, one-time evidence CREATION, never a duplicate.
+
+Both statements are a single idempotent pass (``WHERE <marker> IS NULL``) and
+deterministic (``MIN(created_at)`` of the matching events). They have NO ``LIMIT``
+-- they update every matching claim in one statement; re-running sets nothing new.
+Cost: one pass over the ``hitl.review_expired`` events (small -- one per expired
+gate) and one pass over the ``expired_undecided`` subset of ``hitl.gate_decided``
+events (the ``event_type`` single-column index narrows the scan; the payload
+filter then discards ordinary decisions). A single UPDATE each, no table rewrite,
+no row locks held beyond the statement.
 
 2. Partial index for the every-tick pending query
 -------------------------------------------------
@@ -52,10 +64,12 @@ organisation, independent of whether any run terminalized. Its pending query
 filters ``organisation_id = ? AND decision IS NULL AND (expiry_evidence_
 recorded_at IS NULL OR expiry_gate_event_recorded_at IS NULL)``. Without a
 matching partial index that predicate would scan ``hitl_claims`` every tick.
-``ix_hitl_claims_pending_expiry`` leads on ``organisation_id`` and carries
-``expires_at`` for the oldest-first order; the partial predicate keeps it tiny
-(only gates that still owe evidence enter -- the vast majority are decided or
-fully recorded).
+``ix_hitl_claims_pending_expiry`` carries ``(organisation_id, expires_at, id)``
+so the oldest-first order is index-ordered with no sort. The partial predicate
+keeps every UNDECIDED gate with at least one marker still NULL -- that includes
+currently OPEN gates (undecided, both markers NULL) as well as expired gates
+still owing evidence; the re-drive's ``runs`` join (expiry cancel + terminal
+status) is what narrows the scan to the EXPIRED set.
 
 Non-concurrent by necessity: the migration environment runs the whole chain in
 ONE transaction (``env.py`` ``engine.begin()``) and rehearsal mode refuses an
@@ -128,15 +142,17 @@ WHERE hc.run_id = ae.run_id
 
 _PENDING_EXPIRY_INDEX = """
 CREATE INDEX IF NOT EXISTS ix_hitl_claims_pending_expiry
-ON hitl_claims (organisation_id, expires_at)
+ON hitl_claims (organisation_id, expires_at, id)
 WHERE decision IS NULL
   AND (expiry_evidence_recorded_at IS NULL OR expiry_gate_event_recorded_at IS NULL)
 """
 
 
 def upgrade() -> None:
-    # 1. Backfill the two markers from the events the pre-FAR-3162 code already
-    #    wrote, so the re-drive never duplicates legacy evidence.
+    # 1. Backfill each marker from the event the old code already wrote, so the
+    #    re-drive never duplicates already-recorded evidence. A pre-FAR-3152
+    #    gate has only the gate-level event, so its run-scoped marker stays NULL
+    #    and the re-drive adds that one event, marked backfilled.
     op.execute(_GATE_LEVEL_BACKFILL)  # migration-gate: data-only
     op.execute(_RUN_SCOPED_BACKFILL)  # migration-gate: data-only
     # 2. Partial index for the every-tick pending query. Additive DDL the object
