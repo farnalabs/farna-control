@@ -847,6 +847,60 @@ def test_update_api_key_clear_team_requires_admin(operator_client: TestClient) -
 
 
 # ---------------------------------------------------------------------------
+# _require_team_scope_admin: admin role floor AND the grant-set leg (FAR-3177)
+# ---------------------------------------------------------------------------
+
+
+def _team_scope_admin_principal(*, key_grants: frozenset[str] | None) -> Any:
+    from farna.auth.jwt import TenantPrincipal
+
+    return TenantPrincipal(
+        username="u",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="admin",
+        key_grants=key_grants,
+    )
+
+
+def test_require_team_scope_admin_denies_grant_restricted_admin() -> None:
+    """Proves: a grant-restricted admin API key whose grant-set excludes
+    ``team.manage`` cannot set or clear a team scope, even though its org role
+    is admin.
+
+    Without the grant leg in ``_require_team_scope_admin`` this principal clears
+    the admin role floor and is allowed through, contradicting the
+    grant-narrowing contract that ``require_permission`` applies to every other
+    route. The 403 detail is preserved verbatim from the retired inline helper.
+    """
+    from fastapi import HTTPException
+
+    from farna.api.routes.api_keys import _require_team_scope_admin
+
+    principal = _team_scope_admin_principal(key_grants=frozenset({"api_key.create"}))
+    with pytest.raises(HTTPException) as excinfo:
+        _require_team_scope_admin(principal)
+    assert excinfo.value.status_code == 403
+    assert excinfo.value.detail == "Only admin users can perform this action"
+
+
+def test_require_team_scope_admin_allows_admin_holding_team_manage_grant() -> None:
+    """An admin API key that DOES hold ``team.manage`` passes both legs."""
+    from farna.api.routes.api_keys import _require_team_scope_admin
+
+    principal = _team_scope_admin_principal(key_grants=frozenset({"team.manage"}))
+    _require_team_scope_admin(principal)
+
+
+def test_require_team_scope_admin_allows_legacy_admin_without_grants() -> None:
+    """``key_grants is None`` (JWT / legacy role-bundle key) keeps the grant leg
+    a no-op: the admin role floor alone still permits the team-scope change."""
+    from farna.api.routes.api_keys import _require_team_scope_admin
+
+    _require_team_scope_admin(_team_scope_admin_principal(key_grants=None))
+
+
+# ---------------------------------------------------------------------------
 # FAR-620: user-scoped key minting (scope param, flag gate, quota, immutability)
 # ---------------------------------------------------------------------------
 

@@ -194,17 +194,22 @@ async def _require_team_rbac(settings: Settings, session: AsyncSession) -> None:
 def _require_team_scope_admin(principal: TenantPrincipal) -> None:
     """Enforce the admin floor for setting or clearing a team scope on a key.
 
-    Routed through the central assertion (``assert_org_role`` over the registry
-    floor for ``team.manage``) exactly as ``require_permission`` does, so the
-    admin floor is declared once by the permission registry instead of a
-    hand-rolled ``ORG_ROLE_HIERARCHY`` comparison. The 403 detail is preserved
-    verbatim from the retired inline helper.
+    Routed through the central assertions (``assert_org_role`` over the registry
+    floor for ``team.manage`` plus the grant-set leg) exactly as
+    ``require_permission`` does, so the admin floor is declared once by the
+    permission registry instead of a hand-rolled ``ORG_ROLE_HIERARCHY``
+    comparison. The grant leg narrows a grant-restricted admin API key whose
+    grant-set excludes ``team.manage`` (a no-op when ``key_grants`` is None), so
+    a restricted key cannot widen its own authority by setting or clearing a
+    team scope. The 403 detail is preserved verbatim from the retired inline
+    helper.
     """
-    from farna.auth.permissions import PermissionDenied, assert_org_role, resolve_required
+    from farna.auth.permissions import PermissionDenied, assert_grant, assert_org_role, resolve_required
 
     permission = "team.manage"
     try:
         assert_org_role(principal.org_role, resolve_required(permission), permission)
+        assert_grant(principal.key_grants, permission)
     except PermissionDenied as exc:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
