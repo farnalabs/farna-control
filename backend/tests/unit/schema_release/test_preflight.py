@@ -299,3 +299,49 @@ def test_render_reports_backup_and_never_promises_restorability(tmp_path: Path) 
     assert "present at" in text
     assert "restore from that backup; never downgrade the schema" in text
     assert "does not verify restorability" in text
+
+
+def test_derive_with_no_revision_is_unrecorded() -> None:
+    release, source = derive_current_release(None, "0.4.0", "0377_head")
+    assert release is None
+    assert source == SOURCE_UNRECORDED
+
+
+def test_backup_directory_missing_is_reported(tmp_path: Path) -> None:
+    status = discover_pre_upgrade_backup(tmp_path / "missing")
+    assert status.path is None
+    assert "does not exist" in status.detail
+
+
+def test_backup_age_in_minutes_is_rendered(tmp_path: Path) -> None:
+    now = datetime(2026, 12, 12, 12, 0, tzinfo=UTC)
+    _snapshot(tmp_path, "minutes", timedelta(minutes=20), now)
+    status = discover_pre_upgrade_backup(tmp_path, now=now)
+    assert status.age_seconds is not None
+    assert "m old" in status.detail
+
+
+def _unclassified_report(**kwargs: object) -> PreflightReport:
+    return evaluate_preflight(
+        target_release="0.4.0",
+        current_revision="0372_collection_install_owner_team",
+        current_release="0.3.335",
+        current_release_source=SOURCE_OVERRIDE,
+        migrations=(),
+        migrations_note="range",
+        backup=_NO_BACKUP,
+        **kwargs,  # type: ignore[arg-type]
+    )
+
+
+def test_unclassified_migrations_are_listed_and_make_rolling_undetermined() -> None:
+    report = _unclassified_report(unclassified=("0376_run_events", "0377_head"), classifier_note="classifier unavailable")
+    text = report.render()
+    assert "unclassified  0376_run_events" in text
+    assert "2 unclassified" in text
+    assert "Rolling upgrade:   undetermined - classifier unavailable" in text
+
+
+def test_classifier_note_without_unclassified_is_still_undetermined() -> None:
+    report = _unclassified_report(classifier_note="classifier unavailable")
+    assert "Rolling upgrade:   undetermined - classifier unavailable" in report.render()

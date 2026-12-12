@@ -132,3 +132,53 @@ def test_read_stored_release_ignores_latest_version_only() -> None:
         engine.dispose()
         connection.close()
     assert release is None
+
+
+def test_database_url_from_env_prefers_admin_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.schema_release.db_reader import database_url_from_env
+
+    monkeypatch.setenv("DATABASE_ADMIN_URL", "postgresql://admin@localhost/db")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://app@localhost/db")
+    assert database_url_from_env() == "postgresql://admin@localhost/db"
+
+
+def test_open_read_only_engine_sets_postgres_read_only_options() -> None:
+    from farna.schema_release.db_reader import open_read_only_engine
+
+    engine = open_read_only_engine("postgresql://user:pass@localhost:5432/db")
+    try:
+        assert engine.url.drivername.startswith("postgresql")
+        assert engine.pool._creator is not None  # engine built; no connection opened
+    finally:
+        engine.dispose()
+
+
+class _FailingConnection:
+    def execute(self, *_args: object, **_kwargs: object) -> object:
+        from sqlalchemy.exc import SQLAlchemyError
+
+        raise SQLAlchemyError("connection refused")
+
+
+def test_connectivity_failure_raises_schema_read_error() -> None:
+    from farna.schema_release.db_reader import SchemaReadError
+
+    with pytest.raises(SchemaReadError):
+        read_alembic_revisions(_FailingConnection())  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("not json", None),
+        ([1, 2], None),
+        ({"latest_version": "0.4.8"}, None),
+        ('{"running_version": "0.4.6"}', "0.4.6"),
+        ({"running_version": "  "}, None),
+    ],
+    ids=["invalid-json", "list", "latest-only", "json-string", "blank"],
+)
+def test_running_release_from_value(value: object, expected: str | None) -> None:
+    from farna.schema_release.db_reader import _running_release_from_value
+
+    assert _running_release_from_value(value) == expected

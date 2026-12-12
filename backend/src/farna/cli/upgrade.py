@@ -157,7 +157,8 @@ def preflight(
     if scripts:
         try:
             migrations = classify_migrations([script.path for script in scripts])
-            migrations_note = f"{revision or 'base'} -> {head or 'head'}"
+            if revision is not None:
+                migrations_note = f"{revision} -> {head or 'head'}"
         except ClassifierUnavailableError as exc:
             unclassified = tuple(script.revision for script in scripts)
             classifier_note = f"the migration classifier is unavailable in this artefact ({exc})"

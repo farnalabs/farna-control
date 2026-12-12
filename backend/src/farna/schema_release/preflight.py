@@ -252,10 +252,7 @@ def discover_pre_upgrade_backup(backup_dir: Path | None, *, now: datetime | None
     if not candidates:
         return BackupStatus(None, None, None, f"none found in {backup_dir}")
     newest = candidates[0]
-    try:
-        modified = datetime.fromtimestamp(newest.stat().st_mtime, tz=UTC)
-    except OSError as exc:
-        return BackupStatus(str(newest), None, None, f"{newest} exists but its age could not be read ({exc})")
+    modified = datetime.fromtimestamp(newest.stat().st_mtime, tz=UTC)
     age_seconds = max(0.0, (moment - modified).total_seconds())
     fresh = age_seconds <= fresh_seconds
     freshness = f"newer than the {fresh_seconds // 3600}h advisory threshold" if fresh else f"older than the {fresh_seconds // 3600}h advisory threshold"

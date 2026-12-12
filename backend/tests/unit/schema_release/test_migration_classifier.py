@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from farna.schema_release.migration_classifier import classify_migration
 from farna.schema_release.record import RELEASE_STOPS
 
@@ -53,3 +55,55 @@ def test_a_recorded_drop_table_stop_reports_the_drop_reason() -> None:
     impact = classify_migration(_path("0355_drop_library_sync_state"))
     assert impact.additive is False
     assert "drop" in impact.reason.lower()
+
+
+def test_candidate_script_dirs_honours_the_env_override(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from farna.schema_release import migration_classifier
+
+    gate = tmp_path / "migration_gate.py"
+    monkeypatch.setenv("FARNA_CONTROL_MIGRATION_GATE", str(gate))
+    dirs = migration_classifier._candidate_script_dirs()
+    assert tmp_path in dirs
+
+
+def test_load_module_rejects_an_unbuildable_spec(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from farna.schema_release import migration_classifier
+
+    monkeypatch.setattr(migration_classifier.importlib.util, "spec_from_file_location", lambda *a, **k: None)
+    with pytest.raises(migration_classifier.ClassifierUnavailableError):
+        migration_classifier._load_module(tmp_path / "x.py", "unbuildable")
+
+
+def test_load_module_wraps_an_import_failure(tmp_path: Path) -> None:
+    from farna.schema_release import migration_classifier
+
+    broken = tmp_path / "broken.py"
+    broken.write_text("raise RuntimeError('boom')\n", encoding="utf-8")
+    with pytest.raises(migration_classifier.ClassifierUnavailableError):
+        migration_classifier._load_module(broken, "broken_classifier")
+
+
+def test_generator_module_raises_when_the_scripts_are_absent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from farna.schema_release import migration_classifier
+
+    monkeypatch.setattr(migration_classifier, "_cached_generator", None)
+    monkeypatch.setattr(migration_classifier, "_candidate_script_dirs", lambda: [tmp_path])
+    with pytest.raises(migration_classifier.ClassifierUnavailableError):
+        migration_classifier._generator_module()
+
+
+def test_a_gate_execution_failure_is_reported_as_non_additive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from farna.schema_release import migration_classifier
+
+    class _FailingGate:
+        @staticmethod
+        def _run_upgrade(_path: Path) -> tuple[str, list[object]]:
+            raise RuntimeError("boom")
+
+    class _FakeGenerator:
+        GATE = _FailingGate()
+
+    monkeypatch.setattr(migration_classifier, "_generator_module", lambda: _FakeGenerator())
+    impact = migration_classifier.classify_migration(tmp_path / "weird.py")
+    assert impact.additive is False
+    assert "could not execute upgrade()" in impact.reason
