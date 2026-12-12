@@ -128,7 +128,7 @@ def test_the_installer_creates_a_start_menu_shortcut_for_the_launcher() -> None:
 
 def test_the_installer_creates_an_optional_desktop_shortcut_for_the_launcher() -> None:
     icons = _section_entries(_source(), "Icons")
-    desktop = [entry for entry in icons if 'Name: "{commondesktop}\\Farna Control"' in entry]
+    desktop = [entry for entry in icons if 'Name: "{userdesktop}\\Farna Control"' in entry]
     assert len(desktop) == 1
     assert f'Filename: "{_LAUNCHER_DEST}\\modulo.exe"' in desktop[0]
     assert 'WorkingDir: "{app}"' in desktop[0]
