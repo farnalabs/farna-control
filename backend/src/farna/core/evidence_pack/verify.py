@@ -126,7 +126,7 @@ class OfflineVerificationResult:
         }
         # Only a redacted pack carries a ``redaction`` key in its JSON: an
         # unredacted pack's serialised form stays byte-identical to before
-        # FAR-3215, preserving the standalone parity fixtures.
+        # redaction support, preserving the standalone parity fixtures.
         if self.redaction is not None:
             payload["redaction"] = self.redaction
         return payload
@@ -205,7 +205,7 @@ def verify_evidence_pack(pack: Mapping[str, Any], *, public_key_pem: str) -> Off
 
 
 def _redaction_descriptor(manifest: Mapping[str, Any]) -> dict[str, Any] | None:
-    """The pack's signed ``redaction`` descriptor, when it carries one (FAR-3215).
+    """The pack's signed ``redaction`` descriptor, when it carries one.
 
     Returned as a plain dict (or ``None`` for an unredacted pack) so a caller —
     the CLI, a UI — can surface that the pack was redacted and that its chain is

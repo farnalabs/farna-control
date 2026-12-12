@@ -6318,7 +6318,7 @@ export interface paths {
          *     record (``run-record.json``); the wider org chain stays behind the
          *     ``audit_evidence`` entitlement on the list/export/scan routes.
          *
-         *     ``redact=true`` (FAR-3215) is an explicit opt-in: the event payloads and the
+         *     ``redact=true`` is an explicit opt-in: the event payloads and the
          *     run record are redacted BEFORE signing, the chain is recomputed over the
          *     redacted events, and the signed manifest carries a ``redaction`` descriptor.
          *     The pack still verifies VALID offline; it proves the integrity of the

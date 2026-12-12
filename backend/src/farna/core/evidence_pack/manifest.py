@@ -80,8 +80,8 @@ def build_manifest(
     manifest shape byte-for-byte.
 
     ``redaction`` is the descriptor stating that the pack was redacted before
-    signing and that its chain was recomputed over the redacted events
-    (FAR-3215). It is added only when supplied, so an unredacted pack keeps its
+    signing and that its chain was recomputed over the redacted events. It is
+    added only when supplied, so an unredacted pack keeps its
     historical manifest shape byte-for-byte.
     """
     manifest: dict[str, Any] = {

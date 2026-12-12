@@ -1,4 +1,4 @@
-"""Pre-signing redaction for the signed evidence pack (FAR-3215).
+"""Pre-signing redaction for the signed evidence pack.
 
 A single-run evidence pack is normally complete: every event payload byte and
 the whole run record travel inside the signed artefact. An operator who wants to

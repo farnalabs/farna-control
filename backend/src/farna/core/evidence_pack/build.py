@@ -77,7 +77,7 @@ def build_evidence_pack(
     programming error and fails loud rather than signing an inconsistent claim.
 
     ``redaction`` is the descriptor stating the pack was redacted before signing
-    and its chain recomputed over the redacted events (FAR-3215). It is embedded
+    and its chain recomputed over the redacted events. It is embedded
     in the signed manifest only when supplied, so an unredacted pack keeps its
     historical manifest bytes. The caller redacts ``events``/``extra_files``
     BEFORE calling this function; the chain is derived from those redacted

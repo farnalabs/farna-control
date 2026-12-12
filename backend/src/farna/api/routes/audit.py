@@ -506,7 +506,7 @@ async def _build_redacted_run_record_extra_files(settings: Settings, org_id: _UU
     Returns the redacted record as the ``run-record.json`` extra file plus the
     set of field names replaced, so the caller can fold it into the signed
     ``redaction`` descriptor. Uses the SAME any-depth walk as the event-payload
-    redaction (FAR-3215).
+    redaction.
     """
     run = await _load_run_row(settings, org_id, run_id)
     record = build_run_record(run)
@@ -544,7 +544,7 @@ async def evidence_pack_endpoint(
     record (``run-record.json``); the wider org chain stays behind the
     ``audit_evidence`` entitlement on the list/export/scan routes.
 
-    ``redact=true`` (FAR-3215) is an explicit opt-in: the event payloads and the
+    ``redact=true`` is an explicit opt-in: the event payloads and the
     run record are redacted BEFORE signing, the chain is recomputed over the
     redacted events, and the signed manifest carries a ``redaction`` descriptor.
     The pack still verifies VALID offline; it proves the integrity of the
