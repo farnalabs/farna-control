@@ -7,6 +7,7 @@ tests pin the dedicated bucket, the per-token / per-IP keying, the 429 shape and
 the failed-auth lockout.
 """
 
+import asyncio
 import hashlib
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -79,14 +80,24 @@ class _BoolRegistry:
         return self.allow
 
 
-class _FakeFailureTracker:
-    """Failure-tracker double with an explicit locked set and call recording."""
+class _CancelledRegistry:
+    """Registry double whose check is cancelled (e.g. server shutdown mid-request)."""
 
-    def __init__(self, locked: set[str] | None = None, retry_after: int = 30) -> None:
+    async def check(self, key: str, max_requests: int, window_s: int = 60) -> bool:
+        raise asyncio.CancelledError
+
+
+class _FakeFailureTracker:
+    """Failure-tracker double with explicit locked sets and call recording."""
+
+    def __init__(self, locked: set[str] | None = None, retry_after: int = 30, *, global_locked: bool = False) -> None:
         self.locked = locked or set()
         self.retry_after = retry_after
+        self.global_locked = global_locked
         self.checked: list[str] = []
+        self.global_checks: int = 0
         self.failures: list[str] = []
+        self.global_failures: int = 0
         self.successes: list[str] = []
 
     async def check(self, key: str) -> tuple[bool, int]:
@@ -95,8 +106,17 @@ class _FakeFailureTracker:
             return False, self.retry_after
         return True, 0
 
+    async def check_global(self) -> tuple[bool, int]:
+        self.global_checks += 1
+        if self.global_locked:
+            return False, self.retry_after
+        return True, 0
+
     async def record_failure(self, key: str) -> None:
         self.failures.append(key)
+
+    async def record_global_failure(self) -> None:
+        self.global_failures += 1
 
     async def record_success(self, key: str) -> None:
         self.successes.append(key)
@@ -154,7 +174,7 @@ class TestScimPathAndBuckets:
         assert not registry.checked
 
     def test_ceiling_exhaustion_returns_json_429_with_retry_after(self) -> None:
-        registry = _FakeRegistry(denied={"scim:ip:testclient"}, retry_after=42)
+        registry = _FakeRegistry(denied={f"scim:tok:{_digest(_TOKEN_A)}"}, retry_after=42)
         with TestClient(_make_app(registry=registry)) as client:
             resp = client.get("/scim/v2/Users", headers=_auth(_TOKEN_A))
         assert resp.status_code == 429
@@ -162,13 +182,20 @@ class TestScimPathAndBuckets:
         assert "json" in resp.headers["content-type"]
         assert resp.json()["status"] == 429
 
-    def test_both_ip_and_token_buckets_are_consumed(self) -> None:
+    def test_request_bucket_is_keyed_by_token_when_present(self) -> None:
+        """Behind a shared proxy the ceiling follows the token, not the proxy IP."""
         registry = _FakeRegistry()
         with TestClient(_make_app(registry=registry)) as client:
             resp = client.get("/scim/v2/Users", headers=_auth(_TOKEN_A))
         assert resp.status_code == 200
-        assert "scim:ip:testclient" in registry.checked
-        assert f"scim:tok:{_digest(_TOKEN_A)}" in registry.checked
+        assert registry.checked == [f"scim:tok:{_digest(_TOKEN_A)}"]
+
+    def test_request_bucket_falls_back_to_ip_without_a_bearer(self) -> None:
+        registry = _FakeRegistry()
+        with TestClient(_make_app(registry=registry)) as client:
+            resp = client.get("/scim/v2/Users")
+        assert resp.status_code == 200
+        assert registry.checked == ["scim:ip:testclient"]
 
     def test_valid_token_is_not_throttled_by_another_tokens_bucket(self) -> None:
         """A bucket exhausted by guesses at token A must leave token B untouched."""
@@ -185,6 +212,14 @@ class TestScimPathAndBuckets:
             resp = client.get("/scim/v2/Users")
         assert resp.status_code == 200
         assert not any(key.startswith("scim:tok:") for key in registry.checked)
+
+    def test_lowercase_bearer_scheme_is_charged_the_token_bucket(self) -> None:
+        """RFC 7235 makes the scheme case-insensitive, so ``bearer`` cannot dodge the bucket."""
+        registry = _FakeRegistry()
+        with TestClient(_make_app(registry=registry)) as client:
+            resp = client.get("/scim/v2/Users", headers={"Authorization": f"bearer {_TOKEN_A}"})
+        assert resp.status_code == 200
+        assert registry.checked == [f"scim:tok:{_digest(_TOKEN_A)}"]
 
     def test_bypass_token_skips_the_scim_bucket(self) -> None:
         registry = _FakeRegistry(denied={"scim:ip:testclient"})
@@ -215,7 +250,7 @@ class TestScimRegistryInterfaces:
         with TestClient(_make_app(registry=registry)) as client:
             resp = client.get("/scim/v2/Users", headers=_auth(_TOKEN_A))
         assert resp.status_code == 200
-        assert registry.checked == ["scim:ip:testclient", f"scim:tok:{_digest(_TOKEN_A)}"]
+        assert registry.checked == [f"scim:tok:{_digest(_TOKEN_A)}"]
 
     def test_boolean_registry_deny_path(self) -> None:
         registry = _BoolRegistry(allow=False)
@@ -232,7 +267,13 @@ class TestScimRegistryInterfaces:
         with TestClient(_make_app(registry=registry)) as client:
             resp = client.get("/scim/v2/Users", headers=_auth(_TOKEN_A))
         assert resp.status_code == 200
-        assert redis.eval.await_count == 2
+        assert redis.eval.await_count == 1
+
+    async def test_cancelled_registry_check_is_reraised(self) -> None:
+        """A cancelled request must not be converted into a fail-open allow."""
+        middleware = ScimRateLimitMiddleware(app=FastAPI(), settings=_settings(), registry=_CancelledRegistry())
+        with pytest.raises(asyncio.CancelledError):
+            await middleware._consume_request_key("scim:tok:cancelled")
 
 
 class TestScimDegradedRegistry:
@@ -269,6 +310,7 @@ class TestScimFailedAuthLockout:
             resp = client.get("/scim/v2/Users", headers=_auth(_TOKEN_A))
         assert resp.status_code == 401
         assert tracker.failures == ["ip:testclient", f"tok:{_digest(_TOKEN_A)}"]
+        assert tracker.global_failures == 1
 
     def test_successful_request_clears_failure_state_for_ip_and_token(self) -> None:
         tracker = _FakeFailureTracker()
@@ -283,6 +325,87 @@ class TestScimFailedAuthLockout:
             resp = client.get("/scim/v2/Users")
         assert resp.status_code == 401
         assert tracker.failures == ["ip:testclient"]
+
+    def test_global_ceiling_refuses_an_identity_it_has_not_seen(self) -> None:
+        tracker = _FakeFailureTracker(global_locked=True, retry_after=13)
+        with TestClient(_make_app(failure_tracker=tracker)) as client:
+            resp = client.get("/scim/v2/Users", headers=_auth(_TOKEN_A))
+        assert resp.status_code == 429
+        assert resp.headers["Retry-After"] == "13"
+
+    def test_valid_token_bypasses_the_failed_auth_lockout(self) -> None:
+        """A shared proxy IP must not let another token's failures lock the IdP out."""
+        tracker = _FakeFailureTracker(locked={"ip:testclient", f"tok:{_digest(_TOKEN_A)}"}, global_locked=True)
+        counter: list[int] = []
+        app = _make_app(settings=_settings(scim_token=_TOKEN_A), failure_tracker=tracker, counter=counter)
+        with TestClient(app) as client:
+            resp = client.get("/scim/v2/Users", headers=_auth(_TOKEN_A))
+        assert resp.status_code == 200
+        assert len(counter) == 1
+        assert not tracker.checked
+        assert tracker.global_checks == 0
+
+    def test_valid_token_still_consumes_the_request_ceiling(self) -> None:
+        registry = _FakeRegistry(denied={f"scim:tok:{_digest(_TOKEN_A)}"}, retry_after=9)
+        with TestClient(_make_app(settings=_settings(scim_token=_TOKEN_A), registry=registry)) as client:
+            resp = client.get("/scim/v2/Users", headers=_auth(_TOKEN_A))
+        assert resp.status_code == 429
+        assert resp.headers["Retry-After"] == "9"
+
+    def test_backoff_escalates_through_the_whole_middleware(self) -> None:
+        """60 → 120 → 240 seconds, driven through dispatch, not a helper call.
+
+        Each lockout is set by a real request reaching the route (401), and the
+        next request is refused before the route runs. A strike that survives
+        the failure window is what makes the delay double instead of reset.
+        """
+        clock = [1000.0]
+        tracker = _ScimFailureTracker(max_attempts=2, window_s=60, clock=lambda: clock[0])
+        counter: list[int] = []
+        app = _make_app(failure_tracker=tracker, scim_status=401, registry=_NoopRateLimiter(), counter=counter)
+        with TestClient(app) as client:
+            for _ in range(2):
+                assert client.get("/scim/v2/Users", headers=_auth(_TOKEN_A)).status_code == 401
+            first_lock = client.get("/scim/v2/Users", headers=_auth(_TOKEN_A))
+            assert first_lock.status_code == 429
+            assert first_lock.headers["Retry-After"] == "60"
+            # A request during the lock never reaches the route.
+            assert len(counter) == 2
+
+            clock[0] += 61.0
+            for _ in range(2):
+                assert client.get("/scim/v2/Users", headers=_auth(_TOKEN_A)).status_code == 401
+            second_lock = client.get("/scim/v2/Users", headers=_auth(_TOKEN_A))
+            assert second_lock.status_code == 429
+            assert second_lock.headers["Retry-After"] == "120"
+
+            clock[0] += 121.0
+            for _ in range(2):
+                assert client.get("/scim/v2/Users", headers=_auth(_TOKEN_A)).status_code == 401
+            third_lock = client.get("/scim/v2/Users", headers=_auth(_TOKEN_A))
+            assert third_lock.status_code == 429
+            assert third_lock.headers["Retry-After"] == "240"
+
+    def test_global_ceiling_bounds_rotating_tokens_through_the_middleware(self) -> None:
+        """A fresh token per guess still hits the surface-wide ceiling."""
+        clock = [1000.0]
+        tracker = _ScimFailureTracker(
+            max_attempts=1000,
+            window_s=60,
+            clock=lambda: clock[0],
+            global_max_failures=3,
+            global_window_s=60,
+        )
+        counter: list[int] = []
+        app = _make_app(failure_tracker=tracker, scim_status=401, registry=_NoopRateLimiter(), counter=counter)
+        with TestClient(app) as client:
+            for index in range(3):
+                rotated = f"{_TOKEN_A}-{index}"
+                assert client.get("/scim/v2/Users", headers=_auth(rotated)).status_code == 401
+            blocked = client.get("/scim/v2/Users", headers=_auth("another-fresh-token"))
+        assert blocked.status_code == 429
+        assert blocked.headers["Retry-After"] == "60"
+        assert len(counter) == 3
 
 
 class TestScimFailureTracker:
@@ -329,25 +452,35 @@ class TestScimFailureTracker:
         assert allowed is True
         assert retry_after == 0
 
-    async def test_expired_lockout_relocks_while_failures_remain_in_the_window(self) -> None:
+    async def test_expired_lockout_relocks_at_the_next_strike(self) -> None:
         clock = [1000.0]
         tracker = self._tracker(clock, max_attempts=2, window_s=600)
         for _ in range(2):
             await tracker.record_failure("ip:1.2.3.4")
         await tracker.check("ip:1.2.3.4")
         clock[0] += 61.0
-        allowed, retry_after = await tracker.check("ip:1.2.3.4")
-        assert allowed is False
-        assert retry_after == 60
-
-    async def test_backoff_doubles_at_the_next_tier(self) -> None:
-        clock = [1000.0]
-        tracker = self._tracker(clock, max_attempts=2)
-        for _ in range(4):
-            await tracker.record_failure("ip:1.2.3.4")
+        # The failure window is still open, so the identity re-locks — at the
+        # next strike, which doubles the delay instead of resetting it.
         allowed, retry_after = await tracker.check("ip:1.2.3.4")
         assert allowed is False
         assert retry_after == 120
+
+    async def test_each_lockout_escalates_the_strike(self) -> None:
+        clock = [1000.0]
+        tracker = self._tracker(clock, max_attempts=2, window_s=60)
+        for _ in range(2):
+            await tracker.record_failure("ip:1.2.3.4")
+        assert (await tracker.check("ip:1.2.3.4"))[1] == 60
+        # Let the failures and lockout age out, then re-arm the identity. The
+        # strike survives the failure window, so the second lockout doubles.
+        clock[0] += 61.0
+        for _ in range(2):
+            await tracker.record_failure("ip:1.2.3.4")
+        assert (await tracker.check("ip:1.2.3.4"))[1] == 120
+        clock[0] += 121.0
+        for _ in range(2):
+            await tracker.record_failure("ip:1.2.3.4")
+        assert (await tracker.check("ip:1.2.3.4"))[1] == 240
 
     async def test_success_clears_failures_and_lockout(self) -> None:
         clock = [1000.0]
@@ -379,6 +512,87 @@ class TestScimFailureTracker:
         assert "a" not in tracker._failures
         assert "c" in tracker._failures
 
+    async def test_lockout_and_strike_maps_are_bounded(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(rate_limiter_module, "_SCIM_FAILURE_MAX_KEYS", 2)
+        tracker = _ScimFailureTracker(max_attempts=1, window_s=60, clock=lambda: 1000.0)
+        for key in ("a", "b", "c"):
+            await tracker.record_failure(key)
+            await tracker.check(key)
+        assert "a" not in tracker._lockouts
+        assert "c" in tracker._lockouts
+        assert "a" not in tracker._strikes
+        assert "c" in tracker._strikes
+
+    async def test_global_check_allows_under_the_ceiling(self) -> None:
+        tracker = _ScimFailureTracker(
+            max_attempts=1000,
+            window_s=60,
+            global_max_failures=5,
+            clock=lambda: 1000.0,
+        )
+        await tracker.record_global_failure()
+        allowed, retry_after = await tracker.check_global()
+        assert allowed is True
+        assert retry_after == 0
+
+    async def test_global_ceiling_trips_across_identities(self) -> None:
+        clock = [1000.0]
+        tracker = _ScimFailureTracker(
+            max_attempts=1000,
+            window_s=60,
+            clock=lambda: clock[0],
+            global_max_failures=3,
+            global_window_s=60,
+        )
+        for _ in range(3):
+            await tracker.record_global_failure()
+        allowed, retry_after = await tracker.check_global()
+        assert allowed is False
+        assert retry_after == 60
+        clock[0] += 61.0
+        allowed, retry_after = await tracker.check_global()
+        assert allowed is True
+        assert retry_after == 0
+
+    async def test_global_retry_after_tracks_the_oldest_failure(self) -> None:
+        clock = [1000.0]
+        tracker = _ScimFailureTracker(
+            max_attempts=1000,
+            window_s=60,
+            clock=lambda: clock[0],
+            global_max_failures=2,
+            global_window_s=60,
+        )
+        await tracker.record_global_failure()
+        await tracker.record_global_failure()
+        clock[0] = 1030.0
+        allowed, retry_after = await tracker.check_global()
+        assert allowed is False
+        assert retry_after == 30
+
+    async def test_record_success_does_not_clear_the_global_log(self) -> None:
+        tracker = _ScimFailureTracker(
+            max_attempts=1000,
+            window_s=60,
+            global_max_failures=2,
+            clock=lambda: 1000.0,
+        )
+        await tracker.record_failure("ip:1")
+        await tracker.record_global_failure()
+        await tracker.record_global_failure()
+        await tracker.record_success("ip:1")
+        allowed, _retry_after = await tracker.check_global()
+        assert allowed is False
+
+    async def test_global_failure_log_is_bounded(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(rate_limiter_module, "_SCIM_GLOBAL_FAILURE_MAX_ENTRIES", 2)
+        clock = [1000.0]
+        tracker = _ScimFailureTracker(max_attempts=1000, window_s=60, clock=lambda: clock[0])
+        for _index in range(3):
+            clock[0] += 1.0
+            await tracker.record_global_failure()
+        assert len(tracker._global_failures) == 2
+
 
 class TestScimRequestHelpers:
     def _request(self, *, client: tuple[str, int] | None, headers: list[tuple[bytes, bytes]]) -> Request:
@@ -402,6 +616,10 @@ class TestScimRequestHelpers:
 
     def test_token_key_is_a_digest(self) -> None:
         request = self._request(client=("1.2.3.4", 1), headers=[(b"authorization", f"Bearer {_TOKEN_A}".encode())])
+        assert _scim_token_key(request) == f"tok:{_digest(_TOKEN_A)}"
+
+    def test_token_key_matches_a_case_insensitive_scheme(self) -> None:
+        request = self._request(client=("1.2.3.4", 1), headers=[(b"authorization", f"bearer {_TOKEN_A}".encode())])
         assert _scim_token_key(request) == f"tok:{_digest(_TOKEN_A)}"
 
     def test_token_key_absent_without_a_bearer_header(self) -> None:

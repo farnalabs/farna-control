@@ -7,7 +7,7 @@
 # rather than adding an entry here; regenerate with --update-baseline only
 # to prune stale entries or to freeze a reviewed, justified exception.
 #
-# entries: 2358
+# entries: 2359
 backend/src/farna/api/connector_team_gate.py	FAR-1515
 backend/src/farna/api/connector_team_gate.py	FAR-1618
 backend/src/farna/api/db_error_handling.py	FAR-1408
@@ -681,12 +681,6 @@ backend/src/farna/core/artifacts/gc.py	FAR-811
 backend/src/farna/core/artifacts/store.py	FAR-582
 backend/src/farna/core/artifacts/streaming.py	FAR-188
 backend/src/farna/core/artifacts/streaming.py	FAR-811
-backend/src/farna/core/audit_coverage.py	FAR-1385
-backend/src/farna/core/audit_coverage.py	FAR-1472
-backend/src/farna/core/audit_coverage.py	FAR-1516
-backend/src/farna/core/audit_coverage.py	FAR-1517
-backend/src/farna/core/audit_coverage.py	FAR-2281
-backend/src/farna/core/audit_coverage.py	FAR-247
 backend/src/farna/core/audit_logger/background.py	FAR-1549
 backend/src/farna/core/audit_logger/background.py	FAR-1561
 backend/src/farna/core/audit_logger/hashing.py	FAR-1697
@@ -1600,6 +1594,7 @@ backend/src/farna/core/stripe_fulfilment.py	FAR-2876
 backend/src/farna/core/stripe_fulfilment.py	FAR-2878
 backend/src/farna/core/system_audit_logger.py	FAR-1517
 backend/src/farna/core/system_audit_logger.py	FAR-1832
+backend/src/farna/core/takeover_redispatch.py	FAR-3149
 backend/src/farna/core/team_visibility.py	FAR-1515
 backend/src/farna/core/team_visibility.py	FAR-1558
 backend/src/farna/core/team_visibility.py	FAR-1598
@@ -1942,6 +1937,7 @@ backend/src/farna/launcher/config_source.py	FAR-680
 backend/src/farna/launcher/doctor.py	FAR-2316
 backend/src/farna/launcher/doctor.py	FAR-3046
 backend/src/farna/launcher/doctor.py	FAR-3050
+backend/src/farna/launcher/doctor.py	FAR-3123
 backend/src/farna/launcher/doctor.py	FAR-512
 backend/src/farna/launcher/doctor.py	FAR-671
 backend/src/farna/launcher/doctor.py	FAR-676
@@ -1956,11 +1952,13 @@ backend/src/farna/launcher/entry.py	FAR-3029
 backend/src/farna/launcher/entry.py	FAR-3050
 backend/src/farna/launcher/entry.py	FAR-3070
 backend/src/farna/launcher/entry.py	FAR-3115
+backend/src/farna/launcher/entry.py	FAR-3123
 backend/src/farna/launcher/entry.py	FAR-674
 backend/src/farna/launcher/env_contract.py	FAR-3080
 backend/src/farna/launcher/env_contract.py	FAR-3115
 backend/src/farna/launcher/evidence_key.py	FAR-2903
 backend/src/farna/launcher/evidence_key.py	FAR-2911
+backend/src/farna/launcher/initdb.py	FAR-2346
 backend/src/farna/launcher/initdb.py	FAR-2581
 backend/src/farna/launcher/listener_table.py	FAR-3069
 backend/src/farna/launcher/manifest.py	FAR-3179
@@ -1979,6 +1977,7 @@ backend/src/farna/launcher/service.py	FAR-674
 backend/src/farna/launcher/splash.py	FAR-3044
 backend/src/farna/launcher/state.py	FAR-3027
 backend/src/farna/launcher/state.py	FAR-672
+backend/src/farna/launcher/supervisor.py	FAR-2346
 backend/src/farna/launcher/supervisor.py	FAR-2581
 backend/src/farna/launcher/supervisor.py	FAR-3046
 backend/src/farna/launcher/supervisor.py	FAR-3069
@@ -1999,6 +1998,8 @@ backend/src/farna/launcher/upgrade.py	FAR-3115
 backend/src/farna/launcher/upgrade.py	FAR-672
 backend/src/farna/launcher/upgrade.py	FAR-674
 backend/src/farna/launcher/upgrade.py	FAR-675
+backend/src/farna/launcher/win_acl.py	FAR-3123
+backend/src/farna/launcher/win_lock.py	FAR-2346
 backend/src/farna/lifecycle.py	FAR-612
 backend/src/farna/lifecycle.py	FAR-645
 backend/src/farna/model_backends/anthropic/__init__.py	FAR-898

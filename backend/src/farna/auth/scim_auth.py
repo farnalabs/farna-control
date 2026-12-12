@@ -1,13 +1,14 @@
 """SCIM 2.0 auth — Bearer token from FARNA_CONTROL_SCIM_TOKEN env var.
 
 Separate from the JWT-based auth used by the main API. The SCIM token is a
-shared secret configured via environment variable. It is BOOT-ONLY (FAR-3233):
+shared secret configured via environment variable. It is BOOT-ONLY:
 there is deliberately no runtime-config override, because an in-memory override
 would be lost on restart and the boot-time (possibly leaked) value would
 return — rotation is the environment plus a restart. The value read here has
 already cleared the minimum strength bar in the boot guard
-(``farna.settings.validate_scim_boot_config``, called from the API lifespan
-before any request is served), so an enabled surface never serves a weak token.
+(``farna.settings.validate_scim_boot_config``, called at import of
+``farna.api.main`` before the application is constructed), so an enabled
+surface never serves a weak token.
 SCIM operates on the organisation named explicitly by
 FARNA_CONTROL_SCIM_DEFAULT_ORG_ID and on no other: when SCIM is enabled without
 that setting the request fails closed rather than guessing (FAR-2956). The whole

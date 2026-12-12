@@ -1956,14 +1956,15 @@ def validate_break_glass_boot(settings: Settings) -> None:
 
 
 def validate_scim_boot_config(settings: Settings) -> None:
-    """Boot-time refusal of an enabled SCIM surface behind a weak bearer (FAR-3233).
+    """Boot-time refusal of an enabled SCIM surface behind a weak bearer.
 
-    Called from the API lifespan before any request is served, so every process
-    that serves SCIM has validated the token this dependency reads. Raises
-    ``RuntimeError`` (boot fails loudly) rather than serving a guessable shared
-    secret. While SCIM is disabled the router is not mounted and the token is
-    dormant, so it is deliberately not checked — a legacy weak value must not
-    block an unrelated boot.
+    Called at import of ``farna.api.main`` (module level), before the
+    application is constructed, so every process that serves SCIM has validated
+    the token this dependency reads. Raises ``RuntimeError`` (boot fails
+    loudly) rather than serving a guessable shared secret. While SCIM is
+    disabled the router is not mounted and the token is dormant, so it is
+    deliberately not checked — a legacy weak value must not block an unrelated
+    boot.
     """
     if not settings.scim_enabled or not settings.scim_token:
         return
