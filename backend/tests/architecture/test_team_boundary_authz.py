@@ -338,26 +338,17 @@ class McpKeyBoundaryExemption(Enum):
     KNOWN_GAP = "known_gap"
 
 
-#: MCP tools that load/lists a team-owned model but do NOT reach the key-boundary
-#: gate. Each is a REAL boundary gap surfaced by this test and recorded for a
-#: follow-up ticket (this slice is test-only; the route/tool code is not changed
-#: here). The reasons name the exact leak. A fixed handler must be REMOVED from
-#: this map — ``test_mcp_known_gaps_are_still_ungated`` fails the moment one
-#: starts reaching the gate.
-MCP_KEY_BOUNDARY_EXEMPTIONS: dict[str, tuple[McpKeyBoundaryExemption, str]] = {
-    "create_eval_definition": (
-        McpKeyBoundaryExemption.KNOWN_GAP,
-        "Loads Pipeline by id and persists an Eval onto it with no _team_scoped_key_mismatch(pipeline.owner_team_id). A team-A mk_ key whose owning account is also a member of team B can attach an eval to a team-B pipeline (DB RLS keys on the account, not the key's team).",
-    ),
-    "list_eval_suites": (
-        McpKeyBoundaryExemption.KNOWN_GAP,
-        "Lists every EvalSuite filtered only by organisation_id. The sibling get_eval_suite applies _team_scoped_key_mismatch(suite.owner_team_id); the list does not, so a team-A mk_ key whose account is also in team B sees team-B suites.",
-    ),
-    "get_integration_status": (
-        McpKeyBoundaryExemption.KNOWN_GAP,
-        "Reads every ConnectorInstance/ModelBackend/Trigger in the org to build a status table with no key-team clamp. REST confines the connector list with team_scope_clause(ConnectorInstance.owner_team_id, principal.team_id); this tool leaks team-private resource names/status to a team key.",
-    ),
-}
+#: MCP tools that load/list a team-owned model but do NOT reach the key-boundary
+#: gate. Each entry is a REAL boundary gap surfaced by this test; the reasons name
+#: the exact leak. A fixed handler must be REMOVED from this map -
+#: ``test_mcp_known_gaps_are_still_ungated`` fails the moment one starts reaching
+#: the gate.
+#:
+#: EMPTY as of FAR-3176: the three gaps this test originally recorded
+#: (``create_eval_definition``, ``list_eval_suites``, ``get_integration_status``)
+#: are now gated, so every MCP team-resource tool reaches the key boundary. A new
+#: entry here means a new gap was detected and needs a follow-up ticket.
+MCP_KEY_BOUNDARY_EXEMPTIONS: dict[str, tuple[McpKeyBoundaryExemption, str]] = {}
 
 
 # ---------------------------------------------------------------------------

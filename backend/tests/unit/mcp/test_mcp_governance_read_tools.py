@@ -55,6 +55,7 @@ from tests.unit.api.mock_session import make_session_scope
 from tests.unit.mcp.helpers import ORG_ID, USER_ID, AuthContext, make_session_context
 
 NOW = datetime(2026, 10, 1, 12, 0, 0, tzinfo=UTC)
+_TEAM_A = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 
 
 @pytest.fixture(autouse=True)
@@ -1061,6 +1062,90 @@ class TestEvalSuites(AuthContext):
         result = await get_eval_suite("nope")
         assert result["error"] == "invalid_id"
         assert result["field"] == "suite_id"
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    async def test_list_applies_key_team_clause_for_team_scoped_key(
+        self,
+        mock_session: AsyncMock,
+        mock_validate: AsyncMock,
+    ) -> None:
+        """FAR-3176: a team-scoped ``mk_`` key lists only org-level + its own suites.
+
+        DB ``rls_team_isolation`` keys on the ACCOUNT's memberships, not the
+        key's ``team_id``, so without this clamp a team-A key whose account is
+        also in team B would list team-B suites. Both the count and the page
+        must carry the SAME ``team_scope_clause`` so ``total`` cannot drift.
+        """
+        from sqlalchemy.dialects import postgresql
+
+        from farna.api.mcp_server import _ctx_team_id
+
+        _ctx_team_id.set(_TEAM_A)
+        try:
+            captured: list[Any] = []
+            count_result = MagicMock()
+            count_result.scalar.return_value = 0
+            rows_result = MagicMock()
+            rows_result.scalars.return_value.all.return_value = []
+
+            async def fake_execute(stmt: Any, *args: Any, **kwargs: Any) -> Any:
+                captured.append(stmt)
+                return count_result if len(captured) == 1 else rows_result
+
+            session = AsyncMock()
+            session.execute = fake_execute
+            mock_session.return_value = make_session_context(session)
+
+            result = await list_eval_suites(page=1, page_size=20)
+
+            assert result["total"] == 0
+            assert len(captured) == 2, "list_eval_suites must issue a count and a page query"
+            for stmt in captured:
+                sql = str(stmt.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+                assert "eval_suites.owner_team_id IS NULL" in sql, "org-level suites must stay visible"
+                assert f"eval_suites.owner_team_id = '{_TEAM_A}'" in sql, "the key's own team must be visible"
+        finally:
+            _ctx_team_id.set(None)
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    async def test_list_unclamped_for_org_wide_key(
+        self,
+        mock_session: AsyncMock,
+        mock_validate: AsyncMock,
+    ) -> None:
+        """An org-wide key carries no team boundary, so the list stays unclamped."""
+        from sqlalchemy.dialects import postgresql
+
+        from farna.api.mcp_server import _ctx_team_id
+
+        _ctx_team_id.set(None)
+        try:
+            captured: list[Any] = []
+            count_result = MagicMock()
+            count_result.scalar.return_value = 0
+            rows_result = MagicMock()
+            rows_result.scalars.return_value.all.return_value = []
+
+            async def fake_execute(stmt: Any, *args: Any, **kwargs: Any) -> Any:
+                captured.append(stmt)
+                return count_result if len(captured) == 1 else rows_result
+
+            session = AsyncMock()
+            session.execute = fake_execute
+            mock_session.return_value = make_session_context(session)
+
+            result = await list_eval_suites(page=1, page_size=20)
+
+            assert result["total"] == 0
+            assert len(captured) == 2
+            for stmt in captured:
+                sql = str(stmt.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+                assert "eval_suites.owner_team_id IS NULL" not in sql, "an org-wide key must not carry the team clamp"
+                assert f"eval_suites.owner_team_id = '{_TEAM_A}'" not in sql
+        finally:
+            _ctx_team_id.set(None)
 
 
 class TestGetSchemaVersions(AuthContext):

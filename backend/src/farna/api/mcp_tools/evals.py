@@ -39,6 +39,7 @@ from farna.api.mcp_server import (
     _MSG_UUID_PARSE_FAILED,
     _RETRY_DB,
     _ctx_key_grants,
+    _ctx_team_id_val,
     _parse_optional_uuid,
     _team_scope_error,
     _tool_auth_error,
@@ -338,6 +339,13 @@ async def _create_eval_definition_impl(
         ).scalar_one_or_none()
         if pipeline is None:
             return {"error": "pipeline_not_found", "detail": MSG_PIPELINE_NOT_FOUND}
+        # Team-scoped-key boundary (FAR-3176): a team-scoped credential may only
+        # attach an eval to a pipeline its own team owns (org-level pipelines stay
+        # open). DB ``rls_team_isolation`` keys on the ACCOUNT's memberships, not
+        # the key's ``team_id``, so this guard is the only boundary here - the
+        # same ``_team_scoped_key_mismatch`` the sibling create/update tools use.
+        if _team_scoped_key_mismatch(pipeline.owner_team_id):
+            return _team_scope_error("pipeline", pipeline_id)
 
         try:
             eval_row = await create_or_update_eval(
@@ -840,12 +848,26 @@ async def list_eval_suites(page: int = 1, page_size: int = 20) -> dict[str, Any]
         from farna.db.models.eval_suite import EvalSuite
 
         org_id = _ctx_org_id_val()
+        key_team_id = _ctx_team_id_val()
         pg = max(1, page)
         ps = max(1, min(page_size, 100))
 
+        # Team-scoped-key boundary (FAR-3176): mirror ``get_eval_suite``'s gate as
+        # a list clamp. DB ``rls_team_isolation`` keys on the ACCOUNT's
+        # memberships, not the key's ``team_id``, so a team-scoped key whose
+        # account is also in another team would otherwise see that team's
+        # suites. Org-level suites (``owner_team_id IS NULL``) stay visible to
+        # every team key; the count and the page apply the SAME clamp so
+        # ``total`` cannot drift from the rows.
+        team_filter: list[Any] = []
+        if key_team_id is not None:
+            from farna.db.crud.team_scope import team_scope_clause
+
+            team_filter.append(team_scope_clause(EvalSuite.owner_team_id, key_team_id))
+
         async with _session(org_id) as s:
-            total = (await s.execute(select(sa_func.count(EvalSuite.id)).where(EvalSuite.organisation_id == org_id))).scalar() or 0
-            q = select(EvalSuite).where(EvalSuite.organisation_id == org_id).order_by(EvalSuite.created_at.desc()).offset((pg - 1) * ps).limit(ps)
+            total = (await s.execute(select(sa_func.count(EvalSuite.id)).where(EvalSuite.organisation_id == org_id, *team_filter))).scalar() or 0
+            q = select(EvalSuite).where(EvalSuite.organisation_id == org_id, *team_filter).order_by(EvalSuite.created_at.desc()).offset((pg - 1) * ps).limit(ps)
             rows = list((await s.execute(q)).scalars().all())
 
         return {

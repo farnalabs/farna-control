@@ -263,14 +263,33 @@ async def get_integration_status() -> dict[str, Any]:
 
         from farna.db.models.connector_instance import ConnectorInstance
         from farna.db.models.model_backend import ModelBackend
+        from farna.db.models.pipeline import Pipeline
         from farna.db.models.trigger import Trigger
 
         org_id = _ctx_org_id_val()
+        key_team_id = _ctx_team_id_val()
+
+        # Team-scoped-key boundary (FAR-3176): mirror the REST list clamps. A
+        # team-scoped credential must not learn another team's connector/backend
+        # names or status, nor count its triggers - DB ``rls_team_isolation``
+        # keys on the ACCOUNT's memberships, not the key's ``team_id``. Org-level
+        # rows (``owner_team_id IS NULL``) stay visible to every team key. The
+        # trigger count derives its owner from the pipeline (as
+        # ``routes.triggers.list_triggers`` does), so it joins ``pipelines``.
+        connector_stmt = select(ConnectorInstance).where(ConnectorInstance.organisation_id == org_id)
+        backend_stmt = select(ModelBackend).where(ModelBackend.organisation_id == org_id)
+        trigger_stmt = select(func.count()).select_from(Trigger).where(Trigger.organisation_id == org_id)
+        if key_team_id is not None:
+            from farna.db.crud.team_scope import team_scope_clause
+
+            connector_stmt = connector_stmt.where(team_scope_clause(ConnectorInstance.owner_team_id, key_team_id))
+            backend_stmt = backend_stmt.where(team_scope_clause(ModelBackend.owner_team_id, key_team_id))
+            trigger_stmt = trigger_stmt.join(Pipeline, Trigger.pipeline_id == Pipeline.id).where(team_scope_clause(Pipeline.owner_team_id, key_team_id))
+
         async with _session(org_id) as s:
-            connector_rows = (await s.execute(select(ConnectorInstance).where(ConnectorInstance.organisation_id == org_id))).scalars().all()
-            backend_rows = (await s.execute(select(ModelBackend).where(ModelBackend.organisation_id == org_id))).scalars().all()
-            trigger_count_result = await s.execute(select(func.count()).select_from(Trigger).where(Trigger.organisation_id == org_id))
-            trigger_count = trigger_count_result.scalar_one()
+            connector_rows = (await s.execute(connector_stmt)).scalars().all()
+            backend_rows = (await s.execute(backend_stmt)).scalars().all()
+            trigger_count = (await s.execute(trigger_stmt)).scalar_one()
 
         connector_list: list[dict[str, Any]] = []
         connector_lines = [
