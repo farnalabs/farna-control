@@ -1,4 +1,4 @@
-"""Windows named-mutex data-dir lock (FAR-2346).
+"""Windows named-mutex data-dir lock.
 
 The POSIX data-dir lock is ``flock(LOCK_EX | LOCK_NB)`` on ``<datadir>.lock``;
 the kernel drops it when the holder dies. Windows has no ``flock``. The

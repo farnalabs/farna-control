@@ -15,7 +15,7 @@ Rules enforced here, all locked by tests:
   AND an explicit ``UTF8`` encoding (a Windows build otherwise derives the
   cluster encoding from the console code page, which can yield SQL_ASCII).
   Both arms are built by :func:`initdb_argv` from the single
-  :func:`farna.launcher.platform.initdb_locale` seam (FAR-2346).
+  :func:`farna.launcher.platform.initdb_locale` seam.
 * initdb runs into a fresh temp dir inside the data-dir parent and the
   result is moved into place with an atomic rename that FAILS if the target
   exists — a kill mid-bootstrap can therefore never leave a half-initialised
@@ -155,7 +155,7 @@ def initdb_argv(tmp_pgdata: Path, bin_dir: Path, username: str, pwfile: Path) ->
     unchanged. The Windows build derives its default encoding from the console
     code page, so the Windows arm additionally pins ``--encoding UTF8`` next to
     the ``C`` locale — a cluster initialised as SQL_ASCII would accept the
-    schema but reject non-ASCII data later (FAR-2346).
+    schema but reject non-ASCII data later.
 
     Every value is passed as its own argv element (never a shell string), so a
     data dir or pwfile under a path with spaces is quoted by the process
@@ -252,7 +252,7 @@ def assert_supported_platform() -> None:
     """Validate the platform contract before touching a bundled cluster.
 
     Both supported platforms are boot-capable: POSIX uses the ``C.UTF-8``
-    locale, Windows uses ``C`` with an explicit UTF8 encoding (FAR-2346). This
+    locale, Windows uses ``C`` with an explicit UTF8 encoding. This
     hook stays as the single place a future platform precondition belongs; it
     is intentionally a no-op today and every caller keeps calling it, so adding
     a precondition later needs no caller change.

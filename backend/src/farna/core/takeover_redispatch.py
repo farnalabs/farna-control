@@ -1,4 +1,4 @@
-"""Immediate dispatcher reconcile on takeover (FAR-3149).
+"""Immediate dispatcher reconcile on takeover.
 
 A run left ``pending`` with no SAQ job — the row shape the FAR-1627 worker
 shutdown handback writes (``worker_handoff._HANDBACK_RESET_SQL``), and every

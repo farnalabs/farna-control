@@ -249,7 +249,7 @@ class DoctorProbes:
     # lowest permission bits of the secrets file (None = unknown platform /
     # absent file; Windows ACL support is deferred P3 work and returns None).
     secrets_mode: Callable[[Path], int | None] = field(default=lambda _data_dir: None)
-    # Windows owner-only DACL verdict for one credential file (FAR-3123):
+    # Windows owner-only DACL verdict for one credential file:
     # True = owner-only protected DACL, False = widened/inherited, None = not
     # applicable on this platform (POSIX enforces 0600 bits) or absent file.
     acl_owner_only: Callable[[Path], bool | None] = field(default=lambda _path: None)
