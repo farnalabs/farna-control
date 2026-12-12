@@ -290,9 +290,12 @@ def test_candidate_names_is_the_single_name() -> None:
 def test_first_run_setup_env_is_the_single_canonical_name() -> None:
     """FAR-3080: the setup flag has one spelling across producer and consumer.
 
-    The native-bundle launchers will set ``FIRST_RUN_SETUP_ENV`` and
-    ``farna.settings`` must accept exactly that name as its alias; a split here
-    is the FAR-2563 class (a value written and never read).
+    ``farna.launcher.config_source.compose_config`` writes ``FIRST_RUN_SETUP_ENV``
+    into the native-install ``config.env`` and ``farna.settings`` must accept
+    exactly that name as its alias; a split here is the FAR-2563 class (a value
+    written and never read). The launchers no longer export it directly: a
+    process export outranks a persisted ``config.env`` value and would turn the
+    documented default into a lock (FAR-3085 review).
     """
     assert env_contract.FIRST_RUN_SETUP_ENV == "FARNA_CONTROL_FIRST_RUN_SETUP"
     assert env_contract.FIRST_RUN_SETUP_ENV in _REGISTRY_ENV_CONSTANTS
@@ -375,7 +378,10 @@ def test_the_sweep_covers_the_windows_producer() -> None:
 
     # Exactly the three service-contract appends: the inherited-env allowlist
     # (L"SYSTEMROOT" and friends) is not a write, and the name class excludes
-    # PATH/PYTHONPATH/PYTHONHOME.
+    # PATH/PYTHONPATH/PYTHONHOME. The browser first-run setup flag is
+    # deliberately absent: it is composed into config.env by config_source, not
+    # forced into the child environment, so an operator's value can win
+    # (FAR-3085 review).
     assert written == {
         "FARNA_CONTROL_BUNDLED_BIN_DIR",
         env_contract.SERVE_SPA_ENV,

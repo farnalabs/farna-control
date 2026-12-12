@@ -1088,6 +1088,7 @@ import Dialog from 'primevue/dialog'
 import Button from '../components/ui/Button.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
 import { formatApiError } from '../lib/api/formatError'
+import { ApiError, getApiErrorCode } from '../lib/api/apiError'
 import { requestRunCancellation, requestRunRerun } from '../lib/api/runs'
 import { isHitlActionableStatus, isTerminalStatus } from '../constants/runStatuses'
 import { triggerTypeLabel, heartbeatAgeSeconds, heartbeatDisplayText, isHeartbeatStale, runStatusLabel, runStatusDescription, runStatusShortLabel, cancelReasonLabel, queuedCapacityReason, isDispatchedRun, isSupersededRun, type RunCapacity } from '../utils/runUtils'
@@ -2470,6 +2471,14 @@ async function fetchLiveOutput(runId: string) {
     liveNodeStates.value = nextStates
     liveOutputSeq.value = maxSeq
   } catch (e) {
+    // An expired cursor means retention removed events older than the client's
+    // seq: refetch the run state and restart live reads from 0 so the page never
+    // silently stalls (a live run's events are never retained away).
+    if (getApiErrorCode(e) === 'cursor_expired' || (e instanceof ApiError && e.status === 410)) {
+      liveOutputSeq.value = 0
+      void fetchRunData(runId)
+      return
+    }
     // Live output is best-effort — polling must never break the page.
     console.warn('Failed to fetch live run output', e)
   }

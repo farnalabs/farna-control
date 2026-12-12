@@ -86,6 +86,7 @@ from farna.launcher import env_contract
 
 __all__ = [
     "DEFAULT_POLL_SECONDS",
+    "DEFAULT_SIGNAL_NUMBER",
     "arm_parent_death_signal_or_exit",
     "parent_death_signal",
     "parent_is_alive",
@@ -97,6 +98,19 @@ __all__ = [
 
 #: ``PR_SET_PDEATHSIG`` prctl option number (Linux ``<sys/prctl.h>``).
 PR_SET_PDEATHSIG = 1
+
+#: The signal used to arm the kernel parent-death guard and to SIGKILL a child's
+#: private process group. It is a module CONSTANT, not ``signal.SIGKILL`` evaluated
+#: in a default argument, because Windows has no ``signal.SIGKILL``: FAR-3115 wrote
+#: ``signal.SIGKILL`` into three default-argument expressions, which Python
+#: evaluates at import, so ``farna.launcher.parent_liveness`` (and every module
+#: importing it — ``farna.api.main``, ``farna.core.saq_worker``,
+#: ``farna.launcher.supervisor``) failed to import on Windows. ``9`` is ``SIGKILL``
+#: on every supported POSIX platform (Linux and macOS). On Windows this value is
+#: NEVER sent: every Windows code path below returns False before it can reach
+#: ``prctl`` or ``killpg`` (see each function's docstring), so no parent-death
+#: protection is claimed where none exists.
+DEFAULT_SIGNAL_NUMBER = 9
 
 _log = logging.getLogger(__name__)
 
@@ -170,6 +184,11 @@ def set_parent_death_signal(signal_number: int | None = None) -> bool:
 
     ``signal_number`` defaults to :func:`parent_death_signal` (``SIGKILL``);
     a platform without it returns False before any libc call.
+
+    Windows (and macOS) semantics are explicit: this returns False immediately
+    WITHOUT touching libc, because the kernel facility does not exist there. It is
+    a documented no-op, not a silent success — callers see False and understand the
+    guard is not armed.
     """
     if not sys.platform.startswith("linux"):
         return False
@@ -233,6 +252,11 @@ def arm_parent_death_signal_or_exit(expected_parent: int | None, signal_number: 
     Returns whether the kernel guard was armed (Linux); False is never an error
     a caller should branch on, because :func:`watch_parent` is the portable
     guard.
+
+    Windows (and macOS) semantics are explicit: :func:`set_parent_death_signal`
+    returns False there, so this arms nothing, never exits, and returns False. It
+    is a documented no-op — the process is NOT claimed to have parent-death
+    protection on a platform that does not provide it.
     """
     if expected_parent is None:
         return False
@@ -257,6 +281,10 @@ def terminate_own_process_group(*, signal_number: int | None = None) -> bool:
     is contractual. Returns True when the group was signalled. ``signal_number``
     defaults to :func:`parent_death_signal` (``SIGKILL``); a platform without it
     returns False rather than passing an unavailable signal to ``killpg``.
+
+    Windows semantics are explicit: ``os.getsid``/``os.killpg`` do not exist
+    there, so this returns False (not signalled) WITHOUT reaching ``killpg``. It
+    is a documented refusal, not a silent "terminated" claim.
     """
     if not hasattr(os, "getsid"):
         return False

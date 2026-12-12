@@ -19,14 +19,16 @@ documenting intent:
 from __future__ import annotations
 
 import uuid
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from hypothesis import HealthCheck, assume, given, settings
 from hypothesis import strategies as st
-from sqlalchemy import Column, Integer, Uuid
+from sqlalchemy import Column, Integer, Uuid, create_engine, delete, event, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import declarative_base
+from sqlalchemy.orm import ORMExecuteState, declarative_base
+from sqlalchemy.orm import Session as SASession
 
 from farna.auth.team_rbac import (
     ORG_ROLE_HIERARCHY,
@@ -109,10 +111,15 @@ def _make_state(*, org_id: uuid.UUID | None, kind: str, entities: list) -> Magic
     # Chain injected predicates onto the same mock so call_count reflects
     # the number of tenant predicates applied, not just the first one.
     state.statement.where.return_value = state.statement
+    # ``all_mappers`` is the real SQLAlchemy 2.1 attribute the DML arm reads.
+    # Setting it (never the deleted ``all_mapper_classes``) is what makes this
+    # double resemble a real ``ORMExecuteState``; a regression back to a
+    # fabricated attribute leaves ``all_mappers`` empty and the assertion fails.
+    state.all_mappers = []
     if kind == "select":
         state.statement.column_descriptions = [{"entity": e} for e in entities]
     elif kind in ("update", "delete"):
-        state.all_mapper_classes = [_Mapper(e) for e in entities]
+        state.all_mappers = [_Mapper(e) for e in entities]
     return state
 
 
@@ -253,6 +260,90 @@ def test_no_org_context_never_injects() -> None:
         state = _make_state(org_id=None, kind=kind, entities=[_ORG_SCOPED_ENTITY])
         _inject_tenant_filter(state)
         assert state.statement.where.call_count == 0, f"injected without org context for kind={kind}"
+
+
+# ── RLS: the UPDATE/DELETE arm runs on the REAL ORMExecuteState ────────────
+# FAR-3142: the old guard keyed off ``all_mapper_classes``, an attribute
+# SQLAlchemy 2.1 never exposes, so the UPDATE/DELETE arm was dead and its unit
+# test fabricated the missing attribute. These tests drive the real class and
+# assert on the SQL that actually reached the driver.
+
+
+def test_orm_execute_state_exposes_all_mappers_not_the_fabricated_name() -> None:
+    """Pin the real API the tenant filter and the tripwire both read."""
+    assert hasattr(ORMExecuteState, "all_mappers")
+    assert hasattr(ORMExecuteState, "bind_mapper")
+    assert not hasattr(ORMExecuteState, "all_mapper_classes"), "SQLAlchemy grew back the deleted attribute — re-audit the filter"
+
+
+def _seed_two_orgs_and_capture(org_id: uuid.UUID) -> tuple[SASession, list[tuple[str, Any]]]:
+    """A real SQLite session wired to the tenant filter, seeded with two orgs.
+
+    Every emitted ``(SQL, bound parameters)`` pair is captured from
+    ``before_cursor_execute`` so the assertions below run against the statement
+    the driver actually received, never a mock call.
+    """
+    org_b = uuid.uuid4()
+    engine = create_engine("sqlite://")
+    _Base.metadata.create_all(engine)
+    captured: list[tuple[str, Any]] = []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def _capture(
+        _conn: object,
+        _cursor: object,
+        statement: str,
+        parameters: Any,
+        _context: object,
+        _executemany: bool,
+    ) -> None:
+        captured.append((statement, parameters))
+
+    session = SASession(engine)
+    event.listen(session, "do_orm_execute", _inject_tenant_filter)
+    session.add_all(
+        [
+            OrgScopedEntity(id=1, organisation_id=org_id),
+            OrgScopedEntity(id=2, organisation_id=org_b),
+        ]
+    )
+    session.commit()
+    session.info["org_id"] = org_id
+    return session, captured
+
+
+def test_real_bulk_update_is_tenant_scoped() -> None:
+    """A real bulk UPDATE under org A cannot touch org B's row (rowcount 0).
+
+    Rows: id=1 → org A, id=2 → org B. The UPDATE targets id=2 while org A is the
+    bound context, so the injected predicate must exclude it. The emitted SQL is
+    also checked so this cannot pass because the statement was merely rejected
+    for another reason.
+    """
+    org_a = uuid.uuid4()
+    session, captured = _seed_two_orgs_and_capture(org_a)
+    captured.clear()
+
+    result = session.execute(update(OrgScopedEntity).where(OrgScopedEntity.id == 2).values(id=2))
+
+    assert result.rowcount == 0, "bulk UPDATE under org A mutated org B's row"
+    statements = [stmt for stmt, _params in captured]
+    assert any("organisation_id" in stmt for stmt in statements), statements
+    assert any(org_a.hex in str(params) for _stmt, params in captured), captured
+
+
+def test_real_bulk_delete_is_tenant_scoped() -> None:
+    """A real bulk DELETE under org A cannot touch org B's row (rowcount 0)."""
+    org_a = uuid.uuid4()
+    session, captured = _seed_two_orgs_and_capture(org_a)
+    captured.clear()
+
+    result = session.execute(delete(OrgScopedEntity).where(OrgScopedEntity.id == 2))
+
+    assert result.rowcount == 0, "bulk DELETE under org A removed org B's row"
+    statements = [stmt for stmt, _params in captured]
+    assert any("organisation_id" in stmt for stmt in statements), statements
+    assert any(org_a.hex in str(params) for _stmt, params in captured), captured
 
 
 # ── RLS: tenant scoping is org-aware ───────────────────────────────────────

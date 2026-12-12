@@ -259,6 +259,8 @@ def test_terminate_own_process_group_returns_false_when_the_signal_fails(monkeyp
     def _boom(*_args, **_kwargs):
         raise OSError("EPERM")
 
+    # ``os.getsid``/``os.getpgid``/``os.killpg`` do not exist on Windows; the
+    # OSError path is platform-independent, so stand them up with raising=False.
     monkeypatch.setattr(os, "getsid", lambda _pid: os.getpid(), raising=False)
     monkeypatch.setattr(os, "getpgid", lambda _pid: os.getpid(), raising=False)
     monkeypatch.setattr(os, "killpg", _boom, raising=False)

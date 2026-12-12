@@ -170,7 +170,13 @@ def build(
 @click.option("--json", "as_json", is_flag=True, default=False, help="Emit the full result as JSON.")
 @click.pass_context
 def verify(ctx: click.Context, manifest_file: Path, public_key_path: Path, as_json: bool) -> None:
-    """Verify MANIFEST_FILE against the pre-published public key (artefact + key only)."""
+    """Verify MANIFEST_FILE against the pre-published public key (artefact + key only).
+
+    Exit codes: 0 verified, 1 did not verify. The release-evidence verifier
+    exposes no finer outcome than valid/invalid, so it does not use the
+    unchecked/unsigned/outcome-not-verified codes (2-4) the evidence-pack
+    verifier reserves.
+    """
     from farna.cli._verify_command import run_verify_command
     from farna.core.release_evidence.verify import verify_release_manifest
 
