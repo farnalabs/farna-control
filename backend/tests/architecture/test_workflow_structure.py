@@ -3838,6 +3838,53 @@ def _brand_scan_violations(job: dict) -> list[str]:
     return violations
 
 
+#: A blocking brand-scan step - passes every arm of ``_brand_scan_violations``.
+#: Each synthetic test overrides exactly one field so the arm it targets is the
+#: only thing that can fire; a clean baseline is asserted separately.
+_BRAND_STEP_RUN = "uv run --no-build --no-sync python -m pytest tests/architecture/test_brand_consistency.py -q --timeout=120"
+
+
+def _synthetic_brand_job(step_overrides: dict | None = None) -> dict:
+    """A minimal ``backend-lint``-shaped job carrying one brand-scan step.
+
+    The base step is a valid blocking gate; ``step_overrides`` replaces/adds
+    fields to simulate the specific non-blocking shapes this pin guards against.
+    """
+    step: dict = {"name": "Brand consistency (whole-tree)", "run": _BRAND_STEP_RUN}
+    step.update(step_overrides or {})
+    return {"steps": [step]}
+
+
+def test_brand_guard_flags_continue_on_error() -> None:
+    """A brand step whose failure cannot fail the job is not a gate."""
+    violations = _brand_scan_violations(_synthetic_brand_job({"continue-on-error": True}))
+    assert any("advisory" in violation and "continue-on-error" in violation for violation in violations), "guard did not flag an advisory (continue-on-error: true) brand step:\n" + "\n".join(violations)
+
+
+def test_brand_guard_flags_swallowed_exit_via_true() -> None:
+    """A `|| true` suffix discards the scan's non-zero exit."""
+    violations = _brand_scan_violations(_synthetic_brand_job({"run": _BRAND_STEP_RUN + " || true"}))
+    assert any("no-op fallback" in violation and "'|| true'" in violation for violation in violations), "guard did not flag a `|| true` no-op fallback:\n" + "\n".join(violations)
+
+
+def test_brand_guard_flags_swallowed_exit_via_exit_zero() -> None:
+    """A `|| exit 0` suffix turns a failing scan into a green step."""
+    violations = _brand_scan_violations(_synthetic_brand_job({"run": _BRAND_STEP_RUN + " || exit 0"}))
+    assert any("no-op fallback" in violation and "'|| exit 0'" in violation for violation in violations), "guard did not flag a `|| exit 0` no-op fallback:\n" + "\n".join(violations)
+
+
+def test_brand_guard_flags_a_step_condition() -> None:
+    """A step-level `if:` can skip the whole-tree scan on some PRs."""
+    violations = _brand_scan_violations(_synthetic_brand_job({"if": "false"}))
+    assert any("step carries an `if:`" in violation and "can skip the whole-tree scan" in violation for violation in violations), "guard did not flag a step-level `if:`:\n" + "\n".join(violations)
+
+
+def test_brand_guard_accepts_a_clean_blocking_step() -> None:
+    """The blocking form passes: unconditional, non-advisory, no swallowed exit."""
+    violations = _brand_scan_violations(_synthetic_brand_job())
+    assert not violations, "guard must pass on a clean blocking brand step:\n" + "\n".join(violations)
+
+
 def test_brand_consistency_runs_on_every_pr_from_the_fast_lint_job() -> None:
     """The whole-tree brand scan must run as a blocking gate on every PR.
 
