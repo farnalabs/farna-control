@@ -50,42 +50,52 @@ export function hitlConfigDescriptionTooShort(config: unknown): boolean {
   return codePointLength(description.trim()) < HITL_DESCRIPTION_MIN_LENGTH
 }
 
-export function isHitlNode(node: any): boolean {
-  if (!node || typeof node !== 'object' || !node.id) return false
+/**
+ * Narrow an untrusted graph value to a plain object. Raw graph rows reach these
+ * helpers untyped (the editor holds them loosely), and the scan must tolerate
+ * nulls and non-objects, so every read goes through this guard rather than an
+ * `any` parameter.
+ */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+export function isHitlNode(node: unknown): boolean {
+  if (!isRecord(node) || !node.id) return false
   return node.node_type === 'hitl'
 }
 
-export function hitlNodeIds(nodes: any[]): Set<string> {
+export function hitlNodeIds(nodes: readonly unknown[]): Set<string> {
   const ids = new Set<string>()
   for (const node of nodes) {
-    if (isHitlNode(node)) ids.add(String(node.id))
+    if (isRecord(node) && isHitlNode(node)) ids.add(String(node.id))
   }
   return ids
 }
 
-export function hitlNodeIssue(node: any): LegacyHitlIssue {
+export function hitlNodeIssue(node: Record<string, unknown>): LegacyHitlIssue {
   const label = (typeof node.label === 'string' && node.label.trim()) || shortId(String(node.id))
-  return { key: `node:${node.id}`, kind: 'node', label }
+  return { key: `node:${String(node.id)}`, kind: 'node', label }
 }
 
-export function hitlNodeIssues(nodes: any[]): LegacyHitlIssue[] {
+export function hitlNodeIssues(nodes: readonly unknown[]): LegacyHitlIssue[] {
   const issues: LegacyHitlIssue[] = []
   for (const node of nodes) {
-    if (!isHitlNode(node)) continue
+    if (!isRecord(node) || !isHitlNode(node)) continue
     if (!hitlConfigDescriptionTooShort(node.hitl_config)) continue
     issues.push(hitlNodeIssue(node))
   }
   return issues
 }
 
-export function edgeGateOwnedByHitlNode(edge: any, nodeIds: Set<string>): boolean {
+export function edgeGateOwnedByHitlNode(edge: Record<string, unknown>, nodeIds: Set<string>): boolean {
   return edge.source_node_id != null && nodeIds.has(String(edge.source_node_id))
 }
 
-export function hitlEdgeIssue(edge: any, nodeIds: Set<string>): LegacyHitlIssue | null {
-  if (!edge || typeof edge !== 'object') return null
+export function hitlEdgeIssue(edge: unknown, nodeIds: Set<string>): LegacyHitlIssue | null {
+  if (!isRecord(edge)) return null
   const config = edge.hitl_review_config
-  if (!config || typeof config !== 'object') return null
+  if (!isRecord(config)) return null
   // A node-level gate's config is injected onto its outgoing edges at
   // compile time; the persisted definition carries it on the NODE, and
   // the node pass already reported it — never double-list one gate.
@@ -94,10 +104,10 @@ export function hitlEdgeIssue(edge: any, nodeIds: Set<string>): LegacyHitlIssue 
   const source = shortId(String(edge.source_node_id ?? edge.source ?? '?'))
   const target = shortId(String(edge.target_node_id ?? edge.target ?? '?'))
   const fallbackKey = `${source}->${target}`
-  return { key: `edge:${edge.id ?? fallbackKey}`, kind: 'edge', label: `${source} ? ${target}` }
+  return { key: `edge:${String(edge.id ?? fallbackKey)}`, kind: 'edge', label: `${source} ? ${target}` }
 }
 
-export function hitlEdgeIssues(edges: any[], nodeIds: Set<string>): LegacyHitlIssue[] {
+export function hitlEdgeIssues(edges: readonly unknown[], nodeIds: Set<string>): LegacyHitlIssue[] {
   const issues: LegacyHitlIssue[] = []
   for (const edge of edges) {
     const issue = hitlEdgeIssue(edge, nodeIds)
@@ -106,6 +116,9 @@ export function hitlEdgeIssues(edges: any[], nodeIds: Set<string>): LegacyHitlIs
   return issues
 }
 
-export function findLegacyHitlDescriptionIssues(nodes: any[], edges: any[]): LegacyHitlIssue[] {
+export function findLegacyHitlDescriptionIssues(
+  nodes: readonly unknown[],
+  edges: readonly unknown[],
+): LegacyHitlIssue[] {
   return [...hitlNodeIssues(nodes), ...hitlEdgeIssues(edges, hitlNodeIds(nodes))]
 }
