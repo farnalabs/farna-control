@@ -367,29 +367,83 @@ def _cron_step_minutes(field: str, cron: str) -> int:
 def minimum_interval_minutes(cron: str) -> int:
     """The gap between consecutive fires of a five-field cron, in minutes.
 
-    Only the shapes this repo uses are modelled (``*``, ``*/N``, a literal hour,
-    and a weekly day-of-week), so an unsupported expression raises
-    :class:`CronParseError` instead of being silently mis-estimated.
+    Only the shapes that can be bounded EXACTLY are modelled; every other shape
+    raises :class:`CronParseError` instead of guessing. This matters because the
+    suggested window for a new manifest entry is derived from this interval: an
+    over-stated (too-lax) interval would hand a new pipeline a window so wide
+    that a dead pipeline stays invisible for days, which is exactly the silent
+    weakening this monitor exists to prevent. A refusal is therefore strictly
+    better than a silently wrong estimate.
+
+    Modelled shapes (``M``/``N`` positive integers, ``X`` a literal value,
+    ``D`` a single day-of-week digit):
+
+    * ``* * * * *``    -> 1      (every minute)
+    * ``*/N * * * *``  -> N      (every N minutes)
+    * ``X * * * *``    -> 60     (once an hour, at minute X)
+    * ``X */N * * *``  -> N*60   (every N hours, at minute X)
+    * ``X X * * *``    -> 1440   (once a day)
+    * ``*/N X * * *``  -> N      (every N minutes inside hour X)
+    * ``X X * * D``    -> 10080  (once a week)
+
+    Refused (:class:`CronParseError`): a list (``0,30``) or range (``5-23``) in
+    the minute or hour field; a day-of-month other than ``*``; a day-of-week
+    list/range; a day-of-week combined with anything but a single literal time
+    (a stepped or ``*`` time fires more than once that day, so it is not
+    weekly); a stepped field combined with a shape the model cannot bound (for
+    example ``*/5 */2 * * *``); and any other value that is not ``*``, ``*/N``
+    or a literal integer.
     """
     fields = cron.split()
     if len(fields) != 5:
         raise CronParseError(f"unsupported cron expression (expected five fields): {cron!r}")
     minute, hour, day_of_month, _month, day_of_week = fields
-    if day_of_month == "*" and day_of_week != "*":
-        # A day-of-week LIST ("1,4") fires more often than weekly, so treating it
-        # as weekly would over-state the interval. Refuse it instead.
-        if not day_of_week.isdigit():
-            raise CronParseError(f"unsupported cron expression (day-of-week {day_of_week!r}): {cron!r}")
-        return _WEEKLY_INTERVAL_MINUTES
+
+    # A list ("0,30") or a range ("5-23") fires on an irregular subset of the
+    # hour/day. Treating it as a single fire over-states the interval, so refuse
+    # it rather than under-count the pipeline's liveness.
+    if any(separator in field for field in (minute, hour) for separator in (",", "-")):
+        raise CronParseError(f"unsupported cron expression (minute/hour list or range: {minute!r} {hour!r}): {cron!r}")
     if day_of_month != "*":
         raise CronParseError(f"unsupported cron expression (day-of-month {day_of_month!r}): {cron!r}")
+
+    if day_of_week != "*":
+        # A weekly job fires once on that weekday - but only if its time-of-day
+        # is a single literal fire. A day-of-week list/range, or a stepped/``*``
+        # time, fires more than once, so weekly would over-state the interval.
+        if not day_of_week.isdigit():
+            raise CronParseError(f"unsupported cron expression (day-of-week {day_of_week!r}): {cron!r}")
+        if not (minute.isdigit() and hour.isdigit()):
+            raise CronParseError(f"unsupported cron expression (day-of-week with a non-literal time {minute!r} {hour!r}): {cron!r}")
+        return _WEEKLY_INTERVAL_MINUTES
+
+    if hour == "*":
+        if minute == "*":
+            return 1
+        if minute.startswith("*/"):
+            return _cron_step_minutes(minute, cron)
+        if minute.isdigit():
+            return 60
+        raise CronParseError(f"unsupported cron expression (minute {minute!r}): {cron!r}")
+
     if hour.startswith("*/"):
+        # Every N hours at a fixed minute; a stepped or ``*`` minute changes the
+        # intra-hour cadence in a way this model does not bound.
+        if not minute.isdigit():
+            raise CronParseError(f"unsupported cron expression (stepped hour with minute {minute!r}): {cron!r}")
         return _cron_step_minutes(hour, cron) * 60
-    if hour != "*":
-        return 24 * 60
+
+    if not hour.isdigit():
+        raise CronParseError(f"unsupported cron expression (hour {hour!r}): {cron!r}")
+    # A single literal hour: one fire a day at a literal minute, every N minutes
+    # inside that hour for ``*/N``, or every minute for ``*``.
+    if minute == "*":
+        return 1
     if minute.startswith("*/"):
         return _cron_step_minutes(minute, cron)
-    return 60
+    if minute.isdigit():
+        return 24 * 60
+    raise CronParseError(f"unsupported cron expression (minute {minute!r}): {cron!r}")
 
 
 def _suggested_window_minutes(crons: Sequence[str]) -> tuple[int | None, str]:

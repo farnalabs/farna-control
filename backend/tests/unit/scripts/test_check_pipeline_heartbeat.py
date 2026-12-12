@@ -618,3 +618,60 @@ def test_verify_manifest_returns_nothing_when_the_tree_matches(tmp_path: Path) -
     _write_heartbeat_manifest(tmp_path, ["declared.yml"])
 
     assert not heartbeat.verify_manifest_against_tree(tmp_path)
+
+
+# ---------------------------------------------------------------------------
+# The cron interval model: bound the shapes we can, refuse the ones we cannot
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("cron", "expected"),
+    [
+        ("* * * * *", 1),
+        ("*/15 * * * *", 15),
+        ("5 * * * *", 60),
+        ("*/30 6 * * *", 30),
+        ("0 */6 * * *", 6 * 60),
+        ("7 */2 * * *", 2 * 60),
+        ("25 2 * * *", 24 * 60),
+        ("0 6 * * 1", 7 * 24 * 60),
+    ],
+)
+def test_minimum_interval_minutes_models_the_supported_shapes(cron: str, expected: int) -> None:
+    """The shapes the repo uses (and their obvious neighbours) are bounded exactly."""
+    assert heartbeat.minimum_interval_minutes(cron) == expected
+
+
+@pytest.mark.parametrize(
+    ("cron", "why"),
+    [
+        ("0 0,12 * * *", "hour list fires twice a day (720 min), not once"),
+        ("0,30 * * * *", "minute list fires every 30 min, not hourly"),
+        ("0 5-23 * * *", "hour range fires every hour, not once a day"),
+        ("*/2 * * * 1", "day-of-week with a stepped field fires more than weekly"),
+        ("0 * * * 1", "day-of-week with an every-hour time fires hourly, not weekly"),
+        ("*/5 */2 * * *", "a stepped minute over a stepped hour is not bounded"),
+        ("* */2 * * *", "an every-minute stepped hour is not bounded"),
+        ("0 0 1 * *", "day-of-month is not '*'"),
+        ("0 0 * * 1,4", "a day-of-week list is not weekly"),
+        ("0 0 * * 1-5", "a day-of-week range is not weekly"),
+        ("0 6 * *", "not five fields"),
+        ("0 6 * * * *", "not five fields"),
+        ("0 abc * * *", "hour is not '*', a step or a literal"),
+        ("foo * * * *", "minute is not '*', a step or a literal"),
+        ("foo 6 * * *", "literal hour with a non-literal minute"),
+        ("*/x * * * *", "non-numeric step"),
+        ("*/0 * * * *", "non-positive step"),
+    ],
+)
+def test_minimum_interval_minutes_refuses_shapes_it_cannot_bound(cron: str, why: str) -> None:
+    """PROVE-THE-FIX: an unbounded shape raises, never silently over-states.
+
+    ``why`` is the interval the old model would have over-stated (or the reason
+    the field is outside the model); each case is a shape a future manifest
+    entry could carry, so a wrong estimate here would widen a window and hide a
+    dead pipeline.
+    """
+    with pytest.raises(heartbeat.CronParseError):
+        heartbeat.minimum_interval_minutes(cron)
