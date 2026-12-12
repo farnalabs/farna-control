@@ -82,12 +82,18 @@ class TestSettingsWireStartupHook:
         assert settings["startup"] is sw._startup_event_bus_hook
 
     def test_runs_settings_includes_startup_hook(self) -> None:
+        # FAR-3149: the runs worker carries TWO startup hooks — the event-bus
+        # wiring plus the takeover nudge — so ``startup`` is a list, not the
+        # single base hook.
         with (
             patch.object(sw, "get_settings", return_value=_settings()),
             patch.object(sw, "_build_queue", return_value=MagicMock()),
         ):
             settings = sw.runs_settings()
-        assert settings["startup"] is sw._startup_event_bus_hook
+        assert settings["startup"] == [
+            sw._startup_event_bus_hook,
+            sw._startup_takeover_nudge_hook,
+        ]
 
     def test_system_settings_includes_startup_hook(self) -> None:
         with (

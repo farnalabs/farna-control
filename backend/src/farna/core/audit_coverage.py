@@ -1,4 +1,4 @@
-"""Centralised audit coverage for mutating REST routes (FAR-1472).
+"""Centralised audit coverage for mutating REST routes.
 
 Modulo's audit trail is opt-in per call site: a route emits an event only if
 someone remembered to call ``append_audit_event_isolated`` inline, so most
@@ -21,7 +21,7 @@ chained audit event once the handler has finished::
     )
     async def create_parameter_schema_endpoint(...) -> SchemaResponse: ...
 
-Two policy rules (FAR-1517 / FAR-1538 — structurally enforced by
+Two policy rules (structurally enforced by
 ``tests/architecture/test_audit_antipatterns.py``)
 ---------------------------------------------------
 * **The coarse ``audited()`` event must NOT reuse a rich event type the same
@@ -308,7 +308,7 @@ async def _emit(
 
 
 def bind_principal_kind(request: Request, kind: str) -> None:
-    """Publish the acting principal's ``kind`` for the audit stamp (FAR-1385).
+    """Publish the acting principal's ``kind`` for the audit stamp.
 
     The audit stamp records ``principal.kind`` (ADR 058) so the audit viewer can
     distinguish a human actor from a service principal. A resolver that has read
@@ -324,13 +324,13 @@ def bind_principal_kind(request: Request, kind: str) -> None:
 
 
 def _derive_principal_kind(principal: TenantPrincipal) -> str | None:
-    """The honest principal kind for a RESOLVED principal, or ``None`` (FAR-1385).
+    """The honest principal kind for a RESOLVED principal, or ``None``.
 
     ``human`` is stamped only for an account-backed browser-JWT credential —
     the one credential class that authenticates a human account in this slice —
-    OR for a user-scoped ``mk_`` key owned by a live human (FAR-2281: the key
-    acts as its owner, so the audit trail must show the human, not a generic
-    ``api_key`` principal). Every other programmatic credential resolves to
+    OR for a user-scoped ``mk_`` key owned by a live human (the key acts as its
+    owner, so the audit trail must show the human, not a generic ``api_key``
+    principal). Every other programmatic credential resolves to
     ``None``, leaving the stamp ABSENT rather than attributing a machine
     credential to a human: that is the exact fiction ADR 056 forbids.
     ``via_api_key`` marks an org ``mk_`` API key; a non-browser ``client_kind``
@@ -411,9 +411,8 @@ def audited(
     state change may set ``request.state.audit_no_change = True`` before it
     returns; the success event is then skipped (the ERROR/attempt event still
     fires). Idempotent endpoints use this so replaying a PUT that changes
-    nothing does not spam the audit chain (FAR-247 preferences PUT). The flag
-    is request-scoped and opt-in — every other route keeps the fire-always
-    behaviour.
+    nothing does not spam the audit chain. The flag is request-scoped and
+    opt-in — every other route keeps the fire-always behaviour.
 
     Returns:
         An async-generator dependency suitable for ``Depends(...)`` or a
@@ -469,12 +468,12 @@ def audited(
 
 
 # ---------------------------------------------------------------------------
-# Actor-less (system) variant — FAR-1516
+# Actor-less (system) variant
 # ---------------------------------------------------------------------------
 
 
 def bind_audit_org(request: Request, org_id: uuid.UUID | str | None) -> None:
-    """Publish the organisation an ``audited_system`` event belongs to (FAR-1516).
+    """Publish the organisation an ``audited_system`` event belongs to.
 
     Call it from the route handler: with the tenant org once it is known, or
     with the unattributed sentinel org (``SYSTEM_ORG_ID``) for ingress that has
@@ -541,8 +540,8 @@ def _system_payload(request: Request, outcome: AuditOutcome, actor_source: str) 
     """Coarse payload plus the honest provenance markers for a system event.
 
     Deliberately does NOT carry ``principal_kind``: there is no principal on an
-    actor-less event, and inventing one would be dishonest provenance (FAR-1385
-    stamps the kind only where a real principal acted).
+    actor-less event, and inventing one would be dishonest provenance (the kind
+    is stamped only where a real principal acted).
     """
     payload: dict[str, Any] = {
         "http_method": request.method,

@@ -1,6 +1,7 @@
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../lib/api/client'
+import type { components } from '../lib/api/schema'
 import { formatApiError } from '../lib/api/formatError'
 import { useProductAnalytics } from './useProductAnalytics'
 import { ANALYTICS_EVENTS } from './productAnalyticsEvents'
@@ -84,6 +85,31 @@ function parseJsonOrError(
   }
 }
 
+/**
+ * `config_json` is an open `Record<string, unknown>`, and each trigger type
+ * stores different keys in it. These readers narrow one stored key at a time —
+ * the type-safe replacement for the previous `(cfg as any).key` accesses — while
+ * mirroring the original `|| default` fallback the form relied on.
+ */
+function readConfigString(value: unknown): string {
+  if (!value) return ''
+  if (typeof value === 'string') return value
+  if (typeof value === 'number') return String(value)
+  if (typeof value === 'boolean') return String(value)
+  return ''
+}
+
+function readConfigNumber(value: unknown, fallback: number): number {
+  if (!value) return fallback
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : fallback
+}
+
+/** Pretty-print a structured config key (headers / input template) for editing. */
+function stringifyConfigValue(value: unknown): string {
+  return value ? (JSON.stringify(value, null, 2) ?? '') : ''
+}
+
 export function useTriggerForm(options: UseTriggerFormOptions) {
   const { t } = useI18n()
   const { track } = useProductAnalytics()
@@ -135,29 +161,29 @@ export function useTriggerForm(options: UseTriggerFormOptions) {
     editingId.value = trigger.id
     editingType.value = trigger.trigger_type
 
-    const cfg = trigger.config_json || {}
+    const cfg: Record<string, unknown> = trigger.config_json || {}
 
     form.value = {
       name: trigger.name,
       pipeline_id: trigger.pipeline_id,
       trigger_type: trigger.trigger_type,
       active: trigger.active,
-      webhook_url: (cfg as any).url || '',
-      webhook_method: (cfg as any).method || 'POST',
-      webhook_headers: (cfg as any).headers ? JSON.stringify((cfg as any).headers, null, 2) : '',
+      webhook_url: readConfigString(cfg.url),
+      webhook_method: readConfigString(cfg.method) || 'POST',
+      webhook_headers: stringifyConfigValue(cfg.headers),
       cron_expression: trigger.cron_expression || '',
       cron_timezone: trigger.cron_timezone || 'UTC',
-      input_template: (cfg as any).input_template ? JSON.stringify((cfg as any).input_template, null, 2) : '',
-      connector_instance_id: (cfg as any).connector_instance_id || '',
-      poll_query: (cfg as any).poll_query || '',
-      poll_interval: (cfg as any).poll_interval_seconds || 60,
-      condition_expression: (cfg as any).condition_expression || '',
-      signal_source_pipeline: (cfg as any).source_pipeline_id || '',
-      signal_source_node: (cfg as any).source_node_id || '',
+      input_template: stringifyConfigValue(cfg.input_template),
+      connector_instance_id: readConfigString(cfg.connector_instance_id),
+      poll_query: readConfigString(cfg.poll_query),
+      poll_interval: readConfigNumber(cfg.poll_interval_seconds, 60),
+      condition_expression: readConfigString(cfg.condition_expression),
+      signal_source_pipeline: readConfigString(cfg.source_pipeline_id),
+      signal_source_node: readConfigString(cfg.source_node_id),
       max_concurrent_runs: trigger.max_concurrent_runs ?? 1,
       daily_spend_limit: trigger.daily_spend_limit != null ? String(trigger.daily_spend_limit) : '',
-      ongoing_scan_interval: (cfg as any).scan_interval_seconds || 60,
-      snapshot_id: (cfg as any).snapshot_id ? String((cfg as any).snapshot_id) : '',
+      ongoing_scan_interval: readConfigNumber(cfg.scan_interval_seconds, 60),
+      snapshot_id: readConfigString(cfg.snapshot_id),
     }
     dialogOpen.value = true
   }
@@ -271,8 +297,11 @@ export function useTriggerForm(options: UseTriggerFormOptions) {
   }
 
   /** Build the PUT body for updating an existing trigger. */
-  function buildUpdateBody(triggerType: string, configJson: Record<string, unknown>): Record<string, unknown> {
-    const body: Record<string, unknown> = {
+  function buildUpdateBody(
+    triggerType: string,
+    configJson: Record<string, unknown>,
+  ): components['schemas']['TriggerUpdate'] {
+    const body: components['schemas']['TriggerUpdate'] = {
       name: form.value.name.trim(),
       active: form.value.active,
       config_json: Object.keys(configJson).length > 0 ? configJson : undefined,
@@ -291,7 +320,10 @@ export function useTriggerForm(options: UseTriggerFormOptions) {
   }
 
   /** Build the POST body for creating a new trigger. */
-  function buildCreateBody(triggerType: string, configJson: Record<string, unknown>): Record<string, unknown> {
+  function buildCreateBody(
+    triggerType: string,
+    configJson: Record<string, unknown>,
+  ): components['schemas']['TriggerCreate'] {
     const body: Record<string, unknown> = {
       name: form.value.name.trim(),
       trigger_type: triggerType,
@@ -306,7 +338,11 @@ export function useTriggerForm(options: UseTriggerFormOptions) {
       if (form.value.cron_expression) body.cron_expression = form.value.cron_expression
       body.cron_timezone = form.value.cron_timezone || 'UTC'
     }
-    return body
+    // TriggerCreate marks max_concurrent_runs required, but the endpoint
+    // defaults it and the create tests assert it is omitted for non-ongoing
+    // triggers, so the wire body legitimately omits it. This assertion records
+    // the exact structural overlap (never widens to `any`).
+    return body as components['schemas']['TriggerCreate']
   }
 
   async function saveTrigger() {
@@ -332,7 +368,7 @@ export function useTriggerForm(options: UseTriggerFormOptions) {
         const body = buildUpdateBody(triggerType, configResult)
         const { error: err } = await api.PUT('/api/v1/triggers/{trigger_id}', {
           params: { path: { trigger_id: editingId.value } },
-          body: body as any,
+          body,
         })
         if (err) {
           formError.value = t('views.SettingsTriggersView.failed_to_update_trigger', { detail: formatApiError(err) })
@@ -342,7 +378,7 @@ export function useTriggerForm(options: UseTriggerFormOptions) {
         const body = buildCreateBody(triggerType, configResult)
         const { error: err } = await api.POST('/api/v1/pipelines/{pipeline_id}/triggers', {
           params: { path: { pipeline_id: form.value.pipeline_id } },
-          body: body as any,
+          body,
         })
         if (err) {
           formError.value = t('views.SettingsTriggersView.failed_to_create_trigger', { detail: formatApiError(err) })
