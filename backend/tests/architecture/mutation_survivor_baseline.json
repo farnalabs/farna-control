@@ -26,6 +26,12 @@
       "ticket": "FAR-3172",
       "reviewed": "2026-12-12",
       "reason": "measured 0.732 on the first FAR-3172 widening slice; floor set just under it so a regression alerts immediately"
+    },
+    "farna.auth.jwt": {
+      "min_rate": 0.74,
+      "ticket": "FAR-3172",
+      "reviewed": "2026-12-12",
+      "reason": "measured 0.767 on the FAR-3172 jwt widening slice; floor set just under it so a regression alerts immediately"
     }
   }
 }
