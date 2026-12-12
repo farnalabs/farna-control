@@ -92,7 +92,11 @@ function parseJsonOrError(
  * mirroring the original `|| default` fallback the form relied on.
  */
 function readConfigString(value: unknown): string {
-  return value ? String(value) : ''
+  if (!value) return ''
+  if (typeof value === 'string') return value
+  if (typeof value === 'number') return String(value)
+  if (typeof value === 'boolean') return String(value)
+  return ''
 }
 
 function readConfigNumber(value: unknown, fallback: number): number {

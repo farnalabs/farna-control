@@ -60,6 +60,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/**
+ * Coerce a loosely-typed graph id to a string, tolerating the untyped rows the
+ * editor holds. Ids are string or number primitives; any other value (e.g. an
+ * object) is treated as absent so it can never stringify to
+ * `[object Object]` (SonarCloud typescript:S6551).
+ */
+function idString(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  return ''
+}
+
 export function isHitlNode(node: unknown): boolean {
   if (!isRecord(node) || !node.id) return false
   return node.node_type === 'hitl'
@@ -68,14 +80,15 @@ export function isHitlNode(node: unknown): boolean {
 export function hitlNodeIds(nodes: readonly unknown[]): Set<string> {
   const ids = new Set<string>()
   for (const node of nodes) {
-    if (isRecord(node) && isHitlNode(node)) ids.add(String(node.id))
+    if (isRecord(node) && isHitlNode(node)) ids.add(idString(node.id))
   }
   return ids
 }
 
 export function hitlNodeIssue(node: Record<string, unknown>): LegacyHitlIssue {
-  const label = (typeof node.label === 'string' && node.label.trim()) || shortId(String(node.id))
-  return { key: `node:${String(node.id)}`, kind: 'node', label }
+  const id = idString(node.id)
+  const label = (typeof node.label === 'string' && node.label.trim()) || shortId(id)
+  return { key: `node:${id}`, kind: 'node', label }
 }
 
 export function hitlNodeIssues(nodes: readonly unknown[]): LegacyHitlIssue[] {
@@ -89,7 +102,7 @@ export function hitlNodeIssues(nodes: readonly unknown[]): LegacyHitlIssue[] {
 }
 
 export function edgeGateOwnedByHitlNode(edge: Record<string, unknown>, nodeIds: Set<string>): boolean {
-  return edge.source_node_id != null && nodeIds.has(String(edge.source_node_id))
+  return edge.source_node_id != null && nodeIds.has(idString(edge.source_node_id))
 }
 
 export function hitlEdgeIssue(edge: unknown, nodeIds: Set<string>): LegacyHitlIssue | null {
@@ -101,10 +114,11 @@ export function hitlEdgeIssue(edge: unknown, nodeIds: Set<string>): LegacyHitlIs
   // the node pass already reported it — never double-list one gate.
   if (edgeGateOwnedByHitlNode(edge, nodeIds)) return null
   if (!hitlConfigDescriptionTooShort(config)) return null
-  const source = shortId(String(edge.source_node_id ?? edge.source ?? '?'))
-  const target = shortId(String(edge.target_node_id ?? edge.target ?? '?'))
+  const source = shortId(idString(edge.source_node_id) || idString(edge.source) || '?')
+  const target = shortId(idString(edge.target_node_id) || idString(edge.target) || '?')
   const fallbackKey = `${source}->${target}`
-  return { key: `edge:${String(edge.id ?? fallbackKey)}`, kind: 'edge', label: `${source} ? ${target}` }
+  const id = idString(edge.id) || fallbackKey
+  return { key: `edge:${id}`, kind: 'edge', label: `${source} ? ${target}` }
 }
 
 export function hitlEdgeIssues(edges: readonly unknown[], nodeIds: Set<string>): LegacyHitlIssue[] {
