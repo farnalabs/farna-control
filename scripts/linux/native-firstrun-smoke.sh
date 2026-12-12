@@ -18,7 +18,9 @@
 #      --json` shows api, postgres, redis, saq-runs and saq-system alive and
 #      the stack is NOT degraded (a crash-looping child trips the crash cap
 #      and degrades the stack well inside that window)
-#   4. GET /healthz/ready answers 200 and reports the bundle's version
+#   4. GET /healthz/ready answers 200 and reports the bundle's version, and
+#      GET /api/v1/setup/status advertises the fresh-install browser setup
+#      screen (requires_setup=true, setup_allowed=true) before any admin exists
 #   5. `farna-control users add` creates an admin, and the admin's org is
 #      not the orphan "Orphan (unattributed errors)" sentinel org
 #   6. POST /api/v1/auth/login answers 200 with an access token whose org_id

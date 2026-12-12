@@ -15,6 +15,10 @@
 #   4. boots the filtered socket proxy + workspace-network holder from the
 #      packaged files and creates, starts and `exec`s a real container on that
 #      network THROUGH the proxy - the executor's provisioning path.
+#   5. runs scripts/check-bundled-proxy-setup.sh: the REAL all-in-one nginx
+#      config in front of a real uvicorn reproduces the private-peer +
+#      bundled-proxy marker shape the browser first-run setup route trusts, and
+#      a client cannot forge it (FAR-3166). A failed assertion fails this job.
 #
 # What it does NOT prove: it does not boot the all-in-one application image, so
 # it does not exercise the API/SAQ dispatch that calls the provider, and it does
@@ -31,6 +35,13 @@ on:
       - "deploy/compose/runner.yml"
       - "backend/tests/unit/scripts/test_package_compose_release.py"
       - "backend/tests/unit/scripts/test_compose_runner_all_in_one_overlay.py"
+      # The bundled all-in-one nginx/uvicorn first-run transport check below
+      # (FAR-3166) must run on the PR that changes the proxy config or the
+      # setup route it feeds, not only on compose-file changes.
+      - "deploy/nginx/all-in-one.conf"
+      - "scripts/check-bundled-proxy-setup.sh"
+      - "backend/src/farna/api/routes/setup.py"
+      - "backend/uv.lock"
       - ".github/workflows/compose-runner-overlay.yml"
   workflow_dispatch:
 
@@ -61,6 +72,17 @@ jobs:
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
         with:
           python-version: "3.12"
+
+      - name: Bundled proxy first-run transport (FAR-3166)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The shipped all-in-one image runs nginx in front of uvicorn. This
+          # proves the REAL `deploy/nginx/all-in-one.conf` reproduces the
+          # private-peer + bundled-proxy marker shape the first-run setup route
+          # depends on, and that a client cannot forge either header. The script
+          # exits non-zero on any failed assertion, failing the job.
+          bash scripts/check-bundled-proxy-setup.sh
 
       - name: Build and extract the compose bundle
         shell: bash
