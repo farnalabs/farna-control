@@ -1015,10 +1015,12 @@ class TestSqlstateExtraction:
         B1 removed node_runner's module-local ``_MARKER_TXN_ABORTING_SQLSTATES``
         alias: the read sites consume the imported shared constant directly
         (the B1 SQLSTATE consolidation), and crud.run keeps only its
-        delegation alias."""
+        delegation alias. FAR-3163 extracted the delivery markers (including
+        the ``raw_output_marker_persist_uncommitted`` log leg) into
+        ``node_markers``, so that string now lives there."""
         import inspect
 
-        from farna.core.pipeline_engine import node_runner
+        from farna.core.pipeline_engine import node_markers, node_runner
         from farna.db.crud.run import _DUAL_WRITE_RETRYABLE_SQLSTATES
         from farna.db.sqlstates import DUAL_WRITE_RETRYABLE_SQLSTATES
 
@@ -1028,7 +1030,10 @@ class TestSqlstateExtraction:
         # classifies failure shapes) - the vocabulary stays in the shared
         # SQLSTATE leaf only.
         assert "MARKER_TXN_ABORTING_SQLSTATES" not in source
-        assert "raw_output_marker_persist_uncommitted" in source
+        # FAR-3163: the raw-output marker persistence leg moved into
+        # node_markers; node_runner consumes it through the shared module
+        # rather than forking its own copy.
+        assert "raw_output_marker_persist_uncommitted" in inspect.getsource(node_markers)
         assert _DUAL_WRITE_RETRYABLE_SQLSTATES is DUAL_WRITE_RETRYABLE_SQLSTATES
 
     def test_marker_abort_vocabulary_matches_the_shared_copy(self) -> None:
