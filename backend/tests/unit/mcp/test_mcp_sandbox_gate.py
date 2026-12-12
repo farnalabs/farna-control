@@ -11,6 +11,10 @@ as an opaque instant-fail for every run of the pipeline.
 """
 
 import uuid
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
 
 from farna.api.mcp_server import _validate_sandbox_nodes
 
@@ -81,3 +85,359 @@ def test_mode_error_still_surfaced():
     assert err is not None
     assert err["error"] == "validation_failed"
     assert "mutually exclusive" in err["detail"]
+
+
+# ---------------------------------------------------------------------------
+# FAR-3144: the MCP FULL-GRAPH write seam must reject a graph whose run
+# snapshot would fail SANDBOX_MISSING_COMMAND because the bound Agent overlays
+# its ``agent_commands`` onto the node. ``_validate_sandbox_nodes`` runs on the
+# RAW body (no session, no overlay), so the parity check lives in the write
+# transaction, after the Agent-row sync, and routes through the shared validator.
+# ---------------------------------------------------------------------------
+
+_ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+
+
+class _AgentScalars:
+    """``Result.scalars()`` double that both ITERATES (the FAR-488a sync does
+    ``for agent in result.scalars():``) and exposes ``.all()`` (the overlay
+    loader does ``.scalars().all()``), so one arm serves both callers."""
+
+    def __init__(self, rows: list[object]) -> None:
+        self._rows = rows
+
+    def __iter__(self):
+        return iter(self._rows)
+
+    def all(self) -> list[object]:
+        return list(self._rows)
+
+
+class _AgentResult:
+    def __init__(self, rows: list[object]) -> None:
+        self._rows = rows
+
+    def scalars(self) -> _AgentScalars:
+        return _AgentScalars(self._rows)
+
+
+class _GraphWriteSession:
+    """Minimal session double for ``_replace_pipeline_graph_txn``.
+
+    Serves the pipeline row lock and the bound-Agent load; the dialect reports
+    SQLite so the Postgres-only row-lock timeout is a no-op.
+    """
+
+    def __init__(self, pipeline_row: object, agent_rows: list[object]) -> None:
+        self._pipeline_row = pipeline_row
+        self._agent_rows = agent_rows
+        self.queries: list[str] = []
+
+    async def execute(self, stmt: object, *args: object, **kwargs: object):
+        sql = str(stmt)
+        self.queries.append(sql)
+        result = MagicMock()
+        if "FROM pipelines" in sql:
+            result.scalar_one_or_none.return_value = self._pipeline_row
+            return result
+        if "FROM agents" in sql:
+            return _AgentResult(self._agent_rows)
+        raise AssertionError(f"unexpected query: {sql}")
+
+    def get_bind(self):
+        bind = MagicMock()
+        bind.dialect.name = "sqlite"
+        return bind
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc: object) -> bool:
+        return False
+
+
+async def test_full_graph_write_rejects_snapshot_sandbox_conflict():
+    """FAR-3144 prove-the-fix: a script-mode node bound to an Agent whose
+    ``agent_commands`` is non-empty is rejected at the MCP write seam with the
+    SAME message REST returns, and the graph is never persisted. Without the
+    overlay check the write proceeds and the first run fails.
+
+    The rejection is a RAISED ``SandboxOverlayValidationError`` (not a returned
+    envelope) precisely so the enclosing transaction ROLLS BACK the Agent-row
+    sync that ran first (FAR-3144 review MAJOR 1) — see the rollback test below.
+    """
+    from unittest.mock import AsyncMock, patch
+
+    from farna.api.mcp_tools.pipelines import (
+        SandboxOverlayValidationError,
+        _replace_pipeline_graph_txn,
+    )
+    from farna.core.pipeline_engine.sandbox_mode import _validate_sandbox_mode_config
+
+    agent_id = uuid.uuid4()
+    pipeline_id = uuid.uuid4()
+    node = {
+        "id": str(uuid.uuid4()),
+        "node_type": "sandbox_agent",
+        "mode": "script",
+        "script_command": "python3 main.py",
+        "agent_id": str(agent_id),
+        "position": {"x": 0, "y": 0},
+    }
+    agent_row = MagicMock()
+    agent_row.id = agent_id
+    agent_row.agent_commands = ["opencode run"]
+    pipeline_row = SimpleNamespace(
+        id=pipeline_id,
+        owner_team_id=None,
+        graph_nodes_json=[],
+        run_context_defaults=None,
+    )
+    session = _GraphWriteSession(pipeline_row, [agent_row])
+
+    with (
+        patch("farna.api.mcp_server._session", MagicMock(return_value=session)),
+        patch("farna.db.crud.pipeline.get_pipeline", AsyncMock(return_value=pipeline_row)),
+        patch("farna.db.crud.pipeline.replace_pipeline_graph", AsyncMock()) as replace_mock,
+        patch("farna.core.team_visibility.find_connector_team_mismatches", AsyncMock(return_value=[])),
+        pytest.raises(SandboxOverlayValidationError) as raised,
+    ):
+        await _replace_pipeline_graph_txn(
+            _ORG_ID,
+            pipeline_id,
+            str(pipeline_id),
+            [node],
+            [],
+            is_privileged=False,
+            graph_account_id=None,
+            is_guardrail_admin=False,
+        )
+
+    # The same message REST's save validation surfaces (issue.message ==
+    # str(ValueError) from the shared mode check on the OVERLAID node).
+    with pytest.raises(ValueError, match="mutually exclusive") as exc_info:
+        _validate_sandbox_mode_config({**node, "agent_commands": ["opencode run"]})
+    assert raised.value.detail == str(exc_info.value)
+    assert raised.value.field == "nodes"
+    replace_mock.assert_not_awaited()
+
+
+class _TransactionalGraphWriteSession:
+    """Session double that models the real transaction's commit/rollback.
+
+    On a clean ``async with`` exit the mutations the body made (the FAR-488a
+    sync sets ``agent.agent_commands`` in place) are COMMITTED — nothing is
+    restored. On an exception they are ROLLED BACK — every Agent row's
+    ``agent_commands`` is restored to its pre-transaction value. That is exactly
+    what ``_session`` (``async with factory() as s, s.begin():``) does, and what
+    makes this a prove-the-fix: the buggy return-not-raise shape commits the
+    rejected write's sync, and the assertion below catches it.
+    """
+
+    def __init__(self, pipeline_row: object, agent_rows: list[object]) -> None:
+        self._pipeline_row = pipeline_row
+        self._agent_rows = agent_rows
+        self._prior: list[object] = []
+        self.committed = False
+        self.rolled_back = False
+
+    async def execute(self, stmt: object, *args: object, **kwargs: object):
+        sql = str(stmt)
+        if "FROM pipelines" in sql:
+            result = MagicMock()
+            result.scalar_one_or_none.return_value = self._pipeline_row
+            return result
+        if "FROM agents" in sql:
+            return _AgentResult(self._agent_rows)
+        raise AssertionError(f"unexpected query: {sql}")
+
+    def get_bind(self):
+        bind = MagicMock()
+        bind.dialect.name = "sqlite"
+        return bind
+
+    async def __aenter__(self):
+        self._prior = [None if getattr(a, "agent_commands", None) is None else list(a.agent_commands) for a in self._agent_rows]
+        return self
+
+    async def __aexit__(self, exc_type: object, exc: object, tb: object) -> bool:
+        if exc_type is None:
+            self.committed = True
+        else:
+            for row, prior in zip(self._agent_rows, self._prior, strict=True):
+                row.agent_commands = prior
+            self.rolled_back = True
+        return False
+
+
+async def test_full_graph_write_rejection_rolls_back_the_agent_row_sync():
+    """FAR-3144 MAJOR 1 prove-the-fix: a REJECTED MCP write leaves the bound
+    Agent row's ``agent_commands`` unchanged.
+
+    Reachable case from the review: Agent X has ``agent_commands=[]`` and is
+    bound to node A (declares commands) and node B (script mode). The FAR-488a
+    sync runs BEFORE the overlay check and sets X to node A's list; the overlay
+    then rejects node B. Because the check RAISES, the transaction rolls the
+    sync back — without the raise (the reviewed bug) the sync is committed while
+    the graph is refused, corrupting an Agent bound by many pipelines.
+    """
+    from unittest.mock import AsyncMock, patch
+
+    from farna.api.mcp_tools.pipelines import (
+        SandboxOverlayValidationError,
+        _replace_pipeline_graph_txn,
+    )
+
+    agent_id = uuid.uuid4()
+    pipeline_id = uuid.uuid4()
+    node_a = {
+        "id": str(uuid.uuid4()),
+        "node_type": "llm",
+        "agent_id": str(agent_id),
+        "agent_commands": ["opencode run"],
+        "position": {"x": 0, "y": 0},
+    }
+    node_b = {
+        "id": str(uuid.uuid4()),
+        "node_type": "sandbox_agent",
+        "mode": "script",
+        "script_command": "python3 main.py",
+        "agent_id": str(agent_id),
+        "position": {"x": 0, "y": 0},
+    }
+    agent_row = MagicMock()
+    agent_row.id = agent_id
+    agent_row.agent_commands = []
+    pipeline_row = SimpleNamespace(
+        id=pipeline_id,
+        owner_team_id=None,
+        graph_nodes_json=[],
+        run_context_defaults=None,
+    )
+    session = _TransactionalGraphWriteSession(pipeline_row, [agent_row])
+
+    with (
+        patch("farna.api.mcp_server._session", MagicMock(return_value=session)),
+        patch("farna.db.crud.pipeline.get_pipeline", AsyncMock(return_value=pipeline_row)),
+        patch("farna.db.crud.pipeline.replace_pipeline_graph", AsyncMock()) as replace_mock,
+        patch("farna.core.team_visibility.find_connector_team_mismatches", AsyncMock(return_value=[])),
+        pytest.raises(SandboxOverlayValidationError, match="mutually exclusive"),
+    ):
+        await _replace_pipeline_graph_txn(
+            _ORG_ID,
+            pipeline_id,
+            str(pipeline_id),
+            [node_a, node_b],
+            [],
+            is_privileged=False,
+            graph_account_id=None,
+            is_guardrail_admin=False,
+        )
+
+    # The transaction rolled back: the sync's mutation of Agent X was discarded,
+    # and the graph write was never reached.
+    assert session.rolled_back
+    assert not session.committed
+    assert not agent_row.agent_commands
+    replace_mock.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# FAR-3144 (review FAIL): the PUBLIC tool path must surface the rejection as the
+# REST-parity ``validation_failed`` envelope. The tests above drive
+# ``_replace_pipeline_graph_txn`` directly and assert the RAISED exception; none
+# exercised ``_update_pipeline_graph_impl``'s ``except
+# SandboxOverlayValidationError`` handler (pipelines.py:1900), so the envelope
+# the caller actually receives was never asserted. This drives the public
+# ``update_pipeline_graph`` through the REAL transaction double to the raise and
+# back out through the handler.
+# ---------------------------------------------------------------------------
+
+
+def _set_mcp_ctx() -> None:
+    from farna.api.mcp_server import _ctx_auth_token, _ctx_auth_type, _ctx_org_id, _ctx_role, _ctx_user_id
+
+    _ctx_org_id.set(_ORG_ID)
+    _ctx_role.set("operator")
+    _ctx_user_id.set(uuid.UUID("00000000-0000-0000-0000-000000000002"))
+    _ctx_auth_token.set("mk_testprefix_testsecretkey1234567890abc")
+    _ctx_auth_type.set("api_key")
+
+
+def _clear_mcp_ctx() -> None:
+    from farna.api.mcp_server import _ctx_auth_token, _ctx_auth_type, _ctx_org_id, _ctx_role, _ctx_user_id
+
+    _ctx_org_id.set(None)
+    _ctx_role.set(None)
+    _ctx_user_id.set(None)
+    _ctx_auth_token.set(None)
+    _ctx_auth_type.set(None)
+
+
+async def test_public_tool_returns_the_rest_parity_envelope_on_sandbox_overlay_rejection():
+    """FAR-3144 review FAIL prove-the-fix: ``update_pipeline_graph`` (the public
+    MCP tool) maps the raised ``SandboxOverlayValidationError`` to the SAME
+    ``validation_failed`` envelope REST's save validation returns, with
+    ``field == "nodes"`` and the shared mode-check message as ``detail``.
+
+    Without the handler at pipelines.py:1900 the exception would escape the
+    impl; the tool wrapper's generic ``except Exception`` would then answer
+    ``server_error`` instead of an actionable validation refusal.
+    """
+    from unittest.mock import AsyncMock, patch
+
+    from farna.api.mcp_server import update_pipeline_graph
+    from farna.core.pipeline_engine.sandbox_mode import _validate_sandbox_mode_config
+
+    _set_mcp_ctx()
+    try:
+        agent_id = uuid.uuid4()
+        pipeline_id = uuid.uuid4()
+        node = {
+            "id": str(uuid.uuid4()),
+            "node_type": "sandbox_agent",
+            "mode": "script",
+            "script_command": "python3 main.py",
+            "agent_id": str(agent_id),
+            "template_id": "opencode",
+            "position": {"x": 0, "y": 0},
+        }
+        agent_row = MagicMock()
+        agent_row.id = agent_id
+        # Non-empty Agent commands: the snapshot overlay would turn this script
+        # node into "both command kinds present", so the save must refuse it.
+        agent_row.agent_commands = ["opencode run"]
+        pipeline_row = SimpleNamespace(
+            id=pipeline_id,
+            owner_team_id=None,
+            graph_nodes_json=[],
+            run_context_defaults=None,
+        )
+        session = _GraphWriteSession(pipeline_row, [agent_row])
+
+        with (
+            patch("farna.api.mcp_server.validate_current_auth", AsyncMock(return_value=True)),
+            patch("farna.api.mcp_server._session", MagicMock(return_value=session)),
+            patch("farna.db.crud.pipeline.get_pipeline", AsyncMock(return_value=pipeline_row)),
+            patch("farna.db.crud.pipeline.replace_pipeline_graph", AsyncMock()) as replace_mock,
+            patch("farna.core.team_visibility.find_connector_team_mismatches", AsyncMock(return_value=[])),
+        ):
+            result = await update_pipeline_graph(
+                pipeline_id=str(pipeline_id),
+                nodes=[node],
+                edges=[],
+            )
+
+        # The same message REST's save validation surfaces for the OVERLAID node.
+        with pytest.raises(ValueError, match="mutually exclusive") as exc_info:
+            _validate_sandbox_mode_config({**node, "agent_commands": ["opencode run"]})
+
+        assert result == {
+            "error": "validation_failed",
+            "field": "nodes",
+            "detail": str(exc_info.value),
+        }
+        # The graph write was never reached: the raise unwound the transaction.
+        replace_mock.assert_not_awaited()
+    finally:
+        _clear_mcp_ctx()

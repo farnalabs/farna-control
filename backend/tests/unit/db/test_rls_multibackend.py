@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.db.rls import (
+    _inject_from_mapper_classes,
     _inject_tenant_filter,
     _operation_label,
     set_rls_org,
@@ -35,6 +36,18 @@ class EntityWithoutOrg:
     id = None
 
 
+class _TruthyEmptyMappers(list):
+    """An empty sequence that is truthy, so ``if not mappers`` does not fire.
+
+    Mirrors a sequence whose emptiness is not visible to a truthiness check while
+    still iterating zero elements, exercising the accumulator's untouched-value
+    return path.
+    """
+
+    def __bool__(self) -> bool:
+        return True
+
+
 def _make_session(*, in_tx: bool = True, dialect: str = "postgresql", org_id: uuid.UUID | None = None) -> AsyncMock:
     session = AsyncMock(spec=AsyncSession)
     session.in_transaction.return_value = in_tx
@@ -58,7 +71,7 @@ def _make_execute_state(
     org_id: uuid.UUID | None = _ORG_ID,
     is_select: bool = True,
     column_descriptions: list[dict] | None = None,
-    all_mapper_classes: list | None = None,
+    all_mappers: list | None = None,
 ) -> MagicMock:
     state = MagicMock()
     state.session.info = {_TENANT_KEY: org_id} if org_id else {}
@@ -68,8 +81,10 @@ def _make_execute_state(
     state.statement = MagicMock()
     if column_descriptions is not None:
         state.statement.column_descriptions = column_descriptions
-    if all_mapper_classes is not None:
-        state.all_mapper_classes = all_mapper_classes
+    # ``all_mappers`` is the real SQLAlchemy 2.1 attribute the filter reads for
+    # UPDATE/DELETE; always expose it (a real state always carries it) so the
+    # double cannot pass by fabricating the deleted ``all_mapper_classes``.
+    state.all_mappers = [] if all_mappers is None else all_mappers
     return state
 
 
@@ -169,14 +184,14 @@ class TestInjectTenantFilter:
         original_where.assert_called_once()
         original_where.return_value.where.assert_called_once()
 
-    def test_dml_uses_all_mapper_classes(self) -> None:
+    def test_dml_uses_all_mappers(self) -> None:
         mapper1 = MagicMock()
         mapper1.class_ = EntityWithOrg
         mapper2 = MagicMock()
         mapper2.class_ = EntityWithoutOrg
         state = _make_execute_state(
             is_select=False,
-            all_mapper_classes=[mapper1, mapper2],
+            all_mappers=[mapper1, mapper2],
         )
         state.is_update = True
         original_where = state.statement.where
@@ -190,7 +205,7 @@ class TestInjectTenantFilter:
         mapper.class_ = EntityWithoutOrg
         state = _make_execute_state(
             is_select=False,
-            all_mapper_classes=[mapper],
+            all_mappers=[mapper],
         )
         state.is_delete = True
 
@@ -217,13 +232,68 @@ class TestInjectTenantFilter:
         assert not caplog.records
 
     def test_statement_without_column_descriptions_and_no_mappers_is_untouched(self) -> None:
-        state = _make_execute_state(all_mapper_classes=[])
+        state = _make_execute_state(all_mappers=[])
         statement = MagicMock(spec=object)
         state.statement = statement
 
         _inject_tenant_filter(state)
 
         assert state.statement is statement
+
+
+class TestInjectFromMapperClasses:
+    """Direct contract tests for the UPDATE/DELETE arm helper.
+
+    The listener swallows this helper's boolean (it only re-assigns the statement
+    when it is True, and an unchanged statement re-assigned is invisible), so the
+    listener-level tests above cannot observe the returned flag. Pin it directly:
+    the ``(stmt, injected)`` return is the contract the listener branches on.
+    """
+
+    def test_empty_mapper_list_returns_false(self) -> None:
+        state = _make_execute_state(is_select=False, all_mappers=[])
+        state.is_update = True
+        statement = state.statement
+
+        result_stmt, injected = _inject_from_mapper_classes(statement, state, _ORG_ID)
+
+        assert result_stmt is statement
+        assert injected is False
+
+    def test_truthy_but_empty_mapper_iterable_returns_bool_false(self) -> None:
+        # A truthy iterable that yields nothing skips the ``if not mappers``
+        # guard and reaches ``return stmt, injected`` with the untouched
+        # accumulator. That value must stay the bool False (the declared return
+        # is ``tuple[Any, bool]``), never None or True.
+        state = _make_execute_state(is_select=False, all_mappers=_TruthyEmptyMappers())
+        state.is_update = True
+
+        _result_stmt, injected = _inject_from_mapper_classes(state.statement, state, _ORG_ID)
+
+        assert injected is False
+
+    def test_mappers_without_org_column_return_false(self) -> None:
+        mapper = MagicMock()
+        mapper.class_ = EntityWithoutOrg
+        state = _make_execute_state(is_select=False, all_mappers=[mapper])
+        state.is_delete = True
+
+        _result_stmt, injected = _inject_from_mapper_classes(state.statement, state, _ORG_ID)
+
+        assert injected is False
+
+    def test_mapper_with_org_column_returns_true_and_scopes(self) -> None:
+        mapper = MagicMock()
+        mapper.class_ = EntityWithOrg
+        state = _make_execute_state(is_select=False, all_mappers=[mapper])
+        state.is_update = True
+        original_where = state.statement.where
+
+        result_stmt, injected = _inject_from_mapper_classes(state.statement, state, _ORG_ID)
+
+        assert injected is True
+        original_where.assert_called_once()
+        assert result_stmt is original_where.return_value
 
 
 class TestSetRlsUserContextMultiBackend:

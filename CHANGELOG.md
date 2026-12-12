@@ -28,6 +28,40 @@ and this project adheres to
      file did not exist before then, and no historical entries are
      backfilled. -->
 
+## [0.4.9] — 2026-12-11
+
+### Breaking Changes
+- [#4123](https://github.com/farnalabs/farna-control/pull/4123) — feat(FAR-3082): require the Helm first admin from a Secret
+
+### Features
+- [#4125](https://github.com/farnalabs/farna-control/pull/4125) — feat(FAR-3085): enable first-run setup in the Windows bundle
+- [#4126](https://github.com/farnalabs/farna-control/pull/4126) — feat(FAR-3084): enable first-run setup in the Linux bundle and CLI launcher
+- [#4143](https://github.com/farnalabs/farna-control/pull/4143) — feat(FAR-2833): publish the installer entry point from the Helm and default nginx configs
+- [#4124](https://github.com/farnalabs/farna-control/pull/4124) — feat(FAR-3083): enable first-run setup in the macOS bundle
+- [#4122](https://github.com/farnalabs/farna-control/pull/4122) — feat(FAR-3081): enable browser first-run setup in the Compose release
+- [#4120](https://github.com/farnalabs/farna-control/pull/4120) — feat(FAR-3080): add first-run setup flag and private-client gate
+- [#4119](https://github.com/farnalabs/farna-control/pull/4119) — feat(FAR-3079): add users grant-system-admin recovery command
+- [#4118](https://github.com/farnalabs/farna-control/pull/4118) — docs(FAR-3111): homebrew cask install channel and product map
+
+### Fixes
+- [#4161](https://github.com/farnalabs/farna-control/pull/4161) — fix(FAR-3147): publish /install.sh from the production frontend ingress
+- [#4160](https://github.com/farnalabs/farna-control/pull/4160) — fix(FAR-3156): make the app importable on Windows again
+- [#4150](https://github.com/farnalabs/farna-control/pull/4150) — fix(FAR-3145): validate the agent template id as a UUID before submit
+- [#4141](https://github.com/farnalabs/farna-control/pull/4141) — fix(FAR-2813): strict UNCHECKED semantics on evidence verify paths
+- [#4139](https://github.com/farnalabs/farna-control/pull/4139) — fix(FAR-3097): source the system-admin claim from the live account at every mint
+- [#4140](https://github.com/farnalabs/farna-control/pull/4140) — fix(FAR-3053): reject a sandbox node's snapshot-introduced command conflict on save
+- [#4133](https://github.com/farnalabs/farna-control/pull/4133) — fix(FAR-3055): gate editor team-list fetch on the identity entitlement
+- [#4149](https://github.com/farnalabs/farna-control/pull/4149) — fix(FAR-3115): tie a spawned worker's lifetime to its supervisor
+- [#4131](https://github.com/farnalabs/farna-control/pull/4131) — fix(FAR-3054): answer unmatched /api paths with the JSON 404, never the SPA shell
+- [#4137](https://github.com/farnalabs/farna-control/pull/4137) — fix(FAR-3115): reap the late-binding system worker at upgrade teardown
+- [#4130](https://github.com/farnalabs/farna-control/pull/4130) — fix(FAR-3056): reject a non-UUID agent template_id instead of silently nulling it
+- [#4121](https://github.com/farnalabs/farna-control/pull/4121) — fix(FAR-3094): preserve is_system_admin across token refresh
+- [#4132](https://github.com/farnalabs/farna-control/pull/4132) — fix(FAR-3115): prove the upgrade boot released the system worker before reporting success
+- [#4106](https://github.com/farnalabs/farna-control/pull/4106) — fix(FAR-3095): reap the old stack on stop and upgrade before the new one starts
+- [#4089](https://github.com/farnalabs/farna-control/pull/4089) — fix(FAR-348): make the first human account a system admin
+
+_Plus 41 internal changes and fixes._
+
 ## [0.4.8] — 2026-12-10
 
 ### Fixes

@@ -134,6 +134,11 @@
       "note": "Weekly flyctl drift issue (Monday 06:00). Eight days so one skipped Monday is not an alert."
     },
     {
+      "workflow": "flake-report.yml",
+      "expected_max_silence_minutes": 11520,
+      "note": "Weekly retry-masked integration flake report (Monday 06:23). Also runs on workflow_dispatch; only a schedule or workflow_dispatch run counts as evidence. Eight days so one skipped Monday is not an alert."
+    },
+    {
       "workflow": "mutation-testing.yml",
       "expected_max_silence_minutes": 11520,
       "note": "Weekly mutation-testing sweep (Sunday 04:00). Eight days so one skipped run is not an alert."

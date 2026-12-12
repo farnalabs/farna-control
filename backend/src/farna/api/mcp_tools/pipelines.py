@@ -1569,6 +1569,29 @@ def _operation_scope_error(
     }
 
 
+class SandboxOverlayValidationError(Exception):
+    """A graph write the run snapshot would reject with SANDBOX_MISSING_COMMAND.
+
+    FAR-3144: raised INSIDE the graph-write transaction rather than returned, so
+    ``_session`` (``async with factory() as s, s.begin():``) ROLLS BACK. The
+    FAR-488a ``sync_agent_row_commands`` runs before this check and UPDATEs the
+    bound Agent row; a plain ``return`` from the ``async with`` block would COMMIT
+    that Agent-row mutation while the graph itself is refused (the same hazard the
+    bind path documents at FAR-2888 — one Agent row is bound by many pipelines).
+
+    ``_update_pipeline_graph_impl`` maps it to the same ``validation_failed``
+    envelope REST's save validation returns, matching the module's other typed
+    denials (``HitlReviewWeakeningDenied`` / ``GuardrailBindingStripDenied`` /
+    ``ManualNodeOutputSchemaError``), which are likewise raised deep in the
+    transaction and surfaced after it unwinds.
+    """
+
+    def __init__(self, detail: str, *, field: str = "nodes") -> None:
+        super().__init__(detail)
+        self.detail = detail
+        self.field = field
+
+
 async def _replace_pipeline_graph_txn(
     org_id: uuid.UUID,
     pid: uuid.UUID,
@@ -1718,6 +1741,30 @@ async def _replace_pipeline_graph_txn(
         from farna.core.agent_command_sync import sync_agent_row_commands
 
         await sync_agent_row_commands(s, org_id=org_id, nodes=nodes, pipeline_id=pid)
+        # FAR-3144: an MCP full-graph write must reject a graph whose first run
+        # would fail SANDBOX_MISSING_COMMAND because the run snapshot overlays
+        # the bound Agent's ``agent_commands`` onto the node (FAR-3053 parity).
+        # ``_validate_graph_update`` runs on the RAW body before this session
+        # exists, so it cannot apply that overlay; the check runs HERE, after
+        # the FAR-488a sync, so it evaluates the Agent state the snapshot will
+        # actually materialise (a cleared-to-``[]`` Agent that this write just
+        # repopulated from the node's own commands is already fixed). It routes
+        # through the SHARED validator helper rather than re-deriving the rule,
+        # and is deliberately NOT the full ``validate_definition`` (FAR-688: that
+        # would reject legacy graphs for unrelated pre-existing issues).
+        #
+        # A rejection RAISES (never returns) so this transaction ROLLS BACK. The
+        # sync above already UPDATE'd the bound Agent row, and ``_session``
+        # commits on a clean ``async with`` exit — a returned error would commit
+        # the Agent-row mutation while the graph write is refused (FAR-3144
+        # review MAJOR 1). ``_update_pipeline_graph_impl`` maps the exception to
+        # the ``validation_failed`` envelope after the rollback.
+        from farna.core.graph_validator import validate_sandbox_command_overlay
+
+        sandbox_overlay = await validate_sandbox_command_overlay({"nodes": nodes}, s)
+        if not sandbox_overlay.is_valid:
+            first_error = next(issue for issue in sandbox_overlay.issues if issue.severity == "error")
+            raise SandboxOverlayValidationError(first_error.message)
         # FAR-309 PR A review: the guardrail-binding strip guard runs in the
         # service layer (replace_pipeline_graph, under the row lock) — the
         # MCP surface inherits it via caller_type="mcp".
@@ -1849,6 +1896,15 @@ async def _update_pipeline_graph_impl(
         return {
             "error": "validation_failed",
             "detail": f"Graph validation failed: {exc}",
+        }
+    except SandboxOverlayValidationError as exc:
+        # FAR-3144: raised inside the transaction so the FAR-488a Agent-row sync
+        # rolls back with the refused graph write; surfaced here, after the
+        # unwind, as the same ``validation_failed`` envelope REST returns.
+        return {
+            "error": "validation_failed",
+            "field": exc.field,
+            "detail": exc.detail,
         }
     except SQLAlchemyError as exc:
         # FAR-1361: the bounded lock above turns a contended graph write into

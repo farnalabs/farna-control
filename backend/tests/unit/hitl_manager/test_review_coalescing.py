@@ -25,6 +25,8 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 from farna.core.hitl_manager.gate_coalescing import (
     _coalesce_lock_key,
     evaluate_gate_coalescing,
@@ -224,8 +226,13 @@ class TestEvaluateGateCoalescing:
         # The old gate was superseded (close-out + un-park) exactly as with a
         # condition_result-free payload.
         assert len(session_supersede.statements) == 4
-        # Each path audited once (reuse + supersede over the shared mock).
-        assert audit.await_count == 2
+        # One gate-coalesced audit on the reuse, then (on the supersede) the
+        # run-scoped evidence PLUS the gate-level superseded audit.
+        assert audit.await_count == 3
+        event_types = [c.kwargs["event_type"] for c in audit.await_args_list]
+        assert event_types.count("hitl.gate_coalesced") == 1
+        assert event_types.count("hitl.gate_decided") == 1
+        assert event_types.count("hitl.gate_superseded") == 1
 
     @patch("farna.core.hitl_manager.gate_coalescing.append_audit_event", new_callable=AsyncMock)
     async def test_changed_sha_supersedes_old_gate_and_raises_fresh(self, audit: AsyncMock) -> None:
@@ -249,7 +256,63 @@ class TestEvaluateGateCoalescing:
         assert "hitl_parked" in unpark_values
         assert "awaiting_human" in unpark_values
         assert str(OLD_RUN_ID) in unpark_values
-        audit.assert_awaited_once()
+        # Two appends: the run-scoped supersede evidence, then the fail-open
+        # gate-level audit.
+        assert audit.await_count == 2
+        assert audit.await_args_list[0].kwargs["event_type"] == "hitl.gate_decided"
+        assert audit.await_args_list[1].kwargs["event_type"] == "hitl.gate_superseded"
+
+    @patch("farna.core.hitl_manager.gate_coalescing.append_audit_event", new_callable=AsyncMock)
+    async def test_supersede_emits_run_scoped_supersede_evidence(self, audit: AsyncMock) -> None:
+        """FIX 1: the supersede decision lands in the OLD run's signed pack.
+
+        The close-out writes the decision directly on the claim row, bypassing
+        the decision path's evidence emitter, so this event is what makes the
+        supersede visible to the run's evidence pack.
+        """
+        old_claim = _open_claim()
+        old_claim.context_json = {"source_node_id": "review-node"}
+        old_claim.gate_config_json = {"label": "Publish approval"}
+        old_claim.revision = "sha-abc"
+        session = _CoalesceSession(
+            run_row=_run_row(_payload(), HASH_B),
+            candidates=[(old_claim, HASH_A, _payload())],
+        )
+        outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
+        assert outcome == "raise"
+
+        evidence_call = next(c for c in audit.await_args_list if c.kwargs["event_type"] == "hitl.gate_decided")
+        assert evidence_call.kwargs["resource_type"] == "run"
+        assert evidence_call.kwargs["resource_id"] == OLD_RUN_ID
+        payload = evidence_call.kwargs["payload_json"]
+        assert payload["pipeline_run_id"] == str(OLD_RUN_ID)
+        assert payload["review_id"] == GATE
+        assert payload["node_id"] == "review-node"
+        assert payload["gate_label"] == "Publish approval"
+        assert payload["decision"] == "rejected"
+        assert payload["outcome"] == "superseded"
+        assert payload["reason"] == "gate_superseded"
+        assert payload["output_modified"] is False
+        assert payload["revision"] == "sha-abc"
+        assert payload["actor_account_id"] is None
+        assert payload["actor_display_name"] is None
+        assert payload["decided_at"] is not None
+        assert payload["credential_class"] is None
+        assert payload["required_approvals"] == 1
+
+    @patch("farna.core.hitl_manager.gate_coalescing.append_audit_event", new_callable=AsyncMock)
+    async def test_supersede_evidence_failure_rolls_back_the_decision(self, audit: AsyncMock) -> None:
+        """FIX 1: the supersede evidence append fails CLOSED (raises)."""
+        audit.side_effect = RuntimeError("evidence append down")
+        session = _CoalesceSession(
+            run_row=_run_row(_payload(), HASH_B),
+            candidates=[(_open_claim(), HASH_A, _payload())],
+        )
+        with pytest.raises(RuntimeError, match="evidence append down"):
+            await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
+        # The run-scoped evidence is the FIRST append; the decision rides the
+        # same transaction, so the failure prevents the gate close-out standing.
+        assert audit.await_count == 1
 
     @patch("farna.core.hitl_manager.gate_coalescing.append_audit_event", new_callable=AsyncMock)
     async def test_supersede_race_with_claimer_skips(self, audit: AsyncMock) -> None:
@@ -483,7 +546,9 @@ class TestClaimedGateCoalescing:
         assert "hitl_parked" in unpark_values
         assert "awaiting_human" in unpark_values
         assert str(OLD_RUN_ID) in unpark_values
-        audit.assert_awaited_once()
+        assert audit.await_count == 2
+        assert audit.await_args_list[0].kwargs["event_type"] == "hitl.gate_decided"
+        assert audit.await_args_list[-1].kwargs["event_type"] == "hitl.gate_superseded"
         payload = audit.await_args.kwargs["payload_json"]
         assert payload["was_claimed"] is True
         assert payload["released_claimant"] == str(CLAIMANT_ID)

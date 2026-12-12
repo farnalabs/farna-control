@@ -116,12 +116,22 @@ WHERE id = '<admin-account-uuid>';
 > have already been issued. If the reset is part of a security incident, rotate
 > `SECRET_KEY` and restart services to invalidate all outstanding JWTs (see §3.1).
 
-### 2.5 Grant the System-Admin Flag (existing install with no system admin)
+### 2.5 First-Run Admin and the System-Admin Flag
 
-Farna Control makes the first human account on a new install a **system admin**
-(an instance-wide flag, independent of org role). Installs created before that
-change are not backfilled, so they can end up with no system admin at all. Use
-the supported CLI path to grant the flag to an existing human account:
+Farna Control makes the first human account on an installation the organisation
+`admin` **and** the instance-wide `is_system_admin` flag, whatever its email
+address. That holds whether the account is created through the browser first-run
+setup screen or seeded through `FARNA_CONTROL_USERS` / `farna-control users add`.
+A later human account keeps the legacy rule - the `admin` org role only for the
+literal `admin` address (or the seeder's built-in first-party admin address),
+otherwise `runner` - and is never automatically made a system admin. The demo
+account is excluded: it is created without the system-admin flag, and the
+recovery command below refuses it.
+
+**Existing installs are not backfilled.** An install created before this rule can
+end up with an org admin but no system admin at all: the first-human grant
+applies only to an account created after the change, and no boot-time migration
+promotes an existing account. Grant the flag explicitly:
 
 ```bash
 # Native single-install: resolves the bundled database from the launcher data dir.
