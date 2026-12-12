@@ -14,7 +14,7 @@ This page complements three others and does not replace them: [`architecture.md`
 
 Note that `covered`, `partial` and `gap` are a separate, derived product-map status (`status:` in each `docs/product-map/` entry, derived from behaviour bindings - see `docs/product-map/README.md`), not the same axis as the labels above. A subsystem can be STABLE (load-bearing) while its product-map entry still derives `partial`, because some ticked behaviours have no proving test yet. Where that is the case it is stated in the row, and `docs/product-map/unbound-behaviours.md` lists the unbound behaviours per entry.
 
-**Milestone** is the release stage a subsystem sits in or is targeted at. **Alpha** is the current pre-1.0 stage (0.x). **Beta** and **GA** are later. A subsystem whose full form ships at Beta but has a working preview today is shown as "EXPERIMENTAL (Beta preview)".
+**Milestone** is the release stage a subsystem sits in or is targeted at. **Alpha** is the current pre-1.0 stage (0.x). **Beta** and **v1** are later; **Later** is unscheduled. A subsystem whose full form ships at Beta but has a working preview today is shown as "EXPERIMENTAL (Beta preview)".
 
 ## Status map
 
@@ -35,7 +35,7 @@ Note that `covered`, `partial` and `gap` are a separate, derived product-map sta
 | Eval system | STABLE | Alpha | The post-node eval engine and its six eval types ship; `feat-evals` derives `partial` - its behaviours are ticked but 15 have no proving test yet (`docs/product-map/unbound-behaviours.md`; `backend/src/farna/core/eval_engine/`). Treat `model_judge` as a soft signal and `human_set` as the trustworthy correctness path (`docs/evals.md`). |
 | System maps | EXPERIMENTAL (Beta preview) | Beta | Bounded visual authoring of delivery system maps ships behind the default-off `system_maps` flag, and the UI is a developer-mode preview until Beta; `feat-system-maps` is `partial` and its entry states it ships at Beta (`docs/product-map/pipelines/system-maps.md`). |
 
-The legacy Lifecycle Maps feature is retained for internal Farnalabs dogfood only (`docs/product-map/pipelines/lifecycle-maps.md`); the system-maps design plan formally drops the deprecated `lifecycle_maps` tables at GA (`docs/system-maps.md`, section 9.4).
+The legacy Lifecycle Maps feature is retained for internal Farnalabs dogfood only (`docs/product-map/pipelines/lifecycle-maps.md`); the system-maps design plan formally drops the deprecated `lifecycle_maps` tables at v1 (`docs/system-maps.md`, section 9.4).
 
 ## Preview and exploratory surfaces
 
