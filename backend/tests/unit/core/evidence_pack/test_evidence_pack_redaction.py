@@ -32,7 +32,7 @@ from farna.core.evidence_pack import (
 )
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
 from farna.core.evidence_pack.verify import OUTCOME_TAMPERED
-from farna.core.evidence_redaction import REDACTED_SENTINEL
+from farna.core.evidence_redaction import REDACTED_SENTINEL, apply_redaction_with_extra_keys
 
 _ORG = "00000000-0000-0000-0000-0000000000c1"
 _RUN_ID = "00000000-0000-0000-0000-0000000000c2"
@@ -165,6 +165,13 @@ def test_build_redaction_descriptor_has_the_exact_shape() -> None:
 
 def test_structural_redacted_keys_are_the_named_extras() -> None:
     assert {"actor_display_name", "error_detail", "delivered_pr_urls"} == PACK_STRUCTURAL_REDACTED_KEYS
+
+
+def test_apply_redaction_with_extra_keys_empty_set_is_a_noop() -> None:
+    """An empty combined key set returns the value unchanged (never mutated)."""
+    value = {"raw_output": _SECRET}
+
+    assert apply_redaction_with_extra_keys(value, frozenset(), frozenset()) is value
 
 
 class TestManifestDescriptor:
