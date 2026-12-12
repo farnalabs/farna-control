@@ -76,6 +76,19 @@ def test_diff_gate_is_triggered_by_the_paths_it_claims_to_cover():
         assert needed in pull_request, f"{needed} is missing from the pull_request path filter"
 
 
+def test_diff_gate_diffs_the_pr_head_against_its_base_not_the_merge_commit():
+    """The gate diffs ``git diff base.sha`` against the working tree, so the tree
+    must be the PR head. The default ``refs/pull/N/merge`` checkout merges the
+    CURRENT base branch into head; diffing that merge against the fork-point
+    ``pull_request.base.sha`` spans every change main gained since the fork, so
+    the gate measures unrelated in-surface code and can exhaust its budget
+    (observed on PR #4184: main landed graph_validator + rls changes and the
+    diff gate timed out on code the PR never touched)."""
+    job = _job_block(_workflow_text(DIFF_WORKFLOW), "mutation-diff")
+
+    assert "ref: ${{ github.event.pull_request.head.sha }}" in job
+
+
 def test_weekly_job_runs_kill_rate_over_exactly_the_scored_modules():
     text = _workflow_text(WEEKLY_WORKFLOW)
 
