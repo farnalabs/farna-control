@@ -1226,15 +1226,24 @@ _SENSITIVE_KEY_PATTERNS: frozenset[str] = frozenset(
 
 
 def is_sensitive_key(key: str) -> bool:
-    """Local twin of api.middleware.sensitive_mask.is_sensitive_key."""
+    """Local twin of api.middleware.sensitive_mask.is_sensitive_key.
+
+    Mirrors BOTH tiers of the canonical classifier: the exact credential-field
+    names the connector registry declares (:data:`SENSITIVE_CREDENTIAL_FIELD_NAMES`,
+    FAR-3207) and the substring pattern set. Keeping the twin in lockstep is what
+    stops the desired/current graph hash from swinging when a masked env key is
+    classified on one side only.
+    """
     key_lower = key.lower().replace("-", "_").replace(" ", "_")
+    if key_lower in SENSITIVE_CREDENTIAL_FIELD_NAMES:
+        return True
     return any(pattern in key_lower for pattern in _SENSITIVE_KEY_PATTERNS)
 
 
 # FAR-1232: the graph env tier classifies env keys through the same
 # middleware classifier (server side of the parity); the CLI re-export keeps
 # the twin surface explicit the way ``is_sensitive_key`` does.
-from farna.core.secret_patterns import is_sensitive_env_key  # noqa: E402
+from farna.core.secret_patterns import SENSITIVE_CREDENTIAL_FIELD_NAMES, is_sensitive_env_key  # noqa: E402
 
 # ─── System Maps (FAR-2288) ───
 
