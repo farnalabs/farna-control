@@ -3,8 +3,8 @@
 #
 # This file is NOT imported by the app or the test suite; it exists only for the
 # semgrep rule test runner, which reads the expected-finding / no-finding
-# annotation markers (ruleid / ok) on each case. Three route modules
-# (admin.py, api_keys.py, service_accounts.py) carry a grandfathered
+# annotation markers (ruleid / ok) on each case. Two route modules
+# (admin.py, service_accounts.py) carry a grandfathered
 # `_require_admin` helper and are excluded by path in the rule; any OTHER module
 # defining the helper is a new, unratified admin gate - exactly the regression
 # this ratchet exists to catch, and exactly what these ruleid cases pin.

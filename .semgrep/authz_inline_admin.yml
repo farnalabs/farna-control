@@ -3,7 +3,7 @@
 # Axis-1 authorisation (who may call an operation) has ONE chokepoint:
 # `require_permission(...)` in api/dependencies.py, which resolves the
 # permission key against the registry in auth/permissions.py and applies the
-# central admin floor. Three route modules still carry a local
+# central admin floor. Two route modules still carry a local
 # `_require_admin(...)` helper that duplicates that floor, plus raw
 # `org_role == "admin"` compares in admin.py. Those sites are documented
 # residual and are retired incrementally; this rule exists so no NEW one is
@@ -39,7 +39,7 @@ rules:
       dependency in api/dependencies.py, or add the operation's permission to
       the registry in auth/permissions.py - authorisation intent is declared
       once, by the registry, never re-implemented per route module. The
-      grandfathered route files (admin.py, api_keys.py, service_accounts.py)
+      grandfathered route files (admin.py, service_accounts.py)
       are excluded and are being retired incrementally; any other module
       defining this helper is a new, unratified gate.
     languages: [python]
@@ -53,10 +53,9 @@ rules:
       include:
         - "**/backend/src/farna/api/**"
       exclude:
-        # Grandfathered: the three route modules whose inline admin helper
+        # Grandfathered: the two route modules whose inline admin helper
         # predates the require_permission chokepoint. Removing a module from
         # this list is the "retired" signal - it may only happen when that
         # module's inline helper is gone.
         - "**/backend/src/farna/api/routes/admin.py"
-        - "**/backend/src/farna/api/routes/api_keys.py"
         - "**/backend/src/farna/api/routes/service_accounts.py"
