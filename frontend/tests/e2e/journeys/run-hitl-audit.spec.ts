@@ -136,7 +136,27 @@ test.describe('Real-stack journeys: run parks at HITL and completes on approval'
       await page.getByTestId('hitl-gate-claim').click()
       await expect(page.getByTestId('hitl-gate-approve')).toBeVisible({ timeout: 15_000 })
       await page.getByTestId('hitl-gate-notes').fill('E2E journey approval')
+
+      // Observable effect: the decision is hoisted as success feedback (FAR-631)
+      // the moment the approve SUCCEEDS. Assert it here, at the point the
+      // product emits it — NOT after the completion wait below. The hoisted
+      // toast auto-dismisses after 5 s (RunDetailView.hoistHitlMessage), while
+      // the run can take far longer than that to reach `complete` on staging
+      // (observed: the approve POST returns 2xx in well under a second, then
+      // the run resumes and completes ~50 s later). Asserting the toast after
+      // the wait therefore races the dismiss timer and flakes on any run that
+      // completes slower than the timer. A transient approve failure is the one
+      // case where the toast is correctly never emitted; the recovery loop
+      // below then carries the run to completion, so only assert the toast when
+      // the UI approve request itself succeeded.
+      const approveResponse = page.waitForResponse(
+        (r) => r.url().includes('/hitl/') && r.url().endsWith('/approve'),
+        { timeout: 30_000 },
+      )
       await page.getByTestId('hitl-gate-approve').click()
+      if ((await approveResponse).ok()) {
+        await expect(page.getByTestId('run-detail-hitl-message')).toBeVisible({ timeout: 5_000 })
+      }
 
       // The run must really resume and complete on the backend. A GENUINE
       // transient failure of the approve request (an explicit 502/503/504 from
@@ -178,9 +198,6 @@ test.describe('Real-stack journeys: run parks at HITL and completes on approval'
             `${outcome.lastError}`,
         )
       }
-
-      // Observable effect: the decision is hoisted as success feedback...
-      await expect(page.getByTestId('run-detail-hitl-message')).toBeVisible({ timeout: 15_000 })
 
       // The completed run is listed on /runs with its pipeline name.
       await page.goto('/runs')
