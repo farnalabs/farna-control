@@ -120,4 +120,7 @@ async def test_dispatcher_reconcile_delegates_to_the_system_factory(
         await ch.dispatcher_reconcile()
 
     assert set_stats.called
-    assert redis_client.set.await_count == 1
+    # Two Redis writes now: the FAR-3149 single-flight lease acquire, then the
+    # failure-heartbeat stats persist. Before the lease there was only the stats
+    # write, hence the old expectation of one.
+    assert redis_client.set.await_count == 2

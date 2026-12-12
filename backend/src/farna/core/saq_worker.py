@@ -2371,15 +2371,17 @@ def _runs_queue_name() -> str:
 
 
 def _system_queue_name() -> str:
-    """System worker queue — derived from the runs queue.
+    """System worker queue — single-sourced from ``takeover_redispatch``.
 
     Matches ``health._configured_queues`` (``runs_queue.replace("runs",
     "system")``) so the readiness gate checks the queues the workers actually
-    listen on. Falls back to ``"system"`` for a runs queue name without
-    ``"runs"``.
+    listen on. ``takeover_redispatch`` enqueues the reconcile nudge onto this
+    same queue, so the derivation lives there and is imported here rather than
+    duplicated.
     """
-    runs_queue = get_settings().saq_runs_queue
-    return runs_queue.replace("runs", "system") if "runs" in runs_queue else "system"
+    from farna.core.takeover_redispatch import system_queue_name
+
+    return system_queue_name(get_settings().saq_runs_queue)
 
 
 def _base_worker_settings(queue_name: str, functions: list[Any]) -> dict[str, Any]:
@@ -3214,9 +3216,42 @@ def _assert_system_auth_configured() -> None:
         raise RuntimeError("Refusing to boot SAQ system worker: SAQ_AUTH_USERNAME must be set (fail-closed web UI auth).")
 
 
+async def _startup_takeover_nudge_hook(_ctx: dict[str, Any]) -> None:
+    """SAQ ``startup`` hook (runs worker only, FAR-3149).
+
+    A ``runs`` worker has just started — a takeover from a previous worker that
+    died without handing back, or any restart. Any run the previous worker left
+    ``pending`` with no SAQ job is recovered only by the 60s
+    ``dispatcher_reconcile`` cron, so the new worker nudges that SAME job
+    immediately instead of waiting out a full cadence. The nudge is
+    best-effort and never raises (the cron remains the backstop).
+
+    Runs BEFORE the worker's dequeue slots start (SAQ awaits ``startup`` before
+    spawning ``_process`` tasks), so a run the nudge re-enqueues is claimed by
+    this same worker as soon as it begins polling.
+    """
+    from farna.core.takeover_redispatch import nudge_dispatcher_reconcile
+
+    await nudge_dispatcher_reconcile(source="runs-worker-start")
+
+
+def _runs_worker_settings(queue_name: str) -> dict[str, Any]:
+    """Common WorkerSettings for a ``runs`` worker, including the takeover nudge.
+
+    The base hook (event bus) plus the FAR-3149 takeover nudge: both are
+    ``startup`` callbacks, and SAQ accepts one-or-many. Deliberately NOT on the
+    system worker — the system worker owns the reconcile cron itself, so a nudge
+    there would only duplicate a tick it is about to run.
+    """
+    return {
+        **_base_worker_settings(queue_name, _runs_functions()),
+        "startup": [_startup_event_bus_hook, _startup_takeover_nudge_hook],
+    }
+
+
 def runs_settings() -> dict[str, Any]:
     """WorkerSettings for the ``runs`` worker (no web UI)."""
-    return _base_worker_settings(_runs_queue_name(), _runs_functions())
+    return _runs_worker_settings(_runs_queue_name())
 
 
 def system_settings() -> dict[str, Any]:
@@ -3227,7 +3262,7 @@ def system_settings() -> dict[str, Any]:
 
 def staging_runs_settings() -> dict[str, Any]:
     """Staging ``runs`` worker — queue derives from ``SAQ_RUNS_QUEUE=staging-runs``."""
-    return _base_worker_settings(_runs_queue_name(), _runs_functions())
+    return _runs_worker_settings(_runs_queue_name())
 
 
 def staging_system_settings() -> dict[str, Any]:
