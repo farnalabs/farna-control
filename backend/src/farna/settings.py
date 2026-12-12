@@ -326,6 +326,17 @@ class Settings(BaseSettings):
     # Empty (default) falls back to "modulo". Never a credential.
     evidence_exporter_identity: str = Field("", validation_alias="FARNA_CONTROL_EVIDENCE_EXPORTER_IDENTITY")
 
+    # Version-notification update check (FAR-3137). DEFAULT OFF: when disabled
+    # the instance makes zero outbound requests. When enabled it is a plain GET
+    # of ``update_check_feed_url`` with no instance identifier, version or
+    # payload - an operator can point it at an internal mirror. The admin
+    # surface can override these (system_config ``update_check.config``).
+    update_check_enabled: bool = Field(False, validation_alias="FARNA_CONTROL_UPDATE_CHECK_ENABLED")
+    update_check_feed_url: str = Field("", validation_alias="FARNA_CONTROL_UPDATE_CHECK_FEED_URL")
+    # Minimum spacing a periodic runner would honour; at most one check per
+    # interval. There is deliberately NO boot-time or scheduled check wired yet.
+    update_check_interval_seconds: int = Field(default=86400, ge=3600, validation_alias="FARNA_CONTROL_UPDATE_CHECK_INTERVAL_SECONDS")
+
     # Stripe billing — purchase fulfilment webhook (FAR-178). Empty defaults
     # keep the app bootable without Stripe configured; when both keys are set,
     # ``stripe_enabled`` is True and the /api/v1/webhooks/stripe webhook is

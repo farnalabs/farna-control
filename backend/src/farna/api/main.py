@@ -73,6 +73,7 @@ from farna.api.routes.admin_system_audit import router as admin_system_audit_rou
 from farna.api.routes.admin_system_config import router as admin_system_config_router
 from farna.api.routes.admin_tiers import router as admin_tiers_router
 from farna.api.routes.admin_triggers import router as admin_triggers_router
+from farna.api.routes.admin_update_check import router as admin_update_check_router
 from farna.api.routes.agents import router as agents_router
 from farna.api.routes.air_gap import router as air_gap_router
 from farna.api.routes.analytics import router as analytics_router
@@ -1498,6 +1499,7 @@ app.include_router(admin_monitor_config_router)
 app.include_router(admin_rotation_router)
 app.include_router(admin_evidence_retention_router)
 app.include_router(admin_run_retention_router)
+app.include_router(admin_update_check_router)
 app.include_router(in_app_notifications_router)
 app.include_router(notifications_router)
 app.include_router(sensitive_router)

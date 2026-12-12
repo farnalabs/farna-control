@@ -87,12 +87,32 @@ if TYPE_CHECKING:
 MANIFEST_NAME = "RELEASE_MANIFEST.json"
 SIGNATURE_SUFFIX = ".sig"
 SIGNATURE_NAME = "RELEASE_MANIFEST.json.sig"
-# Schema v1: the manifest's ``generated_at`` field carries the SOURCE COMMIT SHA
-# the release was built from (the exact commit the publishing job checked out),
-# NOT a timestamp. Every published manifest has always carried a commit SHA, so
-# this is de facto the source-commit provenance field; do not reinterpret it as
-# a clock value or rename it under schema v1.
-MANIFEST_SCHEMA_VERSION = 1
+# Schema v2 (FAR-3137) adds the upgrade-facing fields (latest_version, channel,
+# minimum_upgrade_from, release_date, notes_url, advisories) on top of the v1
+# artifact manifest. This is the version newly built manifests carry; the parser
+# still accepts ``LEGACY_MANIFEST_SCHEMA_VERSION`` (v1) so an N-1 published
+# release verifies unchanged (the CLI and native installer must keep upgrading
+# from an older manifest).
+#
+# In BOTH schema versions the ``generated_at`` field carries the SOURCE COMMIT
+# SHA the release was built from (the exact commit the publishing job checked
+# out), NOT a timestamp. Every published manifest has always carried a commit
+# SHA, so this is de facto the source-commit provenance field; do not
+# reinterpret it as a clock value or rename it.
+MANIFEST_SCHEMA_VERSION = 2
+LEGACY_MANIFEST_SCHEMA_VERSION = 1
+_SUPPORTED_MANIFEST_SCHEMA_VERSIONS = frozenset({LEGACY_MANIFEST_SCHEMA_VERSION, MANIFEST_SCHEMA_VERSION})
+#: Required top-level keys a schema-v2 (upgrade-facing) manifest must carry.
+#: ``minimum_upgrade_from`` may be the empty string ("no declared floor"); the
+#: other upgrade fields must name a real value.
+_SCHEMA_V2_REQUIRED_FIELDS = (
+    "latest_version",
+    "channel",
+    "minimum_upgrade_from",
+    "release_date",
+    "notes_url",
+    "advisories",
+)
 _RELEASE = "modulo"
 
 # ---------------------------------------------------------------------------
@@ -159,20 +179,69 @@ class ManifestSecurityError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class Advisory:
+    """One security advisory carried by a schema-v2 release manifest."""
+
+    identifier: str
+    severity: str
+    fixed_in: str
+    summary: str
+    url: str
+
+
+@dataclass(frozen=True)
 class ReleaseManifest:
-    """One parsed + signature-verified release manifest."""
+    """One parsed + signature-verified release manifest.
+
+    The first six fields are schema-v1 (always present). The remaining fields
+    are schema-v2 upgrade metadata: they are ``None``/empty on a v1 manifest, and
+    populated (and shape-validated) on a v2 manifest.
+    """
 
     release: str
     platform: str
     generated_at: str
     components: dict[str, str]
     artifact_checksums: dict[str, tuple[str, str]]  # name -> (sha256, version)
+    schema_version: int = LEGACY_MANIFEST_SCHEMA_VERSION
+    latest_version: str | None = None
+    channel: str | None = None
+    minimum_upgrade_from: str | None = None
+    release_date: str | None = None
+    notes_url: str | None = None
+    advisories: tuple[Advisory, ...] = ()
 
     def checksum_for(self, artifact_name: str) -> str:
         entry = self.artifact_checksums.get(artifact_name)
         if entry is None:
             raise ManifestSecurityError(f"the manifest does not cover '{artifact_name}' — refusing an artifact it does not describe")
         return entry[0]
+
+
+def _require_non_empty_string(body: dict[str, Any], field: str) -> str:
+    value = body[field]
+    if not isinstance(value, str) or not value.strip():
+        raise ManifestSecurityError(f"manifest field '{field}' must be a non-empty string")
+    return value
+
+
+def _parse_advisories(raw: Any) -> tuple[Advisory, ...]:
+    """Validate the schema-v2 advisory list into immutable records."""
+    if not isinstance(raw, list):
+        raise ManifestSecurityError("manifest 'advisories' must be a list")
+    parsed: list[Advisory] = []
+    for entry in raw:
+        if not isinstance(entry, dict) or not {"identifier", "severity", "fixed_in", "summary", "url"} <= set(entry):
+            raise ManifestSecurityError("every advisory must be an object with identifier, severity, fixed_in, summary and url")
+        identifier = _require_non_empty_string(entry, "identifier")
+        severity = _require_non_empty_string(entry, "severity")
+        fixed_in = _require_non_empty_string(entry, "fixed_in")
+        summary = _require_non_empty_string(entry, "summary")
+        url = entry["url"]
+        if not isinstance(url, str):
+            raise ManifestSecurityError(f"advisory '{identifier}' url must be a string (may be empty)")
+        parsed.append(Advisory(identifier=identifier, severity=severity, fixed_in=fixed_in, summary=summary, url=url))
+    return tuple(parsed)
 
 
 def _digest_of(path: Path, chunk: int = 1024 * 1024) -> str:
@@ -194,8 +263,9 @@ def _parse_manifest_payload(payload: bytes) -> ReleaseManifest:
     missing = sorted(set(required) - set(body))
     if missing:
         raise ManifestSecurityError(f"release manifest is missing field(s): {', '.join(missing)}")
-    if body["manifest_version"] != MANIFEST_SCHEMA_VERSION:
-        raise ManifestSecurityError(f"unsupported manifest_version: {body['manifest_version']!r}")
+    schema_version = body["manifest_version"]
+    if schema_version not in _SUPPORTED_MANIFEST_SCHEMA_VERSIONS:
+        raise ManifestSecurityError(f"unsupported manifest_version: {schema_version!r}")
     components = body["components"]
     artifacts_raw = body["artifacts"]
     if not isinstance(components, dict) or not isinstance(artifacts_raw, list):
@@ -210,12 +280,32 @@ def _parse_manifest_payload(payload: bytes) -> ReleaseManifest:
         checksums[str(entry["name"])] = (sha.lower(), str(entry["version"]))
     if not checksums:
         raise ManifestSecurityError("the manifest covers zero artifacts — refusing it")
+
+    upgrade: dict[str, Any] = {}
+    if schema_version >= MANIFEST_SCHEMA_VERSION:
+        missing_v2 = sorted(set(_SCHEMA_V2_REQUIRED_FIELDS) - set(body))
+        if missing_v2:
+            raise ManifestSecurityError(f"schema-v{schema_version} manifest is missing upgrade field(s): {', '.join(missing_v2)}")
+        floor = body["minimum_upgrade_from"]
+        if not isinstance(floor, str):
+            raise ManifestSecurityError("manifest field 'minimum_upgrade_from' must be a string (may be empty)")
+        upgrade = {
+            "schema_version": schema_version,
+            "latest_version": _require_non_empty_string(body, "latest_version"),
+            "channel": _require_non_empty_string(body, "channel"),
+            "minimum_upgrade_from": floor,
+            "release_date": _require_non_empty_string(body, "release_date"),
+            "notes_url": _require_non_empty_string(body, "notes_url"),
+            "advisories": _parse_advisories(body["advisories"]),
+        }
+
     return ReleaseManifest(
         release=str(body["release"]),
         platform=str(body["platform"]),
         generated_at=str(body["generated_at"]),
         components={str(k): str(v) for k, v in components.items()},
         artifact_checksums=checksums,
+        **upgrade,
     )
 
 
@@ -329,22 +419,47 @@ def build_release_manifest(
     generated_at: str,
     components: dict[str, str],
     artifacts: list[dict[str, str]],
+    latest_version: str | None = None,
+    channel: str = "stable",
+    minimum_upgrade_from: str = "",
+    release_date: str = "",
+    notes_url: str = "",
+    advisories: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Assemble a canonical manifest body (CI calls it with exact args).
 
-    ``generated_at`` is the SOURCE COMMIT SHA the release was built from
-    (schema v1), not a timestamp: the publishing job passes the exact commit it
-    checked out, which makes the signed manifest the provenance record for that
-    build.
+    ``generated_at`` is the SOURCE COMMIT SHA the release was built from, not a
+    timestamp: the publishing job passes the exact commit it checked out, which
+    makes the signed manifest the provenance record for that build.
+
+    Supplying ``latest_version`` emits a schema-v2 (upgrade-facing) manifest,
+    which also carries ``channel``, ``minimum_upgrade_from``, ``release_date``,
+    ``notes_url`` and ``advisories``. Leaving it ``None`` emits a schema-v1
+    manifest unchanged, so an older caller keeps building exactly what it built
+    before (the parser accepts both versions).
     """
-    return {
-        "manifest_version": MANIFEST_SCHEMA_VERSION,
+    body: dict[str, Any] = {
         "release": release,
         "platform": platform,
         "generated_at": generated_at,
         "components": dict(components),
         "artifacts": list(artifacts),
     }
+    if latest_version is None:
+        body["manifest_version"] = LEGACY_MANIFEST_SCHEMA_VERSION
+        return body
+    body.update(
+        {
+            "manifest_version": MANIFEST_SCHEMA_VERSION,
+            "latest_version": latest_version,
+            "channel": channel,
+            "minimum_upgrade_from": minimum_upgrade_from,
+            "release_date": release_date,
+            "notes_url": notes_url,
+            "advisories": list(advisories or []),
+        }
+    )
+    return body
 
 
 def sign_release_manifest(manifest: dict[str, Any], *, key_id: str, private_key_hex: str) -> dict[str, str]:
@@ -431,6 +546,7 @@ def _verify_single_artifact(root: Path, manifest: ReleaseManifest, name: str) ->
 
 
 __all__ = [
+    "LEGACY_MANIFEST_SCHEMA_VERSION",
     "MANIFEST_NAME",
     "MANIFEST_SCHEMA_VERSION",
     "PROVISIONING_NOTE",
@@ -438,6 +554,7 @@ __all__ = [
     "SIGNATURE_SUFFIX",
     "_KEY_ID_CURRENT",
     "_KEY_ID_NEXT",
+    "Advisory",
     "ManifestSecurityError",
     "ReleaseManifest",
     "build_release_manifest",
