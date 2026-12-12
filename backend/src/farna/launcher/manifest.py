@@ -270,6 +270,24 @@ def _parse_manifest_payload(payload: bytes) -> ReleaseManifest:
     artifacts_raw = body["artifacts"]
     if not isinstance(components, dict) or not isinstance(artifacts_raw, list):
         raise ManifestSecurityError("manifest 'components' must be an object and 'artifacts' a list")
+    checksums = _parse_artifact_checksums(artifacts_raw)
+
+    upgrade: dict[str, Any] = {}
+    if schema_version >= MANIFEST_SCHEMA_VERSION:
+        upgrade = _parse_upgrade_fields(body, schema_version)
+
+    return ReleaseManifest(
+        release=str(body["release"]),
+        platform=str(body["platform"]),
+        generated_at=str(body["generated_at"]),
+        components={str(k): str(v) for k, v in components.items()},
+        artifact_checksums=checksums,
+        **upgrade,
+    )
+
+
+def _parse_artifact_checksums(artifacts_raw: list[Any]) -> dict[str, tuple[str, str]]:
+    """Map each artifact name to its ``(sha256, version)``; refuse an empty set."""
     checksums: dict[str, tuple[str, str]] = {}
     for entry in artifacts_raw:
         if not isinstance(entry, dict) or {"name", "sha256", "version"} - set(entry):
@@ -280,33 +298,26 @@ def _parse_manifest_payload(payload: bytes) -> ReleaseManifest:
         checksums[str(entry["name"])] = (sha.lower(), str(entry["version"]))
     if not checksums:
         raise ManifestSecurityError("the manifest covers zero artifacts — refusing it")
+    return checksums
 
-    upgrade: dict[str, Any] = {}
-    if schema_version >= MANIFEST_SCHEMA_VERSION:
-        missing_v2 = sorted(set(_SCHEMA_V2_REQUIRED_FIELDS) - set(body))
-        if missing_v2:
-            raise ManifestSecurityError(f"schema-v{schema_version} manifest is missing upgrade field(s): {', '.join(missing_v2)}")
-        floor = body["minimum_upgrade_from"]
-        if not isinstance(floor, str):
-            raise ManifestSecurityError("manifest field 'minimum_upgrade_from' must be a string (may be empty)")
-        upgrade = {
-            "schema_version": schema_version,
-            "latest_version": _require_non_empty_string(body, "latest_version"),
-            "channel": _require_non_empty_string(body, "channel"),
-            "minimum_upgrade_from": floor,
-            "release_date": _require_non_empty_string(body, "release_date"),
-            "notes_url": _require_non_empty_string(body, "notes_url"),
-            "advisories": _parse_advisories(body["advisories"]),
-        }
 
-    return ReleaseManifest(
-        release=str(body["release"]),
-        platform=str(body["platform"]),
-        generated_at=str(body["generated_at"]),
-        components={str(k): str(v) for k, v in components.items()},
-        artifact_checksums=checksums,
-        **upgrade,
-    )
+def _parse_upgrade_fields(body: dict[str, Any], schema_version: int) -> dict[str, Any]:
+    """Extract the schema-v2 upgrade fields, refusing a malformed floor."""
+    missing_v2 = sorted(set(_SCHEMA_V2_REQUIRED_FIELDS) - set(body))
+    if missing_v2:
+        raise ManifestSecurityError(f"schema-v{schema_version} manifest is missing upgrade field(s): {', '.join(missing_v2)}")
+    floor = body["minimum_upgrade_from"]
+    if not isinstance(floor, str):
+        raise ManifestSecurityError("manifest field 'minimum_upgrade_from' must be a string (may be empty)")
+    return {
+        "schema_version": schema_version,
+        "latest_version": _require_non_empty_string(body, "latest_version"),
+        "channel": _require_non_empty_string(body, "channel"),
+        "minimum_upgrade_from": floor,
+        "release_date": _require_non_empty_string(body, "release_date"),
+        "notes_url": _require_non_empty_string(body, "notes_url"),
+        "advisories": _parse_advisories(body["advisories"]),
+    }
 
 
 def verify_signature(

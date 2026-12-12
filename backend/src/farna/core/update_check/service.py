@@ -119,62 +119,27 @@ class UpdateCheckService:
         if not config.enabled:
             # DISABLED: latest is unknown. Do not surface a cached latest or an
             # up_to_date verdict, even if an earlier (now-off) check succeeded.
-            return UpdateCheckStatus(
+            return _base_status(
+                running_version=running_version,
+                config=config,
+                last_result=last_result,
                 enabled=False,
-                last_check_at=last_result.fetched_at if last_result is not None else None,
-                last_check_result=_result_state(last_result),
-                last_check_error=last_result.error if last_result is not None else None,
-                latest_version=None,
-                update_available=None,
                 state=STATUS_DISABLED,
                 message=MESSAGE_DISABLED,
-                running_version=running_version,
-                feed_url=config.feed_url,
-                interval_seconds=config.interval_seconds,
             )
         if last_result is None or not last_result.ok:
-            return UpdateCheckStatus(
+            return _base_status(
+                running_version=running_version,
+                config=config,
+                last_result=last_result,
                 enabled=True,
-                last_check_at=last_result.fetched_at if last_result is not None else None,
-                last_check_result=_result_state(last_result),
-                last_check_error=last_result.error if last_result is not None else None,
-                latest_version=None,
-                update_available=None,
                 state=STATUS_UNKNOWN,
                 message=MESSAGE_UNKNOWN,
-                running_version=running_version,
-                feed_url=config.feed_url,
-                interval_seconds=config.interval_seconds,
             )
 
         latest = last_result.latest_version
-        advisories = [
-            AdvisoryView(
-                identifier=str(item.get("identifier", "")),
-                severity=str(item.get("severity", "")),
-                fixed_in=str(item.get("fixed_in", "")),
-                summary=str(item.get("summary", "")),
-                url=str(item.get("url", "")),
-                affected=is_affected(running_version, str(item.get("fixed_in", ""))),
-            )
-            for item in last_result.advisories
-        ]
         relation = compare_versions(running_version, latest) if latest is not None else None
-        state: UpdateCheckState
-        update_available: bool | None
-        message: str
-        if latest is None or relation is None:
-            state = STATUS_UNKNOWN
-            update_available = None
-            message = MESSAGE_UNKNOWN
-        elif relation < 0:
-            state = STATUS_UPDATE_AVAILABLE
-            update_available = True
-            message = f"A newer version ({latest}) is available."
-        else:
-            state = STATUS_UP_TO_DATE
-            update_available = False
-            message = f"Running the latest known version ({latest})."
+        state, update_available, message = _classify_status(latest, relation)
         return UpdateCheckStatus(
             enabled=True,
             last_check_at=last_result.fetched_at,
@@ -188,7 +153,7 @@ class UpdateCheckService:
             minimum_upgrade_from=last_result.minimum_upgrade_from,
             release_date=last_result.release_date,
             notes_url=last_result.notes_url,
-            advisories=advisories,
+            advisories=_advisory_views(running_version, last_result.advisories),
             running_version=running_version,
             feed_url=config.feed_url,
             interval_seconds=config.interval_seconds,
@@ -301,6 +266,53 @@ def _result_state(last_result: PersistedCheckResult | None) -> Literal["ok", "fa
     if last_result is None:
         return "never"
     return "ok" if last_result.ok else "failed"
+
+
+def _base_status(
+    *,
+    running_version: str,
+    config: UpdateCheckConfig,
+    last_result: PersistedCheckResult | None,
+    enabled: bool,
+    state: UpdateCheckState,
+    message: str,
+) -> UpdateCheckStatus:
+    """A status whose latest version is unknown (disabled, or never verified)."""
+    return UpdateCheckStatus(
+        enabled=enabled,
+        last_check_at=last_result.fetched_at if last_result is not None else None,
+        last_check_result=_result_state(last_result),
+        last_check_error=last_result.error if last_result is not None else None,
+        latest_version=None,
+        update_available=None,
+        state=state,
+        message=message,
+        running_version=running_version,
+        feed_url=config.feed_url,
+        interval_seconds=config.interval_seconds,
+    )
+
+
+def _advisory_views(running_version: str, advisories: list[dict[str, str]]) -> list[AdvisoryView]:
+    return [
+        AdvisoryView(
+            identifier=str(item.get("identifier", "")),
+            severity=str(item.get("severity", "")),
+            fixed_in=str(item.get("fixed_in", "")),
+            summary=str(item.get("summary", "")),
+            url=str(item.get("url", "")),
+            affected=is_affected(running_version, str(item.get("fixed_in", ""))),
+        )
+        for item in advisories
+    ]
+
+
+def _classify_status(latest: str | None, relation: int | None) -> tuple[UpdateCheckState, bool | None, str]:
+    if latest is None or relation is None:
+        return STATUS_UNKNOWN, None, MESSAGE_UNKNOWN
+    if relation < 0:
+        return STATUS_UPDATE_AVAILABLE, True, f"A newer version ({latest}) is available."
+    return STATUS_UP_TO_DATE, False, f"Running the latest known version ({latest})."
 
 
 def _result_from_manifest(manifest: ReleaseManifest, *, fetched_at: str, source: Literal["feed", "file"]) -> PersistedCheckResult:

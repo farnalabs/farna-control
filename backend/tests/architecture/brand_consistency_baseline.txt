@@ -759,6 +759,7 @@ docs/support.md	14
 docs/system-requirements.md	5
 docs/troubleshooting.md	7
 docs/upgrade-process.md	7
+docs/version-notification.md	1
 fly.toml	17
 frontend/Dockerfile.mutation	2
 frontend/src/__tests__/AdminAuditView.spec.ts	1

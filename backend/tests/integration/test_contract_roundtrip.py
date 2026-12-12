@@ -737,6 +737,37 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "post",
         "operation_id": "submit_manual_output_api_v1_runs__run_id__manual__review_id__submit_post",
     },
+    {
+        # FAR-3137 added the opt-in version-notification admin surface. Every
+        # route is system-admin gated and reads/writes persisted ``system_config``
+        # plus optionally fetches/verifies a signed manifest over the network, so
+        # a live call needs seeded config and a running service. The wire shape
+        # of the shared ``UpdateCheckStatusPayload`` is pinned deterministically
+        # against ``SAMPLE_PAYLOADS`` instead.
+        "path": "/api/v1/admin/update-check",
+        "method": "get",
+        "operation_id": "get_update_check_status_api_v1_admin_update_check_get",
+    },
+    {
+        # Same FAR-3137 surface; PUT config writes then reads the status payload.
+        "path": "/api/v1/admin/update-check/config",
+        "method": "put",
+        "operation_id": "set_update_check_config_api_v1_admin_update_check_config_put",
+    },
+    {
+        # Same FAR-3137 surface; POST run fetches+verifies a feed (network) and
+        # returns the status payload.
+        "path": "/api/v1/admin/update-check/run",
+        "method": "post",
+        "operation_id": "run_update_check_api_v1_admin_update_check_run_post",
+    },
+    {
+        # Same FAR-3137 surface; POST import verifies a multipart manifest+signature
+        # upload and returns the status payload.
+        "path": "/api/v1/admin/update-check/import",
+        "method": "post",
+        "operation_id": "import_update_check_manifest_api_v1_admin_update_check_import_post",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -777,7 +808,31 @@ ALL_SAMPLED_ROUTES: tuple[dict[str, str], ...] = SAMPLED_ROUTES + CONTRACT_SAMPL
 #: A representative, well-formed payload per sampled route. Shared by the
 #: OpenAPI check and the generated-frontend-type check so both contracts are
 #: exercised with the same deterministic shape (no database needed).
+#:
+#: The four FAR-3137 update-check routes all answer with the same
+#: ``UpdateCheckStatusPayload``; the disabled-and-never-run shape carries every
+#: required key (null latest/update_available, empty advisories) so both the
+#: OpenAPI and generated-frontend-type checks validate the full wire shape.
+_UPDATE_CHECK_STATUS_SAMPLE: dict[str, Any] = {
+    "running_version": "1.0.0",
+    "enabled": False,
+    "feed_url": "",
+    "interval_seconds": 86400,
+    "last_check_at": None,
+    "last_check_result": "never",
+    "last_check_error": None,
+    "latest_version": None,
+    "update_available": None,
+    "state": "disabled",
+    "message": "Update check disabled, latest unknown",
+    "advisories": [],
+}
+
 SAMPLE_PAYLOADS: dict[str, Any] = {
+    "/api/v1/admin/update-check": _UPDATE_CHECK_STATUS_SAMPLE,
+    "/api/v1/admin/update-check/config": _UPDATE_CHECK_STATUS_SAMPLE,
+    "/api/v1/admin/update-check/run": _UPDATE_CHECK_STATUS_SAMPLE,
+    "/api/v1/admin/update-check/import": _UPDATE_CHECK_STATUS_SAMPLE,
     # FAR-3072 ``issue_license`` returns the signed key plus its derived claims;
     # a contract-only sample carries every required ``LicenseIssueResponse`` key.
     "/api/v1/admin/license/issue": {
