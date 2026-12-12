@@ -299,8 +299,8 @@ def test_the_fuzz_target_is_the_local_stack() -> None:
     assert 'docker compose -f docker-compose.prod.yml exec -T "$APP_SERVICE"' in script
     assert '"http://127.0.0.1:8000/openapi.json"' in script
     # FAR-2849: the unfiltered document is kept as evidence, but only the
-    # proxied-path filtered document is ever fuzzed - a /scim path falls
-    # through to the SPA, so scoring it is not an auth result at all.
+    # proxied-path filtered document is ever fuzzed - a non-proxied path (e.g.
+    # the SPA fallback) is not an auth result at all.
     assert '> "$evidence_dir/schemathesis/openapi.json"' in script
     assert '"$evidence_dir/schemathesis/openapi-proxied.json"' in script
     assert 'schemathesis run "$evidence_dir/schemathesis/openapi-proxied.json"' in script
@@ -618,9 +618,12 @@ def test_the_schema_filter_excludes_non_proxied_paths(tmp_path: Path) -> None:
         "/.well-known/oauth-authorization-server",
         "/mcp/tools",
         "/healthz/ready",
+        "/scim/v2/Groups",
     }
-    # The SPA fallback and the unproxied SCIM surface must never be fuzzed.
-    assert "/scim/v2/Groups" not in kept
+    # /scim is a shipped proxied prefix now that every front door routes it, so
+    # its paths stay in the fuzzed surface. Only the SPA fallback is non-proxied
+    # and must never be fuzzed.
+    assert "/scim/v2/Groups" in kept
     assert "/dashboard" not in kept
     assert "non-proxied path(s)" in output
 
@@ -628,7 +631,7 @@ def test_the_schema_filter_excludes_non_proxied_paths(tmp_path: Path) -> None:
 def test_the_schema_filter_rejects_an_openapi_without_proxied_paths(tmp_path: Path) -> None:
     # Only SPA-fallback paths: fuzzing them would score the fallback, so the
     # filter must refuse rather than quietly produce an empty schema.
-    document = _openapi_with({"/scim/v2/Groups": _get_operation(), "/dashboard": _get_operation()})
+    document = _openapi_with({"/dashboard": _get_operation(), "/pipelines": _get_operation()})
 
     return_code, filtered, output = _run_schema_filter(document, tmp_path)
 
@@ -689,15 +692,15 @@ def test_a_withdrawn_share_capped_allowance_fails_the_leg() -> None:
 
 
 def test_non_proxied_paths_cannot_produce_an_auth_result(tmp_path: Path) -> None:
-    # The filter is the mechanism: a /scim path is dropped BEFORE any check runs,
-    # so no check - auth or otherwise - can classify it. Proven by executing the
-    # shipped filter, not by reading its text.
-    document = _openapi_with({"/api/v1/auth/login": _get_operation(), "/scim/v2/Groups": _get_operation()})
+    # The filter is the mechanism: a non-proxied SPA path is dropped BEFORE any
+    # check runs, so no check - auth or otherwise - can classify it. Proven by
+    # executing the shipped filter, not by reading its text.
+    document = _openapi_with({"/api/v1/auth/login": _get_operation(), "/dashboard": _get_operation()})
 
     _, filtered, _ = _run_schema_filter(document, tmp_path)
 
     assert filtered is not None
-    assert "/scim/v2/Groups" not in filtered["paths"]
+    assert "/dashboard" not in filtered["paths"]
     assert "/api/v1/auth/login" in filtered["paths"]
 
 

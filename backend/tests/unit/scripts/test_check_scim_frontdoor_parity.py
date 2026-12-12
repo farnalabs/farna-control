@@ -285,6 +285,38 @@ def test_unregistered_front_door_is_reported(tmp_path: Path) -> None:
     assert any("unregistered nginx front door" in problem for problem in problems), problems
 
 
+def test_yml_front_door_is_discovered(tmp_path: Path) -> None:
+    """A `.yml` file embedding a `server { ... proxy_pass ... }` is a front door."""
+    door = _door("nginx-default")
+    real_text = (REPO_ROOT / door.path).read_text(encoding="utf-8")
+
+    front_door = tmp_path / "deploy" / "nginx" / "front-door.yml"
+    front_door.parent.mkdir(parents=True, exist_ok=True)
+    front_door.write_text(real_text, encoding="utf-8")
+
+    discovered_nginx, _ = _module.discover_front_doors(tmp_path)
+    assert "deploy/nginx/front-door.yml" in discovered_nginx
+
+    problems = _module.check_front_doors(tmp_path, front_doors=())
+    assert any("unregistered nginx front door 'deploy/nginx/front-door.yml'" in problem for problem in problems), problems
+
+
+def test_caddyfile_variant_is_discovered_as_caddy(tmp_path: Path) -> None:
+    """A `Caddyfile*` variant (not only the bare `Caddyfile`) is a Caddy door."""
+    door = _door("caddy")
+    real_text = (REPO_ROOT / door.path).read_text(encoding="utf-8")
+
+    variant = tmp_path / "deploy" / "caddy" / "Caddyfile.prod"
+    variant.parent.mkdir(parents=True, exist_ok=True)
+    variant.write_text(real_text, encoding="utf-8")
+
+    _, discovered_caddy = _module.discover_front_doors(tmp_path)
+    assert "deploy/caddy/Caddyfile.prod" in discovered_caddy
+
+    problems = _module.check_front_doors(tmp_path, front_doors=())
+    assert any("unregistered Caddy front door 'deploy/caddy/Caddyfile.prod'" in problem for problem in problems), problems
+
+
 def test_registry_covers_every_real_front_door() -> None:
     """The explicit registry matches what discovery finds on the real tree."""
     discovered_nginx, discovered_caddy = _module.discover_front_doors(REPO_ROOT)

@@ -34,8 +34,12 @@ the backend's shared-secret bearer token, not network position.
 
 The front-door set is DISCOVERED, not only listed: any file under ``deploy/``
 (or ``frontend/Dockerfile*``) that defines a ``server {`` block and a
-``proxy_pass`` is a shipped nginx front door and must be registered below. A new
-front door that is not registered fails this gate, so the set cannot drift.
+``proxy_pass`` is a shipped nginx front door and must be registered below, and
+any ``Caddyfile``/``Caddyfile*`` variant is a shipped Caddy front door. The
+glob covers every extension a shipped proxy config is written in (``.conf``,
+``.yaml``, ``.yml``, ``Dockerfile*``, ``Caddyfile*``), including files directly
+under ``deploy/`` (``**`` matches zero directories). A new front door that is not
+registered fails this gate, so the set cannot drift.
 
 Usage:
     python scripts/check_scim_frontdoor_parity.py
@@ -250,10 +254,17 @@ def check_caddy(text: str) -> list[str]:
 # Discovery: a new front door cannot slip past the registry
 # ---------------------------------------------------------------------------
 def _front_door_candidates(root: Path) -> list[Path]:
-    """Files that could define a shipped reverse proxy."""
+    """Files that could define a shipped reverse proxy.
+
+    ``**`` matches zero or more directories, so a config placed directly under
+    ``deploy/`` (not just in a subdirectory) is discovered too. Every extension a
+    shipped proxy config is written in is covered: ``.conf``, ``.yaml``, ``.yml``,
+    ``Dockerfile*`` and ``Caddyfile*`` variants.
+    """
     globs = (
         "deploy/**/*.conf",
         "deploy/**/*.yaml",
+        "deploy/**/*.yml",
         "deploy/**/Dockerfile*",
         "deploy/**/Caddyfile*",
         "frontend/Dockerfile*",
@@ -274,7 +285,7 @@ def discover_front_doors(root: Path) -> tuple[set[str], set[str]]:
         except (OSError, UnicodeDecodeError):
             continue
         relative = path.relative_to(root).as_posix()
-        if path.name == "Caddyfile":
+        if path.name.startswith("Caddyfile"):
             caddy_paths.add(relative)
         elif "server {" in text and "proxy_pass" in text:
             nginx_paths.add(relative)
