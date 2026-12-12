@@ -705,6 +705,7 @@ only_mutate = [
     "src/farna/db/rls.py",
     "src/farna/core/license.py",
     "src/farna/core/graph_validator/*",
+    "src/farna/core/runtime_config/key_bridge.py",
 ]
 runner = "pytest -q --timeout=60 -m 'not integration and not e2e'"
 backup = false
@@ -724,6 +725,7 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/core/test_license_renewal_claims.py",
     "tests/unit/core/test_license_signing.py",
     "tests/unit/core/test_license_starts_at.py",
+    "tests/unit/core/runtime_config/test_key_bridge.py",
 ]
 
 [tool.importlinter]
