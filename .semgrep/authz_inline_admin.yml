@@ -3,17 +3,16 @@
 # Axis-1 authorisation (who may call an operation) has ONE chokepoint:
 # `require_permission(...)` in api/dependencies.py, which resolves the
 # permission key against the registry in auth/permissions.py and applies the
-# central admin floor. Two route modules still carry a local
-# `_require_admin(...)` helper that duplicates that floor, plus raw
-# `org_role == "admin"` compares in admin.py. Those sites are documented
-# residual and are retired incrementally; this rule exists so no NEW one is
-# written in the meantime.
+# central admin floor. One route module still carries a local
+# `_require_admin(...)` helper that duplicates that floor. That site is
+# documented residual and is retired incrementally; this rule exists so no NEW
+# one is written in the meantime.
 #
 # This is a RATCHET, not a sweep: it deliberately does not flag the
-# grandfathered files below. Do not add a new exclusion to silence a finding -
+# grandfathered file below. Do not add a new exclusion to silence a finding -
 # either route the new surface through require_permission / the permission
-# registry, or (for the three grandfathered modules) migrate the inline helper
-# onto the central dependency and then remove its exclusion here.
+# registry, or (for the grandfathered module) migrate the inline helper onto
+# the central dependency and then remove its exclusion here.
 #
 # Why only the `_require_admin` name, and not raw `org_role == "admin"`
 # comparisons: a `principal.org_role == "admin"` compare is ALSO used, widely
@@ -39,8 +38,8 @@ rules:
       dependency in api/dependencies.py, or add the operation's permission to
       the registry in auth/permissions.py - authorisation intent is declared
       once, by the registry, never re-implemented per route module. The
-      grandfathered route files (admin.py, service_accounts.py)
-      are excluded and are being retired incrementally; any other module
+      grandfathered route file (service_accounts.py)
+      is excluded and is being retired incrementally; any other module
       defining this helper is a new, unratified gate.
     languages: [python]
     severity: ERROR
@@ -53,9 +52,8 @@ rules:
       include:
         - "**/backend/src/farna/api/**"
       exclude:
-        # Grandfathered: the two route modules whose inline admin helper
+        # Grandfathered: the one route module whose inline admin helper
         # predates the require_permission chokepoint. Removing a module from
         # this list is the "retired" signal - it may only happen when that
         # module's inline helper is gone.
-        - "**/backend/src/farna/api/routes/admin.py"
         - "**/backend/src/farna/api/routes/service_accounts.py"
