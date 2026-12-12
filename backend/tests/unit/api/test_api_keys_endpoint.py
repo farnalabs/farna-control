@@ -889,7 +889,7 @@ def test_require_team_scope_admin_allows_admin_holding_team_manage_grant() -> No
     from farna.api.routes.api_keys import _require_team_scope_admin
 
     principal = _team_scope_admin_principal(key_grants=frozenset({"team.manage"}))
-    _require_team_scope_admin(principal)
+    assert _require_team_scope_admin(principal) is None
 
 
 def test_require_team_scope_admin_allows_legacy_admin_without_grants() -> None:
@@ -897,7 +897,7 @@ def test_require_team_scope_admin_allows_legacy_admin_without_grants() -> None:
     a no-op: the admin role floor alone still permits the team-scope change."""
     from farna.api.routes.api_keys import _require_team_scope_admin
 
-    _require_team_scope_admin(_team_scope_admin_principal(key_grants=None))
+    assert _require_team_scope_admin(_team_scope_admin_principal(key_grants=None)) is None
 
 
 # ---------------------------------------------------------------------------
