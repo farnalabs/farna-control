@@ -30,6 +30,7 @@ import pytest
 
 import farna.core.pipeline_engine.node_runner as nr
 from farna.core.air_gap import AIR_GAP_MODE_KEY
+from farna.core.pipeline_engine import node_provider_seams
 from farna.core.pipeline_engine.error_codes import (
     ERROR_CODE_REGISTRY,
     LEGACY_ALIASES,
@@ -201,8 +202,8 @@ async def test_air_gap_on_refuses_e2b_probe_before_any_provider_call(
     provider = _RecordingProvider()
     build_log = MagicMock(return_value=provider)
     build_file = MagicMock(return_value=provider)
-    monkeypatch.setattr(nr, "_build_log_tail_provider", build_log)
-    monkeypatch.setattr(nr, "_build_file_io_provider", build_file)
+    monkeypatch.setattr(node_provider_seams, "_build_log_tail_provider", build_log)
+    monkeypatch.setattr(node_provider_seams, "_build_file_io_provider", build_file)
 
     with pytest.raises(nr.AirGapProbeRefusedError) as excinfo:
         await _PROBES[probe]()
@@ -230,8 +231,8 @@ async def test_refusal_message_names_the_operation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The typed error names the specific operation attempted."""
-    monkeypatch.setattr(nr, "_build_log_tail_provider", MagicMock())
-    monkeypatch.setattr(nr, "_build_file_io_provider", MagicMock())
+    monkeypatch.setattr(node_provider_seams, "_build_log_tail_provider", MagicMock())
+    monkeypatch.setattr(node_provider_seams, "_build_file_io_provider", MagicMock())
     probe = nr._read_file_via_provider(_SANDBOX_REF, "/home/user/output.json", provider_type=provider_type) if expected_operation == "read file" else nr._read_log_tail_via_provider(_SANDBOX_REF, provider_type=provider_type)
     with pytest.raises(nr.AirGapProbeRefusedError) as excinfo:
         await probe
@@ -250,7 +251,7 @@ async def test_air_gap_off_log_tail_still_probes(disable_air_gap: None, monkeypa
     """OFF mode: the log-tail probe reaches the provider and returns its tail."""
     _e2b_key_env(monkeypatch)
     provider = _RecordingProvider()
-    monkeypatch.setattr(nr, "_build_log_tail_provider", MagicMock(return_value=provider))
+    monkeypatch.setattr(node_provider_seams, "_build_log_tail_provider", MagicMock(return_value=provider))
 
     assert await nr._read_log_tail_via_provider(_SANDBOX_REF, provider_type=None) == "log tail"
     assert provider.log_calls == [(_SANDBOX_REF, 6000)]
@@ -260,7 +261,7 @@ async def test_air_gap_off_read_file_still_probes(disable_air_gap: None, monkeyp
     """OFF mode: the file read reaches the provider and returns its content."""
     _e2b_key_env(monkeypatch)
     provider = _RecordingProvider()
-    monkeypatch.setattr(nr, "_build_file_io_provider", MagicMock(return_value=provider))
+    monkeypatch.setattr(node_provider_seams, "_build_file_io_provider", MagicMock(return_value=provider))
 
     content = await nr._read_file_via_provider(_SANDBOX_REF, "/home/user/output.json", provider_type=None)
     assert content == "file contents"
@@ -271,7 +272,7 @@ async def test_air_gap_off_write_file_still_probes(disable_air_gap: None, monkey
     """OFF mode: the file write reaches the provider with the UTF-8 payload."""
     _e2b_key_env(monkeypatch)
     provider = _RecordingProvider()
-    monkeypatch.setattr(nr, "_build_file_io_provider", MagicMock(return_value=provider))
+    monkeypatch.setattr(node_provider_seams, "_build_file_io_provider", MagicMock(return_value=provider))
 
     await nr._write_file_via_provider(_SANDBOX_REF, "/home/user/prompt.md", "hello", provider_type=None)
     assert provider.write_calls == [(_SANDBOX_REF, "/home/user/prompt.md", b"hello")]
@@ -281,8 +282,8 @@ async def test_air_gap_off_evidence_grounding_still_probes(disable_air_gap: None
     """OFF mode: the evidence-retention probe still reads the sandbox log/files."""
     _e2b_key_env(monkeypatch)
     provider = _RecordingProvider()
-    monkeypatch.setattr(nr, "_build_log_tail_provider", MagicMock(return_value=provider))
-    monkeypatch.setattr(nr, "_build_file_io_provider", MagicMock(return_value=provider))
+    monkeypatch.setattr(node_provider_seams, "_build_log_tail_provider", MagicMock(return_value=provider))
+    monkeypatch.setattr(node_provider_seams, "_build_file_io_provider", MagicMock(return_value=provider))
     marker = AsyncMock(return_value=None)
     with patch.object(nr, "_retain_raw_output_marker", new=marker):
         await _probe_evidence_grounding()
@@ -339,8 +340,8 @@ async def test_air_gap_on_non_e2b_evidence_grounding_still_probes(enable_air_gap
 async def _run_stall_evidence(enable_air_gap: None, monkeypatch: pytest.MonkeyPatch) -> tuple[nr._SandboxDispatchState, AsyncMock, MagicMock]:
     """Drive ``_sandbox_retain_stall_evidence`` under air-gap, returning state, marker and provider builder."""
     build_log = MagicMock()
-    monkeypatch.setattr(nr, "_build_log_tail_provider", build_log)
-    monkeypatch.setattr(nr, "_build_file_io_provider", MagicMock())
+    monkeypatch.setattr(node_provider_seams, "_build_log_tail_provider", build_log)
+    monkeypatch.setattr(node_provider_seams, "_build_file_io_provider", MagicMock())
     state = _evidence_state()
     state.stall_reason = "stalled"
     marker = AsyncMock(return_value=None)
@@ -374,8 +375,8 @@ async def test_air_gap_on_evidence_grounding_still_kills_and_retains(enable_air_
 
 async def test_air_gap_on_stall_path_keeps_retryable_terminal_class(enable_air_gap: None, monkeypatch: pytest.MonkeyPatch) -> None:
     """An air-gap refusal must NOT replace the retryable stall/timeout error."""
-    monkeypatch.setattr(nr, "_build_log_tail_provider", MagicMock())
-    monkeypatch.setattr(nr, "_build_file_io_provider", MagicMock())
+    monkeypatch.setattr(node_provider_seams, "_build_log_tail_provider", MagicMock())
+    monkeypatch.setattr(node_provider_seams, "_build_file_io_provider", MagicMock())
     state = _evidence_state()
     state.stall_reason = "stalled"
     marker = AsyncMock(return_value=None)
@@ -403,8 +404,8 @@ async def test_air_gap_on_stall_path_keeps_retryable_terminal_class(enable_air_g
 
 async def test_air_gap_on_invalid_output_path_keeps_its_terminal_class(enable_air_gap: None, monkeypatch: pytest.MonkeyPatch) -> None:
     """The invalid-output arm keeps its ``SandboxNodeFailedError`` classification."""
-    monkeypatch.setattr(nr, "_build_log_tail_provider", MagicMock())
-    monkeypatch.setattr(nr, "_build_file_io_provider", MagicMock())
+    monkeypatch.setattr(node_provider_seams, "_build_log_tail_provider", MagicMock())
+    monkeypatch.setattr(node_provider_seams, "_build_file_io_provider", MagicMock())
     state = _evidence_state()
     state.output_json = None
     marker = AsyncMock(return_value=None)
@@ -432,7 +433,7 @@ async def test_air_gap_on_invalid_output_path_keeps_its_terminal_class(enable_ai
 
 async def test_air_gap_on_schema_failure_path_keeps_its_terminal_class(enable_air_gap: None, monkeypatch: pytest.MonkeyPatch) -> None:
     """The schema-failure arm keeps its ``SandboxNodeFailedError`` classification."""
-    monkeypatch.setattr(nr, "_build_log_tail_provider", MagicMock())
+    monkeypatch.setattr(node_provider_seams, "_build_log_tail_provider", MagicMock())
     state = _evidence_state()
     state.output_json = {"summary": "done"}
     request = nr._SandboxSchemaFailureRequest(

@@ -934,11 +934,11 @@ async def test_node_runner_dispatch_spec_carries_the_run_id_the_reconciler_keys_
     file_io = FakeFileIOProvider(files={"/home/user/output.json": b'{"status": "completed", "summary": "done"}'})
     monkeypatch.setenv("E2B_API_KEY", "test-key")
     monkeypatch.setattr(
-        "farna.core.pipeline_engine.node_runner._build_file_io_provider",
+        "farna.core.pipeline_engine.node_provider_seams._build_file_io_provider",
         MagicMock(return_value=file_io),
     )
     monkeypatch.setattr(
-        "farna.core.pipeline_engine.node_runner._build_log_tail_provider",
+        "farna.core.pipeline_engine.node_provider_seams._build_log_tail_provider",
         MagicMock(return_value=MagicMock(read_log_tail=AsyncMock(return_value=b"f3-tail"))),
     )
     dispatch = install_fake_dispatch(monkeypatch, ref="sbx-f3", exit_code=0)

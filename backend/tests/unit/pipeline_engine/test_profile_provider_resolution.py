@@ -28,6 +28,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from farna.core.pipeline_engine import node_provider_seams
 from farna.core.pipeline_engine import node_runner as nr
 from farna.core.pipeline_engine.node_runner import (
     SandboxTierRefusedError,
@@ -96,7 +97,7 @@ class _RecordingProvider(RuntimeProvider):
 def _patch_profile_provider(monkeypatch: pytest.MonkeyPatch, provider: Any) -> MagicMock:
     """Route the hub-resolved seam (``_build_profile_provider``) to a fake."""
     builder = MagicMock(return_value=provider)
-    monkeypatch.setattr(nr, "_build_profile_provider", builder)
+    monkeypatch.setattr(node_provider_seams, "_build_profile_provider", builder)
     return builder
 
 
@@ -106,8 +107,8 @@ def _forbid_legacy_builder(monkeypatch: pytest.MonkeyPatch) -> None:
     def _boom(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("the legacy E2B key-based builder must not run for a profile-declared provider type")
 
-    monkeypatch.setattr(nr, "_build_isolation_provider", _boom)
-    monkeypatch.setattr(nr, "_build_file_io_provider", _boom)
+    monkeypatch.setattr(node_provider_seams, "_build_isolation_provider", _boom)
+    monkeypatch.setattr(node_provider_seams, "_build_file_io_provider", _boom)
 
 
 def _isolation_kwargs(**overrides: Any) -> dict[str, Any]:
@@ -248,7 +249,7 @@ async def test_isolation_legacy_route_keeps_the_e2b_refusal(monkeypatch: pytest.
     monkeypatch.delenv("FARNA_CONTROL_E2B_API_KEY", raising=False)
     monkeypatch.delenv("E2B_API_KEY", raising=False)
     builder = MagicMock(side_effect=AssertionError("must not build a provider without a key"))
-    monkeypatch.setattr(nr, "_build_isolation_provider", builder)
+    monkeypatch.setattr(node_provider_seams, "_build_isolation_provider", builder)
 
     with pytest.raises(SandboxTierRefusedError, match="FARNA_CONTROL_E2B_API_KEY"):
         await _apply_isolation_via_provider("modulo-ws-1", **_isolation_kwargs())
@@ -388,7 +389,7 @@ async def test_seams_borrow_the_dispatch_provider_and_never_close_it(
     in, the seam REUSES it — no hub build — and leaves disposal to the
     dispatch's finally (closing it here would kill the live workspace)."""
     builder = MagicMock(side_effect=AssertionError("a borrowed provider must not trigger a hub build"))
-    monkeypatch.setattr(nr, "_build_profile_provider", builder)
+    monkeypatch.setattr(node_provider_seams, "_build_profile_provider", builder)
     borrowed = _CloseTrackingProvider()
     borrowed.read_log_tail = AsyncMock(return_value=b"pod tail")  # type: ignore[method-assign]
 
@@ -432,7 +433,7 @@ async def test_legacy_e2b_arm_keeps_its_unclosed_per_call_provider(
     here, exactly as before the FAR-1051 follow-up."""
     provider = _CloseTrackingProvider()
     monkeypatch.setenv("FARNA_CONTROL_E2B_API_KEY", "test-key")
-    monkeypatch.setattr(nr, "_build_file_io_provider", MagicMock(return_value=provider))
+    monkeypatch.setattr(node_provider_seams, "_build_file_io_provider", MagicMock(return_value=provider))
 
     await _write_file_via_provider("sbx-1", "/home/user/prompt.md", "hi")
 
