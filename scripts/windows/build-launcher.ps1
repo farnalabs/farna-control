@@ -9,6 +9,15 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+# The canonical Redis-compatible executables the bundled payload must expose.
+# farna.launcher.entry.REQUIRED_BUNDLED_BINARIES resolves ``redis-server`` and
+# ``redis-cli`` out of the bundle's single bin directory, and the pinned Valkey
+# release ships them as valkey-*.exe, so staging renames them. This literal is
+# the producer side; scripts/windows/check_windows_bundle_payload.py is the
+# build-time gate that reads the resolver's own tuple back off the staged tree,
+# so the two cannot drift apart silently.
+$script:BundledRedisExecutables = @('redis-server.exe', 'redis-cli.exe')
+
 function Copy-DirectoryContents {
     [CmdletBinding()]
     param(
@@ -45,6 +54,24 @@ function Invoke-WindowsBundleStaging {
         [Parameter(Mandatory)] [string]$LauncherPath,
         # Release version recorded in modulo-runtime.json; omitted when unknown.
         [string]$Version,
+        # FAR-2556: the bundled PostgreSQL runtime payload. The value is a
+        # directory shaped like a PostgreSQL install prefix - bin, share and lib -
+        # which is both the extracted official archive root (pgsql\) and an
+        # already-staged bundle root (windows-installer.yml re-stages a payload
+        # with exactly this shape). Omitted only for fixtures that do not need a
+        # database; the bundled-artifact workflow always supplies it, and
+        # scripts/windows/check_windows_bundle_payload.py fails the build when the
+        # produced tree cannot satisfy the launcher.
+        [string]$PostgresSource,
+        # FAR-2556: the bundled Redis (Valkey) payload directory. Its contents
+        # are merged into <bundle>\bin and the two entry points are renamed to the
+        # canonical names the launcher resolves, using -RedisBinaryMap.
+        [string]$RedisSource,
+        # Canonical bundle name -> filename in -RedisSource, e.g.
+        # @{ 'redis-server.exe' = 'valkey-server.exe' }. The canonical names are
+        # fixed by $script:BundledRedisExecutables; only the source names are
+        # caller-supplied (they come from the pinned release).
+        [hashtable]$RedisBinaryMap,
         [switch]$PreserveExisting
     )
 
@@ -70,6 +97,48 @@ function Invoke-WindowsBundleStaging {
     Copy-DirectoryContents -Source $BackendSource -Destination (Join-Path $StagePath 'backend/src')
     Copy-DirectoryContents -Source $SitePackagesSource -Destination (Join-Path $StagePath 'runtime/python/Lib/site-packages')
     Copy-DirectoryContents -Source $FrontendDistSource -Destination (Join-Path $StagePath 'frontend-dist')
+    # FAR-2556: stage the bundled PostgreSQL + Redis runtime payload. The launcher
+    # resolves every bundled executable from ONE directory (<bundle>\bin, which the
+    # compiled launcher exports), and PostgreSQL finds share\ and lib\ by trimming
+    # its own bin directory - so a payload staged as <bundle>\pg\bin passes a
+    # file-existence checklist and still dies on the operator's first boot
+    # (initdb cannot read share\postgres.bki). A PostgreSQL install prefix is
+    # exactly bin + share + lib, so the three substrees land side by side at the
+    # bundle root: initdb at <bundle>\bin\initdb.exe then reads
+    # <bundle>\share\postgres.bki and the server loads <bundle>\lib\*.dll.
+    # Payload staging happens BEFORE the launcher copy so bin\modulo.exe is always
+    # the launcher this invocation was given (a re-staged payload carries its own
+    # copy of modulo.exe in bin\).
+    if ($PostgresSource) {
+        foreach ($subtree in @('bin', 'share', 'lib')) {
+            $sourceSubtree = Join-Path $PostgresSource $subtree
+            if (-not (Test-Path -LiteralPath $sourceSubtree -PathType Container)) {
+                throw "PostgreSQL payload source is incomplete: $sourceSubtree is missing (a bundlable PostgreSQL tree is an install prefix with bin, share and lib)"
+            }
+            Copy-DirectoryContents -Source $sourceSubtree -Destination (Join-Path $StagePath $subtree)
+        }
+        foreach ($subtree in @('share', 'lib')) {
+            $stagedSubtree = Join-Path $StagePath $subtree
+            if (-not (Test-Path -LiteralPath $stagedSubtree -PathType Container)) { throw "Bundle staging output missing: $stagedSubtree" }
+            if (@(Get-ChildItem -LiteralPath $stagedSubtree -Force).Count -eq 0) { throw "Bundle staging output is empty: $stagedSubtree" }
+        }
+    }
+    if ($RedisSource) {
+        if (-not $RedisBinaryMap) { throw 'Redis payload staging requires -RedisBinaryMap (canonical name -> source filename); without it the launcher cannot resolve redis-server/redis-cli' }
+        # Copy the WHOLE payload, not only the two entry points: a Windows build
+        # may ship adjacent runtime DLLs, and an executable whose dependent DLLs
+        # were left behind fails on the operator's host rather than here.
+        Copy-DirectoryContents -Source $RedisSource -Destination (Join-Path $StagePath 'bin')
+        $stagedBin = Join-Path $StagePath 'bin'
+        foreach ($canonicalName in $script:BundledRedisExecutables) {
+            $sourceName = $RedisBinaryMap[$canonicalName]
+            if (-not $sourceName) { throw "Redis binary map has no entry for $canonicalName" }
+            $sourcePath = Join-Path $stagedBin $sourceName
+            if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) { throw "Redis payload source missing: $sourcePath (expected the file named by -RedisBinaryMap['$canonicalName'] under $RedisSource)" }
+            if ($sourceName -ne $canonicalName) { Move-Item -LiteralPath $sourcePath -Destination (Join-Path $stagedBin $canonicalName) -Force }
+            if (-not (Test-Path -LiteralPath (Join-Path $stagedBin $canonicalName) -PathType Leaf)) { throw "Bundle staging output missing: $(Join-Path $stagedBin $canonicalName)" }
+        }
+    }
     Copy-Item -LiteralPath $LauncherPath -Destination (Join-Path $StagePath 'bin/modulo.exe') -Force
     # The launcher invokes runtime\bin\python3.exe; provide both interpreter entry points.
     $runtimeBin = Join-Path $StagePath 'runtime/bin'
@@ -139,13 +208,15 @@ function Test-WindowsStagedRuntime {
     $ErrorActionPreference = 'Stop'
     $pythonExe = Join-Path $StagePath 'runtime/bin/python3.exe'
     $pythonHome = Join-Path $StagePath 'runtime/python'
-    # Discover the shipped launcher by extension rather than naming it, so this
-    # assertion tracks the artefact and does not hard-code a product string.
-    $launchers = @(Get-ChildItem -LiteralPath (Join-Path $StagePath 'bin') -File -Filter '*.exe')
-    if ($launchers.Count -ne 1) {
-        throw "Staged bin directory must hold exactly one launcher executable, found $($launchers.Count)."
+    # The staged launcher is the executable at the contract path the installer
+    # requires (deploy/windows/modulo.iss: BUNDLE_DIR\bin\modulo.exe) and that
+    # Invoke-WindowsBundleStaging writes. Do NOT discover it as "the only .exe in
+    # bin": since FAR-2556 bin\ also holds the bundled PostgreSQL and Redis
+    # executables, which is exactly the layout farna.launcher.entry resolves.
+    $launcher = Join-Path $StagePath 'bin/modulo.exe'
+    if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
+        throw "Staged bundle is missing the launcher at bin/modulo.exe"
     }
-    $launcher = $launchers[0].FullName
     foreach ($required in @($pythonExe, $launcher, (Join-Path $StagePath 'runtime/bin/python3.dll'))) {
         if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw "Staged runtime missing required file: $required" }
     }

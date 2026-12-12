@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -106,6 +107,9 @@ def stage_bundle(
     *,
     preserve_existing: bool = False,
     version: str | None = None,
+    postgres_source: Path | None = None,
+    redis_source: Path | None = None,
+    redis_binary_map: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     assert POWERSHELL is not None
     command = [POWERSHELL, "-NoProfile", "-NonInteractive"]
@@ -117,6 +121,13 @@ def stage_bundle(
         invocation += f" -Version '{version}'"
     if preserve_existing:
         invocation += " -PreserveExisting"
+    if postgres_source is not None:
+        invocation += f" -PostgresSource '{postgres_source}'"
+    if redis_source is not None:
+        invocation += f" -RedisSource '{redis_source}'"
+    if redis_binary_map is not None:
+        entries = "; ".join(f"'{canonical}' = '{source}'" for canonical, source in redis_binary_map.items())
+        invocation += f" -RedisBinaryMap @{{ {entries} }}"
     command += ["-Command", invocation]
     return subprocess.run(  # noqa: S603 - resolved PowerShell runs a fixed test script with isolated temp paths
         command, capture_output=True, text=True, check=False, timeout=60
@@ -232,9 +243,18 @@ def test_offline_archive_layout_fixture(tmp_path: Path, windows_pins: dict[str, 
         "PG_PSQL_EXE",
     ):
         assert f"steps.pins.outputs.{pin}" in stage_step, pin
+    # FAR-2556: the runtime payload is handed to the staging function as a whole
+    # PostgreSQL install prefix (bin + share + lib) plus the Valkey bin directory
+    # under an explicit rename map. The workflow must not assemble that layout
+    # itself - one producer, checked by the payload contract gate.
+    assert "-PostgresSource $pgRoot" in stage_step
+    assert "-RedisSource $valkeyBin" in stage_step
+    assert "'redis-server.exe' = '${{ steps.pins.outputs.VALKEY_SERVER_EXE }}'" in stage_step
+    assert "'redis-cli.exe' = '${{ steps.pins.outputs.VALKEY_CLI_EXE }}'" in stage_step
+    assert "foreach ($subtree in @('bin','share','lib'))" in stage_step
     verify_step = workflow_step_run(workflow_source, "Verify staged binaries and launcher")
-    assert "redis/${{ steps.pins.outputs.VALKEY_SERVER_EXE }}" in verify_step
-    assert "pg/bin/${{ steps.pins.outputs.PG_SERVER_EXE }}" in verify_step
+    assert "bin/redis-server.exe" in verify_step
+    assert "bin/postgres.exe" in verify_step
     assert "redis/valkey-server.exe" not in verify_step
     assert "pg/bin/postgres.exe" not in verify_step
 
@@ -276,6 +296,127 @@ def test_offline_staged_payload_contract(tmp_path: Path, repo_root: Path) -> Non
     ]
     for path in expected_files:
         assert path.is_file(), path
+
+
+def _stage_payload_sources(fixture: Path) -> tuple[Path, Path, dict[str, str]]:
+    """Build a PostgreSQL install prefix and a Valkey bin dir to stage from.
+
+    The PostgreSQL source is shaped like the extracted official archive
+    (``bin`` + ``share`` + ``lib``); the Valkey source keeps the release's own
+    ``valkey-*.exe`` filenames so the staging rename map is exercised, and ships
+    an adjacent DLL so a payload that only copied the two entry points is caught.
+    """
+    postgres_root = fixture / "pgsql"
+    postgres_bin = postgres_root / "bin"
+    postgres_share = postgres_root / "share"
+    postgres_lib = postgres_root / "lib"
+    for directory in (postgres_bin, postgres_share / "timezone", postgres_share / "extension", postgres_lib):
+        directory.mkdir(parents=True)
+    for executable in ("initdb.exe", "postgres.exe", "pg_isready.exe", "pg_dump.exe"):
+        (postgres_bin / executable).write_bytes(b"exe")
+    (postgres_bin / "libiconv-2.dll").write_bytes(b"dll")
+    (postgres_share / "postgres.bki").write_text("bki", encoding="utf-8")
+    (postgres_share / "postgresql.conf.sample").write_text("conf", encoding="utf-8")
+    (postgres_share / "extension" / "plpgsql.control").write_text("control", encoding="utf-8")
+    (postgres_share / "timezone" / "UTC").write_text("tz", encoding="utf-8")
+    (postgres_lib / "plpgsql.dll").write_bytes(b"dll")
+
+    redis_bin = fixture / "valkey" / "bin"
+    redis_bin.mkdir(parents=True)
+    (redis_bin / "valkey-server.exe").write_bytes(b"server")
+    (redis_bin / "valkey-cli.exe").write_bytes(b"cli")
+    (redis_bin / "libcrypto-3-x64.dll").write_bytes(b"dll")
+    return postgres_root, redis_bin, {"redis-server.exe": "valkey-server.exe", "redis-cli.exe": "valkey-cli.exe"}
+
+
+def _run_payload_gate(repo_root: Path, bundle: Path) -> subprocess.CompletedProcess[str]:
+    """Run the real contract gate against a produced tree, as the workflow does."""
+    environment = dict(os.environ)
+    environment["PYTHONPATH"] = str(repo_root / "backend" / "src")
+    return subprocess.run(  # noqa: S603 - fixed gate script, isolated temp bundle
+        [sys.executable, str(repo_root / "scripts" / "windows" / "check_windows_bundle_payload.py"), "--bundle", str(bundle)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+        env=environment,
+    )
+
+
+@requires_powershell
+def test_staging_flattens_the_postgres_and_redis_payload_into_the_resolver_layout(tmp_path: Path, repo_root: Path) -> None:
+    """FAR-2556: the staged tree is the layout farna.launcher.entry resolves."""
+    assert POWERSHELL is not None  # guaranteed by requires_powershell
+    script = repo_root / "scripts" / "windows" / "build-launcher.ps1"
+    fixture = tmp_path / "fixture"
+    python_root = fixture / "python"
+    backend_source = fixture / "backend-src"
+    site_packages = fixture / "site-packages"
+    frontend_dist = fixture / "frontend-dist"
+    launcher = fixture / "modulo.exe"
+    for directory in (python_root, backend_source / "farna", site_packages, frontend_dist):
+        directory.mkdir(parents=True)
+    (python_root / "python.exe").write_bytes(b"python")
+    (python_root / "python312.dll").write_bytes(b"dll")
+    (python_root / "python3.dll").write_bytes(b"dll")
+    (backend_source / "farna" / "__init__.py").write_text("", encoding="utf-8")
+    (frontend_dist / "index.html").write_text("ok", encoding="utf-8")
+    launcher.write_bytes(b"launcher")
+    postgres_root, redis_bin, rename_map = _stage_payload_sources(fixture)
+    stage = tmp_path / "stage"
+
+    result = stage_bundle(
+        script,
+        stage,
+        python_root,
+        backend_source,
+        site_packages,
+        frontend_dist,
+        launcher,
+        postgres_source=postgres_root,
+        redis_source=redis_bin,
+        redis_binary_map=rename_map,
+    )
+    assert result.returncode == 0, result.stderr
+
+    # PostgreSQL: the executables join the launcher's own bin directory and the
+    # support trees sit beside it, which is what initdb needs.
+    for relative in ("bin/initdb.exe", "bin/postgres.exe", "bin/pg_isready.exe", "bin/libiconv-2.dll", "share/postgres.bki", "share/postgresql.conf.sample", "share/extension/plpgsql.control", "share/timezone/UTC", "lib/plpgsql.dll"):
+        assert (stage / relative).is_file(), relative
+    # Redis: the release's own names are gone, the canonical names the resolver
+    # asks for are present, and the adjacent runtime DLL came along.
+    assert (stage / "bin/redis-server.exe").is_file()
+    assert (stage / "bin/redis-cli.exe").is_file()
+    assert not (stage / "bin/valkey-server.exe").exists()
+    assert (stage / "bin/libcrypto-3-x64.dll").is_file()
+    # One layout only: the pre-FAR-2556 trees must not be produced as well.
+    assert not (stage / "pg").exists()
+    assert not (stage / "redis").exists()
+    assert (stage / "bin/modulo.exe").is_file()
+
+    # The produced tree passes the real build-time gate, which reads the
+    # resolver's own requirement tuple.
+    gate = _run_payload_gate(repo_root, stage)
+    assert gate.returncode == 0, gate.stderr
+    assert "PASS" in gate.stdout
+
+
+def test_payload_gate_fails_the_pre_fix_layout(tmp_path: Path, repo_root: Path) -> None:
+    """The layout that shipped (pg\\bin + redis\\valkey-*.exe) must fail the gate."""
+    bundle = tmp_path / "bundle"
+    for executable in ("initdb.exe", "postgres.exe", "pg_isready.exe"):
+        (bundle / "pg" / "bin").mkdir(parents=True, exist_ok=True)
+        (bundle / "pg" / "bin" / executable).write_bytes(b"exe")
+    (bundle / "redis").mkdir(parents=True, exist_ok=True)
+    (bundle / "redis" / "valkey-server.exe").write_bytes(b"server")
+    (bundle / "redis" / "valkey-cli.exe").write_bytes(b"cli")
+    (bundle / "bin").mkdir(parents=True, exist_ok=True)
+    (bundle / "bin" / "modulo.exe").write_bytes(b"launcher")
+
+    gate = _run_payload_gate(repo_root, bundle)
+    assert gate.returncode == 1
+    assert "bin/initdb.exe" in gate.stderr
+    assert "share/postgres.bki" in gate.stderr
 
 
 @requires_powershell
@@ -436,8 +577,14 @@ def test_workflow_contract(workflow_source: str, build_script_source: str) -> No
     assert "runtime/python/Lib/site-packages" in workflow_source
     assert "frontend-dist" in workflow_source
     assert "runtime/bin/python3.exe" in workflow_source
-    assert "redis/${{ steps.pins.outputs.VALKEY_SERVER_EXE }}" in workflow_source
-    assert "pg/bin/${{ steps.pins.outputs.PG_SERVER_EXE }}" in workflow_source
+    # FAR-2556: one staging producer (-PostgresSource / -RedisSource) plus the
+    # build-time gate that checks the produced tree against the resolver.
+    assert "-PostgresSource $pgRoot" in workflow_source
+    assert "-RedisSource $valkeyBin" in workflow_source
+    assert "check_windows_bundle_payload.py" in workflow_source
+    gate_step = workflow_step_run(workflow_source, "Bundle payload contract gate (resolver vs staged tree)")
+    assert "--bundle $stage" in gate_step
+    assert "runtime/bin/python3.exe" in gate_step
     assert "Get-Date -AsUTC" in workflow_source
     assert "subject-path: windows-artifacts/windows-native-artifacts.zip" in workflow_source
     assert "--help" in workflow_source
