@@ -1624,12 +1624,14 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
   })
 
   // Proves the typed config readers extracted into `useTriggerForm.ts`
-  // (`readConfigString` / `readConfigNumber`): a mis-shaped `config_json` — a
-  // number where a string is expected, a numeric string where a number is
-  // expected, an unparseable interval — is normalised onto the form instead of
-  // passed through raw. Against the pre-change `openEditDialog`
-  // (`(cfg as any).key || default`) these raw values reached the form unchanged
-  // (42, '90', 'not-a-number'); the readers coerce/fall back.
+  // (`readConfigString` / `readConfigNumber` / `stringifyConfigValue`): a
+  // mis-shaped `config_json` — a number or boolean where a string is expected,
+  // a structured value for a string field, a function for a structured field, a
+  // numeric string where a number is expected, an unparseable interval — is
+  // normalised onto the form instead of passed through raw. Against the
+  // pre-change `openEditDialog` (`(cfg as any).key || default`) these raw values
+  // reached the form unchanged (42, true, the object, the function, '90',
+  // 'not-a-number'); the readers coerce/fall back.
   it('edit: typed config readers normalise a mis-shaped config_json instead of passing raw values onto the form', () => {
     // Drive the composable directly through a minimal typed harness. The view
     // only `defineExpose({ defaultForm })`, so reaching `openEditDialog` via
@@ -1651,6 +1653,9 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
       active: true,
       config_json: {
         url: 42,
+        method: true,
+        connector_instance_id: { nested: true },
+        headers: () => ({ 'X-Test': '1' }),
         poll_interval_seconds: '90',
         scan_interval_seconds: 'not-a-number',
       },
@@ -1658,6 +1663,14 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
 
     // readConfigString coerces the numeric `url` to '42' (pre-change: 42).
     expect(wrapper.vm.form.webhook_url).toBe('42')
+    // readConfigString coerces a boolean `method` to 'true' (the boolean arm).
+    expect(wrapper.vm.form.webhook_method).toBe('true')
+    // readConfigString returns '' for a truthy value that is not a
+    // string/number/boolean (an object here) — the final fall-through arm.
+    expect(wrapper.vm.form.connector_instance_id).toBe('')
+    // stringifyConfigValue: a function is truthy but JSON.stringify yields
+    // undefined, so the `?? ''` nullish arm yields ''.
+    expect(wrapper.vm.form.webhook_headers).toBe('')
     // readConfigNumber coerces the numeric string '90' to the number 90
     // (pre-change: the string '90').
     expect(wrapper.vm.form.poll_interval).toBe(90)

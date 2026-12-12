@@ -1,6 +1,12 @@
 import { describe, it, expect } from 'vitest'
 
-import { edgeGateOwnedByHitlNode, hitlEdgeIssue, hitlNodeIssue } from '../../composables/legacyHitlIssues'
+import {
+  edgeGateOwnedByHitlNode,
+  hitlEdgeIssue,
+  hitlNodeIds,
+  hitlNodeIssue,
+  isHitlNode,
+} from '../../composables/legacyHitlIssues'
 
 /**
  * The legacy HITL scan reads raw graph rows the editor holds loosely: ids may
@@ -41,5 +47,12 @@ describe('legacyHitlIssues id coercion', () => {
 
   it('does not treat an untyped edge id as owned by a HITL node', () => {
     expect(edgeGateOwnedByHitlNode({ source_node_id: { nested: true } }, new Set(['a']))).toBe(false)
+  })
+
+  it('a HITL-typed record with no id is not a HITL node (the !node.id arm)', () => {
+    const noId = { node_type: 'hitl', label: 'no id' }
+
+    expect(isHitlNode(noId)).toBe(false)
+    expect(hitlNodeIds([noId]).size).toBe(0)
   })
 })
