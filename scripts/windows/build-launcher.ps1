@@ -51,9 +51,14 @@ function Invoke-WindowsBundleStaging {
     $ErrorActionPreference = 'Stop'
     if (-not $PreserveExisting -and (Test-Path -LiteralPath $StagePath)) { Remove-Item -LiteralPath $StagePath -Recurse -Force }
     New-Item -ItemType Directory -Force -Path (Join-Path $StagePath 'runtime/python'), (Join-Path $StagePath 'runtime/python/Lib/site-packages'), (Join-Path $StagePath 'runtime/bin'), (Join-Path $StagePath 'backend'), (Join-Path $StagePath 'frontend-dist'), (Join-Path $StagePath 'bin') | Out-Null
+    # python3.dll is the CPython stable-ABI forwarder. It is REQUIRED, not
+    # optional: the abi3 wheels in site-packages (cryptography's _rust) link it,
+    # so a PBS tree without it produces a bundle whose extensions cannot load.
+    # Failing here keeps the break at staging instead of on the operator's host.
     foreach ($required in @(
         (Join-Path $PythonRoot 'python.exe'),
         (Join-Path $PythonRoot 'python312.dll'),
+        (Join-Path $PythonRoot 'python3.dll'),
         $BackendSource,
         $SitePackagesSource,
         $FrontendDistSource,
@@ -99,6 +104,7 @@ function Invoke-WindowsBundleStaging {
         (Join-Path $StagePath 'runtime/python/python312.dll'),
         (Join-Path $StagePath 'runtime/bin/python3.exe'),
         (Join-Path $StagePath 'runtime/bin/python312.dll'),
+        (Join-Path $StagePath 'runtime/bin/python3.dll'),
         (Join-Path $StagePath 'backend/src'),
         (Join-Path $StagePath 'runtime/python/Lib/site-packages'),
         (Join-Path $StagePath 'frontend-dist'),

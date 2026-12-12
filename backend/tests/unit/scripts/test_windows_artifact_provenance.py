@@ -254,6 +254,9 @@ def test_offline_staged_payload_contract(tmp_path: Path, repo_root: Path) -> Non
         directory.mkdir(parents=True)
     (python_root / "python.exe").write_bytes(b"python")
     (python_root / "python312.dll").write_bytes(b"dll")
+    # FAR-3120: python3.dll is a required staging input (the abi3 _rust wheel
+    # links it), so every fixture through Invoke-WindowsBundleStaging carries it.
+    (python_root / "python3.dll").write_bytes(b"dll")
     (backend_source / "farna" / "__init__.py").write_text("", encoding="utf-8")
     (site_packages / "modulo_dep" / "__init__.py").write_text("", encoding="utf-8")
     (frontend_dist / "index.html").write_text("ok", encoding="utf-8")
@@ -290,6 +293,9 @@ def test_staged_bundle_writes_the_runtime_marker_the_installer_requires(tmp_path
         directory.mkdir(parents=True)
     (python_root / "python.exe").write_bytes(b"python")
     (python_root / "python312.dll").write_bytes(b"dll")
+    # FAR-3120: python3.dll is a required staging input (the abi3 _rust wheel
+    # links it), so every fixture through Invoke-WindowsBundleStaging carries it.
+    (python_root / "python3.dll").write_bytes(b"dll")
     (backend_source / "farna" / "__init__.py").write_text("", encoding="utf-8")
     (frontend_dist / "index.html").write_text("ok", encoding="utf-8")
     launcher.write_bytes(b"launcher")
@@ -326,6 +332,9 @@ def test_staging_twice_is_byte_identical_and_never_nests(tmp_path: Path, repo_ro
         directory.mkdir(parents=True)
     (python_root / "python.exe").write_bytes(b"python")
     (python_root / "python312.dll").write_bytes(b"dll")
+    # FAR-3120: python3.dll is a required staging input (the abi3 _rust wheel
+    # links it), so every fixture through Invoke-WindowsBundleStaging carries it.
+    (python_root / "python3.dll").write_bytes(b"dll")
     (python_root / "DLLs" / "vcruntime140.dll").write_bytes(b"runtime")
     (python_root / "Lib" / "encodings" / "utf_8.py").write_bytes(b"codec")
     (backend_source / "farna" / "__init__.py").write_text("", encoding="utf-8")
