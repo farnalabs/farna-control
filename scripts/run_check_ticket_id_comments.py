@@ -183,6 +183,29 @@ def _python_occurrences(path: Path, text: str) -> Iterator[Occurrence]:
                     yield Occurrence(rel, lineno, ticket)
 
 
+def _comment_span(text: str, index: int, *, html_comments: bool) -> tuple[int, int] | None:
+    """Return ``(start, stop)`` for a comment beginning at *index*, else ``None``.
+
+    Recognises an HTML ``<!-- ... -->`` comment when *html_comments* is set, and
+    JS/TS ``//`` line and ``/* ... */`` block comments. A lone ``/`` (division,
+    or a URL inside code) opens no comment and yields ``None``.
+    """
+    length = len(text)
+    if html_comments and text.startswith("<!--", index):
+        end = text.find("-->", index + 4)
+        return index, (length if end == -1 else end + 3)
+    if text[index] != "/" or index + 1 >= length:
+        return None
+    marker = text[index + 1]
+    if marker == "/":
+        end = text.find("\n", index)
+        return index, (length if end == -1 else end)
+    if marker == "*":
+        end = text.find("*/", index + 2)
+        return index, (length if end == -1 else end + 2)
+    return None
+
+
 def _js_comment_texts(text: str, *, html_comments: bool) -> Iterator[tuple[int, str]]:
     """Yield ``(lineno, comment_text)`` for JS/TS (and optionally HTML) comments.
 
@@ -196,26 +219,13 @@ def _js_comment_texts(text: str, *, html_comments: bool) -> Iterator[tuple[int, 
     index = 0
     length = len(text)
     while index < length:
-        char = text[index]
-        if html_comments and text.startswith("<!--", index):
-            end = text.find("-->", index + 4)
-            stop = length if end == -1 else end + 3
-            yield text.count("\n", 0, index) + 1, text[index:stop]
-            index = stop
-            continue
-        if char in {'"', "'", "`"}:
+        if text[index] in {'"', "'", "`"}:
             index = _skip_string(text, index)
             continue
-        if char == "/" and index + 1 < length and text[index + 1] == "/":
-            end = text.find("\n", index)
-            stop = length if end == -1 else end
-            yield text.count("\n", 0, index) + 1, text[index:stop]
-            index = stop
-            continue
-        if char == "/" and index + 1 < length and text[index + 1] == "*":
-            end = text.find("*/", index + 2)
-            stop = length if end == -1 else end + 2
-            yield text.count("\n", 0, index) + 1, text[index:stop]
+        span = _comment_span(text, index, html_comments=html_comments)
+        if span is not None:
+            start, stop = span
+            yield text.count("\n", 0, start) + 1, text[start:stop]
             index = stop
             continue
         index += 1
@@ -299,8 +309,22 @@ def format_baseline(occurrences: list[Occurrence]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _confined_baseline_path(path: Path) -> Path:
+    """Resolve *path* and refuse anything outside the repository root.
+
+    The ``--baseline`` value is an operator-chosen local path, never HTTP or model
+    input, but confining it to the repository root keeps a mistyped or malicious
+    path from reading or rewriting a file elsewhere on the host.
+    """
+    resolved = path.resolve()
+    if not resolved.is_relative_to(REPO_ROOT.resolve()):
+        raise SystemExit(f"ERROR: baseline path {path} resolves outside the repository root {REPO_ROOT}; refusing.")
+    return resolved
+
+
 def _load_baseline(path: Path) -> set[tuple[str, str]]:
     """Read the baseline, or an empty set (with a warning) when it is absent."""
+    path = _confined_baseline_path(path)
     if not path.exists():
         print(f"WARNING: baseline {path} not found; treating it as empty. Run --update-baseline.", file=sys.stderr)
         return set()
@@ -336,6 +360,7 @@ def _report_new(occurrences: list[Occurrence], baseline: set[tuple[str, str]]) -
 
 def _write_baseline(occurrences: list[Occurrence], path: Path) -> int:
     """Rewrite the baseline from the current tree; return 0 on success."""
+    path = _confined_baseline_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     # Force LF to match .gitattributes (``* text=auto eol=lf``) and the sibling
     # baselines, so a Windows checkout does not introduce CRLF churn.

@@ -130,6 +130,24 @@ def test_frontend_url_in_string_is_not_a_comment(tmp_path, monkeypatch, capsys):
     assert "clean" in capsys.readouterr().err
 
 
+def test_frontend_block_comment_is_scanned(tmp_path, monkeypatch, capsys):
+    _point_at(tmp_path, monkeypatch)
+    _write(tmp_path / "frontend/src/stores/thing.ts", "/* retired path (FAR-9999) */\nexport const x = 1;\n")
+    _write(tmp_path / "baseline.txt", "")
+
+    assert mod.main([]) == 1
+    assert "FAR-9999" in capsys.readouterr().err
+
+
+def test_frontend_division_is_not_a_comment(tmp_path, monkeypatch, capsys):
+    _point_at(tmp_path, monkeypatch)
+    _write(tmp_path / "frontend/src/lib/math.ts", "export const ratio = total / count;\n")
+    _write(tmp_path / "baseline.txt", "")
+
+    assert mod.main([]) == 0
+    assert "clean" in capsys.readouterr().err
+
+
 def test_vue_html_comment_is_scanned(tmp_path, monkeypatch, capsys):
     _point_at(tmp_path, monkeypatch)
     _write(
