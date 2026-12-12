@@ -51,8 +51,8 @@ import re as _re
 import socket
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager, suppress
+from collections.abc import Awaitable, Callable, Sequence
+from contextlib import suppress
 from dataclasses import asdict as _dc_asdict
 from dataclasses import dataclass, field
 from dataclasses import is_dataclass as _dc_is_dataclass
@@ -74,17 +74,14 @@ from farna.connectors.base import DEFAULT_ON_UNKNOWN, ON_UNKNOWN_MODES, connecto
 from farna.core import air_gap
 from farna.core.runtime_provider import (
     ProviderCapabilityUnsupportedError,
-    WorkspaceMetrics,
 )
-from farna.core.secret_patterns import AWS_ACCESS_KEY_PATTERN, GITHUB_PAT_PATTERN, mask_secret_values_in_text
+from farna.core.secret_patterns import AWS_ACCESS_KEY_PATTERN, GITHUB_PAT_PATTERN
 
 if TYPE_CHECKING:
     from farna.core.artifacts.streaming import StreamingArtifactWriter
     from farna.core.artifacts.writer import ArtifactWriter
     from farna.core.runtime_provider import (
         RuntimeProvider,
-        WorkspaceFileInfo,
-        WorkspaceSpec,
     )
 
 import typing
@@ -109,6 +106,7 @@ from farna.core.node_output_split import (
     SPLITTABLE_NODE_TYPES,
     resolve_node_contract_output,
 )
+from farna.core.pipeline_engine import node_provider_seams as _provider_seams
 from farna.core.pipeline_engine.ancestor_refs import collect_injected_refs
 from farna.core.pipeline_engine.decorator import cancellable_node
 from farna.core.pipeline_engine.error_codes import (
@@ -155,6 +153,69 @@ from farna.core.pipeline_engine.node_cost import _read_reported_cost_raw as _rea
 from farna.core.pipeline_engine.node_cost import _recover_token_usage_from_raw_output as _recover_token_usage_from_raw_output  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_cost import merge_recovered_token_usage as merge_recovered_token_usage  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_cost import recovered_reported_token_usage as recovered_reported_token_usage  # noqa: PLC0414 - explicit re-export
+from farna.core.pipeline_engine.node_provider_seams import (
+    _apply_isolation_via_provider as _apply_isolation_via_provider,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_provider_seams import (
+    _build_dispatch_provider as _build_dispatch_provider,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_provider_seams import (
+    _build_file_io_provider as _build_file_io_provider,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_provider_seams import (
+    _build_isolation_provider as _build_isolation_provider,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_provider_seams import (
+    _build_log_tail_provider as _build_log_tail_provider,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_provider_seams import (
+    _build_profile_provider as _build_profile_provider,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_provider_seams import (
+    _close_seam_provider as _close_seam_provider,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_provider_seams import (
+    _file_io_provider_for as _file_io_provider_for,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_provider_seams import (
+    _file_io_provider_session as _file_io_provider_session,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_provider_seams import (
+    _get_info_via_provider as _get_info_via_provider,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_provider_seams import (
+    _is_legacy_e2b_route as _is_legacy_e2b_route,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_provider_seams import (
+    _list_fs_entries_via_provider as _list_fs_entries_via_provider,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_provider_seams import (
+    _ProfileTypeRef as _ProfileTypeRef,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_provider_seams import (
+    _ProviderCommands as _ProviderCommands,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_provider_seams import (
+    _ProviderMediatedHandle as _ProviderMediatedHandle,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_provider_seams import (
+    _read_diagnostic_log_tail_via_provider as _read_diagnostic_log_tail_via_provider,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_provider_seams import (
+    _read_file_via_provider as _read_file_via_provider,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_provider_seams import (
+    _read_log_tail_via_provider as _read_log_tail_via_provider,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_provider_seams import (
+    _require_dispatch_provider as _require_dispatch_provider,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_provider_seams import (
+    _require_dispatch_spec as _require_dispatch_spec,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_provider_seams import (
+    _write_file_via_provider as _write_file_via_provider,  # noqa: PLC0414 - explicit re-export
+)
 from farna.core.pipeline_engine.node_runner_common import (
     _SANDBOX_LOG_PATH as _SANDBOX_LOG_PATH,  # noqa: PLC0414 - explicit re-export
 )
@@ -1056,527 +1117,6 @@ def _attach_no_output_transient_signal(
     )
 
 
-#: Probe-operation labels for the FAR-2977 air-gap refusal. One per probe
-#: entrypoint so ``AirGapProbeRefusedError`` names exactly what was attempted.
-_PROBE_OP_LOG_TAIL = "log tail"
-_PROBE_OP_READ_FILE = "read file"
-_PROBE_OP_WRITE_FILE = "write file"
-_PROBE_OP_FILE_STAT = "file stat"
-_PROBE_OP_FILE_LIST = "file listing"
-
-
-def _build_log_tail_provider(api_key: str) -> "RuntimeProvider | None":
-    """Build the E2B RuntimeProvider for the sandbox log probe (FAR-1050 R1).
-
-    A dedicated seam so unit tests can substitute a
-    ``FakeRuntimeProvider`` without touching the hub. Returns ``None`` when
-    the provider cannot be constructed (never raises) — the caller maps that
-    to an empty tail, matching the legacy probe's fail-open contract.
-    """
-    from farna.core.runtime_provider.hub import RuntimeProviderHub
-
-    try:
-        provider_hub = RuntimeProviderHub()
-        provider_hub.initialise({"e2b": {"type": "e2b", "api_key": api_key}})
-    except Exception:
-        return None
-    return provider_hub.get("e2b")
-
-
-async def _read_log_tail_via_provider(
-    sandbox_id: str | None,
-    *,
-    max_bytes: int = 6000,
-    provider_type: str | None = None,
-    borrowed_provider: "RuntimeProvider | None" = None,
-) -> str:
-    """Read the workspace log tail via the ``read_log_tail`` ABC primitive (FAR-1050 R1).
-
-    The only log-probe path since FAR-1050 R6 retired the legacy urllib
-    helper. Resolves the key through the runtime bridge /
-    ``FARNA_CONTROL_E2B_API_KEY`` (override then env var), then the legacy
-    ``E2B_API_KEY`` env var; empty on no key. Never raises — provider build
-    failure, provider error and fetch failure all yield ``""`` (
-    ``CancelledError`` propagates).
-
-    FAR-1051: ``provider_type`` (the run's bound profile's declared type)
-    selects a non-E2B provider through the hub, so a ``kubernetes`` dispatch
-    reads its pod log tail through the same probe; the never-raises contract
-    is unchanged on both arms (an unregistered provider degrades this
-    best-effort probe to ``""`` — the probe is diagnostics, never
-    enforcement).
-
-    ``borrowed_provider`` (FAR-1051 follow-up): the dispatch's own
-    already-resolved provider. When given (profile arm), it is reused and
-    NEVER closed here; when the seam builds one, it closes it in the
-    ``finally`` below so a probe can never leak a client. The legacy E2B
-    arm ignores it entirely (unchanged).
-
-    Credential scrubbing: the returned tail is a LIVE WORKSPACE LOG — the
-    sandbox runs with ``GITHUB_TOKEN`` (a PAT) and ``OPENCODE_API_KEY``
-    injected, and agent ``git push``/``clone``/``gh`` output routinely embeds
-    tokenized URLs (``https://x-access-token:<PAT>@github.com/...``). Every
-    consumer persists this value (``sandbox_log_tail`` on the node telemetry /
-    retention markers, and inside the no-output error message), so it is
-    masked HERE at the single capture seam with the canonical value masker,
-    which covers tokenized URLs and the canonical token formats before any
-    consumer persists the tail. It is NOT identical to the cancel path's
-    ``_redact_raw_output``: that remains a BROADER downstream scrub because it
-    also masks bare ``x-access-token:`` / ``token=`` labels this value masker
-    does not match outside a URL. The two passes are idempotent, so masking a
-    clean or already-redacted tail is a no-op and the existing cancel-path
-    scrub remains safe.
-
-    FAR-2977: when air-gap mode is ON this raises ``AirGapProbeRefusedError``
-    for the E2B route BEFORE a provider is built or contacted — the one
-    exception to the never-raises contract, and deliberate: an E2B log probe
-    is external vendor contact the air-gap promise forbids. OFF mode and every
-    non-E2B route keep the never-raises contract unchanged.
-    """
-    if not isinstance(sandbox_id, str) or not sandbox_id:
-        return ""
-    _refuse_e2b_probe_when_air_gapped(_PROBE_OP_LOG_TAIL, sandbox_id, provider_type)
-    if not _is_legacy_e2b_route(provider_type):
-        profile_provider: RuntimeProvider | None = None
-        try:
-            profile_provider = borrowed_provider if borrowed_provider is not None else _build_profile_provider(str(provider_type))
-            profile_raw = await profile_provider.read_log_tail(sandbox_id, max_bytes=max_bytes)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            return ""
-        finally:
-            if borrowed_provider is None:
-                await _close_seam_provider(profile_provider)
-        return mask_secret_values_in_text(bytes(profile_raw).decode("utf-8", errors="replace"))
-    from farna.core.runtime_config.key_bridge import get_e2b_api_key
-
-    api_key = get_e2b_api_key() or os.environ.get("E2B_API_KEY")
-    if not api_key:
-        return ""
-    try:
-        provider = _build_log_tail_provider(api_key)
-        if provider is None:
-            return ""
-        raw = await provider.read_log_tail(sandbox_id, max_bytes=max_bytes)
-        return mask_secret_values_in_text(raw.decode("utf-8", errors="replace"))
-    except Exception:
-        return ""
-
-
-async def _read_diagnostic_log_tail_via_provider(
-    sandbox_id: str | None,
-    *,
-    max_bytes: int = 6000,
-    provider_type: str | None = None,
-    borrowed_provider: "RuntimeProvider | None" = None,
-) -> str:
-    """Best-effort log-tail fetch for DIAGNOSTIC / terminal paths (FAR-2977).
-
-    :func:`_read_log_tail_via_provider` is an ENFORCEMENT seam: under air-gap
-    mode it raises ``AirGapProbeRefusedError`` for the E2B route before any
-    vendor contact. A diagnostic caller must never let that typed refusal mask
-    its own terminal classification — a stall/timeout must stay the retryable
-    ``SandboxNodeFailedError``, an invalid-output / schema failure must keep
-    its own error class, and a generic dispatch failure must not be replaced by
-    the refusal. This wrapper therefore catches the refusal and degrades to
-    ``""``, exactly the never-raises contract those paths already relied on for
-    every other provider failure. The air-gap promise still holds: the refusal
-    fires BEFORE the seam would contact the vendor, so no external call escapes.
-
-    Enforcement paths that must surface the refusal (the direct probe seams and
-    their tests) keep calling :func:`_read_log_tail_via_provider`.
-    """
-    try:
-        return await _read_log_tail_via_provider(
-            sandbox_id,
-            max_bytes=max_bytes,
-            provider_type=provider_type,
-            borrowed_provider=borrowed_provider,
-        )
-    except AirGapProbeRefusedError:
-        return ""
-
-
-def _build_isolation_provider(api_key: str) -> "RuntimeProvider | None":
-    """FAR-1050 R3 isolation: build the E2B RuntimeProvider.
-
-    Sibling seam of :func:`_build_log_tail_provider` — delegates to it so
-    the hub-construction logic exists once, while giving the isolation path
-    its own test-substitutable injection point. Returns ``None`` when the
-    provider cannot be constructed — the caller fails CLOSED (isolation is
-    enforcement-critical), never open.
-    """
-    return _build_log_tail_provider(api_key)
-
-
-async def _apply_isolation_via_provider(
-    sandbox_id: str | None,
-    *,
-    org_id: str | None,
-    run_id: str | None,
-    read_only: bool,
-    git_credentials: str | None,
-    egress_policy: str | None,
-    egress_allowlist: list[dict[str, Any]] | None,
-    allowed_hosts: dict[str, str] | None = None,
-    command_timeout: float = 60.0,
-    single_pr_per_run: bool = False,
-    guard_owner: str | None = None,
-    provider_type: str | None = None,
-    borrowed_provider: "RuntimeProvider | None" = None,
-) -> str | None:
-    """FAR-1050 R3: enforce the sandbox policy via ``apply_isolation`` (ADR 040).
-
-    FAR-1315: returns the one-PR guard's INSTALL STATUS as reported by the
-    provider (``installed``/``pre_planted``/``absent``/``failed``) or ``None``
-    when no guard was armed — the dispatch ``finally`` threads it into
-    ``settle_run_pr_guard`` so a receipt probe against a path no shim ever
-    wrote is UNKNOWN, never "confirmed no create".
-
-    The single enforcement path since FAR-1050 R6 retired the engine-side
-    ``apply_sandbox_policy(sandbox, ...)`` invocation.
-
-    FAR-1051 provider resolution: ``provider_type`` is the run's bound
-    environment profile's declared type. ``None``/``"e2b"`` is the legacy
-    profile-less route and resolves EXACTLY as before (key resolution
-    mirrors the enforcement gate: runtime bridge / ``FARNA_CONTROL_E2B_API_KEY``
-    (override then env var), then the legacy ``E2B_API_KEY`` env var). Any
-    other declared type resolves through the hub, so a ``kubernetes`` profile
-    reaches the Kubernetes provider — and an unregistered one raises the typed
-    ``ProviderNotConfiguredError`` carrying its remediation env var, never
-    a fallback to E2B or local.
-
-    ``borrowed_provider`` (FAR-1051 follow-up): the dispatch's own
-    already-resolved provider. On the profile arm it is reused when given
-    (one provider per dispatch, closed by the dispatch's ``finally``); when
-    this seam builds its own, it closes that one in its own ``finally``
-    below — a built provider is never left to GC. The legacy arm ignores
-    the argument entirely (its historical behaviour is untouched).
-
-    Failure semantics at this invocation point:
-      - enforcement-critical step failures propagate UNCHANGED (the same
-        exception the legacy path raises at this spot — parity);
-      - a capability refusal (``ProviderCapabilityUnsupportedError`` — the
-        ABC default on a non-overriding provider) maps to
-        :class:`SandboxTierRefusedError`, carrying the existing TERMINAL
-        named code ``sandbox.tier_refused`` — a deterministic refusal must
-        never retry-loop (ADR 040);
-      - no key / provider build failure / missing sandbox id fail CLOSED as
-        the same tier refusal (isolation is enforcement-critical: never
-        silently skipped), while an unregistered profile provider fails
-        CLOSED as the typed :class:`ProviderNotConfiguredError`.
-
-    FAR-1273: ``single_pr_per_run`` (optional, default ``False`` — existing
-    callers unaffected) rides the TYPED ``IsolationPolicy`` to the E2B
-    provider's ``apply_isolation``, which threads it into
-    ``apply_sandbox_policy`` for the one-PR-per-run ``gh`` guard. The
-    ``IsolationPolicy`` is the SINGLE carrier: the pre-FAR-1273
-    ``workspace_metadata`` sentinel key is deleted, and ``spec`` here carries
-    workspace attribution only.
-
-    FAR-1315: ``guard_owner`` (optional, default ``None`` — the node id at the
-    call site) rides the same carrier into the run ledger, so a SECOND flagged
-    node of the same run is denied a fresh claimable marker and installs a
-    pre-planted refusal instead.
-    """
-    from farna.core.runtime_config.key_bridge import get_e2b_api_key
-    from farna.core.runtime_provider import (
-        IsolationPolicy,
-        ProviderCapabilityUnsupportedError,
-        WorkspaceSpec,
-    )
-
-    if not isinstance(sandbox_id, str) or not sandbox_id:
-        raise SandboxTierRefusedError("sandbox isolation requires the dispatch sandbox id")
-    # FAR-1051: tracks a provider THIS call built (profile arm, no borrowed
-    # handle) so its ``finally`` disposes it. ``None`` on the legacy arm and
-    # whenever the dispatch's own provider is borrowed — neither is ever
-    # closed here.
-    _seam_built_provider: RuntimeProvider | None = None
-    if _is_legacy_e2b_route(provider_type):
-        api_key = get_e2b_api_key() or os.environ.get("E2B_API_KEY")
-        provider = _build_isolation_provider(api_key) if api_key else None
-        if provider is None:
-            raise SandboxTierRefusedError("sandbox isolation could not resolve the E2B runtime provider (set FARNA_CONTROL_E2B_API_KEY and restart)")
-    elif borrowed_provider is not None:
-        # FAR-1051: reuse the dispatch's already-resolved provider — no hub
-        # build per policy step; the dispatch's finally closes it.
-        provider = borrowed_provider
-    else:
-        # FAR-1051: hub-resolved for the profile's own provider type. The
-        # typed ProviderNotConfiguredError from the hub propagates unchanged;
-        # the resolved provider (when the build succeeds) is closed below.
-        _seam_built_provider = _build_profile_provider(str(provider_type))
-        provider = _seam_built_provider
-    # WorkspaceSpec requires profile/org UUIDs; a session-factory-less
-    # dispatch has no bound profile (unit tests / direct dispatch), so the
-    # missing ids fall back to the nil UUID. E2B's apply_isolation does not
-    # read spec (the controls and the guard flag ride in policy) — slice R4
-    # may tighten this once dispatch moves through create_workspace(spec).
-    spec = WorkspaceSpec(
-        environment_profile_id=_runner_binding_env_profile_id() or uuid.UUID(int=0),
-        organisation_id=_parse_uuid_opt(org_id) or uuid.UUID(int=0),
-        run_id=_parse_uuid_opt(run_id),
-        egress_policy=egress_policy,
-    )
-    policy = IsolationPolicy(
-        read_only=read_only,
-        git_credentials=git_credentials,
-        egress_policy=egress_policy,
-        egress_allowlist=egress_allowlist,
-        allowed_hosts=allowed_hosts,
-        command_timeout=command_timeout,
-        single_pr_per_run=single_pr_per_run,
-        guard_owner=guard_owner,
-    )
-    try:
-        return await provider.apply_isolation(sandbox_id, spec, policy)
-    except asyncio.CancelledError:
-        raise
-    except ProviderCapabilityUnsupportedError as exc:
-        raise SandboxTierRefusedError(f"Runtime provider refused in-sandbox isolation for sandbox {sandbox_id}: {exc}") from exc
-    finally:
-        if _seam_built_provider is not None:
-            # FAR-1051 client lifecycle: dispose the per-call provider on
-            # EVERY exit (success, mapped refusal, unexpected failure) —
-            # bounded and best-effort, never masking the result above.
-            await _close_seam_provider(_seam_built_provider)
-
-
-def _build_file_io_provider(api_key: str) -> "RuntimeProvider | None":
-    """FAR-1050 R2b file I/O: build the E2B RuntimeProvider.
-
-    Sibling seam of :func:`_build_isolation_provider` — delegates to
-    :func:`_build_log_tail_provider` so the hub-construction logic exists
-    once while giving the file-I/O path its own test-substitutable
-    injection point (a test patches THIS name to substitute a fake
-    provider without disturbing the R1/R3 seams). Returns ``None`` when the
-    provider cannot be constructed (never raises) — the caller maps that to
-    a typed failure rather than silently degrading to ``sandbox.files``.
-    """
-    return _build_log_tail_provider(api_key)
-
-
-async def _file_io_provider_for(  # NOSONAR S7503 - async seam, see docstring
-    sandbox_id: str | None,
-    *,
-    provider_type: str | None = None,
-    borrowed_provider: "RuntimeProvider | None" = None,
-) -> "tuple[RuntimeProvider, str]":
-    """Resolve ``(provider, provider_ref)`` for a file call (FAR-1050 R2b).
-
-    Fails CLOSED: a missing/blank dispatch sandbox id, a missing E2B
-    credential, or a provider-construction failure raises
-    :class:`RuntimeProviderError` — there is no legacy ``sandbox.files``
-    handle to fall back to (FAR-1050 R6 deleted it). Key resolution mirrors
-    the R1/R3 helpers (runtime bridge / ``FARNA_CONTROL_E2B_API_KEY``, then the
-    legacy ``E2B_API_KEY`` env var).
-
-    FAR-1051: ``provider_type`` is the run's bound profile's declared type
-    (``None``/``"e2b"`` = the legacy route, unchanged above). Another
-    declared type resolves through the hub, so file I/O reaches that
-    provider; an unregistered one raises the typed
-    ``ProviderNotConfiguredError`` (its remediation env var) — never a
-    fallback to E2B or local.
-
-    ``borrowed_provider`` (FAR-1051 follow-up): the dispatch's OWN
-    already-resolved provider, threaded in by ``_sandbox_agent_impl`` so a
-    profile-typed file call reuses ONE provider for the whole dispatch
-    instead of building a hub per call. Only consulted on the profile arm
-    (the legacy E2B arm is byte-for-byte unchanged); ownership stays with
-    the caller — a borrowed provider is never closed here.
-
-    Kept ``async`` deliberately (Sonar S7503): it is a provider SEAM — every
-    caller awaits it and tests patch it with an async seam — so converting it
-    to a plain function would ripple through the dispatch/test contract for no
-    behavioural gain. The body itself performs no I/O.
-    """
-    from farna.core.runtime_config.key_bridge import get_e2b_api_key
-    from farna.core.runtime_provider import RuntimeProviderError
-
-    if not isinstance(sandbox_id, str) or not sandbox_id:
-        raise RuntimeProviderError("sandbox file I/O requires the dispatch sandbox id")
-    if not _is_legacy_e2b_route(provider_type):
-        if borrowed_provider is not None:
-            return borrowed_provider, sandbox_id
-        return _build_profile_provider(str(provider_type)), sandbox_id
-    api_key = get_e2b_api_key() or os.environ.get("E2B_API_KEY")
-    provider = _build_file_io_provider(api_key) if api_key else None
-    if provider is None:
-        raise RuntimeProviderError("sandbox file I/O could not resolve the E2B runtime provider (set FARNA_CONTROL_E2B_API_KEY and restart)")
-    return provider, sandbox_id
-
-
-@asynccontextmanager
-async def _file_io_provider_session(
-    sandbox_id: str | None,
-    *,
-    provider_type: str | None = None,
-    borrowed_provider: "RuntimeProvider | None" = None,
-) -> AsyncIterator["tuple[RuntimeProvider, str]"]:
-    """Yield ``(provider, ref)`` for ONE file call, disposing what it built.
-
-    FAR-1051 client lifecycle: on a profile-declared route the session either
-    BORROWS the dispatch's already-resolved provider (no hub build; the
-    dispatch's ``finally`` closes it) or builds one per call — in which case
-    THIS scope owns it and closes it on exit, so a per-tick probe can never
-    leak a client. The legacy E2B arm never closes (historical behaviour,
-    unchanged): its per-call key-based provider is owned exactly as before.
-    """
-    provider, ref = await _file_io_provider_for(
-        sandbox_id,
-        provider_type=provider_type,
-        borrowed_provider=borrowed_provider,
-    )
-    owns_provider = borrowed_provider is None and not _is_legacy_e2b_route(provider_type)
-    try:
-        yield provider, ref
-    finally:
-        if owns_provider:
-            await _close_seam_provider(provider)
-
-
-async def _write_file_via_provider(
-    sandbox_id: str | None,
-    path: str,
-    content: str,
-    *,
-    provider_type: str | None = None,
-    borrowed_provider: "RuntimeProvider | None" = None,
-) -> None:
-    """ABC write prim (FAR-1050 R2b), replacing ``sandbox.files.write(path, content)``.
-
-    Text is UTF-8 encoded for the bytes-typed ABC primitive (same encoding
-    the SDK applies to the ``str`` the legacy arm passes). The caller keeps
-    its ``asyncio.wait_for`` bound, so the I/O timeout threading is
-    identical on both arms. ``provider_type`` (FAR-1051) selects the
-    profile's provider exactly as :func:`_file_io_provider_for` documents.
-
-    FAR-2977: air-gap mode ON refuses this E2B-route write BEFORE a provider
-    is built or contacted (``AirGapProbeRefusedError``); OFF mode and every
-    non-E2B route are unchanged.
-    """
-    _refuse_e2b_probe_when_air_gapped(_PROBE_OP_WRITE_FILE, sandbox_id, provider_type)
-    async with _file_io_provider_session(
-        sandbox_id,
-        provider_type=provider_type,
-        borrowed_provider=borrowed_provider,
-    ) as (provider, ref):
-        await provider.write_file(ref, path, content.encode("utf-8"))
-
-
-async def _read_file_via_provider(
-    sandbox_id: str | None,
-    path: str,
-    *,
-    provider_type: str | None = None,
-    borrowed_provider: "RuntimeProvider | None" = None,
-) -> str:
-    """ABC read prim (FAR-1050 R2b), replacing ``sandbox.files.read(path, format="text")``.
-
-    Decodes the primitive's bytes the way the SDK's text read does (UTF-8,
-    replacement on undecodable input) so both arms hand downstream code the
-    same ``str`` type and the same length semantics. ``provider_type``
-    (FAR-1051) selects the profile's provider.
-
-    FAR-2977: air-gap mode ON refuses this E2B-route read BEFORE a provider
-    is built or contacted (``AirGapProbeRefusedError``); OFF mode and every
-    non-E2B route are unchanged.
-    """
-    _refuse_e2b_probe_when_air_gapped(_PROBE_OP_READ_FILE, sandbox_id, provider_type)
-    async with _file_io_provider_session(
-        sandbox_id,
-        provider_type=provider_type,
-        borrowed_provider=borrowed_provider,
-    ) as (provider, ref):
-        data = await provider.read_file(ref, path)
-    return bytes(data).decode("utf-8", errors="replace")
-
-
-async def _get_info_via_provider(
-    sandbox_id: str | None,
-    path: str | None,
-    *,
-    provider_type: str | None = None,
-    borrowed_provider: "RuntimeProvider | None" = None,
-) -> "WorkspaceFileInfo":
-    """ABC stat prim (FAR-1050 R2b), replacing ``sandbox.files.get_info(path)``.
-
-    The returned :class:`WorkspaceFileInfo` carries ``.size``, which is the
-    only field the probe call sites read off the legacy SDK entry too.
-    ``path`` is typed ``str | None`` because the watch-log probe is
-    addressed by an optional node setting; a missing path fails the same
-    way the legacy SDK call would (the probe's ``except Exception`` turns
-    it into a quiet probe failure). ``provider_type`` (FAR-1051) selects
-    the profile's provider exactly as :func:`_file_io_provider_for` documents.
-
-    FAR-2977: air-gap mode ON refuses this E2B-route stat BEFORE a provider is
-    built or contacted (``AirGapProbeRefusedError``).
-    """
-    from farna.core.runtime_provider import RuntimeProviderError
-
-    _refuse_e2b_probe_when_air_gapped(_PROBE_OP_FILE_STAT, sandbox_id, provider_type)
-    async with _file_io_provider_session(
-        sandbox_id,
-        provider_type=provider_type,
-        borrowed_provider=borrowed_provider,
-    ) as (provider, ref):
-        if not isinstance(path, str) or not path:
-            raise RuntimeProviderError("sandbox file I/O stat requires a non-empty path")
-        return await provider.get_info(ref, path)
-
-
-async def _list_fs_entries_via_provider(
-    sandbox_id: str | None,
-    path: str,
-    *,
-    watch_log_path: str | None,
-    watch_globs: list[str],
-    provider_type: str | None = None,
-    borrowed_provider: "RuntimeProvider | None" = None,
-) -> "list[WorkspaceFileInfo]":
-    """ABC list prim (FAR-1050 R2b), replacing the watchdog's ``sandbox.files.list`` probe.
-
-    ``list_files`` yields full child paths only, while the fs tracker reads
-    ``path`` + ``size`` off each row (its stat key is ``(mtime, size)``, and
-    neither the legacy SDK entry nor the ABC model exposes ``mtime`` — the
-    legacy key's mtime component is ``None`` too), so size is resolved per
-    entry through ``get_info``.
-
-    Only rows the tracker would keep are statted: the log-path exclusions
-    and the watch-glob filter run first, so a broad listing costs one stat
-    per *matching* entry instead of one per child. Rows the tracker
-    discards are simply absent from the returned list, which leaves
-    ``seen`` (and the prune that consumes it) identical to the legacy arm.
-    A listing or stat failure propagates to the caller's existing
-    probe-failure handling. ``provider_type`` (FAR-1051) selects the
-    profile's provider; ``borrowed_provider`` threads the dispatch's own
-    provider through the per-call session (see
-    :func:`_file_io_provider_session`).
-
-    FAR-2977: air-gap mode ON refuses this E2B-route listing BEFORE a provider
-    is built or contacted (``AirGapProbeRefusedError``).
-    """
-    _refuse_e2b_probe_when_air_gapped(_PROBE_OP_FILE_LIST, sandbox_id, provider_type)
-    async with _file_io_provider_session(
-        sandbox_id,
-        provider_type=provider_type,
-        borrowed_provider=borrowed_provider,
-    ) as (provider, ref):
-        paths = await provider.list_files(ref, path)
-        entries: list[WorkspaceFileInfo] = []
-        for raw_path in paths:
-            if not isinstance(raw_path, str):
-                continue
-            if raw_path == _SANDBOX_LOG_PATH or (watch_log_path and raw_path == watch_log_path):
-                continue
-            if not _path_matches_any_glob(raw_path, watch_globs):
-                continue
-            entries.append(await provider.get_info(ref, raw_path))
-    return entries
-
-
 # ---------------------------------------------------------------------------
 # FAR-1050 R4 — the dispatch rewire (create / stream / kill)
 # ---------------------------------------------------------------------------
@@ -1588,154 +1128,12 @@ async def _list_fs_entries_via_provider(
 # provider-created but legacy-killed (or the reverse).
 
 
-def _is_legacy_e2b_route(provider_type: str | None) -> bool:
-    """True for the legacy / profile-less E2B dispatch route (FAR-1051).
-
-    Every provider seam in this module keeps its EXACT pre-FAR-1051
-    behaviour on this route (key-based E2B resolution, the same refusal
-    messages); only a profile that declares a different ``provider_type``
-    (``kubernetes`` today) takes the hub-resolved arm.
-    """
-    from farna.core.runner_capacity import RUNNER_PROVIDER_E2B
-
-    return not provider_type or provider_type == RUNNER_PROVIDER_E2B
-
-
-@dataclass(frozen=True)
-class _ProfileTypeRef:
-    """Minimal profile view for :meth:`RuntimeProviderHub.resolve` (FAR-1051).
-
-    The hub's deterministic resolution reads only ``provider_hint`` and
-    ``provider_type`` off a profile (ADR 029), so a dispatch seam that knows
-    just the profile's DECLARED type — not the row — passes this instead of
-    re-loading it. Going through ``resolve`` (rather than ``get``) is what
-    keeps the no-silent-fallback guarantee intact: an unregistered known type
-    surfaces as the hub's own :class:`ProviderNotConfiguredError` carrying
-    the remediation env var, and an unrecognised type as
-    :class:`UnknownProviderTypeError`.
-    """
-
-    provider_type: str
-    provider_hint: str | None = None
-
-
-def _build_profile_provider(provider_type: str) -> "RuntimeProvider":
-    """Resolve a profile-declared ``provider_type`` through the hub (FAR-1051).
-
-    No silent fallback: registration is decided by :func:`build_hub`'s
-    matrix, and an unregistered/unrecognised type raises the typed error
-    from :meth:`RuntimeProviderHub.resolve` — never another provider, never
-    ``local``. The hub is per-call (the same shape the Docker route and the
-    E2B arm use); its other registrations hold no external resources until
-    used, so the returned provider is the only handle the dispatch disposes.
-
-    Caller owns the result: every seam that builds through this helper either
-    hands the provider back to the dispatch (which closes it) or closes it
-    itself in a ``finally`` via :func:`_close_seam_provider` — a profile-typed
-    seam must never build a provider it does not dispose (FAR-1051 follow-up).
-    """
-    from farna.core.runtime_provider import build_hub
-
-    return build_hub().resolve(_ProfileTypeRef(provider_type))
-
-
-# Bound for a seam-built provider's close (FAR-1051 client lifecycle): the
-# dispose only releases the client the seam opened (no workspace teardown —
-# a seam-built provider never created one), so it must be quick AND bounded;
-# a hung backend cannot stall the caller's own result.
-_SEAM_PROVIDER_CLOSE_TIMEOUT = 30.0
-
 # Bound for disposing the ROUTE's hub in the dispatch finally (FAR-1051). The
 # hub's registrations beyond the dispatch provider hold no client until used,
 # so this is the ADR 029 bookkeeping pass — bounded + best-effort. Kept
 # distinct from ``_OUTPUT_READ_TIMEOUT`` (a sandbox-output read bound) so the
 # two unrelated concerns cannot drift (reviewer feedback on PR #1277).
 _ROUTE_HUB_CLOSE_TIMEOUT = 30.0
-
-
-async def _close_seam_provider(provider: "RuntimeProvider | None") -> None:
-    """Close a provider a seam built for its own single call (FAR-1051).
-
-    Best-effort per the ABC ``close()`` contract: a failure is logged and
-    never masks the operation whose ``finally`` is running, and a
-    ``CancelledError`` propagates (it is already unwinding). A borrowed
-    provider (the dispatch's own) is NEVER passed here — the dispatch's
-    finally disposes that one.
-    """
-    if provider is None:
-        return
-    try:
-        await asyncio.wait_for(provider.close(), timeout=_SEAM_PROVIDER_CLOSE_TIMEOUT)
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        _log.debug("sandbox_agent.seam_provider_close_failed", exc_info=True)
-
-
-async def _build_dispatch_provider(  # NOSONAR S7503 - async seam, see docstring
-    provider_type: str | None = None,
-) -> "RuntimeProvider | None":
-    """FAR-1050 R4 dispatch: resolve the run's RuntimeProvider.
-
-    Builds a PER-DISPATCH fresh hub through :func:`build_hub` — the same
-    shape the Docker route uses in ``resolve_sandbox_dispatch_route`` — and
-    returns the provider for the run's profile type. The legacy route
-    (``provider_type`` unset / ``"e2b"`` — the profile-less default) returns
-    the hub's registered ``e2b`` provider, or ``None`` when it is not
-    registered (no ``FARNA_CONTROL_E2B_API_KEY`` / runtime override) or the hub
-    cannot be constructed; the caller fails CLOSED with a typed error rather
-    than silently falling back to ``AsyncSandbox.create``.
-
-    FAR-1051: any OTHER declared type resolves through
-    :func:`_build_profile_provider`, which raises the typed
-    ``ProviderNotConfiguredError`` (with the env var that would register it)
-    instead of returning ``None`` — a ``kubernetes`` profile must never fall
-    back to E2B (or to local) when its provider is unregistered.
-
-    Test seam: unit tests substitute a ``FakeRuntimeProvider`` by patching
-    THIS name (the hub is never constructed in that case). The ephemeral
-    hub's other registrations hold no external resources until used, so the
-    returned provider is the only handle the dispatch needs to dispose.
-
-    Kept ``async`` deliberately (Sonar S7503): it is a dispatch SEAM — the
-    create/stream call sites await it and the test bridge patches it with an
-    async seam — so converting it to a plain function would ripple through the
-    dispatch/test contract for no behavioural gain. The body only builds a hub.
-    """
-    if not _is_legacy_e2b_route(provider_type):
-        return _build_profile_provider(str(provider_type))
-    from farna.core.runtime_provider import build_hub
-
-    try:
-        provider_hub = build_hub()
-    except Exception:
-        _log.warning("sandbox_agent.dispatch_hub_build_failed", exc_info=True)
-        return None
-    return provider_hub.get("e2b")
-
-
-def _require_dispatch_provider(provider: "RuntimeProvider | None") -> "RuntimeProvider":
-    """Narrow a resolved dispatch provider, failing CLOSED when it is missing.
-
-    The ``None`` case is already refused at resolution time; this helper keeps
-    that refusal typed AND gives the type-checker a non-Optional handle at the
-    create / stream call sites (a dispatch must never reach them with
-    no provider — there is no direct-path fallback (FAR-1050 R6 deleted it)).
-    """
-    from farna.core.runtime_provider import RuntimeProviderError
-
-    if provider is None:
-        raise RuntimeProviderError("FAR-1050 dispatch could not resolve the E2B runtime provider (set FARNA_CONTROL_E2B_API_KEY and restart) — refusing to provision without a provider")
-    return provider
-
-
-def _require_dispatch_spec(spec: "WorkspaceSpec | None") -> "WorkspaceSpec":
-    """Narrow the dispatch create spec (built just above the create loop)."""
-    from farna.core.runtime_provider import RuntimeProviderError
-
-    if spec is None:
-        raise RuntimeProviderError("FAR-1050 dispatch create spec was not built before create")
-    return spec
 
 
 def _is_rate_limited_error(exc: BaseException) -> bool:
@@ -1806,103 +1204,6 @@ def _dispatch_marker_json(attempt_key: str, provider: str, *, via_provider: bool
     from farna.core.runner_capacity import build_dispatch_marker
 
     return build_dispatch_marker(attempt_key, provider, via_provider=bool(via_provider))
-
-
-class _ProviderCommands:
-    """``sandbox.commands`` stand-in on the FAR-1050 R4 dispatch path.
-
-    Exposes ONLY the collect-then-return ``run(script, timeout=...)`` shape the
-    duck-typed workspace-input helpers call (T10 ``provision_workspace_inputs_
-    in_sandbox`` and ``detect_workspace_input_drift``), routed through the ABC's
-    ``exec_command``. A non-zero exit RAISES, matching the E2B SDK behaviour
-    those helpers rely on (``commands.run`` raises ``CommandExitException``) —
-    the ABC returns an ``ExecResult`` instead, so without this the helper would
-    silently accept a failed clone.
-    """
-
-    def __init__(self, provider: "RuntimeProvider", provider_ref: str) -> None:
-        self._provider = provider
-        self._provider_ref = provider_ref
-
-    async def run(
-        self,
-        command: str,
-        *,
-        # mirrors the E2B SDK sandbox.commands.run signature the T10 helpers call;
-        # S7483 accepted - this duck-typed stand-in has no timeout context manager.
-        timeout: float | None = None,  # noqa: ASYNC109  # NOSONAR
-        background: bool = False,
-        **_kwargs: Any,
-    ) -> Any:
-        if background:
-            # The streaming start is dispatched through ``exec_command_stream``
-            # at the T3 gate; a background request on this handle is a bug, not
-            # a downgrade path.
-            raise RuntimeError("background command start is dispatched through exec_command_stream (FAR-1050 R4)")
-        result = await self._provider.exec_command(
-            self._provider_ref,
-            # FAR-1470: bash, not sh — ``sh`` on the sandbox image is dash
-            # (no ``pipefail``), which aborted every ``agent_commands`` script
-            # that started with ``set -euo pipefail``. bash is a superset of
-            # sh for the POSIX helper scripts routed through here.
-            ["bash", "-c", command],
-            cmd_timeout=int(timeout) if timeout else None,
-        )
-        if result.exit_code != 0:
-            detail = (result.stderr or result.stdout or "").strip()
-            raise RuntimeError(f"command exited with code {result.exit_code}" + (f": {detail[:500]}" if detail else ""))
-        return result
-
-
-class _ProviderMediatedHandle:
-    """The ABC-mediated sandbox handle the FAR-1050 R4 dispatch holds.
-
-    Presents the subset of the legacy ``AsyncSandbox`` surface the dispatch
-    body and its duck-typed helpers consume, with every method routed through
-    the :class:`RuntimeProvider` ABC:
-
-    - ``sandbox_id`` — the provider ref returned by ``create_workspace``;
-    - ``kill(...)`` — ``destroy_workspace`` (T5 budget + stall kills);
-    - ``commands.run(script, timeout=...)`` — ``exec_command`` (T10 workspace
-      inputs + drift probe);
-    - ``get_metrics()`` — the ABC's ``get_metrics`` primitive (FAR-1050 R6,
-      the ADR 040 metrics-gap close): the resource-cap killer polls it, so
-      ``resource_limits`` are enforced on this path exactly as on the
-      legacy SDK handle when the provider implements the primitive. A
-      provider that does not implement it refuses with the typed
-      ``ProviderCapabilityUnsupportedError``, which the watchdog turns into
-      its explicit, once-per-dispatch
-      ``sandbox_agent.resource_caps_not_enforced_via_provider`` warning —
-      fail open, never a crash.
-
-    Deliberately ABSENT: ``files`` (every file site is gated onto the ABC
-    primitives by FAR-1050 R2b). Touching ``files`` therefore means only
-    one thing: a call site that still expects the deleted legacy surface,
-    which must be loud, never a silent downgrade.
-    """
-
-    def __init__(self, provider: "RuntimeProvider", provider_ref: str) -> None:
-        self._provider = provider
-        self.sandbox_id = provider_ref
-        self.commands = _ProviderCommands(provider, provider_ref)
-
-    @property
-    def files(self) -> Any:
-        raise RuntimeError("FAR-1050 dispatch handle has no legacy files surface (a legacy-path call site survived R6?)")
-
-    async def kill(self, **_kwargs: Any) -> None:
-        """T5 kill site: ``destroy_workspace`` on the provider that created it."""
-        await self._provider.destroy_workspace(self.sandbox_id)
-
-    async def get_metrics(self) -> list[WorkspaceMetrics]:
-        """Resource-cap poll site: the ABC's ``get_metrics`` primitive (FAR-1050 R6).
-
-        Addressed by the provider ref this handle wraps — the same
-        ref-first convention as ``kill``/``commands``. Raises the typed
-        ``ProviderCapabilityUnsupportedError`` verbatim when the provider
-        does not implement the primitive (the watchdog fails open on it).
-        """
-        return await self._provider.get_metrics(self.sandbox_id)
 
 
 def _bounded_tail(text: str, limit: int) -> str:
@@ -9230,7 +8531,7 @@ class _SandboxWatchdog:
         # treats a prolonged probe failure as a genuine stall.
         try:
             info = await asyncio.wait_for(
-                _get_info_via_provider(
+                _provider_seams._get_info_via_provider(
                     self._sandbox_ref,
                     _SANDBOX_LOG_PATH,
                     provider_type=self._provider_type,
@@ -9263,7 +8564,7 @@ class _SandboxWatchdog:
             return
         try:
             content = await asyncio.wait_for(
-                _read_file_via_provider(
+                _provider_seams._read_file_via_provider(
                     self._sandbox_ref,
                     _SANDBOX_LOG_PATH,
                     provider_type=self._provider_type,
@@ -9353,7 +8654,7 @@ class _SandboxWatchdog:
     async def probe_log_growth(self) -> None:
         try:
             info = await asyncio.wait_for(
-                _get_info_via_provider(
+                _provider_seams._get_info_via_provider(
                     self._sandbox_ref,
                     self._watch_log_path,
                     provider_type=self._provider_type,
@@ -9383,7 +8684,7 @@ class _SandboxWatchdog:
         matches: Any
         try:
             matches = await asyncio.wait_for(
-                _list_fs_entries_via_provider(
+                _provider_seams._list_fs_entries_via_provider(
                     self._sandbox_ref,
                     "/",
                     watch_log_path=self._watch_log_path,
@@ -11424,7 +10725,7 @@ async def _sandbox_create_workspace(  # NOSONAR S3776 - one provisioning step; t
     _provision_timeout = _sandbox_provisioning_timeout()
     _dispatch_spec: WorkspaceSpec | None = None
     _dispatch_ref: str | None = None
-    _dispatch_provider = _require_dispatch_provider(_route_provider) if _route_provider is not None else _require_dispatch_provider(await _build_dispatch_provider(_resolved_provider))
+    _dispatch_provider = _provider_seams._require_dispatch_provider(_route_provider) if _route_provider is not None else _provider_seams._require_dispatch_provider(await _provider_seams._build_dispatch_provider(_resolved_provider))
     # FAR-1050 R5: ``E2BRuntimeProvider.create_workspace`` now carries
     # ``spec.egress_policy`` into the SDK's ``allow_internet_access``
     # (deny_all/selected/none -> False; default/None -> True), and the
@@ -11458,7 +10759,7 @@ async def _sandbox_create_workspace(  # NOSONAR S3776 - one provisioning step; t
         while True:
             try:
                 _dispatch_ref = await asyncio.wait_for(
-                    _require_dispatch_provider(_dispatch_provider).create_workspace(_require_dispatch_spec(_dispatch_spec)),
+                    _provider_seams._require_dispatch_provider(_dispatch_provider).create_workspace(_provider_seams._require_dispatch_spec(_dispatch_spec)),
                     timeout=min(sandbox_timeout, _provision_timeout),
                 )
                 break
@@ -11509,7 +10810,7 @@ async def _sandbox_create_workspace(  # NOSONAR S3776 - one provisioning step; t
     if _dispatch_provider is None or _dispatch_ref is None or not _dispatch_ref:
         raise RuntimeProviderError("FAR-1050 dispatch lost its runtime provider after create")
     _sandbox_id = _dispatch_ref
-    sandbox = _ProviderMediatedHandle(_dispatch_provider, _sandbox_id)
+    sandbox = _provider_seams._ProviderMediatedHandle(_dispatch_provider, _sandbox_id)
     _emit_script_span_event(
         "script.provisioned",
         {
@@ -11541,7 +10842,7 @@ async def _sandbox_upload_context_files(
         write_path = raw_path.removesuffix(".b64") if raw_path.endswith(".b64") else raw_path
         write_content = base64.b64decode(raw_content).decode() if raw_path.endswith(".b64") else raw_content
         await asyncio.wait_for(
-            _write_file_via_provider(
+            _provider_seams._write_file_via_provider(
                 sandbox_id,
                 write_path,
                 write_content,
@@ -11609,7 +10910,7 @@ async def _sandbox_write_schema_contract(  # NOSONAR S3776 - one advisory-contra
                         _file_content = _schema_file.read_text(encoding="utf-8")
                         _sandbox_rel = f"{_sandbox_schema_dir}/{node_id}/{_schema_file.name}"
                         await asyncio.wait_for(
-                            _write_file_via_provider(
+                            _provider_seams._write_file_via_provider(
                                 sandbox_id,
                                 _sandbox_rel,
                                 _file_content,
@@ -11666,7 +10967,7 @@ async def _sandbox_write_prompt_or_input(
     _input_json = json.dumps(raw_input)
     if sandbox_mode == "script":
         await asyncio.wait_for(
-            _write_file_via_provider(
+            _provider_seams._write_file_via_provider(
                 sandbox_id,
                 "/home/user/input.json",
                 _input_json,
@@ -11679,7 +10980,7 @@ async def _sandbox_write_prompt_or_input(
         if len(_input_json) > 10240:
             _input_json = json.dumps({"_truncated": True, "_key_count": len(raw_input) if isinstance(raw_input, dict) else 0})
         await asyncio.wait_for(
-            _write_file_via_provider(
+            _provider_seams._write_file_via_provider(
                 sandbox_id,
                 "/home/user/prompt.md",
                 rendered_prompt,
@@ -12084,7 +11385,7 @@ async def _sandbox_apply_runtime_policy(
                 egress_allowlist=_resolved_allowlist_for_policy,
             )
             try:
-                _gh_guard_install_status = await _apply_isolation_via_provider(
+                _gh_guard_install_status = await _provider_seams._apply_isolation_via_provider(
                     _sandbox_id,
                     org_id=org_id,
                     run_id=run_id,
@@ -12521,7 +11822,7 @@ async def _sandbox_wrap_command_with_bridge(
                     )
                     _bridge_port = await _bridge_server.start()
                     await asyncio.wait_for(
-                        _write_file_via_provider(
+                        _provider_seams._write_file_via_provider(
                             _sandbox_id,
                             "/home/user/modulo_bridge.py",
                             bridge_client_source(),
@@ -12531,7 +11832,7 @@ async def _sandbox_wrap_command_with_bridge(
                         timeout=_SANDBOX_IO_TIMEOUT,
                     )
                     await asyncio.wait_for(
-                        _write_file_via_provider(
+                        _provider_seams._write_file_via_provider(
                             _sandbox_id,
                             "/home/user/modulo_bridge_config.json",
                             json.dumps(loop_intercept_config.model_dump(mode="json")),
@@ -12555,7 +11856,7 @@ async def _sandbox_wrap_command_with_bridge(
                     # interception semantics are unchanged. Uniform for
                     # single-line and multi-line commands (one code path).
                     await asyncio.wait_for(
-                        _write_file_via_provider(
+                        _provider_seams._write_file_via_provider(
                             _sandbox_id,
                             "/home/user/.modulo_bridge_cmd.sh",
                             rendered_agent_command,
@@ -12792,7 +12093,7 @@ async def _sandbox_exec_command(
     _cmd_start_bound = min(sandbox_timeout, 120)
     _exec_process: Any = None
     _exec_process = await asyncio.wait_for(
-        _require_dispatch_provider(_state.dispatch_provider).exec_command_stream(
+        _provider_seams._require_dispatch_provider(_state.dispatch_provider).exec_command_stream(
             _state.sandbox_id or "",
             # FAR-1470: bash, not sh — ``sh`` on the sandbox image is
             # dash, which has no ``pipefail`` and aborted any
@@ -13305,7 +12606,7 @@ async def _sandbox_retain_stall_evidence(  # NOSONAR S3776 - one contiguous stal
     # endpoint only serves live sandboxes — fetch the tail BEFORE the
     # kill below (FAR-97 observability).
     # Deliberately fire-and-forget: the tail is not consumed here; the pre-kill probe is the FAR-97 observability contract. FAR-2977: the diagnostic fetch degrades an air-gap refusal to "" so the kill + evidence retention below still run.
-    await _read_diagnostic_log_tail_via_provider(_sandbox_id, max_bytes=6000, provider_type=_resolved_provider, borrowed_provider=_dispatch_provider)
+    await _provider_seams._read_diagnostic_log_tail_via_provider(_sandbox_id, max_bytes=6000, provider_type=_resolved_provider, borrowed_provider=_dispatch_provider)
     # The command stalled or timed out. Kill the sandbox BEFORE
     # reading output.json: the interrupted-but-alive process could
     # otherwise write a fabricated completion in the grace window
@@ -13355,7 +12656,7 @@ async def _sandbox_retain_stall_evidence(  # NOSONAR S3776 - one contiguous stal
     if cmd_result is None:
         try:
             _fresh_log = await asyncio.wait_for(
-                _read_file_via_provider(
+                _provider_seams._read_file_via_provider(
                     _sandbox_id,
                     _SANDBOX_LOG_PATH,
                     provider_type=_resolved_provider,
@@ -13457,7 +12758,7 @@ async def _sandbox_read_output_json(
             try:
                 _remaining_after_cmd = max(_OUTPUT_READ_TIMEOUT, sandbox_timeout - (time.monotonic() - start_time))
                 raw_output = await asyncio.wait_for(
-                    _read_file_via_provider(
+                    _provider_seams._read_file_via_provider(
                         _sandbox_id,
                         "/home/user/output.json",
                         provider_type=_resolved_provider,
@@ -13566,7 +12867,7 @@ async def _sandbox_reject_unusable_output(
             # the kill reason lives) are fetched BEFORE the finally-block
             # kill, while the sandbox is still alive — the logs endpoint
             # only serves live sandboxes.
-            _no_output_log_tail = await _read_diagnostic_log_tail_via_provider(_sandbox_id, max_bytes=6000, provider_type=_resolved_provider, borrowed_provider=_dispatch_provider)
+            _no_output_log_tail = await _provider_seams._read_diagnostic_log_tail_via_provider(_sandbox_id, max_bytes=6000, provider_type=_resolved_provider, borrowed_provider=_dispatch_provider)
             if watchdog.budget_killed:
                 # FAR-296 Phase 3b-3: the platform-side resource-cap killer
                 # fired. On the REAL kill path the command handle raises an
@@ -13930,7 +13231,7 @@ async def _sandbox_fail_schema_validation(
                 max_artifact_bytes=_stdout_cap,
             ),
         )
-        _schema_log_tail = await _read_diagnostic_log_tail_via_provider(_sandbox_id, max_bytes=6000, provider_type=_resolved_provider, borrowed_provider=_dispatch_provider)
+        _schema_log_tail = await _provider_seams._read_diagnostic_log_tail_via_provider(_sandbox_id, max_bytes=6000, provider_type=_resolved_provider, borrowed_provider=_dispatch_provider)
         raise SandboxNodeFailedError(
             _build_schema_failure_message(
                 schema_exc=str(_schema_exc),
@@ -14535,7 +13836,7 @@ async def _retain_cancellation_evidence(  # NOSONAR S3776 - one cancellation-evi
         try:
             _cancel_log_tail = await asyncio.wait_for(
                 asyncio.shield(
-                    _read_log_tail_via_provider(
+                    _provider_seams._read_log_tail_via_provider(
                         _sandbox_id,
                         max_bytes=6000,
                         provider_type=_resolved_provider,
@@ -14841,7 +14142,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
     # toggle is read at dispatch time (not import time). A bound profile that
     # declares e2b is already refused inside ``resolve_sandbox_dispatch_route``;
     # a capable substrate (runner_docker / kubernetes) never reaches this raise.
-    if _is_legacy_e2b_route(_resolved_provider):
+    if _provider_seams._is_legacy_e2b_route(_resolved_provider):
         from farna.core.air_gap import is_air_gap_mode_enabled
         from farna.core.bundled_runner.runner_dispatch import AirGapSubstrateRefusedError
 
@@ -15192,7 +14493,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
         # failure with the refusal). ``_read_diagnostic_log_tail_via_provider``
         # guarantees that; the original exception's error_type/message below
         # are therefore preserved.
-        _exc_log_tail = await _read_diagnostic_log_tail_via_provider(_sandbox_id, max_bytes=6000, provider_type=_resolved_provider, borrowed_provider=_dispatch_provider)
+        _exc_log_tail = await _provider_seams._read_diagnostic_log_tail_via_provider(_sandbox_id, max_bytes=6000, provider_type=_resolved_provider, borrowed_provider=_dispatch_provider)
         _cost_estimate_usd = _compute_sandbox_cost(elapsed, _exc_output_json)
         # FAR-582: finalize artifacts before returning on exception path.
         await _finalize_artifact_writer(
@@ -15341,7 +14642,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
                 if _dispatch_provider is not None and _sandbox_id:
 
                     async def _claim_receipt_exec(command: list[str]) -> Any:
-                        return await _require_dispatch_provider(_dispatch_provider).exec_command(
+                        return await _provider_seams._require_dispatch_provider(_dispatch_provider).exec_command(
                             _sandbox_id or "",
                             command,
                             cmd_timeout=15,
@@ -15432,7 +14733,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
                 # ``destroy_workspace`` on the live handle.
                 await asyncio.wait_for(
                     asyncio.shield(
-                        _require_dispatch_provider(_dispatch_provider).destroy_workspace_by_ref(sandbox.sandbox_id),
+                        _provider_seams._require_dispatch_provider(_dispatch_provider).destroy_workspace_by_ref(sandbox.sandbox_id),
                     ),
                     timeout=_OUTPUT_READ_TIMEOUT,
                 )

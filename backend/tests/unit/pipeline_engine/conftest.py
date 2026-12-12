@@ -251,13 +251,15 @@ def install_fake_dispatch(
 ) -> FakeDispatchProvider:
     """Route the FAR-1050 R4 dispatch seam (``_build_dispatch_provider``) to a fake.
 
-    Opt-in: only a flag-ON dispatch test needs it. Without it the real seam
-    builds a hub (and, with a legacy ``E2B_API_KEY`` set, a REAL E2B provider
-    that would attempt a network ``AsyncSandbox.create``).
+    The seam lives in ``node_provider_seams``; ``node_runner`` calls it through
+    that module, so the patch goes there too. Opt-in: only a flag-ON dispatch
+    test needs it. Without it the real seam builds a hub (and, with a legacy
+    ``E2B_API_KEY`` set, a REAL E2B provider that would attempt a network
+    ``AsyncSandbox.create``).
     """
     provider = FakeDispatchProvider(ref=ref, **kwargs)
     monkeypatch.setattr(
-        "farna.core.pipeline_engine.node_runner._build_dispatch_provider",
+        "farna.core.pipeline_engine.node_provider_seams._build_dispatch_provider",
         AsyncMock(return_value=provider),
     )
     return provider
@@ -265,7 +267,7 @@ def install_fake_dispatch(
 
 @pytest.fixture
 def fake_file_io(monkeypatch: pytest.MonkeyPatch) -> FakeFileIOProvider:
-    """Route node_runner's R2b file-I/O seam (``_build_file_io_provider``) to a fake.
+    """Route the provider-seam module's R2b file-I/O seam (``_build_file_io_provider``) to a fake.
 
     Opt-in: only a test that turns the flag ON needs it. Without it the real
     builder would construct an E2B provider and try to ``AsyncSandbox.connect``
@@ -274,7 +276,7 @@ def fake_file_io(monkeypatch: pytest.MonkeyPatch) -> FakeFileIOProvider:
     provider = FakeFileIOProvider()
     monkeypatch.setenv("E2B_API_KEY", "test-key")
     monkeypatch.setattr(
-        "farna.core.pipeline_engine.node_runner._build_file_io_provider",
+        "farna.core.pipeline_engine.node_provider_seams._build_file_io_provider",
         MagicMock(return_value=provider),
     )
     return provider

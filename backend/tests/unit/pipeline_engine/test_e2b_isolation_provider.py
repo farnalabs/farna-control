@@ -33,6 +33,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from farna.core.pipeline_engine import node_provider_seams
 from farna.core.pipeline_engine import node_runner as node_runner_module
 from farna.core.pipeline_engine.node_runner import (
     SandboxNodeFailedError,
@@ -164,7 +165,7 @@ async def _completed_no_output_sandbox(sandbox_id: str) -> MagicMock:
 def _patch_isolation_builder(monkeypatch: pytest.MonkeyPatch, provider: Any) -> MagicMock:
     builder = MagicMock(return_value=provider)
     monkeypatch.setattr(
-        "farna.core.pipeline_engine.node_runner._build_isolation_provider",
+        "farna.core.pipeline_engine.node_provider_seams._build_isolation_provider",
         builder,
     )
     return builder
@@ -296,7 +297,7 @@ def test_build_isolation_provider_constructs_real_e2b_provider(
     from farna.core.runtime_provider.e2b import E2BRuntimeProvider
     from tests.unit._e2b_sandbox_bridge import original_seam
 
-    monkeypatch.setattr(node_runner_module, "_build_log_tail_provider", original_seam("_build_log_tail_provider"))
+    monkeypatch.setattr(node_provider_seams, "_build_log_tail_provider", original_seam("_build_log_tail_provider"))
     provider = _build_isolation_provider("test-key")
     assert isinstance(provider, E2BRuntimeProvider)
 
@@ -311,7 +312,7 @@ def test_build_isolation_provider_returns_none_when_hub_init_fails(
         raise RuntimeError("hub exploded")
 
     monkeypatch.setattr(RuntimeProviderHub, "initialise", _boom)
-    monkeypatch.setattr(node_runner_module, "_build_log_tail_provider", original_seam("_build_log_tail_provider"))
+    monkeypatch.setattr(node_provider_seams, "_build_log_tail_provider", original_seam("_build_log_tail_provider"))
     assert _build_isolation_provider("test-key") is None
 
 
@@ -319,7 +320,7 @@ async def test_helper_fails_closed_without_key(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.delenv("FARNA_CONTROL_E2B_API_KEY", raising=False)
     monkeypatch.delenv("E2B_API_KEY", raising=False)
     builder = MagicMock(side_effect=AssertionError("must not build a provider without a key"))
-    monkeypatch.setattr("farna.core.pipeline_engine.node_runner._build_isolation_provider", builder)
+    monkeypatch.setattr("farna.core.pipeline_engine.node_provider_seams._build_isolation_provider", builder)
 
     with pytest.raises(SandboxTierRefusedError, match="FARNA_CONTROL_E2B_API_KEY"):
         await _apply_isolation_via_provider(
@@ -337,7 +338,7 @@ async def test_helper_fails_closed_without_key(monkeypatch: pytest.MonkeyPatch) 
 async def test_helper_fails_closed_on_invalid_sandbox_id(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("E2B_API_KEY", "test-key")
     builder = MagicMock(side_effect=AssertionError("must not build a provider without a sandbox id"))
-    monkeypatch.setattr("farna.core.pipeline_engine.node_runner._build_isolation_provider", builder)
+    monkeypatch.setattr("farna.core.pipeline_engine.node_provider_seams._build_isolation_provider", builder)
 
     with pytest.raises(SandboxTierRefusedError, match="sandbox id"):
         await _apply_isolation_via_provider(
@@ -1155,7 +1156,7 @@ async def test_cancel_during_the_claim_harvest_still_tears_down(
     _patch_isolation_builder(monkeypatch, provider)
     dispatch = _BlockingHarvestDispatch(ref="sbx-cancel-harvest")
     monkeypatch.setattr(
-        "farna.core.pipeline_engine.node_runner._build_dispatch_provider",
+        "farna.core.pipeline_engine.node_provider_seams._build_dispatch_provider",
         AsyncMock(return_value=dispatch),
     )
     clear_mock = AsyncMock()
@@ -1261,7 +1262,7 @@ async def test_flagged_dispatch_keeps_the_original_cancellation_when_settle_also
     _patch_isolation_builder(monkeypatch, provider)
     dispatch = _BlockingHarvestDispatch(ref="sbx-double-cancel")
     monkeypatch.setattr(
-        "farna.core.pipeline_engine.node_runner._build_dispatch_provider",
+        "farna.core.pipeline_engine.node_provider_seams._build_dispatch_provider",
         AsyncMock(return_value=dispatch),
     )
     fn = make_sandbox_agent_fn(_base_node_def(read_only=False, single_pr_per_run=True))

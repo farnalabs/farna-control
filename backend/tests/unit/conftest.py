@@ -287,9 +287,12 @@ def _test_module_mentions(node: object, token: str) -> bool:
     return mentions
 
 
-#: The module that owns the four provider seams the e2b bridge patches
-#: (``_build_dispatch_provider`` / ``_build_file_io_provider`` /
-#: ``_build_log_tail_provider`` / ``_build_isolation_provider``). Importing it
+#: The dispatch-stack module marker for the e2b bridge. The four provider seams
+#: the bridge patches (``_build_dispatch_provider`` / ``_build_file_io_provider``
+#: / ``_build_log_tail_provider`` / ``_build_isolation_provider``) now live in
+#: ``node_provider_seams`` (FAR-3163 slice 3), but reaching them still means
+#: loading ``node_runner``: it is the dispatch body that calls the dispatch
+#: seam, and the seam module is imported by ``node_runner``. Importing either
 #: pulls a ~4.5 s chain (measured 2026-10-13), so the autouse
 #: ``_e2b_provider_bridge`` fixture only installs when a test can actually
 #: reach the dispatch. ``executor`` and ``graph_cache`` import ``node_runner``
@@ -306,7 +309,7 @@ _E2B_BRIDGE_MARKER = "farna.core.pipeline_engine.node_runner"
 #: mention costs only the already-cached import (a performance no-op, never a
 #: behaviour change); the cost of a miss is a real provider reaching for a live
 #: sandbox, so the set errs wide.
-_E2B_BRIDGE_MENTION_TOKENS: tuple[str, ...] = ("pipeline_engine", "node_runner")
+_E2B_BRIDGE_MENTION_TOKENS: tuple[str, ...] = ("pipeline_engine", "node_runner", "node_provider_seams")
 
 #: Seam tokens = the reaching set: a ``tests/unit`` module naming ANY of these
 #: patches, pulls or drives the dispatch seams the bridge installs. Every one of
@@ -315,6 +318,7 @@ _E2B_BRIDGE_MENTION_TOKENS: tuple[str, ...] = ("pipeline_engine", "node_runner")
 #: (enforced by ``tests/architecture/test_unit_e2b_bridge_gate.py``).
 _E2B_BRIDGE_SEAM_TOKENS: tuple[str, ...] = (
     "node_runner",
+    "node_provider_seams",
     "_sandbox_agent_impl",
     "install_fake_dispatch",
     "fake_file_io",
@@ -340,15 +344,14 @@ def _e2b_bridge_needed(request: pytest.FixtureRequest) -> bool:
        test body, AFTER this fixture has already decided.
 
     Conservative by construction (the enumeration behind condition 2,
-    re-verified 2026-10-13): the four seam call sites live ONLY inside
-    ``node_runner`` itself (``_build_log_tail_provider`` /
-    ``_build_isolation_provider`` / ``_build_file_io_provider`` /
-    ``_build_dispatch_provider`` — each called from ``_sandbox_agent_impl``
-    or its helpers), so a test cannot exercise them without loading that
-    module. The loading is either already done (condition 1) or written in the
-    test module's source (condition 2): every ``tests/unit`` module naming a
-    seam token also names a predicate token (arch-pinned), every consumer of
-    the ``e2b_bridge`` / ``install_fake_dispatch`` / ``fake_file_io`` /
+    re-verified 2026-10-13, widened for FAR-3163 slice 3): the four seam
+    builders live in ``node_provider_seams`` and are driven either by
+    ``node_runner``'s dispatch body or by the seam module's own helpers, so a
+    test cannot exercise them without loading the dispatch stack. The loading
+    is either already done (condition 1) or written in the test module's
+    source (condition 2): every ``tests/unit`` module naming a seam token also
+    names a predicate token (arch-pinned), every consumer of the
+    ``e2b_bridge`` / ``install_fake_dispatch`` / ``fake_file_io`` /
     ``current_bridge`` / ``original_seam`` helpers does too, and the
     token-less ``e2b.AsyncSandbox`` patchers are provider-layer tests
     (``tests/unit/{core/,}runtime_provider/``, ``db/crud`` org deletion) that

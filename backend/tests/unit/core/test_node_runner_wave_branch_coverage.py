@@ -17,6 +17,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import farna.core.pipeline_engine.node_runner as nr
+from farna.core.pipeline_engine import node_provider_seams
 
 _ORG_ID = "11111111-2222-3333-4444-555555555555"
 _RUN_ID = "run-1"
@@ -71,7 +72,7 @@ async def test_retain_stall_evidence_prefers_longer_sdk_stdout_and_over_cap_stde
     persist_out = MagicMock(return_value={"stream": "stdout"})
     persist_err = MagicMock(return_value={"stream": "stderr"})
     with (
-        patch.object(nr, "_read_log_tail_via_provider", new=AsyncMock(return_value="")),
+        patch.object(node_provider_seams, "_read_log_tail_via_provider", new=AsyncMock(return_value="")),
         patch.object(nr, "_persist_full_stdout_artifact", new=persist_out),
         patch.object(nr, "_persist_full_stderr_artifact", new=persist_err),
         patch.object(nr, "_retain_raw_output_marker", new=AsyncMock(return_value=None)),
@@ -109,7 +110,7 @@ async def test_retain_stall_evidence_keeps_raw_stdout_when_sdk_stdout_is_shorter
         stderr_len=0,
     )
     with (
-        patch.object(nr, "_read_log_tail_via_provider", new=AsyncMock(return_value="")),
+        patch.object(node_provider_seams, "_read_log_tail_via_provider", new=AsyncMock(return_value="")),
         patch.object(nr, "_retain_raw_output_marker", new=AsyncMock(return_value=None)),
     ):
         _command_error, source = await nr._sandbox_retain_stall_evidence(
