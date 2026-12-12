@@ -18,6 +18,13 @@ from farna.api.mcp_server import (
 _PLACEHOLDER_ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _PLACEHOLDER_USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _API_KEY = "mk_testprefix_testsecretkey1234567890abc"
+_TEAM_A = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
+_TEAM_B = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
+
+
+def _make_pipeline(*, owner_team_id: uuid.UUID | None = None) -> SimpleNamespace:
+    """A pipeline row fake carrying the ``owner_team_id`` the create gate reads."""
+    return SimpleNamespace(owner_team_id=owner_team_id)
 
 
 def _make_eval_def(**kwargs: object) -> SimpleNamespace:
@@ -121,7 +128,7 @@ class TestCreateEvalDefinition:
         mock_validate_auth: AsyncMock,
     ) -> None:
         # pipeline existence check must resolve to a truthy pipeline
-        mock_session.return_value = _make_session_cm(object())
+        mock_session.return_value = _make_session_cm(_make_pipeline())
 
         result = await create_eval_definition(
             pipeline_id=str(uuid.uuid4()),
@@ -145,7 +152,7 @@ class TestCreateEvalDefinition:
     ) -> None:
         """FAR-735: operators may create eval definitions (admin no longer required)."""
         _set_context("operator")
-        mock_session.return_value = _make_session_cm(object())
+        mock_session.return_value = _make_session_cm(_make_pipeline())
 
         result = await create_eval_definition(
             pipeline_id=str(uuid.uuid4()),
@@ -165,7 +172,7 @@ class TestCreateEvalDefinition:
         mock_validate_auth: AsyncMock,
     ) -> None:
         _set_context("runner")
-        mock_session.return_value = _make_session_cm(object())
+        mock_session.return_value = _make_session_cm(_make_pipeline())
 
         result = await create_eval_definition(
             pipeline_id=str(uuid.uuid4()),
@@ -183,7 +190,7 @@ class TestCreateEvalDefinition:
         mock_validate_auth: AsyncMock,
     ) -> None:
         _set_context("viewer")
-        mock_session.return_value = _make_session_cm(object())
+        mock_session.return_value = _make_session_cm(_make_pipeline())
 
         result = await create_eval_definition(
             pipeline_id=str(uuid.uuid4()),
@@ -200,7 +207,7 @@ class TestCreateEvalDefinition:
         mock_session: AsyncMock,
         mock_validate_auth: AsyncMock,
     ) -> None:
-        mock_session.return_value = _make_session_cm(object())
+        mock_session.return_value = _make_session_cm(_make_pipeline())
 
         result = await create_eval_definition(
             pipeline_id=str(uuid.uuid4()),
@@ -237,7 +244,7 @@ class TestCreateEvalDefinition:
     ) -> None:
         # Pins re.fullmatch semantics: a trailing newline would be accepted by
         # re.match/$ anchors but must be rejected here.
-        mock_session.return_value = _make_session_cm(object())
+        mock_session.return_value = _make_session_cm(_make_pipeline())
 
         result = await create_eval_definition(
             pipeline_id=str(uuid.uuid4()),
@@ -254,7 +261,7 @@ class TestCreateEvalDefinition:
         mock_session: AsyncMock,
         mock_validate_auth: AsyncMock,
     ) -> None:
-        mock_session.return_value = _make_session_cm(object())
+        mock_session.return_value = _make_session_cm(_make_pipeline())
 
         result = await create_eval_definition(
             pipeline_id=str(uuid.uuid4()),
@@ -263,6 +270,91 @@ class TestCreateEvalDefinition:
         )
 
         assert result["error"] == "invalid_name"
+
+
+class TestCreateEvalDefinitionTeamScope:
+    """FAR-3176: a team-scoped ``mk_`` key may only attach an eval to its own team.
+
+    DB ``rls_team_isolation`` keys on the ACCOUNT's memberships, not the key's
+    ``team_id``, so a team-A key whose owning account is also in team B would
+    otherwise attach an eval to a team-B pipeline. The guard is
+    ``_team_scoped_key_mismatch(pipeline.owner_team_id)``.
+    """
+
+    def setup_method(self) -> None:
+        from farna.api.mcp_server import _ctx_team_id
+
+        _set_context("operator")
+        _ctx_team_id.set(None)
+
+    def teardown_method(self) -> None:
+        from farna.api.mcp_server import _ctx_team_id
+
+        _ctx_team_id.set(None)
+        _clear_context()
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    async def test_team_scoped_key_cannot_attach_eval_to_other_teams_pipeline(
+        self,
+        mock_session: AsyncMock,
+        mock_validate_auth: AsyncMock,
+    ) -> None:
+        from farna.api.mcp_server import _ctx_team_id
+
+        _ctx_team_id.set(_TEAM_A)
+        mock_session.return_value = _make_session_cm(_make_pipeline(owner_team_id=_TEAM_B))
+        with patch("farna.core.eval_engine.eval_definition_write.create_or_update_eval") as mock_create:
+            result = await create_eval_definition(
+                pipeline_id=str(uuid.uuid4()),
+                name="my-eval",
+                eval_type="regex",
+            )
+
+        assert result["error"] == "team_boundary_violation"
+        assert str(_TEAM_A) in result["detail"]
+        mock_create.assert_not_called()
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    async def test_team_scoped_key_can_attach_eval_to_own_teams_pipeline(
+        self,
+        mock_session: AsyncMock,
+        mock_validate_auth: AsyncMock,
+    ) -> None:
+        from farna.api.mcp_server import _ctx_team_id
+
+        _ctx_team_id.set(_TEAM_A)
+        mock_session.return_value = _make_session_cm(_make_pipeline(owner_team_id=_TEAM_A))
+
+        result = await create_eval_definition(
+            pipeline_id=str(uuid.uuid4()),
+            name="my-eval",
+            eval_type="regex",
+        )
+
+        assert "error" not in result, result
+        assert result["name"] == "my-eval"
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    async def test_org_wide_key_can_attach_eval_to_any_teams_pipeline(
+        self,
+        mock_session: AsyncMock,
+        mock_validate_auth: AsyncMock,
+    ) -> None:
+        from farna.api.mcp_server import _ctx_team_id
+
+        _ctx_team_id.set(None)  # org-wide key carries no team boundary
+        mock_session.return_value = _make_session_cm(_make_pipeline(owner_team_id=_TEAM_B))
+
+        result = await create_eval_definition(
+            pipeline_id=str(uuid.uuid4()),
+            name="my-eval",
+            eval_type="regex",
+        )
+
+        assert "error" not in result, result
 
 
 # ---------------------------------------------------------------------------

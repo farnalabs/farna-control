@@ -2,8 +2,10 @@
 search_documentation / list_housekeeping / perform_housekeeping MCP tools."""
 
 import logging
+import uuid
 from datetime import UTC, datetime
 from http import HTTPStatus
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -25,6 +27,8 @@ from farna.core.housekeeping import Candidate, CategoryResult, Scanner
 from farna.db.models.secret import Secret
 from tests.unit.api.mock_session import make_session_scope
 from tests.unit.mcp.helpers import ORG_ID, USER_ID, AuthContext, make_session_context
+
+_TEAM_A = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 
 
 def _make_config(*, key: str, value: object) -> MagicMock:
@@ -681,6 +685,101 @@ class TestGetIntegrationStatusSuccess(AuthContext):
         assert "## Connectors (1)" in result["results"]
         assert "## Model Backends (1)" in result["results"]
         assert "Total triggers: 3" in result["results"]
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    async def test_team_scoped_key_clamps_every_read(
+        self,
+        mock_session: AsyncMock,
+        mock_validate_auth: AsyncMock,
+    ) -> None:
+        """FAR-3176: a team-scoped ``mk_`` key must not see another team's rows.
+
+        DB ``rls_team_isolation`` keys on the ACCOUNT's memberships, not the
+        key's ``team_id``, so each read needs the explicit key-team clamp the
+        REST list routes apply: ``team_scope_clause`` over the row's owner (the
+        trigger count derives its owner from the pipeline, like
+        ``routes.triggers.list_triggers``).
+        """
+        from sqlalchemy.dialects import postgresql
+
+        from farna.api.mcp_server import _ctx_team_id
+
+        _ctx_team_id.set(_TEAM_A)
+        try:
+            captured: list[Any] = []
+            connectors_result = MagicMock()
+            connectors_result.scalars.return_value.all.return_value = []
+            backends_result = MagicMock()
+            backends_result.scalars.return_value.all.return_value = []
+            count_result = MagicMock()
+            count_result.scalar_one.return_value = 0
+
+            async def fake_execute(stmt: Any, *args: Any, **kwargs: Any) -> Any:
+                captured.append(stmt)
+                return [connectors_result, backends_result, count_result][len(captured) - 1]
+
+            session = AsyncMock()
+            session.execute = fake_execute
+            mock_session.return_value = make_session_context(session)
+
+            result = await get_integration_status()
+
+            assert result["trigger_count"] == 0
+            assert len(captured) == 3
+            connector_sql = str(captured[0].compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+            backend_sql = str(captured[1].compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+            trigger_sql = str(captured[2].compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+            assert "connector_instances.owner_team_id IS NULL" in connector_sql
+            assert f"connector_instances.owner_team_id = '{_TEAM_A}'" in connector_sql
+            assert "model_backends.owner_team_id IS NULL" in backend_sql
+            assert f"model_backends.owner_team_id = '{_TEAM_A}'" in backend_sql
+            assert "JOIN pipelines" in trigger_sql
+            assert "pipelines.owner_team_id IS NULL" in trigger_sql
+            assert f"pipelines.owner_team_id = '{_TEAM_A}'" in trigger_sql
+        finally:
+            _ctx_team_id.set(None)
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    async def test_org_wide_key_reads_unclamped(
+        self,
+        mock_session: AsyncMock,
+        mock_validate_auth: AsyncMock,
+    ) -> None:
+        """An org-wide key carries no team boundary, so every read stays unclamped."""
+        from sqlalchemy.dialects import postgresql
+
+        from farna.api.mcp_server import _ctx_team_id
+
+        _ctx_team_id.set(None)
+        try:
+            captured: list[Any] = []
+            connectors_result = MagicMock()
+            connectors_result.scalars.return_value.all.return_value = []
+            backends_result = MagicMock()
+            backends_result.scalars.return_value.all.return_value = []
+            count_result = MagicMock()
+            count_result.scalar_one.return_value = 0
+
+            async def fake_execute(stmt: Any, *args: Any, **kwargs: Any) -> Any:
+                captured.append(stmt)
+                return [connectors_result, backends_result, count_result][len(captured) - 1]
+
+            session = AsyncMock()
+            session.execute = fake_execute
+            mock_session.return_value = make_session_context(session)
+
+            result = await get_integration_status()
+
+            assert result["trigger_count"] == 0
+            assert len(captured) == 3
+            for stmt in captured:
+                sql = str(stmt.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+                assert "owner_team_id IS NULL" not in sql, "an org-wide key must not carry the team clamp"
+                assert "JOIN pipelines" not in sql
+        finally:
+            _ctx_team_id.set(None)
 
 
 # ---------------------------------------------------------------------------
