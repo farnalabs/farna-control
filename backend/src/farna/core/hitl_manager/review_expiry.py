@@ -25,32 +25,34 @@ deliberately NOT a verdict:
   helper EVERY terminalised run id (from all terminalizers), so the marker
   check is what confines it to the expiry class.
 
-Once-only evidence (FAR-3162)
------------------------------
-The run-scoped ``hitl.gate_decided`` event is the one the run's signed evidence
-pack collects, and a run can be handed to this helper more than once (a retried
-reconcile tick, or a re-driven stale list). A gate must therefore record its
-run-scoped expiry evidence AT MOST ONCE across retries and CONCURRENT
-invocations, or the pack carries two terminal outcomes for one gate with no way
-to tell which is authoritative. The guard is an atomic claim on the claim row:
-:func:`_record_run_evidence` runs
-``UPDATE hitl_claims SET expiry_evidence_recorded_at = ... WHERE
-expiry_evidence_recorded_at IS NULL RETURNING id`` and, only when that row is
-claimed, appends the run-scoped event IN THE SAME TRANSACTION. A gate already
-recorded (or concurrently claimed) is skipped and never counted; a failed append
-rolls the marker back, so a later tick can still record it. See
-:func:`_expiry_claim_update` for why the read-then-write is atomic.
+Once-only evidence, written atomically (FAR-3162)
+-------------------------------------------------
+The run's signed evidence pack collects only ``resource_type="run"`` events, so
+the run-scoped ``hitl.gate_decided`` event is what makes the expiry visible in
+the pack (FAR-3152). A run can be handed to this helper more than once (a retried
+reconcile tick, or a re-driven stale list), and a gate must record its expiry
+evidence AT MOST ONCE across retries and CONCURRENT invocations, or the pack
+carries two terminal outcomes for one gate with no way to tell which is
+authoritative. The guard is an atomic claim on the claim row:
+:func:`_record_expiry_evidence` runs
+``UPDATE hitl_claims SET expiry_evidence_recorded_at = ... WHERE id = ... AND
+organisation_id = ... AND decision IS NULL AND expiry_evidence_recorded_at IS
+NULL RETURNING id`` and, only when that row is claimed, appends BOTH events -- the
+gate-level ``hitl.review_expired`` and the run-scoped ``hitl.gate_decided`` -- on
+the SAME session inside the SAME transaction, then commits. So the marker and
+both events commit together: a failure rolls the whole thing back (the marker
+stays NULL and neither event is written), loses nothing, and a later tick retries
+and records both exactly once. A gate already recorded, concurrently claimed, or
+since decided is skipped and never counted. See :func:`_expiry_claim_update` for
+why the read-then-write is atomic.
 
-Both appends carry SYSTEM-actor provenance: no fabricated user, an honest
-``actor_source``, and fail-open WITH a log. The run-scoped event is written
-through :func:`farna.core.audit_logger.append_audit_event` inside the claim
-transaction (so the marker and the evidence commit together); the gate-level
-event goes through
-:func:`farna.core.audit_logger.background.append_background_audit_event` in its
-own transaction, independently, and is attempted only on the invocation that
-claimed the gate (so it is written once too). This runs after the sweep's
+Both events carry SYSTEM-actor provenance: no fabricated user, an honest
+``actor_source``, and fail-open WITH a log. They are appended through
+:func:`farna.core.audit_logger.append_audit_event` on the claim transaction (so
+the marker and both events commit together). This runs after the sweep's
 transactions have committed — an audit failure must never undo the cancellation
-(best-effort, never silent).
+(best-effort, never silent): a failed tick is logged under
+:data:`EXPIRY_AUDIT_LOG_KEY` and retried on the next tick.
 """
 
 from __future__ import annotations
@@ -66,7 +68,6 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from farna.core.audit_logger import append_audit_event
-from farna.core.audit_logger.background import append_background_audit_event
 from farna.core.audit_logger.labels import SYSTEM_ACTOR
 from farna.core.hitl_manager.evidence import (
     OUTCOME_EXPIRED_UNDECIDED,
@@ -89,7 +90,7 @@ EXPIRY_EVENT_TYPE: Final[str] = "hitl.review_expired"
 #: is not an approval, a rejection or a manual delivery.
 EXPIRY_OUTCOME: Final[str] = "expired_undecided"
 
-#: Background process provenance stamped by ``append_background_audit_event``.
+#: Background process provenance stamped into each event's payload.
 _EXPIRY_ACTOR_SOURCE: Final[str] = "dispatcher_reconcile"
 
 #: Dedicated log key — an append failure is loud and attributable, never silent.
@@ -137,19 +138,28 @@ def _expiry_claim_update(org_id: uuid.UUID, claim_id: uuid.UUID) -> Any:
     A single ``UPDATE ... WHERE expiry_evidence_recorded_at IS NULL RETURNING id``
     is the idempotency guard. It is deliberately NOT a read-then-write: under
     Postgres READ COMMITTED a concurrent invocation that reaches this UPDATE
-    blocks on the row lock, then re-evaluates the ``IS NULL`` predicate against
-    the now-committed row, finds the marker set, and matches zero rows — so
-    exactly one invocation ever claims a gate. The marker is stamped with the
-    application clock (it records *when* the evidence was written, not a
-    business fact) and, critically, in the SAME transaction that appends the
-    run-scoped evidence (see :func:`_record_run_evidence`), so the claim commits
-    only when the evidence does.
+    blocks on the row lock, then re-evaluates the predicate against the
+    now-committed row, finds the marker set, and matches zero rows — so exactly
+    one invocation ever claims a gate.
+
+    The predicate also re-verifies ``decision IS NULL`` ATOMICALLY, not only in
+    the earlier SELECT: a gate decided between the read and this UPDATE (a human
+    answered it while the tick was running) must not be recorded as expired. The
+    ``organisation_id`` leg is the tenancy guard — a claim id from another
+    organisation matches nothing.
+
+    The marker is stamped with the application clock (it records *when* the
+    evidence was written, not a business fact) and, critically, in the SAME
+    transaction that appends the gate-level and run-scoped events (see
+    :func:`_record_expiry_evidence`), so the claim commits only when both events
+    do.
     """
     return (
         update(HitlClaim)
         .where(
             HitlClaim.id == claim_id,
             HitlClaim.organisation_id == org_id,
+            HitlClaim.decision.is_(None),
             HitlClaim.expiry_evidence_recorded_at.is_(None),
         )
         .values(expiry_evidence_recorded_at=datetime.now(UTC))
@@ -160,16 +170,64 @@ def _expiry_claim_update(org_id: uuid.UUID, claim_id: uuid.UUID) -> Any:
 def _with_system_actor(payload: dict[str, Any]) -> dict[str, Any]:
     """Stamp the SYSTEM-actor provenance keys, mirroring ``_system_payload``.
 
-    The run-scoped expiry evidence is appended through ``append_audit_event``
-    (not ``append_background_audit_event``) so it can share the claim
-    transaction, so the two payload markers that wrapper adds — ``actor`` and
-    ``actor_source`` — are added here instead. The resulting payload is exactly
-    the one the background wrapper would have written (FAR-3152 payload
-    unchanged): no fabricated user, and an honest background provenance label.
+    Both expiry events are appended through ``append_audit_event`` (not
+    ``append_background_audit_event``) so they can share the claim transaction, so
+    the two payload markers that wrapper adds — ``actor`` and ``actor_source`` —
+    are added here instead. The resulting payload is exactly the one the
+    background wrapper would have written (the FAR-3152 run-scoped payload and the
+    gate-level payload are both unchanged): no fabricated user, and an honest
+    background provenance label.
     """
     payload.setdefault("actor", SYSTEM_ACTOR)
     payload.setdefault("actor_source", _EXPIRY_ACTOR_SOURCE)
     return payload
+
+
+def _build_gate_level_payload(*, run_id: uuid.UUID, review_id: str, cancel_reason: str) -> dict[str, Any]:
+    """The gate-level ``hitl.review_expired`` payload (unchanged shape).
+
+    ``decision`` is explicitly ``None`` — no verdict was recorded — so a reader
+    can tell "no decision" from "field omitted" without inferring it.
+    """
+    return {
+        "summary": _SUMMARY,
+        "pipeline_run_id": str(run_id),
+        "node_id": review_id,
+        "outcome": EXPIRY_OUTCOME,
+        "decision": None,
+        "cancel_reason": cancel_reason,
+    }
+
+
+def _build_run_scoped_payload(
+    *,
+    review_id: str,
+    run_id: uuid.UUID,
+    gate_config: Any,
+    context_json: Any,
+    revision: Any,
+) -> dict[str, Any]:
+    """The run-scoped ``hitl.gate_decided`` expiry payload (FAR-3152, unchanged).
+
+    ``decision`` is honestly ``None`` (the claim row recorded no verdict) while
+    ``outcome`` is ``expired_undecided``. ``node_id`` comes from the fire-time
+    briefing and is ``None`` when absent -- the gate id is never substituted for
+    it. No actor is recorded -- an expiry is the absence of a human decision.
+    """
+    return build_run_scoped_gate_evidence_payload(
+        review_id=review_id,
+        run_id=str(run_id),
+        node_id=node_id_from_context(context_json),
+        gate_label=gate_label_from_config(gate_config),
+        decision=None,
+        outcome=OUTCOME_EXPIRED_UNDECIDED,
+        reason=None,
+        output_modified=False,
+        revision=revision if isinstance(revision, str) and revision else None,
+        decided_at=None,
+        credential_class=None,
+        required_approvals=REQUIRED_APPROVALS,
+    )
 
 
 async def _select_expiry_gates(
@@ -218,7 +276,7 @@ async def _read_expiry_gates(
         return []
 
 
-async def _append_expiry_event(
+async def _record_expiry_evidence(
     factory: async_sessionmaker[AsyncSession],
     *,
     org_id: uuid.UUID,
@@ -226,106 +284,51 @@ async def _append_expiry_event(
     run_id: uuid.UUID,
     review_id: str,
     cancel_reason: str,
-) -> bool:
-    """Append one ``hitl.review_expired`` event; False when it fails open.
-
-    ``append_background_audit_event`` already fails open with a log; this
-    wrapper is defensive so an unexpected raise can never turn the record of a
-    completed cancellation into a tick failure. ``CancelledError`` always
-    propagates.
-    """
-    payload: dict[str, Any] = {
-        "summary": _SUMMARY,
-        "pipeline_run_id": str(run_id),
-        "node_id": review_id,
-        "outcome": EXPIRY_OUTCOME,
-        # Explicit NULL: no verdict was recorded. This key must be
-        # present so a reader can tell "no decision" from "field
-        # omitted" without inferring it.
-        "decision": None,
-        "cancel_reason": cancel_reason,
-    }
-    try:
-        return await append_background_audit_event(
-            factory,
-            org_id=org_id,
-            event_type=EXPIRY_EVENT_TYPE,
-            resource_type="hitl_claim",
-            resource_id=claim_id,
-            actor_source=_EXPIRY_ACTOR_SOURCE,
-            payload_json=payload,
-            log_key=EXPIRY_AUDIT_LOG_KEY,
-        )
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        # Defensive: append_background_audit_event already fails open with a
-        # log. If it ever raises instead, never let the record of a completed
-        # cancellation become a tick failure.
-        _log.warning(
-            EXPIRY_AUDIT_LOG_KEY,
-            extra={
-                "org_id": str(org_id),
-                "run_id": str(run_id),
-                "review_id": review_id,
-                "stage": "append",
-            },
-            exc_info=True,
-        )
-        return False
-
-
-async def _record_run_evidence(
-    factory: async_sessionmaker[AsyncSession],
-    *,
-    org_id: uuid.UUID,
-    claim_id: uuid.UUID,
-    run_id: uuid.UUID,
-    review_id: str,
     gate_config: Any,
     context_json: Any,
     revision: Any,
 ) -> bool:
-    """Claim a gate's expiry evidence and append it, atomically (FAR-3162).
+    """Claim a gate and append BOTH expiry events, atomically (FAR-3162).
 
     The run's signed evidence pack collects only ``resource_type="run"`` events,
-    so the run-scoped ``hitl.gate_decided`` event is what makes the expiry visible
-    in the pack (FAR-3152). ``decision`` is honestly ``None`` (the claim row
-    recorded no verdict) while ``outcome`` is ``expired_undecided``. ``node_id``
-    comes from the fire-time briefing and is ``None`` when absent -- the gate id
-    is never substituted for it. No actor is recorded -- an expiry is the absence
-    of a human decision.
+    so the run-scoped ``hitl.gate_decided`` event makes the expiry visible in the
+    pack (FAR-3152); the gate-level ``hitl.review_expired`` event records it on the
+    claim row. Both are written here, once, and together.
 
-    The claim marker UPDATE and this append run in ONE transaction (a
-    ``background_session``): the marker commits only if the append commits, so a
-    failed append rolls the marker back and a later tick can still record the
-    gate. Returns ``True`` only when THIS invocation claimed the gate and wrote
-    the evidence; ``False`` when the gate was already recorded or was claimed by a
-    concurrent invocation, in which case nothing is written and nothing is
-    counted. A raise (a genuine append failure) propagates to the caller, whose
-    transaction rollback clears the marker.
+    The claim marker UPDATE and BOTH appends run in ONE ``background_session``
+    transaction: the marker commits only if both appends commit, so a failure
+    rolls the whole thing back — the marker stays NULL and neither event is
+    written — and a later tick retries and records both exactly once. Returns
+    ``True`` only when THIS invocation claimed the gate and wrote both events;
+    ``False`` when the gate was already recorded, was claimed by a concurrent
+    invocation, or has since been decided (nothing is written and nothing is
+    counted). A raise (a genuine append failure) propagates to the caller, whose
+    transaction rollback clears the marker and both events.
     """
-    payload = build_run_scoped_gate_evidence_payload(
+    gate_payload = _build_gate_level_payload(run_id=run_id, review_id=review_id, cancel_reason=cancel_reason)
+    run_payload = _build_run_scoped_payload(
         review_id=review_id,
-        run_id=str(run_id),
-        node_id=node_id_from_context(context_json),
-        gate_label=gate_label_from_config(gate_config),
-        decision=None,
-        outcome=OUTCOME_EXPIRED_UNDECIDED,
-        reason=None,
-        output_modified=False,
-        revision=revision if isinstance(revision, str) and revision else None,
-        decided_at=None,
-        credential_class=None,
-        required_approvals=REQUIRED_APPROVALS,
+        run_id=run_id,
+        gate_config=gate_config,
+        context_json=context_json,
+        revision=revision,
     )
     async with background_session(org_id, session_factory=factory) as session:
         claimed = (await session.execute(_expiry_claim_update(org_id, claim_id))).first()
         if claimed is None:
-            # Already recorded by an earlier tick, or claimed by a concurrent
-            # invocation that is committing the evidence right now. Write
+            # Already recorded by an earlier tick, claimed by a concurrent
+            # invocation committing right now, or decided since the read. Write
             # nothing and count nothing.
             return False
+        await append_audit_event(
+            session,
+            org_id=org_id,
+            event_type=EXPIRY_EVENT_TYPE,
+            actor_user_id=None,
+            resource_type="hitl_claim",
+            resource_id=claim_id,
+            payload_json=_with_system_actor(gate_payload),
+        )
         await append_audit_event(
             session,
             org_id=org_id,
@@ -333,7 +336,7 @@ async def _record_run_evidence(
             actor_user_id=None,
             resource_type="run",
             resource_id=run_id,
-            payload_json=_with_system_actor(payload),
+            payload_json=_with_system_actor(run_payload),
         )
     return True
 
@@ -342,29 +345,29 @@ async def record_review_expiry_outcomes(
     factory: async_sessionmaker[AsyncSession],
     cancelled: Sequence[tuple[uuid.UUID, uuid.UUID]],
 ) -> int:
-    """Append one ``hitl.review_expired`` event per undecided expired gate.
+    """Append the expiry evidence for each undecided expired gate, once.
 
     Args:
-        factory: Session factory for the RLS-scoped read and each audit append.
+        factory: Session factory for the RLS-scoped read and each claim+append
+            transaction.
         cancelled: ``(run_id, org_id)`` pairs collected by
             ``dispatcher_reconcile`` for THIS tick. The list covers every
             terminalizer, so entries whose run was not cancelled for expiry are
             filtered out by the selection predicate.
 
     Returns:
-        The number of gates whose RUN-SCOPED expiry evidence was written. Each
-        recorded gate writes TWO events: the run-scoped ``hitl.gate_decided``
-        evidence and the gate-level ``hitl.review_expired`` event. The run-scoped
-        evidence is claimed atomically (FAR-3162): a gate already recorded — by a
-        retried tick or a concurrent invocation — is skipped and NOT counted, so
-        each gate contributes at most one terminal outcome to its run's pack. The
-        run-scoped append and its claim marker commit together; the gate-level
-        event is appended afterwards, independently, and is attempted only on the
-        invocation that claimed the gate (so it too is written once). Never raises
-        for an audit failure: this runs after the cancellation has committed, so a
-        failure is logged under :data:`EXPIRY_AUDIT_LOG_KEY` and swallowed (fail
-        open, with a log) — the next tick can still claim and record the gate.
-        ``CancelledError`` always propagates.
+        The number of gates whose expiry evidence was written. Each recorded gate
+        writes TWO events, atomically: the gate-level ``hitl.review_expired``
+        event and the run-scoped ``hitl.gate_decided`` evidence (the event the
+        run's signed pack collects). The atomic claim (FAR-3162) means a gate
+        already recorded — by a retried tick, a concurrent invocation, or a gate
+        decided since the read — is skipped and NOT counted, so each gate
+        contributes at most one terminal outcome to its run's pack. The claim
+        marker and both events commit together: a failed append rolls all of it
+        back (nothing is marked, nothing is written) and is logged under
+        :data:`EXPIRY_AUDIT_LOG_KEY`; the next tick retries and records both
+        exactly once. Never raises for an audit failure — this runs after the
+        cancellation has committed. ``CancelledError`` always propagates.
     """
     if not cancelled:
         return 0
@@ -377,18 +380,17 @@ async def record_review_expiry_outcomes(
     for org_id, run_ids in by_org.items():
         gates = await _read_expiry_gates(factory, org_id=org_id, run_ids=run_ids)
         for claim_id, run_id, review_id, cancel_reason, gate_config, context_json, revision in gates:
-            # Claim the gate and append the run-scoped evidence in one
-            # transaction. A failure rolls the claim back (so a retry can still
-            # record it) and must never break the sweep — log and move on. The
-            # gate-level event is only attempted once the claim succeeded, so it
-            # too is written at most once.
+            # Claim the gate and append both events in one transaction. A failure
+            # rolls all of it back (so a retry can still record it) and must
+            # never break the sweep — log and move on.
             try:
-                run_recorded = await _record_run_evidence(
+                recorded_gate = await _record_expiry_evidence(
                     factory,
                     org_id=org_id,
                     claim_id=claim_id,
                     run_id=run_id,
                     review_id=review_id,
+                    cancel_reason=cancel_reason,
                     gate_config=gate_config,
                     context_json=context_json,
                     revision=revision,
@@ -402,21 +404,12 @@ async def record_review_expiry_outcomes(
                         "org_id": str(org_id),
                         "run_id": str(run_id),
                         "review_id": review_id,
-                        "stage": "claim_run_evidence",
+                        "stage": "claim_and_append",
                     },
                     exc_info=True,
                 )
                 continue
-            if not run_recorded:
-                continue
-            recorded += 1
-            await _append_expiry_event(
-                factory,
-                org_id=org_id,
-                claim_id=claim_id,
-                run_id=run_id,
-                review_id=review_id,
-                cancel_reason=cancel_reason,
-            )
+            if recorded_gate:
+                recorded += 1
 
     return recorded

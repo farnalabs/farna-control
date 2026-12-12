@@ -2,10 +2,11 @@
 
 The unit suite proves the recorder's orchestration and payload against a mocked
 session. This module proves the mechanism the unit tests cannot: the atomic
-``UPDATE ... WHERE expiry_evidence_recorded_at IS NULL RETURNING id`` claim, its
-transactional coupling to the run-scoped evidence append, and its behaviour under
-a genuine second invocation, two distinct gates, real concurrency, and a failed
-append — all against the migrated testcontainers schema.
+``UPDATE ... WHERE decision IS NULL AND expiry_evidence_recorded_at IS NULL
+RETURNING id`` claim, its transactional coupling to BOTH the gate-level and
+run-scoped evidence appends, and its behaviour under a genuine second invocation,
+two distinct gates, real concurrency, a failed append (rollback), and cross-org /
+missing claim ids — all against the migrated testcontainers schema.
 
 Seeding reuses the shared helpers from ``test_org_sandbox_capacity``; the
 recorder is driven directly with a session factory over the shared engine.
@@ -23,7 +24,11 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from farna.core.hitl_manager import review_expiry
 from farna.core.hitl_manager.evidence import RUN_EVIDENCE_EVENT_TYPE
-from farna.core.hitl_manager.review_expiry import EXPIRY_EVENT_TYPE, record_review_expiry_outcomes
+from farna.core.hitl_manager.review_expiry import (
+    EXPIRY_EVENT_TYPE,
+    _record_expiry_evidence,
+    record_review_expiry_outcomes,
+)
 from farna.db.models.run import CANCEL_REASON_HITL_REVIEW_EXPIRED
 from tests.integration.test_org_sandbox_capacity import (
     _SANDBOX_GRAPH,
@@ -174,16 +179,17 @@ class TestIdempotentRecording:
         assert await _count_run_scoped(db_engine, run_id) == 1
         assert await _count_gate_level(db_engine, claim_id) == 1
 
-    async def test_failed_evidence_append_rolls_back_the_marker(
+    async def test_failed_evidence_append_rolls_back_the_marker_and_both_events(
         self,
         db_engine: AsyncEngine,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A failed append leaves the gate UNMARKED, so a later tick records it.
+        """A failed append leaves NOTHING behind, so a later tick records both events.
 
-        The claim marker and the run-scoped append share one transaction; when
-        the append raises, that transaction rolls back and the marker is cleared.
-        A subsequent (healthy) invocation then claims and records the gate.
+        The claim marker and BOTH appends share one transaction; when an append
+        raises, that transaction rolls back and the marker is cleared along with
+        every event. A subsequent (healthy) invocation then claims and records the
+        gate, writing both events exactly once.
         """
         org_id, pipeline_id, run_id = await _seed_expired_run(db_engine, "F3162Rollback")
         claim_id = await _seed_undecided_claim(db_engine, org_id, run_id, pipeline_id, "review-1")
@@ -197,13 +203,63 @@ class TestIdempotentRecording:
             failed = await record_review_expiry_outcomes(factory, [(run_id, org_id)])
 
         assert failed == 0
-        # The claim marker rolled back with the failed append: the gate is NOT
-        # left permanently marked as recorded.
+        # The claim marker and both events rolled back with the failed append:
+        # the gate is NOT left permanently marked as recorded, and neither event
+        # was written.
         assert await _marker_value(db_engine, claim_id) is None
         assert await _count_run_scoped(db_engine, run_id) == 0
+        assert await _count_gate_level(db_engine, claim_id) == 0
 
-        # A later healthy tick can still record the gate.
+        # A later healthy tick records both events exactly once.
         recovered = await record_review_expiry_outcomes(factory, [(run_id, org_id)])
         assert recovered == 1
         assert await _marker_value(db_engine, claim_id) is not None
         assert await _count_run_scoped(db_engine, run_id) == 1
+        assert await _count_gate_level(db_engine, claim_id) == 1
+
+
+class TestTenancy:
+    async def test_cross_org_or_missing_claim_claims_nothing_and_writes_nothing(
+        self,
+        db_engine: AsyncEngine,
+        app_engine: AsyncEngine,
+    ) -> None:
+        """FAR-3162: the atomic claim is org-scoped and the id must really exist.
+
+        A claim id from ANOTHER organisation, and a non-existent claim id, both
+        match no row in the atomic UPDATE, so nothing is claimed and no event is
+        written. The production-like non-superuser engine (RLS enforced) is used,
+        and a positive control proves the same path records a real, in-org claim.
+        """
+        org_a, pipeline_a, run_a = await _seed_expired_run(db_engine, "F3162TenancyA")
+        claim_a = await _seed_undecided_claim(db_engine, org_a, run_a, pipeline_a, "review-1")
+        org_b, pipeline_b, run_b = await _seed_expired_run(db_engine, "F3162TenancyB")
+        claim_b = await _seed_undecided_claim(db_engine, org_b, run_b, pipeline_b, "review-b")
+
+        factory = _factory(app_engine)
+
+        async def _attempt(claim_id: uuid.UUID) -> bool:
+            return await _record_expiry_evidence(
+                factory,
+                org_id=org_a,
+                claim_id=claim_id,
+                run_id=run_a,
+                review_id="review-1",
+                cancel_reason=CANCEL_REASON_HITL_REVIEW_EXPIRED,
+                gate_config=None,
+                context_json=None,
+                revision=None,
+            )
+
+        # A claim id from ANOTHER organisation: no row matches (org predicate + RLS).
+        assert await _attempt(claim_b) is False
+        # A non-existent claim id: no row matches.
+        assert await _attempt(uuid.uuid4()) is False
+        assert await _count_run_scoped(db_engine, run_a) == 0
+        assert await _count_gate_level(db_engine, claim_a) == 0
+        assert await _count_gate_level(db_engine, claim_b) == 0
+
+        # Positive control: the SAME engine path records a real, in-org claim.
+        assert await _attempt(claim_a) is True
+        assert await _count_run_scoped(db_engine, run_a) == 1
+        assert await _count_gate_level(db_engine, claim_a) == 1

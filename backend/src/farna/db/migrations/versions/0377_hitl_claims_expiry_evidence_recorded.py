@@ -27,9 +27,20 @@ the gate (the marker is never set before the evidence is durable).
 Cost / safety
 -------------
 Nullable with no server default, so ``ADD COLUMN`` is metadata-only on Postgres
--- no table rewrite. Existing rows (gates that expired before this migration) keep
-NULL; they were already recorded by the shipped code, and a re-driven tick will
-now claim them exactly once.
+-- no table rewrite.
+
+Legacy rows: a gate that expired BEFORE this migration keeps NULL, so its marker
+is unset. If such a gate is re-driven after deploy (a stale run id handed to
+``record_review_expiry_outcomes`` again), it will be claimed once and receive one
+ADDITIONAL run-scoped ``hitl.gate_decided`` expiry event on top of the one the
+pre-fix code already wrote. That is a one-time duplicate per legacy gate, bounded
+by the set of gates that expired before the deploy and are re-driven afterwards,
+and only while the platform is pre-release (no external operators, no signed
+packs in flight). It is stated here rather than backfilled: a backfill would have
+to reconstruct "was this gate already recorded?" from the audit chain with no
+reliable key, which is a larger and riskier change than the one-time duplicate it
+would prevent. New rows (gates that expire after this migration) are unaffected --
+they are claimed exactly once.
 
 Downgrade
 ---------

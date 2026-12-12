@@ -1,5 +1,5 @@
 """FAR-1854 / FAR-3152 / FAR-3162: an expired HITL review is RECORDED as
-unanswered, exactly once.
+unanswered, exactly once, atomically.
 
 ``_terminalize_expired_hitl_reviews`` cancels the run and leaves the gate
 ``decision IS NULL``. Both pending surfaces fence undecided gates to actionable
@@ -14,12 +14,12 @@ tests pin the recorder's contract without a database:
 * the selection predicate excludes gates that were already decided (the
   ``decision IS NULL`` guard) and runs that were not cancelled for expiry
   (the ``cancel_reason`` / ``error_code`` guard);
-* FAR-3162: the run-scoped evidence is claimed atomically on the claim row and
-  appended in the SAME transaction as the claim marker, so a re-driven tick (or a
-  concurrent invocation) records a gate AT MOST ONCE — a gate skipped as already
-  recorded is not counted — and a failed append rolls the marker back (the
-  exception propagates out of ``_record_run_evidence`` so its transaction rolls
-  back), so the gate is never left permanently marked as recorded;
+* FAR-3162: the claim marker and BOTH events are written in ONE transaction. The
+  run-scoped evidence is claimed atomically on the claim row; a re-driven tick (or
+  a concurrent invocation) records a gate AT MOST ONCE and a gate skipped as
+  already recorded is not counted; and a failure of EITHER append rolls the whole
+  thing back (the marker stays NULL and neither event is written), so a later tick
+  retries and records both exactly once;
 * an audit failure is logged under the dedicated key and never raised — the
   cancellation has already committed and must not be undone by its own record.
 """
@@ -38,6 +38,7 @@ import pytest
 
 from farna.core.audit_logger.labels import SYSTEM_ACTOR
 from farna.core.hitl_manager import review_expiry
+from farna.core.hitl_manager.evidence import RUN_EVIDENCE_EVENT_TYPE
 from farna.core.hitl_manager.review_expiry import (
     EXPIRY_AUDIT_LOG_KEY,
     EXPIRY_EVENT_TYPE,
@@ -93,46 +94,71 @@ def _undecided_gate(
 
 
 @contextmanager
-def _patches(run_append: AsyncMock, gate_append: AsyncMock) -> Iterator[None]:
-    """Apply the RLS no-ops and the two append seams every recorder test shares."""
+def _patches(append: AsyncMock) -> Iterator[None]:
+    """Apply the RLS no-ops and the single append seam (both events go through it)."""
     with (
         patch("farna.db.background.set_rls_org", new=AsyncMock()),
         patch("farna.db.background.set_rls_execution_context", new=AsyncMock()),
-        patch.object(review_expiry, "append_audit_event", run_append),
-        patch.object(review_expiry, "append_background_audit_event", gate_append),
+        patch.object(review_expiry, "append_audit_event", append),
     ):
         yield
 
 
+def _calls_for(append: AsyncMock, event_type: str) -> list[dict[str, Any]]:
+    """The kwargs of every ``append_audit_event`` call carrying *event_type*."""
+    return [call.kwargs for call in append.await_args_list if call.kwargs["event_type"] == event_type]
+
+
 async def test_undecided_gate_records_both_expiry_and_run_evidence() -> None:
-    """Two events: the gate-level expiry event AND the run-scoped evidence event.
+    """Two events, one transaction: gate-level expiry AND run-scoped evidence.
 
     The gate-level event records a MISSING decision rather than a verdict; the
     run-scoped ``hitl.gate_decided`` event carries the honest ``expired_undecided``
-    outcome into the run's signed evidence pack (FAR-3152).
+    outcome into the run's signed evidence pack (FAR-3152). Both are appended on
+    the SAME session (the claim transaction), so the marker and both events commit
+    together.
     """
     factory = _factory([_undecided_gate()], [(_CLAIM,)])
-    run_append = AsyncMock(return_value=MagicMock())
-    gate_append = AsyncMock(return_value=True)
+    append = AsyncMock(return_value=MagicMock())
 
-    with _patches(run_append, gate_append):
+    with _patches(append):
         recorded = await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
 
     assert recorded == 1
+    assert append.await_count == 2
+
+    # Both appends ride the SAME session — the one that ran the claim UPDATE.
+    claim_session = factory.return_value.__aenter__.return_value
+    assert append.await_args_list[0].args[0] is claim_session
+    assert append.await_args_list[1].args[0] is claim_session
+
+    # Gate-level expiry event (hitl_claim) — unchanged contract.
+    gate_calls = _calls_for(append, EXPIRY_EVENT_TYPE)
+    assert len(gate_calls) == 1
+    gate = gate_calls[0]
+    assert gate["org_id"] == _ORG
+    assert gate["resource_type"] == "hitl_claim"
+    assert gate["resource_id"] == _CLAIM
+    assert gate["actor_user_id"] is None
+    gate_payload = gate["payload_json"]
+    assert gate_payload["pipeline_run_id"] == str(_RUN)
+    assert gate_payload["node_id"] == _GATE
+    assert gate_payload["outcome"] == EXPIRY_OUTCOME
+    assert gate_payload["decision"] is None
+    assert gate_payload["cancel_reason"] == CANCEL_REASON_HITL_REVIEW_EXPIRED
+    assert gate_payload["summary"] == "HITL review expired unanswered; no verdict was recorded"
+    assert gate_payload["actor"] == SYSTEM_ACTOR
+    assert gate_payload["actor_source"] == "dispatcher_reconcile"
 
     # Run-scoped evidence event (run) — the one the run's evidence pack collects.
-    # It is appended through ``append_audit_event`` on the SAME session that ran
-    # the claim UPDATE, so the claim marker and the evidence commit together.
-    run_append.assert_awaited_once()
-    claim_session = factory.return_value.__aenter__.return_value
-    assert run_append.await_args.args[0] is claim_session
-    run_kwargs = run_append.await_args.kwargs
-    assert run_kwargs["org_id"] == _ORG
-    assert run_kwargs["event_type"] == "hitl.gate_decided"
-    assert run_kwargs["resource_type"] == "run"
-    assert run_kwargs["resource_id"] == _RUN
-    assert run_kwargs["actor_user_id"] is None
-    evidence = run_kwargs["payload_json"]
+    run_calls = _calls_for(append, RUN_EVIDENCE_EVENT_TYPE)
+    assert len(run_calls) == 1
+    run = run_calls[0]
+    assert run["org_id"] == _ORG
+    assert run["resource_type"] == "run"
+    assert run["resource_id"] == _RUN
+    assert run["actor_user_id"] is None
+    evidence = run["payload_json"]
     assert evidence["pipeline_run_id"] == str(_RUN)
     assert evidence["review_id"] == _GATE
     assert evidence["node_id"] == "release-node"
@@ -147,24 +173,8 @@ async def test_undecided_gate_records_both_expiry_and_run_evidence() -> None:
     assert evidence["decided_at"] is None
     assert evidence["credential_class"] is None
     assert evidence["required_approvals"] == 1
-    # SYSTEM-actor provenance markers the background wrapper would have added.
     assert evidence["actor"] == SYSTEM_ACTOR
     assert evidence["actor_source"] == "dispatcher_reconcile"
-
-    # Gate-level expiry event (hitl_claim) — unchanged contract.
-    gate_append.assert_awaited_once()
-    gate_kwargs = gate_append.await_args.kwargs
-    assert gate_kwargs["org_id"] == _ORG
-    assert gate_kwargs["event_type"] == EXPIRY_EVENT_TYPE
-    assert gate_kwargs["resource_type"] == "hitl_claim"
-    assert gate_kwargs["resource_id"] == _CLAIM
-    payload = gate_kwargs["payload_json"]
-    assert payload["pipeline_run_id"] == str(_RUN)
-    assert payload["node_id"] == _GATE
-    assert payload["outcome"] == EXPIRY_OUTCOME
-    assert payload["decision"] is None
-    assert payload["cancel_reason"] == CANCEL_REASON_HITL_REVIEW_EXPIRED
-    assert payload["summary"] == "HITL review expired unanswered; no verdict was recorded"
 
 
 async def test_expiry_evidence_reports_an_unknown_node_as_null() -> None:
@@ -174,13 +184,12 @@ async def test_expiry_evidence_reports_an_unknown_node_as_null() -> None:
     substituted for the node id.
     """
     factory = _factory([_undecided_gate(context=None, revision=None)], [(_CLAIM,)])
-    run_append = AsyncMock(return_value=MagicMock())
-    gate_append = AsyncMock(return_value=True)
+    append = AsyncMock(return_value=MagicMock())
 
-    with _patches(run_append, gate_append):
+    with _patches(append):
         await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
 
-    evidence = run_append.await_args.kwargs["payload_json"]
+    evidence = _calls_for(append, RUN_EVIDENCE_EVENT_TYPE)[0]["payload_json"]
     assert evidence["node_id"] is None
     assert evidence["revision"] is None
     assert evidence["review_id"] == _GATE
@@ -208,12 +217,15 @@ def test_claim_update_is_the_atomic_once_only_guard() -> None:
     """FAR-3162: the claim is an ``UPDATE ... WHERE marker IS NULL RETURNING id``.
 
     A read-then-write existence check would race two concurrent invocations; the
-    conditional UPDATE (with ``RETURNING``) is what makes the claim atomic.
+    conditional UPDATE (with ``RETURNING``) is what makes the claim atomic. It
+    re-verifies ``decision IS NULL`` ATOMICALLY (a gate decided between the read
+    and this UPDATE is not recorded as expired) and scopes to the organisation.
     """
     sql = str(review_expiry._expiry_claim_update(_ORG, _CLAIM))
 
     assert "UPDATE hitl_claims" in sql
     assert "hitl_claims.expiry_evidence_recorded_at IS NULL" in sql
+    assert "hitl_claims.decision IS NULL" in sql
     assert "hitl_claims.organisation_id" in sql
     assert "RETURNING hitl_claims.id" in sql
 
@@ -221,37 +233,34 @@ def test_claim_update_is_the_atomic_once_only_guard() -> None:
 async def test_decided_gate_records_no_expiry_event() -> None:
     """When the selection returns nothing (a decided gate), no append happens."""
     factory = _factory([], [])
-    run_append = AsyncMock(return_value=MagicMock())
-    gate_append = AsyncMock(return_value=True)
+    append = AsyncMock(return_value=MagicMock())
 
-    with _patches(run_append, gate_append):
+    with _patches(append):
         recorded = await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
 
     assert recorded == 0
-    run_append.assert_not_awaited()
-    gate_append.assert_not_awaited()
+    append.assert_not_awaited()
 
 
 async def test_second_invocation_for_the_same_run_records_nothing() -> None:
     """FAR-3162: a re-driven tick for an already-recorded gate writes nothing.
 
     The selection still returns the gate (its ``decision`` stays NULL), but the
-    atomic claim UPDATE matches no row the second time, so neither the run-scoped
-    nor the gate-level event is appended and nothing is counted. Across two
-    invocations the gate ends with EXACTLY ONE of each event.
+    atomic claim UPDATE matches no row the second time, so neither event is
+    appended and nothing is counted. Across two invocations the gate ends with
+    EXACTLY ONE of each event.
     """
     factory = _factory([_undecided_gate()], [(_CLAIM,), None])
-    run_append = AsyncMock(return_value=MagicMock())
-    gate_append = AsyncMock(return_value=True)
+    append = AsyncMock(return_value=MagicMock())
 
-    with _patches(run_append, gate_append):
+    with _patches(append):
         first = await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
         second = await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
 
     assert first == 1
     assert second == 0
-    assert run_append.await_count == 1
-    assert gate_append.await_count == 1
+    assert len(_calls_for(append, EXPIRY_EVENT_TYPE)) == 1
+    assert len(_calls_for(append, RUN_EVIDENCE_EVENT_TYPE)) == 1
 
 
 async def test_a_genuine_second_gate_still_records() -> None:
@@ -261,107 +270,92 @@ async def test_a_genuine_second_gate_still_records() -> None:
     recorded normally — two gates give two run-scoped and two gate-level events.
     """
     factory = _factory([_undecided_gate(), _undecided_gate(claim_id=_CLAIM_B, review_id=_GATE_B)], [(_CLAIM,), (_CLAIM_B,)])
-    run_append = AsyncMock(return_value=MagicMock())
-    gate_append = AsyncMock(return_value=True)
+    append = AsyncMock(return_value=MagicMock())
 
-    with _patches(run_append, gate_append):
+    with _patches(append):
         recorded = await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
 
     assert recorded == 2
-    assert run_append.await_count == 2
-    assert gate_append.await_count == 2
-    recorded_reviews = {call.kwargs["payload_json"]["review_id"] for call in run_append.await_args_list}
+    assert len(_calls_for(append, EXPIRY_EVENT_TYPE)) == 2
+    assert len(_calls_for(append, RUN_EVIDENCE_EVENT_TYPE)) == 2
+    recorded_reviews = {call["payload_json"]["review_id"] for call in _calls_for(append, RUN_EVIDENCE_EVENT_TYPE)}
     assert recorded_reviews == {_GATE, _GATE_B}
 
 
-async def test_failed_run_evidence_append_raises_for_rollback() -> None:
+async def test_failed_append_raises_for_rollback() -> None:
     """FAR-3162: a failed append propagates so the claim marker rolls back.
 
-    The claim UPDATE and the append share one ``background_session`` transaction.
-    A raise from the append escapes ``_record_run_evidence``, so that transaction
-    rolls back and the gate is NOT left marked as recorded — a later tick can
-    still record it. (The integration suite proves the DB marker is actually NULL
-    after a failed append.)
+    The claim UPDATE and BOTH appends share one ``background_session``
+    transaction. A raise from an append escapes ``_record_expiry_evidence``, so
+    that transaction rolls back and neither the marker nor either event survives —
+    a later tick can still record the gate. (The integration suite proves the DB
+    marker is actually NULL after a failed append.)
     """
     factory = _factory([_undecided_gate()], [(_CLAIM,)])
-    run_append = AsyncMock(side_effect=RuntimeError("evidence db down"))
-    gate_append = AsyncMock(return_value=True)
+    append = AsyncMock(side_effect=RuntimeError("append db down"))
 
-    with (
-        _patches(run_append, gate_append),
-        pytest.raises(RuntimeError),
-    ):
-        await review_expiry._record_run_evidence(
+    with _patches(append), pytest.raises(RuntimeError):
+        await review_expiry._record_expiry_evidence(
             factory,
             org_id=_ORG,
             claim_id=_CLAIM,
             run_id=_RUN,
             review_id=_GATE,
+            cancel_reason=CANCEL_REASON_HITL_REVIEW_EXPIRED,
             gate_config={"label": "Release approval"},
             context_json=_DEFAULT_CONTEXT,
             revision="abc123",
         )
 
 
-async def test_run_evidence_failure_logs_and_does_not_break_the_tick(
+async def test_gate_level_append_failure_rolls_back_and_a_retry_writes_both(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Fail open WITH a log: a failed append is logged and the sweep continues.
+    """A gate-level append failure loses NOTHING: the tick is retried, both events land.
 
-    Nothing is counted (the run-scoped evidence is the counted event) and the
-    gate-level event is not attempted, because the claim never succeeded.
+    The whole transaction rolls back when the gate-level append raises (the marker
+    stays NULL and the run-scoped event is never written), so a healthy retry
+    claims the gate and writes BOTH events exactly once. The failure is logged,
+    not raised — the sweep continues.
     """
-    factory = _factory([_undecided_gate()], [(_CLAIM,)])
-    run_append = AsyncMock(side_effect=RuntimeError("evidence db down"))
-    gate_append = AsyncMock(return_value=True)
+    factory = _factory([_undecided_gate()], [(_CLAIM,), (_CLAIM,)])
+    # 1st call (gate-level) raises; retry writes gate-level then run-scoped.
+    append = AsyncMock(side_effect=[RuntimeError("gate event down"), MagicMock(), MagicMock()])
 
-    with (
-        _patches(run_append, gate_append),
-        caplog.at_level(logging.WARNING),
-    ):
-        recorded = await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
+    with _patches(append), caplog.at_level(logging.WARNING):
+        failed = await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
+        recovered = await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
 
-    assert recorded == 0
-    gate_append.assert_not_awaited()
+    assert failed == 0
+    assert recovered == 1
+    # The failed attempt wrote only the gate-level append (which raised); the
+    # retry then wrote gate-level and run-scoped. The run-scoped was never
+    # written on the failed attempt.
+    assert append.await_count == 3
+    assert len(_calls_for(append, RUN_EVIDENCE_EVENT_TYPE)) == 1
+    assert len(_calls_for(append, EXPIRY_EVENT_TYPE)) == 2
     assert any(EXPIRY_AUDIT_LOG_KEY in record.message for record in caplog.records)
 
 
-async def test_a_failed_legacy_event_never_suppresses_the_run_evidence() -> None:
-    """The gate-level event is appended AFTER the run-scoped evidence commits.
+async def test_run_scoped_append_failure_rolls_back_and_a_retry_writes_both() -> None:
+    """A run-scoped append failure also rolls back the gate-level event and the marker.
 
-    The run-scoped ``hitl.gate_decided`` append succeeds (the gate is counted);
-    the gate-level ``hitl.review_expired`` append then raises and is swallowed by
-    its own fail-open wrapper, so the pack's evidence is never suppressed by the
-    legacy event failing.
+    The gate-level append succeeds, then the run-scoped append raises; the whole
+    transaction rolls back, so a healthy retry writes BOTH events exactly once.
     """
-    factory = _factory([_undecided_gate()], [(_CLAIM,)])
-    run_append = AsyncMock(return_value=MagicMock())
-    gate_append = AsyncMock(side_effect=RuntimeError("legacy event down"))
+    factory = _factory([_undecided_gate()], [(_CLAIM,), (_CLAIM,)])
+    # gate-level ok, run-scoped raises; retry writes gate-level then run-scoped.
+    append = AsyncMock(side_effect=[MagicMock(), RuntimeError("run event down"), MagicMock(), MagicMock()])
 
-    with _patches(run_append, gate_append):
-        recorded = await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
+    with _patches(append):
+        failed = await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
+        recovered = await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
 
-    assert recorded == 1
-    run_append.assert_awaited_once()
-    gate_append.assert_awaited_once()
-
-
-async def test_gate_level_fail_open_does_not_uncount_the_run_evidence() -> None:
-    """A fail-open gate-level append (returns False) never changes the count.
-
-    ``recorded`` tracks the run-scoped evidence, which already committed; the
-    legacy event failing open is independent of it.
-    """
-    factory = _factory([_undecided_gate()], [(_CLAIM,)])
-    run_append = AsyncMock(return_value=MagicMock())
-    gate_append = AsyncMock(return_value=False)
-
-    with _patches(run_append, gate_append):
-        recorded = await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
-
-    assert recorded == 1
-    run_append.assert_awaited_once()
-    gate_append.assert_awaited_once()
+    assert failed == 0
+    assert recovered == 1
+    assert append.await_count == 4
+    assert len(_calls_for(append, EXPIRY_EVENT_TYPE)) == 2
+    assert len(_calls_for(append, RUN_EVIDENCE_EVENT_TYPE)) == 2
 
 
 async def test_selection_failure_logs_and_does_not_raise(caplog: pytest.LogCaptureFixture) -> None:
@@ -402,27 +396,10 @@ async def test_cancelled_error_during_selection_propagates() -> None:
         await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
 
 
-async def test_cancelled_error_during_run_evidence_propagates() -> None:
-    """Cancellation of the RUN-SCOPED evidence append is never swallowed."""
+async def test_cancelled_error_during_append_propagates() -> None:
+    """Cancellation of an append is never swallowed."""
     factory = _factory([_undecided_gate()], [(_CLAIM,)])
-    run_append = AsyncMock(side_effect=asyncio.CancelledError)
-    gate_append = AsyncMock(return_value=True)
+    append = AsyncMock(side_effect=asyncio.CancelledError)
 
-    with (
-        _patches(run_append, gate_append),
-        pytest.raises(asyncio.CancelledError),
-    ):
-        await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
-
-
-async def test_cancelled_error_during_gate_level_append_propagates() -> None:
-    """Cancellation of the gate-level append propagates for the same reason."""
-    factory = _factory([_undecided_gate()], [(_CLAIM,)])
-    run_append = AsyncMock(return_value=MagicMock())
-    gate_append = AsyncMock(side_effect=asyncio.CancelledError)
-
-    with (
-        _patches(run_append, gate_append),
-        pytest.raises(asyncio.CancelledError),
-    ):
+    with _patches(append), pytest.raises(asyncio.CancelledError):
         await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
