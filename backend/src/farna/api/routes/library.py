@@ -2992,6 +2992,26 @@ async def create_pipeline_from_template_endpoint(
             )
             # FAR-889: reject manual nodes without output schemas at write time.
             enforce_manual_node_output_schemas(graph_nodes)
+            # FAR-3193: refuse a sandbox node whose command configuration the
+            # run snapshot would reject. Runs AFTER ``_bind_template_agent_slugs``
+            # (above) so a node bound to an existing Agent is evaluated with
+            # that Agent's ``agent_commands`` overlaid — the SAME Agent state the
+            # run snapshot materialises. Routes through the SHARED
+            # ``validate_sandbox_command_overlay`` helper (never a copy of the
+            # rule) and is deliberately not the full ``validate_definition``
+            # (FAR-688). A conflict is REFUSED rather than reconciled: the
+            # bound Agent may be shared by other pipelines, so overwriting its
+            # commands here would silently change them (the FAR-2008
+            # trust-boundary lesson).
+            from farna.core.graph_validator import validate_sandbox_command_overlay
+
+            sandbox_overlay = await validate_sandbox_command_overlay({"nodes": graph_nodes}, session)
+            if not sandbox_overlay.is_valid:
+                first_error = next(issue for issue in sandbox_overlay.issues if issue.severity == "error")
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=first_error.message,
+                )
             pipeline.graph_nodes_json = graph_nodes
             _add_pipeline_edges(session, principal.organisation_id, pipeline, edges)
             # FAR-1515 MAJOR 4 parity: the materialised graph must not pin a
