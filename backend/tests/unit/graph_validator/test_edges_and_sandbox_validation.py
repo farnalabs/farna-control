@@ -540,6 +540,236 @@ async def test_sandbox_command_overlay_reports_the_offending_node_id():
     assert issue.node_id == node["id"]
 
 
+# ---------------------------------------------------------------------------
+# FAR-3180: the save-path overlay must ALSO run the shared Jinja check on the
+# node the run snapshot materialises. The MCP raw node gate checks only the
+# node's OWN commands, so an Agent-supplied broken template passed the raw gate
+# and then failed run-start validation with SANDBOX_BAD_JINJA_TEMPLATE.
+# ---------------------------------------------------------------------------
+
+
+def _bound_agent(agent_id: uuid.UUID, commands: list[str]):
+    """An Agent-row double carrying only the fields ``_apply_agent_fields`` reads."""
+    from unittest.mock import MagicMock
+
+    row = MagicMock()
+    row.id = agent_id
+    row.agent_commands = commands
+    row.token_budget = None
+    row.prompt_template = None
+    row.model_backend_id = None
+    row.parameter_schema_id = None
+    row.schema_profile = None
+    return row
+
+
+async def test_sandbox_command_overlay_rejects_broken_jinja_in_the_bound_agent_commands():
+    """FAR-3180 prove-the-fix: a bound Agent's broken ``agent_commands`` template
+    is rejected on SAVE with ``SANDBOX_BAD_JINJA_TEMPLATE`` — the same verdict the
+    run snapshot reaches. Without the overlay Jinja check the save passes and the
+    pipeline's first run is refused at run-start validation."""
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+    from tests.unit.graph_validator._helpers import session_returning
+
+    agent_id = uuid.uuid4()
+    # The node's OWN commands are valid, so the raw MCP gate is satisfied; only
+    # the Agent-supplied override carries the broken template.
+    node = _sandbox_node(agent_id=str(agent_id), agent_commands=["opencode run --auto"])
+
+    result = await validate_sandbox_command_overlay(
+        {"nodes": [node], "edges": []},
+        session_returning([_bound_agent(agent_id, ["opencode --model {{ \\\\ }}"])]),
+    )
+
+    issue = next(i for i in result.issues if i.code == "SANDBOX_BAD_JINJA_TEMPLATE")
+    assert issue.severity == "error"
+    assert issue.node_id == node["id"]
+    assert not result.is_valid
+
+
+async def test_sandbox_command_overlay_accepts_a_valid_bound_agent_override_even_when_the_node_owns_a_broken_template():
+    """FAR-3180: the Jinja check must run on the OVERLAID node, not the raw one.
+
+    The snapshot replaces the node's own ``agent_commands`` with the Agent row's,
+    so a broken template in the node body that the run never renders must not
+    block the save. A check applied to the raw node would reject this graph — the
+    inverse divergence, one source deeper."""
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+    from tests.unit.graph_validator._helpers import session_returning
+
+    agent_id = uuid.uuid4()
+    node = _sandbox_node(agent_id=str(agent_id), agent_commands=["opencode --model {{ \\\\ }}"])
+
+    result = await validate_sandbox_command_overlay(
+        {"nodes": [node], "edges": []},
+        session_returning([_bound_agent(agent_id, ["opencode run --auto"])]),
+    )
+
+    assert result.is_valid
+    assert "SANDBOX_BAD_JINJA_TEMPLATE" not in _codes(result)
+
+
+async def test_sandbox_command_overlay_jinja_message_matches_the_run_snapshot():
+    """FAR-3180: save-time and run-time reach the SAME ``SANDBOX_BAD_JINJA_TEMPLATE``
+    message for the materialised node, so the MCP caller gets the message REST's
+    save validation produces rather than a second, differently-worded rule."""
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+    from farna.db.crud.pipeline_snapshot import _apply_agent_fields
+    from tests.unit.graph_validator._helpers import session_returning
+
+    agent_id = uuid.uuid4()
+    node = _sandbox_node(agent_id=str(agent_id))
+    agent_row = _bound_agent(agent_id, ["opencode --model {{ \\\\ }}"])
+
+    save_result = await validate_sandbox_command_overlay(
+        {"nodes": [node], "edges": []},
+        session_returning([agent_row]),
+    )
+    save_message = next(i.message for i in save_result.issues if i.code == "SANDBOX_BAD_JINJA_TEMPLATE")
+
+    materialised = dict(node)
+    _apply_agent_fields(materialised, agent_row)
+    run_result = ValidationResult()
+    GraphValidator._check_sandbox_agent_config({"nodes": [materialised], "edges": []}, run_result)
+    run_message = next(i.message for i in run_result.issues if i.code == "SANDBOX_BAD_JINJA_TEMPLATE")
+
+    assert save_message == run_message
+
+
+async def test_sandbox_command_overlay_does_not_jinja_check_a_script_mode_node():
+    """FAR-3180: script mode runs verbatim, so the overlay must not add a Jinja
+    error on top of the mode conflict. The shared Jinja helper's mode guard is
+    what makes this hold; a check applied without it would report both codes."""
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+    from tests.unit.graph_validator._helpers import session_returning
+
+    agent_id = uuid.uuid4()
+    node = _sandbox_node(mode="script", script_command="python3 main.py", agent_id=str(agent_id))
+    node.pop("agent_commands", None)
+
+    result = await validate_sandbox_command_overlay(
+        {"nodes": [node], "edges": []},
+        session_returning([_bound_agent(agent_id, ["opencode --model {{ \\\\ }}"])]),
+    )
+
+    assert "SANDBOX_MISSING_COMMAND" in _codes(result)
+    assert "SANDBOX_BAD_JINJA_TEMPLATE" not in _codes(result)
+
+
+# ---------------------------------------------------------------------------
+# FAR-3180 residual: the run path keeps checking the overlaid agent_commands
+# beyond the mode/Jinja checks. Two of those reads are cheap and reachable
+# through an Agent row (Agent create/update does not validate them), so the
+# overlay must run them too or a save still passes and the first run fails.
+# ---------------------------------------------------------------------------
+
+_HEREDOC_ITEM_COMMANDS = ["cat <<'PY' > /tmp/x.py\nprint(1)\nPY", "python3 /tmp/x.py"]
+_LITERAL_GIT_CLONE_COMMANDS = ["git clone https://github.com/org/repo.git repo"]
+_VALID_WORKSPACE_INPUT = {"dest": "/home/user/repo", "url": "https://github.com/org/repo.git", "ref": {"kind": "branch"}}
+
+
+async def test_sandbox_command_overlay_rejects_heredoc_terminator_in_the_bound_agent_commands():
+    """FAR-3180 prove-the-fix (heredoc): a bound Agent whose ``agent_commands``
+    has a multi-item entry ending in its own heredoc terminator is rejected on
+    SAVE with ``SANDBOX_HEREDOC_TERMINATOR_IN_LIST_ITEM`` — the same verdict the
+    run snapshot reaches. Without the overlay heredoc check the save passes and
+    the first run fails once the list is joined with the concatenation operator.
+    The node's OWN commands are valid, so the raw MCP gate is satisfied."""
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+    from tests.unit.graph_validator._helpers import session_returning
+
+    agent_id = uuid.uuid4()
+    node = _sandbox_node(agent_id=str(agent_id), agent_commands=["opencode run --auto"])
+
+    result = await validate_sandbox_command_overlay(
+        {"nodes": [node], "edges": []},
+        session_returning([_bound_agent(agent_id, _HEREDOC_ITEM_COMMANDS)]),
+    )
+
+    issue = next(i for i in result.issues if i.code == "SANDBOX_HEREDOC_TERMINATOR_IN_LIST_ITEM")
+    assert issue.severity == "error"
+    assert issue.node_id == node["id"]
+    assert not result.is_valid
+
+
+async def test_sandbox_command_overlay_heredoc_check_reads_the_overlaid_commands_not_the_rawnode():
+    """FAR-3180 (heredoc): the snapshot replaces the node's own ``agent_commands``
+    with the Agent row's, so a bad heredoc item in the node body the run never
+    joins must not block the save — the check must run on the OVERLAID node."""
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+    from tests.unit.graph_validator._helpers import session_returning
+
+    agent_id = uuid.uuid4()
+    node = _sandbox_node(agent_id=str(agent_id), agent_commands=_HEREDOC_ITEM_COMMANDS)
+
+    result = await validate_sandbox_command_overlay(
+        {"nodes": [node], "edges": []},
+        session_returning([_bound_agent(agent_id, ["opencode run --auto"])]),
+    )
+
+    assert "SANDBOX_HEREDOC_TERMINATOR_IN_LIST_ITEM" not in _codes(result)
+    assert result.is_valid
+
+
+async def test_sandbox_command_overlay_rejects_literal_git_clone_in_the_bound_agent_commands():
+    """FAR-3180 prove-the-fix (managed inputs): a bound Agent whose
+    ``agent_commands`` carries a literal ``git clone`` is rejected on SAVE with
+    ``SANDBOX_MANAGED_INPUTS_INVALID`` when the node declares managed workspace
+    inputs — the same verdict the run snapshot reaches. Without the overlay
+    managed-inputs check the raw gate only sees the node's own (valid) commands
+    and the save passes; the first run then fails the shared helper."""
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+    from farna.core.pipeline_engine.sandbox_mode import _validate_sandbox_managed_inputs_config
+    from tests.unit.graph_validator._helpers import session_returning
+
+    agent_id = uuid.uuid4()
+    node = _sandbox_node(
+        agent_id=str(agent_id),
+        agent_commands=["opencode run --auto"],
+        workspace_inputs=[_VALID_WORKSPACE_INPUT],
+    )
+
+    result = await validate_sandbox_command_overlay(
+        {"nodes": [node], "edges": []},
+        session_returning([_bound_agent(agent_id, _LITERAL_GIT_CLONE_COMMANDS)]),
+    )
+
+    issue = next(i for i in result.issues if i.code == "SANDBOX_MANAGED_INPUTS_INVALID")
+    assert issue.severity == "error"
+    assert issue.node_id == node["id"]
+    assert not result.is_valid
+
+    # Save-time and run-time reach the SAME shared-helper message.
+    with pytest.raises(ValueError, match="literal 'git clone'") as exc_info:
+        _validate_sandbox_managed_inputs_config(
+            {**node, "agent_commands": _LITERAL_GIT_CLONE_COMMANDS},
+        )
+    assert str(exc_info.value) in issue.message
+
+
+async def test_sandbox_command_overlay_managed_inputs_check_reads_the_overlaid_commands_not_the_raw_node():
+    """FAR-3180 (managed inputs): a literal ``git clone`` in the node body that
+    the Agent row overrides away must not block the save — the managed-inputs
+    check must run on the OVERLAID node."""
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+    from tests.unit.graph_validator._helpers import session_returning
+
+    agent_id = uuid.uuid4()
+    node = _sandbox_node(
+        agent_id=str(agent_id),
+        agent_commands=_LITERAL_GIT_CLONE_COMMANDS,
+        workspace_inputs=[_VALID_WORKSPACE_INPUT],
+    )
+
+    result = await validate_sandbox_command_overlay(
+        {"nodes": [node], "edges": []},
+        session_returning([_bound_agent(agent_id, ["opencode run --auto"])]),
+    )
+
+    assert "SANDBOX_MANAGED_INPUTS_INVALID" not in _codes(result)
+    assert result.is_valid
+
+
 def test_sandbox_invalid_mode_error():
     """FAR-296: an unknown mode value is a hard error."""
     node = _sandbox_node(mode="docker")
