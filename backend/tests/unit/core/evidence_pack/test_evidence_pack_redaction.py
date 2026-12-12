@@ -114,7 +114,7 @@ class TestRedactEventPayloads:
 
         assert redacted[0]["payload_json"] is None
         assert changed == 0
-        assert fields == set()
+        assert not fields
 
 
 class TestRedactRunRecord:
