@@ -21,6 +21,8 @@ def mock_session() -> AsyncMock:
 def _make_account(**overrides: Any) -> MagicMock:
     account = MagicMock()
     account.id = overrides.get("id", _ACCOUNT_ID)
+    account.kind = overrides.get("kind", "human")
+    account.is_break_glass = overrides.get("is_break_glass", False)
     account.email = overrides.get("email", "scim-user@example.com")
     account.display_name = overrides.get("display_name", "SCIM User")
     account.active = overrides.get("active", True)
@@ -83,6 +85,9 @@ class TestScimCreateUser:
         assert kwargs["email"] == "new@example.com"
         assert kwargs["auth_provider"] == "scim"
         assert kwargs["password_hash"] is None
+        # FAR-3229: a fresh SCIM account is globally active; per-org state is
+        # the membership.
+        assert kwargs["active"] is True
         create_membership.assert_awaited_once_with(
             mock_session,
             account_id=new_account.id,
@@ -158,8 +163,11 @@ class TestScimCreateUser:
                 org_role="runner",
                 active=False,
             )
-        assert existing.active is False
+        assert existing.active is True
         assert result is existing
+        # FAR-3229: inactive create is expressed membership-scoped; the global
+        # account flag is never written by SCIM.
+        assert membership.deactivated_at is not None
 
 
 class TestScimGetUser:
@@ -211,9 +219,11 @@ class TestScimUpdateUser:
             )
         apply_updates.assert_called_once_with(
             account,
-            {"email": "changed@example.com", "display_name": "Renamed", "active": False},
+            {"email": "changed@example.com", "display_name": "Renamed"},
         )
         assert result is account
+        # FAR-3229: a SCIM update never writes the global accounts.active.
+        assert account.active is True
 
     async def test_org_role_update_executes_membership_statement(self, mock_session: AsyncMock) -> None:
         account = _make_account()
@@ -288,13 +298,14 @@ class TestScimListUsers:
         assert items == []
         assert total == 0
 
-    async def test_programming_error_returns_empty(self, mock_session: AsyncMock) -> None:
+    async def test_programming_error_propagates(self, mock_session: AsyncMock, caplog: pytest.LogCaptureFixture) -> None:
+        """FAR-3244: a missing migration must NOT look like an empty collection."""
         mock_session.execute = AsyncMock(side_effect=ProgrammingError("42P01", None, Exception("boom")))
         from farna.db.crud.scim import scim_list_users
 
-        items, total = await scim_list_users(mock_session, _ORG_ID)
-        assert items == []
-        assert total == 0
+        with caplog.at_level("WARNING", logger="farna.db.crud.scim"), pytest.raises(ProgrammingError):
+            await scim_list_users(mock_session, _ORG_ID)
+        assert "SCIM list_users: schema not migrated" in caplog.text
 
 
 class TestScimGroupOperations:
@@ -374,13 +385,14 @@ class TestScimGroupOperations:
         assert items == teams
         assert total == 2
 
-    async def test_list_groups_programming_error(self, mock_session: AsyncMock) -> None:
+    async def test_list_groups_programming_error(self, mock_session: AsyncMock, caplog: pytest.LogCaptureFixture) -> None:
+        """FAR-3244: a missing migration propagates (routes map it to 501)."""
         mock_session.execute = AsyncMock(side_effect=ProgrammingError("42P01", None, Exception("boom")))
         from farna.db.crud.scim import scim_list_groups
 
-        items, total = await scim_list_groups(mock_session, _ORG_ID)
-        assert not items
-        assert total == 0
+        with caplog.at_level("WARNING", logger="farna.db.crud.scim"), pytest.raises(ProgrammingError):
+            await scim_list_groups(mock_session, _ORG_ID)
+        assert "SCIM list_groups: schema not migrated" in caplog.text
 
 
 class TestScimGroupMembership:
@@ -454,3 +466,77 @@ class TestScimGroupMembership:
 
         result = await scim_list_group_members(mock_session, _TEAM_ID)
         assert result == members
+
+
+class TestScimBreakGlassRefusal:
+    """FAR-3231: the data-layer second line of defence.
+
+    Every user-mutation CRUD entry point refuses a break-glass target BEFORE it
+    can reach the destructive ``deactivate_break_glass`` break-glass branch. The
+    refusal logs and raises ``ScimBreakGlassRefusedError``; the account row is never
+    mutated.
+    """
+
+    async def test_update_refuses_and_leaves_the_row_untouched(self, mock_session: AsyncMock, caplog: pytest.LogCaptureFixture) -> None:
+        account = _make_account(is_break_glass=True)
+        from farna.db.crud.scim import ScimBreakGlassRefusedError, scim_update_user
+
+        with caplog.at_level("WARNING", logger="farna.db.crud.scim"), pytest.raises(ScimBreakGlassRefusedError):
+            await scim_update_user(mock_session, account, org_id=_ORG_ID, email="attacker@example.com", display_name="X")
+        assert "break-glass account is not SCIM-addressable" in caplog.text
+        assert account.email == "scim-user@example.com"
+        assert account.display_name == "SCIM User"
+        mock_session.flush.assert_not_awaited()
+
+    async def test_deactivate_refuses_before_the_security_definer(self, mock_session: AsyncMock) -> None:
+        account = _make_account(is_break_glass=True)
+        from farna.db.crud.scim import ScimBreakGlassRefusedError, scim_deactivate_user
+
+        with patch("farna.db.crud.scim.scim_get_user", AsyncMock(return_value=account)), pytest.raises(ScimBreakGlassRefusedError):
+            await scim_deactivate_user(mock_session, _ORG_ID, _ACCOUNT_ID, caller_account_id=_ACCOUNT_ID)
+        mock_session.execute.assert_not_awaited()
+
+    async def test_delete_refuses_before_the_security_definer(self, mock_session: AsyncMock) -> None:
+        account = _make_account(is_break_glass=True)
+        from farna.db.crud.scim import ScimBreakGlassRefusedError, scim_delete_user_by_id
+
+        with patch("farna.db.crud.scim.scim_get_user", AsyncMock(return_value=account)), pytest.raises(ScimBreakGlassRefusedError):
+            await scim_delete_user_by_id(mock_session, _ORG_ID, _ACCOUNT_ID, caller_account_id=_ACCOUNT_ID)
+        mock_session.execute.assert_not_awaited()
+
+    async def test_create_refuses_a_break_glass_email_collision(self, mock_session: AsyncMock) -> None:
+        existing = _make_account(is_break_glass=True)
+        from farna.db.crud.scim import ScimBreakGlassRefusedError, scim_create_user
+
+        with patch("farna.db.crud.scim.get_account_by_email", AsyncMock(return_value=existing)), pytest.raises(ScimBreakGlassRefusedError):
+            await scim_create_user(mock_session, org_id=_ORG_ID, email="bg@example.com", display_name="BG")
+        # No tombstone clear, no password reset, no active write.
+        assert existing.password_hash == "old-hash"
+        assert existing.active is True
+
+
+class TestScimNeverWritesGlobalActive:
+    """FAR-3229: an operator ban (``accounts.active=False``) survives SCIM."""
+
+    async def test_update_does_not_reactivate_a_banned_account(self, mock_session: AsyncMock) -> None:
+        banned = _make_account(active=False)
+        from farna.db.crud.scim import scim_update_user
+
+        with patch("farna.db.crud.scim.apply_updates") as apply_updates:
+            await scim_update_user(mock_session, banned, org_id=_ORG_ID, email="new@example.com", active=True)
+        _args, updates = apply_updates.call_args.args
+        assert "active" not in updates
+        assert banned.active is False
+
+    async def test_create_existing_account_never_lifts_a_ban(self, mock_session: AsyncMock) -> None:
+        banned = _make_account(active=False, password_hash=None)
+        membership = _make_membership()
+        from farna.db.crud.scim import scim_create_user
+
+        with (
+            patch("farna.db.crud.scim.get_account_by_email", AsyncMock(return_value=banned)),
+            patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=membership)),
+        ):
+            await scim_create_user(mock_session, org_id=_ORG_ID, email="scim-user@example.com", display_name="SCIM User", active=True)
+        assert banned.active is False
+        assert membership.deactivated_at is None

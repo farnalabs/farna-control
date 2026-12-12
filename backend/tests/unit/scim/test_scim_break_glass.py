@@ -1,0 +1,172 @@
+"""FAR-3231: break-glass accounts are not SCIM-addressable.
+
+SCIM DELETE / PUT active=false / PATCH active=false reach
+``deactivate_break_glass``, whose break-glass branch nulls the expiry, stamps
+``break_glass_deactivated_at`` and re-randomises the password. The admin API
+forbids that on every path; SCIM must too, and it answers a break-glass id as
+a 404 exactly like an unknown id so a provisioning client cannot enumerate it.
+"""
+
+from collections.abc import Callable, Generator
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+from farna.api.routes import scim as scim_routes
+from tests.unit.scim.helpers import AUTH_HEADERS, PATCH_USER_BODY, TEAM_ID, USER_CREATE_BODY, USER_ID, make_team, make_user
+
+_BREAK_GLASS = make_user(is_break_glass=True)
+
+
+@pytest.fixture(autouse=True)
+def scim_feature_enabled() -> Generator[None, None, None]:
+    from farna.api.main import app
+    from farna.auth.scim_auth import get_scim_plan_context
+    from farna.core.feature_flags import DbPlanContext, FeatureFlagRegistry
+
+    app.dependency_overrides[get_scim_plan_context] = lambda: DbPlanContext(FeatureFlagRegistry(current_tier="team"))
+    yield
+    app.dependency_overrides.pop(get_scim_plan_context, None)
+
+
+def _refuse_status(exc: pytest.ExceptionInfo[HTTPException]) -> int:
+    return exc.value.status_code
+
+
+def test_require_human_scim_user_rejects_break_glass() -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        scim_routes._require_human_scim_user(_BREAK_GLASS, USER_ID)
+    assert _refuse_status(exc_info) == 404
+
+
+class TestBreakGlassReads:
+    def test_get_returns_404_like_an_unknown_id(self, scim_client: Callable[..., TestClient]) -> None:
+        client = scim_client()
+        with (
+            patch("farna.api.routes.scim.scim_get_user", return_value=_BREAK_GLASS),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.get(f"/scim/v2/Users/{USER_ID}", headers=AUTH_HEADERS)
+        assert resp.status_code == 404
+
+    def test_list_excludes_break_glass_from_the_page_and_count(self, scim_client: Callable[..., TestClient]) -> None:
+        client = scim_client()
+        human = make_user(id=USER_ID)
+        with (
+            patch("farna.api.routes.scim.scim_list_users", return_value=([human, _BREAK_GLASS], 2)),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.get("/scim/v2/Users", headers=AUTH_HEADERS)
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["totalResults"] == 1
+        assert [r["id"] for r in body["Resources"]] == [str(USER_ID)]
+
+
+class TestBreakGlassMutationsAreRefused:
+    """A full SCIM sweep must leave the break-glass row untouched."""
+
+    def test_put_returns_404_and_never_updates(self, scim_client: Callable[..., TestClient]) -> None:
+        client = scim_client()
+        with (
+            patch("farna.api.routes.scim.scim_get_user", return_value=_BREAK_GLASS),
+            patch("farna.api.routes.scim.scim_update_user", new=AsyncMock()) as update,
+            patch("farna.api.routes.scim.scim_deactivate_user", new=AsyncMock()) as deactivate,
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.put(f"/scim/v2/Users/{USER_ID}", json=USER_CREATE_BODY, headers=AUTH_HEADERS)
+        assert resp.status_code == 404
+        update.assert_not_awaited()
+        deactivate.assert_not_awaited()
+
+    def test_put_deactivate_returns_404_and_never_deactivates(self, scim_client: Callable[..., TestClient]) -> None:
+        client = scim_client()
+        body = {**USER_CREATE_BODY, "active": False}
+        with (
+            patch("farna.api.routes.scim.scim_get_user", return_value=_BREAK_GLASS),
+            patch("farna.api.routes.scim.scim_deactivate_user", new=AsyncMock()) as deactivate,
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.put(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+        assert resp.status_code == 404
+        deactivate.assert_not_awaited()
+
+    def test_patch_deactivate_returns_404_and_never_deactivates(self, scim_client: Callable[..., TestClient]) -> None:
+        client = scim_client()
+        with (
+            patch("farna.api.routes.scim.scim_get_user", return_value=_BREAK_GLASS),
+            patch("farna.api.routes.scim.scim_deactivate_user", new=AsyncMock()) as deactivate,
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=PATCH_USER_BODY, headers=AUTH_HEADERS)
+        assert resp.status_code == 404
+        deactivate.assert_not_awaited()
+
+    def test_delete_returns_404_and_never_deletes(self, scim_client: Callable[..., TestClient]) -> None:
+        client = scim_client()
+        with (
+            patch("farna.api.routes.scim._resolve_scim_admin_caller", new=AsyncMock(return_value=USER_ID)),
+            patch("farna.api.routes.scim.scim_get_user", return_value=_BREAK_GLASS),
+            patch("farna.api.routes.scim.scim_delete_user_by_id", new=AsyncMock(return_value=True)) as delete,
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.delete(f"/scim/v2/Users/{USER_ID}", headers=AUTH_HEADERS)
+        assert resp.status_code == 404
+        delete.assert_not_awaited()
+
+    def test_create_email_collision_returns_a_generic_conflict(self, scim_client: Callable[..., TestClient]) -> None:
+        client = scim_client()
+        with (
+            patch("farna.api.routes.scim.scim_create_user", new=AsyncMock()) as create,
+            patch("farna.db.crud.account.get_account_by_email", return_value=_BREAK_GLASS),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.post("/scim/v2/Users", json=USER_CREATE_BODY, headers=AUTH_HEADERS)
+        assert resp.status_code == 409
+        # The response must not disclose that the collision was break-glass.
+        assert "break" not in resp.text.lower()
+        create.assert_not_awaited()
+
+
+class TestBreakGlassRefusalIsAudited:
+    def test_put_refusal_records_a_machine_error_event(self, scim_client: Callable[..., TestClient]) -> None:
+        """FAR-3232: the refused attempt is recorded, with its reason + target."""
+        client = scim_client()
+        with (
+            patch("farna.api.routes.scim.scim_get_user", new=AsyncMock(return_value=_BREAK_GLASS)),
+            patch("farna.core.audit_coverage.append_audit_event", new=AsyncMock()) as append,
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.put(f"/scim/v2/Users/{USER_ID}", json=USER_CREATE_BODY, headers=AUTH_HEADERS)
+        assert resp.status_code == 404
+        append.assert_awaited_once()
+        kwargs = append.call_args.kwargs
+        assert kwargs["actor_user_id"] is None
+        assert kwargs["resource_id"] == USER_ID
+        payload = kwargs["payload_json"]
+        assert payload["outcome"] == "error"
+        assert payload["principal_kind"] == "machine"
+        assert payload["channel"] == "scim"
+        assert payload["reason"] == "break_glass_protected"
+
+
+class TestBreakGlassGroupMembership:
+    def test_patch_group_add_member_skips_a_break_glass_target(self, scim_client: Callable[..., TestClient]) -> None:
+        client = scim_client()
+        team = make_team()
+        body = {
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [{"op": "add", "path": "members", "value": [{"value": str(USER_ID)}]}],
+        }
+        with (
+            patch("farna.api.routes.scim.scim_get_group", return_value=team),
+            patch("farna.api.routes.scim.scim_get_user", return_value=_BREAK_GLASS),
+            patch("farna.api.routes.scim.scim_add_group_member", new=AsyncMock()) as add_member,
+            patch("farna.api.routes.scim.scim_list_group_members", return_value=[]),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.patch(f"/scim/v2/Groups/{TEAM_ID}", json=body, headers=AUTH_HEADERS)
+        assert resp.status_code == 200
+        add_member.assert_not_awaited()

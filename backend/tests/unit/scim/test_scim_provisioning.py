@@ -5,16 +5,15 @@ from collections.abc import Callable, Generator
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from farna.api.main import app
-from farna.api.routes.scim import _MSG_NO_ACTIVE_ADMIN_EXISTS, _parse_member_uuid, get_scim_audit_principal
+from farna.api.routes.scim import _parse_member_uuid, get_scim_audit_principal
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.scim_auth import ScimPrincipal, get_scim_plan_context
 from farna.core.feature_flags import CommunityTier, DbPlanContext, FeatureFlagRegistry
+from farna.core.principals import KIND_MACHINE
 from farna.settings import get_settings
-from tests.unit.api.mock_session import configure_mock_session
 from tests.unit.scim.helpers import (
     AUTH_HEADERS,
     GROUP_CREATE_BODY,
@@ -282,7 +281,8 @@ class TestPatchEdgeCases:
                 headers=AUTH_HEADERS,
             )
         assert resp.status_code == 200
-        assert mock_user.active is False
+        # FAR-3229: PATCH must not flip accounts.active on the ORM row.
+        assert mock_user.active is True
 
     @pytest.mark.parametrize(
         ("op", "expected_body_check"),
@@ -812,7 +812,8 @@ class TestPatchUser:
                 headers=AUTH_HEADERS,
             )
         assert resp.status_code == 200
-        assert mock_user.active is False
+        # FAR-3229: the PATCH path never writes accounts.active.
+        assert mock_user.active is True
 
 
 class TestNoScimRouteSetsOrgRole:
@@ -1112,43 +1113,23 @@ class TestLicenseGate:
 
 
 class TestScimAuditPrincipal:
-    """``get_scim_audit_principal`` — the principal ``audited()`` writes with.
+    """``get_scim_audit_principal`` — the FAILURE-path principal (FAR-3232).
 
-    The route-level stubs in ``stub_scim_audit`` replace this resolver, so its
-    real behaviour (admin-caller lookup, refusal when there is no honest actor)
-    is pinned here directly.
+    SCIM has no human identity. The resolver must be a MACHINE principal (never
+    the org's first admin, which would fabricate a human who did not act), and
+    must not need a database session.
     """
 
-    @staticmethod
-    def _session_with_caller(caller: uuid.UUID | None) -> AsyncMock:
-        session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
-        begin_cm = AsyncMock()
-        begin_cm.__aenter__ = AsyncMock(return_value=None)
-        begin_cm.__aexit__ = AsyncMock(return_value=False)
-        session.begin = MagicMock(return_value=begin_cm)
-        result = MagicMock()
-        result.first.return_value = None if caller is None else (caller,)
-        session.execute = AsyncMock(return_value=result)
-        return session
-
-    async def test_resolves_the_org_admin_as_the_audit_actor(self) -> None:
-        session = self._session_with_caller(USER_ID)
-        principal = await get_scim_audit_principal(
-            scim=ScimPrincipal(organisation_id=ORG_ID),
-            session=session,
-        )
+    def test_resolves_a_machine_principal_without_a_database(self) -> None:
+        principal = get_scim_audit_principal(scim=ScimPrincipal(organisation_id=ORG_ID))
         assert isinstance(principal, TenantPrincipal)
-        assert principal.account_id == USER_ID
         assert principal.organisation_id == ORG_ID
-        assert principal.org_role == "admin"
+        assert principal.principal_kind == KIND_MACHINE
+        assert principal.audit_channel == "scim"
+        # The sentinel id is never persisted as the actor (append writes NULL).
+        assert principal.account_id == uuid.UUID(int=0)
 
-    async def test_refuses_the_mutation_when_no_active_admin_exists(self) -> None:
-        session = self._session_with_caller(None)
-        with pytest.raises(HTTPException) as excinfo:
-            await get_scim_audit_principal(
-                scim=ScimPrincipal(organisation_id=ORG_ID),
-                session=session,
-            )
-        assert excinfo.value.status_code == 409
-        assert isinstance(excinfo.value.detail, dict)
-        assert excinfo.value.detail["detail"] == _MSG_NO_ACTIVE_ADMIN_EXISTS
+    def test_does_not_fabricate_the_admin_caller(self) -> None:
+        tenant = get_scim_audit_principal(scim=ScimPrincipal(organisation_id=ORG_ID))
+        assert tenant.account_id != USER_ID
+        assert tenant.principal_kind != "human"

@@ -2,9 +2,25 @@
 
 Users  → Account + OrgMembership
 Groups → internal Team, with members → TeamMembership
+
+FAR-3229 (account-global vs membership-scoped state)
+----------------------------------------------------
+SCIM deactivation/activation is MEMBERSHIP-scoped: ``accounts.active`` is an
+operator-only global ban (ADR / FAR-533 deliberate tombstone model), so no SCIM
+path here writes it. An IdP-driven suspend or re-enable tombstones or revives
+the org membership (``org_memberships.deactivated_at``) and never touches the
+global account flag — otherwise SCIM could lift an operator ban, or globally
+suspend an account that is live in another organisation.
+
+For the single-organisation Beta, ``accounts.email`` and
+``accounts.display_name`` remain account-global and are still updated by SCIM
+(email is the SCIM ``userName`` identity); that is a deliberate, tracked scope
+boundary, not an oversight.
 """
 
+import logging
 import uuid
+from datetime import UTC, datetime
 
 from sqlalchemy import func, or_, select, text
 from sqlalchemy import update as sa_update
@@ -25,6 +41,48 @@ from farna.db.models.org_membership import OrgMembership
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
 
+_log = logging.getLogger(__name__)
+
+
+class ScimBreakGlassRefusedError(Exception):
+    """The data-layer refusal of a SCIM operation targeting a break-glass account.
+
+    FAR-3231 second line of defence: the route already answers a break-glass id
+    as 404 before any CRUD call. This exception fires if a path is missed or a
+    caller reaches the CRUD layer directly, so the destructive
+    ``deactivate_break_glass`` break-glass branch can never be reached through
+    SCIM. The routes map it to the same 404 / generic conflict they answer for
+    an undisclosable id.
+    """
+
+    def __init__(self, account_id: uuid.UUID, operation: str) -> None:
+        super().__init__(f"SCIM {operation} refused for break-glass account {account_id}")
+        self.account_id = account_id
+        self.operation = operation
+
+
+def _is_break_glass(account: Account) -> bool:
+    return getattr(account, "is_break_glass", False) is True
+
+
+def _refuse_if_break_glass(account: Account, operation: str) -> None:
+    """Refuse (and log) a SCIM mutation that targets a break-glass account.
+
+    The refusal is a structured log, not a chained audit event: it happens
+    before the mutation transaction commits, so a chained event written here
+    would roll back with it. The route's ``audited()`` dependency records the
+    failed attempt (with the resource id and ``reason=break_glass_protected``)
+    on a fresh transaction after the rollback.
+    """
+    if _is_break_glass(account):
+        _log.warning(
+            "SCIM %s refused: break-glass account is not SCIM-addressable",
+            operation,
+            extra={"account_id": str(account.id), "operation": operation},
+        )
+        raise ScimBreakGlassRefusedError(account.id, operation)
+
+
 # ── User provisioning ─────────────────────────────────────────────────
 
 
@@ -39,9 +97,13 @@ async def scim_create_user(
 ) -> Account:
     existing = await get_account_by_email(session, email)
     if existing is not None:
+        # FAR-3231: a break-glass target is not SCIM-addressable. Refusing here
+        # means the re-create branch below can never clear its tombstone or
+        # reset its password.
+        _refuse_if_break_glass(existing, "create")
         membership = await get_membership_by_account_and_org(session, existing.id, org_id)
         if membership is None:
-            await create_membership(
+            membership = await create_membership(
                 session,
                 account_id=existing.id,
                 org_id=org_id,
@@ -50,31 +112,39 @@ async def scim_create_user(
         elif membership.deactivated_at is not None:
             # Re-create reversibility: an IdP delete-then-recreate must not 409
             # forever. The membership is tombstoned (deactivated_at set), so
-            # clear the tombstone, re-activate the account, and reset the hash
-            # (SCIM-managed accounts authenticate via the IdP/SSO flow — a
-            # password login on a NULL-hash SCIM account is 401 by design).
+            # clear the tombstone and reset the hash (SCIM-managed accounts
+            # authenticate via the IdP/SSO flow — a password login on a
+            # NULL-hash SCIM account is 401 by design).
             membership.deactivated_at = None
             existing.password_hash = None
-        existing.active = active
+        # Never write ``accounts.active``. Per-org deactivation is the
+        # membership tombstone; a global ban is operator-only.
+        if not active:
+            membership.deactivated_at = datetime.now(UTC)
         await session.flush()
         return existing
 
+    # A fresh SCIM-managed account is globally active; ``req.active=False`` is
+    # expressed as a tombstoned membership, never ``accounts.active=False``.
     account = Account(
         email=email,
         display_name=display_name,
-        active=active,
+        active=True,
         auth_provider="scim",
         password_hash=None,
     )
     session.add(account)
     await session.flush()
 
-    await create_membership(
+    membership = await create_membership(
         session,
         account_id=account.id,
         org_id=org_id,
         role=org_role,
     )
+    if not active:
+        membership.deactivated_at = datetime.now(UTC)
+        await session.flush()
     return account
 
 
@@ -98,13 +168,20 @@ async def scim_update_user(
     active: bool | None = None,
     org_role: str | None = None,
 ) -> Account:
+    """Apply a SCIM user PUT to account identity fields.
+
+    ``active`` is accepted for call-site compatibility but is NEVER written to
+    ``accounts.active``: activation/deactivation is membership-scoped
+    and runs through ``scim_deactivate_user``. ``email`` and ``display_name``
+    remain account-global for the single-organisation Beta (see the module
+    docstring).
+    """
+    _refuse_if_break_glass(account, "update")
     updates: dict[str, object] = {}
     if email is not None:
         updates["email"] = email
     if display_name is not None:
         updates["display_name"] = display_name
-    if active is not None:
-        updates["active"] = active
     apply_updates(account, updates)
     if org_role is not None:
         await session.execute(
@@ -138,6 +215,7 @@ async def scim_deactivate_user(
     account = await scim_get_user(session, org_id, user_id)
     if account is None:
         return None
+    _refuse_if_break_glass(account, "deactivate")
     await session.execute(
         text("SELECT public.deactivate_break_glass(:caller, :target, false)"),
         {"caller": caller_account_id, "target": user_id},
@@ -162,6 +240,7 @@ async def scim_delete_user_by_id(
     account = await scim_get_user(session, org_id, user_id)
     if account is None:
         return False
+    _refuse_if_break_glass(account, "delete")
     await session.execute(
         text("SELECT public.deactivate_break_glass(:caller, :target, false)"),
         {"caller": caller_account_id, "target": user_id},
@@ -190,7 +269,11 @@ async def scim_list_users(
         result = await session.execute(query)
         items = list(result.scalars().all())
     except ProgrammingError:
-        return [], 0
+        # FAR-3244: never answer a broken/unmigrated database with an empty
+        # collection. Log at the boundary and let the route taxonomy apply
+        # (501 for a missing migration, 503 for other database failures).
+        _log.warning("SCIM list_users: schema not migrated", exc_info=True)
+        raise
     return items, total
 
 
@@ -262,7 +345,9 @@ async def scim_list_groups(
         result = await session.execute(query)
         items = list(result.scalars().all())
     except ProgrammingError:
-        return [], 0
+        # FAR-3244: fail loud, not empty — see scim_list_users.
+        _log.warning("SCIM list_groups: schema not migrated", exc_info=True)
+        raise
     return items, total
 
 

@@ -75,9 +75,16 @@ def make_mock_session() -> MagicMock:
 
 
 def make_user(**overrides: object) -> MagicMock:
-    """Build a user row double; any column can be overridden via kwargs."""
+    """Build a user row double; any column can be overridden via kwargs.
+
+    ``kind`` / ``is_break_glass`` are set EXPLICITLY: a bare ``MagicMock``
+    attribute is truthy, so an unset break-glass flag would make every double
+    look like a break-glass account (FAR-3231).
+    """
     user = MagicMock()
     user.id = overrides.get("id", USER_ID)
+    user.kind = overrides.get("kind", "human")
+    user.is_break_glass = overrides.get("is_break_glass", False)
     user.organisation_id = overrides.get("organisation_id", ORG_ID)
     user.email = overrides.get("email", "jane@example.com")
     user.display_name = overrides.get("display_name", "Jane Doe")

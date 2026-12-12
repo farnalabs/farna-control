@@ -277,6 +277,7 @@ def test_apply_user_patch_helpers_cover_all_operations() -> None:
     account = MagicMock()
     account.email = "old@example.com"
     account.display_name = "Old"
+    account.active = True
     replace = scim_routes.ScimPatchOperation(
         op="replace",
         value={"userName": "new@example.com", "active": True, "name": {"givenName": "New", "familyName": "Name"}},
@@ -284,16 +285,20 @@ def test_apply_user_patch_helpers_cover_all_operations() -> None:
     assert not scim_routes._apply_user_replace_op(account, replace)
     assert account.email == "new@example.com"
     assert account.display_name == "New Name"
+    assert account.active is True
 
+    # FAR-3229: the helpers report deactivation but never write accounts.active.
     replace_active = scim_routes.ScimPatchOperation(op="replace", path="active", value=False)
     assert scim_routes._apply_user_replace_op(account, replace_active)
-    assert not account.active
+    assert account.active is True
     assert scim_routes._apply_user_remove_op(account, scim_routes.ScimPatchOperation(op="remove", path="active"))
+    assert account.active is True
     assert scim_routes._apply_user_add_op(
         account,
         scim_routes.ScimPatchOperation(op="add", value={"userName": "again@example.com", "active": False}),
     )
     assert account.email == "again@example.com"
+    assert account.active is True
 
 
 def test_apply_user_patch_ops_rejects_unknown_operation() -> None:
