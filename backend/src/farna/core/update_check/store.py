@@ -15,28 +15,31 @@ the settings/environment defaults (which default the check OFF).
 
 from __future__ import annotations
 
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.update_check.models import PersistedCheckResult, UpdateCheckConfig
 from farna.db.crud.system_config import get_config, update_config
 
+if TYPE_CHECKING:
+    # Typing-only seam: the service depends on this interface so a unit test can
+    # inject an in-memory store. Kept under TYPE_CHECKING so it is never executed
+    # (and never counted as runtime code).
+    class UpdateCheckStore(Protocol):
+        """The persistence seam the service depends on (fakeable in unit tests)."""
+
+        async def get_config(self) -> UpdateCheckConfig | None: ...
+
+        async def set_config(self, config: UpdateCheckConfig) -> None: ...
+
+        async def get_last_result(self) -> PersistedCheckResult | None: ...
+
+        async def set_last_result(self, result: PersistedCheckResult) -> None: ...
+
+
 CONFIG_KEY = "update_check.config"
 LAST_RESULT_KEY = "update_check.last_result"
-
-
-@runtime_checkable
-class UpdateCheckStore(Protocol):
-    """The persistence seam the service depends on (fakeable in unit tests)."""
-
-    async def get_config(self) -> UpdateCheckConfig | None: ...
-
-    async def set_config(self, config: UpdateCheckConfig) -> None: ...
-
-    async def get_last_result(self) -> PersistedCheckResult | None: ...
-
-    async def set_last_result(self, result: PersistedCheckResult) -> None: ...
 
 
 class SessionUpdateCheckStore:

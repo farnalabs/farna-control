@@ -22,7 +22,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -43,7 +43,9 @@ from farna.core.update_check.models import (
     compare_versions,
     is_affected,
 )
-from farna.core.update_check.store import UpdateCheckStore
+
+if TYPE_CHECKING:
+    from farna.core.update_check.store import UpdateCheckStore
 from farna.launcher.manifest import (
     ManifestSecurityError,
     ReleaseManifest,

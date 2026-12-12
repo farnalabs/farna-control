@@ -263,3 +263,17 @@ def test_run_when_enabled_returns_update_status(client: TestClient, monkeypatch:
     assert response.status_code == 200
     assert response.json()["state"] == "update_available"
     assert response.json()["latest_version"] == "0.4.7"
+
+
+def test_put_config_allows_an_empty_feed_url(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_service(monkeypatch, UpdateCheckService(settings=_settings(enabled=False)))
+    store = DictStore()
+    _patch_store(monkeypatch, store)
+
+    response = client.put(
+        "/api/v1/admin/update-check/config",
+        json={"enabled": False, "feed_url": "", "interval_seconds": 3600},
+    )
+
+    assert response.status_code == 200
+    assert store.config_writes[-1].feed_url == ""

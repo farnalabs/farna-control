@@ -161,8 +161,7 @@ async def import_update_check_manifest(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"signature file is not valid JSON: {exc}") from None
     artifact_bytes: dict[str, bytes] = {}
     for uploaded in artifacts or []:
-        if uploaded.filename:
-            artifact_bytes[uploaded.filename] = await uploaded.read()
+        artifact_bytes[uploaded.filename or ""] = await uploaded.read()
     store = SessionUpdateCheckStore(session)
     service = UpdateCheckService()
     try:
