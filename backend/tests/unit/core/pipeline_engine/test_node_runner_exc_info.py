@@ -7,12 +7,13 @@ from __future__ import annotations
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from farna.core.pipeline_engine import node_markers
 from farna.core.pipeline_engine import node_runner as nr
 
 
 async def test_read_run_raw_output_markers_failure() -> None:
     org_id = uuid.uuid4()
-    with patch.object(nr, "_log") as log:
+    with patch.object(node_markers, "_log") as log:
         result = await nr._read_run_raw_output_markers_for_gate(
             MagicMock(side_effect=RuntimeError("boom")),
             run_id="r",
