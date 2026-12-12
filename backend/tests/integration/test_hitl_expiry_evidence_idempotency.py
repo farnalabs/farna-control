@@ -1,15 +1,22 @@
-"""FAR-3162: HITL expiry evidence is recorded AT MOST ONCE per gate, on Postgres.
+"""FAR-3162: the two HITL expiry records are at-most-once and INDEPENDENT, on Postgres.
 
 The unit suite proves the recorder's orchestration and payload against a mocked
-session. This module proves the mechanism the unit tests cannot: the atomic
-``UPDATE ... WHERE decision IS NULL AND expiry_evidence_recorded_at IS NULL
-RETURNING id`` claim, its transactional coupling to BOTH the gate-level and
-run-scoped evidence appends, and its behaviour under a genuine second invocation,
-two distinct gates, real concurrency, a failed append (rollback), and cross-org /
-missing claim ids — all against the migrated testcontainers schema.
+session. This module proves the mechanism the unit tests cannot, against the
+migrated testcontainers schema:
 
-Seeding reuses the shared helpers from ``test_org_sandbox_capacity``; the
-recorder is driven directly with a session factory over the shared engine.
+* each event has its OWN atomic claim on its OWN marker
+  (``expiry_evidence_recorded_at`` for the run-scoped ``hitl.gate_decided``,
+  ``expiry_gate_event_recorded_at`` for the gate-level ``hitl.review_expired``),
+  written in its OWN transaction;
+* a failure of one event leaves the other written and its own marker NULL, and a
+  re-invocation writes only the missing event, exactly once;
+* a flushed-but-not-committed event is discarded when its transaction fails, and
+  its marker stays NULL;
+* cross-org and missing claim ids claim nothing on EITHER marker;
+* concurrent invocations record each event exactly once.
+
+The row lock each claim takes is bounded (``set_mutation_row_lock_timeout``), so a
+contended row fails fast rather than hanging a tick.
 """
 
 from __future__ import annotations
@@ -22,11 +29,13 @@ import pytest
 from sqlalchemy import insert, text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
+from farna.core.audit_logger import append_audit_event as _real_append
 from farna.core.hitl_manager import review_expiry
 from farna.core.hitl_manager.evidence import RUN_EVIDENCE_EVENT_TYPE
 from farna.core.hitl_manager.review_expiry import (
     EXPIRY_EVENT_TYPE,
-    _record_expiry_evidence,
+    _record_gate_level_evidence,
+    _record_run_scoped_evidence,
     record_review_expiry_outcomes,
 )
 from farna.db.models.run import CANCEL_REASON_HITL_REVIEW_EXPIRED
@@ -111,15 +120,16 @@ async def _count_gate_level(db_engine: AsyncEngine, claim_id: uuid.UUID) -> int:
         )
 
 
-async def _marker_value(db_engine: AsyncEngine, claim_id: uuid.UUID) -> datetime | None:
-    """The claim row's ``expiry_evidence_recorded_at`` marker (NULL when unset)."""
+async def _markers(db_engine: AsyncEngine, claim_id: uuid.UUID) -> tuple[datetime | None, datetime | None]:
+    """The claim row's (run-scoped marker, gate-level marker), each NULL when unset."""
     async with db_engine.connect() as conn:
-        return (
+        row = (
             await conn.execute(
-                text("SELECT expiry_evidence_recorded_at FROM hitl_claims WHERE id = CAST(:rid AS uuid)"),
+                text("SELECT expiry_evidence_recorded_at, expiry_gate_event_recorded_at FROM hitl_claims WHERE id = CAST(:rid AS uuid)"),
                 {"rid": str(claim_id)},
             )
-        ).scalar_one()
+        ).one()
+    return row[0], row[1]
 
 
 def _factory(engine: AsyncEngine) -> async_sessionmaker:
@@ -140,7 +150,9 @@ class TestIdempotentRecording:
         assert second == 0
         assert await _count_run_scoped(db_engine, run_id) == 1
         assert await _count_gate_level(db_engine, claim_id) == 1
-        assert await _marker_value(db_engine, claim_id) is not None
+        run_marker, gate_marker = await _markers(db_engine, claim_id)
+        assert run_marker is not None
+        assert gate_marker is not None
 
     async def test_a_genuine_second_gate_still_records(self, db_engine: AsyncEngine) -> None:
         """Idempotency is per gate: two undecided gates on one run both record."""
@@ -157,14 +169,13 @@ class TestIdempotentRecording:
         assert await _count_gate_level(db_engine, claim_a) == 1
         assert await _count_gate_level(db_engine, claim_b) == 1
 
-    async def test_concurrent_invocations_record_the_gate_exactly_once(self, db_engine: AsyncEngine) -> None:
-        """Two concurrent invocations race the atomic claim; only one wins.
+    async def test_concurrent_invocations_record_each_event_exactly_once(self, db_engine: AsyncEngine) -> None:
+        """Two concurrent invocations race each marker; each event is written once.
 
-        Both select the gate (``decision IS NULL``), but the conditional UPDATE
-        serialises them on the row lock: the loser re-evaluates the predicate
-        after the winner commits, matches zero rows, and writes nothing. The gate
-        ends with exactly one run-scoped and one gate-level event, and the total
-        counted across both invocations is one.
+        Both invocations select the gate, but each conditional claim UPDATE
+        serialises on the row lock: the loser re-evaluates its predicate after the
+        winner commits, matches zero rows, and writes nothing. Each event ends with
+        exactly one row, and the total counted (run-scoped) across both is one.
         """
         org_id, pipeline_id, run_id = await _seed_expired_run(db_engine, "F3162Concurrent")
         claim_id = await _seed_undecided_claim(db_engine, org_id, run_id, pipeline_id, "review-1")
@@ -178,44 +189,116 @@ class TestIdempotentRecording:
         assert first + second == 1
         assert await _count_run_scoped(db_engine, run_id) == 1
         assert await _count_gate_level(db_engine, claim_id) == 1
+        run_marker, gate_marker = await _markers(db_engine, claim_id)
+        assert run_marker is not None
+        assert gate_marker is not None
 
-    async def test_failed_evidence_append_rolls_back_the_marker_and_both_events(
+    async def test_gate_level_failure_leaves_run_scoped_and_reinvocation_writes_gate_level(
         self,
         db_engine: AsyncEngine,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A failed append leaves NOTHING behind, so a later tick records both events.
+        """A gate-level failure loses ONLY the gate-level event; a re-invocation fills it.
 
-        The claim marker and BOTH appends share one transaction; when an append
-        raises, that transaction rolls back and the marker is cleared along with
-        every event. A subsequent (healthy) invocation then claims and records the
-        gate, writing both events exactly once.
+        The gate-level append raises, so the gate marker rolls back to NULL and no
+        gate-level event is written. The run-scoped record is independent, so it is
+        written and its marker set. A re-invocation then writes the gate-level event
+        once and nothing else (the run-scoped event is already recorded).
         """
-        org_id, pipeline_id, run_id = await _seed_expired_run(db_engine, "F3162Rollback")
+
+        async def _fail_gate_level(session: object, **kwargs: object) -> object:
+            if kwargs["event_type"] == EXPIRY_EVENT_TYPE:
+                raise RuntimeError("gate-level down")
+            return await _real_append(session, **kwargs)  # type: ignore[arg-type]
+
+        org_id, pipeline_id, run_id = await _seed_expired_run(db_engine, "F3162GateFail")
         claim_id = await _seed_undecided_claim(db_engine, org_id, run_id, pipeline_id, "review-1")
         factory = _factory(db_engine)
 
-        async def _boom(*_args: object, **_kwargs: object) -> None:
-            raise RuntimeError("evidence db down")
-
         with monkeypatch.context() as patch_ctx:
-            patch_ctx.setattr(review_expiry, "append_audit_event", _boom)
-            failed = await record_review_expiry_outcomes(factory, [(run_id, org_id)])
+            patch_ctx.setattr(review_expiry, "append_audit_event", _fail_gate_level)
+            first = await record_review_expiry_outcomes(factory, [(run_id, org_id)])
 
-        assert failed == 0
-        # The claim marker and both events rolled back with the failed append:
-        # the gate is NOT left permanently marked as recorded, and neither event
-        # was written.
-        assert await _marker_value(db_engine, claim_id) is None
-        assert await _count_run_scoped(db_engine, run_id) == 0
+        assert first == 1
+        run_marker, gate_marker = await _markers(db_engine, claim_id)
+        assert run_marker is not None
+        assert gate_marker is None
+        assert await _count_run_scoped(db_engine, run_id) == 1
         assert await _count_gate_level(db_engine, claim_id) == 0
 
-        # A later healthy tick records both events exactly once.
-        recovered = await record_review_expiry_outcomes(factory, [(run_id, org_id)])
-        assert recovered == 1
-        assert await _marker_value(db_engine, claim_id) is not None
+        # Re-invocation (unpatched): only the missing gate-level event is written.
+        second = await record_review_expiry_outcomes(factory, [(run_id, org_id)])
+        assert second == 0
+        _run_marker, gate_marker_after = await _markers(db_engine, claim_id)
+        assert gate_marker_after is not None
         assert await _count_run_scoped(db_engine, run_id) == 1
         assert await _count_gate_level(db_engine, claim_id) == 1
+
+    async def test_run_scoped_failure_leaves_gate_level_and_reinvocation_writes_run_scoped(
+        self,
+        db_engine: AsyncEngine,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A run-scoped failure loses ONLY the run-scoped event; a re-invocation fills it."""
+
+        async def _fail_run_scoped(session: object, **kwargs: object) -> object:
+            if kwargs["event_type"] == RUN_EVIDENCE_EVENT_TYPE:
+                raise RuntimeError("run-scoped down")
+            return await _real_append(session, **kwargs)  # type: ignore[arg-type]
+
+        org_id, pipeline_id, run_id = await _seed_expired_run(db_engine, "F3162RunFail")
+        claim_id = await _seed_undecided_claim(db_engine, org_id, run_id, pipeline_id, "review-1")
+        factory = _factory(db_engine)
+
+        with monkeypatch.context() as patch_ctx:
+            patch_ctx.setattr(review_expiry, "append_audit_event", _fail_run_scoped)
+            first = await record_review_expiry_outcomes(factory, [(run_id, org_id)])
+
+        assert first == 0
+        run_marker, gate_marker = await _markers(db_engine, claim_id)
+        assert run_marker is None
+        assert gate_marker is not None
+        assert await _count_run_scoped(db_engine, run_id) == 0
+        assert await _count_gate_level(db_engine, claim_id) == 1
+
+        # Re-invocation (unpatched): only the missing run-scoped event is written.
+        second = await record_review_expiry_outcomes(factory, [(run_id, org_id)])
+        assert second == 1
+        run_marker_after, _gate_marker = await _markers(db_engine, claim_id)
+        assert run_marker_after is not None
+        assert await _count_run_scoped(db_engine, run_id) == 1
+        assert await _count_gate_level(db_engine, claim_id) == 1
+
+    async def test_flushed_event_is_discarded_when_its_transaction_fails(
+        self,
+        db_engine: AsyncEngine,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A flushed-but-not-committed event is discarded, and its marker stays NULL.
+
+        The append writes the event (flushes it) and THEN raises, so the failure is
+        not a "never wrote" shortcut: the row is in the transaction and must be
+        discarded by the rollback. Both markers stay NULL and neither event survives.
+        """
+
+        async def _flush_then_raise(session: object, **kwargs: object) -> object:
+            await _real_append(session, **kwargs)  # type: ignore[arg-type]
+            raise RuntimeError("boom after flush")
+
+        org_id, pipeline_id, run_id = await _seed_expired_run(db_engine, "F3162FlushDiscard")
+        claim_id = await _seed_undecided_claim(db_engine, org_id, run_id, pipeline_id, "review-1")
+        factory = _factory(db_engine)
+
+        with monkeypatch.context() as patch_ctx:
+            patch_ctx.setattr(review_expiry, "append_audit_event", _flush_then_raise)
+            recorded = await record_review_expiry_outcomes(factory, [(run_id, org_id)])
+
+        assert recorded == 0
+        run_marker, gate_marker = await _markers(db_engine, claim_id)
+        assert run_marker is None
+        assert gate_marker is None
+        assert await _count_run_scoped(db_engine, run_id) == 0
+        assert await _count_gate_level(db_engine, claim_id) == 0
 
 
 class TestTenancy:
@@ -224,12 +307,13 @@ class TestTenancy:
         db_engine: AsyncEngine,
         app_engine: AsyncEngine,
     ) -> None:
-        """FAR-3162: the atomic claim is org-scoped and the id must really exist.
+        """FAR-3162: each atomic claim is org-scoped and the id must really exist.
 
-        A claim id from ANOTHER organisation, and a non-existent claim id, both
-        match no row in the atomic UPDATE, so nothing is claimed and no event is
-        written. The production-like non-superuser engine (RLS enforced) is used,
-        and a positive control proves the same path records a real, in-org claim.
+        A claim id from ANOTHER organisation, and a non-existent claim id, match no
+        row on EITHER marker, so nothing is claimed, no event is written, and BOTH
+        marker columns stay NULL. The production-like non-superuser engine (RLS
+        enforced) is used, and a positive control proves the same path records a
+        real, in-org claim on both markers.
         """
         org_a, pipeline_a, run_a = await _seed_expired_run(db_engine, "F3162TenancyA")
         claim_a = await _seed_undecided_claim(db_engine, org_a, run_a, pipeline_a, "review-1")
@@ -238,28 +322,41 @@ class TestTenancy:
 
         factory = _factory(app_engine)
 
-        async def _attempt(claim_id: uuid.UUID) -> bool:
-            return await _record_expiry_evidence(
+        async def _attempt(claim_id: uuid.UUID) -> tuple[bool, bool]:
+            run_written = await _record_run_scoped_evidence(
+                factory,
+                org_id=org_a,
+                claim_id=claim_id,
+                run_id=run_a,
+                review_id="review-1",
+                gate_config=None,
+                context_json=None,
+                revision=None,
+            )
+            gate_written = await _record_gate_level_evidence(
                 factory,
                 org_id=org_a,
                 claim_id=claim_id,
                 run_id=run_a,
                 review_id="review-1",
                 cancel_reason=CANCEL_REASON_HITL_REVIEW_EXPIRED,
-                gate_config=None,
-                context_json=None,
-                revision=None,
             )
+            return run_written, gate_written
 
-        # A claim id from ANOTHER organisation: no row matches (org predicate + RLS).
-        assert await _attempt(claim_b) is False
-        # A non-existent claim id: no row matches.
-        assert await _attempt(uuid.uuid4()) is False
+        # A claim id from ANOTHER organisation: no row matches either marker.
+        assert await _attempt(claim_b) == (False, False)
+        # A non-existent claim id: no row matches either marker.
+        assert await _attempt(uuid.uuid4()) == (False, False)
+        assert await _markers(db_engine, claim_a) == (None, None)
+        assert await _markers(db_engine, claim_b) == (None, None)
         assert await _count_run_scoped(db_engine, run_a) == 0
         assert await _count_gate_level(db_engine, claim_a) == 0
         assert await _count_gate_level(db_engine, claim_b) == 0
 
         # Positive control: the SAME engine path records a real, in-org claim.
-        assert await _attempt(claim_a) is True
+        assert await _attempt(claim_a) == (True, True)
+        run_marker, gate_marker = await _markers(db_engine, claim_a)
+        assert run_marker is not None
+        assert gate_marker is not None
         assert await _count_run_scoped(db_engine, run_a) == 1
         assert await _count_gate_level(db_engine, claim_a) == 1
