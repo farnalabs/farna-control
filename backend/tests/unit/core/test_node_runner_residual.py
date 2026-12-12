@@ -26,6 +26,7 @@ import pytest
 from pydantic import ValidationError
 
 import farna.core.pipeline_engine.llm_judge as llm_judge
+import farna.core.pipeline_engine.node_markers as node_markers
 import farna.core.pipeline_engine.node_runner as nr
 from farna.connectors.base import CIRun, CIRunLog, CIRunStatus
 from farna.core.pipeline_engine import node_provider_seams
@@ -302,7 +303,7 @@ async def test_read_log_tail_via_provider_resolves_e2b_override(monkeypatch: pyt
 
 async def test_persist_raw_output_marker_reraises_cancellation():
     with (
-        patch.object(nr, "_write_raw_output_marker", new=AsyncMock(side_effect=asyncio.CancelledError())),
+        patch.object(node_markers, "_write_raw_output_marker", new=AsyncMock(side_effect=asyncio.CancelledError())),
         pytest.raises(asyncio.CancelledError),
     ):
         await nr._persist_raw_output_marker(
@@ -3079,7 +3080,7 @@ async def test_sandbox_success_delivery_marker_persist_failure_is_isolated(caplo
     sandbox.files.get_info = AsyncMock(return_value=MagicMock(size=0))
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch.object(nr, "_persist_raw_output_marker", new=AsyncMock(side_effect=RuntimeError("marker db down"))),
+        patch.object(node_markers, "_persist_raw_output_marker", new=AsyncMock(side_effect=RuntimeError("marker db down"))),
         caplog.at_level(logging.ERROR, logger="farna.core.pipeline_engine.node_runner"),
     ):
         result = await fn(_run_state())
@@ -3655,7 +3656,7 @@ async def test_sandbox_success_delivery_marker_persist_reraises_cancellation():
     sandbox.files.get_info = AsyncMock(return_value=MagicMock(size=0))
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch.object(nr, "_persist_raw_output_marker", new=AsyncMock(side_effect=asyncio.CancelledError())),
+        patch.object(node_markers, "_persist_raw_output_marker", new=AsyncMock(side_effect=asyncio.CancelledError())),
         pytest.raises(asyncio.CancelledError),
     ):
         await fn(_run_state())

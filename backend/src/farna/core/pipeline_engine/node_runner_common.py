@@ -8,16 +8,19 @@ monkeypatch string target (``...node_runner._parse_uuid_opt``, etc.) keep
 resolving unchanged.
 
 This module MUST NOT import from :mod:`node_runner` — that would reintroduce the
-exact cycle this extraction exists to remove. Its only third-party dependency is
-:mod:`farna.core.air_gap` (itself a leaf), so it stays genuinely low-level.
+exact cycle this extraction exists to remove. Its only first-party dependencies
+are :mod:`farna.core.air_gap` and :mod:`farna.core.secret_patterns` (both leaves),
+so it stays genuinely low-level.
 """
 
 import logging
+import re as _re
 import uuid
 from contextvars import ContextVar
 from typing import Any
 
 from farna.core import air_gap
+from farna.core.secret_patterns import AWS_ACCESS_KEY_PATTERN, GITHUB_PAT_PATTERN
 
 # Logger identity is preserved EXACTLY. ``node_runner`` used
 # ``logging.getLogger(__name__)`` from the ``farna.core.pipeline_engine.node_runner``
@@ -36,6 +39,59 @@ _log = logging.getLogger("farna.core.pipeline_engine.node_runner")
 # output — feeds only the separate `connection` channel (FAR-1088), so a
 # healthy connection can never mask output silence again.
 _SANDBOX_LOG_PATH = "/home/user/agent.log"
+
+# Cap for the stored artifact stdout/stderr blobs. 512KB keeps storage bounded
+# while capturing realistic sessions (real runs stream 364KB+; the old 100KB
+# cap made every long run look cut mid-JSON). Consumers can tell stored
+# truncation from a genuine cut via the stdout_length/stderr_length fields.
+_MAX_ARTIFACT_LOG = 512000
+
+# FAR-188 (QA round 1): the raw-output retention DB write is bounded to fit
+# inside the node decorator's grace budget (_DECORATOR_GRACE = 5.0s) so a hung
+# DB fails open with a log BEFORE the safety-net timer can convert the
+# retryable SandboxNodeFailedError into a terminal node_timeout.
+_RAW_OUTPUT_MARKER_PERSIST_TIMEOUT = 5.0
+# FAR-228: bounded fenced SELECT for the idempotency gate's guard-A marker read
+# (3s — fail-open to provision normally on a hung DB, never block dispatch).
+_IDEMPOTENCY_GATE_READ_TIMEOUT = 3.0
+
+# Credential redaction for retained raw output (FAR-188 QA round 2): sandbox
+# commands run with OPENCODE_API_KEY and GITHUB_TOKEN (a PAT) injected, and
+# agent ``git push``/``git clone``/``gh`` output routinely embeds tokenized
+# URLs like ``https://x-access-token:<PAT>@github.com/...``. The stored
+# ``raw_output`` field is scrubbed BEFORE persistence so credentials never
+# enter it unmasked. ``_TOKENIZED_GIT_URL_PATTERN`` strips the userinfo from
+# any ``http(s)://...@host`` URL; ``_TOKEN_VALUE_PATTERN`` defensively masks
+# bare token values that follow known credential labels.
+_TOKENIZED_GIT_URL_PATTERN = _re.compile(r"(https?://)[^@\s/]+@")
+# Label-based masking (covers short tokens including github_pat_ <50 chars)
+# plus the canonical bare-value patterns for fine-grained GitHub PATs and AWS
+# access keys, shared from the sensitive_mask canonical list.
+_TOKEN_VALUE_PATTERN = _re.compile(
+    r"(x-access-token:|gh[pous]_|github_pat_|Bearer\s+|token=)[^\s\"'<>]+"
+    r"|" + GITHUB_PAT_PATTERN.pattern + r"|" + AWS_ACCESS_KEY_PATTERN.pattern
+)
+
+
+def _redact_raw_output(raw_text: str) -> str:
+    """Best-effort scrub of credentials from retained raw sandbox output.
+
+    FAR-188 (QA round 2): the stored ``raw_output`` marker field must never
+    contain live credentials. Both tokenized git URLs (scheme preserved, e.g.
+    ``https://x-access-token:<PAT>@github.com/...`` → ``https://<redacted>@github.com/...``)
+    and bare token values following known credential labels (``x-access-token:``,
+    ``ghp_``/``gho_``/``ghu_``/``ghs_``, ``github_pat_``, ``Bearer ``,
+    ``token=``) are masked. NEVER raises: a redaction failure returns the
+    original text so retention is never blocked (best-effort, fail open).
+    """
+    if not isinstance(raw_text, str) or not raw_text:
+        return raw_text
+    try:
+        scrubbed = _TOKENIZED_GIT_URL_PATTERN.sub(r"\1<redacted>@", raw_text)
+        return _TOKEN_VALUE_PATTERN.sub(r"\1<redacted>", scrubbed)
+    except (_re.error, TypeError, ValueError):
+        _log.warning("sandbox_agent.raw_output_redact_failed")
+        return raw_text
 
 
 def _refuse_e2b_probe_when_air_gapped(operation: str, sandbox_ref: str | None, provider_type: str | None) -> None:
