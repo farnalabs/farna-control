@@ -487,4 +487,11 @@ __all__ = [
     #     call site for vulture to follow; ``lower`` is used by the generated
     #     escalation-floor guard in risk_tiered_review.build_review_router_rules.
     "_func_lower",
+    # --- Windows supervision ctypes struct fields (FAR-3122). ctypes assigns
+    #     these for the kernel and Python never reads them back, so vulture
+    #     cannot see a consumer: PROCESSENTRY32W.dwSize (the Toolhelp32 struct
+    #     size contract) and JOBOBJECT_BASIC_LIMIT_INFORMATION.LimitFlags (the
+    #     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE contract). ---
+    "dwSize",  # PROCESSENTRY32W.dwSize (Toolhelp32 struct-size contract)
+    "LimitFlags",  # JOBOBJECT_BASIC_LIMIT_INFORMATION.LimitFlags (kill-on-close)
 ]

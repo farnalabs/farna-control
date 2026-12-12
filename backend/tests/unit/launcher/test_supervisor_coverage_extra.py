@@ -1760,20 +1760,22 @@ def test_stop_with_no_holder_refuses_when_lock_is_held(monkeypatch: pytest.Monke
         supervisor_module._stop_with_no_holder(data_dir, lock_path)
 
 
-def test_request_stop_refuses_on_windows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(supervisor_module.sys, "platform", "win32")
+def test_request_stop_on_windows_uses_the_named_mutex_arm(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """FAR-3122: Windows stop is wired, not a blanket refusal.
 
-    # Pin the Windows service-control refusal specifically: the message names the
-    # missing implementation and refuses to signal an unverified launcher, so a
-    # generic LauncherError (or a POSIX path failure) must not satisfy this.
-    with pytest.raises(
-        supervisor_module.LauncherError,
-        match=(
-            r"requires a Windows service-control implementation"
-            r".*refusing to signal an unverified Windows launcher"
-        ),
-    ):
-        supervisor_module.request_stop(tmp_path / "data")
+    The old contract refused every Windows stop ("requires a Windows
+    service-control implementation"). It now drives the platform-neutral path
+    over the named-mutex lock: with a FREE mutex (via the win_lock fake) and no
+    recorded holder, the stop succeeds without signalling anything.
+    """
+    from tests.unit.launcher.test_launcher_shared import install_fake_win_kernel32
+
+    install_fake_win_kernel32(monkeypatch)
+    monkeypatch.setattr(supervisor_module.sys, "platform", "win32")
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+
+    assert supervisor_module.request_stop(data_dir, timeout=0.2) == 0
 
 
 def test_kill_child_and_abandon_swallows_kill_error() -> None:

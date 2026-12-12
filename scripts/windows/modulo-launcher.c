@@ -7,10 +7,51 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <string.h>
 #include <wchar.h>
 
 #define MAX_PATH_LEN 32767
 #define ENVIRONMENT_BLOCK_LEN 131072
+
+/* The Python child's process id (its process-GROUP id, because it is created
+ * CREATE_NEW_PROCESS_GROUP). The console handler reads it to forward Ctrl-C /
+ * Ctrl-Break to exactly that group. 0 means "not launched yet". */
+static volatile DWORD g_child_process_group_id = 0;
+
+/* Forward a console Ctrl-C / Ctrl-Break to the Python child's group as a
+ * CTRL_C_EVENT, so the child's ordinary SIGINT handler (KeyboardInterrupt)
+ * drives its ordered teardown and the launcher stays alive to reap it. Close,
+ * logoff and shutdown are left to default handling, which ends this process and
+ * so triggers the Job Object's kill-on-close for the whole child tree. */
+static BOOL WINAPI console_ctrl_handler(DWORD ctrl_type) {
+    DWORD group = g_child_process_group_id;
+    if ((ctrl_type == CTRL_C_EVENT || ctrl_type == CTRL_BREAK_EVENT) && group != 0) {
+        if (GenerateConsoleCtrlEvent(CTRL_C_EVENT, group)) {
+            return TRUE; /* handled: keep waiting for the child to exit */
+        }
+        return FALSE; /* could not forward: fall back to default termination */
+    }
+    return FALSE;
+}
+
+/* Create an unnamed Job Object whose members die when its last handle closes.
+ * Binding the launched child (and, by inheritance, its whole subtree) makes a
+ * launcher crash or a close-button click an orphan-free teardown: the kernel
+ * kills the tree even when no code of ours gets to run. Returns NULL on
+ * failure; the caller then falls back to the process-group teardown. */
+static HANDLE create_kill_on_close_job(void) {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
+    HANDLE job;
+    memset(&limits, 0, sizeof(limits));
+    job = CreateJobObjectW(NULL, NULL);
+    if (job == NULL) return NULL;
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+        CloseHandle(job);
+        return NULL;
+    }
+    return job;
+}
 
 static BOOL get_executable_dir(wchar_t *buf, DWORD buf_len) {
     DWORD len = GetModuleFileNameW(NULL, buf, buf_len);
@@ -303,6 +344,7 @@ int wmain(int argc, wchar_t *argv[]) {
     wchar_t *environment = NULL;
     STARTUPINFOW startup = {0};
     PROCESS_INFORMATION process = {0};
+    HANDLE job = NULL;
     DWORD exit_code;
 
     if (!get_executable_dir(exe_dir, MAX_PATH_LEN)) {
@@ -346,17 +388,36 @@ int wmain(int argc, wchar_t *argv[]) {
         return 1;
     }
     startup.cb = sizeof(startup);
-    if (!CreateProcessW(python_exe, command_line, NULL, NULL, TRUE, CREATE_UNICODE_ENVIRONMENT, environment, bundle_root, &startup, &process)) {
+    job = create_kill_on_close_job();
+    if (!SetConsoleCtrlHandler(console_ctrl_handler, TRUE)) {
+        fwprintf(stderr, L"Warning: could not install the console control handler (error %lu)\n", GetLastError());
+    }
+    if (!CreateProcessW(python_exe, command_line, NULL, NULL, TRUE, CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP, environment, bundle_root, &startup, &process)) {
         fwprintf(stderr, L"Failed to launch Python (error %lu)\n", GetLastError());
+        if (job != NULL) CloseHandle(job);
         free(command_line);
         free(environment);
         return 1;
     }
     free(command_line);
     free(environment);
+    g_child_process_group_id = process.dwProcessId;
+    if (job != NULL && !AssignProcessToJobObject(job, process.hProcess)) {
+        /* A locked-down host may refuse the assignment (e.g. an inherited job
+         * that cannot nest). The process-group teardown still runs; only the
+         * crash-proof kill-on-close backstop is lost, so warn and continue. */
+        fwprintf(stderr, L"Warning: could not bind the child to the Job Object (error %lu); teardown falls back to the process group\n", GetLastError());
+    }
     WaitForSingleObject(process.hProcess, INFINITE);
     if (!GetExitCodeProcess(process.hProcess, &exit_code)) exit_code = 1;
+    g_child_process_group_id = 0;
     CloseHandle(process.hProcess);
     CloseHandle(process.hThread);
+    if (job != NULL) {
+        /* Closing the last job handle triggers kill-on-close: any descendant
+         * that outlived the child (a crashed child leaving a service behind)
+         * is reaped here rather than orphaning the stack. */
+        CloseHandle(job);
+    }
     return (int)exit_code;
 }
