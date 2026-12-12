@@ -27,7 +27,7 @@ from hypothesis import HealthCheck, assume, given, settings
 from hypothesis import strategies as st
 from sqlalchemy import Column, Integer, MetaData, Table, Uuid, create_engine, delete, event, func, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import ORMExecuteState, declarative_base
+from sqlalchemy.orm import ORMExecuteState, declarative_base, registry
 from sqlalchemy.orm import Session as SASession
 
 from farna.auth.team_rbac import (
@@ -40,7 +40,12 @@ from farna.auth.team_rbac import (
 from farna.db.models.base import Base as RealBase
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
-from farna.db.rls import _inject_from_from_tables, _inject_tenant_filter, set_rls_org
+from farna.db.rls import (
+    _inject_from_from_tables,
+    _inject_tenant_filter,
+    _org_scoped_table_names,
+    set_rls_org,
+)
 
 _Base = declarative_base()
 
@@ -533,6 +538,50 @@ def test_repeated_org_scoped_table_gains_one_predicate() -> None:
 
     sql = str(scoped)
     assert sql.count("organisation_id = ") == 1, f"a repeated table must gain exactly one predicate: {sql}"
+
+
+def test_org_scoped_table_names_skips_a_mapper_whose_local_table_is_not_a_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A mapped class whose ``local_table`` is not a ``Table`` contributes no name.
+
+    ``_org_scoped_table_names`` collects a name only when the mapper's
+    ``local_table`` is a real ``Table``. A class can be mapped imperatively against
+    a non-table selectable (here a ``Subquery``), so that false arm must skip the
+    mapper rather than add a bogus name or raise. The throwaway registry keeps the
+    process-wide ``Base.registry`` unpolluted — it is swapped in only for the call.
+    The two pre-assertions prove the mapper clears the ``organisation_id`` guard, so
+    the skip is caused by the table-type check under test, not by an earlier one.
+    """
+    local_registry = registry()
+
+    class _SubqueryMapped:
+        pass
+
+    subquery = select(Team.__table__.c.id, Team.__table__.c.organisation_id).subquery()
+    local_registry.map_imperatively(
+        _SubqueryMapped,
+        subquery,
+        properties={"organisation_id": subquery.c.organisation_id},
+    )
+    mapper = next(iter(local_registry.mappers))
+    assert "organisation_id" in {attr.key for attr in mapper.column_attrs}
+    assert not isinstance(mapper.local_table, Table)
+
+    monkeypatch.setattr(RealBase, "registry", local_registry)
+
+    assert not _org_scoped_table_names()
+
+
+def test_unscoped_outer_from_table_returns_the_statement_unchanged() -> None:
+    """A mapped table with no ``organisation_id`` is skipped and the statement is
+    returned by identity, which is how the caller detects that nothing was scoped."""
+    stmt = select(func.count()).select_from(NonOrgEntity)
+
+    scoped = _inject_from_from_tables(stmt, uuid.uuid4())
+
+    assert scoped is stmt
+    assert "organisation_id" not in str(scoped)
 
 
 # ── RLS: tenant scoping is org-aware ───────────────────────────────────────
