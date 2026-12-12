@@ -576,25 +576,34 @@ def new_survivors(statuses: dict[str, str], prefixes: tuple[str, ...], baseline:
 
 
 def stale_equivalents(statuses: dict[str, str], gated_prefixes: tuple[str, ...], equivalents: frozenset[str]) -> list[str]:
-    """Registered equivalent mutants that no longer apply to the mutants measured.
+    """Registered equivalent mutants that are no longer a needed exemption.
 
-    An ``equivalent_survivors`` entry is only meaningful while the mutant it names
-    is still generated for a gated function. If this run measured the function the
-    entry belongs to (its key starts with a gated prefix) and the mutant is ABSENT
-    from the generated mutants, the code changed under the exemption, so the
-    register has rotted: the run fails closed and the entry must be re-reviewed or
-    removed. An entry for a function this run did not touch is left alone - it
-    cannot be verified here and is inert until that function is next mutation-
-    tested. This is the gate's half of "the register cannot rot"; the ratchet
-    guard validates the entry's shape but cannot see mutants, so staleness lives
-    here, where the mutants are.
+    An ``equivalent_survivors`` entry only earns its place while the mutant it
+    names actually SURVIVES a gated function. If this run measured that function
+    (the key starts with a gated prefix) and the mutant is not surviving, the
+    exemption is no longer needed and the gate fails closed so the register is
+    cleaned instead of lingering forever:
+
+    * the mutant is ABSENT from the generated mutants - the code changed under
+      the exemption, so the entry names a mutant that no longer exists;
+    * the mutant is PRESENT but KILLED (a test now distinguishes it) or UNDECIDED
+      (``not checked`` / ``timeout`` / ``suspicious``) - it is no longer a
+      survivor, so exempting it is decoration.
+
+    This is the anti-rot half the ratchet guard cannot provide (it validates the
+    entry's shape but never sees mutants). An entry for a function this run did
+    not touch is left alone: it cannot be verified here and is inert until that
+    function is next mutation-tested.
     """
     stale: list[str] = []
     for name in sorted(equivalents):
         if not any(name.startswith(prefix) for prefix in gated_prefixes):
             continue
-        if name not in statuses:
+        status = statuses.get(name)
+        if status is None:
             stale.append(f"{name}: registered as an equivalent mutant but no longer generated for its changed function; remove the stale equivalent_survivors entry")
+        elif status != "survived":
+            stale.append(f"{name}: registered as an equivalent mutant but it is {status!r}, not surviving, for its changed function - the exemption is no longer needed; remove the equivalent_survivors entry")
     return stale
 
 

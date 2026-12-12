@@ -396,6 +396,28 @@ def test_stale_equivalents_accepts_a_registered_mutant_that_still_exists():
     assert not mod.stale_equivalents(statuses, (prefix,), frozenset({f"{MODULE}.x_a__mutmut_1"}))
 
 
+def test_stale_equivalents_flags_a_registered_mutant_that_is_now_killed():
+    """A killed registered equivalent is an unnecessary exemption (anti-rot, FAR-3174)."""
+    prefix = f"{MODULE}.x_a__mutmut_"
+    statuses = {f"{MODULE}.x_a__mutmut_1": "killed"}
+
+    stale = mod.stale_equivalents(statuses, (prefix,), frozenset({f"{MODULE}.x_a__mutmut_1"}))
+
+    assert len(stale) == 1
+    assert "not surviving" in stale[0]
+
+
+def test_stale_equivalents_flags_a_registered_mutant_that_is_undecided():
+    """An undecided registered equivalent is not a surviving exemption either."""
+    prefix = f"{MODULE}.x_a__mutmut_"
+    statuses = {f"{MODULE}.x_a__mutmut_1": "not checked"}
+
+    stale = mod.stale_equivalents(statuses, (prefix,), frozenset({f"{MODULE}.x_a__mutmut_1"}))
+
+    assert len(stale) == 1
+    assert "not surviving" in stale[0]
+
+
 def test_stale_equivalents_ignores_an_entry_outside_this_runs_gated_functions():
     """An entry for a function not measured here cannot be verified and must not false-fail."""
     statuses = {f"{MODULE}.x_other__mutmut_1": "survived"}

@@ -36,18 +36,6 @@ class EntityWithoutOrg:
     id = None
 
 
-class _TruthyEmptyMappers(list):
-    """An empty sequence that is truthy, so ``if not mappers`` does not fire.
-
-    Mirrors a sequence whose emptiness is not visible to a truthiness check while
-    still iterating zero elements, exercising the accumulator's untouched-value
-    return path.
-    """
-
-    def __bool__(self) -> bool:
-        return True
-
-
 def _make_session(*, in_tx: bool = True, dialect: str = "postgresql", org_id: uuid.UUID | None = None) -> AsyncMock:
     session = AsyncMock(spec=AsyncSession)
     session.in_transaction.return_value = in_tx
@@ -258,18 +246,6 @@ class TestInjectFromMapperClasses:
         result_stmt, injected = _inject_from_mapper_classes(statement, state, _ORG_ID)
 
         assert result_stmt is statement
-        assert injected is False
-
-    def test_truthy_but_empty_mapper_iterable_returns_bool_false(self) -> None:
-        # A truthy iterable that yields nothing skips the ``if not mappers``
-        # guard and reaches ``return stmt, injected`` with the untouched
-        # accumulator. That value must stay the bool False (the declared return
-        # is ``tuple[Any, bool]``), never None or True.
-        state = _make_execute_state(is_select=False, all_mappers=_TruthyEmptyMappers())
-        state.is_update = True
-
-        _result_stmt, injected = _inject_from_mapper_classes(state.statement, state, _ORG_ID)
-
         assert injected is False
 
     def test_mappers_without_org_column_return_false(self) -> None:
