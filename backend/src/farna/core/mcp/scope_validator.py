@@ -268,6 +268,14 @@ _TOOL_REQUIREMENTS: dict[str, ToolRequirement] = {
     "list_teams": ToolRequirement("team.list"),
     "list_users": ToolRequirement("user.list"),
     "get_audit_log": ToolRequirement("audit.manage"),
+    # FAR-3213: the single-run evidence-pack export and the published
+    # verification key mirror the same ``audit.manage`` gate as their REST
+    # routes (GET /api/v1/admin/audit/evidence-pack and .../verification-key).
+    # The single-run pack is Community tier — the ``audit_evidence``
+    # entitlement gates only the multi-run estate and is deliberately NOT
+    # applied to either tool.
+    "export_evidence_pack": ToolRequirement("audit.manage"),
+    "get_verification_key": ToolRequirement("audit.manage"),
     "list_notification_deliveries": ToolRequirement("admin.notification.manage"),
     "list_lifecycle_maps": ToolRequirement("lifecycle_map.list"),
     "get_lifecycle_map": ToolRequirement("lifecycle_map.list"),

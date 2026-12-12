@@ -450,6 +450,137 @@ async def get_audit_log(
         return _tool_exception_error("Failed to read audit log", exc, "mcp.get_audit_log")
 
 
+#: Substrings that identify the evidence-pack route's 503 signing-key refusal
+#: (``EvidenceSigningError``). The same 503 status also covers a database
+#: outage, so the two must be told apart to give the caller a branchable code.
+_EVIDENCE_SIGNING_MARKERS = ("signing key", "evidence signing")
+
+
+def _evidence_signing_detail(detail: Any) -> str | None:
+    """Return the signing-key detail text, or ``None`` when it is unrelated."""
+    if not isinstance(detail, str):
+        return None
+    lowered = detail.lower()
+    if any(marker in lowered for marker in _EVIDENCE_SIGNING_MARKERS):
+        return detail
+    return None
+
+
+def _evidence_pack_http_error_payload(exc: StarletteHTTPException) -> dict[str, Any]:
+    """Render the evidence-pack route's refusal as the MCP tool-error envelope.
+
+    The REST handler raises ``HTTPException`` for every knowable failure; the
+    MCP caller branches on a specific ``error`` code (FAR-3213), never a raw
+    500 and never a generic code where one is knowable.
+    """
+    detail = exc.detail
+    if exc.status_code == 503:
+        signing_detail = _evidence_signing_detail(detail)
+        if signing_detail is not None:
+            return {"error": "evidence_signing_not_configured", "status": 503, "detail": signing_detail}
+        return {"error": "database_unavailable", "status": 503, "detail": detail}
+    code = {404: "not_found", 422: "validation_failed", 501: "migration_required"}.get(exc.status_code, "server_error")
+    return {"error": code, "status": exc.status_code, "detail": detail if isinstance(detail, str) else _MSG_UNEXPECTED_ERROR}
+
+
+def _verification_key_http_error_payload(exc: StarletteHTTPException) -> dict[str, Any]:
+    """Render the verification-key route's refusal as the MCP tool-error envelope.
+
+    The route answers 404 with a structured detail carrying its own machine
+    code (``evidence_signing_not_configured`` on an instance with no signing
+    key), which is surfaced verbatim. A bare 404 falls back to ``not_found``.
+    """
+    detail = exc.detail
+    if isinstance(detail, dict):
+        route_code = detail.get("error")
+        if isinstance(route_code, str):
+            return {"error": route_code, "status": exc.status_code, "detail": detail.get("detail", _MSG_UNEXPECTED_ERROR)}
+    code = "not_found" if exc.status_code == 404 else "server_error"
+    return {"error": code, "status": exc.status_code, "detail": detail if isinstance(detail, str) else _MSG_UNEXPECTED_ERROR}
+
+
+@mcp.tool(
+    name="export_evidence_pack",
+    description=("Build and sign the offline-verifiable evidence pack for ONE run (mirrors GET /api/v1/admin/audit/evidence-pack). Requires audit.manage; Community tier."),
+)
+@_RETRY_DB
+async def export_evidence_pack(run_id: str) -> dict[str, Any]:
+    """Build and sign ONE run's evidence pack through the canonical REST handler.
+
+    FAR-3213: single-run evidence is run-level truth and stays on the Community
+    tier. The ONLY gate is ``audit.manage`` (organised by
+    ``_check_agent_tool_scope``); the ``audit_evidence`` entitlement that gates
+    the multi-run estate is deliberately NOT applied here.
+    """
+    try:
+        if not await validate_current_auth():
+            return _tool_auth_error(_MSG_TOKEN_REVOKED)
+        _check_agent_tool_scope("export_evidence_pack")
+
+        from farna.api.routes.audit import evidence_pack_endpoint
+        from farna.auth.jwt import TenantPrincipal
+
+        user_id = _ctx_user_id_val()
+        principal = TenantPrincipal(
+            username=str(user_id) if user_id else "mcp-caller",
+            organisation_id=_ctx_org_id_val(),
+            account_id=user_id,
+            org_role=_ctx_role_val() or "",
+        )
+        return dict(await evidence_pack_endpoint(run_id=run_id, settings=get_settings(), principal=principal))
+    except MCPAuthorizationError as exc:
+        return {"error": "insufficient_scope", "detail": str(exc)}
+    except StarletteHTTPException as exc:
+        return _evidence_pack_http_error_payload(exc)
+    except ProgrammingError:
+        _log.exception("export_evidence_pack failed")
+        return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}
+    except SQLAlchemyError as exc:
+        if (contract_error := _tool_session_contract_error(exc, "mcp.export_evidence_pack")) is not None:
+            return contract_error
+        _log.exception("export_evidence_pack failed")
+        return {"error": "database_unavailable", "detail": _MSG_DB_OPERATION_FAILED}
+    except Exception as exc:
+        _log.exception("export_evidence_pack failed")
+        return _tool_exception_error("Failed to export evidence pack", exc, "mcp.export_evidence_pack")
+
+
+@mcp.tool(
+    name="get_verification_key",
+    description=("Publish the instance's Ed25519 evidence verification public key (mirrors GET /api/v1/admin/audit/verification-key). Requires audit.manage."),
+)
+@_RETRY_DB
+async def get_verification_key() -> dict[str, Any]:
+    """Publish the evidence verification public key through the REST handler.
+
+    The key is public, but the route keeps ``audit.manage`` (an org admin) as
+    its gate, so the MCP tool enforces the SAME role via the scope registry.
+    """
+    try:
+        if not await validate_current_auth():
+            return _tool_auth_error(_MSG_TOKEN_REVOKED)
+        _check_agent_tool_scope("get_verification_key")
+
+        from farna.api.routes.audit import verification_key_endpoint
+
+        return dict(await verification_key_endpoint())
+    except MCPAuthorizationError as exc:
+        return {"error": "insufficient_scope", "detail": str(exc)}
+    except StarletteHTTPException as exc:
+        return _verification_key_http_error_payload(exc)
+    except ProgrammingError:
+        _log.exception("get_verification_key failed")
+        return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}
+    except SQLAlchemyError as exc:
+        if (contract_error := _tool_session_contract_error(exc, "mcp.get_verification_key")) is not None:
+            return contract_error
+        _log.exception("get_verification_key failed")
+        return {"error": "database_unavailable", "detail": _MSG_DB_OPERATION_FAILED}
+    except Exception as exc:
+        _log.exception("get_verification_key failed")
+        return _tool_exception_error("Failed to get the verification key", exc, "mcp.get_verification_key")
+
+
 def _notification_delivery_filters(
     *,
     status: str | None,
