@@ -885,8 +885,13 @@ class _ArtefactReadError(Exception):
 
 
 def _read_json_object(path: Path, label: str) -> dict[str, Any]:
+    # ``path`` is the pack path the operator supplies when running this offline
+    # verifier on their own machine (a CLI argument), so Sonar's S8707
+    # path-traversal taint flow is a false positive: a caller who can pass the
+    # argument can already read that path directly. Same convention as
+    # ``scripts/provider_contract_probe_report.py``.
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
+        document = json.loads(path.read_text(encoding="utf-8"))  # NOSONAR pythonsecurity:S8707
     except (OSError, ValueError, RecursionError) as exc:
         # ``ValueError`` covers a malformed document and a value Python's JSON
         # decoder refuses (a >4300-digit integer exceeds the int-string limit);
@@ -899,8 +904,13 @@ def _read_json_object(path: Path, label: str) -> dict[str, Any]:
 
 
 def _read_public_key(path: Path) -> str:
+    # ``path`` is the ``--public-key`` CLI argument the operator supplies when
+    # running this offline verifier, so Sonar's S8707 path-traversal taint flow
+    # is a false positive: a caller who can pass the argument can already read
+    # that path directly. Same convention as
+    # ``scripts/provider_contract_probe_report.py``.
     try:
-        return path.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8")  # NOSONAR pythonsecurity:S8707
     except (OSError, UnicodeDecodeError) as exc:
         raise _ArtefactReadError(f"could not read the public key {path}: {exc}") from exc
 
