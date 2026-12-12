@@ -65,7 +65,7 @@ jobs:
             # --no-build: never let uv execute an sdist setup script mid-run.
             uv run --no-build --no-sync python ../scripts/run_diff_mutation.py \
               --kill-rate \
-              --modules "farna.core.graph_validator,farna.db.rls,farna.core.runtime_config.key_bridge" \
+              --modules "farna.core.graph_validator,farna.db.rls,farna.core.runtime_config.key_bridge,farna.auth.jwt" \
               --budget-minutes 60 \
               --github-annotations \
               --json-out /tmp/mutation-kill-rate.json \
