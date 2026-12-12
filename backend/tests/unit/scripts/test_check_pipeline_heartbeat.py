@@ -34,7 +34,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 
 for parent in Path(__file__).resolve().parents:
     _script_path = parent / ".github" / "scripts" / "check_pipeline_heartbeat.py"
@@ -54,13 +53,12 @@ _loader.exec_module(heartbeat)
 
 _NOW = datetime(2026, 11, 27, 12, 0, tzinfo=UTC)
 
-_WORKFLOWS = _REPO_ROOT / ".github" / "workflows"
 _MANIFEST = _REPO_ROOT / ".github" / "pipeline-heartbeat.json"
 
 #: The monitor itself is the one scheduled workflow the manifest cannot declare:
 #: a scheduler that has stopped firing cannot run the monitor that would report
 #: it, so self-monitoring can only raise a false alert on its own first run.
-_SELF_WORKFLOW = "pipeline-heartbeat.yml"
+_SELF_WORKFLOW = heartbeat.SELF_WORKFLOW
 
 _WEEKLY_WINDOW_MINUTES = 8 * 24 * 60
 
@@ -484,61 +482,36 @@ def test_main_returns_a_usage_exit_for_a_malformed_repo() -> None:
 
 
 def _scheduled_workflows() -> dict[str, list[str]]:
-    """Every workflow filename carrying a ``schedule:`` trigger, and its crons."""
-    scheduled: dict[str, list[str]] = {}
-    for path in sorted(list(_WORKFLOWS.glob("*.yml")) + list(_WORKFLOWS.glob("*.yaml"))):
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
-        on_block = document.get("on", document.get(True)) if isinstance(document, dict) else None
-        if not isinstance(on_block, dict) or "schedule" not in on_block:
-            continue
-        entries = on_block.get("schedule") or []
-        crons = [entry["cron"] for entry in entries if isinstance(entry, dict) and entry.get("cron")]
-        scheduled[path.name] = crons
-    return scheduled
+    """Every workflow filename carrying a ``schedule:`` trigger, and its crons.
+
+    Delegated to the checker so the enumeration has ONE implementation: the
+    commit-time gate and this test can only agree or fail together.
+    """
+    return heartbeat.scheduled_workflows(_REPO_ROOT)
 
 
 def _minimum_interval_minutes(cron: str) -> int:
     """The shortest gap a five-field cron can fire on, in minutes.
 
-    Only the shapes this repo uses are modelled (``*``, ``*/N``, and literal
-    hours with an optional day-of-week), so an unsupported expression fails
-    loudly here instead of being silently mis-estimated.
+    Delegated to the checker for the same single-source-of-truth reason as the
+    enumeration above; the window BAND below is this test's own logic.
     """
-    fields = cron.split()
-    assert len(fields) == 5, f"unsupported cron expression: {cron!r}"
-    _minute, hour, day_of_month, _month, day_of_week = fields
-    if hour.startswith("*/"):
-        return int(hour[2:]) * 60
-    if hour == "*":
-        return 60
-    if day_of_month == "*" and day_of_week != "*":
-        # A day-of-week LIST ("1,4") fires more often than weekly, so treating it
-        # as weekly would silently over-state the interval. Refuse it instead.
-        if not day_of_week.isdigit():
-            raise AssertionError(f"unsupported cron expression: {cron!r}")
-        return 7 * 24 * 60
-    if day_of_month == "*" and day_of_week == "*":
-        return 24 * 60
-    raise AssertionError(f"unsupported cron expression: {cron!r}")
+    return heartbeat.minimum_interval_minutes(cron)
 
 
 def test_the_manifest_declares_every_scheduled_workflow() -> None:
     """A new scheduled workflow must be declared, or it is silently unwatched."""
     scheduled = _scheduled_workflows()
     assert _SELF_WORKFLOW in scheduled, f"{_SELF_WORKFLOW} no longer carries a schedule: trigger - the self-monitoring exemption is stale"
-    declared = {pipeline.workflow for pipeline in heartbeat.load_manifest(_MANIFEST)}
 
-    missing = sorted(set(scheduled) - declared - {_SELF_WORKFLOW})
-    assert not missing, "scheduled workflow(s) missing from .github/pipeline-heartbeat.json: " + ", ".join(missing)
+    missing = [problem for problem in heartbeat.verify_manifest_against_tree(_REPO_ROOT) if problem.startswith("missing manifest entry")]
+    assert not missing, "\n".join(missing)
 
 
 def test_the_manifest_declares_no_workflow_that_is_not_scheduled() -> None:
     """A stale entry names a workflow that can never produce the evidence."""
-    scheduled = _scheduled_workflows()
-    declared = {pipeline.workflow for pipeline in heartbeat.load_manifest(_MANIFEST)}
-
-    phantom = sorted(declared - set(scheduled))
-    assert not phantom, "manifest entry/entries name workflow(s) with no schedule: trigger: " + ", ".join(phantom)
+    phantom = [problem for problem in heartbeat.verify_manifest_against_tree(_REPO_ROOT) if problem.startswith("phantom manifest entry")]
+    assert not phantom, "\n".join(phantom)
 
 
 def test_every_window_is_sane_against_its_workflow_cadence() -> None:
@@ -553,3 +526,181 @@ def test_every_window_is_sane_against_its_workflow_cadence() -> None:
         if window > interval * 2 + 24 * 60:
             problems.append(f"{pipeline.workflow}: window {window} min is over two intervals plus a day (interval {interval} min) - a dead pipeline would stay invisible for too long")
     assert not problems, "heartbeat window(s) out of band:\n" + "\n".join(problems)
+
+
+# ---------------------------------------------------------------------------
+# The commit-time gate itself: a throwaway tree proves the diff both ways
+# ---------------------------------------------------------------------------
+
+
+def _write_scheduled_workflow(repo_root: Path, filename: str, cron: str) -> None:
+    """Write a minimal workflow carrying one ``schedule:`` trigger."""
+    workflows = repo_root / ".github" / "workflows"
+    workflows.mkdir(parents=True, exist_ok=True)
+    (workflows / filename).write_text(
+        f"name: probe\non:\n  schedule:\n    - cron: '{cron}'\n",
+        encoding="utf-8",
+    )
+
+
+def _write_heartbeat_manifest(repo_root: Path, workflows: list[str]) -> None:
+    """Write a manifest declaring ``workflows`` (the parser requires a non-empty list)."""
+    manifest = repo_root / ".github" / "pipeline-heartbeat.json"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    document = {"pipelines": [{"workflow": workflow, "expected_max_silence_minutes": 3000} for workflow in workflows]}
+    manifest.write_text(json.dumps(document), encoding="utf-8")
+
+
+def test_verify_manifest_reports_a_missing_entry_with_the_exact_json(tmp_path: Path) -> None:
+    """PROVE-THE-FIX: an undeclared scheduled workflow is named with the entry to paste."""
+    _write_scheduled_workflow(tmp_path, "declared.yml", "0 6 * * *")
+    _write_scheduled_workflow(tmp_path, "new-daily.yml", "25 2 * * *")
+    _write_heartbeat_manifest(tmp_path, ["declared.yml"])
+
+    problems = heartbeat.verify_manifest_against_tree(tmp_path)
+
+    expected_entry = {
+        "workflow": "new-daily.yml",
+        "expected_max_silence_minutes": 2940,
+        "note": "Scheduled workflow (cron 25 2 * * *): two intervals of 1440 min plus an hour of slack.",
+    }
+    assert len(problems) == 1
+    assert problems[0].startswith("missing manifest entry")
+    assert json.dumps(expected_entry, indent=2) in problems[0]
+
+
+def test_verify_manifest_uses_the_eight_day_window_for_a_weekly_workflow(tmp_path: Path) -> None:
+    """A weekly cadence gets eight days, not two intervals, per the manifest's rule."""
+    _write_scheduled_workflow(tmp_path, "declared.yml", "0 6 * * 1")
+    _write_scheduled_workflow(tmp_path, "weekly.yml", "17 5 * * 1")
+    _write_heartbeat_manifest(tmp_path, ["declared.yml"])
+
+    problems = heartbeat.verify_manifest_against_tree(tmp_path)
+
+    expected_entry = {
+        "workflow": "weekly.yml",
+        "expected_max_silence_minutes": 11520,
+        "note": "Scheduled workflow (cron 17 5 * * 1): eight days, so one skipped run is not an alert.",
+    }
+    assert len(problems) == 1
+    assert json.dumps(expected_entry, indent=2) in problems[0]
+
+
+def test_verify_manifest_reports_a_phantom_entry(tmp_path: Path) -> None:
+    """A manifest entry naming a workflow without a schedule: trigger is reported."""
+    _write_scheduled_workflow(tmp_path, "declared.yml", "0 6 * * *")
+    _write_heartbeat_manifest(tmp_path, ["declared.yml", "ghost.yml"])
+
+    problems = heartbeat.verify_manifest_against_tree(tmp_path)
+
+    assert len(problems) == 1
+    assert problems[0].startswith("phantom manifest entry")
+    assert "ghost.yml" in problems[0]
+
+
+def test_verify_manifest_refuses_to_invent_a_window_for_an_unparseable_cron(tmp_path: Path) -> None:
+    """An unsupported cron is stated explicitly; the suggestion carries no invented number."""
+    _write_scheduled_workflow(tmp_path, "declared.yml", "0 6 * * *")
+    _write_scheduled_workflow(tmp_path, "monthly.yml", "0 0 1 * *")
+    _write_heartbeat_manifest(tmp_path, ["declared.yml"])
+
+    problems = heartbeat.verify_manifest_against_tree(tmp_path)
+
+    assert len(problems) == 1
+    assert problems[0].startswith("missing manifest entry")
+    assert "no window could be derived" in problems[0]
+    assert '"expected_max_silence_minutes": null' in problems[0]
+
+
+def test_verify_manifest_returns_nothing_when_the_tree_matches(tmp_path: Path) -> None:
+    """PROVE-THE-FIX: a consistent tree yields no problems (so the gate can pass)."""
+    _write_scheduled_workflow(tmp_path, "declared.yml", "0 6 * * *")
+    _write_heartbeat_manifest(tmp_path, ["declared.yml"])
+
+    assert not heartbeat.verify_manifest_against_tree(tmp_path)
+
+
+# ---------------------------------------------------------------------------
+# The cron interval model: bound the shapes we can, refuse the ones we cannot
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("cron", "expected"),
+    [
+        ("* * * * *", 1),
+        ("*/15 * * * *", 15),
+        ("5 * * * *", 60),
+        ("*/30 6 * * *", 30),
+        ("0 */6 * * *", 6 * 60),
+        ("7 */2 * * *", 2 * 60),
+        ("25 2 * * *", 24 * 60),
+        ("0 6 * * 1", 7 * 24 * 60),
+    ],
+    ids=[
+        "every-minute",
+        "every-15-minutes",
+        "hourly",
+        "every-30-minutes-in-hour",
+        "every-6-hours",
+        "every-2-hours",
+        "daily",
+        "weekly",
+    ],
+)
+def test_minimum_interval_minutes_models_the_supported_shapes(cron: str, expected: int) -> None:
+    """The shapes the repo uses (and their obvious neighbours) are bounded exactly."""
+    assert heartbeat.minimum_interval_minutes(cron) == expected
+
+
+@pytest.mark.parametrize(
+    ("cron", "why"),
+    [
+        ("0 0,12 * * *", "hour list fires twice a day (720 min), not once"),
+        ("0,30 * * * *", "minute list fires every 30 min, not hourly"),
+        ("0 5-23 * * *", "hour range fires every hour, not once a day"),
+        ("*/2 * * * 1", "day-of-week with a stepped field fires more than weekly"),
+        ("0 * * * 1", "day-of-week with an every-hour time fires hourly, not weekly"),
+        ("*/5 */2 * * *", "a stepped minute over a stepped hour is not bounded"),
+        ("* */2 * * *", "an every-minute stepped hour is not bounded"),
+        ("0 0 1 * *", "day-of-month is not '*'"),
+        ("0 0 * * 1,4", "a day-of-week list is not weekly"),
+        ("0 0 * * 1-5", "a day-of-week range is not weekly"),
+        ("0 6 * *", "not five fields"),
+        ("0 6 * * * *", "not five fields"),
+        ("0 abc * * *", "hour is not '*', a step or a literal"),
+        ("foo * * * *", "minute is not '*', a step or a literal"),
+        ("foo 6 * * *", "literal hour with a non-literal minute"),
+        ("*/x * * * *", "non-numeric step"),
+        ("*/0 * * * *", "non-positive step"),
+    ],
+    ids=[
+        "hour-list",
+        "minute-list",
+        "hour-range",
+        "stepped-time-with-dow",
+        "hourly-with-dow",
+        "stepped-minute-over-stepped-hour",
+        "every-minute-stepped-hour",
+        "day-of-month",
+        "dow-list",
+        "dow-range",
+        "four-fields",
+        "six-fields",
+        "non-star-hour",
+        "non-star-minute",
+        "literal-hour-non-literal-minute",
+        "non-numeric-step",
+        "non-positive-step",
+    ],
+)
+def test_minimum_interval_minutes_refuses_shapes_it_cannot_bound(cron: str, why: str) -> None:
+    """PROVE-THE-FIX: an unbounded shape raises, never silently over-states.
+
+    ``why`` is the interval the old model would have over-stated (or the reason
+    the field is outside the model); each case is a shape a future manifest
+    entry could carry, so a wrong estimate here would widen a window and hide a
+    dead pipeline.
+    """
+    with pytest.raises(heartbeat.CronParseError):
+        heartbeat.minimum_interval_minutes(cron)
