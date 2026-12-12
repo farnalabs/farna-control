@@ -56,9 +56,6 @@ VERDICT_UNKNOWN = "unknown"
 #: Default freshness threshold for a pre-upgrade backup (advisory only).
 DEFAULT_FRESH_BACKUP_SECONDS = 24 * 60 * 60
 
-#: Filename prefix of an automatic pre-upgrade snapshot (docs/operations/backup.md).
-PRE_UPGRADE_PREFIX = "pre-upgrade-dump-"
-
 #: Source labels for how the current release was determined.
 SOURCE_OVERRIDE = "override"
 SOURCE_RECORD = "record"
@@ -252,7 +249,11 @@ def discover_pre_upgrade_backup(backup_dir: Path | None, *, now: datetime | None
         return BackupStatus(None, None, None, "no backup directory was given; pass --backup-dir or --data-dir to locate the snapshot")
     if not backup_dir.is_dir():
         return BackupStatus(None, None, None, f"backup directory {backup_dir} does not exist")
-    candidates = sorted(backup_dir.glob(f"{PRE_UPGRADE_PREFIX}*"), key=lambda path: path.stat().st_mtime, reverse=True)
+    # Share the launcher's snapshot prefix so a rename there cannot silently
+    # make this glob report "none found".
+    from farna.launcher.upgrade import SNAPSHOT_PREFIX
+
+    candidates = sorted(backup_dir.glob(f"{SNAPSHOT_PREFIX}*"), key=lambda path: path.stat().st_mtime, reverse=True)
     if not candidates:
         return BackupStatus(None, None, None, f"none found in {backup_dir}")
     newest = candidates[0]

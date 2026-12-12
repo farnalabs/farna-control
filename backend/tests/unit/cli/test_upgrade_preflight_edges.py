@@ -8,6 +8,7 @@ an unavailable classifier is handled explicitly rather than silently.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 
@@ -76,6 +77,14 @@ def test_multiple_recorded_revisions_is_reported_as_unknown(tmp_path: Path) -> N
     assert result.exit_code == 5
     assert "Note:" in result.output
     assert "multiple revisions" in result.output
+
+
+def test_multiple_recorded_revisions_note_is_carried_in_json(tmp_path: Path) -> None:
+    db = _db(tmp_path / "multi-json.db", ["0372_collection_install_owner_team", "0377_hitl_claims_expiry_evidence_recorded"])
+    result = _invoke(db, "--target-release", "0.4.0", "--json")
+    assert result.exit_code == 5
+    payload = json.loads(result.output)
+    assert "multiple revisions" in payload["revision_note"]
 
 
 def test_current_release_override_is_honoured(tmp_path: Path) -> None:

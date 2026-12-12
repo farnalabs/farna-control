@@ -231,7 +231,7 @@ def _collect_migrations(
 def _emit_report(report: PreflightReport, *, as_json: bool, revision_note: str) -> None:
     """Print the report as JSON or text, appending the revision note when set."""
     if as_json:
-        click.echo(json.dumps(_as_dict(report), indent=2, sort_keys=True))
+        click.echo(json.dumps(_as_dict(report, revision_note), indent=2, sort_keys=True))
         return
     click.echo(report.render())
     if revision_note:
@@ -251,7 +251,7 @@ def _resolve_backup_dir(backup_dir: Path | None, data_dir: Path | None) -> Path 
     return None
 
 
-def _as_dict(report: PreflightReport) -> dict[str, object]:
+def _as_dict(report: PreflightReport, revision_note: str) -> dict[str, object]:
     """Render a report as a stable JSON object for scripting."""
     return {
         "target_release": report.target_release,
@@ -279,5 +279,6 @@ def _as_dict(report: PreflightReport) -> dict[str, object]:
         },
         "verdict": report.verdict,
         "verdict_detail": report.verdict_detail,
+        "revision_note": revision_note,
         "exit_code": report.exit_code,
     }

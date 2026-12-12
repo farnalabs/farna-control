@@ -15,10 +15,21 @@ connection from a database URL (``--db-url``, else ``DATABASE_ADMIN_URL``, else
 from __future__ import annotations
 
 import json
-import os
 from typing import TYPE_CHECKING
 
 from sqlalchemy.exc import SQLAlchemyError
+
+#: Reuse the ONE env-URL reader the startup paths use, so the preflight resolves
+#: ``DATABASE_ADMIN_URL``/``DATABASE_URL`` with identical precedence (no copy).
+from farna.db.alignment import database_url_from_env
+
+__all__ = [
+    "SchemaReadError",
+    "database_url_from_env",
+    "open_read_only_engine",
+    "read_alembic_revisions",
+    "read_stored_release",
+]
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Connection, Engine
@@ -34,19 +45,6 @@ _PG_READ_ONLY_OPTIONS = "-c default_transaction_read_only=on"
 class SchemaReadError(RuntimeError):
     """The database could not be read (connection/URL fault), as opposed to an
     uninitialised database which reads as no recorded revision."""
-
-
-def database_url_from_env() -> str | None:
-    """The admin database URL from the environment, or ``None``.
-
-    ``DATABASE_ADMIN_URL`` (the owner role migrations run as) wins over
-    ``DATABASE_URL``, matching :func:`farna.db.alignment.database_url_from_env`.
-    """
-    for name in ("DATABASE_ADMIN_URL", "DATABASE_URL"):
-        value = os.environ.get(name, "").strip()
-        if value:
-            return value
-    return None
 
 
 def _sync_url(url: str) -> str:
