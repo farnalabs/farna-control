@@ -87,7 +87,7 @@ def test_v1_manifest_still_verifies(test_trust_store: dict, test_signing_key_hex
 
     assert verified.schema_version == LEGACY_MANIFEST_SCHEMA_VERSION
     assert verified.latest_version is None
-    assert verified.advisories == ()
+    assert not verified.advisories
 
 
 @pytest.mark.parametrize("missing_field", ["latest_version", "channel", "release_date", "notes_url", "advisories"])
@@ -109,7 +109,7 @@ def test_v2_malformed_advisory_refuses(test_trust_store: dict, test_signing_key_
 def test_minimum_upgrade_from_may_be_empty(test_trust_store: dict, test_signing_key_hex: str) -> None:
     payload, signature = _signed(_v2_body(minimum_upgrade_from=""), key_hex=test_signing_key_hex)
     verified = verify_manifest(payload, signature, trust_store=test_trust_store)
-    assert verified.minimum_upgrade_from == ""
+    assert not verified.minimum_upgrade_from
 
 
 def test_unsupported_schema_version_still_refuses(test_trust_store: dict, test_signing_key_hex: str) -> None:

@@ -71,7 +71,7 @@ async def test_disabled_constructs_and_calls_no_http_client() -> None:
     assert status.latest_version is None
     assert status.update_available is None
     assert status.message == "Update check disabled, latest unknown"
-    assert store.result_writes == []
+    assert not store.result_writes
 
 
 @pytest.mark.asyncio
@@ -118,8 +118,8 @@ async def test_enabled_request_is_a_bare_get_to_the_configured_mirror() -> None:
     request = captured[0]
     assert request.method == "GET"
     assert str(request.url) == _FEED_URL
-    assert request.url.query == b""
-    assert request.content == b""
+    assert not request.url.query
+    assert not request.content
     header_names = {name.lower() for name in request.headers}
     assert "authorization" not in header_names
     assert not any(name.startswith("x-") for name in header_names)
@@ -269,7 +269,7 @@ async def test_import_rejects_an_artifact_that_does_not_match_the_digest() -> No
             artifacts={"bundle.tar.gz": b"tampered bytes"},
             running_version="0.4.6",
         )
-    assert store.result_writes == []
+    assert not store.result_writes
 
 
 @pytest.mark.asyncio

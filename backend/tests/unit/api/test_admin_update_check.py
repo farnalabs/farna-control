@@ -195,7 +195,7 @@ def test_import_tampered_manifest_returns_400(client: TestClient, monkeypatch: p
     )
 
     assert response.status_code == 400
-    assert store.result_writes == []
+    assert not store.result_writes
 
 
 def test_run_when_disabled_returns_disabled_payload(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -276,4 +276,4 @@ def test_put_config_allows_an_empty_feed_url(client: TestClient, monkeypatch: py
     )
 
     assert response.status_code == 200
-    assert store.config_writes[-1].feed_url == ""
+    assert not store.config_writes[-1].feed_url

@@ -27,6 +27,7 @@ from farna.core.update_check.models import (
         ("0.4.7-rc1", None),
         ("not-a-version", None),
     ],
+    ids=["plain", "v-prefix", "bundle-prefix", "two-part", "empty", "prefix-only", "rc-suffix", "garbage"],
 )
 def test_parse_version(raw: str, expected: tuple[int, ...] | None) -> None:
     assert parse_version(raw) == expected
@@ -105,7 +106,7 @@ def test_status_to_dict_includes_all_fields() -> None:
     payload = status.to_dict()
     assert payload["state"] == "disabled"
     assert payload["latest_version"] is None
-    assert payload["advisories"] == []
+    assert not payload["advisories"]
 
 
 def test_persisted_result_round_trips() -> None:
@@ -142,4 +143,4 @@ def test_persisted_result_from_dict_ignores_bad_field_types() -> None:
     assert result is not None
     assert result.source == "feed"
     assert result.latest_version is None
-    assert result.advisories == []
+    assert not result.advisories
