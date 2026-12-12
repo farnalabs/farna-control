@@ -55,7 +55,7 @@ import hashlib
 import json
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -924,7 +924,15 @@ def _unreadable_result(pack: Mapping[str, Any], public_key_pem: str, message: st
     ``unchecked``.
     """
     probe_result = verify_evidence_pack(pack, public_key_pem=public_key_pem)
-    return replace(probe_result, errors=(message,), outcome=OUTCOME_UNCHECKED)
+    return OfflineVerificationResult(
+        valid=probe_result.valid,
+        manifest_ok=probe_result.manifest_ok,
+        authorship_ok=probe_result.authorship_ok,
+        files_ok=probe_result.files_ok,
+        chain_ok=probe_result.chain_ok,
+        errors=(message,),
+        outcome=OUTCOME_UNCHECKED,
+    )
 
 
 def _build_parser() -> argparse.ArgumentParser:
