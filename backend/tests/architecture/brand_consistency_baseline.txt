@@ -1020,3 +1020,8 @@ scripts/validate_release_tag.py	3
 # an org admin on both the previous and next release images. That seed email is
 # an internal identifier, not brand copy.
 scripts/verify_compose_coexistence.py	1
+
+# Added by FAR-3122 (Windows Job Object supervision): the unit test's module
+# docstring names the C launcher's source file
+# `scripts/windows/modulo-launcher.c` — an internal identifier, not brand copy.
+backend/tests/unit/launcher/test_supervisor_windows_supervision.py	1

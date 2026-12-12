@@ -158,7 +158,7 @@ from typing import IO, Any, NoReturn, Protocol, Self
 
 from farna.launcher import env_contract, parent_liveness, policy, win_lock
 from farna.launcher.initdb import _sweep_stale_tmp_dirs
-from farna.launcher.platform import binary_name, supports_posix_file_locking, supports_posix_process_groups
+from farna.launcher.platform import binary_name, supports_posix_file_locking, supports_posix_process_groups, windows_last_error
 from farna.launcher.port_holder import PortHolder, describe_port_holder, find_port_holder, loopback_port_is_free
 from farna.launcher.state import STATE_FILENAME
 
@@ -1801,9 +1801,8 @@ def _parent_of(pid: int) -> int | None:
 # with ``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE``: the kernel terminates every
 # member the instant the last handle closes, which a shortcut close or a
 # launcher crash does for us. Console Ctrl-C / Ctrl-Break is owned by the C
-# launcher (``scripts/windows/modulo-launcher.c``), which forwards the event to
-# the Python child's process group so the ordinary SIGINT → KeyboardInterrupt
-# ordered-teardown path runs.
+# launcher, which forwards the event to the Python child's process group so the
+# ordinary SIGINT → KeyboardInterrupt ordered-teardown path runs.
 #
 # Every Win32 call goes through ONE seam (:func:`_windows_supervision`) so the
 # reconciliation / teardown STATE MACHINE — the descendant walk, the identity
@@ -1932,10 +1931,7 @@ class _WindowsSupervision:
         self._kernel32 = bound
 
     def _last_error(self) -> int:
-        getter = getattr(ctypes, "get_last_error", None)
-        if getter is None:
-            return 0
-        return int(getter())
+        return windows_last_error()
 
     def create_job(self) -> int:
         """Create an unnamed Job Object; return its handle (raises on failure)."""
@@ -2159,7 +2155,7 @@ def _install_console_ctrl_handler(handler: Callable[[int], bool]) -> bool:
         return False
 
 
-def _signal_windows_child(process: ChildProcess, signum: int) -> None:
+def _signal_windows_child(process: ChildProcess) -> None:
     """Signal a Windows child's process GROUP, or terminate it as a fallback.
 
     A child is spawned ``CREATE_NEW_PROCESS_GROUP`` (see
@@ -3148,7 +3144,7 @@ class Supervisor:
     def _signal_group(process: ChildProcess, signum: int) -> None:
         """Signal the child's whole process group (shim + service together)."""
         if not supports_posix_process_groups():
-            _signal_windows_child(process, signum)
+            _signal_windows_child(process)
             return
         try:
             pgid = os.getpgid(process.pid)

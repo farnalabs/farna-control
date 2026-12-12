@@ -262,7 +262,7 @@ def test_signal_windows_child_sends_ctrl_break_to_the_group(monkeypatch: pytest.
     monkeypatch.setattr(supervisor_module.os, "kill", lambda pid, signum: calls.append((pid, signum)))
     child = _FakeChild(pid=7000)
 
-    _signal_windows_child(child, int(signal.SIGTERM))
+    _signal_windows_child(child)
 
     assert calls == [(7000, 21)]
     assert child.terminated is False
@@ -273,7 +273,7 @@ def test_signal_windows_child_falls_back_to_terminate_without_ctrl_break(monkeyp
     monkeypatch.setattr(signal, "CTRL_BREAK_EVENT", None, raising=False)
     child = _FakeChild(pid=7001)
 
-    _signal_windows_child(child, int(signal.SIGTERM))
+    _signal_windows_child(child)
 
     assert child.terminated is True
     assert fake.terminated_pids == [7001]
@@ -289,7 +289,7 @@ def test_signal_windows_child_falls_back_when_ctrl_break_raises(monkeypatch: pyt
     monkeypatch.setattr(supervisor_module.os, "kill", _raise)
     child = _FakeChild(pid=7002)
 
-    _signal_windows_child(child, int(signal.SIGTERM))
+    _signal_windows_child(child)
 
     assert child.terminated is True
     assert fake.terminated_pids == [7002]
