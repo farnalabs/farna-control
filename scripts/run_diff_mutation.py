@@ -1105,6 +1105,28 @@ def _condense(lines: list[int]) -> str:
     return ", ".join(ranges)
 
 
+def _format_status_counts(in_scope: dict[str, str]) -> str:
+    """Render ``survived=2, killed=5`` for the recorded mutants, or ``none``."""
+    counts: dict[str, int] = {}
+    for status in in_scope.values():
+        counts[status] = counts.get(status, 0) + 1
+    return ", ".join(f"{key}={value}" for key, value in sorted(counts.items())) or "none"
+
+
+def _survivors_matching(in_scope: dict[str, str], names: frozenset[str]) -> list[str]:
+    """Surviving mutant ids that are members of ``names``, sorted."""
+    return sorted(name for name, status in in_scope.items() if status == "survived" and name in names)
+
+
+def _emit_section(emit: Any, title: str, items: list[str], prefix: str = "") -> None:
+    """Emit a ``title: count`` line then one indented line per item, when any."""
+    if not items:
+        return
+    emit(f"[diff-mutation] {title}: {len(items)}")
+    for item in items:
+        emit(f"  {prefix}{item}")
+
+
 def _report_run_summary(
     runs: list[MutmutRun],
     statuses: dict[str, str],
@@ -1116,24 +1138,10 @@ def _report_run_summary(
     emit: Any,
 ) -> None:
     in_scope = mutants_for_prefixes(statuses, plan.prefixes)
-    counts: dict[str, int] = {}
-    for status in in_scope.values():
-        counts[status] = counts.get(status, 0) + 1
-    emit(f"[diff-mutation] mutants recorded for the changed functions: {len(in_scope)} ({', '.join(f'{k}={v}' for k, v in sorted(counts.items())) or 'none'})")
-    allowed = sorted(name for name, status in in_scope.items() if status == "survived" and name in baseline.survivors)
-    if allowed:
-        emit(f"[diff-mutation] survivors already reviewed in the baseline: {len(allowed)}")
-        for name in allowed:
-            emit(f"  (allowed) {name}")
-    exempted = sorted(name for name, status in in_scope.items() if status == "survived" and name in baseline.equivalents)
-    if exempted:
-        emit(f"[diff-mutation] survivors exempted as proven equivalent: {len(exempted)}")
-        for name in exempted:
-            emit(f"  (equivalent) {name}")
-    if stale:
-        emit(f"[diff-mutation] STALE equivalent_survivors entries (mutant no longer generated): {len(stale)}")
-        for reason in stale:
-            emit(f"  {reason}")
+    emit(f"[diff-mutation] mutants recorded for the changed functions: {len(in_scope)} ({_format_status_counts(in_scope)})")
+    _emit_section(emit, "survivors already reviewed in the baseline", _survivors_matching(in_scope, baseline.survivors), "(allowed) ")
+    _emit_section(emit, "survivors exempted as proven equivalent", _survivors_matching(in_scope, baseline.equivalents), "(equivalent) ")
+    _emit_section(emit, "STALE equivalent_survivors entries (mutant no longer generated)", stale)
     for run in runs:
         emit(f"[diff-mutation] {'+'.join(run.modules)}: exit {run.returncode} in {run.seconds:.1f}s")
     for verdict in verdicts:
