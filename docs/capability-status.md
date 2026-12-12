@@ -2,7 +2,7 @@
 
 **As of:** 2026-12-12, version 0.4.10 (pre-1.0 alpha).
 
-Farna Control is broad on purpose: it spans identity, pipeline execution, sandboxes, model and tool integrations, and governance evidence. Breadth without a status key reads as overengineering, so this page states, for each major subsystem, whether it is load-bearing today, an exploratory preview, or planned. It is a status map, not marketing. Every label is grounded in the code, the product map (`frontend/src/manifest.yaml`), and the release docs at the date above.
+Farna Control is broad on purpose: it spans identity, pipeline execution, sandboxes, model and tool integrations, and governance evidence. Breadth without a status key reads as overengineering, so this page states, for each major subsystem, whether it is load-bearing today, an exploratory preview, or planned. It is a status map, not marketing. Every label is grounded in the code, the product map (`docs/product-map/`) and the frontend manifest (`frontend/src/manifest.yaml`), and the release docs at the date above.
 
 This page complements three others and does not replace them: [`architecture.md`](architecture.md) describes how each subsystem works, [`alpha.md`](alpha.md) defines the alpha exit gate, and [`product-map/README.md`](product-map/README.md) tracks per-behaviour coverage. Where a claim here rests on a product-map entry, that entry's id is named.
 
@@ -35,7 +35,7 @@ Note that `covered`, `partial` and `gap` are a separate, derived product-map sta
 | Eval system | STABLE | Alpha | The post-node eval engine and its six eval types ship; `feat-evals` derives `partial` - its behaviours are ticked but 15 have no proving test yet (`docs/product-map/unbound-behaviours.md`; `backend/src/farna/core/eval_engine/`). Treat `model_judge` as a soft signal and `human_set` as the trustworthy correctness path (`docs/evals.md`). |
 | System maps | EXPERIMENTAL (Beta preview) | Beta | Bounded visual authoring of delivery system maps ships behind the default-off `system_maps` flag, and the UI is a developer-mode preview until Beta; `feat-system-maps` is `partial` and its entry states it ships at Beta (`docs/product-map/pipelines/system-maps.md`). |
 
-The legacy Lifecycle Maps feature is deprecated; the system-maps design plan drops its tables at GA (`docs/product-map/pipelines/system-maps.md`).
+The legacy Lifecycle Maps feature is retained for internal Farnalabs dogfood only (`docs/product-map/pipelines/lifecycle-maps.md`); the system-maps design plan formally drops the deprecated `lifecycle_maps` tables at GA (`docs/system-maps.md`, section 9.4).
 
 ## Preview and exploratory surfaces
 
