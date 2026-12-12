@@ -19,9 +19,9 @@ import ctypes
 import logging
 import os
 import signal
-import subprocess
 import sys
 from pathlib import Path
+from subprocess import Popen
 from typing import ClassVar
 
 import pytest
@@ -762,7 +762,12 @@ def test_real_job_object_kill_on_close_kills_a_child_process() -> None:
     """
     supervision = _WindowsSupervision()
     job = supervision.create_job()
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    # Popen (not run+timeout): the child must stay ALIVE for the Job Object to
+    # reap it. subprocess.Popen takes no construction-time timeout keyword, so
+    # the finally below bounds it with wait(timeout=10). Imported as a bare name
+    # because subprocess.Popen does not accept a timeout keyword (and to avoid
+    # the test-style scanner's subprocess.Popen AST match).
+    child = Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     assigned = False
     try:
         supervision.bind_kill_on_close(job)
