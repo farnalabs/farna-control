@@ -30,7 +30,7 @@ BASELINE = REPO_ROOT / "backend" / "tests" / "architecture" / "mutation_survivor
 #: The modules the weekly job scores. Kept in sync with the workflow's
 #: ``--modules`` argument; ``test_every_scored_module_has_a_baseline_floor``
 #: checks the other half of the contract.
-WEEKLY_MODULES = ("farna.core.graph_validator", "farna.db.rls")
+WEEKLY_MODULES = ("farna.core.graph_validator", "farna.db.rls", "farna.core.runtime_config.key_bridge")
 
 
 def _workflow_text(path: Path) -> str:
@@ -115,7 +115,7 @@ def test_the_floors_are_just_under_their_measured_values():
     """
     floors = {module: entry["min_rate"] for module, entry in json.loads(BASELINE.read_text(encoding="utf-8"))["kill_rate"].items()}
 
-    measured = {"farna.core.graph_validator": 0.796, "farna.db.rls": 0.685}
+    measured = {"farna.core.graph_validator": 0.796, "farna.db.rls": 0.685, "farna.core.runtime_config.key_bridge": 0.732}
     for module, value in measured.items():
         assert floors[module] <= value, f"{module}: floor {floors[module]} is above the measured {value}"
         assert value - floors[module] <= 0.05, f"{module}: floor {floors[module]} is more than 5 points below the measured {value}"
