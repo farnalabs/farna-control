@@ -32,7 +32,6 @@ surfaces can never drift.
 
 from __future__ import annotations
 
-import copy
 from typing import Any
 
 from farna.core.evidence_redaction import (
@@ -85,8 +84,13 @@ def _collect_replaced_keys(value: Any, keys: frozenset[str]) -> set[str]:
     if isinstance(value, dict):
         for key, item in value.items():
             if key in keys:
+                # The walk replaces the value at a covered key wholesale, so a
+                # covered key is reported once and its subtree is never walked:
+                # a nested ``raw_output`` inside ``config`` is not a separately
+                # replaced field.
                 found.add(key)
-            found |= _collect_replaced_keys(item, keys)
+            else:
+                found |= _collect_replaced_keys(item, keys)
     elif isinstance(value, list):
         for item in value:
             found |= _collect_replaced_keys(item, keys)
@@ -98,26 +102,30 @@ def redact_event_payloads(events: list[dict[str, Any]], classes: frozenset[str])
 
     Returns ``(redacted_events, changed_event_count, redacted_fields)``:
 
-    * ``redacted_events`` — deep copies with ``payload_json`` replaced; every
-      other event key is left untouched (the chain needs them verbatim).
+    * ``redacted_events`` — shallow copies with ``payload_json`` replaced; every
+      other event key is left untouched (the chain needs them verbatim). The
+      other event values are scalars/``None``, so a shallow ``dict(event)`` copy
+      is sufficient to guarantee the input is not mutated — the only mutable
+      value, ``payload_json``, is replaced wholesale by the walk's own copy.
     * ``changed_event_count`` — events whose payload VALUE actually changed.
     * ``redacted_fields`` — the union of field names replaced across payloads.
 
-    The input events are never mutated.
+    The input events are never mutated. ``payload_json`` is walked for ANY shape
+    — a list or scalar payload is redacted (or returned unchanged) rather than
+    skipped, so a non-dict payload cannot fail open.
     """
     resolved = _resolved_keys(classes)
     redacted_events: list[dict[str, Any]] = []
     changed = 0
     fields: set[str] = set()
     for event in events:
-        cloned = copy.deepcopy(event)
+        cloned = dict(event)
         payload = cloned.get("payload_json")
-        if isinstance(payload, dict):
-            redacted_payload = apply_redaction_with_extra_keys(payload, classes, PACK_STRUCTURAL_REDACTED_KEYS)
-            if redacted_payload != payload:
-                changed += 1
-            fields |= _collect_replaced_keys(payload, resolved)
-            cloned["payload_json"] = redacted_payload
+        redacted_payload = apply_redaction_with_extra_keys(payload, classes, PACK_STRUCTURAL_REDACTED_KEYS)
+        if redacted_payload != payload:
+            changed += 1
+        fields |= _collect_replaced_keys(payload, resolved)
+        cloned["payload_json"] = redacted_payload
         redacted_events.append(cloned)
     return redacted_events, changed, fields
 

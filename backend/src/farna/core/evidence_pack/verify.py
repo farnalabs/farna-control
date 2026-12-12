@@ -115,7 +115,7 @@ class OfflineVerificationResult:
     redaction: Mapping[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "valid": self.valid,
             "outcome": self.outcome,
             "manifest_ok": self.manifest_ok,
@@ -123,8 +123,13 @@ class OfflineVerificationResult:
             "files_ok": self.files_ok,
             "chain_ok": self.chain_ok,
             "errors": list(self.errors),
-            "redaction": self.redaction,
         }
+        # Only a redacted pack carries a ``redaction`` key in its JSON: an
+        # unredacted pack's serialised form stays byte-identical to before
+        # FAR-3215, preserving the standalone parity fixtures.
+        if self.redaction is not None:
+            payload["redaction"] = self.redaction
+        return payload
 
 
 def verify_evidence_pack(pack: Mapping[str, Any], *, public_key_pem: str) -> OfflineVerificationResult:
@@ -195,7 +200,7 @@ def verify_evidence_pack(pack: Mapping[str, Any], *, public_key_pem: str) -> Off
         chain_ok=chain_check.ok,
         errors=tuple(errors),
         outcome=outcome,
-        redaction=_redaction_descriptor(manifest),
+        redaction=_redaction_descriptor(manifest) if authorship_ok else None,
     )
 
 

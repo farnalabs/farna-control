@@ -159,6 +159,11 @@ Because truncation can now drop interior events while keeping an older pinned
 decision, a run-scoped chain's `gaps` count can reflect exporter truncation as
 well as genuinely interleaved events: dropping events that sat between two
 retained ones leaves a predecessor discontinuity the chain walk records as a gap.
+A third cause is redaction: a redacted event's re-derived hash no longer matches
+its successor's recorded predecessor hash, so the run-scoped walk records a
+re-anchor gap. The verifier re-derives the chain over the same redacted bytes, so
+it computes the same gap and the pack still verifies — the inflated `gaps` value
+is expected for a redacted pack and is not a sign of tampering.
 
 ## Redacted packs
 
@@ -223,8 +228,10 @@ bytes). It does **not** prove linkage to the unredacted source chain — the
 chain is recomputed over the redacted events, so a redacted pack cannot be tied
 back to the original chain hashes without storing the secrets (which would
 defeat the point) or changing the global audit hash format (out of scope). It
-does **not** prove completeness either. Two things still hold: the redacted
-values appear nowhere in the pack, including the base64 files, and tampering
+does **not** prove completeness either. Two things still hold: the values at the
+redacted keys do not appear in the pack, including the base64 files (redaction is
+key-name based, so an identical string stored under a non-vocabulary key is not
+covered), and tampering
 with a redacted pack — a mutated event, a changed file, a swapped key — still
 fails verification, because the signed per-file digests and the signature cover
 the redacted bytes.

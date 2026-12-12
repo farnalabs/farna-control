@@ -525,10 +525,13 @@ async def _build_redacted_run_record_extra_files(settings: Settings, org_id: _UU
 # The pack is scoped to exactly one run's events. ``run_id`` is therefore
 # required: without it the route would export the whole org chain, which is the
 # multi-run estate the entitlement still gates.
+_EVIDENCE_PACK_REDACT_DESCRIPTION = "Redact the evidence redaction key vocabulary (sensitive_output and internal_metadata classes) plus actor_display_name, error_detail, delivered_pr_urls and exporter_identity, before signing; the pack still verifies offline and its manifest records the redaction."
+
+
 @router.get("/evidence-pack", response_model=EvidencePackResponse)
 async def evidence_pack_endpoint(
     run_id: str = Query(..., max_length=128, description="Run id whose signed evidence pack to export"),
-    redact: bool = Query(False, description="Redact sensitive fields before signing (secrets, internal ids, personal names); the pack still verifies offline and its manifest records the redaction."),
+    redact: bool = Query(False, description=_EVIDENCE_PACK_REDACT_DESCRIPTION),
     settings: Settings = Depends(get_settings),
     principal: TenantPrincipal = require_permission(_CODE_AUDIT_MANAGE),
 ) -> dict[str, object]:

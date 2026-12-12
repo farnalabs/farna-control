@@ -6317,6 +6317,13 @@ export interface paths {
          *     contains only the named run's audit events plus that run's own delivery
          *     record (``run-record.json``); the wider org chain stays behind the
          *     ``audit_evidence`` entitlement on the list/export/scan routes.
+         *
+         *     ``redact=true`` (FAR-3215) is an explicit opt-in: the event payloads and the
+         *     run record are redacted BEFORE signing, the chain is recomputed over the
+         *     redacted events, and the signed manifest carries a ``redaction`` descriptor.
+         *     The pack still verifies VALID offline; it proves the integrity of the
+         *     redacted set, not linkage to the unredacted source. The default
+         *     (``redact=false``) is the complete pack, unchanged.
          */
         get: operations["evidence_pack_endpoint_api_v1_admin_audit_evidence_pack_get"];
         put?: never;
@@ -38766,6 +38773,8 @@ export interface operations {
             query: {
                 /** @description Run id whose signed evidence pack to export */
                 run_id: string;
+                /** @description Redact the evidence redaction key vocabulary (sensitive_output and internal_metadata classes) plus actor_display_name, error_detail, delivered_pr_urls and exporter_identity, before signing; the pack still verifies offline and its manifest records the redaction. */
+                redact?: boolean;
                 _fresh?: boolean;
             };
             header?: never;

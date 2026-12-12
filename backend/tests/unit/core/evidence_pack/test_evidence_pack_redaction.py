@@ -15,23 +15,26 @@ from typing import Any
 
 from click.testing import CliRunner
 
+from farna.cli.evidence import _format_result
 from farna.cli.evidence import evidence as evidence_cli
 from farna.core.audit_logger import compute_event_hash
 from farna.core.crypto import generate_keypair
 from farna.core.evidence_pack import (
     AUDIT_EVENTS_FILE,
-    PACK_REDACTION_CLASSES,
-    PACK_STRUCTURAL_REDACTED_KEYS,
     build_evidence_pack,
-    build_redaction_descriptor,
     canonical_json_bytes,
     decode_ndjson,
-    redact_event_payloads,
-    redact_run_record,
     verify_evidence_pack,
 )
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
-from farna.core.evidence_pack.verify import OUTCOME_TAMPERED
+from farna.core.evidence_pack.redaction import (
+    PACK_REDACTION_CLASSES,
+    PACK_STRUCTURAL_REDACTED_KEYS,
+    build_redaction_descriptor,
+    redact_event_payloads,
+    redact_run_record,
+)
+from farna.core.evidence_pack.verify import OUTCOME_TAMPERED, OUTCOME_VERIFIED, OfflineVerificationResult
 from farna.core.evidence_redaction import REDACTED_SENTINEL, apply_redaction_with_extra_keys
 
 _ORG = "00000000-0000-0000-0000-0000000000c1"
@@ -106,7 +109,7 @@ class TestRedactEventPayloads:
         assert redacted[1]["payload_json"] == {"status": "ok"}
         assert fields == {"raw_output"}
 
-    def test_leaves_a_non_mapping_payload_unchanged(self) -> None:
+    def test_leaves_a_none_payload_unchanged(self) -> None:
         event = _event({}, event_id="evt-1")
         event["payload_json"] = None
 
@@ -115,6 +118,29 @@ class TestRedactEventPayloads:
         assert redacted[0]["payload_json"] is None
         assert changed == 0
         assert not fields
+
+    def test_redacts_a_list_payload(self) -> None:
+        """A non-dict payload is walked, not skipped — a list must not fail open."""
+        event = _event({}, event_id="evt-1")
+        event["payload_json"] = [{"raw_output": _SECRET, "actor_display_name": _REVIEWER}, {"status": "ok"}]
+
+        redacted, changed, fields = redact_event_payloads([event], frozenset(PACK_REDACTION_CLASSES))
+
+        payload = redacted[0]["payload_json"]
+        assert payload[0]["raw_output"] == REDACTED_SENTINEL
+        assert payload[0]["actor_display_name"] == REDACTED_SENTINEL
+        assert payload[1]["status"] == "ok"
+        assert changed == 1
+        assert fields == {"raw_output", "actor_display_name"}
+
+    def test_a_replaced_key_is_not_reported_twice_under_itself(self) -> None:
+        """A covered key is reported once; its subtree is replaced wholesale."""
+        events = [_event({"config": {"raw_output": _SECRET}})]
+
+        redacted, _changed, fields = redact_event_payloads(events, frozenset(PACK_REDACTION_CLASSES))
+
+        assert redacted[0]["payload_json"]["config"] == REDACTED_SENTINEL
+        assert fields == {"config"}
 
 
 class TestRedactRunRecord:
@@ -326,6 +352,36 @@ class TestRedactedPackEndToEnd:
         assert result.valid is False
         assert result.outcome == OUTCOME_TAMPERED
 
+    def test_unredacted_pack_to_dict_omits_the_redaction_key(self) -> None:
+        private_pem, public_pem = generate_keypair()
+        pack = build_evidence_pack(
+            organisation_id=_ORG,
+            events=_make_linked_events()[:1],
+            run_ids=[_RUN_ID],
+            created_at=_CREATED_AT,
+            private_key_pem=private_pem,
+            scope="run",
+        )
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.valid is True, result.errors
+        assert result.redaction is None
+        assert "redaction" not in result.to_dict()
+
+    def test_a_tampered_manifest_hides_the_descriptor(self) -> None:
+        """A descriptor is surfaced only when the signature still verifies."""
+        private_pem, public_pem = generate_keypair()
+        pack = _redacted_pack(private_pem)
+        # Mutating the signed manifest breaks authorship, so the self-reported
+        # descriptor is not shown.
+        pack["manifest"]["created_at"] = "1999-01-01T00:00:00+00:00"
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.authorship_ok is False
+        assert result.redaction is None
+
 
 class TestCliRedactedPack:
     def _write(self, tmp_path: Path, pack: dict[str, Any], public_pem: str) -> tuple[Path, Path]:
@@ -356,3 +412,22 @@ class TestCliRedactedPack:
         payload = json.loads(result.output)
         assert payload["redaction"] is not None
         assert payload["redaction"]["applied"] is True
+
+    def test_formatter_tolerates_a_hostile_descriptor(self) -> None:
+        """A tampered descriptor (rule_set an object, count a string) never raises."""
+        result = OfflineVerificationResult(
+            valid=True,
+            manifest_ok=True,
+            authorship_ok=True,
+            files_ok=True,
+            chain_ok=True,
+            errors=(),
+            outcome=OUTCOME_VERIFIED,
+            redaction={"rule_set": {"not": "a-list"}, "redacted_event_count": "many"},
+        )
+
+        output = _format_result(result)
+
+        assert output.splitlines()[0] == "VALID"
+        assert "redaction:" in output
+        assert "rule set: " in output

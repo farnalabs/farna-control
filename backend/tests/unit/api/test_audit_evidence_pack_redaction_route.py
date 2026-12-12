@@ -25,11 +25,11 @@ from farna.core.audit_logger import compute_event_hash
 from farna.core.crypto import generate_keypair
 from farna.core.evidence_pack import (
     AUDIT_EVENTS_FILE,
-    PACK_REDACTION_CLASSES,
     decode_ndjson,
     verify_evidence_pack,
 )
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
+from farna.core.evidence_pack.redaction import PACK_REDACTION_CLASSES
 from farna.core.evidence_redaction import REDACTED_SENTINEL
 
 _ORG = uuid.UUID("00000000-0000-0000-0000-0000000000d1")

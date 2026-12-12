@@ -112,9 +112,14 @@ def _format_result(result: OfflineVerificationResult) -> str:
         f"  manifest:    {status[result.manifest_ok]}",
     ]
     if result.redaction:
-        rule_set = ", ".join(result.redaction.get("rule_set", []))
-        event_count = result.redaction.get("redacted_event_count", 0)
-        lines.append(f"  redaction:   applied (rule set: {rule_set}; {event_count} event(s); chain re-derived over redacted events - proves integrity of the redacted set, not linkage to the unredacted source)")
+        # A hostile or tampered descriptor can carry any value here; a formatter
+        # must never traceback on it. Join the rule set only when it is a
+        # list/tuple, and show the count only when it is a real int (not a bool).
+        rule_set = result.redaction.get("rule_set")
+        rule_set_text = ", ".join(map(str, rule_set)) if isinstance(rule_set, (list, tuple)) else ""
+        event_count = result.redaction.get("redacted_event_count")
+        count = event_count if isinstance(event_count, int) and not isinstance(event_count, bool) else 0
+        lines.append(f"  redaction:   applied (rule set: {rule_set_text}; {count} event(s); chain re-derived over redacted events - proves integrity of the redacted set, not linkage to the unredacted source)")
     lines.extend(f"  error: {message}" for message in result.errors)
     return "\n".join(lines)
 
