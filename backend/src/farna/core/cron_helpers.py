@@ -831,6 +831,63 @@ DISPATCHER_RECONCILE_TICK_SECONDS = 60
 # 360s = the 300s unavailable window + 1 tick margin.
 DISPATCHER_RECONCILE_STATS_TTL_SECONDS = DISPATCHER_RECONCILE_TICK_SECONDS * 6
 
+# FAR-3149: single-flight lock for the reconcile tick.
+#
+# The reconcile used to have exactly ONE invoker — its SAQ cron job, whose
+# ``unique=True`` key prevents overlapping SCHEDULED jobs. FAR-3149 adds a
+# second, on-demand invoker (``takeover_redispatch.nudge_dispatcher_reconcile``)
+# so a takeover does not wait out a full 60s cadence. The cron's job-key
+# uniqueness cannot serialise a direct enqueue, so this lock is the real
+# mutual-exclusion primitive: at most one reconcile body runs at a time, from
+# any number of processes/machines.
+#
+# TTL is one second past the job's own 120s outer timeout
+# (``_system_cron_jobs``'s ``dispatcher_reconcile`` CronJob): a tick that is
+# SIGKILLed holding the lock can block at most one extra tick, and a tick that
+# finishes normally releases the lock itself. The release is a
+# compare-and-delete so a late release cannot delete a successor's lock after
+# the TTL expired.
+DISPATCHER_RECONCILE_LOCK_KEY = "saq:lock:dispatcher_reconcile"
+DISPATCHER_RECONCILE_LOCK_TTL_SECONDS = 121
+# Compare-and-delete: only the holder may release. A plain DEL would let a
+# tick whose TTL already expired delete the lock its successor just acquired.
+_DISPATCHER_RECONCILE_UNLOCK_LUA = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+    return redis.call('DEL', KEYS[1])
+end
+return 0
+"""
+
+
+async def acquire_dispatcher_reconcile_lease(redis_client: AsyncRedis) -> str | None:
+    """Take the reconcile single-flight lease; ``None`` when another tick holds it.
+
+    Exposed (module-level) so the takeover nudge's behaviour and the tick's
+    behaviour are pinned by tests against ONE implementation.
+    """
+    token = uuid.uuid4().hex
+    acquired = await redis_client.set(
+        DISPATCHER_RECONCILE_LOCK_KEY,
+        token,
+        nx=True,
+        ex=DISPATCHER_RECONCILE_LOCK_TTL_SECONDS,
+    )
+    return token if acquired else None
+
+
+async def release_dispatcher_reconcile_lease(redis_client: AsyncRedis, token: str) -> None:
+    """Release the lease only if this tick still owns it (compare-and-delete).
+
+    Best-effort: a release failure must never turn a completed reconcile into a
+    failed job — the TTL is the backstop.
+    """
+    try:
+        await redis_client.eval(_DISPATCHER_RECONCILE_UNLOCK_LUA, 1, DISPATCHER_RECONCILE_LOCK_KEY, token)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("cron_helpers.dispatcher_reconcile lease release failed", exc_info=True)
+
 
 async def write_dispatcher_reconcile_stats(redis_client: AsyncRedis, stats: dict[str, Any]) -> None:
     """Persist the last dispatcher_reconcile outcome to the shared Redis store.
@@ -9252,7 +9309,19 @@ async def dispatcher_reconcile() -> dict[str, Any]:
         socket_keepalive=True,
         max_connections=settings.saq_redis_pool_size,
     )
+    lease_token: str | None = None
     try:
+        # FAR-3149: single-flight. The cron's ``unique=True`` job key serialises
+        # SCHEDULED ticks only; the takeover nudge (``takeover_redispatch``)
+        # enqueues this same job on demand, so two bodies could otherwise
+        # interleave (double scans, double alert sweeps). A tick that finds the
+        # lease held is a no-op — the holder is already doing this work — and
+        # deliberately writes NO stats blob (claiming a fresh ``last_run_at``
+        # would hide a genuinely dead holder behind someone else's progress).
+        lease_token = await acquire_dispatcher_reconcile_lease(redis_client)
+        if lease_token is None:
+            _log.info("dispatcher_reconcile: another tick holds the lease; skipping this invocation")
+            return {"status": "skipped", "reason": "in_flight"}
         # FAR-746: inner deadline — the sweep manages its own time budget
         # INSIDE the SAQ job.  The SAQ outer timeout (120s) uses
         # asyncio.wait_for(asyncio.shield(...)) which does NOT reliably
@@ -9314,6 +9383,8 @@ async def dispatcher_reconcile() -> dict[str, Any]:
             await write_dispatcher_reconcile_stats(redis_client, summary)
             raise
     finally:
+        if lease_token is not None:
+            await release_dispatcher_reconcile_lease(redis_client, lease_token)
         with _suppress_aclose():
             await redis_client.aclose()
 

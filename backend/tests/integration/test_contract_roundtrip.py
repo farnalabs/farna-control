@@ -737,6 +737,16 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "post",
         "operation_id": "submit_manual_output_api_v1_runs__run_id__manual__review_id__submit_post",
     },
+    {
+        # FAR-3149 changed ``set_deployment_drain`` (a drain RELEASE now nudges
+        # the dispatcher reconcile after the write commits). A live call needs
+        # the deploy-drain bearer token env var and a real system-config write
+        # plus Redis, which a fixed-sample harness cannot provide, so the inline
+        # ``{active}`` success wire shape is pinned deterministically here.
+        "path": "/api/v1/deployment/drain",
+        "method": "post",
+        "operation_id": "set_deployment_drain_api_v1_deployment_drain_post",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -788,6 +798,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "features": ["team"],
         "org_id": "00000000-0000-0000-0000-000000000001",
     },
+    # FAR-3149 ``set_deployment_drain`` returns an inline ``{active}`` object;
+    # the contract-only sample pins that shape.
+    "/api/v1/deployment/drain": {"active": False},
     # FAR-3038 first-run setup: the status read's two booleans, and the 201
     # body first-admin creation returns (both deterministic-only samples).
     "/api/v1/setup/status": {"requires_setup": True, "setup_allowed": True},
