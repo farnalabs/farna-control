@@ -656,16 +656,49 @@ async def validate_sandbox_command_overlay(
     graph_json: dict[str, Any],
     session: AsyncSession,
 ) -> ValidationResult:
-    """Save-path ``SANDBOX_MISSING_COMMAND`` check that reproduces the run snapshot.
+    """Save-path sandbox command checks that reproduce the run snapshot.
 
-    The MCP full-graph write deliberately skips the full ``validate_definition``
+    The MCP write surfaces deliberately skip the full ``validate_definition``
     (FAR-688: running it would reject legacy graphs for unrelated pre-existing
-    issues), but it must not persist a graph whose first run fails
-    ``SANDBOX_MISSING_COMMAND`` because the snapshot overlays a bound Agent's
-    ``agent_commands`` onto the node. This runs ONLY the shared overlay loader
-    and the shared ``_check_sandbox_command`` — no second copy of the rule and
-    no unrelated legacy checks — so an MCP write rejects with the SAME message
-    REST's save validation produces (FAR-3144).
+    issues), but they must not persist a graph whose first run fails the
+    snapshot's sandbox command checks because the snapshot overlays a bound
+    Agent's ``agent_commands`` onto the node. This runs ONLY the shared overlay
+    loader and the shared checks that read the overlaid ``agent_commands`` —
+    ``SANDBOX_MISSING_COMMAND`` (:func:`_check_sandbox_command`),
+    ``SANDBOX_BAD_JINJA_TEMPLATE`` (:func:`_check_sandbox_jinja`, FAR-3180),
+    ``SANDBOX_HEREDOC_TERMINATOR_IN_LIST_ITEM``
+    (:func:`_check_sandbox_heredoc_list_item`) and
+    ``SANDBOX_MANAGED_INPUTS_INVALID`` (:func:`_check_sandbox_managed_inputs`) —
+    no second copy of any rule and no unrelated legacy checks, so an MCP write
+    rejects with the SAME message REST's save validation produces (FAR-3144 /
+    FAR-3180). The four run in the run path's order (see
+    ``_check_sandbox_agent_config``), so the first error is the one a run would
+    surface.
+
+    These four all read the OVERLAID ``agent_commands`` and are reachable
+    through an Agent row (Agent create/update does not validate them). The raw
+    MCP node gate
+    (:func:`farna.api.mcp_tools.pipelines._validate_sandbox_nodes`) validates
+    the node's OWN commands before the overlay, so it cannot see the
+    Agent-supplied commands this helper materialises; a graph whose bound Agent
+    carries a bad command would pass the raw gate and then fail at run-start —
+    the "save accepted, first run refused" divergence FAR-3180 removes.
+
+    Deliberately NOT covered here:
+
+    * ``_check_sandbox_model_var`` reads the overlaid commands but needs
+      ``pipeline_name`` / ``unverified_registry_ok`` save-time semantics; called
+      with this helper's defaults it would over-block a ``{{ model }}``
+      reference the live registry already covers, so it stays with the callers
+      that hold those facts.
+    * ``_check_sandbox_git_content`` is already enforced at Agent create/update,
+      so a git content ref cannot reach the graph through an Agent row and is
+      not reachable through this overlay.
+    * Other graph writers still assign ``graph_nodes_json`` without this
+      overlay — template apply (``api/routes/templates.py``), library install
+      (``api/routes/library.py``) and workflow import
+      (``core/workflow_import_export/__init__.py``) — an explicit
+      out-of-scope residual.
 
     Returns a ``ValidationResult``; the caller decides how to surface the error.
     """
@@ -675,7 +708,11 @@ async def validate_sandbox_command_overlay(
         if not isinstance(raw_node, dict) or raw_node.get("node_type") != "sandbox_agent":
             continue
         node = _overlay_bound_agent_commands(raw_node, bound_agent_commands)
-        _check_sandbox_command(node, _string_or_default(node.get("id")), result)
+        nid = _string_or_default(node.get("id"))
+        _check_sandbox_command(node, nid, result)
+        _check_sandbox_jinja(node, nid, result)
+        _check_sandbox_heredoc_list_item(node, nid, result)
+        _check_sandbox_managed_inputs(node, nid, result)
     return result
 
 
