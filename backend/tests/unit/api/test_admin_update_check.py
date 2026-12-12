@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from collections.abc import Generator
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -26,6 +26,7 @@ from farna.core.audit_coverage import audit_session
 from farna.core.update_check.models import PersistedCheckResult, UpdateCheckConfig
 from farna.core.update_check.service import UpdateCheckService
 from farna.settings import Settings
+from tests.unit.api.mock_session import configure_mock_session
 from tests.unit.core.update_check.helpers import (
     DictStore,
     advisory,
@@ -49,7 +50,10 @@ def _settings(*, enabled: bool) -> Settings:
 
 
 async def _session_override() -> Any:
-    yield MagicMock()
+    # The status READ is any-credential (``org.config``), so its authz check runs
+    # ``_assert_tenant_permission`` — which reads the per-org kill switch inside
+    # ``session.begin()``. A contract-correct mock session supports both.
+    yield configure_mock_session(AsyncMock())
 
 
 async def _audit_session_override() -> Any:

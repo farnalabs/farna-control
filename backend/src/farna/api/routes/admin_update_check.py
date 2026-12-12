@@ -28,8 +28,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.constants import PERM_SYSTEM_CONFIG_MANAGE
 from farna.api.db_error_handling import handle_db_errors
-from farna.api.dependencies import get_db_session, require_system_permission, resolve_audit_principal
-from farna.auth.jwt import AuthenticatedPrincipal
+from farna.api.dependencies import (
+    get_db_session,
+    require_permission_any_credential,
+    require_system_permission,
+    resolve_audit_principal,
+)
+from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.update_check.models import UpdateCheckConfig
 from farna.core.update_check.service import UpdateCheckService, UpdateCheckVerificationError
@@ -41,6 +46,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/admin/update-check", tags=["admin-update-check"])
 
 _UPDATE_CHECK_PERMISSION = PERM_SYSTEM_CONFIG_MANAGE
+# The status READ uses the org-level configuration read key (viewer floor) so an
+# ``mk_`` org API key can read it too; see ``get_update_check_status``.
+_UPDATE_CHECK_READ_PERMISSION = "org.config"
 
 
 class AdvisoryPayload(BaseModel):
@@ -93,8 +101,16 @@ def _validate_feed_url(feed_url: str) -> None:
 @router.get("", responses={500: {"description": "Internal Server Error"}})
 @handle_db_errors("admin.update_check.get_status")
 async def get_update_check_status(
-    _current_user: Annotated[AuthenticatedPrincipal, require_system_permission(_UPDATE_CHECK_PERMISSION)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
+    # The status READ is gated by the org-level configuration read key
+    # (``org.config``, viewer floor) via the any-credential variant, mirroring
+    # the sibling instance-level admin read ``GET /api/v1/admin/air-gap/readiness``
+    # (FAR-2978). The read-credential ratchet's documented preference for a NEW
+    # non-``mk_``-capable read is to widen the route rather than freeze another
+    # JWT-only allowlist entry, and nothing in the status payload is
+    # human-review-only. The mutating operations (config/run/import) below stay
+    # on the strict ``system.config.manage`` system-admin gate.
+    _current_user: TenantPrincipal = require_permission_any_credential(_UPDATE_CHECK_READ_PERMISSION),
 ) -> UpdateCheckStatusPayload:
     store = SessionUpdateCheckStore(session)
     service = UpdateCheckService()
