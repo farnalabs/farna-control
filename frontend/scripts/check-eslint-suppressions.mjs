@@ -23,7 +23,7 @@ const RULE = '@typescript-eslint/no-explicit-any'
 // it to admit a new `any` introduced by this change — fix the cast instead.
 // It may only rise to re-snapshot main after a `any` landed on main while this
 // PR was open (the snapshot below is the true current count, not a new admission).
-const BASELINE = 1648
+const BASELINE = 1620
 
 const frontendRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 const suppressionsPath = join(frontendRoot, 'eslint-suppressions.json')
