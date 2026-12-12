@@ -218,10 +218,6 @@ class _RunState:
     monitor_stopper: Callable[[], None] | None = None
 
     def install_signal_handlers(self) -> None:
-        if sys.platform == "win32":
-            # Deferred P3: CTRL_BREAK_EVENT handling for the Windows seam.
-            return
-
         def _handle(_signum: int, _frame: object) -> None:
             self.signal_count += 1
             self.shutdown_requested.set()
@@ -233,6 +229,18 @@ class _RunState:
             self.stop_monitor()
 
         signal.signal(signal.SIGINT, _handle)
+        if sys.platform == "win32":
+            # The C launcher forwards Ctrl-C / Ctrl-Break to this process's
+            # group as a CTRL_BREAK_EVENT, which Python delivers as SIGBREAK.
+            # Without a handler the event falls through to the default
+            # terminator, which kills the process instead of letting the serve
+            # loop drain; wiring SIGBREAK (and SIGINT for a direct console
+            # Ctrl-C) to the same ordered-teardown handler is what makes a
+            # Windows stop exit 0 with every child reaped.
+            sigbreak = getattr(signal, "SIGBREAK", None)
+            if sigbreak is not None:
+                signal.signal(sigbreak, _handle)
+            return
         signal.signal(signal.SIGTERM, _handle)
 
     def stop_monitor(self) -> None:

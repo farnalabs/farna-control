@@ -2723,9 +2723,9 @@ class Supervisor:
         """Spawn immediately-ready children and (optionally) the monitor thread."""
         if sys.platform == "win32":
             # Register a console handler for Ctrl-C / Ctrl-Break. It requests a
-            # graceful monitor stop and returns False so the default SIGINT
-            # trampoline (and the C launcher's forwarded Ctrl-C) still drive the
-            # serve loop's ordered teardown (FAR-3122).
+            # graceful monitor stop and returns False so Python's own console
+            # handler (the SIGBREAK/SIGINT handler ``entry`` installs) still
+            # drives the serve loop's ordered teardown (FAR-3122).
             _install_console_ctrl_handler(self._console_ctrl_event)
         self._installed_bundle_pg_version = _resolve_bundled_postgres_version()
         self.tick()
@@ -2737,10 +2737,11 @@ class Supervisor:
     def _console_ctrl_event(self, ctrl_type: int) -> bool:
         """Windows console control callback: request a stop, never swallow it.
 
-        Returning False leaves the event for Python's own SIGINT handler and
-        then the default terminator, so the ordinary KeyboardInterrupt shutdown
-        path (and the C launcher's forwarded Ctrl-C) still runs. The explicit
-        ``request_stop`` only shortens the monitor thread's exit.
+        Returning False leaves the event for Python's own console handler - the
+        SIGBREAK handler ``entry`` installs for a forwarded Ctrl-Break, or the
+        SIGINT handler for a direct console Ctrl-C - which sets the serve loop's
+        stop event so the ordered teardown runs. The explicit ``request_stop``
+        only shortens the monitor thread's exit.
         """
         _log.info("supervisor.console_ctrl_event type=%s", ctrl_type)
         self.request_stop()
