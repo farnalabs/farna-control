@@ -64,8 +64,10 @@ organisation, independent of whether any run terminalized. Its pending query
 filters ``organisation_id = ? AND decision IS NULL AND (expiry_evidence_
 recorded_at IS NULL OR expiry_gate_event_recorded_at IS NULL)``. Without a
 matching partial index that predicate would scan ``hitl_claims`` every tick.
-``ix_hitl_claims_pending_expiry`` carries ``(organisation_id, expires_at, id)``
-so the oldest-first order is index-ordered with no sort. The partial predicate
+``ix_hitl_claims_pending_expiry`` carries ``(organisation_id, terminalize_at, id)``
+so the oldest-first order is index-ordered with no sort. It orders by
+``terminalize_at`` (the absolute fire-time deadline, not reset on a claim), NOT
+``expires_at`` (the claim TTL, which a claim re-arms). The partial predicate
 keeps every UNDECIDED gate with at least one marker still NULL -- that includes
 currently OPEN gates (undecided, both markers NULL) as well as expired gates
 still owing evidence; the re-drive's ``runs`` join (expiry cancel + terminal
@@ -142,7 +144,7 @@ WHERE hc.run_id = ae.run_id
 
 _PENDING_EXPIRY_INDEX = """
 CREATE INDEX IF NOT EXISTS ix_hitl_claims_pending_expiry
-ON hitl_claims (organisation_id, expires_at, id)
+ON hitl_claims (organisation_id, terminalize_at, id)
 WHERE decision IS NULL
   AND (expiry_evidence_recorded_at IS NULL OR expiry_gate_event_recorded_at IS NULL)
 """

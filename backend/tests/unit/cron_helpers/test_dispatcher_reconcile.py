@@ -364,6 +364,7 @@ async def _run_reconcile(
     session.record_facts = record_facts
     session.attribute_age_gate = attribute_age_gate
     session.redrive = redrive
+    session.factory = factory
     if terminalizer is not None:
         session.terminalizer = terminalizer
     if terminalizer_missing is not None:
@@ -3021,7 +3022,11 @@ class TestPendingExpiryRedriveWiring:
 
         session.redrive.assert_awaited_once()
         args = session.redrive.await_args
-        # (factory, org_ids) positional, budget_seconds keyword.
+        # The body's OWN factory (not a fresh real engine), the org list, and a
+        # live budget. The factory identity is pinned so the original
+        # wrong-factory defect (calling the re-drive with a different factory)
+        # cannot regress.
+        assert args.args[0] is session.factory
         assert args.args[1] == [ORG]
         assert args.kwargs["budget_seconds"] > 0
 

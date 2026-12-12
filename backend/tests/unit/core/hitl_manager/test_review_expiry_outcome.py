@@ -104,6 +104,19 @@ def _factory(rows: list[Any], *, gate_claims: list[Any], run_claims: list[Any]) 
     return factory
 
 
+def _executed_claim_updates(factory: MagicMock) -> list[str]:
+    """The SQL of every ``UPDATE hitl_claims`` executed through the mock session.
+
+    The ``_factory`` mock shares ONE session across every ``background_session``,
+    so this is the full set of claim-marker UPDATEs the call issued. The pending
+    SELECT is excluded (it is not an ``UPDATE hitl_claims``), which lets a test
+    assert exactly which marker claim ran -- and, crucially, that a NOP for an
+    already-set marker was NOT issued.
+    """
+    session = factory.return_value.__aenter__.return_value
+    return [str(call.args[0]) for call in session.execute.await_args_list if "UPDATE hitl_claims" in str(call.args[0])]
+
+
 def _undecided_gate(
     *,
     claim_id: uuid.UUID = _CLAIM,
@@ -462,7 +475,7 @@ def test_pending_select_filters_markers_expiry_and_terminal_run() -> None:
     assert "runs.error_code" in sql
     assert "runs.status IN" in sql
     assert "hitl_claims.organisation_id" in sql
-    assert "ORDER BY hitl_claims.expires_at" in sql
+    assert "ORDER BY hitl_claims.terminalize_at" in sql
     assert "LIMIT" in sql
 
 
@@ -476,7 +489,7 @@ def test_model_index_predicate_matches_the_pending_query() -> None:
     from farna.db.models.hitl_claim import HitlClaim
 
     index = next(i for i in HitlClaim.__table__.indexes if i.name == "ix_hitl_claims_pending_expiry")
-    assert [c.name for c in index.columns] == ["organisation_id", "expires_at", "id"]
+    assert [c.name for c in index.columns] == ["organisation_id", "terminalize_at", "id"]
     predicate = index.dialect_options["postgresql"]["where"]
     predicate_sql = str(predicate) if predicate is not None else ""
     for column in ("decision", "expiry_evidence_recorded_at", "expiry_gate_event_recorded_at"):
@@ -599,6 +612,46 @@ async def test_redrive_calls_only_the_missing_recorder() -> None:
     assert gate_recorded == 0
     assert len(_calls_for(gate_append, EXPIRY_EVENT_TYPE)) == 1
     assert not _calls_for(gate_append, RUN_EVIDENCE_EVENT_TYPE)
+
+
+async def test_redrive_never_executes_the_gate_update_when_its_marker_is_set() -> None:
+    """Gate-level marker already set: the gate UPDATE must NOT execute at all.
+
+    Appends alone cannot prove this (a zero-row UPDATE appends nothing either
+    way), so assert on the EXECUTED statements: no claim UPDATE carrying
+    ``expiry_gate_event_recorded_at`` is issued, exactly one carrying
+    ``expiry_evidence_recorded_at`` is. Removing the ``if gate_marker is None``
+    guard makes this fail.
+    """
+    factory = _factory([_pending_gate(gate_marker=_STAMP, run_marker=None)], gate_claims=[], run_claims=[(_CLAIM,)])
+    append = AsyncMock(return_value=MagicMock())
+
+    with _patches(append):
+        recorded = await record_pending_expiry_evidence(factory, _ORG)
+
+    assert recorded == 1
+    updates = _executed_claim_updates(factory)
+    assert not any("expiry_gate_event_recorded_at" in sql for sql in updates)
+    assert sum("expiry_evidence_recorded_at" in sql for sql in updates) == 1
+
+
+async def test_redrive_never_executes_the_run_update_when_its_marker_is_set() -> None:
+    """Run-scoped marker already set: the run UPDATE must NOT execute at all.
+
+    The mirror of the gate case: assert the only executed claim UPDATE carries
+    ``expiry_gate_event_recorded_at`` and none carries ``expiry_evidence_recorded_at``.
+    Removing the ``if run_marker is None`` guard makes this fail.
+    """
+    factory = _factory([_pending_gate(gate_marker=None, run_marker=_STAMP)], gate_claims=[(_CLAIM,)], run_claims=[])
+    append = AsyncMock(return_value=MagicMock())
+
+    with _patches(append):
+        recorded = await record_pending_expiry_evidence(factory, _ORG)
+
+    assert recorded == 0
+    updates = _executed_claim_updates(factory)
+    assert sum("expiry_gate_event_recorded_at" in sql for sql in updates) == 1
+    assert not any("expiry_evidence_recorded_at" in sql for sql in updates)
 
 
 async def test_redrive_marks_both_events_as_backfilled() -> None:

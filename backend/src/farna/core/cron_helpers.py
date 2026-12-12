@@ -10033,9 +10033,13 @@ async def _redrive_pending_expiry_evidence(
     failure, or an append failure is logged and swallowed -- none of them can turn
     an otherwise-completed tick into a failed or timed-out one. ``factory`` is the
     injectable session factory the caller already holds (never a fresh real
-    engine), so a unit test drives it against a mock. Each org is isolated so one
-    bad org cannot starve the rest. ``CancelledError`` (the tick itself being torn
-    down) always propagates.
+    engine), so a unit test drives it against a mock.
+
+    Isolation is per-EXCEPTION, not per-time: one org RAISING is logged and does
+    not stop the rest, but the single ``budget_seconds`` spans the WHOLE loop, so
+    a HUNG org can consume the shared budget and starve later orgs of their turn
+    THIS tick (the remainder is re-selected next tick). ``CancelledError`` (the
+    tick itself being torn down) always propagates.
     """
     if not org_ids or budget_seconds <= 0:
         return

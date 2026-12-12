@@ -175,13 +175,15 @@ def _pending_expiry_gate_select(org_id: uuid.UUID, limit: int) -> Any:
     the caller records only the missing event, never a no-op claim on the marker
     that is already set.
 
-    Ordered oldest-first by the claim's expiry deadline (``id`` is the tiebreak).
-    The partial index ``ix_hitl_claims_pending_expiry`` (migration 0378) carries
-    ``(organisation_id, expires_at, id)`` with the same ``decision IS NULL AND
-    (both markers NULL)`` predicate, so this is an index-ordered scan of a tiny
-    partial set. That predicate also holds currently-OPEN gates (undecided, both
-    markers still NULL); the ``runs`` join (expiry cancel + terminal status) is
-    what narrows it to the EXPIRED gates this re-drive targets.
+    Ordered oldest-first by the real expiry deadline (``terminalize_at``; ``id``
+    is the tiebreak). ``terminalize_at`` is the absolute deadline stamped at fire
+    time and is NOT reset on a claim, unlike ``expires_at`` (the claim TTL, which a
+    claim re-arms). The partial index ``ix_hitl_claims_pending_expiry`` (migration
+    0378) carries ``(organisation_id, terminalize_at, id)`` with the same
+    ``decision IS NULL AND (both markers NULL)`` predicate, so this is an
+    index-ordered scan of the partial set. That predicate also holds currently-OPEN
+    gates (undecided, both markers still NULL); the ``runs`` join (expiry cancel +
+    terminal status) is what narrows it to the EXPIRED gates this re-drive targets.
     """
     return (
         select(
@@ -210,7 +212,7 @@ def _pending_expiry_gate_select(org_id: uuid.UUID, limit: int) -> Any:
                 HitlClaim.expiry_gate_event_recorded_at.is_(None),
             ),
         )
-        .order_by(HitlClaim.expires_at.asc(), HitlClaim.id.asc())
+        .order_by(HitlClaim.terminalize_at.asc().nulls_last(), HitlClaim.id.asc())
         .limit(limit)
     )
 
@@ -273,9 +275,11 @@ def _with_system_actor(payload: dict[str, Any]) -> dict[str, Any]:
     ``append_background_audit_event``) so each can share its own claim
     transaction, so the two payload markers that wrapper adds — ``actor`` and
     ``actor_source`` — are added here instead. The resulting payload is exactly
-    the one the background wrapper would have written (the FAR-3152 run-scoped
-    payload and the gate-level payload are both unchanged): no fabricated user,
-    and an honest background provenance label.
+    the one the background wrapper would have written: no fabricated user, and an
+    honest background provenance label. The two payload SHAPES are otherwise the
+    normal-path ones — a re-driven gate-level payload additionally carries
+    ``backfilled: true`` (set by :func:`_build_gate_level_payload`, not here), and
+    a re-driven run-scoped payload carries ``reason="evidence_backfill"``.
     """
     payload.setdefault("actor", SYSTEM_ACTOR)
     payload.setdefault("actor_source", _EXPIRY_ACTOR_SOURCE)
