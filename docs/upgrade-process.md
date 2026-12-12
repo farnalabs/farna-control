@@ -95,6 +95,12 @@ A macOS install from the Homebrew cask upgrades with `brew upgrade --cask
 farna-control`, then open the app. There is no in-app self-update on macOS and
 the package manager owns the app bytes, so do not hand-edit the installed `.app`.
 
+On macOS, Homebrew quarantines the downloaded app, so macOS asks for permission
+to open it on the first launch and again after each `brew upgrade --cask`. This
+is Gatekeeper asking for permission for a quarantined download, and it is
+expected. The app does not run until you click Open, and the launcher splash
+waits behind the dialog until you do.
+
 The native upgrade swaps the `current` symlink after a verified data
 snapshot; migrations run through the new bundle's boot lifespan. On macOS, install the signed/notarized DMG matching the host architecture:
 

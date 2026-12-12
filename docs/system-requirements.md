@@ -39,7 +39,9 @@ runtimes and validated separately from the Linux bundle. Intel Macs use the x86_
 artifact; Apple Silicon Macs use arm64. Rosetta is not required. The
 macOS installer's trust boundary is Apple Developer ID signing/notarization and
 stapling, verified with `codesign`, `spctl` and `hdiutil verify`; it does not
-consume the Linux signed release manifest.
+consume the Linux signed release manifest. On first launch, and again after each
+`brew upgrade --cask`, macOS asks for permission to open the app because the
+download is quarantined, and the app does not run until you click Open.
 
 Windows native support is in Beta scope and is opt-in only. The native Windows
 installer is delivered by FAR-2337 / FAR-2338 (see

@@ -200,6 +200,10 @@ authority on which platforms it covers.
 
 macOS is also installable from the Homebrew cask: `brew install --cask farnalabs/tap/farna-control`.
 
+The first launch, and each launch after `brew upgrade --cask`, shows a macOS
+permission prompt because Homebrew quarantines the download. Click Open; the app
+does not run until you do.
+
 On Linux, use the published `scripts/install.sh` bundle path.
 
 Check the public [installation
