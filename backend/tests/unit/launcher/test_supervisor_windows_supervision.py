@@ -19,6 +19,8 @@ import ctypes
 import logging
 import os
 import signal
+import subprocess
+import sys
 from pathlib import Path
 from typing import ClassVar
 
@@ -747,3 +749,37 @@ def test_real_process_table_lists_this_process() -> None:
     pids = [pid for pid, _parent in supervision.process_table()]
 
     assert os.getpid() in pids
+
+
+@windows_only
+def test_real_job_object_kill_on_close_kills_a_child_process() -> None:
+    """Closing the last Job Object handle terminates an assigned child.
+
+    This is the crash-proof teardown the C launcher relies on: the kernel kills
+    every job member when the final handle closes, so a launcher crash or window
+    close cannot orphan the child tree. Prove it against a REAL Job Object and a
+    REAL spawned child, not just the faked kernel32 adapter used elsewhere here.
+    """
+    supervision = _WindowsSupervision()
+    job = supervision.create_job()
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    assigned = False
+    try:
+        supervision.bind_kill_on_close(job)
+        try:
+            supervision.assign_process(job, child.pid)
+            assigned = True
+        except WindowsSupervisionError:
+            # A locked-down host can refuse to nest the child in a fresh job;
+            # the C launcher treats that the same way (warn, fall back to the
+            # process group), so skip rather than fail on such a runner.
+            pytest.skip("host refused Job Object assignment (cannot nest the child job)")
+        supervision.close_handle(job)
+        # kill-on-close must reap the child without any explicit terminate call.
+        assert child.wait(timeout=10) is not None
+    finally:
+        if not assigned:
+            supervision.close_handle(job)
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=10)

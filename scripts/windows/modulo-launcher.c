@@ -19,15 +19,26 @@
 static volatile DWORD g_child_process_group_id = 0;
 
 /* Forward a console Ctrl-C / Ctrl-Break to the Python child's group as a
- * CTRL_C_EVENT, so the child's ordinary SIGINT handler (KeyboardInterrupt)
- * drives its ordered teardown and the launcher stays alive to reap it. Close,
- * logoff and shutdown are left to default handling, which ends this process and
- * so triggers the Job Object's kill-on-close for the whole child tree. */
+ * CTRL_BREAK_EVENT, so the child's ordinary shutdown path drives its ordered
+ * teardown and the launcher stays alive to reap it. Close, logoff and shutdown
+ * are left to default handling, which ends this process and so triggers the Job
+ * Object's kill-on-close for the whole child tree.
+ *
+ * The signal MUST be forwarded as CTRL_BREAK_EVENT, never CTRL_C_EVENT:
+ * GenerateConsoleCtrlEvent cannot generate a CTRL_C_EVENT for a process group.
+ * With a nonzero group id the call reports success while the signal is never
+ * generated, and the child is created CREATE_NEW_PROCESS_GROUP (Ctrl+C disabled
+ * for the group anyway) - so a forwarded Ctrl+C would be a silent no-op AND
+ * returning TRUE would suppress this process's own default termination. A
+ * CTRL_BREAK_EVENT IS deliverable to the group; the child maps it to its
+ * ordered shutdown path. Return TRUE only when the event was actually
+ * delivered; a failed call returns FALSE so default handling still terminates
+ * the launcher and, via the Job Object, the child tree. */
 static BOOL WINAPI console_ctrl_handler(DWORD ctrl_type) {
     DWORD group = g_child_process_group_id;
     if ((ctrl_type == CTRL_C_EVENT || ctrl_type == CTRL_BREAK_EVENT) && group != 0) {
-        if (GenerateConsoleCtrlEvent(CTRL_C_EVENT, group)) {
-            return TRUE; /* handled: keep waiting for the child to exit */
+        if (GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, group)) {
+            return TRUE; /* delivered to the child's group: keep waiting to reap it */
         }
         return FALSE; /* could not forward: fall back to default termination */
     }

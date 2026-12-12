@@ -1801,8 +1801,8 @@ def _parent_of(pid: int) -> int | None:
 # with ``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE``: the kernel terminates every
 # member the instant the last handle closes, which a shortcut close or a
 # launcher crash does for us. Console Ctrl-C / Ctrl-Break is owned by the C
-# launcher, which forwards the event to the Python child's process group so the
-# ordinary SIGINT → KeyboardInterrupt ordered-teardown path runs.
+# launcher, which forwards the event to the Python child's process group as a
+# ``CTRL_BREAK_EVENT`` so the child's ordered shutdown path runs.
 #
 # Every Win32 call goes through ONE seam (:func:`_windows_supervision`) so the
 # reconciliation / teardown STATE MACHINE — the descendant walk, the identity
