@@ -13,6 +13,7 @@ on:
       - scripts/bundle-versions-windows.env
       - scripts/windows/modulo-launcher.c
       - scripts/windows/build-launcher.ps1
+      - scripts/windows/check_windows_bundle_payload.py
       - scripts/test-windows-installer.ps1
       - .github/workflows/windows-artifacts.yml
   # FAR-3167: prove the staged runtime on the PR that changes it. Without this
@@ -182,29 +183,76 @@ jobs:
           if (-not (Test-Path (Join-Path $pythonRoot '${{ steps.pins.outputs.PBS_PYTHON_EXE }}'))) { throw 'PBS archive layout changed: python/python.exe is required' }
           $pgExtract = Join-Path $PWD 'postgres-extracted'
           Expand-Archive '${{ steps.downloads.outputs.postgres_file }}' $pgExtract -Force
-          $pgBin = Join-Path $pgExtract '${{ steps.pins.outputs.PG_ARCHIVE_ROOT }}/bin'
+          $pgRoot = Join-Path $pgExtract '${{ steps.pins.outputs.PG_ARCHIVE_ROOT }}'
+          $pgBin = Join-Path $pgRoot 'bin'
           foreach ($exe in @('${{ steps.pins.outputs.PG_SERVER_EXE }}','${{ steps.pins.outputs.PG_CTL_EXE }}','${{ steps.pins.outputs.PG_DUMP_EXE }}','${{ steps.pins.outputs.PG_ISREADY_EXE }}','${{ steps.pins.outputs.PG_PSQL_EXE }}')) { if (-not (Test-Path (Join-Path $pgBin $exe))) { throw "Missing PostgreSQL binary: $exe" } }
+          # FAR-2556: the runtime payload is the whole PostgreSQL install prefix,
+          # not just bin. initdb reads share\postgres.bki and postgres loads lib\
+          # by trimming its own bin directory, so a bin-only payload stages
+          # cleanly and then dies on the operator's first boot. Fail here, where
+          # the archive is, rather than at boot on a host we cannot inspect.
+          foreach ($subtree in @('bin','share','lib')) { if (-not (Test-Path -LiteralPath (Join-Path $pgRoot $subtree) -PathType Container)) { throw "PostgreSQL archive layout changed: $subtree is missing from $pgRoot" } }
+          $valkeyBin = Join-Path $valkeyExtract '${{ steps.pins.outputs.VALKEY_ARCHIVE_ROOT }}/bin'
+          if (-not (Test-Path -LiteralPath $valkeyBin -PathType Container)) { throw "Valkey archive layout changed: $valkeyBin is missing" }
           # Single canonical staging invocation: every bundled payload is copied here.
-          Invoke-WindowsBundleStaging -StagePath $stage -PythonRoot $pythonRoot -BackendSource (Join-Path $PWD 'backend/src') -SitePackagesSource (Join-Path $PWD 'backend/.venv/Lib/site-packages') -FrontendDistSource (Join-Path $PWD 'frontend/dist') -LauncherPath (Join-Path $PWD 'modulo.exe')
-          New-Item -ItemType Directory -Force -Path (Join-Path $stage 'pg/bin'), (Join-Path $stage 'redis') | Out-Null
-          Copy-Item (Join-Path $valkeyExtract '${{ steps.pins.outputs.VALKEY_ARCHIVE_ROOT }}/bin/${{ steps.pins.outputs.VALKEY_SERVER_EXE }}') (Join-Path $stage 'redis/${{ steps.pins.outputs.VALKEY_SERVER_EXE }}')
-          Copy-Item (Join-Path $valkeyExtract '${{ steps.pins.outputs.VALKEY_ARCHIVE_ROOT }}/bin/${{ steps.pins.outputs.VALKEY_CLI_EXE }}') (Join-Path $stage 'redis/${{ steps.pins.outputs.VALKEY_CLI_EXE }}')
-          Copy-Item (Join-Path $pgBin '*') (Join-Path $stage 'pg/bin') -Recurse -Force
+          # The Redis rename map is the only place the release's own filenames
+          # (valkey-*.exe) meet the canonical names the launcher resolves
+          # (redis-server.exe / redis-cli.exe), and the pins are the source of
+          # truth for the former.
+          Invoke-WindowsBundleStaging -StagePath $stage -PythonRoot $pythonRoot -BackendSource (Join-Path $PWD 'backend/src') -SitePackagesSource (Join-Path $PWD 'backend/.venv/Lib/site-packages') -FrontendDistSource (Join-Path $PWD 'frontend/dist') -LauncherPath (Join-Path $PWD 'modulo.exe') -PostgresSource $pgRoot -RedisSource $valkeyBin -RedisBinaryMap @{ 'redis-server.exe' = '${{ steps.pins.outputs.VALKEY_SERVER_EXE }}'; 'redis-cli.exe' = '${{ steps.pins.outputs.VALKEY_CLI_EXE }}' }
           if (-not (Test-Path -LiteralPath (Join-Path $stage 'backend/src/farna') -PathType Container)) { throw 'Backend payload contract missing: backend/src/farna' }
           if (-not (Test-Path -LiteralPath (Join-Path $stage 'runtime/python/Lib/site-packages') -PathType Container)) { throw 'Backend payload contract missing: runtime/python/Lib/site-packages' }
           if (-not (Test-Path -LiteralPath (Join-Path $stage 'frontend-dist/index.html') -PathType Leaf)) { throw 'Frontend payload contract missing: frontend-dist/index.html' }
           if (-not (Test-Path -LiteralPath (Join-Path $stage 'runtime/bin/python3.exe') -PathType Leaf)) { throw 'PBS runtime contract missing: runtime/bin/python3.exe' }
           "stage=$stage" >> $env:GITHUB_OUTPUT
 
+      # FAR-2556: the produced tree must satisfy the launcher's OWN resolver, and
+      # the resolver is a Python function, so assert it with the bundle's own
+      # interpreter and source tree instead of a second, hand-written file list.
+      # The gate reads farna.launcher.entry.REQUIRED_BUNDLED_BINARIES and fails
+      # loudly on any missing executable, on a missing PostgreSQL share tree
+      # (postgres.bki / plpgsql.control / timezone) and on a lib\ with no modules.
+      - name: Bundle payload contract gate (resolver vs staged tree)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = '${{ steps.stage.outputs.stage }}'
+          $gateScript = Join-Path $PWD 'scripts/windows/check_windows_bundle_payload.py'
+          if (-not (Test-Path -LiteralPath $gateScript -PathType Leaf)) { throw "Bundle payload contract gate is missing: $gateScript" }
+          $gatePython = Join-Path $stage 'runtime/bin/python3.exe'
+          if (-not (Test-Path -LiteralPath $gatePython -PathType Leaf)) { throw "Bundle payload contract gate cannot run: $gatePython is missing" }
+          $savedPythonHome = $env:PYTHONHOME
+          $savedPythonPath = $env:PYTHONPATH
+          try {
+            # The bundle's own source tree, so the tuple under test is the one that
+            # ships to the operator.
+            $env:PYTHONHOME = Join-Path $stage 'runtime/python'
+            $env:PYTHONPATH = (@(
+              (Join-Path $stage 'backend/src'),
+              (Join-Path $stage 'runtime/python/Lib/site-packages'),
+              (Join-Path $stage 'runtime/Lib')
+            ) -join ';')
+            & $gatePython -B $gateScript --bundle $stage
+            $gateExit = [int]$LASTEXITCODE
+          } finally {
+            $env:PYTHONHOME = $savedPythonHome
+            $env:PYTHONPATH = $savedPythonPath
+          }
+          if ($gateExit -ne 0) { throw "Bundle payload contract gate failed (exit $gateExit): the staged tree does not satisfy farna.launcher.entry.REQUIRED_BUNDLED_BINARIES on <bundle>\bin, or PostgreSQL's share/lib trees are missing." }
+          Write-Output 'PASS: the staged tree satisfies the launcher payload contract.'
 
       - name: Verify staged binaries and launcher
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $stage = '${{ steps.stage.outputs.stage }}'
-          & (Join-Path $stage 'redis/${{ steps.pins.outputs.VALKEY_SERVER_EXE }}') --version
-          if ($LASTEXITCODE -ne 0) { throw 'Valkey server verification failed' }
-          & (Join-Path $stage 'pg/bin/${{ steps.pins.outputs.PG_SERVER_EXE }}') --version
+          # FAR-2556: both executables the launcher resolves by their canonical
+          # names, staged into the one directory it searches. The staged names are
+          # literals here on purpose - they are the contract, not a pin - and the
+          # payload contract gate above proves them against the resolver.
+          & (Join-Path $stage 'bin/redis-server.exe') --version
+          if ($LASTEXITCODE -ne 0) { throw 'Redis-compatible server verification failed' }
+          & (Join-Path $stage 'bin/postgres.exe') --version
           if ($LASTEXITCODE -ne 0) { throw 'PostgreSQL verification failed' }
           $help = & (Join-Path $stage 'bin/modulo.exe') --help 2>&1
           if ($LASTEXITCODE -ne 0 -or ($help -notmatch 'modulo')) { throw "Launcher verification failed: exit=$LASTEXITCODE output=$help" }
@@ -242,8 +290,15 @@ jobs:
           # Mirror the C launcher's build_clean_environment/build_pythonpath: the
           # launcher exports PYTHONHOME=<bundle>\runtime\python, a PYTHONPATH of
           # backend\src + runtime\python\Lib\site-packages + runtime\Lib, and a
-          # PATH of redis + pg\bin + runtime\bin. The last entry is what puts the
-          # staged python3.dll / python312.dll / VC runtime beside the interpreter.
+          # PATH whose last entry (runtime\bin) is what puts the staged
+          # python3.dll / python312.dll / VC runtime beside the interpreter.
+          # FAR-2556 moved every bundled PostgreSQL/Redis executable into
+          # <bundle>\bin, so that is the payload directory on PATH; the compiled
+          # launcher still names redis\ and pg\bin there, which no longer exist
+          # (harmless - Windows skips non-existent PATH entries, and the resolver
+          # invokes every bundled binary by absolute path). Aligning that string
+          # belongs to the real Windows boot work (FAR-3124), which owns the C
+          # source.
           $pythonHome = Join-Path $stage 'runtime/python'
           $pythonPath = (@(
             (Join-Path $stage 'backend/src'),
@@ -251,8 +306,7 @@ jobs:
             (Join-Path $stage 'runtime/Lib')
           ) -join ';')
           $pathValue = (@(
-            (Join-Path $stage 'redis'),
-            (Join-Path $stage 'pg/bin'),
+            (Join-Path $stage 'bin'),
             $runtimeBin
           ) -join ';')
           $gateSource = @'

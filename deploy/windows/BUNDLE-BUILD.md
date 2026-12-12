@@ -22,8 +22,15 @@ Windows runner:
 3. Stages the layout with `Invoke-WindowsBundleStaging` (defined in
    `scripts/windows/build-launcher.ps1`): `runtime/python`, `runtime/bin`,
    `backend/src`, `frontend-dist` and `bin/modulo.exe`, writes the root
-   `modulo-runtime.json` marker, then adds `redis/` and `pg/bin/`.
-4. Verifies the staged binaries, writes `manifest.json`, and uploads the
+   `modulo-runtime.json` marker, then stages the runtime payload from
+   `-PostgresSource` (a PostgreSQL install prefix: `bin`, `share`, `lib`) and
+   `-RedisSource` (the Valkey `bin` directory, renamed to the canonical
+   `redis-server.exe` / `redis-cli.exe`). The PostgreSQL executables join
+   `bin/`, and `share/` and `lib/` sit beside it, because PostgreSQL finds them
+   by trimming its own executable's `bin/` directory - see the payload contract
+   below.
+4. Runs `scripts/windows/check_windows_bundle_payload.py` against the produced
+   tree, verifies the staged binaries, writes `manifest.json`, and uploads the
    payload archive as the `windows-native-artifacts` artifact.
 
 `scripts/create-windows-launcher.ps1` never fabricates a launcher. It only
@@ -34,10 +41,30 @@ depends on).
 The staged directory satisfies the installer contract below directly: the
 launcher is at `bin/modulo.exe` and `modulo-runtime.json` is at the root. The
 launcher resolves the bundle root as the parent of its own directory
-(`runtime/`, `backend/`, `pg/` and `redis/` are siblings of `bin/`), which is why
+(`runtime/`, `backend/`, `bin/`, `share/` and `lib/` are siblings), which is why
 the installer places it at `{app}\bin\modulo.exe` and not at the install root.
 The marker holds `contract` (`native-windows-v1`), `arch` and, when the caller
 passes `-Version`, `version`.
+
+## Runtime payload contract
+
+The launcher resolves every bundled executable from ONE directory: `bin/`, the
+value it exports as `FARNA_CONTROL_BUNDLED_BIN_DIR`
+(`farna.launcher.entry.REQUIRED_BUNDLED_BINARIES` = `initdb`, `postgres`,
+`pg_isready`, `redis-server`, `redis-cli`). PostgreSQL then locates its support
+trees relative to its own executable: `initdb` trims the executable name and the
+`bin` component from its path and appends `share` / `lib`, so with the
+executables in `<bundle>\bin` the bundle must also carry `<bundle>\share`
+(`postgres.bki`, `postgresql.conf.sample`, `extension\plpgsql.control`,
+`timezone\`) and `<bundle>\lib` (the server-side modules, e.g. `plpgsql.dll`).
+
+`windows-artifacts.yml` enforces this with
+`scripts/windows/check_windows_bundle_payload.py`, run through the bundle's own
+interpreter and source tree, so the tuple it checks is the one that ships. It
+fails the build on any missing executable, on a missing `share` item and on a
+`lib` directory with no modules. A bin-only payload stages cleanly and then
+fails at `initdb` on the operator's host, which is the defect this gate exists to
+prevent.
 
 ## Release packaging path
 
@@ -55,9 +82,11 @@ Inside `windows-installer.yml`:
 
 1. Job `build` downloads the `windows-native-artifacts` payload from the same
    run, extracts it, and re-stages it with
-   `Invoke-WindowsBundleStaging -Version <release version>` so
-   `modulo-runtime.json` records the release version. `pg/` and `redis/` are
-   copied over from the payload. It then compiles `modulo.iss` with
+   `Invoke-WindowsBundleStaging -Version <release version> -PostgresSource <payload>`
+   so `modulo-runtime.json` records the release version and the runtime payload
+   (`bin/`, `share/`, `lib/`) is carried over unchanged - the payload is itself
+   shaped like the PostgreSQL install prefix the parameter consumes. It then
+   compiles `modulo.iss` with
    `ISCC /DVERSION_NUM=<version> /DBUNDLE_ARCH=amd64 /DBUNDLE_DIR=<staged>`
    and uploads `windows-installer-unsigned-<version>`.
 2. Job `sign` downloads that artefact and signs it with the existing Azure

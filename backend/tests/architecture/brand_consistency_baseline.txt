@@ -548,6 +548,7 @@ backend/tests/unit/launcher/test_doctor_helpers.py	1
 backend/tests/unit/launcher/test_doctor_report.py	4
 backend/tests/unit/launcher/test_doctor_runner_network.py	6
 backend/tests/unit/launcher/test_entry.py	17
+backend/tests/unit/launcher/test_entry_windows_bundle_payload.py	2
 backend/tests/unit/launcher/test_env_contract.py	7
 backend/tests/unit/launcher/test_fault_injection.py	1
 backend/tests/unit/launcher/test_first_boot_safety.py	4
