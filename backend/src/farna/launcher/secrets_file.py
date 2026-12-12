@@ -2,14 +2,16 @@
 
 ALL bundled-service credentials are generated at first boot with the stdlib
 ``secrets`` module - no credential constants exist in any artifact. The file
-is written with owner-only (0o600) permissions, created EXCLUSIVELY
+is written with owner-only permissions, created EXCLUSIVELY
 (``O_CREAT|O_EXCL``, plus ``O_NOFOLLOW`` on POSIX) so two concurrent first
 boots can never both "win": the loser adopts the winner's file instead of
 orphaning its credentials (a last-writer-wins rename would brick the bundled
 Postgres password and the state.json HMAC key). Write/fsync failures unlink
-what was created. Windows is refused loudly (mirrors
-``initdb.assert_supported_platform``) instead of silently writing secrets
-with default ACLs; the file contains exactly the launcher-owned secrets:
+what was created. On POSIX "owner-only" is ``0o600`` mode bits; on Windows
+0600 is a no-op, so the file gets a real owner-only, inheritance-disabled DACL
+(via :mod:`farna.launcher.win_acl`) that is created on first boot and verified
+on every load, failing closed if it has been widened. The file contains
+exactly the launcher-owned secrets:
 
 * ``postgres_password`` - the bundled Postgres superuser/bootstrap password
   (fed to initdb's --pwfile; scram-sha-256).
@@ -60,9 +62,24 @@ class SecretsFileError(RuntimeError):
 
 
 def assert_supported_platform() -> None:
-    """Require a validated owner-only secret-file implementation."""
+    """Require a validated owner-only secret-file implementation.
+
+    Both supported platforms are handled: POSIX enforces ``0o600`` bits, and
+    Windows enforces an owner-only, inheritance-disabled DACL through
+    :mod:`farna.launcher.win_acl`. This remains the single platform gate so a
+    future unsupported platform can still fail before any credential file is
+    created.
+    """
     if is_windows():
-        raise SecretsFileError("The Windows launcher secrets file requires installer-host ACL validation (FAR-2229); refusing to write credentials without an explicit ACL implementation")
+        # Resolve the ACL seam up front: on Windows a failure to bind it must be
+        # a loud refusal before a credential file is written, never a silent
+        # write with inherited ACLs.
+        from farna.launcher import win_acl
+
+        try:
+            win_acl.default_api()
+        except win_acl.WindowsAclError as exc:
+            raise SecretsFileError(f"the Windows launcher secrets file cannot enforce an owner-only DACL: {exc}") from exc
 
 
 @dataclass(frozen=True)
@@ -117,7 +134,29 @@ def _load_existing(path: Path) -> LauncherSecrets:
     if supports_posix_security_bits() and (path.stat().st_mode & 0o777) != _PRIVATE_MODE:
         _log.warning("launcher.secrets_file_mode_tightened path=%s", path)
         path.chmod(_PRIVATE_MODE)
+    elif is_windows():
+        _verify_windows_acl(path)
     return _parse(path.read_bytes())
+
+
+def _verify_windows_acl(path: Path) -> None:
+    """Fail closed when the existing file's Windows DACL is not owner-only."""
+    from farna.launcher import win_acl
+
+    try:
+        win_acl.verify_owner_only(path)
+    except win_acl.WindowsAclError as exc:
+        raise SecretsFileError(f"secrets file {path} has an unsafe Windows ACL: {exc}") from exc
+
+
+def _apply_windows_acl(path: Path) -> None:
+    """Apply (and verify) an owner-only, non-inherited DACL to a freshly created file."""
+    from farna.launcher import win_acl
+
+    try:
+        win_acl.harden_owner_only(path)
+    except win_acl.WindowsAclError as exc:
+        raise SecretsFileError(f"could not enforce an owner-only Windows ACL on the secrets file {path}: {exc}") from exc
 
 
 def _adopt_existing(path: Path) -> LauncherSecrets:
@@ -177,6 +216,10 @@ def load_or_create(path: Path) -> LauncherSecrets:
             mode = path.stat().st_mode & 0o777
             if mode != _PRIVATE_MODE:
                 raise SecretsFileError(f"secrets file mode could not be pinned to 0600 (got {oct(mode)})")
+        elif is_windows():
+            # 0600 is a no-op on Windows: replace the inherited DACL with a
+            # real owner-only, inheritance-disabled one and verify it.
+            _apply_windows_acl(path)
     except (OSError, SecretsFileError):
         # Never leave a partially-written or unenforceable credential file behind.
         path.unlink(missing_ok=True)

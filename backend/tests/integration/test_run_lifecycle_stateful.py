@@ -1366,6 +1366,11 @@ def test_reconcile_redispatches_a_stale_run_with_its_own_idempotency_key(
     redis = MagicMock()
     for attribute in ("set", "delete", "zrem", "lrem", "aclose", "get", "keys", "hset", "expire", "incr"):
         setattr(redis, attribute, AsyncMock(return_value=None))
+    # FAR-3149: the reconcile single-flight lease acquires via a truthy
+    # ``set(key, token, nx=True, ex=...)``; without it the tick is skipped and
+    # the body never runs.
+    redis.set = AsyncMock(return_value=True)
+    redis.eval = AsyncMock(return_value=1)
     queue = MagicMock()
     queue.job = AsyncMock(return_value=None)  # the SAQ job hash is gone
 

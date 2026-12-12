@@ -69,6 +69,9 @@ class TestDeploymentDrain:
         with (
             patch.dict("os.environ", {"FARNA_CONTROL_DEPLOY_DRAIN_TOKEN": "right"}, clear=False),
             patch.object(deployment, "_set_drain", new_callable=AsyncMock) as set_drain,
+            # FAR-3149: releasing the drain also nudges the reconcile. Pinned as
+            # its own behaviour in tests/unit/core/test_takeover_redispatch.py.
+            patch.object(deployment, "nudge_dispatcher_reconcile", new_callable=AsyncMock),
         ):
             response = client.post(
                 f"/api/v1/deployment/drain?active={str(active).lower()}",
