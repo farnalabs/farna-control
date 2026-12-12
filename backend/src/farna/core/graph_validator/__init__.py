@@ -571,6 +571,40 @@ def _check_agent_capabilities(
         )
 
 
+#: Node key the save overlay uses to carry the label of the Agent whose
+#: ``agent_commands`` it injected (FAR-3203). Validation-only: the overlaid node
+#: is never persisted, and the key is set only by ``_overlay_bound_agent_commands``
+#: so the refusal can name the Agent row an author has to fix.
+_OVERLAY_AGENT_LABEL_KEY = "_sandbox_overlay_agent_label"
+
+
+class _BoundAgentCommands(dict[uuid.UUID, list[str]]):
+    """Bound-Agent command map that also carries each Agent's display label.
+
+    The mapping keeps the exact ``{agent_id: agent_commands}`` shape every
+    caller and test already relies on; ``labels`` is additive metadata used only
+    by the save-path refusal to name the Agent (FAR-3203). A plain ``dict`` (an
+    explicit test fixture) has no ``labels`` and simply produces no label.
+    """
+
+    def __init__(self, commands: dict[uuid.UUID, list[str]], labels: dict[uuid.UUID, str]) -> None:
+        super().__init__(commands)
+        self.labels = labels
+
+
+def _bound_agent_label(row: Agent) -> str:
+    """The bound Agent's name, or its id when the name is unusable.
+
+    FAR-3203: the refusal must name the Agent an author has to fix. A name is
+    used only when it is a non-empty string after stripping; otherwise the id is
+    the fallback, never an invented label.
+    """
+    name = getattr(row, "name", None)
+    if isinstance(name, str) and name.strip():
+        return name
+    return str(row.id)
+
+
 async def _load_bound_sandbox_agent_commands(
     graph_json: dict[str, Any],
     session: AsyncSession,
@@ -599,6 +633,11 @@ async def _load_bound_sandbox_agent_commands(
     and the run fails ``SANDBOX_MISSING_COMMAND``. A truthiness filter would drop
     the empty list here, let the save through, and disagree with the run — the
     very divergence this overlay exists to remove.
+
+    The returned mapping also carries each Agent's label (FAR-3203) so the
+    save-path refusal can name the Agent that supplied a conflicting
+    ``agent_commands``; the map itself is still keyed by id and read as a plain
+    mapping everywhere else.
     """
     agent_ids: set[uuid.UUID] = set()
     for node in graph_json.get("nodes", []):
@@ -611,7 +650,10 @@ async def _load_bound_sandbox_agent_commands(
     if not agent_ids:
         return {}
     rows = (await session.execute(select(Agent).where(Agent.id.in_(agent_ids)))).scalars().all()
-    return {row.id: list(row.agent_commands) for row in rows if row.agent_commands is not None}
+    return _BoundAgentCommands(
+        {row.id: list(row.agent_commands) for row in rows if row.agent_commands is not None},
+        {row.id: _bound_agent_label(row) for row in rows},
+    )
 
 
 def _overlay_bound_agent_commands(
@@ -625,12 +667,23 @@ def _overlay_bound_agent_commands(
     empty list included. This applies the SAME rule so a save-time check
     evaluates exactly the node the run dispatches (FAR-3053 / FAR-3144). Never
     mutates the caller's dict.
+
+    When the mapping carries Agent labels (the save overlay's
+    ``_BoundAgentCommands``), the returned node is tagged with the supplying
+    Agent's label ONLY when the overlay actually SUPPLIED the commands — i.e.
+    the caller did not declare its own ``agent_commands`` (FAR-3203). A plain
+    mapping carries no labels, so a caller that passes one (the REST save, after
+    stripping the labels) gets no tag and keeps the base refusal message.
     """
     if not bound_agent_commands:
         return raw_node
     parsed_agent_id = try_parse_uuid(raw_node.get("agent_id"))
     if parsed_agent_id is not None and parsed_agent_id in bound_agent_commands:
-        return {**raw_node, "agent_commands": bound_agent_commands[parsed_agent_id]}
+        node = {**raw_node, "agent_commands": bound_agent_commands[parsed_agent_id]}
+        labels = getattr(bound_agent_commands, "labels", None)
+        if labels and not raw_node.get("agent_commands"):
+            node[_OVERLAY_AGENT_LABEL_KEY] = labels.get(parsed_agent_id, str(parsed_agent_id))
+        return node
     return raw_node
 
 
@@ -643,13 +696,23 @@ def _check_sandbox_command(node: dict[str, Any], nid: str, result: ValidationRes
     agent_commands + agent_prompt; script mode requires
     script_command; both commands present is an error. The ValueError message
     (which already carries the node id) is surfaced as the issue detail.
+
+    FAR-3203: when ``_overlay_bound_agent_commands`` tagged the node with the
+    label of the Agent whose ``agent_commands`` it injected, the both-commands
+    refusal names that Agent — the conflict is invisible in the author's input,
+    so the Agent row is the only thing they can fix. The base message text is
+    unchanged; the clause is appended only for that one conflict.
     """
     from farna.core.pipeline_engine.sandbox_mode import _validate_sandbox_mode_config
 
     try:
         _validate_sandbox_mode_config(node)
     except ValueError as exc:
-        result.error("SANDBOX_MISSING_COMMAND", str(exc), node_id=nid)
+        message = str(exc)
+        overlay_agent_label = node.get(_OVERLAY_AGENT_LABEL_KEY)
+        if isinstance(overlay_agent_label, str) and node.get("agent_commands") and node.get("script_command"):
+            message = f"{message} (the agent_commands were supplied by Agent '{overlay_agent_label}', not by this node)"
+        result.error("SANDBOX_MISSING_COMMAND", message, node_id=nid)
 
 
 async def validate_sandbox_command_overlay(
@@ -3500,6 +3563,10 @@ class GraphValidator:
         _reserved_env_prefixes = ("FARNA_CONTROL_", "OPENCODE_API_KEY")
 
         _check_sandbox_policy_fields_only_on_sandbox_nodes(graph_json, result)
+        # FAR-3203: this save path keeps the base refusal message, so strip the
+        # loader's Agent labels before the overlay — a plain mapping carries no
+        # label and the overlay therefore tags no supplying Agent here.
+        plain_bound_commands: dict[uuid.UUID, list[str]] | None = dict(bound_agent_commands) if bound_agent_commands else None
         for raw_node in graph_json.get("nodes", []):
             if raw_node.get("node_type") != "sandbox_agent":
                 continue
@@ -3508,7 +3575,7 @@ class GraphValidator:
             # here (only on the save path, where it is supplied) so the checks
             # below see the SAME node the run will dispatch. Never mutates the
             # caller's dict.
-            node = _overlay_bound_agent_commands(raw_node, bound_agent_commands)
+            node = _overlay_bound_agent_commands(raw_node, plain_bound_commands)
             nid = _string_or_default(node.get("id"))
             _check_sandbox_command(node, nid, result)
             _check_sandbox_jinja(node, nid, result)
