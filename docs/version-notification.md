@@ -12,7 +12,11 @@ on. The frontend half is a separate follow-up; this is the browser contract.
   **no HTTP client**, so it makes zero outbound requests.
 - **When enabled, one plain `GET`.** The request carries no instance identifier,
   no version and no body - only the operator-configured feed URL. A customer can
-  point it at an internal mirror.
+  point it at an internal mirror. The request goes through the shared SSRF
+  egress policy, so a feed on a private/internal (RFC1918) range is reachable
+  only when that policy allows it (`SSRF_ALLOW_PRIVATE_RANGES` or an explicit
+  `allow_networks` list); otherwise the failed check is recorded with an
+  actionable error.
 - **Verifies against the pinned trust anchor.** The released manifest is signed
   with ed25519 and verified against the trust anchor baked into
   `farna.launcher.manifest` (`_TRUST_ROWS`). Verification fails **closed**: a
@@ -89,7 +93,7 @@ would not reproduce the signed bytes):
 ```json
 {
   "manifest": "<the exact RELEASE_MANIFEST.json text>",
-  "signature": {"key_id": "modulo-2026-a", "signature": "<128 hex chars>"}
+  "signature": {"key_id": "<signing-key-id>", "signature": "<128 hex chars>"}
 }
 ```
 
@@ -152,9 +156,9 @@ Returns the status payload. A non-http(s) `feed_url` is rejected with `422`.
 ### `POST /api/v1/admin/update-check/run`
 
 Runs one check now (no body), persists the result and returns the status
-payload. When the check is disabled this performs no I/O and returns the
-disabled payload. A tampered/unsigned feed manifest is recorded as a failed
-check (`last_check_result: "failed"`) and never trusted.
+payload. When the check is disabled this performs no outbound/network I/O and
+returns the disabled payload. A tampered/unsigned feed manifest is recorded as a
+failed check (`last_check_result: "failed"`) and never trusted.
 
 ### `POST /api/v1/admin/update-check/import`
 

@@ -459,6 +459,11 @@ def build_release_manifest(
     if latest_version is None:
         body["manifest_version"] = LEGACY_MANIFEST_SCHEMA_VERSION
         return body
+    # A v2 manifest is verified with ``release_date`` and ``notes_url`` required
+    # non-empty (see ``_parse_upgrade_fields``); refuse to emit one this module's
+    # own verifier would reject.
+    _require_build_field("release_date", release_date)
+    _require_build_field("notes_url", notes_url)
     body.update(
         {
             "manifest_version": MANIFEST_SCHEMA_VERSION,
@@ -471,6 +476,12 @@ def build_release_manifest(
         }
     )
     return body
+
+
+def _require_build_field(field: str, value: str) -> None:
+    """Refuse to build a v2 manifest missing a field its verifier requires."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"build_release_manifest: v2 manifest requires a non-empty '{field}' when latest_version is supplied")
 
 
 def sign_release_manifest(manifest: dict[str, Any], *, key_id: str, private_key_hex: str) -> dict[str, str]:

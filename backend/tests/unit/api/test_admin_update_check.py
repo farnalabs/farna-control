@@ -154,6 +154,37 @@ def test_put_config_rejects_a_non_http_feed_url(client: TestClient, monkeypatch:
     assert response.status_code == 422
 
 
+@pytest.mark.parametrize("feed_url", ["https://", "https:///feed.json"])
+def test_put_config_rejects_a_host_less_feed_url(client: TestClient, monkeypatch: pytest.MonkeyPatch, feed_url: str) -> None:
+    _patch_service(monkeypatch, UpdateCheckService(settings=_settings(enabled=False)))
+    store = DictStore()
+    _patch_store(monkeypatch, store)
+
+    response = client.put(
+        "/api/v1/admin/update-check/config",
+        json={"enabled": True, "feed_url": feed_url, "interval_seconds": 3600},
+    )
+
+    assert response.status_code == 422
+    assert "hostname" in response.json()["detail"]
+    assert not store.config_writes
+
+
+def test_put_config_rejects_a_userinfo_feed_url(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_service(monkeypatch, UpdateCheckService(settings=_settings(enabled=False)))
+    store = DictStore()
+    _patch_store(monkeypatch, store)
+
+    response = client.put(
+        "/api/v1/admin/update-check/config",
+        json={"enabled": True, "feed_url": "https://user:pass@mirror.internal.example/feed.json", "interval_seconds": 3600},
+    )
+
+    assert response.status_code == 422
+    assert "userinfo" in response.json()["detail"]
+    assert not store.config_writes
+
+
 def test_import_valid_manifest_returns_status(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(admin_update_check, "get_version", lambda: "0.4.6")
     key = generate_keypair()

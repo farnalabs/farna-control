@@ -78,12 +78,16 @@ class UpdateCheckConfigPayload(BaseModel):
 
 
 def _validate_feed_url(feed_url: str) -> None:
-    """Refuse a non-http(s) feed URL when one is supplied."""
+    """Refuse a non-http(s), host-less, or userinfo feed URL when one is supplied."""
     if not feed_url:
         return
-    scheme = urlsplit(feed_url).scheme.lower()
-    if scheme not in {"http", "https"}:
+    parsed = urlsplit(feed_url)
+    if parsed.scheme.lower() not in {"http", "https"}:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="feed_url must be an http or https URL")
+    if not parsed.hostname:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="feed_url must include a hostname")
+    if parsed.username is not None or parsed.password is not None:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="feed_url must not contain userinfo credentials")
 
 
 @router.get("", responses={500: {"description": "Internal Server Error"}})

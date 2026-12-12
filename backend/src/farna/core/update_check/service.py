@@ -7,7 +7,10 @@ The operator is TOLD, not mutated. This service is the telling:
   instance makes zero outbound requests.
 * When on, it is a plain ``GET`` of the operator-configured feed URL. The
   request carries no instance identifier, no version and no body — only the URL
-  the operator chose (so an internal mirror works verbatim).
+  the operator chose. A feed on a private/internal (RFC1918) mirror is reachable
+  only when the shared SSRF policy allows it (``SSRF_ALLOW_PRIVATE_RANGES`` or an
+  explicit ``allow_networks`` list); otherwise the failed check is recorded with
+  an actionable error rather than an opaque 500.
 * The feed (or an imported file) must carry a manifest signed by the pinned
   ed25519 trust anchor. Verification FAILS CLOSED: a tampered, unsigned or
   wrongly-keyed manifest is rejected rather than trusted for TLS alone.
@@ -164,8 +167,9 @@ class UpdateCheckService:
     async def run_check(self, store: UpdateCheckStore, *, running_version: str) -> UpdateCheckStatus:
         """Run one check (if enabled), persist the result, and return the status.
 
-        A DISABLED check performs no I/O at all: no HTTP client is constructed
-        and no store write happens. This is the default-deny egress path.
+        A DISABLED check performs no outbound/network I/O: no HTTP client is
+        constructed and no store write happens (it still reads the stored config
+        and last result). This is the default-deny egress path.
         """
         config = await self.resolve_config(store)
         if not config.enabled:
@@ -188,7 +192,22 @@ class UpdateCheckService:
         # client is built through the shared pinned-IP egress factory so a
         # resolved hostname cannot be re-resolved at connect time (raw httpx
         # construction is a semgrep-blocked pattern).
-        client = self._http_client_factory() if self._http_client_factory is not None else await pinned_async_client(config.feed_url, timeout=httpx.Timeout(DEFAULT_TIMEOUT_SECONDS))
+        #
+        # Construction is inside the guard: ``pinned_async_client`` performs DNS
+        # resolution and SSRF validation up front and raises ``ValueError`` for
+        # an unresolvable/private/internal/userinfo/malformed URL (and the
+        # pinning layer can raise ``RuntimeError``). Those must be recorded as a
+        # failed check, not escape as an opaque 500 that leaves the admin
+        # surface stale.
+        try:
+            client = self._http_client_factory() if self._http_client_factory is not None else await pinned_async_client(config.feed_url, timeout=httpx.Timeout(DEFAULT_TIMEOUT_SECONDS))
+        except (ValueError, RuntimeError) as exc:
+            return PersistedCheckResult(
+                fetched_at=fetched_at,
+                ok=False,
+                source="feed",
+                error=f"feed client could not be initialised for the configured feed URL: {exc}",
+            )
         try:
             async with client:
                 response = await client.get(config.feed_url)

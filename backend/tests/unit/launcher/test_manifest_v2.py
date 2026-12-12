@@ -138,6 +138,24 @@ def test_build_release_manifest_emits_v2_when_latest_version_supplied() -> None:
     assert body["minimum_upgrade_from"] == "0.4.6"
 
 
+@pytest.mark.parametrize("missing_field", ["release_date", "notes_url"])
+def test_build_release_manifest_requires_v2_fields_when_latest_version_supplied(missing_field: str) -> None:
+    """A v2 manifest this module's own verifier would reject must not be built."""
+    kwargs: dict[str, Any] = {
+        "release": "bundle-v0.4.7",
+        "platform": "linux-amd64",
+        "generated_at": "c" * 40,
+        "components": {"python": "3.12"},
+        "artifacts": [{"name": "bundle.tar.gz", "sha256": "a" * 64, "version": "0.4.7"}],
+        "latest_version": "0.4.7",
+        "release_date": "2026-12-10",
+        "notes_url": "https://example.test/releases",
+    }
+    kwargs[missing_field] = ""
+    with pytest.raises(ValueError, match=missing_field):
+        build_release_manifest(**kwargs)
+
+
 def test_build_release_manifest_emits_v1_without_latest_version() -> None:
     """An older caller that passes no upgrade metadata still builds a v1 manifest."""
     body = build_release_manifest(

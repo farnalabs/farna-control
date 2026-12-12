@@ -13,6 +13,7 @@ from collections.abc import Callable
 import httpx
 import pytest
 
+from farna.core.update_check import service as service_module
 from farna.core.update_check.models import STATUS_DISABLED, STATUS_UNKNOWN, STATUS_UPDATE_AVAILABLE, UpdateCheckConfig
 from farna.core.update_check.service import UpdateCheckService, UpdateCheckVerificationError
 from farna.settings import Settings
@@ -350,6 +351,50 @@ async def test_feed_invalid_json_is_recorded_as_failed() -> None:
     assert status.last_check_result == "failed"
     assert status.last_check_error is not None
     assert "invalid JSON" in status.last_check_error
+
+
+@pytest.mark.asyncio
+async def test_client_construction_error_is_recorded_as_failed() -> None:
+    """A private/unresolvable feed URL raises at client construction (SSRF).
+    That must become a persisted failed check, not an opaque 500."""
+    key = generate_keypair()
+
+    def raising_factory() -> httpx.AsyncClient:
+        raise ValueError("URL targets a private/internal network address: 127.0.0.1")
+
+    store = DictStore(config=UpdateCheckConfig(enabled=True, feed_url="http://127.0.0.1:9/feed.json"))
+    service = UpdateCheckService(settings=_settings(enabled=True), trust_store=trust_store_for(key), http_client_factory=raising_factory)
+
+    status = await service.run_check(store, running_version="0.4.6")
+
+    assert status.state == STATUS_UNKNOWN
+    assert status.last_check_result == "failed"
+    assert status.last_check_error is not None
+    assert "could not be initialised" in status.last_check_error
+    assert store.result_writes[-1].ok is False
+
+
+@pytest.mark.asyncio
+async def test_enabled_without_injected_factory_builds_the_pinned_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no injected factory the real pinned-egress factory is used."""
+    key = generate_keypair()
+    payload = canonical_bytes(v2_manifest_body())
+    signature = sign_bytes(payload, key)
+    transport = httpx.MockTransport(lambda _r: httpx.Response(200, json=_envelope(payload, signature)))
+    captured: list[str] = []
+
+    async def fake_pinned(url: str, **_kwargs: object) -> httpx.AsyncClient:
+        captured.append(url)
+        return httpx.AsyncClient(transport=transport)
+
+    monkeypatch.setattr(service_module, "pinned_async_client", fake_pinned)
+    store = DictStore(config=UpdateCheckConfig(enabled=True, feed_url=_FEED_URL))
+    service = UpdateCheckService(settings=_settings(enabled=True), trust_store=trust_store_for(key))
+
+    status = await service.run_check(store, running_version="0.4.6")
+
+    assert status.state == STATUS_UPDATE_AVAILABLE
+    assert captured == [_FEED_URL]
 
 
 @pytest.mark.parametrize(
