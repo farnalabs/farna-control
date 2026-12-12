@@ -72,10 +72,17 @@ import re
 import stat
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+# cryptography is imported INSIDE the functions that use it (FAR-3179). The
+# bundle's upgrade helper is executed by the installer from the OLD bundle's
+# environment, and this module is in that helper's import chain: a module-scope
+# import made importing ``farna.launcher.upgrade`` require cryptography even for
+# a plain --data-dir dump. Type-only use goes through TYPE_CHECKING (erased at
+# runtime), and the annotations are strings via ``from __future__ import
+# annotations``.
+if TYPE_CHECKING:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 MANIFEST_NAME = "RELEASE_MANIFEST.json"
 SIGNATURE_SUFFIX = ".sig"
@@ -139,6 +146,8 @@ def _load_trust_store() -> dict[str, Ed25519PublicKey]:
     The caller (verify_signature) refuses on an empty store: verification
     must never be shipped with "no key can pass" silently bridged over.
     """
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
     store: dict[str, Ed25519PublicKey] = {}
     for key_id, (_label, public_hex) in _TRUST_ROWS.items():
         store[key_id] = Ed25519PublicKey.from_public_bytes(bytes.fromhex(public_hex))
@@ -222,6 +231,8 @@ def verify_signature(
     touch-checked (see PROVISIONING_NOTE). Tests inject their independent test
     trust store explicitly via ``trust_store=``.
     """
+    from cryptography.exceptions import InvalidSignature
+
     store = trust_store if trust_store is not None else _load_trust_store()
     if not store:
         raise ManifestSecurityError(_NO_PROVISIONED_KEYS_MESSAGE)
@@ -345,6 +356,8 @@ def sign_release_manifest(manifest: dict[str, Any], *, key_id: str, private_key_
     (CI passes the secret). ``key_id`` is recorded verbatim in the .sig —
     the caller MUST NOT emit a key-id the trust stores do not bless.
     """
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
     payload = json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8")
     signer = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(private_key_hex))
     raw_sig = signer.sign(payload)
@@ -353,6 +366,8 @@ def sign_release_manifest(manifest: dict[str, Any], *, key_id: str, private_key_
 
 def sign_release_bytes(payload: bytes, *, key_id: str, private_key_hex: str) -> dict[str, str]:
     """Sign arbitrary bytes (the manifest file's exact bytes) — the .sig writer."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
     signer = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(private_key_hex))
     raw_sig = signer.sign(payload)
     return {"key_id": key_id, "signature": raw_sig.hex()}
