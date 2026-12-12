@@ -156,9 +156,6 @@ from farna.core.pipeline_engine.node_cost import _recover_token_usage_from_raw_o
 from farna.core.pipeline_engine.node_cost import merge_recovered_token_usage as merge_recovered_token_usage  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_cost import recovered_reported_token_usage as recovered_reported_token_usage  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_runner_common import (
-    _SANDBOX_LOG_PATH as _SANDBOX_LOG_PATH,  # noqa: PLC0414 - explicit re-export
-)
-from farna.core.pipeline_engine.node_runner_common import (
     _conformance_ctx_cv as _conformance_ctx_cv,  # noqa: PLC0414 - explicit re-export
 )
 from farna.core.pipeline_engine.node_runner_common import (
@@ -797,6 +794,7 @@ _STREAM_FLUSH_INTERVAL = 1.0  # min seconds between live stdout/stderr chunk pub
 # while the probe's mere SUCCESS — a sandbox-CONNECTION signal, not agent
 # output — feeds only the separate `connection` channel (FAR-1088), so a
 # healthy connection can never mask output silence again.
+_SANDBOX_LOG_PATH = "/home/user/agent.log"
 
 
 def _wrap_sandbox_command_with_log_redirect(wrapped_cmd: str, log_path: str) -> str:

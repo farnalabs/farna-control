@@ -49,13 +49,6 @@ def _refuse_e2b_probe_when_air_gapped(operation: str, sandbox_ref: str | None, p
     air_gap.refuse_e2b_probe_when_air_gapped(operation, sandbox_ref, provider_type)
 
 
-# FAR-97 pipe-buffer fix: the agent command's stdout/stderr are redirected to
-# a log file inside the sandbox so the process can never block on a full stdout
-# pipe (a long session emitting >64KB before completion would otherwise stall on
-# write). The sandbox log path is the redirect target and the drain-probe read.
-_SANDBOX_LOG_PATH = "/home/user/agent.log"
-
-
 def _parse_uuid_opt(value: Any) -> uuid.UUID | None:
     """Parse a UUID (or str) to a UUID, or None when absent/unparseable."""
     if value is None:
