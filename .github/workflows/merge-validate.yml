@@ -414,6 +414,9 @@ jobs:
           echo "Running integration shard ${SHARD}/${TOTAL_SHARDS} with COVERAGE_FILE=${COVERAGE_FILE} (${#SHARD_ARGS[@]} file(s) ignored)"
           MAX_ATTEMPTS=2
           BACKOFF_SECONDS=30
+          # Per-attempt junit XML so a shard that fails then passes on the retry
+          # still leaves measurable evidence of which tests flaked (FAR-3159).
+          mkdir -p "${RUNNER_TEMP}/junit"
           for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
             echo "--- Integration tests attempt ${attempt} of ${MAX_ATTEMPTS} ---"
             # --timeout-method=thread: a syscall-blocked test ignores SIGALRM, so
@@ -423,11 +426,33 @@ jobs:
                  -n 1 --dist loadgroup --timeout=300 --timeout-method=thread \
                  --cov=src/farna --cov-report=xml --cov-fail-under=0 \
                  -v -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings \
+                 --junitxml="${RUNNER_TEMP}/junit/integration-shard-${SHARD}-attempt${attempt}.xml" \
                  "${SHARD_ARGS[@]}"; then
               echo "Integration tests passed on attempt ${attempt}."
               exit 0
             fi
             if [ "$attempt" -lt "$MAX_ATTEMPTS" ]; then
+              # Keep this attempt's XML under a flake- name so the retry cannot
+              # erase the only durable record of which tests failed here.
+              cp -f "${RUNNER_TEMP}/junit/integration-shard-${SHARD}-attempt${attempt}.xml" "${RUNNER_TEMP}/junit/flake-shard-${SHARD}-attempt${attempt}.xml" 2>/dev/null || true
+              # Name the tests that failed on this attempt. Best-effort only:
+              # a missing or unparsable XML must never change the step outcome.
+              python3 - "${RUNNER_TEMP}/junit/integration-shard-${SHARD}-attempt${attempt}.xml" <<'PY' 2>/dev/null || true
+          import sys
+          import xml.etree.ElementTree as ET
+
+          try:
+              root = ET.parse(sys.argv[1]).getroot()
+          except Exception:
+              raise SystemExit(0)
+
+          failed = []
+          for case in root.iter("testcase"):
+              if case.find("failure") is not None or case.find("error") is not None:
+                  failed.append(f"{case.get('classname', '')}::{case.get('name', '')}")
+          for test_id in failed[:20]:
+              print(f"::warning::Integration flake id: {test_id}")
+          PY
               echo "::warning::Integration shard ${SHARD} failed on attempt ${attempt}/${MAX_ATTEMPTS}; retrying in ${BACKOFF_SECONDS}s."
               sleep "$BACKOFF_SECONDS"
             fi
@@ -437,6 +462,22 @@ jobs:
         env:
           DATABASE_URL: "postgresql+asyncpg://farna_control_test:farna_control_test@localhost:5433/farna_control_test"
           TESTCONTAINERS_RYUK_DISABLED: "true"
+      - name: Upload integration junit results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-integration-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/junit/*.xml
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload integration flake evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: integration-flake-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/junit/flake-*.xml
+          if-no-files-found: ignore
+          retention-days: 30
       - name: Stop Redis
         if: always()
         shell: bash
