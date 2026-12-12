@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { nextTick } from 'vue'
+import { nextTick, defineComponent } from 'vue'
 
 const { putMock } = vi.hoisted(() => ({ putMock: vi.fn() }))
 
@@ -22,6 +22,7 @@ vi.mock('../composables/useApi', () => ({
 vi.mock('../lib/api/schema', () => ({}))
 
 import SettingsTriggersView from '../views/SettingsTriggersView.vue'
+import { useTriggerForm } from '../composables/useTriggerForm'
 import { api, getAccessToken } from '../lib/api/client'
 
 const dialogStubs = ['Dialog', 'DialogContent', 'DialogDescription', 'DialogFooter', 'DialogHeader', 'DialogTitle']
@@ -1620,6 +1621,49 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
       snapshot_id: '',
     })
     await flush()
+  })
+
+  // Proves the typed config readers extracted into `useTriggerForm.ts`
+  // (`readConfigString` / `readConfigNumber`): a mis-shaped `config_json` — a
+  // number where a string is expected, a numeric string where a number is
+  // expected, an unparseable interval — is normalised onto the form instead of
+  // passed through raw. Against the pre-change `openEditDialog`
+  // (`(cfg as any).key || default`) these raw values reached the form unchanged
+  // (42, '90', 'not-a-number'); the readers coerce/fall back.
+  it('edit: typed config readers normalise a mis-shaped config_json instead of passing raw values onto the form', () => {
+    // Drive the composable directly through a minimal typed harness. The view
+    // only `defineExpose({ defaultForm })`, so reaching `openEditDialog` via
+    // `wrapper.vm` would need an explicit `any`; the harness returns the real
+    // `useTriggerForm` bindings, so every assertion below is fully typed.
+    const TriggerFormHarness = defineComponent({
+      setup() {
+        return useTriggerForm({ reload: async () => {} })
+      },
+      render: () => null,
+    })
+    const wrapper = mount(TriggerFormHarness)
+
+    wrapper.vm.openEditDialog({
+      id: 'trig-misshapen',
+      pipeline_id: 'p1',
+      name: 'Mis-shaped trigger',
+      trigger_type: 'webhook',
+      active: true,
+      config_json: {
+        url: 42,
+        poll_interval_seconds: '90',
+        scan_interval_seconds: 'not-a-number',
+      },
+    })
+
+    // readConfigString coerces the numeric `url` to '42' (pre-change: 42).
+    expect(wrapper.vm.form.webhook_url).toBe('42')
+    // readConfigNumber coerces the numeric string '90' to the number 90
+    // (pre-change: the string '90').
+    expect(wrapper.vm.form.poll_interval).toBe(90)
+    // readConfigNumber falls back to 60 for an unparseable interval
+    // (pre-change: the string 'not-a-number').
+    expect(wrapper.vm.form.ongoing_scan_interval).toBe(60)
   })
 
   it('create: a thrown API error surfaces the catch-path form error ("Error: {detail}")', async () => {
