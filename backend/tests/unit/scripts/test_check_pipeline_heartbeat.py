@@ -637,6 +637,16 @@ def test_verify_manifest_returns_nothing_when_the_tree_matches(tmp_path: Path) -
         ("25 2 * * *", 24 * 60),
         ("0 6 * * 1", 7 * 24 * 60),
     ],
+    ids=[
+        "every-minute",
+        "every-15-minutes",
+        "hourly",
+        "every-30-minutes-in-hour",
+        "every-6-hours",
+        "every-2-hours",
+        "daily",
+        "weekly",
+    ],
 )
 def test_minimum_interval_minutes_models_the_supported_shapes(cron: str, expected: int) -> None:
     """The shapes the repo uses (and their obvious neighbours) are bounded exactly."""
@@ -663,6 +673,25 @@ def test_minimum_interval_minutes_models_the_supported_shapes(cron: str, expecte
         ("foo 6 * * *", "literal hour with a non-literal minute"),
         ("*/x * * * *", "non-numeric step"),
         ("*/0 * * * *", "non-positive step"),
+    ],
+    ids=[
+        "hour-list",
+        "minute-list",
+        "hour-range",
+        "stepped-time-with-dow",
+        "hourly-with-dow",
+        "stepped-minute-over-stepped-hour",
+        "every-minute-stepped-hour",
+        "day-of-month",
+        "dow-list",
+        "dow-range",
+        "four-fields",
+        "six-fields",
+        "non-star-hour",
+        "non-star-minute",
+        "literal-hour-non-literal-minute",
+        "non-numeric-step",
+        "non-positive-step",
     ],
 )
 def test_minimum_interval_minutes_refuses_shapes_it_cannot_bound(cron: str, why: str) -> None:
