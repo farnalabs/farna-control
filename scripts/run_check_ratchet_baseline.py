@@ -23,6 +23,7 @@ duplicate_test_body_baseline.txt             added entry
 duplicate_validation_predicate_baseline.txt  a new tolerated duplicate pair
 noop_bdd_then_baseline.txt                   added entry
 self_asserting_bdd_baseline.txt              added entry
+ticket_id_comment_baseline.txt               an added (file, ticket) entry
 backend/pyproject.toml [coverage.report]     ``fail_under`` LOWERED
 .github/scripts/coverage-thresholds.sh       any floor LOWERED
 scripts/run_coverage_gate.py                 floor LOWERED, ``TINY_DIFF_THRESHOLD`` RAISED
@@ -1350,6 +1351,13 @@ RATCHETS: tuple[Ratchet, ...] = (
         "self-asserting-bdd",
         f"{_ARCH}/self_asserting_bdd_baseline.txt",
         "self-asserting BDD steps (add = looser)",
+        _parse_line_set,
+        _added_set_loosenings,
+    ),
+    Ratchet(
+        "ticket-id-comments",
+        f"{_ARCH}/ticket_id_comment_baseline.txt",
+        "bracketed ticket-id comment pairs (add = looser)",
         _parse_line_set,
         _added_set_loosenings,
     ),

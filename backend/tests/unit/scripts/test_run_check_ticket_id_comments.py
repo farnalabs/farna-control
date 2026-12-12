@@ -190,6 +190,39 @@ def test_update_baseline_freezes_current_tree(tmp_path, monkeypatch, capsys):
     assert mod.main([]) == 0
 
 
+def test_unparseable_python_tokenization_fails_closed(tmp_path, monkeypatch, capsys):
+    """A file whose tokenizer fails is reported, not silently skipped (FAR-3191)."""
+    _point_at(tmp_path, monkeypatch)
+    _write(tmp_path / "backend/src/pkg/mod.py", 'VALUE = """unterminated\n')
+    _write(tmp_path / "baseline.txt", "")
+
+    assert mod.main([]) == 1
+    err = capsys.readouterr().err
+    assert "cannot tokenize" in err
+    assert "mod.py" in err
+
+
+def test_unparseable_python_parse_fails_closed(tmp_path, monkeypatch, capsys):
+    """A file that tokenizes but will not parse is reported, not skipped (FAR-3191)."""
+    _point_at(tmp_path, monkeypatch)
+    _write(tmp_path / "backend/src/pkg/mod.py", "VALUE = 1 +\n")
+    _write(tmp_path / "baseline.txt", "")
+
+    assert mod.main([]) == 1
+    err = capsys.readouterr().err
+    assert "cannot parse" in err
+    assert "mod.py" in err
+
+
+def test_update_baseline_refuses_unparseable_source(tmp_path, monkeypatch, capsys):
+    """--update-baseline must not write a partial baseline from an unscannable tree."""
+    _point_at(tmp_path, monkeypatch)
+    _write(tmp_path / "backend/src/pkg/mod.py", "VALUE = 1 +\n")
+
+    assert mod.main(["--update-baseline"]) == 1
+    assert "cannot parse" in capsys.readouterr().err
+
+
 def test_parse_baseline_rejects_malformed_entry():
     with pytest.raises(ValueError, match="malformed entry"):
         mod.parse_baseline("not a tab separated line\n", source="baseline.txt")

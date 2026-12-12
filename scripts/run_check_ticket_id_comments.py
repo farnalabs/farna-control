@@ -40,7 +40,7 @@ Usage
     python scripts/run_check_ticket_id_comments.py --update-baseline
 
 Exit 0 clean, 1 a new bracketed ticket id appeared (or the baseline is
-unreadable), 2 a usage error.
+unreadable, or a scanned source file cannot be parsed), 2 a usage error.
 """
 
 from __future__ import annotations
@@ -132,32 +132,47 @@ def _match_tickets(text: str) -> Iterator[str]:
         yield match.group(1)
 
 
-def _python_comment_texts(text: str) -> Iterator[tuple[int, str]]:
+class UnparseableSourceError(Exception):
+    """A scanned Python source file could not be tokenized or parsed.
+
+    Failing closed here is deliberate. A gate that silently skips a file it
+    cannot parse reports a false clean and would miss a NEW ticket id in that
+    file - exactly what happened when a 3.12-only-syntax file was scanned by a
+    3.11 interpreter and its docstrings (and any new ids in them) vanished. The
+    caller collects every such file and fails the run instead of passing.
+    """
+
+
+def _python_comment_texts(text: str, *, source: str) -> Iterator[tuple[int, str]]:
     """Yield ``(lineno, comment_text)`` for each ``#`` comment in Python source.
 
     ``tokenize`` extracts comments precisely, so a ``#`` inside a string literal
-    is never mistaken for a comment and vice versa.
+    is never mistaken for a comment and vice versa. A file that cannot be
+    tokenized raises :class:`UnparseableSourceError` rather than yielding
+    nothing - a silent skip would be a false clean.
     """
     try:
         tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
-    except (tokenize.TokenError, SyntaxError):
-        return
+    except (tokenize.TokenError, SyntaxError) as exc:
+        raise UnparseableSourceError(f"{source}: cannot tokenize Python source ({exc})") from exc
     for token in tokens:
         if token.type == tokenize.COMMENT:
             yield token.start[0], token.string
 
 
-def _python_docstring_spans(text: str) -> list[tuple[int, int]]:
+def _python_docstring_spans(text: str, *, source: str) -> list[tuple[int, int]]:
     """The ``(start_line, end_line)`` span of every docstring in Python source.
 
     A docstring is the first statement of a module, class or function and is a
     bare string constant. Regular string literals are deliberately not returned:
-    a ticket id in an error message or a query is not a comment.
+    a ticket id in an error message or a query is not a comment. A file that
+    cannot be parsed raises :class:`UnparseableSourceError` rather than
+    returning an empty span list - a silent skip would be a false clean.
     """
     try:
         tree = ast.parse(text)
-    except SyntaxError:
-        return []
+    except SyntaxError as exc:
+        raise UnparseableSourceError(f"{source}: cannot parse Python source ({exc})") from exc
     spans: list[tuple[int, int]] = []
     docstring_holders = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
     for node in ast.walk(tree):
@@ -172,11 +187,11 @@ def _python_docstring_spans(text: str) -> list[tuple[int, int]]:
 def _python_occurrences(path: Path, text: str) -> Iterator[Occurrence]:
     """Bracketed ticket ids in Python comments and docstrings."""
     rel = _relpath(path)
-    for lineno, comment in _python_comment_texts(text):
+    for lineno, comment in _python_comment_texts(text, source=rel):
         for ticket in _match_tickets(comment):
             yield Occurrence(rel, lineno, ticket)
     lines = text.splitlines()
-    for start, end in _python_docstring_spans(text):
+    for start, end in _python_docstring_spans(text, source=rel):
         for lineno in range(start, end + 1):
             if 1 <= lineno <= len(lines):
                 for ticket in _match_tickets(lines[lineno - 1]):
@@ -267,10 +282,23 @@ def scan_file(path: Path) -> Iterator[Occurrence]:
 
 
 def collect_occurrences() -> list[Occurrence]:
-    """Every bracketed ticket id in the scanned tree, in file/line order."""
+    """Every bracketed ticket id in the scanned tree, in file/line order.
+
+    A source file that cannot be parsed is collected rather than skipped: a
+    silent skip reports a false clean and would miss a new ticket id in it. If
+    any file fails, every failure is reported together in one
+    :class:`UnparseableSourceError` so the caller can fail the run.
+    """
     occurrences: list[Occurrence] = []
+    failures: list[str] = []
     for path in iter_scan_files():
-        occurrences.extend(scan_file(path))
+        try:
+            occurrences.extend(scan_file(path))
+        except UnparseableSourceError as exc:
+            failures.append(str(exc))
+    if failures:
+        details = "\n  ".join(failures)
+        raise UnparseableSourceError(f"{len(failures)} scanned source file(s) could not be parsed; refusing to report a false clean. Fix the parse error, or run the checker with the interpreter the project targets:\n  {details}")
     return occurrences
 
 
@@ -389,7 +417,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    occurrences = collect_occurrences()
+    try:
+        occurrences = collect_occurrences()
+    except UnparseableSourceError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     if args.update_baseline:
         return _write_baseline(occurrences, args.baseline)
     baseline = _load_baseline(args.baseline)
