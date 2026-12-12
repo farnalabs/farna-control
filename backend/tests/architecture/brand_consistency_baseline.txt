@@ -178,7 +178,7 @@ backend/src/farna/core/pipeline_engine/failure_context.py	2
 backend/src/farna/core/pipeline_engine/git_content.py	3
 backend/src/farna/core/pipeline_engine/idempotency.py	1
 backend/src/farna/core/pipeline_engine/modulo_saver.py	12
-backend/src/farna/core/pipeline_engine/node_markers.py	2
+backend/src/farna/core/pipeline_engine/node_markers.py	1
 backend/src/farna/core/pipeline_engine/node_runner.py	50
 backend/src/farna/core/pipeline_engine/recovery.py	3
 backend/src/farna/core/pipeline_engine/retry_policy.py	2

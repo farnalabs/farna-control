@@ -634,7 +634,7 @@ async def _read_run_raw_output_markers_for_gate(
     (qa M4/M5): the old predicate SELECT + fat all-sides fallback reader (two
     statements, a TOCTOU window vs terminalize, and every blob side fetched on
     the per-node hot path) is replaced by the repo's SINGLE fenced
-    markers-scoped reader :func:`modulo.db.crud.run_node_outputs.read_run_markers_fenced`
+    markers-scoped reader :func:`farna.db.crud.run_node_outputs.read_run_markers_fenced`
     — the fence predicates (id + org + claim_token + ``status='running'``)
     moved INTO that one statement, which reassembles the markers
     (new-table-only since B2c - the legacy fallback leg is removed) and
