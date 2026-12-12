@@ -86,7 +86,6 @@ from farna.launcher import env_contract
 
 __all__ = [
     "DEFAULT_POLL_SECONDS",
-    "DEFAULT_SIGNAL_NUMBER",
     "arm_parent_death_signal_or_exit",
     "parent_death_signal",
     "parent_is_alive",
@@ -98,19 +97,6 @@ __all__ = [
 
 #: ``PR_SET_PDEATHSIG`` prctl option number (Linux ``<sys/prctl.h>``).
 PR_SET_PDEATHSIG = 1
-
-#: The signal used to arm the kernel parent-death guard and to SIGKILL a child's
-#: private process group. It is a module CONSTANT, not ``signal.SIGKILL`` evaluated
-#: in a default argument, because Windows has no ``signal.SIGKILL``: FAR-3115 wrote
-#: ``signal.SIGKILL`` into three default-argument expressions, which Python
-#: evaluates at import, so ``farna.launcher.parent_liveness`` (and every module
-#: importing it — ``farna.api.main``, ``farna.core.saq_worker``,
-#: ``farna.launcher.supervisor``) failed to import on Windows. ``9`` is ``SIGKILL``
-#: on every supported POSIX platform (Linux and macOS). On Windows this value is
-#: NEVER sent: every Windows code path below returns False before it can reach
-#: ``prctl`` or ``killpg`` (see each function's docstring), so no parent-death
-#: protection is claimed where none exists.
-DEFAULT_SIGNAL_NUMBER = 9
 
 _log = logging.getLogger(__name__)
 
