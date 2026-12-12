@@ -126,7 +126,8 @@
            include `claimed` too: otherwise the approve/reject controls unmount
            on the next poll while the gate is still undecided (and a transient
            approve failure can no longer be retried). -->
-      <BaseCard v-if="isHitlActionableStatus(run.status) && pendingReviews.length > 0" padding="lg" class="mb-6">
+      <!-- FAR-631: hold the section open while a decision is in flight so the card can still emit `decided` (its toast survives a slow approve). -->
+      <BaseCard v-if="(isHitlActionableStatus(run.status) || hitlActioning) && pendingReviews.length > 0" padding="lg" class="mb-6">
         <CardHeader heading-level="h2" :title="$t('views.RunDetailView.hitl_review')" />
         <!-- Shared card (FAR-686): the component owns claim token, notes and
              approve/reject actions. The FAR-631 invariant is preserved by
@@ -140,6 +141,7 @@
           :gate="gate"
           @claimed="onHitlClaimed"
           @decided="onHitlDecided"
+          @actioning="hitlActioning = $event"
         />
       </BaseCard>
 
@@ -1212,6 +1214,8 @@ const pipelineRetryPolicy = ref<Record<string, unknown> | null>(null)
 const pipelineDefaultNodeTimeout = ref<number | null>(null)
 const nodeTimeoutOverrides = ref<Record<string, number>>({})
 const pendingReviews = ref<components['schemas']['ReviewResponse'][]>([])
+// FAR-631: true while a HITL decision is in flight; holds the review section open.
+const hitlActioning = ref(false)
 const hitlLoading = ref(false)
 const hitlMessage = ref<{ type: string; text: string } | null>(null)
 const liveOutput = ref<Record<string, string>>({})

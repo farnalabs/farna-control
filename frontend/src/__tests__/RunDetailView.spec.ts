@@ -24,6 +24,8 @@ let mockClaimResult: Record<string, unknown> | null = null
 let mockClaimError: Record<string, unknown> | undefined
 let mockApproveResult: Record<string, unknown> | null = null
 let mockApproveError: Record<string, unknown> | undefined
+let mockApproveDeferred = false
+let mockApproveDeferredResolve: ((value: { data: unknown; error: unknown }) => void) | null = null
 let mockRejectResult: Record<string, unknown> | null = null
 let mockRejectError: Record<string, unknown> | undefined
 let mockEnrichment: { items?: Array<Record<string, unknown>> } | null = null
@@ -2536,6 +2538,8 @@ beforeEach(() => {
   mockClaimError = undefined
   mockApproveResult = null
   mockApproveError = undefined
+  mockApproveDeferred = false
+  mockApproveDeferredResolve = null
   mockRejectResult = null
   mockRejectError = undefined
 })
@@ -2575,6 +2579,11 @@ describe('RunDetailView HITL gates', () => {
         return Promise.resolve({ data: mockClaimResult, error: undefined })
       }
       if (url === '/api/v1/runs/{run_id}/hitl/{review_id}/approve') {
+        if (mockApproveDeferred) {
+          return new Promise((resolve) => {
+            mockApproveDeferredResolve = resolve
+          })
+        }
         if (mockApproveError) return Promise.resolve({ data: null, error: mockApproveError })
         return Promise.resolve({ data: mockApproveResult, error: undefined })
       }
@@ -2680,6 +2689,40 @@ describe('RunDetailView HITL gates', () => {
     // FAR-631: the success message is hoisted outside the per-gate section,
     // so the reviewer sees positive feedback even after the gate section
     // unmounts (previously it rendered inside the emptied v-for and was lost).
+    expect(wrapper.text()).toContain('Gate approved. Pipeline resuming.')
+    expect(wrapper.find('[data-testid="run-detail-hitl-message"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('keeps the HITL section mounted while a decision is in flight so the FAR-631 toast survives a poll (FAR-631)', async () => {
+    // Staging regression: a slow approve (~7 s) let the 3 s run-status poll
+    // flip the run out of the actionable states first. The section unmounted
+    // mid-request, so the card's `decided` emit was lost and the hoisted
+    // success toast never appeared. The actioning signal now holds the section
+    // open until the decision settles.
+    mockPendingGates = [gate()]
+    mockClaimResult = { claim_token: 'ct-123' }
+    mockApproveDeferred = true
+    const wrapper = await mountAwaiting()
+    await wrapper.find('[data-testid="hitl-gate-claim"]').trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    await wrapper.find('[data-testid="hitl-gate-approve"]').trigger('click')
+    await nextTick()
+
+    // The approve request is still in flight; a poll flips the run to a
+    // non-actionable terminal status. The section must stay mounted.
+    const run = (wrapper.vm as unknown as { run: { status: string } }).run
+    run.status = 'complete'
+    await nextTick()
+    expect(wrapper.find('[data-testid="hitl-gate-card"]').exists()).toBe(true)
+
+    // Resolve the approve: the card emits `decided` and the toast is hoisted.
+    mockApproveDeferredResolve?.({ data: { status: 'approved' }, error: undefined })
+    await flushPromises()
+    await nextTick()
+
     expect(wrapper.text()).toContain('Gate approved. Pipeline resuming.')
     expect(wrapper.find('[data-testid="run-detail-hitl-message"]').exists()).toBe(true)
     wrapper.unmount()
