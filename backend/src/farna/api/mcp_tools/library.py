@@ -249,6 +249,38 @@ async def search_documentation(query: str, section: str | None = None) -> dict[s
         return _tool_exception_error("Failed to search documentation", exc, "mcp.search_documentation")
 
 
+def _integration_status_statements(org_id: Any, key_team_id: Any) -> tuple[Any, Any, Any]:
+    """Build the connector/backend/trigger reads for ``get_integration_status``.
+
+    FAR-3176: a team-scoped ``mk_`` key must not learn another team's
+    connector/backend names or status, nor count its triggers - DB
+    ``rls_team_isolation`` keys on the ACCOUNT's memberships, not the key's
+    ``team_id``. Each read therefore takes the explicit key-team clamp the REST
+    list routes apply: ``team_scope_clause`` over the row's owner (the trigger
+    count derives its owner from the pipeline, like
+    ``routes.triggers.list_triggers``, so it joins ``pipelines``). Org-level rows
+    (``owner_team_id IS NULL``) stay visible to every team key, so an org-wide key
+    takes the unclamped reads.
+    """
+    from sqlalchemy import func, select
+
+    from farna.db.models.connector_instance import ConnectorInstance
+    from farna.db.models.model_backend import ModelBackend
+    from farna.db.models.pipeline import Pipeline
+    from farna.db.models.trigger import Trigger
+
+    connector_stmt = select(ConnectorInstance).where(ConnectorInstance.organisation_id == org_id)
+    backend_stmt = select(ModelBackend).where(ModelBackend.organisation_id == org_id)
+    trigger_stmt = select(func.count()).select_from(Trigger).where(Trigger.organisation_id == org_id)
+    if key_team_id is not None:
+        from farna.db.crud.team_scope import team_scope_clause
+
+        connector_stmt = connector_stmt.where(team_scope_clause(ConnectorInstance.owner_team_id, key_team_id))
+        backend_stmt = backend_stmt.where(team_scope_clause(ModelBackend.owner_team_id, key_team_id))
+        trigger_stmt = trigger_stmt.join(Pipeline, Trigger.pipeline_id == Pipeline.id).where(team_scope_clause(Pipeline.owner_team_id, key_team_id))
+    return connector_stmt, backend_stmt, trigger_stmt
+
+
 @mcp.tool(
     description=("Get current health status of all connectors, model backends, and triggers. Returns a Markdown table plus structured JSON fields. For individual connector/model-backend details, see modulo://connectors and modulo://model-backends resources."),
 )
@@ -259,32 +291,9 @@ async def get_integration_status() -> dict[str, Any]:
         # FAR-1976: this tool bypasses the full chokepoint, so it must still
         # enforce the node allowed_tools narrowing leg explicitly.
         _check_node_allowed_tools("get_integration_status")
-        from sqlalchemy import func, select
-
-        from farna.db.models.connector_instance import ConnectorInstance
-        from farna.db.models.model_backend import ModelBackend
-        from farna.db.models.pipeline import Pipeline
-        from farna.db.models.trigger import Trigger
-
         org_id = _ctx_org_id_val()
         key_team_id = _ctx_team_id_val()
-
-        # Team-scoped-key boundary (FAR-3176): mirror the REST list clamps. A
-        # team-scoped credential must not learn another team's connector/backend
-        # names or status, nor count its triggers - DB ``rls_team_isolation``
-        # keys on the ACCOUNT's memberships, not the key's ``team_id``. Org-level
-        # rows (``owner_team_id IS NULL``) stay visible to every team key. The
-        # trigger count derives its owner from the pipeline (as
-        # ``routes.triggers.list_triggers`` does), so it joins ``pipelines``.
-        connector_stmt = select(ConnectorInstance).where(ConnectorInstance.organisation_id == org_id)
-        backend_stmt = select(ModelBackend).where(ModelBackend.organisation_id == org_id)
-        trigger_stmt = select(func.count()).select_from(Trigger).where(Trigger.organisation_id == org_id)
-        if key_team_id is not None:
-            from farna.db.crud.team_scope import team_scope_clause
-
-            connector_stmt = connector_stmt.where(team_scope_clause(ConnectorInstance.owner_team_id, key_team_id))
-            backend_stmt = backend_stmt.where(team_scope_clause(ModelBackend.owner_team_id, key_team_id))
-            trigger_stmt = trigger_stmt.join(Pipeline, Trigger.pipeline_id == Pipeline.id).where(team_scope_clause(Pipeline.owner_team_id, key_team_id))
+        connector_stmt, backend_stmt, trigger_stmt = _integration_status_statements(org_id, key_team_id)
 
         async with _session(org_id) as s:
             connector_rows = (await s.execute(connector_stmt)).scalars().all()
