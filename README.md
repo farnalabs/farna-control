@@ -63,8 +63,8 @@ documentation and tests before relying on a capability.
 ## Core concepts
 
 **Pipelines.** Farna Control is a visual, composable pipeline of atomic AI
-agents, agent, manual, and approval (human-in-the-loop gate) nodes, with
-conditional routing and parallel fan-out, that automates work between your
+agents: agent, manual, and approval (human-in-the-loop gate) nodes, with
+conditional routing and parallel fan-out. It automates work between your
 existing tools. Runs are executed, evaluated, and audited.
 
 **Bring your own agent runtime.** Agents run in an agentic sandbox platform of
