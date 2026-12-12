@@ -1015,20 +1015,29 @@ class TestSqlstateExtraction:
         B1 removed node_runner's module-local ``_MARKER_TXN_ABORTING_SQLSTATES``
         alias: the read sites consume the imported shared constant directly
         (the B1 SQLSTATE consolidation), and crud.run keeps only its
-        delegation alias."""
+        delegation alias. FAR-3163 extracted the delivery markers (including the
+        ``raw_output_marker_persist_uncommitted`` log leg) out of node_runner
+        into node_markers, so that string now lives in the module that owns the
+        write path and must not be forked back into node_runner."""
         import inspect
 
-        from farna.core.pipeline_engine import node_runner
+        from farna.core.pipeline_engine import node_markers, node_runner
         from farna.db.crud.run import _DUAL_WRITE_RETRYABLE_SQLSTATES
         from farna.db.sqlstates import DUAL_WRITE_RETRYABLE_SQLSTATES
 
-        source = inspect.getsource(node_runner)
+        runner_source = inspect.getsource(node_runner)
+        markers_source = inspect.getsource(node_markers)
         # B2b: the last MARKER_TXN_ABORTING_SQLSTATES consumer died with
         # the legacy marker leg (the uncommitted claim no longer
         # classifies failure shapes) - the vocabulary stays in the shared
         # SQLSTATE leaf only.
-        assert "MARKER_TXN_ABORTING_SQLSTATES" not in source
-        assert "raw_output_marker_persist_uncommitted" in source
+        assert "MARKER_TXN_ABORTING_SQLSTATES" not in runner_source
+        # FAR-3163: the marker WRITE path (and its persist sentinel) now lives
+        # in node_markers - present there (node_runner consumes it through the
+        # shared module rather than forking its own copy), and NOT forked back
+        # into node_runner.
+        assert "raw_output_marker_persist_uncommitted" in markers_source
+        assert "raw_output_marker_persist_uncommitted" not in runner_source
         assert _DUAL_WRITE_RETRYABLE_SQLSTATES is DUAL_WRITE_RETRYABLE_SQLSTATES
 
     def test_marker_abort_vocabulary_matches_the_shared_copy(self) -> None:
