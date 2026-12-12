@@ -328,7 +328,7 @@
         <div class="flex flex-wrap items-center gap-2">
           <Button
             variant="secondary"
-            :disabled="exportingEvidencePack"
+            :disabled="evidenceExportBusy"
             data-testid="run-detail-export-evidence-pack"
             class="gap-2 whitespace-nowrap"
             @click="exportEvidencePack"
@@ -339,7 +339,7 @@
           </Button>
           <Button
             variant="ghost"
-            :disabled="downloadingVerificationKey"
+            :disabled="evidenceExportBusy"
             data-testid="run-detail-download-verification-key"
             class="gap-2 whitespace-nowrap"
             @click="downloadVerificationKey"
@@ -350,17 +350,31 @@
           </Button>
         </div>
         <p class="mt-2 text-xs text-muted-foreground">{{ $t('views.RunDetailView.export_evidence_hint') }}</p>
-        <Notice
-          v-if="evidenceExportMessage"
-          :variant="evidenceExportMessage.variant"
-          :live="evidenceExportMessage.variant === 'danger' ? 'assertive' : 'polite'"
-          :icon="false"
-          padding="sm"
-          class="mt-2 text-sm"
+        <!--
+          FAR-3213: two PERSISTENT live regions. Each mounts with this block on
+          page load and stays empty; only its text changes after an action. A
+          region that enters the DOM in the same mutation as its own text is
+          silently missed by assistive tech (WCAG 4.1.3), so neither may be
+          gated on the message being present.
+
+          `empty:sr-only` is load-bearing: while empty the region stays EXPOSED
+          to assistive tech but OUT OF FLOW (no phantom gap). `empty:hidden`
+          would compile to display:none and drop it from the accessibility
+          tree, reinstating the exact bug. Success/progress is polite; errors
+          are assertive.
+        -->
+        <p
+          role="status"
+          aria-live="polite"
           data-testid="run-detail-evidence-export-message"
-        >
-          {{ evidenceExportMessage.text }}
-        </Notice>
+          class="empty:sr-only mt-2 text-sm text-success-text"
+        >{{ evidenceExportStatus }}</p>
+        <p
+          role="alert"
+          aria-live="assertive"
+          data-testid="run-detail-evidence-export-error"
+          class="empty:sr-only mt-2 text-sm text-destructive"
+        >{{ evidenceExportError }}</p>
       </div>
 
       <!-- Analyze with the Assistant: root-cause analysis handoff for failed runs (FAR-1235) -->
@@ -1248,9 +1262,15 @@ const rerunning = ref(false)
 const rerunError = ref<string | null>(null)
 const rerunConfirming = ref(false)
 // FAR-3213: signed-evidence-pack export state (admin only, Community tier).
+// Two SEPARATE persistent regions rather than one message object: a success /
+// progress region (polite) and an error region (assertive), both mounted from
+// page load so their text change is announced (WCAG 4.1.3).
 const exportingEvidencePack = ref(false)
 const downloadingVerificationKey = ref(false)
-const evidenceExportMessage = ref<{ variant: 'success' | 'danger'; text: string } | null>(null)
+const evidenceExportStatus = ref('')
+const evidenceExportError = ref('')
+// One operation at a time: either an export or a key download is in flight.
+const evidenceExportBusy = computed(() => exportingEvidencePack.value || downloadingVerificationKey.value)
 const pipelineIdempotent = ref<boolean | null>(null)
 // FAR-2072: worst-case ceiling metadata. The retry policy is pipeline-level and
 // the per-node timeout overrides live in the snapshot the run executed, so both
@@ -2070,30 +2090,56 @@ function downloadTextFile(content: string, filename: string, mime: string) {
 // FAR-3213: export THIS run's signed, offline-verifiable evidence pack. Admin
 // only (audit.manage) and Community tier. The pack carries the run's recorded
 // events as-is - it is NOT evidence-redacted.
+//
+// A 503 from the pack route covers TWO causes: a signing-key problem AND a
+// database outage. The route's marker substrings ("signing key", "evidence
+// signing", "could not sign") distinguish them, so a database outage is not
+// misreported as a missing signing key.
+const EVIDENCE_SIGNING_MARKERS = ['signing key', 'evidence signing', 'could not sign']
+
+function evidenceErrorDetailText(error: unknown): string {
+  if (!error || typeof error !== 'object') return ''
+  const detail = (error as { detail?: unknown }).detail
+  if (typeof detail === 'string') return detail
+  if (detail && typeof detail === 'object') {
+    const inner = (detail as { detail?: unknown }).detail
+    if (typeof inner === 'string') return inner
+  }
+  return ''
+}
+
+function isEvidenceSigningFailure(error: unknown): boolean {
+  const lowered = evidenceErrorDetailText(error).toLowerCase()
+  return EVIDENCE_SIGNING_MARKERS.some((marker) => lowered.includes(marker))
+}
+
 async function exportEvidencePack() {
   const runId = route.params.id as string
-  if (!runId || exportingEvidencePack.value) return
+  if (!runId || evidenceExportBusy.value) return
   exportingEvidencePack.value = true
-  evidenceExportMessage.value = null
+  evidenceExportStatus.value = ''
+  evidenceExportError.value = ''
   try {
     const res = await api.GET('/api/v1/admin/audit/evidence-pack', {
       params: { query: { run_id: runId } },
     })
     if (res.error || !res.data) {
       const status = res.response?.status
-      if (status === 503) {
-        evidenceExportMessage.value = { variant: 'danger', text: t('views.RunDetailView.export_evidence_no_signing_key') }
-      } else if (status === 404) {
-        evidenceExportMessage.value = { variant: 'danger', text: t('views.RunDetailView.export_evidence_run_not_found') }
+      if (status === 404) {
+        evidenceExportError.value = t('views.RunDetailView.export_evidence_run_not_found')
+      } else if (status === 503) {
+        evidenceExportError.value = isEvidenceSigningFailure(res.error)
+          ? t('views.RunDetailView.export_evidence_no_signing_key')
+          : t('views.RunDetailView.export_evidence_unavailable')
       } else {
-        evidenceExportMessage.value = { variant: 'danger', text: t('views.RunDetailView.export_evidence_failed') }
+        evidenceExportError.value = t('views.RunDetailView.export_evidence_failed')
       }
       return
     }
     downloadTextFile(JSON.stringify(res.data, null, 2), 'pack.json', 'application/json')
-    evidenceExportMessage.value = { variant: 'success', text: t('views.RunDetailView.export_evidence_downloaded') }
+    evidenceExportStatus.value = t('views.RunDetailView.export_evidence_downloaded')
   } catch {
-    evidenceExportMessage.value = { variant: 'danger', text: t('views.RunDetailView.export_evidence_failed') }
+    evidenceExportError.value = t('views.RunDetailView.export_evidence_failed')
   } finally {
     exportingEvidencePack.value = false
   }
@@ -2103,23 +2149,24 @@ async function exportEvidencePack() {
 // not a secret) so an auditor can verify the pack offline. A 404 means this
 // instance has no evidence signing key configured.
 async function downloadVerificationKey() {
-  if (downloadingVerificationKey.value) return
+  if (evidenceExportBusy.value) return
   downloadingVerificationKey.value = true
-  evidenceExportMessage.value = null
+  evidenceExportStatus.value = ''
+  evidenceExportError.value = ''
   try {
     const res = await api.GET('/api/v1/admin/audit/verification-key')
     if (res.error || !res.data) {
       if (res.response?.status === 404) {
-        evidenceExportMessage.value = { variant: 'danger', text: t('views.RunDetailView.export_key_no_signing_key') }
+        evidenceExportError.value = t('views.RunDetailView.export_key_no_signing_key')
       } else {
-        evidenceExportMessage.value = { variant: 'danger', text: t('views.RunDetailView.export_key_failed') }
+        evidenceExportError.value = t('views.RunDetailView.export_key_failed')
       }
       return
     }
     downloadTextFile(res.data.public_key_pem, 'verification-key.pem', 'text/plain;charset=utf-8')
-    evidenceExportMessage.value = { variant: 'success', text: t('views.RunDetailView.export_key_downloaded') }
+    evidenceExportStatus.value = t('views.RunDetailView.export_key_downloaded')
   } catch {
-    evidenceExportMessage.value = { variant: 'danger', text: t('views.RunDetailView.export_key_failed') }
+    evidenceExportError.value = t('views.RunDetailView.export_key_failed')
   } finally {
     downloadingVerificationKey.value = false
   }

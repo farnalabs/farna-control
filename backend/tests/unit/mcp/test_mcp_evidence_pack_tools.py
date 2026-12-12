@@ -13,6 +13,8 @@ needed; the route handlers themselves are covered by
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -20,10 +22,18 @@ from sqlalchemy.exc import InvalidRequestError, ProgrammingError, SQLAlchemyErro
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from farna.api.mcp_tools.admin import export_evidence_pack, get_verification_key
+from farna.core.audit_logger import compute_event_hash
+from farna.core.crypto import generate_keypair
+from farna.core.evidence_pack import verify_evidence_pack
+from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
 from farna.core.mcp.scope_validator import TOOL_SCOPE_REQUIREMENTS
 from tests.unit.mcp.helpers import ORG_ID, USER_ID, AuthContext
 
 _RUN_ID = "00000000-0000-0000-0000-0000000000c1"
+
+#: The signed run/delivery record the route stubs in, so the pack carries a real
+#: extra file that the offline verifier checks.
+_RUN_RECORD_BYTES = b'{"record_version":"1","run_id":"00000000-0000-0000-0000-0000000000c1","status":"complete"}\n'
 
 _PACK: dict[str, Any] = {
     "pack_version": "1",
@@ -142,6 +152,35 @@ class TestExportEvidencePack(_AdminContext):
             result = await export_evidence_pack(run_id=_RUN_ID)
 
         assert result["error"] == "database_unavailable"
+
+    @patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True))
+    async def test_could_not_sign_manifest_503_is_reported_as_signing(self) -> None:
+        """A signing FAILURE names the act, not the key, and is still signing.
+
+        ``EvidenceSigningError`` renders ``"could not sign the evidence manifest: ..."``
+        when the key exists but signing throws; without this marker that 503 was
+        misreported as ``database_unavailable``.
+        """
+        exc = StarletteHTTPException(status_code=503, detail="could not sign the evidence manifest: bad key material")
+        with _route_patch("farna.api.routes.audit.evidence_pack_endpoint", side_effect=exc):
+            result = await export_evidence_pack(run_id=_RUN_ID)
+
+        assert result["error"] == "evidence_signing_not_configured"
+        assert result["status"] == 503
+
+    @patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True))
+    async def test_dict_detail_on_404_maps_to_not_found_without_raising(self) -> None:
+        """A non-503 route refusal with a DICT detail still maps cleanly.
+
+        The route answers some refusals with a structured ``detail``; the
+        payload builder must not assume a string and must not raise.
+        """
+        exc = StarletteHTTPException(status_code=404, detail={"error": "some_route_code"})
+        with _route_patch("farna.api.routes.audit.evidence_pack_endpoint", side_effect=exc):
+            result = await export_evidence_pack(run_id=_RUN_ID)
+
+        assert result["error"] == "not_found"
+        assert result["status"] == 404
 
     @patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True))
     async def test_bad_run_id_maps_to_validation_failed(self) -> None:
@@ -322,3 +361,93 @@ class TestGetVerificationKeyPermission(_OperatorContext):
 
         assert result["error"] == "insufficient_scope"
         route.assert_not_awaited()
+
+
+def _linked_run_events(event_types: list[str]) -> list[dict[str, Any]]:
+    """A correctly hash-linked run-scoped event stream for real verification."""
+    events: list[dict[str, Any]] = []
+    previous: str | None = None
+    for index, event_type in enumerate(event_types, start=1):
+        event_id = f"evt-{index:03d}"
+        created_at = f"2026-01-01T00:00:{index:02d}+00:00"
+        payload: dict[str, Any] = {"seq": index}
+        previous_hash = previous
+        previous = compute_event_hash(
+            event_type,
+            None,
+            "run",
+            _RUN_ID,
+            payload,
+            None,
+            previous_hash,
+            event_id,
+            str(ORG_ID),
+            created_at,
+        )
+        events.append(
+            {
+                "id": event_id,
+                "event_type": event_type,
+                "actor_user_id": None,
+                "resource_type": "run",
+                "resource_id": _RUN_ID,
+                "payload_json": payload,
+                "request_id": None,
+                "previous_hash": previous_hash,
+                "created_at": created_at,
+            }
+        )
+    return events
+
+
+async def _stream(events: list[dict[str, Any]]) -> AsyncIterator[dict[str, Any]]:
+    for event in events:
+        yield event
+
+
+def _settings_namespace(key_pem: str) -> SimpleNamespace:
+    return SimpleNamespace(evidence_signing_key=key_pem, evidence_exporter_identity="mcp-test")
+
+
+class TestExportEvidencePackEndToEnd(_AdminContext):
+    """The ticket's VALID acceptance: export via MCP, then verify offline.
+
+    Nothing here is mocked at the pack level: the MCP tool drives the REAL route
+    handler, which streams a hash-linked run-scoped chain, builds and SIGNS the
+    pack. The pack is then verified with :func:`verify_evidence_pack` — the same
+    verifier the ``farna-control evidence verify`` CLI uses — so this is the
+    artefact-level proof that an MCP-exported pack verifies VALID offline.
+    """
+
+    async def test_pack_exported_through_mcp_verifies_offline(self) -> None:
+        private_pem, public_pem = generate_keypair()
+        namespace = _settings_namespace(private_pem)
+        events = _linked_run_events(["event.a", "run.completed"])
+
+        with (
+            patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True)),
+            patch("farna.api.mcp_server.get_settings", return_value=namespace),
+            patch("farna.api.routes.audit._audit_session_factory", return_value=MagicMock()),
+            patch(
+                "farna.api.routes.audit._build_run_record_extra_files",
+                new=AsyncMock(return_value={RUN_RECORD_FILE: _RUN_RECORD_BYTES}),
+            ),
+            patch("farna.api.routes.audit.stream_export_chain", side_effect=lambda **_: _stream(events)),
+            patch("farna.core.evidence_pack.signing.get_settings", lambda: namespace),
+            patch("farna.core.evidence_pack.build.get_settings", lambda: namespace),
+        ):
+            pack = await export_evidence_pack(run_id=_RUN_ID)
+
+            assert "error" not in pack
+            assert pack["manifest"]["run_ids"] == [_RUN_ID]
+            assert pack["manifest"]["organisation_id"] == str(ORG_ID)
+
+            # Publish the key through the SAME MCP surface, exactly as an
+            # auditor would fetch it before verifying offline.
+            with patch("farna.api.routes.audit.configured_public_key_pem", return_value=public_pem):
+                key = await get_verification_key()
+
+        assert key["public_key_pem"] == public_pem
+        result = verify_evidence_pack(pack, public_key_pem=key["public_key_pem"])
+        assert result.valid is True
+        assert not result.errors

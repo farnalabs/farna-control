@@ -82,9 +82,12 @@ test.describe('Run detail evidence-pack export (FAR-3213)', { tag: '@regression'
 
   test('an admin downloads the pack as pack.json and the key as verification-key.pem', { tag: '@regression' }, async ({ page, env }) => {
     await loginAsAdmin(page, env)
-    await page.route('**/api/v1/admin/audit/evidence-pack*', (route) =>
-      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(PACK) }),
-    )
+    let packRequestUrl = ''
+    await page.route('**/api/v1/admin/audit/evidence-pack*', (route) => {
+      // Capture the request URL so the test cannot pass if the view omits the run id.
+      packRequestUrl = route.request().url()
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(PACK) })
+    })
     await page.route('**/api/v1/admin/audit/verification-key*', (route) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(KEY) }),
     )
@@ -99,7 +102,9 @@ test.describe('Run detail evidence-pack export (FAR-3213)', { tag: '@regression'
     const packBody = JSON.parse(await readFile(packPath as string, 'utf-8'))
     expect(packBody.pack_version).toBe('1')
     expect(packBody.manifest.run_ids).toStrictEqual([RUN_ID])
+    expect(packRequestUrl).toContain(`run_id=${RUN_ID}`)
     await expect(page.getByTestId('run-detail-evidence-export-message')).toContainText('Evidence pack downloaded', { timeout: 30_000 })
+    await expect(page.getByTestId('run-detail-evidence-export-error')).toHaveText('')
 
     const keyDownload = page.waitForEvent('download')
     await page.getByTestId('run-detail-download-verification-key').click()
@@ -118,7 +123,8 @@ test.describe('Run detail evidence-pack export (FAR-3213)', { tag: '@regression'
     await openRunDetail(page)
 
     await page.getByTestId('run-detail-export-evidence-pack').click()
-    await expect(page.getByTestId('run-detail-evidence-export-message')).toContainText('no evidence signing key configured', { timeout: 30_000 })
+    await expect(page.getByTestId('run-detail-evidence-export-error')).toContainText('no evidence signing key configured', { timeout: 30_000 })
+    await expect(page.getByTestId('run-detail-evidence-export-message')).toHaveText('')
   })
 
   test('a non-admin role sees neither export control', { tag: '@regression' }, async ({ page, env }) => {

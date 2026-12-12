@@ -453,7 +453,9 @@ async def get_audit_log(
 #: Substrings that identify the evidence-pack route's 503 signing-key refusal
 #: (``EvidenceSigningError``). The same 503 status also covers a database
 #: outage, so the two must be told apart to give the caller a branchable code.
-_EVIDENCE_SIGNING_MARKERS = ("signing key", "evidence signing")
+#: "could not sign" catches the manifest-signing failure text, which names the
+#: act of signing rather than the key.
+_EVIDENCE_SIGNING_MARKERS = ("signing key", "evidence signing", "could not sign")
 
 
 def _evidence_signing_detail(detail: Any) -> str | None:

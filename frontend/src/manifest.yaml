@@ -5981,6 +5981,9 @@ elements:
       - testid: run-detail-evidence-export-message
         type: element
         dynamic_testid: false
+      - testid: run-detail-evidence-export-error
+        type: element
+        dynamic_testid: false
       - testid: run-detail-queue-banner
         type: element
         dynamic_testid: false

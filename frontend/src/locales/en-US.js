@@ -3098,6 +3098,7 @@ export default {
       "export_evidence_no_signing_key": "This instance has no evidence signing key configured, so it cannot produce a signed evidence pack.",
       "export_evidence_run_not_found": "This run was not found in your organisation, so its evidence pack could not be exported.",
       "export_evidence_failed": "Failed to export the evidence pack. Please try again.",
+      "export_evidence_unavailable": "The evidence export is temporarily unavailable. Please try again.",
       "export_key": "Download verification key",
       "export_key_downloading": "Downloading...",
       "export_key_downloaded": "Verification key downloaded as verification-key.pem.",

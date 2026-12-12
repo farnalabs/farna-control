@@ -139,11 +139,12 @@ trust-anchor caveat) are documented in
       <!-- behaviour: license-03 | tests: backend/tests/bdd/features/licensing/license_management.feature -->
 - [x] Non-admins are denied license management (403) (`license_management.feature`)
       <!-- behaviour: license-04 | tests: backend/tests/bdd/features/licensing/license_management.feature -->
-- [x] Team gating: without a Team license, SSO providers, `/api/v1/teams`, the audit read
-      surfaces (browse, verify, export, scan and evidence-pack) and admin spend limits all
+- [x] Team gating: without a Team license, SSO providers, `/api/v1/teams`, the multi-run
+      audit read estate (browse, verify, export, scan) and admin spend limits all
       return 402 naming the gated feature; they pass (200) with a valid license; expiry
       degrades those surfaces back to community; community features stay accessible without
-      a license (`team_gates.feature`)
+      a license. The single-run evidence pack and its verification key are Community
+      (admin-only via `audit.manage`, never 402) (`team_gates.feature`)
       <!-- behaviour: license-05 | tests: backend/tests/bdd/features/licensing/team_gates.feature -->
 - [x] Feature-flag inspection returns the `license` object plus the active `flags` array,
       supports per-flag detail and override toggles, and 404s unknown flags

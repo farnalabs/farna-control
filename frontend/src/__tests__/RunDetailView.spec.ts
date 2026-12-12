@@ -4315,6 +4315,53 @@ describe('evidence-pack export (FAR-3213)', () => {
       wrapper.unmount()
     })
 
+    it('mounts both live regions empty on first render (WCAG 4.1.3)', async () => {
+      // Both regions must already be in the DOM before any action, otherwise a
+      // text change would never be announced. The polite region carries the
+      // status role; the error region is an assertive alert.
+      const wrapper = await mountForRole('admin')
+
+      const status = wrapper.find('[data-testid="run-detail-evidence-export-message"]')
+      const error = wrapper.find('[data-testid="run-detail-evidence-export-error"]')
+      expect(status.exists()).toBe(true)
+      expect(error.exists()).toBe(true)
+      expect(status.text()).toBe('')
+      expect(error.text()).toBe('')
+
+      expect(status.attributes('role')).toBe('status')
+      expect(status.attributes('aria-live')).toBe('polite')
+      expect(error.attributes('role')).toBe('alert')
+      expect(error.attributes('aria-live')).toBe('assertive')
+      wrapper.unmount()
+    })
+
+    it('disables both controls while either operation is in flight', async () => {
+      const wrapper = await mountForRole('admin')
+      let resolvePack: (value: unknown) => void = () => {}
+      const deferred = new Promise((resolve) => {
+        resolvePack = resolve
+      })
+      const getMock = api.GET as unknown as { mockImplementation: (fn: unknown) => void }
+      getMock.mockImplementation((url: string) => {
+        if (url === '/api/v1/admin/audit/evidence-pack') return deferred
+        return Promise.resolve({ data: null, error: undefined })
+      })
+
+      await wrapper.find('[data-testid="run-detail-export-evidence-pack"]').trigger('click')
+      await nextTick()
+
+      const exportBtn = () => wrapper.find('[data-testid="run-detail-export-evidence-pack"]')
+      const keyBtn = () => wrapper.find('[data-testid="run-detail-download-verification-key"]')
+      expect(exportBtn().attributes('disabled')).toBeDefined()
+      expect(keyBtn().attributes('disabled')).toBeDefined()
+
+      resolvePack({ data: PACK, error: undefined })
+      await flushPromises()
+      expect(exportBtn().attributes('disabled')).toBeUndefined()
+      expect(keyBtn().attributes('disabled')).toBeUndefined()
+      wrapper.unmount()
+    })
+
     it('exports the run pack as pack.json with the run id', async () => {
       mockEvidencePackResponse = { data: PACK, error: undefined }
       const wrapper = await mountForRole('admin')
@@ -4336,6 +4383,7 @@ describe('evidence-pack export (FAR-3213)', () => {
       expect(parsed.pack_version).toBe('1')
       expect(parsed.manifest.run_ids).toStrictEqual(['test-run-id'])
       expect(wrapper.find('[data-testid="run-detail-evidence-export-message"]').text()).toContain('Evidence pack downloaded')
+      expect(wrapper.find('[data-testid="run-detail-evidence-export-error"]').text()).toBe('')
       wrapper.unmount()
     })
 
@@ -4351,19 +4399,42 @@ describe('evidence-pack export (FAR-3213)', () => {
       const blob = createObjectURLSpy.mock.calls[0][0] as Blob
       expect(await blob.text()).toBe(KEY.public_key_pem)
       expect(wrapper.find('[data-testid="run-detail-evidence-export-message"]').text()).toContain('Verification key downloaded')
+      expect(wrapper.find('[data-testid="run-detail-evidence-export-error"]').text()).toBe('')
       wrapper.unmount()
     })
 
-    it('shows the no-signing-key message when the export answers 503', async () => {
-      mockEvidencePackResponse = { data: null, error: { detail: 'no key' }, response: { status: 503 } }
+    it('shows the no-signing-key message when the export answers a signing 503', async () => {
+      mockEvidencePackResponse = {
+        data: null,
+        error: { detail: 'No evidence signing key configured — set FARNA_CONTROL_EVIDENCE_SIGNING_KEY.' },
+        response: { status: 503 },
+      }
       const wrapper = await mountForRole('admin')
 
       await wrapper.find('[data-testid="run-detail-export-evidence-pack"]').trigger('click')
       await flushPromises()
 
-      const message = wrapper.find('[data-testid="run-detail-evidence-export-message"]')
+      const message = wrapper.find('[data-testid="run-detail-evidence-export-error"]')
       expect(message.text()).toContain('no evidence signing key configured')
+      expect(wrapper.find('[data-testid="run-detail-evidence-export-message"]').text()).toBe('')
       expect(createObjectURLSpy).not.toHaveBeenCalled()
+      wrapper.unmount()
+    })
+
+    it('shows the unavailable message when the export answers a database 503', async () => {
+      mockEvidencePackResponse = {
+        data: null,
+        error: { detail: 'Database connection failed. Please try again.' },
+        response: { status: 503 },
+      }
+      const wrapper = await mountForRole('admin')
+
+      await wrapper.find('[data-testid="run-detail-export-evidence-pack"]').trigger('click')
+      await flushPromises()
+
+      const message = wrapper.find('[data-testid="run-detail-evidence-export-error"]')
+      expect(message.text()).toContain('temporarily unavailable')
+      expect(message.text()).not.toContain('signing key')
       wrapper.unmount()
     })
 
@@ -4374,7 +4445,7 @@ describe('evidence-pack export (FAR-3213)', () => {
       await wrapper.find('[data-testid="run-detail-export-evidence-pack"]').trigger('click')
       await flushPromises()
 
-      expect(wrapper.find('[data-testid="run-detail-evidence-export-message"]').text()).toContain('was not found in your organisation')
+      expect(wrapper.find('[data-testid="run-detail-evidence-export-error"]').text()).toContain('was not found in your organisation')
       wrapper.unmount()
     })
 
@@ -4385,7 +4456,7 @@ describe('evidence-pack export (FAR-3213)', () => {
       await wrapper.find('[data-testid="run-detail-download-verification-key"]').trigger('click')
       await flushPromises()
 
-      const message = wrapper.find('[data-testid="run-detail-evidence-export-message"]')
+      const message = wrapper.find('[data-testid="run-detail-evidence-export-error"]')
       expect(message.text()).toContain('no evidence signing key configured')
       expect(createObjectURLSpy).not.toHaveBeenCalled()
       wrapper.unmount()
