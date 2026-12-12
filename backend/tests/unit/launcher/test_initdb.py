@@ -8,6 +8,7 @@ via a subprocess + the FARNA_CONTROL_TEST_PAUSE_AT seam (no timing-based kills).
 """
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -30,6 +31,7 @@ from farna.launcher.initdb import (
     postgres_server_argv,
     validate_target_dir,
 )
+from farna.launcher.platform import is_windows
 from tests.unit.launcher.test_launcher_shared import bypass_platform_seams
 
 
@@ -120,6 +122,41 @@ def test_initdb_argv_uses_windows_locale_and_executable_seam(monkeypatch: pytest
     assert argv[argv.index("--locale") + 1] == "C"
     assert "-L" not in argv
     assert argv[0].endswith("initdb.exe")
+
+
+def test_initdb_argv_windows_pins_the_exact_argv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-2346: the Windows argv is pinned exactly (binary, locale, encoding)."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    bin_dir = tmp_path / "pg" / "bin"
+    tmp_pgdata = tmp_path / "tmp"
+    pwfile = tmp_path / "pw"
+
+    argv = initdb_argv(tmp_pgdata, bin_dir, BOOTSTRAP_USERNAME, pwfile)
+
+    assert argv == [
+        str(bin_dir / "initdb.exe"),
+        "--pgdata",
+        str(tmp_pgdata),
+        "--username",
+        BOOTSTRAP_USERNAME,
+        "--locale",
+        "C",
+        "--auth=scram-sha-256",
+        "--pwfile",
+        str(pwfile),
+        "--encoding",
+        "UTF8",
+    ]
+
+
+def test_initdb_argv_posix_has_no_encoding_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The POSIX argv is unchanged: C.UTF-8 already selects UTF8."""
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    argv = initdb_argv(tmp_path / "tmp", tmp_path / "bin", BOOTSTRAP_USERNAME, tmp_path / "pw")
+
+    assert "--encoding" not in argv
+    assert argv[argv.index("--locale") + 1] == INITDB_LOCALE
 
 
 def test_bootstrap_role_name_is_fixed_not_os_username() -> None:
@@ -278,6 +315,34 @@ def test_bootstrap_refuses_unknown_pause_gate_name(
     assert not called  # initdb never ran under a broken pause seam
 
 
+def test_promote_cluster_reraises_a_posix_oserror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The POSIX promote failure path is unchanged: the OSError propagates."""
+    monkeypatch.setattr(initdb_module, "is_windows", lambda: False)
+    tmp_pgdata = tmp_path / "tmp"
+    tmp_pgdata.mkdir()
+
+    def _fail(_self: Path, _target: Path) -> None:
+        raise OSError("rename failed")
+
+    monkeypatch.setattr(Path, "replace", _fail)
+    with pytest.raises(OSError, match="rename failed"):
+        initdb_module._promote_cluster(tmp_pgdata, tmp_path / "pgdata")
+
+
+def test_promote_cluster_maps_a_windows_oserror_to_initdb_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Windows promote failure becomes a clear InitdbError, not a traceback."""
+    monkeypatch.setattr(initdb_module, "is_windows", lambda: True)
+    tmp_pgdata = tmp_path / "tmp"
+    tmp_pgdata.mkdir()
+
+    def _fail(_self: Path, _target: Path) -> None:
+        raise OSError("winerror 5")
+
+    monkeypatch.setattr(Path, "replace", _fail)
+    with pytest.raises(InitdbError, match="could not promote the fresh cluster"):
+        initdb_module._promote_cluster(tmp_pgdata, tmp_path / "pgdata")
+
+
 def test_run_command_wraps_nonzero_exit_as_initdb_error(monkeypatch: pytest.MonkeyPatch) -> None:
     import subprocess as subprocess_module
 
@@ -399,32 +464,64 @@ def test_pause_gate_resume_completes_the_bootstrap(tmp_path: Path) -> None:
             proc.stderr.close()
 
 
-def test_bootstrap_refuses_windows_today(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # The autouse fixture bypasses the platform guard for logic tests; this
+def test_bootstrap_runs_the_windows_initdb_on_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-2346: the refusal is gone — a Windows bootstrap runs initdb.exe."""
+    # The autouse fixture bypasses the platform guard on Windows hosts; this
     # test re-installs the REAL guard and drives it through the platform seam,
-    # so the refusal body executes on every host (CI runs Linux) instead of
-    # being skipped there.
+    # so the Windows arm executes on every host (CI runs Linux).
     monkeypatch.setattr(initdb_module, "assert_supported_platform", assert_supported_platform)
     monkeypatch.setattr(initdb_module, "is_windows", lambda: True)
-    with pytest.raises(InitdbError, match=r"requires validation with the shipped Windows binary"):
-        bootstrap_pgdata(tmp_path / "pgdata", password="pw")
+    monkeypatch.setattr(sys, "platform", "win32")
+    calls: list[list[str]] = []
+
+    def _recorder(argv: list[str]) -> None:
+        calls.append(argv)
+        _fake_initdb_writes_pg_version(argv)
+
+    monkeypatch.setattr(initdb_module, "_run_command", _recorder)
+    pgdata = tmp_path / "pgdata"
+
+    assert bootstrap_pgdata(pgdata, password="pw") == pgdata
+    assert (pgdata / "PG_VERSION").exists()
+    assert len(calls) == 1
+    argv = calls[0]
+    assert argv[0].endswith("initdb.exe")
+    assert argv[argv.index("--locale") + 1] == "C"
+    assert argv[argv.index("--encoding") + 1] == "UTF8"
 
 
-def test_assert_supported_platform_refuses_windows_until_installer_validation(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_assert_supported_platform_accepts_windows(monkeypatch: pytest.MonkeyPatch) -> None:
     # Call the REAL guard imported at module import: the autouse fixture
-    # replaces the module attribute with a no-op on Windows hosts.
+    # replaces the module attribute with a no-op on Windows hosts. FAR-2346
+    # removed the Windows refusal, so the guard is a no-op on every platform.
     monkeypatch.setattr(initdb_module, "is_windows", lambda: True)
 
-    with pytest.raises(InitdbError, match="requires validation with the shipped Windows binary"):
-        assert_supported_platform()
+    assert assert_supported_platform() is None
 
 
 def test_assert_supported_platform_accepts_posix(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(initdb_module, "is_windows", lambda: False)
 
     assert assert_supported_platform() is None
+
+
+@pytest.mark.skipif(not is_windows(), reason="the bundled initdb.exe is Windows-only")
+def test_real_windows_initdb_bootstraps_a_cluster(tmp_path: Path) -> None:
+    """Exercise the REAL initdb.exe against the pinned Windows binaries.
+
+    Skips cleanly when no Windows PostgreSQL install is on PATH (the bundled
+    binaries live inside the installer payload, not the repo). This is the
+    only test that proves the argv/encoding against the real binary; the
+    command-construction tests above run everywhere.
+    """
+    initdb_path = shutil.which("initdb")
+    if initdb_path is None:
+        pytest.skip("no initdb.exe on PATH (bundled PostgreSQL not installed on this host)")
+    pgdata = tmp_path / "pgdata"
+
+    bootstrap_pgdata(pgdata, password="pw", bin_dir=Path(initdb_path).parent)
+
+    assert (pgdata / "PG_VERSION").exists()
 
 
 # ---------------------------------------------------------------------------
