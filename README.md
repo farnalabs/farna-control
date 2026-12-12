@@ -44,6 +44,7 @@
 - [Documentation](#documentation)
 - [Architecture](#architecture)
 - [Development and testing](#development-and-testing)
+- [Assurance](#assurance)
 - [Contributing](#contributing)
 - [Security](#security)
 - [License](#license)
@@ -277,6 +278,27 @@ and container suites. Some require local services or deployment credentials
 and therefore do not run on every pull request. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for the current test suite inventory and
 prerequisites.
+
+## Assurance
+
+Each property below is checked mechanically in CI.
+
+- **Run lifecycle.** A test imports the production transition table and explores every
+  reachable configuration of a finite model, so the properties hold over every reachable
+  configuration, not a sample: concurrent runs stay within pipeline capacity, a
+  human-review gate is claimed at most once, no terminal run holds an open gate, and every
+  reachable configuration can still make forward progress to completion. A transition
+  added without a matching model effect fails the test. See the
+  [run-lifecycle model](docs/architecture/run-lifecycle-model.md).
+- **Evidence pack.** A signed canonical manifest pins the SHA-256 and size of every
+  exported file, so any change to the exported bytes fails verification. Property-based
+  tests feed malformed and hostile packs and assert the verifier reports the failing check
+  instead of raising.
+- **Tenant isolation.** PostgreSQL row-level security is the production boundary. An
+  architecture test derives every organisation-scoped model and repository write path from
+  the live code and fails when a new model or write path omits the tenant scope; a property
+  test checks the filter over every organisation-scoped model in the registry. On the
+  non-PostgreSQL test backend, the ORM tenant filter provides the scoping.
 
 ## Contributing
 
