@@ -25,7 +25,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from hypothesis import HealthCheck, assume, given, settings
 from hypothesis import strategies as st
-from sqlalchemy import Column, Integer, MetaData, Table, Uuid, create_engine, delete, event, func, select, update
+from sqlalchemy import Column, Integer, MetaData, Table, Uuid, create_engine, delete, event, func, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import ORMExecuteState, declarative_base
 from sqlalchemy.orm import Session as SASession
@@ -520,12 +520,14 @@ def test_repeated_org_scoped_table_gains_one_predicate() -> None:
 
     The outer-FROM walk keys its dedup on the table NAME, so a self-join (the same
     org-scoped table supplied twice) must yield one predicate, not one per
-    reference. The predicate count is asserted on the statement the helper returns:
-    an unaliased self-join is not a valid executable statement on every backend, but
-    "one predicate per distinct table name" is exactly the contract under test.
+    reference. The ON clause is a deliberate no-condition placeholder (``true()``):
+    the assertion inspects the compiled FROM shape, not an executable statement, so
+    an unaliased self-join — which is not valid to run on every backend — still
+    exercises exactly "one predicate per distinct table name", the contract under
+    test.
     """
     org_a = uuid.uuid4()
-    stmt = select(func.count()).select_from(Team).join(Team, Team.id == Team.id)
+    stmt = select(func.count()).select_from(Team).join(Team, true())
 
     scoped = _inject_from_from_tables(stmt, org_a)
 
