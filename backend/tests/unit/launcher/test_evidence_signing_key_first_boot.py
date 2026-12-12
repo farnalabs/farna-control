@@ -352,3 +352,62 @@ class TestFailClosed:
         with pytest.raises(EvidenceKeyError, match="not a usable Ed25519 private key"):
             load_or_create_evidence_signing_key(tmp_path)
         assert key_path.read_text(encoding="utf-8") == "not a pem key"
+
+
+class TestWindowsAcl:
+    """Windows: 0600 is a no-op, so the key must get an owner-only DACL (FAR-3123)."""
+
+    @staticmethod
+    def _simulate_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.launcher import evidence_key
+
+        monkeypatch.setattr(evidence_key, "is_windows", lambda: True)
+        monkeypatch.setattr(evidence_key, "supports_posix_security_bits", lambda: False)
+
+    def test_first_boot_applies_an_owner_only_dacl(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from tests.unit.launcher.test_win_acl import install_fake_win_acl
+
+        self._simulate_windows(monkeypatch)
+        fake = install_fake_win_acl(monkeypatch)
+
+        path = load_or_create_evidence_signing_key(tmp_path)
+
+        assert fake.set_calls == [(str(path), fake.sid)]
+        assert path.exists()
+
+    def test_existing_key_with_a_widened_dacl_is_refused(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.launcher.evidence_key import EvidenceKeyError
+        from farna.launcher.win_acl import ACCESS_ALLOWED_ACE_TYPE, DaclEntry, SecurityInfo
+        from tests.unit.launcher.test_win_acl import install_fake_win_acl
+
+        # Mint a real key first, so the file is a valid Ed25519 private key.
+        path = load_or_create_evidence_signing_key(tmp_path)
+        self._simulate_windows(monkeypatch)
+        fake = install_fake_win_acl(monkeypatch)
+        fake.seed(
+            path,
+            SecurityInfo(
+                owner_sid=fake.sid,
+                dacl_protected=True,
+                dacl=(
+                    DaclEntry(sid=fake.sid, access_mask=0x1F01FF, ace_type=ACCESS_ALLOWED_ACE_TYPE),
+                    DaclEntry(sid="S-1-1-0", access_mask=0x1F01FF, ace_type=ACCESS_ALLOWED_ACE_TYPE),
+                ),
+            ),
+        )
+
+        with pytest.raises(EvidenceKeyError, match="unsafe Windows ACL"):
+            load_or_create_evidence_signing_key(tmp_path)
+
+    def test_first_boot_acl_failure_fails_closed_and_removes_the_key(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.launcher import evidence_key as evidence_key_module
+        from farna.launcher.win_acl import WindowsAclError
+        from tests.unit.launcher.test_win_acl import install_fake_win_acl
+
+        self._simulate_windows(monkeypatch)
+        fake = install_fake_win_acl(monkeypatch)
+        fake.set_raises = WindowsAclError("denied")
+
+        with pytest.raises(evidence_key_module.EvidenceKeyError, match="could not enforce an owner-only Windows ACL"):
+            load_or_create_evidence_signing_key(tmp_path)
+        assert not (tmp_path / EVIDENCE_SIGNING_KEY_FILENAME).exists()
