@@ -21,6 +21,8 @@ from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 from sqlalchemy.orm import ORMExecuteState
 from sqlalchemy.orm import Session as SASession
+from sqlalchemy.sql.schema import Table
+from sqlalchemy.sql.selectable import Join, SelectBase
 from typing_extensions import TypeIs
 
 from farna.settings import get_settings
@@ -586,6 +588,93 @@ def _inject_from_mapper_classes(
     return stmt, injected
 
 
+def _org_scoped_table_names() -> set[str]:
+    """Return the table NAME of every org-scoped model.
+
+    Built from the live ORM registry (``Base.registry.mappers``). ``farna.db.models``
+    is imported lazily: it is a heavy package, and by the time any ORM statement
+    executes a class can only be referenced after its module has already been
+    imported, so the registry is fully populated — importing it at module scope
+    would instead pull the whole model tree into ``rls``'s import graph. Only
+    classes carrying an ``organisation_id`` column are included, so a bare-count
+    FROM table is scoped iff its mapped class is org-scoped. A set of table NAMES
+    (unique per schema) is returned — not the class, which no caller needs — so the
+    lookup is robust against the annotated-table wrapper SQLAlchemy puts in a
+    statement's FROM clause.
+    """
+    from farna.db.models.base import Base
+
+    names: set[str] = set()
+    for mapper in Base.registry.mappers:
+        if _TENANT_COLUMN not in {attr.key for attr in mapper.column_attrs}:
+            continue
+        table = mapper.local_table
+        if isinstance(table, Table):
+            names.add(table.name)
+    return names
+
+
+def _collect_outer_from_tables(element: Any, out: list[Table]) -> None:
+    """Append the real tables in *element*'s outer FROM, never descending.
+
+    Only the statement's OUTER FROM is a safe source for a WHERE predicate: a
+    table that lives only INSIDE a subquery or CTE is not addressable from the
+    outer query, so adding ``table.organisation_id = :oid`` there would pull the
+    table into the outer FROM as a second element (a cartesian product) and
+    silently change the result. A ``Join`` is walked on both sides; anything else
+    (``Subquery``, ``CTE``, ``Select``, raw ``TextClause``) is skipped rather than
+    scoped, so an unreachable table is left alone instead of corrupting the query.
+    """
+    if isinstance(element, Table):
+        out.append(element)
+        return
+    if isinstance(element, Join):
+        _collect_outer_from_tables(element.left, out)
+        _collect_outer_from_tables(element.right, out)
+
+
+def _inject_from_from_tables(
+    stmt: Any,
+    org_id: Any,
+) -> Any:
+    """Third arm: scope a bare aggregate by the tables in its outer FROM.
+
+    Reached only when the column-description and mapper arms injected nothing —
+    the shape ``select(func.count()).select_from(Model)`` (and its joins) that
+    exposes no entity to anchor on. ``find_tables`` is NOT used directly because
+    it descends into subqueries/CTEs and would return a table that the outer query
+    cannot address; the FROM clause is walked at outer depth instead. Each real
+    outer FROM table whose mapped class carries ``organisation_id`` gains one
+    ``table.organisation_id = :oid`` predicate; a table with no org column, or one
+    that is not a real outer table, is skipped without raising. Returns the
+    (possibly rewritten) statement; the caller detects an injected predicate by
+    object identity, so an unscoped statement is returned unchanged.
+    """
+    if not isinstance(stmt, SelectBase):
+        # Only a real selectable exposes a FROM to recover. ``execute_state.is_select``
+        # is a flag a test double can set on a non-selectable object; guarding on the
+        # actual type keeps a statement with no introspectable FROM (nothing to scope)
+        # untouched instead of raising on a missing ``get_final_froms``.
+        return stmt
+    # ``get_final_froms`` / ``where`` live on the concrete selectable subclasses, not
+    # the ``SelectBase`` the isinstance guard narrows to, so work through ``Any``.
+    selectable: Any = stmt
+    table_names = _org_scoped_table_names()
+    outer_tables: list[Table] = []
+    for element in selectable.get_final_froms():
+        _collect_outer_from_tables(element, outer_tables)
+    seen: set[str] = set()
+    for table in outer_tables:
+        name = table.name
+        # A name in ``table_names`` is, by construction, a mapper's local table
+        # carrying ``organisation_id`` — so no separate column re-check is needed.
+        if name in seen or name not in table_names:
+            continue
+        seen.add(name)
+        selectable = selectable.where(table.c[_TENANT_COLUMN] == org_id)
+    return selectable
+
+
 def _inject_tenant_filter(execute_state: ORMExecuteState) -> None:
     """ORM execute listener that injects ``WHERE organisation_id = :oid``.
 
@@ -609,6 +698,17 @@ def _inject_tenant_filter(execute_state: ORMExecuteState) -> None:
     # ORM UPDATE/DELETE expose their main subject via all_mappers / bind_mapper.
     if not injected:
         stmt, injected = _inject_from_mapper_classes(stmt, execute_state, org_id)
+
+    # A bare aggregate (``select(func.count()).select_from(Model)``) exposes no
+    # entity to either arm above, but still names org-scoped tables in its FROM.
+    # Reached only when neither prior arm injected, so a statement is never
+    # double-scoped. The arm returns the statement unchanged when it scoped
+    # nothing, so an identity check detects whether a predicate was added.
+    if not injected and execute_state.is_select:
+        scoped_stmt = _inject_from_from_tables(stmt, org_id)
+        if scoped_stmt is not stmt:
+            stmt = scoped_stmt
+            injected = True
 
     if injected:
         execute_state.statement = stmt
