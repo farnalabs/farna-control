@@ -25,7 +25,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from hypothesis import HealthCheck, assume, given, settings
 from hypothesis import strategies as st
-from sqlalchemy import Column, Integer, Uuid, create_engine, delete, event, func, select, update
+from sqlalchemy import Column, Integer, MetaData, Table, Uuid, create_engine, delete, event, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import ORMExecuteState, declarative_base
 from sqlalchemy.orm import Session as SASession
@@ -40,7 +40,7 @@ from farna.auth.team_rbac import (
 from farna.db.models.base import Base as RealBase
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
-from farna.db.rls import _inject_tenant_filter, set_rls_org
+from farna.db.rls import _inject_from_from_tables, _inject_tenant_filter, set_rls_org
 
 _Base = declarative_base()
 
@@ -464,6 +464,73 @@ def test_bare_count_star_with_no_org_context_emits_no_predicate() -> None:
 
     sql = captured[-1][0]
     assert "organisation_id" not in sql, f"no org context must not inject: {sql}"
+
+
+def test_join_with_unmapped_org_column_table_scopes_only_the_mapped_table() -> None:
+    """A raw table that merely HAS an ``organisation_id`` column but is not a mapped
+    org-scoped model is skipped — and hitting it must not abort the walk before a
+    later scoped table is reached.
+
+    This pins both guards in the outer-FROM walk: membership is keyed on the
+    org-scoped model set (a raw tenant-shaped table is not one), and a skipped
+    element continues to the next table rather than stopping. The raw table is
+    first in the join's FROM, so a walk that skipped-by-breaking would leave the
+    mapped table unscoped and leak a foreign org.
+    """
+    org_a = uuid.uuid4()
+    engine = create_engine("sqlite://")
+    RealBase.metadata.create_all(engine, tables=[Team.__table__])
+    probe = Table(
+        "probe_unmapped_tenant",
+        MetaData(),
+        Column("id", Integer, primary_key=True),
+        Column("organisation_id", Integer, nullable=False),
+    )
+    probe.create(engine)
+    captured: list[tuple[str, Any]] = []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def _capture(
+        _conn: object,
+        _cursor: object,
+        statement: str,
+        parameters: Any,
+        _context: object,
+        _executemany: bool,
+    ) -> None:
+        captured.append((statement, parameters))
+
+    session = SASession(engine)
+    event.listen(session, "do_orm_execute", _inject_tenant_filter)
+    session.add(Team(id=uuid.uuid4(), organisation_id=org_a, name="a", account_id=uuid.uuid4()))
+    session.commit()
+    session.info["org_id"] = org_a
+    captured.clear()
+
+    session.execute(select(func.count()).select_from(probe).join(Team, probe.c.id == Team.id))
+
+    sql = captured[-1][0]
+    assert sql.count("organisation_id = ") == 1, f"expected the mapped table scoped exactly once, got: {sql}"
+    assert "teams.organisation_id = " in sql, sql
+    assert "probe_unmapped_tenant.organisation_id" not in sql, f"an unmapped raw table must not be scoped: {sql}"
+
+
+def test_repeated_org_scoped_table_gains_one_predicate() -> None:
+    """A table referenced twice in the outer FROM is scoped exactly once.
+
+    The outer-FROM walk keys its dedup on the table NAME, so a self-join (the same
+    org-scoped table supplied twice) must yield one predicate, not one per
+    reference. The predicate count is asserted on the statement the helper returns:
+    an unaliased self-join is not a valid executable statement on every backend, but
+    "one predicate per distinct table name" is exactly the contract under test.
+    """
+    org_a = uuid.uuid4()
+    stmt = select(func.count()).select_from(Team).join(Team, Team.id == Team.id)
+
+    scoped = _inject_from_from_tables(stmt, org_a)
+
+    sql = str(scoped)
+    assert sql.count("organisation_id = ") == 1, f"a repeated table must gain exactly one predicate: {sql}"
 
 
 # ── RLS: tenant scoping is org-aware ───────────────────────────────────────
