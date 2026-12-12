@@ -38,6 +38,71 @@ from typing import Any
 # The DOM-safe mask returned for any redacted value.
 SENSITIVE_VALUE_MASK = "\u2022\u2022\u2022\u2022\u2022\u2022"
 
+# ---------------------------------------------------------------------------
+# Corrupted credential-mask detection (FAR-3206)
+# ---------------------------------------------------------------------------
+# The mask is exactly six U+2022 BULLET codepoints. Mask detection elsewhere
+# (``_is_masked_echo`` / ``find_mask_sentinel_values``) is the EXACT canonical
+# substring test, so a mask whose codepoints changed in transit no longer
+# matches and — under a full-replace write — would be accepted as a genuine
+# caller value and overwrite the stored secret with garbage. These constants and
+# :func:`is_corrupted_mask_echo` recognise that corrupted class so the write
+# path can fail closed instead.
+
+#: The single codepoint the credential mask is built from.
+MASK_BULLET = "\u2022"
+#: What a lossy decode substitutes for a bullet (Unicode replacement character).
+MASK_REPLACEMENT_CHAR = "\ufffd"
+#: Recognised mojibake renderings of U+2022's UTF-8 bytes (``E2 80 A2``) read back
+#: through a legacy code page: cp1252 -> ``'â€¢'`` (U+00E2 U+20AC U+00A2),
+#: latin-1 -> ``'â\\x80¢'`` (U+00E2 U+0080 U+00A2). A genuine credential never
+#: contains either sequence, so their presence is unambiguous corruption.
+MASK_MOJIBAKE_SEQUENCES: tuple[str, ...] = ("\u00e2\u20ac\u00a2", "\u00e2\u0080\u00a2")
+#: A run of this many consecutive mask glyphs (U+2022 / U+FFFD) is a corrupted
+#: mask, not prose. The real mask is SIX contiguous bullets, so any corruption
+#: leaves a long run; ordinary text (a markdown list ``"• item"``) has runs of
+#: one or two. The floor keeps a stray single bullet or U+FFFD in a context file
+#: from being mistaken for a mask while still catching every truncated / altered
+#: / U+FFFD-substituted six-glyph mask.
+CORRUPTED_MASK_RUN_FLOOR = 3
+_MASK_GLYPH_RUN = re.compile(rf"[{re.escape(MASK_BULLET)}{re.escape(MASK_REPLACEMENT_CHAR)}]{{{CORRUPTED_MASK_RUN_FLOOR},}}")
+
+
+def is_corrupted_mask_echo(value: object) -> bool:
+    """True when *value* is a corrupted credential mask, NOT a genuine new value.
+
+    Fail-closed guard (FAR-3206). The canonical sentinel is exactly
+    :data:`SENSITIVE_VALUE_MASK` (six U+2022 bullets). A mask corrupted in transit
+    — truncated, an altered codepoint, a U+FFFD substitution, or the classic
+    UTF-8 -> legacy code-page mojibake of U+2022 — no longer contains the exact
+    sentinel, so the exact-substring detector treats it as a genuine caller value
+    and, under full-replace semantics, would persist garbage over the stored
+    secret. This predicate recognises that corrupted class:
+
+    - a value that DOES contain the exact canonical sentinel is a legitimate
+      masked echo (the masker embeds it inside wider strings such as
+      ``"Bearer ••••••"``), so it is NOT corrupted and is left for the resolve
+      path;
+    - a value containing a recognised mojibake sequence for U+2022 is corrupt;
+    - a value with a run of at least :data:`CORRUPTED_MASK_RUN_FLOOR` consecutive
+      mask glyphs (U+2022 / U+FFFD) is a corrupted mask;
+    - an empty string, a single bullet, or any bullet-free value is a genuine
+      (possibly empty) caller value and is NOT flagged.
+
+    The false-positive cost is deliberately near zero (a real credential never
+    carries a three-bullet run or a bullet mojibake), and a genuine caller who
+    truly wants to store such a value learns from a clear error rather than
+    silently replacing a secret.
+    """
+    if not isinstance(value, str):
+        return False
+    if SENSITIVE_VALUE_MASK in value:
+        return False
+    if any(sequence in value for sequence in MASK_MOJIBAKE_SEQUENCES):
+        return True
+    return _MASK_GLYPH_RUN.search(value) is not None
+
+
 # Hard cap BEFORE any value-pattern regex runs — bounds the ReDoS surface on the
 # connection-string / private-key patterns (which use nested quantifiers). Mirrors
 # the 5000-char cap in error_codes.py (``runs.error_detail`` is ``Text``), so
