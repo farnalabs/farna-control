@@ -40,6 +40,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from farna.launcher.platform import windows_last_error
+
 __all__ = [
     "WindowsMutex",
     "WindowsMutexError",
@@ -126,12 +128,7 @@ def _kernel32() -> Any:
 
 def _last_error() -> int:
     """The calling thread's last Windows error code (0 off Windows)."""
-    import ctypes
-
-    getter = getattr(ctypes, "get_last_error", None)
-    if getter is None:
-        return 0
-    return int(getter())
+    return windows_last_error()
 
 
 @dataclass

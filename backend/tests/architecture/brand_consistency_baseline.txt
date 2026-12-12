@@ -1022,6 +1022,11 @@ scripts/validate_release_tag.py	3
 # an internal identifier, not brand copy.
 scripts/verify_compose_coexistence.py	1
 
+# Added by FAR-3122 (Windows Job Object supervision): the unit test's module
+# docstring names the C launcher's source file
+# `scripts/windows/modulo-launcher.c` — an internal identifier, not brand copy.
+backend/tests/unit/launcher/test_supervisor_windows_supervision.py	1
+
 # Added by FAR-3191 (ticket-id comment lint): the baseline lists production
 # source paths that already carry a bracketed Linear ticket id. One listed module
 # is named modulo_saver.py, so its path contains the retired name - an internal
