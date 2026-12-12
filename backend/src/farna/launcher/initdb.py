@@ -257,7 +257,6 @@ def assert_supported_platform() -> None:
     is intentionally a no-op today and every caller keeps calling it, so adding
     a precondition later needs no caller change.
     """
-    return
 
 
 def _promote_cluster(tmp_pgdata: Path, pgdata: Path) -> None:
