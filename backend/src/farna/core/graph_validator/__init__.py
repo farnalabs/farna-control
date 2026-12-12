@@ -656,16 +656,26 @@ async def validate_sandbox_command_overlay(
     graph_json: dict[str, Any],
     session: AsyncSession,
 ) -> ValidationResult:
-    """Save-path ``SANDBOX_MISSING_COMMAND`` check that reproduces the run snapshot.
+    """Save-path sandbox command checks that reproduce the run snapshot.
 
-    The MCP full-graph write deliberately skips the full ``validate_definition``
+    The MCP write surfaces deliberately skip the full ``validate_definition``
     (FAR-688: running it would reject legacy graphs for unrelated pre-existing
-    issues), but it must not persist a graph whose first run fails
-    ``SANDBOX_MISSING_COMMAND`` because the snapshot overlays a bound Agent's
-    ``agent_commands`` onto the node. This runs ONLY the shared overlay loader
-    and the shared ``_check_sandbox_command`` — no second copy of the rule and
-    no unrelated legacy checks — so an MCP write rejects with the SAME message
-    REST's save validation produces (FAR-3144).
+    issues), but they must not persist a graph whose first run fails the
+    snapshot's sandbox command checks because the snapshot overlays a bound
+    Agent's ``agent_commands`` onto the node. This runs ONLY the shared overlay
+    loader and the shared command checks — ``SANDBOX_MISSING_COMMAND``
+    (:func:`_check_sandbox_command`) and ``SANDBOX_BAD_JINJA_TEMPLATE``
+    (:func:`_check_sandbox_jinja`, FAR-3180) — no second copy of either rule and
+    no unrelated legacy checks, so an MCP write rejects with the SAME message
+    REST's save validation produces (FAR-3144 / FAR-3180).
+
+    Jinja parity matters for the same reason the command check does: the raw
+    MCP gate (:func:`farna.api.mcp_tools.pipelines._validate_sandbox_nodes`)
+    validates the node's OWN commands, before the overlay, so it can only see
+    the Agent-supplied commands this helper materialises. A graph whose bound
+    Agent carries a broken template passes the raw gate and then fails
+    ``SANDBOX_BAD_JINJA_TEMPLATE`` at run-start validation — the "save
+    accepted, first run refused" divergence FAR-3180 removes.
 
     Returns a ``ValidationResult``; the caller decides how to surface the error.
     """
@@ -675,7 +685,9 @@ async def validate_sandbox_command_overlay(
         if not isinstance(raw_node, dict) or raw_node.get("node_type") != "sandbox_agent":
             continue
         node = _overlay_bound_agent_commands(raw_node, bound_agent_commands)
-        _check_sandbox_command(node, _string_or_default(node.get("id")), result)
+        nid = _string_or_default(node.get("id"))
+        _check_sandbox_command(node, nid, result)
+        _check_sandbox_jinja(node, nid, result)
     return result
 
 

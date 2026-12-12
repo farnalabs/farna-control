@@ -2485,7 +2485,43 @@ async def bind_connector_to_node(  # NOSONAR S3776 - orchestration endpoint dele
                 )
             except _TerminalVerdictConfigError as exc:
                 return {"error": "validation_failed", "detail": f"run_context_defaults: {exc}"}
-            # Accepted by both: commit the working copy onto the row.
+            # FAR-1810 / FAR-3180: compute whether the bind actually changes the
+            # stored graph ONCE, and use it for both the sandbox overlay check
+            # below and the edit-snapshot decision. A re-bind that changes nothing
+            # writes no new graph state and mints no snapshot, so it must not be
+            # refused over a pre-existing sandbox problem it could not have
+            # introduced.
+            from farna.db.crud.pipeline import _graph_content_unchanged
+
+            graph_changed = not _graph_content_unchanged(
+                previous_nodes,
+                [],
+                list(working_pipeline.graph_nodes_json or []),
+                [],
+            )
+            # FAR-3180: this write re-persists the whole graph and mints a
+            # snapshot, so it must not re-save a graph whose first run would fail
+            # the run-start sandbox command checks. A bind changes only
+            # ``connector_binding`` (plus the forced ``idempotent=false``) and so
+            # can never INTRODUCE a command conflict; when the check fails here
+            # the stored graph already conflicted — the bind is refused rather
+            # than allowed to persist it again. Routed through the SAME narrow
+            # helper the full-graph writer uses (`validate_sandbox_command_overlay`:
+            # the shared overlay loader plus the shared mode/Jinja checks, never
+            # the full ``validate_definition`` FAR-688 rejects), so a legacy
+            # issue OUTSIDE the sandbox command checks still never blocks a
+            # connector-only write. A plain return (not a raise) is correct here:
+            # unlike the full-graph write this path has not synced any Agent row,
+            # and the assignment to the row happens below, so nothing is mutated
+            # when the bind is refused.
+            if graph_changed:
+                from farna.core.graph_validator import validate_sandbox_command_overlay
+
+                sandbox_overlay = await validate_sandbox_command_overlay({"nodes": list(working_pipeline.graph_nodes_json or [])}, s)
+                if not sandbox_overlay.is_valid:
+                    first_error = next(issue for issue in sandbox_overlay.issues if issue.severity == "error")
+                    return {"error": "validation_failed", "field": "nodes", "detail": first_error.message}
+            # Accepted by every gate: commit the working copy onto the row.
             pipeline.graph_nodes_json = working_pipeline.graph_nodes_json
             await s.flush()
 
@@ -2495,10 +2531,9 @@ async def bind_connector_to_node(  # NOSONAR S3776 - orchestration endpoint dele
             # FOR UPDATE, so the snapshot's allocation lock is self-reentrant (see
             # ``_acquire_snapshot_allocation_lock``). Fail closed: a snapshot error
             # propagates to the handler's error envelope and rolls the bind back.
-            from farna.db.crud.pipeline import _graph_content_unchanged
             from farna.db.crud.pipeline_snapshot import create_snapshot_edit
 
-            if not _graph_content_unchanged(previous_nodes, [], list(pipeline.graph_nodes_json or []), []):
+            if graph_changed:
                 snapshot = await create_snapshot_edit(s, pipeline_id=pid, account_id=bind_account_id)
                 if snapshot is None:
                     raise RuntimeError(f"connector bind on pipeline {pid} could not record its edit snapshot; refusing to commit an unversioned graph write")

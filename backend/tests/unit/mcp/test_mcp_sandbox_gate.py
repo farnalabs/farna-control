@@ -12,7 +12,7 @@ as an opaque instant-fail for every run of the pipeline.
 
 import uuid
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -441,3 +441,311 @@ async def test_public_tool_returns_the_rest_parity_envelope_on_sandbox_overlay_r
         replace_mock.assert_not_awaited()
     finally:
         _clear_mcp_ctx()
+
+
+# ---------------------------------------------------------------------------
+# FAR-3180: the MCP write surfaces must reject a graph whose first run fails
+# the sandbox COMMAND checks after the run snapshot overlays the bound Agent's
+# ``agent_commands``.
+#
+# Gap 1 — the raw node gate (``_validate_sandbox_nodes``) validates the node's
+# OWN commands, before the overlay, so it cannot see a broken template the bound
+# Agent supplies. The overlay helper now runs the shared Jinja check too.
+# Gap 2 — ``bind_connector_to_node`` re-persists the graph and mints a snapshot
+# with no overlay check at all, so it could re-save a legacy conflicting graph.
+# It cannot INTRODUCE the conflict (a bind only changes ``connector_binding`` /
+# ``idempotent``); when the check fails the stored graph already conflicted, and
+# the bind is refused rather than persisting it again.
+# ---------------------------------------------------------------------------
+
+_BROKEN_JINJA_COMMANDS = ["opencode --model {{ \\\\ }}"]
+
+
+def _sandbox_overlay_node(agent_id: uuid.UUID, **overrides: object) -> dict:
+    node: dict = {
+        "id": str(uuid.uuid4()),
+        "node_type": "sandbox_agent",
+        "agent_prompt": "Do the thing",
+        "agent_commands": ["opencode run --auto"],
+        "agent_id": str(agent_id),
+    }
+    node.update(overrides)
+    return node
+
+
+def _bound_agent_row(agent_id: uuid.UUID, commands: list[str]) -> MagicMock:
+    row = MagicMock()
+    row.id = agent_id
+    row.agent_commands = commands
+    row.token_budget = None
+    row.prompt_template = None
+    row.model_backend_id = None
+    row.parameter_schema_id = None
+    row.schema_profile = None
+    return row
+
+
+async def _invoke_bind_on_graph(
+    *,
+    graph_nodes: list[dict],
+    agent_rows: list[object],
+    node_id: uuid.UUID,
+    snapshot_mock: AsyncMock | None = None,
+) -> tuple[dict, object]:
+    """Drive the real ``bind_connector_to_node`` against a doubled DB session.
+
+    The session serves the pipeline row lock first and, when *agent_rows* is
+    non-empty, the overlay loader's Agent query second — the exact order the
+    tool issues them.
+    """
+    from farna.api.mcp_server import bind_connector_to_node
+
+    pipeline_id = uuid.uuid4()
+    pipeline_row = SimpleNamespace(
+        id=pipeline_id,
+        owner_team_id=None,
+        graph_nodes_json=graph_nodes,
+        run_context_defaults=None,
+    )
+    pipeline_result = MagicMock()
+    pipeline_result.scalar_one_or_none.return_value = pipeline_row
+    if agent_rows:
+        agent_result = MagicMock()
+        agent_result.scalars.return_value.all.return_value = agent_rows
+        session = AsyncMock()
+        session.execute = AsyncMock(side_effect=[pipeline_result, agent_result])
+    else:
+        session = AsyncMock()
+        session.execute = AsyncMock(return_value=pipeline_result)
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+
+    connector = MagicMock(
+        id=uuid.UUID("11111111-1111-1111-1111-111111111111"),
+        organisation_id=_ORG_ID,
+        name="gh",
+        visibility="org",
+        owner_team_id=None,
+        connector_type_id="github",
+        allowed_operations=["read"],
+    )
+    mint = snapshot_mock if snapshot_mock is not None else AsyncMock(return_value=SimpleNamespace(snapshot_version=1))
+    _set_mcp_ctx()
+    try:
+        with (
+            patch("farna.api.mcp_server.validate_current_auth", AsyncMock(return_value=True)),
+            patch("farna.api.mcp_server._session", MagicMock(return_value=session)),
+            patch(
+                "farna.db.crud.connector_instance.get_connector_instance",
+                new=AsyncMock(return_value=connector),
+            ),
+            patch("farna.db.crud.pipeline_snapshot.create_snapshot_edit", new=mint),
+        ):
+            result = await bind_connector_to_node(
+                pipeline_id=str(pipeline_id),
+                node_id=str(node_id),
+                connector_type="github",
+                connector_instance_id=str(connector.id),
+                operation="query",
+                resource="pr_files",
+            )
+    finally:
+        _clear_mcp_ctx()
+    return result, pipeline_row
+
+
+async def test_bind_refuses_to_resave_a_graph_whose_bound_agent_supplies_broken_jinja():
+    """FAR-3180 gap 2 (and gap 1 on the public surface): a bind re-persists the
+    graph and mints a snapshot, so it must not re-save a graph whose first run
+    fails ``SANDBOX_BAD_JINJA_TEMPLATE``.
+
+    The Agent row was edited to a broken template AFTER the graph was saved, so
+    the node's OWN commands are still valid (a bind does not sync them). The
+    refusal carries the SAME message run-start validation produces."""
+    node_id = uuid.uuid4()
+    agent_id = uuid.uuid4()
+    connector_node = {"id": str(node_id), "node_type": "connector"}
+    graph_nodes = [_sandbox_overlay_node(agent_id), connector_node]
+
+    snapshot_mock = AsyncMock(return_value=SimpleNamespace(snapshot_version=1))
+    result, pipeline_row = await _invoke_bind_on_graph(
+        graph_nodes=graph_nodes,
+        agent_rows=[_bound_agent_row(agent_id, _BROKEN_JINJA_COMMANDS)],
+        node_id=node_id,
+        snapshot_mock=snapshot_mock,
+    )
+
+    from farna.core.pipeline_engine.sandbox_mode import validate_sandbox_agent_command_jinja
+
+    conflict_node = graph_nodes[0]
+    expected = validate_sandbox_agent_command_jinja({**conflict_node, "agent_commands": _BROKEN_JINJA_COMMANDS})
+    assert expected is not None
+    assert result == {"error": "validation_failed", "field": "nodes", "detail": expected}
+    # Nothing was persisted: the connector node on the row is untouched and no
+    # edit snapshot was minted for the refused write.
+    assert "connector_binding" not in pipeline_row.graph_nodes_json[1]
+    snapshot_mock.assert_not_awaited()
+
+
+async def test_bind_refuses_to_resave_a_legacy_graph_that_fails_the_mode_check():
+    """FAR-3180 gap 2: the same refusal for the ``SANDBOX_MISSING_COMMAND``
+    conflict the full-graph writer already rejects (FAR-3144). A script-mode
+    node bound to an Agent that supplies commands would materialise BOTH command
+    kinds in the run snapshot; the bind must not re-save it."""
+    node_id = uuid.uuid4()
+    agent_id = uuid.uuid4()
+    connector_node = {"id": str(node_id), "node_type": "connector"}
+    conflict_node = _sandbox_overlay_node(agent_id, mode="script", script_command="python3 main.py")
+    conflict_node.pop("agent_commands")
+    graph_nodes = [conflict_node, connector_node]
+
+    snapshot_mock = AsyncMock(return_value=SimpleNamespace(snapshot_version=1))
+    result, pipeline_row = await _invoke_bind_on_graph(
+        graph_nodes=graph_nodes,
+        agent_rows=[_bound_agent_row(agent_id, ["opencode run"])],
+        node_id=node_id,
+        snapshot_mock=snapshot_mock,
+    )
+
+    from farna.core.pipeline_engine.sandbox_mode import _validate_sandbox_mode_config
+
+    with pytest.raises(ValueError, match="mutually exclusive") as exc_info:
+        _validate_sandbox_mode_config({**conflict_node, "agent_commands": ["opencode run"]})
+    assert result == {"error": "validation_failed", "field": "nodes", "detail": str(exc_info.value)}
+    assert "connector_binding" not in pipeline_row.graph_nodes_json[1]
+    snapshot_mock.assert_not_awaited()
+
+
+async def test_bind_does_not_block_a_no_op_rebind_on_a_conflicting_graph():
+    """FAR-3180 over-blocking guard: a re-bind that changes NOTHING writes no new
+    graph state and mints no snapshot, so it is not refused over a pre-existing
+    sandbox problem it could not have introduced (and never issues the overlay's
+    Agent load)."""
+    node_id = uuid.uuid4()
+    agent_id = uuid.uuid4()
+    connector_binding = {
+        "type": "github",
+        "instance_id": "11111111-1111-1111-1111-111111111111",
+        "operation": "query",
+        "resource": "pr_files",
+    }
+    connector_node = {"id": str(node_id), "node_type": "connector", "connector_binding": connector_binding}
+    graph_nodes = [_sandbox_overlay_node(agent_id, mode="script", script_command="python3 main.py"), connector_node]
+    graph_nodes[0].pop("agent_commands")
+
+    pipeline_row = SimpleNamespace(
+        id=uuid.uuid4(),
+        owner_team_id=None,
+        graph_nodes_json=graph_nodes,
+        run_context_defaults=None,
+    )
+    pipeline_result = MagicMock()
+    pipeline_result.scalar_one_or_none.return_value = pipeline_row
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=pipeline_result)
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    connector = MagicMock(
+        id=uuid.UUID("11111111-1111-1111-1111-111111111111"),
+        organisation_id=_ORG_ID,
+        name="gh",
+        visibility="org",
+        owner_team_id=None,
+        connector_type_id="github",
+        allowed_operations=["read"],
+    )
+    from farna.api.mcp_server import bind_connector_to_node
+
+    _set_mcp_ctx()
+    try:
+        with (
+            patch("farna.api.mcp_server.validate_current_auth", AsyncMock(return_value=True)),
+            patch("farna.api.mcp_server._session", MagicMock(return_value=session)),
+            patch(
+                "farna.db.crud.connector_instance.get_connector_instance",
+                new=AsyncMock(return_value=connector),
+            ),
+            patch("farna.db.crud.pipeline._graph_content_unchanged", return_value=True),
+            patch(
+                "farna.db.crud.pipeline_snapshot.create_snapshot_edit",
+                new=AsyncMock(return_value=SimpleNamespace(snapshot_version=1)),
+            ) as snapshot_mock,
+        ):
+            result = await bind_connector_to_node(
+                pipeline_id=str(pipeline_row.id),
+                node_id=str(node_id),
+                connector_type="github",
+                connector_instance_id=str(connector.id),
+                operation="query",
+                resource="pr_files",
+            )
+    finally:
+        _clear_mcp_ctx()
+
+    assert result["status"] == "bound"
+    # One query (the pipeline row lock) and nothing else: the overlay's Agent
+    # load never ran, and no edit snapshot was minted for an unchanged graph.
+    assert session.execute.await_count == 1
+    snapshot_mock.assert_not_awaited()
+
+
+async def test_bind_still_persists_a_valid_changed_graph_and_mints_its_snapshot():
+    """FAR-3180: the added overlay check must not disturb a normal bind. A valid
+    graph that the bind changes is still persisted and still records its edit
+    snapshot — the happy path the refusal tests sit beside."""
+    node_id = uuid.uuid4()
+    connector_node = {"id": str(node_id), "node_type": "connector"}
+    graph_nodes = [connector_node]
+
+    pipeline_row = SimpleNamespace(
+        id=uuid.uuid4(),
+        owner_team_id=None,
+        graph_nodes_json=graph_nodes,
+        run_context_defaults=None,
+    )
+    pipeline_result = MagicMock()
+    pipeline_result.scalar_one_or_none.return_value = pipeline_row
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=pipeline_result)
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    connector = MagicMock(
+        id=uuid.UUID("11111111-1111-1111-1111-111111111111"),
+        organisation_id=_ORG_ID,
+        name="gh",
+        visibility="org",
+        owner_team_id=None,
+        connector_type_id="github",
+        allowed_operations=["read"],
+    )
+    snapshot_mock = AsyncMock(return_value=SimpleNamespace(snapshot_version=1))
+    from farna.api.mcp_server import bind_connector_to_node
+
+    _set_mcp_ctx()
+    try:
+        with (
+            patch("farna.api.mcp_server.validate_current_auth", AsyncMock(return_value=True)),
+            patch("farna.api.mcp_server._session", MagicMock(return_value=session)),
+            patch(
+                "farna.db.crud.connector_instance.get_connector_instance",
+                new=AsyncMock(return_value=connector),
+            ),
+            patch(
+                "farna.db.crud.pipeline_snapshot.create_snapshot_edit",
+                new=snapshot_mock,
+            ),
+        ):
+            result = await bind_connector_to_node(
+                pipeline_id=str(pipeline_row.id),
+                node_id=str(node_id),
+                connector_type="github",
+                connector_instance_id=str(connector.id),
+                operation="query",
+                resource="pr_files",
+            )
+    finally:
+        _clear_mcp_ctx()
+
+    assert result["status"] == "bound", result
+    assert pipeline_row.graph_nodes_json[0]["connector_binding"]["resource"] == "pr_files"
+    snapshot_mock.assert_awaited_once()
