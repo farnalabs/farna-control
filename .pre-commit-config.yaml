@@ -48,6 +48,17 @@ repos:
         files: ^backend/
         pass_filenames: true
         stages: [pre-commit]
+      - id: deptry
+        name: deptry (dependency contract, locked backend environment)
+        # FAR-3171: every imported module must be declared and every declared
+        # runtime dependency used. --no-sync runs against the environment a
+        # normal `uv sync` already built (no per-commit network install);
+        # --frozen keeps backend/uv.lock immutable. Config: [tool.deptry].
+        entry: uv --directory backend run --no-sync --frozen deptry src
+        language: system
+        files: ^backend/(src/.*|pyproject\.toml)$
+        pass_filenames: false
+        stages: [pre-commit]
       - id: mypy
         name: mypy (locked backend environment)
         entry: uv --directory backend run --no-sync --frozen mypy --strict --ignore-missing-imports src/
