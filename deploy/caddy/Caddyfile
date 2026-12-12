@@ -128,6 +128,48 @@
     }
 
     # -------------------------------------------------------------------------
+    # SCIM 2.0 provisioning (FAR-3235) — dedicated handler, own rate-limit zone
+    # -------------------------------------------------------------------------
+    # `handle` blocks are mutually exclusive and evaluated in file order, so this
+    # one must sit BEFORE the installer and the SPA catch-all below: a /scim/*
+    # path then reaches the backend and can never be answered 200 HTML by the
+    # SPA shell (the original FAR-2956 finding). The backend router is under
+    # /scim/v2 and is opt-in (FARNA_CONTROL_SCIM_ENABLED, default off); this
+    # handler makes the front door ready for the switch-on.
+    #
+    # Deliberately PUBLIC with NO mandatory CIDR allowlist: Entra ID has no
+    # stable egress ranges, so a mandatory allowlist would silently break
+    # provisioning. To restrict to known IdP ranges, add e.g.
+    #   @scim_denied not remote_ip 203.0.113.0/24
+    # and answer it 403 before the reverse_proxy (optional, not required).
+    # Auth is the backend's shared-secret bearer token, not network position.
+    @scim {
+        path /scim/*
+    }
+    handle @scim {
+        # A SCIM user/group representation is a few KiB (a large group sync can
+        # be bigger); cap the body explicitly rather than inheriting a default.
+        request_body {
+            max_size 2MB
+        }
+        # Dedicated `scim` zone — never the `api` zone above. Sized (50/s avg in
+        # a 1-minute window) to absorb an IdP full sync while bounding a runaway
+        # client. Requires the same caddy-ratelimit plugin the @api handler uses.
+        rate_limit {
+            zone scim {
+                key {http.request.remote.host}
+                events 3000
+                window 1m
+            }
+        }
+        reverse_proxy {$BACKEND_HOST:localhost:8000} {
+            header_up X-Real-IP       {http.request.remote.host}
+            header_up X-Forwarded-For {http.request.remote.host}
+            header_up X-Forwarded-Proto {scheme}
+        }
+    }
+
+    # -------------------------------------------------------------------------
     # Native installer entry point — stable and version-pinned forms
     # -------------------------------------------------------------------------
     # /install.sh                 -> scripts/install.sh on the default branch (main)
