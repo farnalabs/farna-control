@@ -140,7 +140,7 @@ def _python_comment_texts(text: str) -> Iterator[tuple[int, str]]:
     """
     try:
         tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
-    except (tokenize.TokenError, IndentationError, SyntaxError):
+    except (tokenize.TokenError, SyntaxError):
         return
     for token in tokens:
         if token.type == tokenize.COMMENT:
