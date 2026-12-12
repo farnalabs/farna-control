@@ -2060,8 +2060,10 @@ class TestReconcilePersistsSharedStats:
         ):
             summary = await ch.dispatcher_reconcile()
         assert summary["scanned"] == 0
-        redis_client.set.assert_awaited_once()
-        assert redis_client.set.await_args.args[0] == ch.DISPATCHER_RECONCILE_STATS_KEY
+        # FAR-3149: the tick now also takes its single-flight lease via SET NX,
+        # so assert on the STATS write specifically rather than "exactly one SET".
+        stats_sets = [c for c in redis_client.set.await_args_list if c.args and c.args[0] == ch.DISPATCHER_RECONCILE_STATS_KEY]
+        assert len(stats_sets) == 1
 
 
 class TestReconcilePrefixAware:
