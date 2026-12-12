@@ -64,7 +64,10 @@ from farna.core.exceptions import PIPELINE_NOT_RUNNABLE_SKIP_REASON, PipelineNot
 # FAR-1854: the gate-level record of an EXPIRED-UNANSWERED HITL review. The
 # module is deliberately import-safe (no cron_helpers import), so this edge
 # adds no cycle.
-from farna.core.hitl_manager.review_expiry import record_review_expiry_outcomes
+from farna.core.hitl_manager.review_expiry import (
+    record_pending_expiry_evidence,
+    record_review_expiry_outcomes,
+)
 from farna.core.logging_config import org_id_var
 from farna.core.pipeline_engine.error_codes import (
     _CODE_HARNESS_RETRY_BUDGET_EXHAUSTED,
@@ -9504,6 +9507,14 @@ async def _dispatcher_reconcile_body(
         summary=summary,
         stage=stage,
     )
+    # FAR-3190 - bounded re-drive of expiry evidence whose marker(s) are still
+    # NULL (a transient append failure in an earlier tick lost one event, and the
+    # run has left awaiting_human, so the recorder never sees it again). Runs for
+    # EVERY org every tick, INDEPENDENT of this tick's terminalizations, bounded
+    # per org so the backlog drains gradually. Never re-opens or alters run state.
+    if stage is not None:
+        stage["op"] = "redrive_pending_expiry_evidence"
+    await _redrive_pending_expiry_evidence(org_ids)
     # FAR-714: alert-grade tick summary — runs claimed by SAQ but never
     # dispatched a node are the recurring ~30/week executor_stalled class;
     # a burst here points at degraded workers/sandboxes, not capacity.
@@ -9973,6 +9984,39 @@ async def _terminalize_run_facts(
         raise
     except Exception:
         _log.warning("cron_helpers.review_expiry_outcomes_failed", exc_info=True)
+
+
+async def _redrive_pending_expiry_evidence(org_ids: list[uuid.UUID]) -> None:
+    """Re-drive expiry evidence whose marker(s) are still NULL, for every org (FAR-3190).
+
+    ``record_review_expiry_outcomes`` above is handed only THIS tick's
+    terminalized run ids, so a transient append failure loses an expiry event
+    permanently once its run has left ``awaiting_human``. This runs on EVERY
+    reconcile tick, INDEPENDENT of whether any run terminalized, and asks
+    :func:`record_pending_expiry_evidence` to record the missing event(s) for
+    each organisation's terminal expiry gates whose run-scoped OR gate-level
+    marker is still NULL (bounded per org). It never re-opens or alters run
+    state -- it only appends evidence and stamps the claim markers.
+
+    Fail open WITH a log, exactly like the primary recorder: the cancellations
+    committed long ago, so a re-drive failure must never turn a completed tick
+    into a tick failure. Each org is isolated so one bad org cannot starve the
+    rest. ``CancelledError`` always propagates.
+    """
+    if not org_ids:
+        return
+    factory = _open_factory()
+    for org_id in org_ids:
+        try:
+            await record_pending_expiry_evidence(factory, org_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _log.warning(
+                "cron_helpers.review_expiry_redrive_failed",
+                extra={"org_id": str(org_id)},
+                exc_info=True,
+            )
 
 
 def _dispatcher_summary() -> dict[str, Any]:

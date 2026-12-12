@@ -20,6 +20,12 @@ tests pin the recorder's contract without a database:
   gate skipped as already recorded is not counted;
 * an audit failure is logged under the dedicated key and never raised — the
   cancellation has already committed and must not be undone by its own record.
+
+FAR-3190 adds the bounded pending re-drive (``record_pending_expiry_evidence``):
+an event lost to a transient failure in one tick is picked up and recorded
+exactly once by a later tick, a fully recorded gate is never touched, a
+non-positive limit short-circuits, and the query keeps only terminal expiry gates
+that still owe evidence (org-scoped, oldest-first, bounded).
 """
 
 from __future__ import annotations
@@ -41,6 +47,7 @@ from farna.core.hitl_manager.review_expiry import (
     EXPIRY_AUDIT_LOG_KEY,
     EXPIRY_EVENT_TYPE,
     EXPIRY_OUTCOME,
+    record_pending_expiry_evidence,
     record_review_expiry_outcomes,
 )
 from farna.db.models.run import CANCEL_REASON_HITL_REVIEW_EXPIRED
@@ -393,3 +400,132 @@ async def test_cancelled_error_during_append_propagates() -> None:
 
     with _patches(append), pytest.raises(asyncio.CancelledError):
         await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
+
+
+# ---------------------------------------------------------------------------
+# FAR-3190: bounded pending-expiry re-drive
+# ---------------------------------------------------------------------------
+
+
+def test_pending_select_filters_markers_expiry_and_terminal_run() -> None:
+    """The re-drive query selects terminal expiry gates owing evidence, oldest first.
+
+    It must (a) keep only undecided gates, (b) keep only gates whose run-scoped
+    OR gate-level marker is still NULL, (c) re-verify the run is an EXPIRY
+    cancellation and terminal, (d) scope to the organisation, and (e) order
+    oldest-first and bound to a limit so one tick drains gradually.
+    """
+    sql = str(review_expiry._pending_expiry_gate_select(_ORG, 7))
+
+    assert "hitl_claims.decision IS NULL" in sql
+    assert "hitl_claims.expiry_evidence_recorded_at IS NULL" in sql
+    assert "hitl_claims.expiry_gate_event_recorded_at IS NULL" in sql
+    assert "runs.cancel_reason" in sql
+    assert "runs.error_code" in sql
+    assert "runs.status IN" in sql
+    assert "hitl_claims.organisation_id" in sql
+    assert "ORDER BY hitl_claims.expires_at" in sql
+    assert "LIMIT" in sql
+
+
+async def test_redrive_records_a_gate_left_unrecorded_by_a_failure_exactly_once() -> None:
+    """FAR-3190: an event lost to a transient failure is filled by the next tick.
+
+    Tick 1 records the gate-level event but the run-scoped append raises, so the
+    run-scoped marker stays NULL and the run-scoped event is not written. The
+    re-drive on a later tick selects the gate again (its gate-level marker is set
+    but its run-scoped marker is not), the gate-level claim matches no row (already
+    recorded), and the run-scoped event is written exactly once. Across both ticks
+    the gate ends with exactly one of each event.
+    """
+    # Tick 1 consumes (gate=_CLAIM, run=_CLAIM); tick 2 (re-drive) sees the
+    # gate-level marker already set (None) and the run-scoped marker still NULL
+    # ((_CLAIM,)) -- exactly the "one event lost" state.
+    factory = _factory([_undecided_gate()], gate_claims=[(_CLAIM,), None], run_claims=[(_CLAIM,), (_CLAIM,)])
+    failing = _append_raising(RUN_EVIDENCE_EVENT_TYPE)
+
+    with _patches(failing):
+        first = await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
+
+    assert first == 0
+    # Tick 1 wrote the gate-level event and attempted (but failed) the run-scoped one.
+    assert len(_calls_for(failing, EXPIRY_EVENT_TYPE)) == 1
+    assert len(_calls_for(failing, RUN_EVIDENCE_EVENT_TYPE)) == 1
+
+    ok = AsyncMock(return_value=MagicMock())
+    with _patches(ok):
+        second = await record_pending_expiry_evidence(factory, _ORG)
+
+    assert second == 1
+    # The re-drive wrote ONLY the missing run-scoped event; the gate-level one
+    # was already recorded (its claim matched no row) and was not re-appended.
+    assert len(_calls_for(ok, RUN_EVIDENCE_EVENT_TYPE)) == 1
+    assert not _calls_for(ok, EXPIRY_EVENT_TYPE)
+
+
+async def test_redrive_does_not_touch_a_fully_recorded_gate() -> None:
+    """A gate whose both markers are already set is claimed on neither marker."""
+    factory = _factory([_undecided_gate()], gate_claims=[None], run_claims=[None])
+    append = AsyncMock(return_value=MagicMock())
+
+    with _patches(append):
+        recorded = await record_pending_expiry_evidence(factory, _ORG)
+
+    assert recorded == 0
+    append.assert_not_awaited()
+
+
+async def test_redrive_honours_the_batch_bound() -> None:
+    """A non-positive limit short-circuits without opening a session."""
+    factory = MagicMock()
+
+    recorded = await record_pending_expiry_evidence(factory, _ORG, limit=0)
+
+    assert recorded == 0
+    factory.assert_not_called()
+
+
+async def test_redrive_records_each_gate_in_the_selected_batch() -> None:
+    """Two pending gates in one batch both record (one run-scoped event each)."""
+    factory = _factory(
+        [_undecided_gate(), _undecided_gate(claim_id=_CLAIM_B, review_id=_GATE_B)],
+        gate_claims=[(_CLAIM,), (_CLAIM_B,)],
+        run_claims=[(_CLAIM,), (_CLAIM_B,)],
+    )
+    append = AsyncMock(return_value=MagicMock())
+
+    with _patches(append):
+        recorded = await record_pending_expiry_evidence(factory, _ORG)
+
+    assert recorded == 2
+    assert len(_calls_for(append, RUN_EVIDENCE_EVENT_TYPE)) == 2
+    assert len(_calls_for(append, EXPIRY_EVENT_TYPE)) == 2
+
+
+async def test_redrive_read_failure_logs_and_does_not_raise(caplog: pytest.LogCaptureFixture) -> None:
+    """A failed pending read is loud and swallowed -- the tick continues."""
+    factory = _factory([], gate_claims=[], run_claims=[])
+    factory.return_value.__aenter__.return_value.execute = AsyncMock(side_effect=RuntimeError("read failed"))
+
+    with (
+        patch("farna.db.background.set_rls_org", new=AsyncMock()),
+        patch("farna.db.background.set_rls_execution_context", new=AsyncMock()),
+        caplog.at_level(logging.WARNING),
+    ):
+        recorded = await record_pending_expiry_evidence(factory, _ORG)
+
+    assert recorded == 0
+    assert any(EXPIRY_AUDIT_LOG_KEY in record.message for record in caplog.records)
+
+
+async def test_redrive_cancelled_error_during_selection_propagates() -> None:
+    """Cancellation during the pending read is never swallowed."""
+    factory = _factory([], gate_claims=[], run_claims=[])
+    factory.return_value.__aenter__.return_value.execute = AsyncMock(side_effect=asyncio.CancelledError)
+
+    with (
+        patch("farna.db.background.set_rls_org", new=AsyncMock()),
+        patch("farna.db.background.set_rls_execution_context", new=AsyncMock()),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await record_pending_expiry_evidence(factory, _ORG)

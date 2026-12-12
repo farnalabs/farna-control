@@ -17,13 +17,23 @@ migrated testcontainers schema:
 
 The row lock each claim takes is bounded (``set_mutation_row_lock_timeout``), so a
 contended row fails fast rather than hanging a tick.
+
+FAR-3190 adds the bounded pending re-drive (``record_pending_expiry_evidence``):
+this module proves, against the migrated schema, that an event lost to a
+transient failure is filled by the re-drive exactly once, the batch bound is
+honoured, a legacy gate whose events pre-date the markers is NOT duplicated once
+the 0378 migration backfills those markers, and the query is org-scoped under the
+production-like non-superuser (RLS) engine.
 """
 
 from __future__ import annotations
 
 import asyncio
+import importlib.util
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from sqlalchemy import insert, text
@@ -36,6 +46,7 @@ from farna.core.hitl_manager.review_expiry import (
     EXPIRY_EVENT_TYPE,
     _record_gate_level_evidence,
     _record_run_scoped_evidence,
+    record_pending_expiry_evidence,
     record_review_expiry_outcomes,
 )
 from farna.db.models.run import CANCEL_REASON_HITL_REVIEW_EXPIRED
@@ -360,3 +371,188 @@ class TestTenancy:
         assert gate_marker is not None
         assert await _count_run_scoped(db_engine, run_a) == 1
         assert await _count_gate_level(db_engine, claim_a) == 1
+
+
+# ---------------------------------------------------------------------------
+# FAR-3190: bounded pending-expiry re-drive (against the migrated schema)
+# ---------------------------------------------------------------------------
+
+
+def _load_redrive_migration():
+    """Import the 0378 migration module so the test pins its ACTUAL backfill SQL."""
+    path = Path(__file__).resolve().parents[2] / "src/farna/db/migrations/versions/0378_hitl_claims_pending_expiry_redrive.py"
+    spec = importlib.util.spec_from_file_location("_far3190_migration", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+async def _run_backfill(db_engine: AsyncEngine) -> None:
+    """Run the migration's two marker-backfill statements (as the deploy would)."""
+    migration = _load_redrive_migration()
+    async with db_engine.begin() as conn:
+        await conn.execute(text(migration._GATE_LEVEL_BACKFILL))
+        await conn.execute(text(migration._RUN_SCOPED_BACKFILL))
+
+
+async def _insert_legacy_expiry_events(
+    db_engine: AsyncEngine,
+    *,
+    org_id: uuid.UUID,
+    claim_id: uuid.UUID,
+    run_id: uuid.UUID,
+    review_id: str,
+) -> None:
+    """Insert the expiry events the PRE-FAR-3162 code wrote (markers left NULL).
+
+    The old code appended the events but stamped no marker; the backfill is what
+    reconciles those rows. Inserted directly (bypassing the recorder) so the
+    markers stay NULL -- the exact legacy state the backfill exists to repair.
+    """
+    async with db_engine.begin() as conn:
+        await conn.execute(
+            text("INSERT INTO audit_events (organisation_id, event_type, resource_type, resource_id, payload_json) VALUES (:oid, :et, 'hitl_claim', :rid, CAST(:p AS jsonb))"),
+            {"oid": str(org_id), "et": EXPIRY_EVENT_TYPE, "rid": str(claim_id), "p": json.dumps({"outcome": "expired_undecided"})},
+        )
+        await conn.execute(
+            text("INSERT INTO audit_events (organisation_id, event_type, resource_type, resource_id, payload_json) VALUES (:oid, :et, 'run', :rid, CAST(:p AS jsonb))"),
+            {
+                "oid": str(org_id),
+                "et": RUN_EVIDENCE_EVENT_TYPE,
+                "rid": str(run_id),
+                "p": json.dumps({"review_id": review_id, "outcome": "expired_undecided", "decision": None}),
+            },
+        )
+
+
+class TestPendingRedrive:
+    async def test_transient_failure_then_redrive_records_exactly_once(
+        self,
+        db_engine: AsyncEngine,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """FAR-3190: an event lost to a transient failure is filled by the re-drive.
+
+        Tick 1's run-scoped append raises, so its marker stays NULL and no
+        run-scoped event is written; the gate-level event (independent) IS written.
+        The re-drive on a later tick selects the gate (one marker still NULL) and
+        writes ONLY the missing run-scoped event, exactly once. A third tick has
+        nothing left.
+        """
+        org_id, pipeline_id, run_id = await _seed_expired_run(db_engine, "F3190Recover")
+        claim_id = await _seed_undecided_claim(db_engine, org_id, run_id, pipeline_id, "review-1")
+        factory = _factory(db_engine)
+
+        async def _fail_run_scoped(session: object, **kwargs: object) -> object:
+            if kwargs["event_type"] == RUN_EVIDENCE_EVENT_TYPE:
+                raise RuntimeError("run-scoped down")
+            return await _real_append(session, **kwargs)  # type: ignore[arg-type]
+
+        with monkeypatch.context() as patch_ctx:
+            patch_ctx.setattr(review_expiry, "append_audit_event", _fail_run_scoped)
+            first = await record_review_expiry_outcomes(factory, [(run_id, org_id)])
+
+        assert first == 0
+        run_marker, gate_marker = await _markers(db_engine, claim_id)
+        assert run_marker is None
+        assert gate_marker is not None
+        assert await _count_run_scoped(db_engine, run_id) == 0
+        assert await _count_gate_level(db_engine, claim_id) == 1
+
+        # The re-drive fills ONLY the missing run-scoped event.
+        second = await record_pending_expiry_evidence(factory, org_id)
+        assert second == 1
+        run_marker_after, gate_marker_after = await _markers(db_engine, claim_id)
+        assert run_marker_after is not None
+        assert gate_marker_after is not None
+        assert await _count_run_scoped(db_engine, run_id) == 1
+        assert await _count_gate_level(db_engine, claim_id) == 1
+
+        # Nothing left: a further tick writes nothing (no duplicate).
+        third = await record_pending_expiry_evidence(factory, org_id)
+        assert third == 0
+        assert await _count_run_scoped(db_engine, run_id) == 1
+        assert await _count_gate_level(db_engine, claim_id) == 1
+
+    async def test_batch_bound_is_honoured(self, db_engine: AsyncEngine) -> None:
+        """A bounded call processes at most *limit* gates; the rest drain next tick."""
+        org_id, pipeline_id, run_id = await _seed_expired_run(db_engine, "F3190Bound")
+        await _seed_undecided_claim(db_engine, org_id, run_id, pipeline_id, "review-1")
+        await _seed_undecided_claim(db_engine, org_id, run_id, pipeline_id, "review-2")
+        await _seed_undecided_claim(db_engine, org_id, run_id, pipeline_id, "review-3")
+        factory = _factory(db_engine)
+
+        first = await record_pending_expiry_evidence(factory, org_id, limit=2)
+        second = await record_pending_expiry_evidence(factory, org_id, limit=2)
+
+        assert first == 2
+        assert second == 1
+        # All three gates are now fully recorded (exactly one run-scoped event each).
+        assert await _count_run_scoped(db_engine, run_id) == 3
+
+    async def test_legacy_gate_with_event_but_null_marker_is_not_duplicated(
+        self,
+        db_engine: AsyncEngine,
+    ) -> None:
+        """A pre-FAR-3162 gate is NOT duplicated once the migration backfills its markers.
+
+        Seed a claim whose expiry events already exist (old code) with BOTH
+        markers NULL -- the state a naive re-drive would mistake for "unrecorded"
+        and duplicate. Run the migration's backfill, which stamps each marker from
+        its event. The re-drive then selects nothing and appends no second event.
+        """
+        org_id, pipeline_id, run_id = await _seed_expired_run(db_engine, "F3190Legacy")
+        claim_id = await _seed_undecided_claim(db_engine, org_id, run_id, pipeline_id, "legacy-review")
+        await _insert_legacy_expiry_events(db_engine, org_id=org_id, claim_id=claim_id, run_id=run_id, review_id="legacy-review")
+        # Legacy state: the events exist but the markers are still NULL.
+        assert await _markers(db_engine, claim_id) == (None, None)
+
+        await _run_backfill(db_engine)
+
+        run_marker, gate_marker = await _markers(db_engine, claim_id)
+        assert run_marker is not None
+        assert gate_marker is not None
+
+        factory = _factory(db_engine)
+        recorded = await record_pending_expiry_evidence(factory, org_id)
+
+        assert recorded == 0
+        assert await _count_gate_level(db_engine, claim_id) == 1
+        assert await _count_run_scoped(db_engine, run_id, "legacy-review") == 1
+
+    async def test_redrive_is_org_scoped_under_rls(
+        self,
+        db_engine: AsyncEngine,
+        app_engine: AsyncEngine,
+    ) -> None:
+        """The re-drive runs under the non-superuser (RLS) engine and is org-scoped.
+
+        Two orgs each have one pending expiry gate. A re-drive for org A records
+        ONLY org A's gate; org B's is untouched. A positive control then records
+        org B's own gate. Runs through ``app_engine`` (SET ROLE to a NOBYPASSRLS
+        role), so the SELECT's org predicate is enforced by RLS, not only by the
+        WHERE clause.
+        """
+        org_a, pipeline_a, run_a = await _seed_expired_run(db_engine, "F3190RlsA")
+        claim_a = await _seed_undecided_claim(db_engine, org_a, run_a, pipeline_a, "review-a")
+        org_b, pipeline_b, run_b = await _seed_expired_run(db_engine, "F3190RlsB")
+        claim_b = await _seed_undecided_claim(db_engine, org_b, run_b, pipeline_b, "review-b")
+
+        factory = _factory(app_engine)
+
+        recorded_a = await record_pending_expiry_evidence(factory, org_a)
+        assert recorded_a == 1
+        assert await _count_run_scoped(db_engine, run_a) == 1
+        assert await _count_gate_level(db_engine, claim_a) == 1
+        # Org B is untouched by org A's re-drive.
+        assert await _count_run_scoped(db_engine, run_b) == 0
+        assert await _count_gate_level(db_engine, claim_b) == 0
+        assert await _markers(db_engine, claim_b) == (None, None)
+
+        # Positive control: org B's own re-drive records its gate.
+        recorded_b = await record_pending_expiry_evidence(factory, org_b)
+        assert recorded_b == 1
+        assert await _count_run_scoped(db_engine, run_b) == 1
+        assert await _count_gate_level(db_engine, claim_b) == 1

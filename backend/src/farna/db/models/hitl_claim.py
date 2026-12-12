@@ -50,6 +50,22 @@ class HitlClaim(OrgScoped):
             postgresql_where=text("decision IS NOT NULL"),
             sqlite_where=text("decision IS NOT NULL"),
         ),
+        # FAR-3190: the every-tick pending-expiry re-drive query
+        # (review_expiry.record_pending_expiry_evidence) filters
+        # ``organisation_id = ? AND decision IS NULL AND (expiry_evidence_
+        # recorded_at IS NULL OR expiry_gate_event_recorded_at IS NULL)`` and
+        # orders oldest-first by ``expires_at``. Without this index that
+        # predicate scans ``hitl_claims`` on every dispatcher reconcile tick
+        # (every 60s, every org). Partial: only gates that still owe expiry
+        # evidence enter - the vast majority are decided or fully recorded, so
+        # the index stays tiny. Mirrors migration 0378.
+        Index(
+            "ix_hitl_claims_pending_expiry",
+            "organisation_id",
+            "expires_at",
+            postgresql_where=text("decision IS NULL AND (expiry_evidence_recorded_at IS NULL OR expiry_gate_event_recorded_at IS NULL)"),
+            sqlite_where=text("decision IS NULL AND (expiry_evidence_recorded_at IS NULL OR expiry_gate_event_recorded_at IS NULL)"),
+        ),
     )
 
     run_id: Mapped[uuid.UUID] = mapped_column(Uuid(), ForeignKey("runs.id", ondelete="CASCADE"), nullable=False, index=True)
