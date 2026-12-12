@@ -36,6 +36,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 import farna.core.pipeline_engine.node_runner as nr
+from farna.core.pipeline_engine import node_provider_seams
 from farna.core.pipeline_engine.node_runner import (
     _configure_stall_detector,
     _SandboxWatchdog,
@@ -121,8 +122,8 @@ async def test_probe_success_alone_no_longer_keeps_a_silent_node_alive() -> None
 
     log_text = "x" * 64
     with (
-        patch.object(nr, "_get_info_via_provider", new=AsyncMock(return_value=SimpleNamespace(size=len(log_text)))),
-        patch.object(nr, "_read_file_via_provider", new=AsyncMock(return_value=log_text)),
+        patch.object(node_provider_seams, "_get_info_via_provider", new=AsyncMock(return_value=SimpleNamespace(size=len(log_text)))),
+        patch.object(node_provider_seams, "_read_file_via_provider", new=AsyncMock(return_value=log_text)),
     ):
         await wd.drain_sandbox_log()  # tick 1: the log grows -> real output observed
     # Fails without FAR-1088: the mode flag does not exist.
@@ -131,7 +132,7 @@ async def test_probe_success_alone_no_longer_keeps_a_silent_node_alive() -> None
 
     # A probe-only tick: the connection is healthy, the log does NOT grow.
     clock[0] = 1000.0 + nr._SANDBOX_IDLE_TIMEOUT + 1.0  # 601s later
-    with patch.object(nr, "_get_info_via_provider", new=AsyncMock(return_value=SimpleNamespace(size=64))):
+    with patch.object(node_provider_seams, "_get_info_via_provider", new=AsyncMock(return_value=SimpleNamespace(size=64))):
         await wd.drain_sandbox_log()
 
     # Fails without FAR-1088: the probe refreshed `heartbeat` (refreshed on

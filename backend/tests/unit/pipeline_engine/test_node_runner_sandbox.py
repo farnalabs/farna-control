@@ -1723,7 +1723,7 @@ async def test_timed_out_command_output_includes_sandbox_id_and_log_tail():
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._read_log_tail_via_provider", new=_fake_tail),
+        patch("farna.core.pipeline_engine.node_provider_seams._read_log_tail_via_provider", new=_fake_tail),
         pytest.raises(SandboxNodeFailedError) as excinfo,
     ):
         await fn(_run_state())
@@ -1781,7 +1781,7 @@ async def test_no_output_json_message_includes_stdout_stderr_tail_and_sandbox_id
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch(
-            "farna.core.pipeline_engine.node_runner._read_log_tail_via_provider",
+            "farna.core.pipeline_engine.node_provider_seams._read_log_tail_via_provider",
             new=AsyncMock(return_value="sample log line"),
         ),
         pytest.raises(SandboxNodeFailedError) as excinfo,
@@ -1808,7 +1808,7 @@ async def test_invalid_output_json_includes_what_was_read_bounded():
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch(
-            "farna.core.pipeline_engine.node_runner._read_log_tail_via_provider",
+            "farna.core.pipeline_engine.node_provider_seams._read_log_tail_via_provider",
             new=AsyncMock(return_value=""),
         ),
         pytest.raises(SandboxNodeFailedError) as excinfo,
@@ -1832,7 +1832,7 @@ async def test_exit_code_zero_with_no_output_json_still_raises():
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch(
-            "farna.core.pipeline_engine.node_runner._read_log_tail_via_provider",
+            "farna.core.pipeline_engine.node_provider_seams._read_log_tail_via_provider",
             new=AsyncMock(return_value=""),
         ),
         pytest.raises(SandboxNodeFailedError) as excinfo,
@@ -1856,7 +1856,7 @@ async def test_no_output_json_message_is_bounded_for_huge_stdout():
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch(
-            "farna.core.pipeline_engine.node_runner._read_log_tail_via_provider",
+            "farna.core.pipeline_engine.node_provider_seams._read_log_tail_via_provider",
             new=AsyncMock(return_value="x" * 50_000),
         ),
         pytest.raises(SandboxNodeFailedError) as excinfo,
@@ -1903,7 +1903,7 @@ async def test_no_output_json_message_bounded_with_huge_raw_readback():
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch(
-            "farna.core.pipeline_engine.node_runner._read_log_tail_via_provider",
+            "farna.core.pipeline_engine.node_provider_seams._read_log_tail_via_provider",
             new=AsyncMock(return_value="x" * 50_000),
         ),
         pytest.raises(SandboxNodeFailedError) as excinfo,
@@ -1945,7 +1945,7 @@ async def test_no_output_log_tail_fetched_before_kill():
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._read_log_tail_via_provider", new=_fake_tail),
+        patch("farna.core.pipeline_engine.node_provider_seams._read_log_tail_via_provider", new=_fake_tail),
         pytest.raises(SandboxNodeFailedError),
     ):
         await fn(_run_state())
@@ -1967,7 +1967,7 @@ async def test_no_output_json_log_includes_lengths_and_sandbox_id(caplog):
         caplog.at_level(logging.INFO, logger="farna.core.pipeline_engine.node_runner"),
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch(
-            "farna.core.pipeline_engine.node_runner._read_log_tail_via_provider",
+            "farna.core.pipeline_engine.node_provider_seams._read_log_tail_via_provider",
             new=AsyncMock(return_value=""),
         ),
         pytest.raises(SandboxNodeFailedError),
@@ -2033,7 +2033,7 @@ async def test_no_output_json_records_the_transient_signal_at_raise():
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._read_log_tail_via_provider", new=AsyncMock(return_value="")),
+        patch("farna.core.pipeline_engine.node_provider_seams._read_log_tail_via_provider", new=AsyncMock(return_value="")),
         pytest.raises(SandboxNodeFailedError) as excinfo,
     ):
         await fn(_run_state())
@@ -2059,7 +2059,7 @@ async def test_no_output_json_without_a_step_is_not_transient():
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._read_log_tail_via_provider", new=AsyncMock(return_value="")),
+        patch("farna.core.pipeline_engine.node_provider_seams._read_log_tail_via_provider", new=AsyncMock(return_value="")),
         pytest.raises(SandboxNodeFailedError) as excinfo,
     ):
         await fn(_run_state())
@@ -2256,7 +2256,7 @@ async def test_no_output_json_deep_jsonl_line_does_not_replace_the_typed_failure
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._read_log_tail_via_provider", new=AsyncMock(return_value="")),
+        patch("farna.core.pipeline_engine.node_provider_seams._read_log_tail_via_provider", new=AsyncMock(return_value="")),
         pytest.raises(SandboxNodeFailedError) as excinfo,
     ):
         await fn(_run_state())
@@ -3188,7 +3188,7 @@ async def test_missing_output_json_message_names_missing_file():
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._read_log_tail_via_provider", new=AsyncMock(return_value="")),
+        patch("farna.core.pipeline_engine.node_provider_seams._read_log_tail_via_provider", new=AsyncMock(return_value="")),
         pytest.raises(SandboxNodeFailedError) as excinfo,
     ):
         await fn(_run_state())
@@ -3218,7 +3218,7 @@ async def test_unreadable_output_json_message_names_read_error():
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._read_log_tail_via_provider", new=AsyncMock(return_value="")),
+        patch("farna.core.pipeline_engine.node_provider_seams._read_log_tail_via_provider", new=AsyncMock(return_value="")),
         pytest.raises(SandboxNodeFailedError) as excinfo,
     ):
         await fn(_run_state())
@@ -3237,7 +3237,7 @@ async def test_invalid_json_output_message_says_invalid():
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._read_log_tail_via_provider", new=AsyncMock(return_value="")),
+        patch("farna.core.pipeline_engine.node_provider_seams._read_log_tail_via_provider", new=AsyncMock(return_value="")),
         pytest.raises(SandboxNodeFailedError) as excinfo,
     ):
         await fn(_run_state())
@@ -3255,7 +3255,7 @@ async def test_json_null_output_message_says_null():
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._read_log_tail_via_provider", new=AsyncMock(return_value="")),
+        patch("farna.core.pipeline_engine.node_provider_seams._read_log_tail_via_provider", new=AsyncMock(return_value="")),
         pytest.raises(SandboxNodeFailedError) as excinfo,
     ):
         await fn(_run_state())
@@ -3397,7 +3397,7 @@ async def test_sandbox_generic_exception_envelope_includes_error_type_and_messag
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(side_effect=_BoomError("connection reset"))),
         patch(
-            "farna.core.pipeline_engine.node_runner._read_log_tail_via_provider",
+            "farna.core.pipeline_engine.node_provider_seams._read_log_tail_via_provider",
             new=AsyncMock(return_value=""),
         ),
     ):
@@ -3435,7 +3435,7 @@ async def test_air_gap_probe_refusal_does_not_mask_generic_exception():
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(side_effect=_BoomError("connection reset"))),
         patch(
-            "farna.core.pipeline_engine.node_runner._read_log_tail_via_provider",
+            "farna.core.pipeline_engine.node_provider_seams._read_log_tail_via_provider",
             new=AsyncMock(side_effect=refusal),
         ),
     ):
@@ -3486,7 +3486,7 @@ async def test_exception_path_over_cap_stdout_written_to_artifact_store_with_poi
             side_effect=_raise_once_then_compute(_compute_sandbox_cost, RuntimeError("boom after capture")),
         ),
         patch(
-            "farna.core.pipeline_engine.node_runner._read_log_tail_via_provider",
+            "farna.core.pipeline_engine.node_provider_seams._read_log_tail_via_provider",
             new=AsyncMock(return_value=""),
         ),
     ):
@@ -3535,7 +3535,7 @@ async def test_exception_path_under_cap_stdout_stays_inline_no_artifact(tmp_path
             side_effect=_raise_once_then_compute(_compute_sandbox_cost, RuntimeError("boom after capture")),
         ),
         patch(
-            "farna.core.pipeline_engine.node_runner._read_log_tail_via_provider",
+            "farna.core.pipeline_engine.node_provider_seams._read_log_tail_via_provider",
             new=AsyncMock(return_value=""),
         ),
     ):
@@ -3567,7 +3567,7 @@ async def test_sandbox_provider_exception_message_visible_in_output():
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(side_effect=exc)),
         patch(
-            "farna.core.pipeline_engine.node_runner._read_log_tail_via_provider",
+            "farna.core.pipeline_engine.node_provider_seams._read_log_tail_via_provider",
             new=AsyncMock(return_value=""),
         ),
     ):
@@ -3687,13 +3687,13 @@ async def test_agent_command_dispatched_under_bash(monkeypatch):
     """
     # Log-tail seam: keep the dispatch off the real urllib tail probe.
     monkeypatch.setattr(
-        "farna.core.pipeline_engine.node_runner._build_log_tail_provider",
+        "farna.core.pipeline_engine.node_provider_seams._build_log_tail_provider",
         MagicMock(return_value=MagicMock(read_log_tail=AsyncMock(return_value=b"far1470-tail"))),
     )
     # File-I/O seam: serve output.json so the run completes cleanly.
     file_io = FakeFileIOProvider(files={"/home/user/output.json": _FAR1470_OUTPUT})
     monkeypatch.setattr(
-        "farna.core.pipeline_engine.node_runner._build_file_io_provider",
+        "farna.core.pipeline_engine.node_provider_seams._build_file_io_provider",
         MagicMock(return_value=file_io),
     )
     dispatch = install_fake_dispatch(monkeypatch, ref="sbx-far1470", exit_code=0)

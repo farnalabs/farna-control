@@ -39,6 +39,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from farna.core.pipeline_engine import node_provider_seams
 from farna.core.pipeline_engine import node_runner as nr
 from farna.core.pipeline_engine import workspace_input_orchestration as wio
 from farna.core.pipeline_engine.node_runner import (
@@ -101,7 +102,7 @@ def _run_state() -> dict[str, Any]:
 def _install_log_tail(monkeypatch: pytest.MonkeyPatch, tail: bytes = b"r4-tail") -> MagicMock:
     """Route the R1 log-tail seam to a fake so the dispatch never hits urllib."""
     builder = MagicMock(return_value=MagicMock(read_log_tail=AsyncMock(return_value=tail)))
-    monkeypatch.setattr("farna.core.pipeline_engine.node_runner._build_log_tail_provider", builder)
+    monkeypatch.setattr("farna.core.pipeline_engine.node_provider_seams._build_log_tail_provider", builder)
     return builder
 
 
@@ -621,7 +622,7 @@ async def test_provider_selected_allowlist_rides_the_spec_metadata(monkeypatch: 
     # recording stand-in keeps the run on the fake dispatch (no network).
     isolation = MagicMock(apply_isolation=AsyncMock())
     monkeypatch.setattr(
-        "farna.core.pipeline_engine.node_runner._build_isolation_provider",
+        "farna.core.pipeline_engine.node_provider_seams._build_isolation_provider",
         MagicMock(return_value=isolation),
     )
 
@@ -1388,7 +1389,7 @@ async def test_route_resolved_provider_is_reused_and_its_hub_is_aclosed(monkeypa
         AsyncMock(return_value=route),
     )
     fresh_hub = AsyncMock(side_effect=AssertionError("a route-resolved provider must not build a fresh hub"))
-    monkeypatch.setattr(nr, "_build_dispatch_provider", fresh_hub)
+    monkeypatch.setattr(node_provider_seams, "_build_dispatch_provider", fresh_hub)
 
     result = await make_sandbox_agent_fn(_base_node_def(), session_factory=_route_session_factory())(_run_state())
 

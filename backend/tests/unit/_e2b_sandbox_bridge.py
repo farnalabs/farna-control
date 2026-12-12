@@ -40,7 +40,7 @@ ORIGINAL_SEAMS: dict[str, Any] = {}
 
 
 def original_seam(name: str) -> Any:
-    """The un-patched ``node_runner`` builder named *name*."""
+    """The un-patched ``node_provider_seams`` builder named *name*."""
     if name not in ORIGINAL_SEAMS:  # pragma: no cover - fixture always ran first
         raise RuntimeError(f"no original seam recorded for {name}")
     return ORIGINAL_SEAMS[name]
@@ -331,7 +331,7 @@ class MockSandboxBridge:
     # -- log tail (T6) -------------------------------------------------------
     async def read_log_tail(self, provider_ref: str, *, max_bytes: int) -> bytes:
         # No network in unit tests: the seam tests patch
-        # ``node_runner._read_log_tail_via_provider`` when they need a tail.
+        # ``node_provider_seams._read_log_tail_via_provider`` when they need a tail.
         self.events.append("log_tail")
         return b""
 
@@ -383,7 +383,7 @@ class MockSandboxBridge:
 
 
 def install_bridge(monkeypatch: Any, bridge: RuntimeProvider | None = None) -> MockSandboxBridge:
-    """Route all four node_runner provider seams at one shared bridge instance.
+    """Route all four provider seams at one shared bridge instance.
 
     Tests that install their own fake (``install_fake_dispatch``,
     ``fake_file_io``) or that patch a seam in the test body still win - their
@@ -391,7 +391,7 @@ def install_bridge(monkeypatch: Any, bridge: RuntimeProvider | None = None) -> M
     """
     global _CURRENT
 
-    from farna.core.pipeline_engine import node_runner as nr
+    from farna.core.pipeline_engine import node_provider_seams as nr
 
     shared = bridge if bridge is not None else MockSandboxBridge()
     _CURRENT = shared

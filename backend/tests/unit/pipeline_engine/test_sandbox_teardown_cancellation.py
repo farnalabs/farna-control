@@ -57,7 +57,7 @@ def _node_def() -> dict[str, Any]:
 def _install_log_tail(monkeypatch: pytest.MonkeyPatch) -> None:
     """Route the R1 log-tail seam to a fake so the dispatch never hits urllib."""
     builder = MagicMock(return_value=MagicMock(read_log_tail=AsyncMock(return_value=b"teardown-tail")))
-    monkeypatch.setattr("farna.core.pipeline_engine.node_runner._build_log_tail_provider", builder)
+    monkeypatch.setattr("farna.core.pipeline_engine.node_provider_seams._build_log_tail_provider", builder)
 
 
 def _install_bridge(monkeypatch: pytest.MonkeyPatch, close_side_effect: BaseException) -> MagicMock:

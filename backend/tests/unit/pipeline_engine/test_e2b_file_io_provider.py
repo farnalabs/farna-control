@@ -29,6 +29,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from farna.core.pipeline_engine import node_provider_seams
 from farna.core.pipeline_engine import node_runner as nr
 from farna.core.pipeline_engine.node_runner import (
     SandboxNodeFailedError,
@@ -359,7 +360,7 @@ def test_build_file_io_provider_constructs_real_e2b_provider(
     from farna.core.runtime_provider.e2b import E2BRuntimeProvider
     from tests.unit._e2b_sandbox_bridge import original_seam
 
-    monkeypatch.setattr(nr, "_build_log_tail_provider", original_seam("_build_log_tail_provider"))
+    monkeypatch.setattr(node_provider_seams, "_build_log_tail_provider", original_seam("_build_log_tail_provider"))
     provider = _build_file_io_provider("test-key")
     assert isinstance(provider, E2BRuntimeProvider)
 
@@ -374,7 +375,7 @@ def test_build_file_io_provider_returns_none_when_hub_init_fails(
         raise RuntimeError("hub exploded")
 
     monkeypatch.setattr(RuntimeProviderHub, "initialise", _boom)
-    monkeypatch.setattr(nr, "_build_log_tail_provider", original_seam("_build_log_tail_provider"))
+    monkeypatch.setattr(node_provider_seams, "_build_log_tail_provider", original_seam("_build_log_tail_provider"))
     assert _build_file_io_provider("test-key") is None
 
 
@@ -393,7 +394,7 @@ async def test_provider_resolution_fails_closed_without_a_credential(
     monkeypatch.delenv("FARNA_CONTROL_E2B_API_KEY", raising=False)
     monkeypatch.delenv("E2B_API_KEY", raising=False)
     builder = MagicMock(side_effect=AssertionError("must not build a provider without a key"))
-    monkeypatch.setattr("farna.core.pipeline_engine.node_runner._build_file_io_provider", builder)
+    monkeypatch.setattr("farna.core.pipeline_engine.node_provider_seams._build_file_io_provider", builder)
 
     with pytest.raises(RuntimeProviderError, match="E2B runtime provider"):
         await _file_io_provider_for("sbx-nokey")
@@ -405,7 +406,7 @@ async def test_provider_resolution_fails_closed_when_the_builder_yields_nothing(
 ) -> None:
     monkeypatch.setenv("E2B_API_KEY", "test-key")
     monkeypatch.setattr(
-        "farna.core.pipeline_engine.node_runner._build_file_io_provider",
+        "farna.core.pipeline_engine.node_provider_seams._build_file_io_provider",
         MagicMock(return_value=None),
     )
     with pytest.raises(RuntimeProviderError, match="E2B runtime provider"):

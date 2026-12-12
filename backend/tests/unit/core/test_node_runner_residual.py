@@ -28,6 +28,7 @@ from pydantic import ValidationError
 import farna.core.pipeline_engine.llm_judge as llm_judge
 import farna.core.pipeline_engine.node_runner as nr
 from farna.connectors.base import CIRun, CIRunLog, CIRunStatus
+from farna.core.pipeline_engine import node_provider_seams
 from farna.core.pipeline_engine.node_runner import (
     SYNTHETIC_FAILURE_MARKER,
     SandboxNodeFailedError,
@@ -283,7 +284,7 @@ async def test_read_log_tail_via_provider_resolves_e2b_override(monkeypatch: pyt
         captured.append(api_key)
         return _FakeProvider()
 
-    monkeypatch.setattr(nr, "_build_log_tail_provider", _fake_builder)
+    monkeypatch.setattr(node_provider_seams, "_build_log_tail_provider", _fake_builder)
     store = get_runtime_config_store()
     store.set_override("FARNA_CONTROL_E2B_API_KEY", "hot-key")
     try:
@@ -3418,7 +3419,7 @@ async def test_sandbox_cancellation_retains_deadline_triage_marker():
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch.object(nr, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=_capture)),
-        patch.object(nr, "_read_log_tail_via_provider", new=AsyncMock(return_value="agent.log: e2b endAt reached")),
+        patch.object(node_provider_seams, "_read_log_tail_via_provider", new=AsyncMock(return_value="agent.log: e2b endAt reached")),
         pytest.raises(asyncio.CancelledError),
     ):
         await fn(_run_state())
@@ -3457,7 +3458,7 @@ async def test_sandbox_cancellation_triage_marker_stamps_delivery_done_for_senti
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch.object(nr, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=_capture)),
-        patch.object(nr, "_read_log_tail_via_provider", new=AsyncMock(return_value="")),
+        patch.object(node_provider_seams, "_read_log_tail_via_provider", new=AsyncMock(return_value="")),
         pytest.raises(asyncio.CancelledError),
     ):
         await fn(_run_state())
@@ -3501,7 +3502,7 @@ async def test_sandbox_cancellation_triage_marker_lands_outside_the_attempt_key(
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch.object(nr, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=_capture)),
-        patch.object(nr, "_read_log_tail_via_provider", new=AsyncMock(return_value="")),
+        patch.object(node_provider_seams, "_read_log_tail_via_provider", new=AsyncMock(return_value="")),
         pytest.raises(asyncio.CancelledError),
     ):
         await fn(_run_state())
@@ -3595,7 +3596,7 @@ async def test_sandbox_cancellation_log_tail_fetch_failure_does_not_block_marker
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch.object(nr, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=_capture)),
-        patch.object(nr, "_read_log_tail_via_provider", new=AsyncMock(side_effect=RuntimeError("logs down"))),
+        patch.object(node_provider_seams, "_read_log_tail_via_provider", new=AsyncMock(side_effect=RuntimeError("logs down"))),
         caplog.at_level(logging.ERROR, logger="farna.core.pipeline_engine.node_runner"),
         pytest.raises(asyncio.CancelledError),
     ):
@@ -3629,7 +3630,7 @@ async def test_sandbox_cancellation_log_tail_fetch_cancelled_still_persists_mark
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch.object(nr, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=_capture)),
-        patch.object(nr, "_read_log_tail_via_provider", new=AsyncMock(side_effect=asyncio.CancelledError)),
+        patch.object(node_provider_seams, "_read_log_tail_via_provider", new=AsyncMock(side_effect=asyncio.CancelledError)),
         pytest.raises(asyncio.CancelledError),
     ):
         await fn(_run_state())

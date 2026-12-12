@@ -150,10 +150,12 @@ _DEPLOYMENT_IDENTITY_ENV = "FARNA_CONTROL_RUNNER_MACHINE_ID"
 _DEFAULT_PROVISION_TIMEOUT_S = 120
 _PROVISION_POLL_INTERVAL = 1.0
 # Workspace agent log file: the dispatcher redirects the agent command's
-# stdout/stderr here (``node_runner._SANDBOX_LOG_PATH``), so this FILE — not
+# stdout/stderr to ``node_runner_common._SANDBOX_LOG_PATH``, so this FILE — not
 # the pod's container log, whose PID 1 is the keep-alive wait loop — is the
-# real workspace log surface (see ``read_log_tail``).
-_SANDBOX_LOG_PATH = "/home/user/agent.log"
+# real workspace log surface (see ``read_log_tail``). The path is inlined at
+# that one use site rather than re-declared as a module constant: importing the
+# engine module here would pull the pipeline_engine package and break the
+# runtime_provider layering contract.
 _LOG_TAIL_READ_TIMEOUT_S = 10
 _CLOSE_DESTROY_TIMEOUT_S = 30
 _STREAM_ERROR_TRUNC = 200
@@ -1140,7 +1142,7 @@ class KubernetesRuntimeProvider(RuntimeProvider):
         try:
             result = await self.exec_command(
                 provider_ref,
-                ["sh", "-c", f"tail -c {byte_bound} {_SANDBOX_LOG_PATH} 2>/dev/null || true"],
+                ["sh", "-c", f"tail -c {byte_bound} /home/user/agent.log 2>/dev/null || true"],
                 cmd_timeout=_LOG_TAIL_READ_TIMEOUT_S,
             )
         except asyncio.CancelledError:
