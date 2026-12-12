@@ -19,6 +19,16 @@
 # block the pull request. Set the variable to "true" to make a new survivor a
 # blocking failure (see docs/testing/mutation-testing.md).
 #
+# FAR-3201 - measuring nothing is NOT a pass. When a PR changes no file inside
+# [tool.mutmut] only_mutate (a docs-only change, or product code outside the
+# mutation surface) the script exits 4 (EXIT_NOT_APPLICABLE) and annotates a
+# ::warning::. This workflow maps that to a GREEN job, because the merge queue's
+# checks_pass requires every check to be `success` (a skipped/neutral
+# conclusion would block every out-of-surface PR). Either way the state is
+# surfaced - a warning annotation plus a step-summary headline that says NOT
+# APPLICABLE - so the check is never a green tick a reader can mistake for
+# "a test constrains this change".
+#
 # On `continue-on-error`: .semgrep/continue-on-error-in-ci.yaml bans the literal
 # hard-coded true because it silently masks a failure. This job is
 # the deliberate, variable-gated exception the ticket asks for: the failure is
@@ -106,12 +116,31 @@ jobs:
           fi
           # --no-build keeps uv from executing any sdist setup script; the sync
           # above already produced the venv.
+          set +e
           uv run --no-build --no-sync python ../scripts/run_diff_mutation.py \
             --base "$BASE_SHA" \
             --budget-minutes 12 \
             --github-annotations \
             --json-out /tmp/mutation-diff.json \
             $blocking_flag
+          rc=$?
+          set -e
+          # FAR-3201: exit 4 is NOT APPLICABLE - nothing changed inside
+          # [tool.mutmut] only_mutate, so no mutant was measured. That is not a
+          # pass and must not be read as one, but it is also not a failure: a
+          # docs-only or out-of-surface PR must never go red. The job must still
+          # conclude `success`, because the merge queue's checks_pass treats ONLY
+          # `success` as passing (dogfood/pipeline-scripts/merge-queue.py), so a
+          # skipped/neutral conclusion would block every out-of-surface PR -
+          # worse than the ambiguity being fixed. The script has already emitted
+          # a ::warning:: annotation and written a report whose disposition is
+          # "nothing-in-surface"; the summary step below leads with it. Surface
+          # the non-pass in the log and keep the job green.
+          if [ "$rc" -eq 4 ]; then
+            echo "Disposition: NOT APPLICABLE (exit 4). Nothing in the mutation surface was measured - this is NOT a pass."
+            exit 0
+          fi
+          exit "$rc"
       - name: State what this check measured
         if: always()
         run: |
@@ -128,14 +157,17 @@ jobs:
 
           report = json.load(open("/tmp/mutation-diff.json", encoding="utf-8"))
           disposition = report.get("disposition", "unknown")
+          if disposition == "nothing-in-surface":
+              print("### NOT APPLICABLE - this check measured nothing")
+              print("")
+              print("> Nothing changed inside `[tool.mutmut] only_mutate`, so **NO mutant was measured**.")
+              print("> This check is **not applicable**, NOT a pass - a green tick here does not mean a test constrains this change.")
+              print("")
           print(f"- disposition: **{disposition}**")
+          print(f"- exit code: {report.get('exit_code')}")
           print(f"- blocking: {report.get('blocking')}")
           print(f"- gated functions: {len(report.get('gated_functions', []))}")
           print(f"- mutants measured: {report.get('decided_mutants_in_scope')} of {report.get('mutants_in_scope')}, killed: {report.get('killed_mutants_in_scope')}")
-          if disposition == "nothing-in-surface":
-              print("")
-              print("> Nothing changed inside `[tool.mutmut] only_mutate`, so NO mutant was measured.")
-              print("> This check is **not applicable**, not a pass - do not read it as one.")
           outside = report.get("outside_surface", [])
           if outside:
               print("")

@@ -89,6 +89,31 @@ def test_diff_gate_diffs_the_pr_head_against_its_base_not_the_merge_commit():
     assert "ref: ${{ github.event.pull_request.head.sha }}" in job
 
 
+def test_diff_gate_surfaces_not_applicable_without_turning_it_red():
+    """FAR-3201: exit 4 (nothing in the mutation surface) must stay GREEN but be surfaced.
+
+    The merge queue's ``checks_pass`` requires every check to be ``success``
+    (dogfood/pipeline-scripts/merge-queue.py), so a skipped/neutral conclusion
+    would block every out-of-surface PR. The gate therefore maps the script's
+    :data:`EXIT_NOT_APPLICABLE` (4) to a zero exit, while the script's
+    ``::warning::`` annotation and the summary step's NOT-APPLICABLE headline
+    carry the state. A regression that lets rc 4 fail the step (red) or that
+    drops the rc capture would silently re-open the "green means measured"
+    ambiguity this ticket exists to close.
+    """
+    text = _workflow_text(DIFF_WORKFLOW)
+    job = _job_block(text, "mutation-diff")
+
+    # The script's distinct not-applicable code and the workflow's explicit map.
+    assert "EXIT_NOT_APPLICABLE = 4" in (REPO_ROOT / "scripts" / "run_diff_mutation.py").read_text(encoding="utf-8")
+    assert "rc=$?" in job
+    assert '[ "$rc" -eq 4 ]' in job
+    # The rc-4 branch surfaces the state and exits 0 (green), not a failing code.
+    assert "Disposition: NOT APPLICABLE (exit 4)" in job
+    # The summary step must announce it as NOT a pass, not merely rename the field.
+    assert "NOT APPLICABLE - this check measured nothing" in text
+
+
 def test_weekly_job_runs_kill_rate_over_exactly_the_scored_modules():
     text = _workflow_text(WEEKLY_WORKFLOW)
 
