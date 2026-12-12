@@ -420,6 +420,7 @@ jobs:
           pairs="
           .semgrep/all-empty-iterable.yml:.semgrep/tests/all-empty-iterable.py
           .semgrep/asyncio_waitfor_wait_unshielded.yml:.semgrep/tests/asyncio-waitfor-wait-unshielded.py
+          .semgrep/authz_inline_admin.yml:.semgrep/tests/authz-inline-admin.py
           .semgrep/callable-dunder-name.yml:.semgrep/tests/callable-dunder-name.py
           .semgrep/connector-egress-verify-required.yml:.semgrep/tests/connector-egress-verify-required.py
           .semgrep/credential_in_state.yml:.semgrep/credential_in_state.py
