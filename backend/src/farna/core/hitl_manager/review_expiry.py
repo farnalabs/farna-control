@@ -45,6 +45,14 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from farna.core.audit_logger.background import append_background_audit_event
+from farna.core.hitl_manager.evidence import (
+    OUTCOME_EXPIRED_UNDECIDED,
+    REQUIRED_APPROVALS,
+    RUN_EVIDENCE_EVENT_TYPE,
+    build_run_scoped_gate_evidence_payload,
+    gate_label_from_config,
+    node_id_from_context,
+)
 from farna.db.background import background_session
 from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.run import CANCEL_REASON_HITL_REVIEW_EXPIRED, Run
@@ -82,6 +90,9 @@ def _expiry_gate_select(org_id: uuid.UUID, run_ids: Sequence[uuid.UUID]) -> Any:
             HitlClaim.run_id,
             HitlClaim.review_id,
             Run.cancel_reason,
+            HitlClaim.gate_config_json,
+            HitlClaim.context_json,
+            HitlClaim.revision,
         )
         .join(Run, Run.id == HitlClaim.run_id)
         .where(
@@ -200,6 +211,72 @@ async def _append_expiry_event(
         return False
 
 
+async def _append_expiry_run_evidence(
+    factory: async_sessionmaker[AsyncSession],
+    *,
+    org_id: uuid.UUID,
+    run_id: uuid.UUID,
+    review_id: str,
+    gate_config: Any,
+    context_json: Any,
+    revision: Any,
+) -> bool:
+    """Append the run-scoped ``hitl.gate_decided`` expiry evidence (FAR-3152).
+
+    The ``hitl_claim``-scoped ``hitl.review_expired`` event above is gate-level
+    evidence; the run's signed evidence pack collects only ``resource_type="run"``
+    events, so this second, run-scoped event is what makes the expiry visible in
+    the pack. ``decision`` is honestly ``None`` (the claim row recorded no
+    verdict) while ``outcome`` is ``expired_undecided`` (the terminal outcome).
+    ``node_id`` comes from the fire-time briefing and is ``None`` when absent --
+    the gate id is never substituted for it. No actor is recorded -- an expiry is
+    the absence of a human decision.
+
+    Best-effort like the primary event: ``append_background_audit_event`` fails
+    open with a log, and this wrapper is defensive so a raise can never turn the
+    record of a completed cancellation into a tick failure.
+    """
+    payload: dict[str, Any] = build_run_scoped_gate_evidence_payload(
+        review_id=review_id,
+        run_id=str(run_id),
+        node_id=node_id_from_context(context_json),
+        gate_label=gate_label_from_config(gate_config),
+        decision=None,
+        outcome=OUTCOME_EXPIRED_UNDECIDED,
+        reason=None,
+        output_modified=False,
+        revision=revision if isinstance(revision, str) and revision else None,
+        decided_at=None,
+        credential_class=None,
+        required_approvals=REQUIRED_APPROVALS,
+    )
+    try:
+        return await append_background_audit_event(
+            factory,
+            org_id=org_id,
+            event_type=RUN_EVIDENCE_EVENT_TYPE,
+            resource_type="run",
+            resource_id=run_id,
+            actor_source=_EXPIRY_ACTOR_SOURCE,
+            payload_json=payload,
+            log_key=EXPIRY_AUDIT_LOG_KEY,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning(
+            EXPIRY_AUDIT_LOG_KEY,
+            extra={
+                "org_id": str(org_id),
+                "run_id": str(run_id),
+                "review_id": review_id,
+                "stage": "append_run_evidence",
+            },
+            exc_info=True,
+        )
+        return False
+
+
 async def record_review_expiry_outcomes(
     factory: async_sessionmaker[AsyncSession],
     cancelled: Sequence[tuple[uuid.UUID, uuid.UUID]],
@@ -214,10 +291,16 @@ async def record_review_expiry_outcomes(
             filtered out by the selection predicate.
 
     Returns:
-        The number of events recorded. Never raises for an audit failure: this
-        runs after the cancellation has committed, so a failure is logged under
-        :data:`EXPIRY_AUDIT_LOG_KEY` and swallowed (fail open, with a log).
-        ``CancelledError`` always propagates.
+        The number of gates whose RUN-SCOPED expiry evidence was written. Each
+        recorded gate normally writes TWO events: the existing gate-level
+        ``hitl.review_expired`` and the run-scoped ``hitl.gate_decided``
+        evidence. The two appends are attempted INDEPENDENTLY: a failure of the
+        legacy gate-level event never suppresses the run-scoped evidence, and a
+        gate is counted only when its run-scoped evidence was actually written
+        (that is the event the run's signed pack collects). Never raises for an
+        audit failure: this runs after the cancellation has committed, so a
+        failure is logged under :data:`EXPIRY_AUDIT_LOG_KEY` and swallowed (fail
+        open, with a log). ``CancelledError`` always propagates.
     """
     if not cancelled:
         return 0
@@ -229,16 +312,28 @@ async def record_review_expiry_outcomes(
     recorded = 0
     for org_id, run_ids in by_org.items():
         gates = await _read_expiry_gates(factory, org_id=org_id, run_ids=run_ids)
-        for claim_id, run_id, review_id, cancel_reason in gates:
-            recorded += int(
-                await _append_expiry_event(
-                    factory,
-                    org_id=org_id,
-                    claim_id=claim_id,
-                    run_id=run_id,
-                    review_id=review_id,
-                    cancel_reason=cancel_reason,
-                )
+        for claim_id, run_id, review_id, cancel_reason, gate_config, context_json, revision in gates:
+            # Both appends are attempted independently: the legacy gate-level
+            # event failing must never suppress the run-scoped evidence the
+            # pack actually collects.
+            await _append_expiry_event(
+                factory,
+                org_id=org_id,
+                claim_id=claim_id,
+                run_id=run_id,
+                review_id=review_id,
+                cancel_reason=cancel_reason,
             )
+            run_recorded = await _append_expiry_run_evidence(
+                factory,
+                org_id=org_id,
+                run_id=run_id,
+                review_id=review_id,
+                gate_config=gate_config,
+                context_json=context_json,
+                revision=revision,
+            )
+            if run_recorded:
+                recorded += 1
 
     return recorded

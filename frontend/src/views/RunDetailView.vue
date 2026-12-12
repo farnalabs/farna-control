@@ -1065,7 +1065,7 @@ import { useCurrentUser } from '../composables/useCurrentUser'
 import { useRunSurfacePermissions } from '../composables/useRunSurfacePermissions'
 import { useGithubWorkItems, type RunPrContext, type WorkItemRef } from '../composables/useGithubWorkItems'
 import { useRunNodeEntries, type NodeEntry, type NodeTokenUsage } from '../composables/useRunNodeEntries'
-import { useApi } from '../composables/useApi'
+import { useRunEventStream } from '../composables/useRunEventStream'
 import BaseCard from '../components/ui/BaseCard.vue'
 import CardHeader from '../components/ui/CardHeader.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
@@ -1215,7 +1215,6 @@ const pendingReviews = ref<components['schemas']['ReviewResponse'][]>([])
 const hitlLoading = ref(false)
 const hitlMessage = ref<{ type: string; text: string } | null>(null)
 const liveOutput = ref<Record<string, string>>({})
-const liveOutputSeq = ref(0)
 const liveNodeStates = ref<Record<string, 'running' | 'completed' | 'failed'>>({})
 const heartbeatNow = ref(Date.now())
 const overrideDialogOpen = ref(false)
@@ -1947,10 +1946,8 @@ async function cancelRun() {
       cancelError.value = error
     } else {
       if (run.value) run.value.status = 'cancelled'
-      if (pollInterval.value) {
-        clearInterval(pollInterval.value)
-        pollInterval.value = null
-      }
+      stopPolling()
+      runEventStream.stop()
     }
   } finally {
     cancelling.value = false
@@ -2451,30 +2448,6 @@ async function fetchRunData(runId: string) {
   }
 }
 
-async function fetchLiveOutput(runId: string) {
-  if (run.value && isTerminalStatus(run.value.status)) return
-  try {
-    const data = await useApi().get<{ events?: RunChunkEvent[] }>(
-      `/api/v1/runs/${runId}/events?since_seq=${liveOutputSeq.value}`,
-    )
-    const events = data?.events
-    if (!events || events.length === 0) return
-    const next = { ...liveOutput.value }
-    const nextStates = { ...liveNodeStates.value }
-    let maxSeq = liveOutputSeq.value
-    for (const evt of events) {
-      if (!applyLiveEvent(evt, next, nextStates)) continue
-      if (evt.seq > maxSeq) maxSeq = evt.seq
-    }
-    liveOutput.value = next
-    liveNodeStates.value = nextStates
-    liveOutputSeq.value = maxSeq
-  } catch (e) {
-    // Live output is best-effort — polling must never break the page.
-    console.warn('Failed to fetch live run output', e)
-  }
-}
-
 function applyLiveEvent(
   evt: RunChunkEvent,
   liveOutputRef: Record<string, string>,
@@ -2497,18 +2470,46 @@ function applyLiveEvent(
   return true
 }
 
+// FAR-3134: one live transport for the run's events (WebSocket, with the REST
+// events endpoint as a fallback). Run-state refresh keeps its own cadence below.
+const streamRunId = (): string | null => (route.params.id as string) || null
+const streamRefetchRun = (): Promise<void> | void =>
+  run.value ? fetchRunData(run.value.run_id) : Promise.resolve()
+const streamIsTerminal = (): boolean => run.value != null && isTerminalStatus(run.value.status)
+
+function streamOnTerminal(): void {
+  stopPolling()
+  const runId = route.params.id as string
+  if (runId) void fetchRunData(runId)
+}
+
+const runEventStream = useRunEventStream({
+  getRunId: streamRunId,
+  onEvent: (evt) => applyLiveEvent(evt, liveOutput.value, liveNodeStates.value),
+  refetchRun: streamRefetchRun,
+  isTerminal: streamIsTerminal,
+  onTerminal: streamOnTerminal,
+})
+
+/** Live-output events now arrive over the stream; this refreshes run state. */
 function startPolling(runId: string) {
   heartbeatNow.value = Date.now()
+  if (pollInterval.value) return
   pollInterval.value = setInterval(async () => {
     heartbeatNow.value = Date.now()
     if (run.value && isTerminalStatus(run.value.status)) {
-      clearInterval(pollInterval.value!)
-      pollInterval.value = null
+      stopPolling()
       return
     }
     await fetchRunData(runId)
-    await fetchLiveOutput(runId)
   }, 3000)
+}
+
+function stopPolling() {
+  if (pollInterval.value) {
+    clearInterval(pollInterval.value)
+    pollInterval.value = null
+  }
 }
 
 import { useDataFetch } from '../composables/useDataFetch'
@@ -2546,6 +2547,11 @@ const { loading, error, load: loadRun } = useDataFetch<RunFetchResult>(
         expandedNodes.value.add(last.name)
       }
       startPolling(runId)
+      // The socket replays from durable storage and streams live; a terminal
+      // run needs neither (the final state is already loaded above).
+      if (run.value && !isTerminalStatus(run.value.status)) {
+        runEventStream.start()
+      }
 
       return { data: { run: run.value, io: runIO.value }, error: undefined }
     } catch (e: unknown) {
@@ -2556,9 +2562,8 @@ const { loading, error, load: loadRun } = useDataFetch<RunFetchResult>(
 )
 
 onUnmounted(() => {
-  if (pollInterval.value) {
-    clearInterval(pollInterval.value)
-  }
+  stopPolling()
+  runEventStream.stop()
 })
 
 void loadCurrency()

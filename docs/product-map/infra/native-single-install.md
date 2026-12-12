@@ -4,6 +4,8 @@ prd: N/A
 adr: [ADR 031 (single-install native distribution)]
 code:
   - scripts/install.sh
+  - backend/src/farna/api/routes/setup.py
+  - backend/src/farna/launcher/env_contract.py
   - backend/src/farna/launcher/upgrade.py
   - backend/src/farna/launcher/manifest.py
   - backend/src/farna/launcher/entry.py
@@ -552,17 +554,24 @@ it sets the flag explicitly.
 When the flag is on and the launcher opens the UI on the machine itself
 (`http://127.0.0.1:<port>/`, including `farna-control open`), an unauthenticated
 bootstrap asks `GET /api/v1/setup/status` and routes to `/setup`, where the
-operator creates the first administrator and is signed in to the dashboard. The
-setup routes are opt-in: they require `FARNA_CONTROL_FIRST_RUN_SETUP=1` (default
-off), and in addition to that flag the create route is gated by client address:
-the client must be loopback or an RFC1918 private address, and a forwarded
-request is trusted only from the bundled loopback proxy (exactly one forwarded
-hop). Behind any other reverse proxy, a public client, or a multi-hop forwarded
-chain the client is a non-loopback peer, so setup answers 403 and the login page
-names the CLI fallback (`farna-control users add <email> --admin`).
-`FARNA_CONTROL_USERS` and the CLI remain the supported bootstrap for proxied or
-headless deployments. The installer copy that points at this screen is owned by
-FAR-3037.
+operator creates the first administrator and is signed in to the dashboard.
+
+The setup route is an additional gate, not a replacement for the client and
+origin checks: alongside the flag it requires zero human accounts AND a loopback
+or RFC1918 client AND a passing browser-origin check. A forwarded request is
+trusted only from the bundled loopback proxy (exactly one forwarded hop); behind
+any other reverse proxy, a public client, or a multi-hop forwarded chain setup
+answers 403. An https `Origin` is refused by design, so a TLS-proxied private
+host uses the seed. The setup POST and the env seed share the same creation
+path, so the first human account becomes the organisation admin and the instance
+system administrator regardless of its email; a later account keeps the legacy
+rule, and the demo account is created without the flag.
+
+`FARNA_CONTROL_USERS` and `farna-control users add <email> --admin` remain the
+supported bootstrap for proxied, TLS-fronted or headless deployments. The
+installer and the Windows finished page point at `/setup` for a fresh local
+install, while the `.deb` postinst prints the equivalent
+`farna-control users add` step.
 
 ## Known Gaps
 

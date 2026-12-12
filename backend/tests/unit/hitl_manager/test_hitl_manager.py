@@ -1829,12 +1829,16 @@ async def test_approve_with_modification_valid_token_and_audit():
     assert result.claim_token is None
     assert result.account_id is None
 
-    # Exactly two audit events, in order: output_modified then output_delivered.
-    assert [call.kwargs["event_type"] for call in mock_audit.await_args_list] == [
+    # FAR-3152: the run-scoped evidence event first, then the two hitl_claim
+    # decision events in order: output_modified then output_delivered.
+    event_types = [call.kwargs["event_type"] for call in mock_audit.await_args_list]
+    assert event_types == [
+        "hitl.gate_decided",
         "hitl.output_modified",
         "hitl.output_delivered",
     ]
-    assert mock_audit.await_args_list[0].kwargs["payload_json"]["modified_output"] == modified
+    modified_event = next(call for call in mock_audit.await_args_list if call.kwargs["event_type"] == "hitl.output_modified")
+    assert modified_event.kwargs["payload_json"]["modified_output"] == modified
     assert gate_decided.delivered_at is not None
 
 

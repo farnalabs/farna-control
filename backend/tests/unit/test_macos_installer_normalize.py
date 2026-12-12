@@ -3199,6 +3199,7 @@ def _run_postgres_ref_gate(tmp_path: Path, dependency: str) -> subprocess.Comple
     )
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="drives macOS-only file/otool Mach-O stubs that cannot be executable on Windows")
 def test_macos_postgres_ref_gate_rejects_the_shipped_absolute_libpq_path(tmp_path: Path) -> None:
     """FAR-3030: the gate must fail the build on the exact path the DMG shipped."""
     result = _run_postgres_ref_gate(tmp_path, _CI_BUILD_LIBPQ_PATH)
@@ -4090,6 +4091,7 @@ def test_macos_pre_upgrade_snapshot_skips_a_never_started_install(tmp_path: Path
     assert not (install_root / "backups").exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="drives a macOS-only pg_dump stub that cannot be executable on Windows")
 def test_macos_pre_upgrade_snapshot_writes_a_timestamped_backup_and_the_restore_command(tmp_path: Path) -> None:
     """FAR-3040: a started install is dumped with the bundled pg_dump, path named."""
     install_root, data_dir, launcher, bundle = _seed_installed_snapshot_fixture(tmp_path, started=True)

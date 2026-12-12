@@ -591,6 +591,14 @@ async def _load_bound_sandbox_agent_commands(
     (FAR-2008) that affects the sandbox command check. Returns an empty map —
     and issues NO query — when no ``sandbox_agent`` node carries a parseable
     ``agent_id``.
+
+    The predicate is ``agent_commands is not None`` (FAR-3144), matching
+    ``_apply_agent_fields`` in the snapshot materialiser exactly. An Agent whose
+    commands were CLEARED to ``[]`` still owns the field (``[]`` is distinct
+    from ``NULL``), so the snapshot overwrites a node's own commands with ``[]``
+    and the run fails ``SANDBOX_MISSING_COMMAND``. A truthiness filter would drop
+    the empty list here, let the save through, and disagree with the run — the
+    very divergence this overlay exists to remove.
     """
     agent_ids: set[uuid.UUID] = set()
     for node in graph_json.get("nodes", []):
@@ -603,7 +611,27 @@ async def _load_bound_sandbox_agent_commands(
     if not agent_ids:
         return {}
     rows = (await session.execute(select(Agent).where(Agent.id.in_(agent_ids)))).scalars().all()
-    return {row.id: list(row.agent_commands) for row in rows if isinstance(getattr(row, "agent_commands", None), list) and row.agent_commands}
+    return {row.id: list(row.agent_commands) for row in rows if row.agent_commands is not None}
+
+
+def _overlay_bound_agent_commands(
+    raw_node: dict[str, Any],
+    bound_agent_commands: dict[uuid.UUID, list[str]] | None,
+) -> dict[str, Any]:
+    """Return the node a run's snapshot would materialise for the command check.
+
+    ``_apply_agent_fields`` in the snapshot materialiser overwrites a bound
+    node's ``agent_commands`` whenever the Agent row value is non-NULL — an
+    empty list included. This applies the SAME rule so a save-time check
+    evaluates exactly the node the run dispatches (FAR-3053 / FAR-3144). Never
+    mutates the caller's dict.
+    """
+    if not bound_agent_commands:
+        return raw_node
+    parsed_agent_id = try_parse_uuid(raw_node.get("agent_id"))
+    if parsed_agent_id is not None and parsed_agent_id in bound_agent_commands:
+        return {**raw_node, "agent_commands": bound_agent_commands[parsed_agent_id]}
+    return raw_node
 
 
 def _check_sandbox_command(node: dict[str, Any], nid: str, result: ValidationResult) -> None:
@@ -622,6 +650,33 @@ def _check_sandbox_command(node: dict[str, Any], nid: str, result: ValidationRes
         _validate_sandbox_mode_config(node)
     except ValueError as exc:
         result.error("SANDBOX_MISSING_COMMAND", str(exc), node_id=nid)
+
+
+async def validate_sandbox_command_overlay(
+    graph_json: dict[str, Any],
+    session: AsyncSession,
+) -> ValidationResult:
+    """Save-path ``SANDBOX_MISSING_COMMAND`` check that reproduces the run snapshot.
+
+    The MCP full-graph write deliberately skips the full ``validate_definition``
+    (FAR-688: running it would reject legacy graphs for unrelated pre-existing
+    issues), but it must not persist a graph whose first run fails
+    ``SANDBOX_MISSING_COMMAND`` because the snapshot overlays a bound Agent's
+    ``agent_commands`` onto the node. This runs ONLY the shared overlay loader
+    and the shared ``_check_sandbox_command`` — no second copy of the rule and
+    no unrelated legacy checks — so an MCP write rejects with the SAME message
+    REST's save validation produces (FAR-3144).
+
+    Returns a ``ValidationResult``; the caller decides how to surface the error.
+    """
+    result = ValidationResult()
+    bound_agent_commands = await _load_bound_sandbox_agent_commands(graph_json, session)
+    for raw_node in graph_json.get("nodes", []):
+        if not isinstance(raw_node, dict) or raw_node.get("node_type") != "sandbox_agent":
+            continue
+        node = _overlay_bound_agent_commands(raw_node, bound_agent_commands)
+        _check_sandbox_command(node, _string_or_default(node.get("id")), result)
+    return result
 
 
 def _check_sandbox_jinja(node: dict[str, Any], nid: str, result: ValidationResult) -> None:
@@ -3411,16 +3466,12 @@ class GraphValidator:
         for raw_node in graph_json.get("nodes", []):
             if raw_node.get("node_type") != "sandbox_agent":
                 continue
-            node = raw_node
-            # FAR-3053: a bound Agent's ``agent_commands`` is overlaid onto the
-            # node at snapshot time; reproduce that overlay here (only on the
-            # save path, where it is supplied) so the checks below see the SAME
-            # node the run will dispatch. Never mutates the caller's dict.
-            if bound_agent_commands:
-                raw_agent_id = raw_node.get("agent_id")
-                parsed_agent_id = try_parse_uuid(raw_agent_id)
-                if parsed_agent_id is not None and parsed_agent_id in bound_agent_commands:
-                    node = {**raw_node, "agent_commands": bound_agent_commands[parsed_agent_id]}
+            # FAR-3053 / FAR-3144: a bound Agent's ``agent_commands`` is
+            # overlaid onto the node at snapshot time; reproduce that overlay
+            # here (only on the save path, where it is supplied) so the checks
+            # below see the SAME node the run will dispatch. Never mutates the
+            # caller's dict.
+            node = _overlay_bound_agent_commands(raw_node, bound_agent_commands)
             nid = _string_or_default(node.get("id"))
             _check_sandbox_command(node, nid, result)
             _check_sandbox_jinja(node, nid, result)

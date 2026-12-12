@@ -19,12 +19,15 @@ Protocol:
   rebuild authoritative state.
 """
 
+import asyncio
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from redis.asyncio import Redis
+from sqlalchemy import select
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -36,12 +39,26 @@ from farna.auth.jwt import AuthenticatedPrincipal
 from farna.auth.ws_token import WsTokenExpiredError, consume_ws_token
 from farna.core.logging_config import org_id_var
 from farna.core.pipeline_engine.error_codes import sanitize_error_text
-from farna.core.pipeline_engine.event_broker import RunEvent, get_registry
+from farna.core.pipeline_engine.event_broker import get_registry
+from farna.core.pipeline_engine.event_store import RunEvent, RunEventStore
 from farna.db.models.run import TERMINAL_STATUSES, Run
 from farna.db.rls import set_rls_org
 from farna.settings import get_settings
 
 _CODE_RUN_WS_RUN_WEBSOCKET = "run_ws.run_websocket"
+
+#: Event types whose publication means the run has ended. A terminal event read
+#: from the durable log ends the stream without waiting for a status read.
+_TERMINAL_EVENT_TYPES = frozenset({"run_completed", "run_failed", "run_cancelled"})
+
+#: How often the transport polls the durable log for cross-instance delivery.
+#: The local broker queue delivers instantly when the socket shares a process
+#: with the executor; this is the floor for every other instance.
+_POLL_INTERVAL_SECONDS = 1.0
+
+#: Check the run's own status every N idle polls, so a worker that died before
+#: publishing a terminal event still ends the socket (never an idle-forever fix).
+_STATUS_POLL_EVERY = 5
 
 
 _log = logging.getLogger(__name__)
@@ -101,32 +118,216 @@ async def _load_run_with_rls(
         return await load_run_in_scope(session, principal, run_id)
 
 
+async def _read_run_status(
+    session_factory: async_sessionmaker[AsyncSession],
+    organisation_id: uuid.UUID | None,
+    run_id: uuid.UUID,
+) -> str | None:
+    """Read only the run's status under the caller's org context.
+
+    Returns ``None`` when the run is no longer visible (deleted or moved out of
+    the caller's team boundary) — the socket then ends rather than idling. A
+    principal with no organisation (should not happen on this route) is treated
+    the same way rather than reading unscoped.
+    """
+    if organisation_id is None:
+        return None
+    async with session_factory() as session, session.begin():
+        await set_rls_org(session, organisation_id)
+        return await session.scalar(select(Run.status).where(Run.id == run_id))
+
+
 async def _forward_run_events(
     ws: WebSocket,
-    broker: Any,
-    queue: Any,
+    store: RunEventStore,
+    queue: asyncio.Queue[RunEvent | None] | None,
+    run_id: uuid.UUID,
     since_event_seq: int,
+    run_status: str,
+    read_run_status: Callable[[], Awaitable[str | None]],
 ) -> None:
-    """Replay buffered events, then forward live events until terminal/disconnect."""
-    try:
-        # Replay buffered events the client missed
-        for event in broker.replay_since(since_event_seq):
-            await ws.send_json(_sanitize_event(event))
+    """Replay durable history, then forward live events until terminal/disconnect.
 
-        # Forward live events until broker closes or client disconnects
-        while True:
-            item = await queue.get()
-            if item is None:
-                await ws.send_json({"status": "terminal"})
-                break
-            try:
-                await ws.send_json(_sanitize_event(item))
-            except WebSocketDisconnect:
-                break
+    FAR-3134: history and order come from the durable store, so a reconnect to a
+    different instance replays the same stream. Live delivery has two sources:
+    the local broker queue (same process as the executor) and a periodic durable
+    poll (any other instance, and the normal case when the run executes in the
+    SAQ worker). Both are deduplicated by ``seq``.
+    """
+    try:
+        last_seq, stream_ended = await _replay_durable(ws, store, run_id, since_event_seq)
+        if stream_ended:
+            await ws.send_json({"status": "terminal", "run_status": run_status, "run_id": str(run_id)})
+            return
+        if run_status in TERMINAL_STATUSES:
+            await ws.send_json({"status": "terminal", "run_status": run_status, "run_id": str(run_id)})
+            return
+        await _pump_until_terminal(ws, store, queue, run_id, last_seq, read_run_status)
     except WebSocketDisconnect:
         pass
-    finally:
-        broker.unsubscribe(queue)
+
+
+async def _replay_durable(
+    ws: WebSocket,
+    store: RunEventStore,
+    run_id: uuid.UUID,
+    since_seq: int,
+) -> tuple[int, bool]:
+    """Send every retained event after *since_seq*, oldest first.
+
+    Returns ``(last_sent_seq, saw_terminal_event)``. The explicit
+    ``cursor_expired`` frame is sent once when the cursor predates retention, so
+    the client refetches run state instead of silently resuming with a hole.
+    """
+    last_seq = since_seq
+    announced_expiry = False
+    while True:
+        page = await store.read_since(run_id, last_seq)
+        if page.cursor_expired and not announced_expiry:
+            announced_expiry = True
+            await ws.send_json(
+                {
+                    "status": "cursor_expired",
+                    "requested_seq": since_seq,
+                    "oldest_seq": page.oldest_seq,
+                    "run_id": str(run_id),
+                }
+            )
+        for event in page.events:
+            await ws.send_json(_sanitize_event(event))
+            last_seq = event.seq
+            if event.event_type in _TERMINAL_EVENT_TYPES:
+                return last_seq, True
+        if not page.has_more:
+            return last_seq, False
+
+
+async def _pump_until_terminal(
+    ws: WebSocket,
+    store: RunEventStore,
+    queue: asyncio.Queue[RunEvent | None] | None,
+    run_id: uuid.UUID,
+    last_seq: int,
+    read_run_status: Callable[[], Awaitable[str | None]],
+) -> None:
+    """Forward live events (local queue + durable poll) until the run ends.
+
+    The durable poll is what makes a run executed by a worker stream to a client
+    on ANY instance. A status read every ``_STATUS_POLL_EVERY`` idle polls ends
+    the stream when the run reaches a terminal state without a terminal event
+    (for example a worker that died before publishing one).
+    """
+    polls = 0
+    while True:
+        item = await _next_live_item(queue)
+        if isinstance(item, _LocalBrokerClosed):
+            last_seq, _ = await _drain_durable(ws, store, run_id, last_seq)
+            await ws.send_json({"status": "terminal", "run_id": str(run_id)})
+            return
+        if item is not None:
+            last_seq, ended = await _forward_local_event(ws, run_id, item, last_seq)
+            if ended:
+                return
+            continue
+        # No local event in this tick: read the durable log (cross-instance) and
+        # periodically check whether the run itself has ended.
+        polls += 1
+        last_seq, stop = await _poll_durable_tick(ws, store, run_id, last_seq, polls, read_run_status)
+        if stop:
+            return
+
+
+async def _poll_durable_tick(
+    ws: WebSocket,
+    store: RunEventStore,
+    run_id: uuid.UUID,
+    last_seq: int,
+    polls: int,
+    read_run_status: Callable[[], Awaitable[str | None]],
+) -> tuple[int, bool]:
+    """Advance one idle tick: drain the durable log, then poll the run status.
+
+    Returns ``(last_seq, stop)``. ``stop`` is True when a terminal event was
+    drained or the run has ended (the terminal frame has already been sent).
+    The status read happens once every ``_STATUS_POLL_EVERY`` idle polls so a
+    run that ends without a terminal event still closes the stream.
+    """
+    last_seq, saw_terminal = await _drain_durable(ws, store, run_id, last_seq)
+    if saw_terminal:
+        await ws.send_json({"status": "terminal", "run_id": str(run_id)})
+        return last_seq, True
+    if polls % _STATUS_POLL_EVERY:
+        return last_seq, False
+    status = await read_run_status()
+    if status is None or status in TERMINAL_STATUSES:
+        last_seq, _ = await _drain_durable(ws, store, run_id, last_seq)
+        await ws.send_json({"status": "terminal", "run_status": status, "run_id": str(run_id)})
+        return last_seq, True
+    return last_seq, False
+
+
+async def _forward_local_event(
+    ws: WebSocket,
+    run_id: uuid.UUID,
+    item: RunEvent,
+    last_seq: int,
+) -> tuple[int, bool]:
+    """Forward one local live item when it advances the cursor.
+
+    Returns ``(last_seq, ended)``. ``ended`` is True when a terminal event was
+    forwarded and the terminal frame has already been sent, so the caller stops.
+    A stale (already-seen) item is dropped without sending anything.
+    """
+    if item.seq <= last_seq:
+        return last_seq, False
+    await ws.send_json(_sanitize_event(item))
+    if item.event_type in _TERMINAL_EVENT_TYPES:
+        await ws.send_json({"status": "terminal", "run_id": str(run_id)})
+        return item.seq, True
+    return item.seq, False
+
+
+async def _drain_durable(
+    ws: WebSocket,
+    store: RunEventStore,
+    run_id: uuid.UUID,
+    last_seq: int,
+) -> tuple[int, bool]:
+    """Send newly persisted events after *last_seq*. Returns (seq, saw_terminal)."""
+    while True:
+        page = await store.read_since(run_id, last_seq)
+        for event in page.events:
+            await ws.send_json(_sanitize_event(event))
+            last_seq = event.seq
+            if event.event_type in _TERMINAL_EVENT_TYPES:
+                return last_seq, True
+        if not page.has_more:
+            return last_seq, False
+
+
+class _LocalBrokerClosed:
+    """Marker: the in-process broker sent its terminal sentinel."""
+
+
+_LOCAL_BROKER_CLOSED = _LocalBrokerClosed()
+
+
+async def _next_live_item(queue: asyncio.Queue[RunEvent | None] | None) -> RunEvent | _LocalBrokerClosed | None:
+    """Wait up to one poll interval for a local live event.
+
+    Returns the event, ``_LOCAL_BROKER_CLOSED`` for the broker's ``None``
+    sentinel, or ``None`` on timeout (a reader-side broker that never publishes).
+    """
+    if queue is None:
+        await asyncio.sleep(_POLL_INTERVAL_SECONDS)
+        return None
+    try:
+        item = await asyncio.wait_for(queue.get(), timeout=_POLL_INTERVAL_SECONDS)
+    except TimeoutError:
+        return None
+    if item is None:
+        return _LOCAL_BROKER_CLOSED
+    return item
 
 
 @router.websocket("/{run_id}/ws")
@@ -176,13 +377,12 @@ async def run_websocket(
     # decorator as the registered endpoint's outermost wrapper).
     org_id_var.set(str(principal.organisation_id))
 
-    # Guard against absurd replay-range values.
+    # Guard against a negative cursor. There is deliberately NO upper clamp any
+    # more: seq is a durable per-run cursor (FAR-3134), so a value above the old
+    # 100-event ring size is legitimate and resetting it would drop the gap.
     if since_event_seq < 0:
         await ws.close(code=4001)
         return
-    if since_event_seq > 10_000:
-        _log.warning("run_ws.replay_clamped", extra={"requested_seq": since_event_seq, "clamped_to": 0})
-        since_event_seq = 0
 
     await ws.accept()
 
@@ -225,12 +425,25 @@ async def run_websocket(
         await ws.close(code=4004)
         return
 
-    if run.status in TERMINAL_STATUSES:
-        await ws.send_json({"status": "terminal", "run_status": run.status, "run_id": str(run_id)})
-        await ws.close()
-        return
+    # FAR-3134: history comes from the durable store, so a run that is already
+    # terminal still replays its events before the terminal frame. Previously an
+    # early return dropped the entire gap a reconnecting client had missed.
+    store = RunEventStore(session_factory)
 
-    # --- Subscribe to broker ---
-    registry = get_registry()
-    broker = registry.get_or_create(run_id)
-    await _forward_run_events(ws, broker, broker.subscribe(), since_event_seq)
+    async def _read_status() -> str | None:
+        return await _read_run_status(session_factory, principal.organisation_id, run_id)
+
+    queue: asyncio.Queue[RunEvent | None] | None = None
+    broker: Any | None = None
+    if run.status not in TERMINAL_STATUSES:
+        # Subscribe BEFORE replaying so an event published during replay is not
+        # lost; duplicates are harmless (deduplicated by seq in the forwarder).
+        broker = get_registry().get_or_create(run_id)
+        queue = broker.subscribe()
+
+    try:
+        await _forward_run_events(ws, store, queue, run_id, since_event_seq, run.status, _read_status)
+    finally:
+        if broker is not None and queue is not None:
+            broker.unsubscribe(queue)
+    await ws.close()

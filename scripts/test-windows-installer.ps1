@@ -13,6 +13,14 @@ Two independent proofs, plus a fast syntax check and a supplementary text signal
      must FAIL to compile; a complete bundle must compile and produce an installer.
      ISCC's own output is printed whenever the exit code is non-zero - a bare
      exit code is not a diagnosis.
+  1b. STAGED REAL BUNDLE (staging function, no compiler needed): stage a tiny
+      fake payload through Invoke-WindowsBundleStaging and check the layout
+      against the .iss contract. ISCC, when present, compiles that bundle too.
+  1c. STAGED RUNTIME (a real staged bundle, -StagedBundle or auto-detected):
+      import cryptography.fernet through runtime\bin\python3.exe and run the
+      staged launcher's --help. This is the only proof that the staged extension
+      DLLs are reachable at run time (FAR-3167). The windows-artifacts job owns
+      it; a host without a staged bundle reports that it could not run it.
   2. REDACTION (any OS + Free Pascal): the Redact() source is extracted verbatim
      from modulo.iss, compiled with fpc and executed against credential fixtures.
      This proves the function removes credentials rather than merely mentioning
@@ -43,7 +51,16 @@ param(
     [switch]$RequireIscc,
 
     [Parameter(Mandatory = $false)]
-    [switch]$RequireFpc
+    [switch]$RequireFpc,
+
+    # Optional path to a bundle produced by Invoke-WindowsBundleStaging. When
+    # present (or auto-detected at windows-artifacts-staging next to the repo
+    # root) the staged runtime is executed: cryptography.fernet is imported
+    # through runtime\bin\python3.exe and the launcher answers --help. This is
+    # the FAR-3167 regression proof - a bundle can pass every file-existence
+    # and compile check while its extension DLLs are unreachable at runtime.
+    [Parameter(Mandatory = $false)]
+    [string]$StagedBundle
 )
 
 $ErrorActionPreference = "Stop"
@@ -102,7 +119,7 @@ $redactDir = [System.IO.Path]::Combine($tempRoot, 'redact')
 $launcherProbeDir = [System.IO.Path]::Combine($tempRoot, 'launcher-probe')
 $rootExeBundle = [System.IO.Path]::Combine($tempRoot, 'root-exe')
 $stagedFixtureDir = [System.IO.Path]::Combine($tempRoot, 'staged-fixture')
-$stagedBundle = [System.IO.Path]::Combine($tempRoot, 'staged')
+$stagedContractBundle = [System.IO.Path]::Combine($tempRoot, 'staged')
 
 New-Item -ItemType Directory -Path $missingExeBundle, $missingMarkerBundle, $validBundle, $outputDir, $redactDir, $launcherProbeDir, $rootExeBundle -Force | Out-Null
 
@@ -343,11 +360,11 @@ try {
     New-Item -ItemType Directory -Path $fxPython, ([System.IO.Path]::Combine($fxBackend, 'modulo')), $fxSite, $fxFrontend -Force | Out-Null
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxPython, 'python.exe'), 'python')
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxPython, 'python312.dll'), 'dll')
-    # FAR-3120: python3.dll is a required staging input (the abi3 _rust wheel
-    # links it), so the fixture must carry it for the structural proof to match
-    # the real PBS tree. The VC runtime DLLs stay optional; the staging contract
-    # only requires them when the source tree ships them.
+    # PBS ships these at the Python root; the staging function mirrors every
+    # root-level DLL beside runtime\bin\python3.exe (FAR-3167), and asserts their
+    # presence, so the fixture must carry them too.
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxPython, 'python3.dll'), 'dll')
+    [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxPython, 'vcruntime140.dll'), 'dll')
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxBackend, 'modulo', '__init__.py'), '')
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxFrontend, 'index.html'), 'ok')
     [System.IO.File]::WriteAllText($fxLauncher, 'launcher')
@@ -356,14 +373,23 @@ try {
     $stagingScript = [System.IO.Path]::Combine($repoRoot, 'scripts', 'windows', 'build-launcher.ps1')
     & {
         . $stagingScript
-        Invoke-WindowsBundleStaging -StagePath $stagedBundle -PythonRoot $fxPython -BackendSource $fxBackend -SitePackagesSource $fxSite -FrontendDistSource $fxFrontend -LauncherPath $fxLauncher -Version $Version | Out-Null
+        Invoke-WindowsBundleStaging -StagePath $stagedContractBundle -PythonRoot $fxPython -BackendSource $fxBackend -SitePackagesSource $fxSite -FrontendDistSource $fxFrontend -LauncherPath $fxLauncher -Version $Version | Out-Null
     }
     foreach ($contractPath in @('bin\modulo.exe', 'modulo-runtime.json')) {
-        if (-not (Test-Path -LiteralPath ([System.IO.Path]::Combine($stagedBundle, $contractPath)) -PathType Leaf)) {
+        if (-not (Test-Path -LiteralPath ([System.IO.Path]::Combine($stagedContractBundle, $contractPath)) -PathType Leaf)) {
             throw "Staged bundle does not satisfy the modulo.iss contract: missing $contractPath"
         }
     }
-    $stagedMarker = Get-Content -LiteralPath ([System.IO.Path]::Combine($stagedBundle, 'modulo-runtime.json')) -Raw | ConvertFrom-Json
+    # FAR-3167: extension modules load their dependent DLLs from the running
+    # interpreter's directory, so the root-level runtime DLLs must be mirrored
+    # beside runtime\bin\python3.exe - a file-existence check on runtime\python
+    # alone would have passed the broken layout.
+    foreach ($runtimeDll in @('runtime\bin\python3.dll', 'runtime\bin\vcruntime140.dll')) {
+        if (-not (Test-Path -LiteralPath ([System.IO.Path]::Combine($stagedContractBundle, $runtimeDll)) -PathType Leaf)) {
+            throw "Staging did not mirror $runtimeDll beside the interpreter; extension modules (cryptography._rust) cannot load their DLL dependencies there."
+        }
+    }
+    $stagedMarker = Get-Content -LiteralPath ([System.IO.Path]::Combine($stagedContractBundle, 'modulo-runtime.json')) -Raw | ConvertFrom-Json
     if ($stagedMarker.contract -ne 'native-windows-v1') {
         throw "Staged modulo-runtime.json has contract '$($stagedMarker.contract)', expected 'native-windows-v1'."
     }
@@ -373,7 +399,7 @@ try {
     $proofsRun += 'staged bundle layout'
     Write-Output "PASS: staging wrote bin\modulo.exe and a valid modulo-runtime.json."
     if ($isccPath) {
-        $result = Invoke-Iscc -BundleDir $stagedBundle -OutputName 'staged-contract' -CaseName 'staged-contract'
+        $result = Invoke-Iscc -BundleDir $stagedContractBundle -OutputName 'staged-contract' -CaseName 'staged-contract'
         Write-Output "Staged bundle compile exit code: $($result.ExitCode)"
         if ($result.ExitCode -ne 0 -or -not (Test-Path -LiteralPath ([System.IO.Path]::Combine($outputDir, 'staged-contract.exe')) -PathType Leaf)) {
             throw "Installer failed to compile a bundle produced by Invoke-WindowsBundleStaging."
@@ -382,6 +408,42 @@ try {
         Write-Output "PASS: ISCC compiled the installer against the staged bundle."
     } else {
         Write-Warning "ISCC not found: compilation was NOT verified on this host. The windows-installer CI job compiles it on a Windows runner."
+    }
+
+    # --- Proof 1c: the staged runtime imports and the launcher runs ----------
+    # A staged bundle can satisfy every file-existence and compile check while
+    # its extension modules cannot load: cryptography's abi3 _rust.pyd needs
+    # python3.dll and VCRUNTIME140.dll beside the interpreter it runs under, not
+    # only in runtime\python (FAR-3167). When a real staged bundle is present,
+    # execute it: import cryptography.fernet through runtime\bin\python3.exe and
+    # run the launcher's --help. This runs on the windows-artifacts runner, where
+    # the real bundle exists; the installer-only job has no staged runtime and
+    # says so loudly rather than reporting a silent pass.
+    $stagedRuntimeDir = $StagedBundle
+    if (-not $stagedRuntimeDir) {
+        $autoStagedBundle = [System.IO.Path]::Combine($repoRoot, 'windows-artifacts-staging')
+        if (Test-Path -LiteralPath $autoStagedBundle -PathType Container) {
+            $stagedRuntimeDir = $autoStagedBundle
+        }
+    }
+    Write-Output ""
+    Write-Output "=== Proof 1c: staged runtime imports and the launcher runs ==="
+    if ($stagedRuntimeDir) {
+        if (-not (Test-Path -LiteralPath $stagedRuntimeDir -PathType Container)) {
+            throw "Staged bundle path does not exist: $stagedRuntimeDir"
+        }
+        Write-Output "Staged bundle: $stagedRuntimeDir"
+        # Dot-sourced in a child scope: the staging script sets Set-StrictMode,
+        # which must not leak into the rest of this test.
+        $stagingScript = [System.IO.Path]::Combine($repoRoot, 'scripts', 'windows', 'build-launcher.ps1')
+        & {
+            . $stagingScript
+            Test-WindowsStagedRuntime -StagePath $stagedRuntimeDir | Out-Null
+        }
+        $proofsRun += 'staged runtime import'
+        Write-Output "PASS: the staged runtime imports cryptography.fernet and the launcher --help exits 0."
+    } else {
+        Write-Warning "No staged bundle on this host (pass -StagedBundle or run where windows-artifacts-staging exists): the staged-runtime import was NOT verified here. The windows-artifacts CI job proves it against the real bundle."
     }
 
     # --- Proof 2: Redact() compiles and actually removes credentials ---------

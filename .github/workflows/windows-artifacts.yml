@@ -13,14 +13,20 @@ on:
       - scripts/bundle-versions-windows.env
       - scripts/windows/modulo-launcher.c
       - scripts/windows/build-launcher.ps1
+      - scripts/test-windows-installer.ps1
       - .github/workflows/windows-artifacts.yml
+  # FAR-3167: prove the staged runtime on the PR that changes it. Without this
+  # trigger the only run that executes the bundle is the post-merge push to
+  # main, so a broken staged DLL layout could not be caught before merging.
   # FAR-3120: pre-merge Windows check for the staging and launcher code. A
   # packaging or boot-import regression must fail on the PR, not sit red for 20
   # runs on main. Narrowly path-filtered: a PR that touches none of these does
   # not trigger the full build.
   pull_request:
     paths:
+      - scripts/bundle-versions-windows.env
       - scripts/windows/**
+      - scripts/test-windows-installer.ps1
       - .github/workflows/windows-artifacts.yml
   workflow_dispatch:
   schedule:
@@ -202,6 +208,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'PostgreSQL verification failed' }
           $help = & (Join-Path $stage 'bin/modulo.exe') --help 2>&1
           if ($LASTEXITCODE -ne 0 -or ($help -notmatch 'modulo')) { throw "Launcher verification failed: exit=$LASTEXITCODE output=$help" }
+          # FAR-3167: a staged bundle can pass the file-existence checks above
+          # while its extension modules cannot load. cryptography's abi3
+          # _rust.pyd imports python3.dll and VCRUNTIME140.dll, which CPython
+          # resolves only from the running interpreter's directory (runtime\bin)
+          # and the .pyd's own directory - not from PYTHONHOME or PATH. The
+          # installer contract test owns the assertion and this job owns the real
+          # staged bundle, so execute it here to prove the artefact, not its file
+          # list. Any ISCC/fpc proofs it cannot run on this runner are reported
+          # as warnings; the staged-runtime proof requires no compiler.
+          ./scripts/test-windows-installer.ps1 -StagedBundle $stage
 
       # FAR-3120: the real Windows check. The launcher --help step above only proves
       # the launcher binary runs; it never loads a compiled extension. The
@@ -299,12 +315,15 @@ jobs:
 
   attest:
     needs: download-and-verify
-    runs-on: ubuntu-latest
+    # A pull-request run validates the staged runtime (download-and-verify) but
+    # must not mint a build attestation for an unmerged commit; only push,
+    # schedule, dispatch and workflow_call (release) runs attest.
     # FAR-3120: the pull_request trigger exists for the pre-merge build/import
     # check only. Build provenance is a release artefact, so keep it off PR runs
     # (and off the fork PRs where OIDC is unavailable) rather than attesting a
     # throwaway build or failing the check on an unavailable id-token.
     if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
     # attest-build-provenance signs through OIDC and writes the attestation.
     # actions/download-artifact reads same-run artifacts with the runtime token,
     # so no actions: scope is required; this job does not check out the repo.

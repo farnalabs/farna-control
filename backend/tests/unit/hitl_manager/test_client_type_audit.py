@@ -116,9 +116,17 @@ class TestApproveWithModificationClientType:
                 actor_id=_USER,
                 client_type=_API_KEY,
             )
-        assert mock_audit.await_count == 2
-        for call in mock_audit.await_args_list:
+        # FAR-3152: the run-scoped evidence event is appended first, then the two
+        # hitl_claim decision events. Every event carries the credential class
+        # (``client_type`` on the decision events, ``credential_class`` on the
+        # run-scoped evidence event).
+        assert mock_audit.await_count == 3
+        decision_calls = [c for c in mock_audit.await_args_list if c.kwargs["event_type"].startswith("hitl.output_")]
+        assert len(decision_calls) == 2
+        for call in decision_calls:
             assert call.kwargs["payload_json"]["client_type"] == "api_key"
+        evidence_call = next(c for c in mock_audit.await_args_list if c.kwargs["resource_type"] == "run")
+        assert evidence_call.kwargs["payload_json"]["credential_class"] == "api_key"
 
     async def test_answer_recorded_on_output_modified_event(self):
         """FAR-907: a choice answer on the modify-approve path lands on the

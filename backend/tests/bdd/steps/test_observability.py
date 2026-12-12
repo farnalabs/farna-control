@@ -504,9 +504,13 @@ def active_run_with_observability(ctx, request):
 def active_run_with_node_events(ctx, request):
     run_id = uuid.uuid4()
     broker = get_registry().get_or_create(run_id)
-    broker.publish("node_started", {"node_id": "analyze"})
-    broker.publish("node_completed", {"node_id": "analyze"})
-    broker.publish("node_failed", {"node_id": "summarize"})
+    # FAR-3134: capture the produced events so the durable-store stand-in the
+    # route reads serves the same stream the broker fanned out.
+    ctx["events"] = [
+        broker.publish("node_started", {"node_id": "analyze"}),
+        broker.publish("node_completed", {"node_id": "analyze"}),
+        broker.publish("node_failed", {"node_id": "summarize"}),
+    ]
     request.addfinalizer(lambda: get_registry().close(run_id))
     ctx["run_id"] = run_id
     ctx["run"] = _make_active_run_fake(run_id)
@@ -538,10 +542,30 @@ def fetch_run_detail_via_api(client, request, ctx):
     assert resp.status_code == 200, resp.text
 
 
+class _StaticRunEventStore:
+    """Serves the events produced by the broker above (durable log stand-in)."""
+
+    def __init__(self, events) -> None:
+        self._events = list(events)
+
+    async def read_since(self, run_id, since_seq, *, limit=1000, event_types=None, node_id=None):
+        from farna.core.pipeline_engine.event_store import ReplayPage
+
+        rows = [event for event in self._events if event.seq > since_seq]
+        if event_types is not None:
+            rows = [event for event in rows if event.event_type in event_types]
+        if node_id is not None:
+            rows = [event for event in rows if event.payload.get("node_id") == node_id]
+        return ReplayPage(events=rows[:limit], cursor_expired=False, oldest_seq=min((e.seq for e in self._events), default=None), has_more=False)
+
+
 @when("I fetch the run event stream via the API")
-def fetch_run_event_stream_via_api(client, request):
+def fetch_run_event_stream_via_api(client, request, ctx):
     run_id = request.node._run_id
-    with patch("farna.api.routes.runs._do_get_run", new_callable=AsyncMock, return_value=request.node._run):
+    with (
+        patch("farna.api.routes.runs._do_get_run", new_callable=AsyncMock, return_value=request.node._run),
+        patch("farna.api.routes.runs.RunEventStore", return_value=_StaticRunEventStore(ctx.get("events", []))),
+    ):
         resp = client.get(f"/api/v1/runs/{run_id}/events")
     request.node._resp = resp
     assert resp.status_code == 200, resp.text

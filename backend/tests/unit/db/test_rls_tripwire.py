@@ -56,14 +56,23 @@ def _state(
     dialect: str = "postgresql",
     statement: Any = None,
     is_select: bool = True,
+    all_mappers: Any = (),
 ) -> SimpleNamespace:
-    """A minimal ``ORMExecuteState`` stand-in (only the read attributes)."""
+    """A minimal ``ORMExecuteState`` stand-in (only the read attributes).
+
+    ``all_mappers`` mirrors the real SQLAlchemy 2.1 attribute ``_target_tables``
+    reads (the fabricated ``all_mapper_classes`` the listener once keyed off no
+    longer exists). It defaults empty so the statement's ``column_descriptions``
+    path is exercised; the mapper path is driven explicitly by the test that
+    needs it.
+    """
     bind = SimpleNamespace(dialect=SimpleNamespace(name=dialect))
     return SimpleNamespace(
         is_select=is_select,
         is_update=False,
         is_delete=False,
         statement=select(Pipeline) if statement is None else statement,
+        all_mappers=all_mappers,
         session=SimpleNamespace(info=info, get_bind=lambda: bind),
     )
 
@@ -148,19 +157,25 @@ def test_a_non_team_table_is_ignored(caplog: pytest.LogCaptureFixture) -> None:
     assert not [record for record in caplog.records if record.name == _LOGGER]
 
 
-def test_mapper_classes_contribute_their_target_tables(caplog: pytest.LogCaptureFixture) -> None:
-    """A statement carrying mapper classes is inspected for team-scoped tables.
+def test_all_mappers_contribute_their_target_tables(caplog: pytest.LogCaptureFixture) -> None:
+    """A statement carrying ``all_mappers`` is inspected for team-scoped tables.
 
-    ``all_mapper_classes`` is the primary source ``_target_tables`` reads, so a
-    team-scoped mapper must trip even when ``column_descriptions`` is empty. A
-    mapper whose class has no ``__table__`` is skipped, not crashed on.
+    ``all_mappers`` (the real SQLAlchemy 2.1 attribute) is the source
+    ``_target_tables`` reads for Core bulk DML, which has no
+    ``column_descriptions`` — so a team-scoped mapper must trip even when the
+    statement's column descriptions are empty (``select(Agent)`` targets a
+    non-team table). A mapper whose class has no ``__table__`` is skipped, not
+    crashed on.
     """
 
     class _NoTable:
         pass
 
-    state = _state(info={}, statement=select(Agent))
-    state.all_mapper_classes = [SimpleNamespace(class_=Pipeline), SimpleNamespace(class_=_NoTable)]
+    state = _state(
+        info={},
+        statement=select(Agent),
+        all_mappers=[SimpleNamespace(class_=Pipeline), SimpleNamespace(class_=_NoTable)],
+    )
 
     with caplog.at_level(logging.ERROR, logger=_LOGGER):
         tripwire._rls_context_tripwire(state)
@@ -176,7 +191,7 @@ def test_an_unreadable_session_info_is_treated_as_granted(caplog: pytest.LogCapt
         info=None,
         get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql")),
     )
-    state = SimpleNamespace(is_select=True, is_update=False, is_delete=False, statement=select(Pipeline), session=session)
+    state = SimpleNamespace(is_select=True, is_update=False, is_delete=False, statement=select(Pipeline), all_mappers=(), session=session)
 
     with caplog.at_level(logging.ERROR, logger=_LOGGER):
         tripwire._rls_context_tripwire(state)
@@ -195,7 +210,7 @@ def test_a_non_postgres_bind_is_ignored(caplog: pytest.LogCaptureFixture) -> Non
 def test_an_unreadable_bind_is_ignored(caplog: pytest.LogCaptureFixture) -> None:
     """A tripwire must never fire on a shape it cannot inspect."""
     session = SimpleNamespace(info={}, get_bind=MagicMock(side_effect=RuntimeError("unbound")))
-    state = SimpleNamespace(is_select=True, is_update=False, is_delete=False, statement=select(Pipeline), session=session)
+    state = SimpleNamespace(is_select=True, is_update=False, is_delete=False, statement=select(Pipeline), all_mappers=(), session=session)
 
     with caplog.at_level(logging.ERROR, logger=_LOGGER):
         tripwire._rls_context_tripwire(state)
@@ -204,7 +219,7 @@ def test_an_unreadable_bind_is_ignored(caplog: pytest.LogCaptureFixture) -> None
 
 
 def test_non_select_statements_are_ignored(caplog: pytest.LogCaptureFixture) -> None:
-    state = SimpleNamespace(is_select=False, is_update=False, is_delete=False, statement=select(Pipeline), session=SimpleNamespace(info={}))
+    state = SimpleNamespace(is_select=False, is_update=False, is_delete=False, statement=select(Pipeline), all_mappers=(), session=SimpleNamespace(info={}))
 
     with caplog.at_level(logging.ERROR, logger=_LOGGER):
         tripwire._rls_context_tripwire(state)

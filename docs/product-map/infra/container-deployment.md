@@ -7,7 +7,9 @@ code:
   - docker-compose.local.yml
   - deploy/compose/docker-compose.prod.yml
   - deploy/compose/docker-compose.test.yml
+  - deploy/compose/.env.example
   - deploy/compose/.env.prod.example
+  - backend/src/farna/api/routes/setup.py
   - deploy/docker/Dockerfile.all-in-one
   - deploy/supervisor/supervisord.conf
   - deploy/supervisor/entrypoint.sh
@@ -17,6 +19,8 @@ code:
   - deploy/helm/farna-control/values.yaml
   - deploy/helm/farna-control/templates/_helpers.tpl
   - deploy/helm/farna-control/templates/backend-deployment.yaml
+  - deploy/helm/farna-control/templates/secret.yaml
+  - deploy/helm/farna-control/templates/configmap.yaml
   - deploy/helm/farna-control/templates/frontend-deployment.yaml
   - deploy/helm/farna-control/templates/saq-runner-deployment.yaml
   - deploy/helm/farna-control/templates/saq-system-deployment.yaml
@@ -40,6 +44,7 @@ unit-tests:
   - backend/tests/architecture/test_compose_loopback_ports.py
   - backend/tests/architecture/test_compose_redis_memory_bound.py
   - backend/tests/architecture/test_prod_compose_env_contract.py
+  - backend/tests/unit/api/test_setup.py
   - backend/tests/architecture/test_root_compose_system_url.py
   - backend/tests/architecture/test_dockerfile_docker_extra.py
   - backend/tests/architecture/test_all_in_one_supervisor_workers.py
@@ -275,6 +280,37 @@ route and no in-product UI, so it is tracked here rather than in the manifest
       (`.github/workflows/k8s-conformance.yml`,
       `docs/deployment/k8s-conformance-parity.md`).
       <!-- behaviour: container-deployment-18 | tests: none -->
+
+## First-run administrator
+
+The Compose release enables the browser first-run setup route by default: the
+published all-in-one `deploy/compose/docker-compose.prod.yml` sets
+`FARNA_CONTROL_FIRST_RUN_SETUP: "1"` on the application service, and the release
+packager keeps that value in the bundled `docker-compose.yml` and names the flag
+in the generated quickstart. A fresh install with no human account therefore
+routes a local/private browser to `/setup`, where the first administrator is
+created. The source-build `docker-compose.yml` deliberately keeps the flag off
+(`"0"`) and seeds `admin:admin` through `FARNA_CONTROL_USERS`, so the developer
+stack never shows the setup screen.
+
+The route is gated by the flag AND zero human accounts AND a loopback/RFC1918
+client AND the browser-origin check, and an https `Origin` is refused by design.
+A public host, an automated install, or a private host behind a TLS reverse proxy
+therefore uses the `FARNA_CONTROL_USERS` env seed (which the production Compose
+still passes through its project `.env`) or `farna-control users add`. The first
+human account becomes the organisation admin and the instance system
+administrator regardless of its email; a later account keeps the legacy rule. The
+login page names both remedies when the browser cannot reach setup.
+
+The Helm chart takes the opposite default, because Kubernetes is the automated
+path: its ConfigMap sets `FARNA_CONTROL_FIRST_RUN_SETUP: "false"`, and the first
+admin is seeded from a Kubernetes Secret through `backend.admin` -
+`backend.admin.existingSecret` (preferred; referenced with a `secretKeyRef` and
+never rendered) or `backend.admin.users` (rendered into the chart's own Secret
+only when no existing Secret is set). The retired
+`backend.env.FARNA_CONTROL_USERS` fails the render when set (a deliberate
+breaking change pre-alpha), as does a missing `backend.admin` or a
+`backend.admin.users` value with no colon.
 
 ## Known Gaps
 
