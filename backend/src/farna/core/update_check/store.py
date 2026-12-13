@@ -1,4 +1,4 @@
-"""Persistence for the version-notification update check (FAR-3137).
+"""Persistence for the version-notification update check.
 
 The last known manifest and its fetch time survive a restart by living in the
 existing ``system_config`` key/value store — no new table, no migration. Two
