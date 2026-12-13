@@ -733,8 +733,12 @@ def test_rc_validation_evidence_upload_tolerates_a_missing_directory() -> None:
 # ---------------------------------------------------------------------------
 
 
+def _staple_retry_workflow_text() -> str:
+    return STAPLE_RETRY_WORKFLOW.read_text(encoding="utf-8")
+
+
 def _staple_retry_workflow() -> dict[str, Any]:
-    return yaml.safe_load(STAPLE_RETRY_WORKFLOW.read_text(encoding="utf-8"))
+    return yaml.safe_load(_staple_retry_workflow_text())
 
 
 def _workflow_triggers(workflow: dict[str, Any]) -> dict[Any, Any]:
@@ -1747,7 +1751,13 @@ def test_held_publication_checkout_fetches_full_history_for_the_changelog() -> N
     assert checkout["with"]["ref"] == "${{ needs.resolve-target.outputs.rc_tag || needs.resolve-target.outputs.release_tag }}"
 
     publish = _step(workflow, "publish-stapled", "Publish the stapled DMG(s) and refreshed manifest")["run"]
-    assert "git describe --tags --match 'v*'" in publish
+    # The held publication must mirror release-unified.yml: resolve the changelog
+    # base by version order, not ancestry. `git describe` skipped the side-line
+    # v0.4.8 / v0.4.9 GA tags and re-listed shipped entries; the version-ordered
+    # selector is the only accepted derivation.
+    assert "git describe --tags" not in publish
+    assert "git tag --list 'v[0-9]*'" in publish
+    assert 'PREV=""' in publish
     assert "git rev-list --max-parents=0" in publish
     assert "scripts/generate_changelog.py" in publish
 
@@ -2568,8 +2578,8 @@ def test_changelog_base_resolution_uses_previous_ga_release() -> None:
     assert describes == [], describes
 
 
-def _changelog_base_selector_sites() -> list[str]:
-    """Extract every inline PREV-resolution site from the release workflow.
+def _changelog_base_selector_sites(text: str | None = None) -> list[str]:
+    """Extract every inline PREV-resolution site from a release workflow.
 
     Each changelog-base selector is a ``while ... done`` loop over
     ``git tag --list 'v[0-9]*'``. The statement immediately preceding the loop
@@ -2578,8 +2588,10 @@ def _changelog_base_selector_sites() -> list[str]:
     so the ``[ -z "$PREV" ]`` fallback aborts with "PREV: unbound variable".
     The extracted block starts at that preceding statement so each test
     exercises the real initialiser at *every* site rather than injecting one.
+    Defaults to release-unified.yml; pass another workflow's text (e.g. the
+    held staple-retry publication path) to exercise its mirrored site.
     """
-    lines = _release_workflow_text().splitlines()
+    lines = (_release_workflow_text() if text is None else text).splitlines()
     sites: list[str] = []
     for loop_idx, line in enumerate(lines):
         if line.strip() != "while IFS= read -r cand; do":
@@ -2704,6 +2716,39 @@ def test_changelog_base_selector_without_qualifying_tag_keeps_prev_defined(tmp_p
         # variable"; a present one leaves PREV empty, so the output is exactly "x".
         assert result.returncode == 0, result.stderr
         assert result.stdout == "x", site
+
+
+def test_held_publication_changelog_base_selects_previous_ga_tag(tmp_path: Path) -> None:
+    # The held staple-retry publication mirrors release-unified.yml's changelog
+    # base resolution. It once still used ancestry-based `git describe`, which
+    # skipped the side-line v0.4.8 / v0.4.9 GA tags (not ancestors of the RC)
+    # and re-listed shipped entries in the bundle release notes. Exercise the
+    # mirrored site against that exact topology.
+    repo = tmp_path
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "root")
+    _tag(repo, "v0.4.7")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "main work")
+    _git(repo, "checkout", "-q", "-b", "release-meta")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "metadata 0.4.8")
+    _tag(repo, "v0.4.8")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "metadata 0.4.9")
+    _tag(repo, "v0.4.9")
+    _git(repo, "checkout", "-q", "main")
+
+    sites = _changelog_base_selector_sites(_staple_retry_workflow_text())
+    assert len(sites) >= 1, sites
+    for site in sites:
+        script = "set -u\nVERSION='0.4.10'\n" + site + "\nprintf '%s' \"$PREV\"\n"
+        result = subprocess.run(  # noqa: S603 - fixed interpreter running repository-owned workflow text
+            [_bash_executable(), "-c", script],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert result.stdout.strip() == "v0.4.9", site
 
 
 # ---------------------------------------------------------------------------
