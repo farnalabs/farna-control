@@ -377,7 +377,7 @@ def evaluate_preflight(
     if current == target:
         return _report(VERDICT_SUPPORTED, f"the database is already at {target}; there is nothing to migrate", skew, None)
 
-    if current > target:  # the database is ahead: this target serves it and does not migrate
+    if skew.direction == "ahead":  # the database is ahead: this target serves it and does not migrate
         if skew.supported:
             return _report(
                 VERDICT_SUPPORTED,

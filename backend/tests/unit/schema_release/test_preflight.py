@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from farna.schema_release import preflight, query
 from farna.schema_release.migration_classifier import MigrationImpact
 from farna.schema_release.model import UpgradeAnswer
 from farna.schema_release.preflight import (
@@ -118,6 +119,27 @@ def test_database_ahead_by_exactly_one_is_supported() -> None:
     assert report.skew.supported is True
     assert report.verdict == VERDICT_SUPPORTED
     assert report.exit_code == EXIT_SUPPORTED
+
+
+def test_multi_digit_patch_version_direction_uses_release_order_not_string_compare(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A behind database is not misreported as ahead when a patch reaches two digits.
+
+    ``"0.4.9" > "0.4.10"`` is ``True`` under a plain string compare, which would
+    flip a one-release lag into a one-release lead - serving the database without
+    running the migration it is owed. The verdict must follow the real release
+    order (``RELEASE_VERSIONS``), so 0.4.9 -> 0.4.10 stays "behind" and supported.
+    """
+    extended = (*RELEASE_VERSIONS, "0.4.10")
+    monkeypatch.setattr(preflight, "RELEASE_VERSIONS", extended)
+    monkeypatch.setattr(query, "RELEASE_VERSIONS", extended)
+
+    report = _report(current="0.4.9", target="0.4.10")
+    assert report.skew.direction == "behind"
+    assert report.skew.releases_apart == 1
+    assert report.skew.supported is True
+    assert report.verdict == VERDICT_SUPPORTED
+    assert "one release ahead" not in report.verdict_detail
+    assert "a direct upgrade from 0.4.9 to 0.4.10 is supported" in report.verdict_detail
 
 
 def test_a_jump_crossing_a_stop_warns_and_exits_zero_by_default() -> None:
