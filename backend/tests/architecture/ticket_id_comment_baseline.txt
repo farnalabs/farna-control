@@ -405,6 +405,7 @@ backend/src/farna/api/routes/runs.py	FAR-897
 backend/src/farna/api/routes/schemas.py	FAR-2689
 backend/src/farna/api/routes/schemas.py	FAR-2729
 backend/src/farna/api/routes/schemas.py	FAR-681
+backend/src/farna/api/routes/scim.py	FAR-1385
 backend/src/farna/api/routes/service_accounts.py	FAR-1477
 backend/src/farna/api/routes/service_accounts.py	FAR-1478
 backend/src/farna/api/routes/service_accounts.py	FAR-681
@@ -1593,7 +1594,6 @@ backend/src/farna/core/stripe_fulfilment.py	FAR-2876
 backend/src/farna/core/stripe_fulfilment.py	FAR-2878
 backend/src/farna/core/system_audit_logger.py	FAR-1517
 backend/src/farna/core/system_audit_logger.py	FAR-1832
-backend/src/farna/core/takeover_redispatch.py	FAR-3149
 backend/src/farna/core/team_visibility.py	FAR-1515
 backend/src/farna/core/team_visibility.py	FAR-1558
 backend/src/farna/core/team_visibility.py	FAR-1598
@@ -1936,7 +1936,6 @@ backend/src/farna/launcher/config_source.py	FAR-680
 backend/src/farna/launcher/doctor.py	FAR-2316
 backend/src/farna/launcher/doctor.py	FAR-3046
 backend/src/farna/launcher/doctor.py	FAR-3050
-backend/src/farna/launcher/doctor.py	FAR-3123
 backend/src/farna/launcher/doctor.py	FAR-512
 backend/src/farna/launcher/doctor.py	FAR-671
 backend/src/farna/launcher/doctor.py	FAR-676
@@ -1951,13 +1950,11 @@ backend/src/farna/launcher/entry.py	FAR-3029
 backend/src/farna/launcher/entry.py	FAR-3050
 backend/src/farna/launcher/entry.py	FAR-3070
 backend/src/farna/launcher/entry.py	FAR-3115
-backend/src/farna/launcher/entry.py	FAR-3123
 backend/src/farna/launcher/entry.py	FAR-674
 backend/src/farna/launcher/env_contract.py	FAR-3080
 backend/src/farna/launcher/env_contract.py	FAR-3115
 backend/src/farna/launcher/evidence_key.py	FAR-2903
 backend/src/farna/launcher/evidence_key.py	FAR-2911
-backend/src/farna/launcher/initdb.py	FAR-2346
 backend/src/farna/launcher/initdb.py	FAR-2581
 backend/src/farna/launcher/listener_table.py	FAR-3069
 backend/src/farna/launcher/manifest.py	FAR-3179
@@ -1976,7 +1973,6 @@ backend/src/farna/launcher/service.py	FAR-674
 backend/src/farna/launcher/splash.py	FAR-3044
 backend/src/farna/launcher/state.py	FAR-3027
 backend/src/farna/launcher/state.py	FAR-672
-backend/src/farna/launcher/supervisor.py	FAR-2346
 backend/src/farna/launcher/supervisor.py	FAR-2581
 backend/src/farna/launcher/supervisor.py	FAR-3046
 backend/src/farna/launcher/supervisor.py	FAR-3069
@@ -1997,8 +1993,6 @@ backend/src/farna/launcher/upgrade.py	FAR-3115
 backend/src/farna/launcher/upgrade.py	FAR-672
 backend/src/farna/launcher/upgrade.py	FAR-674
 backend/src/farna/launcher/upgrade.py	FAR-675
-backend/src/farna/launcher/win_acl.py	FAR-3123
-backend/src/farna/launcher/win_lock.py	FAR-2346
 backend/src/farna/lifecycle.py	FAR-612
 backend/src/farna/lifecycle.py	FAR-645
 backend/src/farna/model_backends/anthropic/__init__.py	FAR-898
