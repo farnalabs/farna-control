@@ -10818,6 +10818,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/onboarding/first-run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get First Run Readiness
+         * @description Per-step readiness for the first-run setup wizard.
+         *
+         *     Reports whether an active model backend, a runnable pipeline and a
+         *     successful run exist, plus the bundled runner's readiness as an explicit
+         *     ``ready`` / ``not_ready`` / ``unknown`` (never an invented green) and a
+         *     per-caller ``should_show`` that is true only when this caller can complete
+         *     at least one outstanding step and has not dismissed the wizard. The first
+         *     run is the in-process workflow, so runner readiness is reported but is not
+         *     required to complete it. Every action behind these steps stays authorised
+         *     by its own route.
+         */
+        get: operations["get_first_run_readiness_api_v1_onboarding_first_run_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/onboarding/actions/{action_id}/complete": {
         parameters: {
             query?: never;
@@ -16335,6 +16364,25 @@ export interface components {
             uncertainty: string;
             /** Related Connector */
             related_connector?: string | null;
+        };
+        /**
+         * FirstRunReadiness
+         * @description Per-step readiness for the first-run wizard.
+         */
+        FirstRunReadiness: {
+            /** Model Backend Configured */
+            model_backend_configured: boolean;
+            /** Pipeline Exists */
+            pipeline_exists: boolean;
+            /** Successful Terminal Run Exists */
+            successful_terminal_run_exists: boolean;
+            runner_readiness: components["schemas"]["RunnerReadiness"];
+            /** Actionable Steps */
+            actionable_steps?: string[];
+            /** Dismissed */
+            dismissed: boolean;
+            /** Should Show */
+            should_show: boolean;
         };
         /** FixtureExportResponse */
         FixtureExportResponse: {
@@ -22334,6 +22382,28 @@ export interface components {
             merged_payload: {
                 [key: string]: unknown;
             };
+        };
+        /**
+         * RunnerReadiness
+         * @description Honest runner answer: ``ready``, ``not_ready`` (with a reason and fix) or ``unknown``.
+         */
+        RunnerReadiness: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "ready" | "not_ready" | "unknown";
+            /** Runner */
+            runner?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /** Fix */
+            fix?: string | null;
+            /**
+             * Required For First Run
+             * @default false
+             */
+            required_for_first_run: boolean;
         };
         /** RunnersStatusResponse */
         RunnersStatusResponse: {
@@ -48874,6 +48944,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OnboardingStatusResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_first_run_readiness_api_v1_onboarding_first_run_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FirstRunReadiness"];
                 };
             };
             /** @description Validation Error */
