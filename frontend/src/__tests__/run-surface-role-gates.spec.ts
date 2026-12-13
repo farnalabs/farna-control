@@ -253,6 +253,29 @@ describe('RunDetailView role gates', () => {
     expect(has('run-rerun')).toBe(true)
     expect(has('run-detail-show-prompt')).toBe(true)
   })
+
+  it('offers a viewer no evidence-pack export controls', async () => {
+    await mountRun('complete')
+
+    expect(has('run-detail-export-evidence-pack')).toBe(false)
+    expect(has('run-detail-download-verification-key')).toBe(false)
+  })
+
+  it('offers an operator no evidence-pack export controls (admin only)', async () => {
+    session.role = 'operator'
+    await mountRun('complete')
+
+    expect(has('run-detail-export-evidence-pack')).toBe(false)
+    expect(has('run-detail-download-verification-key')).toBe(false)
+  })
+
+  it('offers an admin both evidence-pack export controls', async () => {
+    session.role = 'admin'
+    await mountRun('complete')
+
+    expect(has('run-detail-export-evidence-pack')).toBe(true)
+    expect(has('run-detail-download-verification-key')).toBe(true)
+  })
 })
 
 describe('RunsListView role gates', () => {
