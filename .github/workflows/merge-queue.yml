@@ -115,7 +115,7 @@ env:
   # and referenced by every job that commits (the train build), so the identity
   # lives in exactly one place.
   MERGE_BOT_GIT_NAME: modulo-merge-bot
-  MERGE_BOT_GIT_EMAIL: bot@modulo.run
+  MERGE_BOT_GIT_EMAIL: bot@farna.dev
 
 
 permissions:
