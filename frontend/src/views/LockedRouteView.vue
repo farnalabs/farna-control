@@ -261,24 +261,17 @@ const availableBody = computed(() =>
     : t('views.LockedRoute.available_body', { capability: capabilityLabel.value }),
 )
 
+// Every non-entitlement reason maps straight onto a `<reason>_heading` /
+// `<reason>_subtitle` locale key, so derive the key from the reason instead of
+// repeating one branch per state. The entitlement lock is the only special
+// case: it needs the capability plus the resolved entitlement, or the
+// unknown-tier wording when the guard named none.
 const heading = computed(() => {
   if (gateOpen.value) {
     return t('views.LockedRoute.available_heading', { capability: capabilityLabel.value })
   }
-  if (reason.value === 'role') {
-    return t('views.LockedRoute.role_heading', { capability: capabilityLabel.value })
-  }
-  if (reason.value === 'system_admin') {
-    return t('views.LockedRoute.system_admin_heading', { capability: capabilityLabel.value })
-  }
-  if (reason.value === 'feature_instance') {
-    return t('views.LockedRoute.feature_instance_heading', { capability: capabilityLabel.value })
-  }
-  if (reason.value === 'feature_organisation') {
-    return t('views.LockedRoute.feature_organisation_heading', { capability: capabilityLabel.value })
-  }
-  if (reason.value === 'feature_unknown') {
-    return t('views.LockedRoute.feature_unknown_heading', { capability: capabilityLabel.value })
+  if (reason.value !== 'entitlement') {
+    return t(`views.LockedRoute.${reason.value}_heading`, { capability: capabilityLabel.value })
   }
   if (!entitlementLabel.value) {
     return t('views.LockedRoute.entitlement_heading_unknown', { capability: capabilityLabel.value })
@@ -291,13 +284,7 @@ const heading = computed(() => {
 
 const subtitle = computed(() => {
   if (gateOpen.value) return t('views.LockedRoute.available_subtitle')
-  if (reason.value === 'role') return t('views.LockedRoute.role_subtitle')
-  if (reason.value === 'system_admin') return t('views.LockedRoute.system_admin_subtitle')
-  if (reason.value === 'feature_instance') return t('views.LockedRoute.feature_instance_subtitle')
-  if (reason.value === 'feature_organisation') {
-    return t('views.LockedRoute.feature_organisation_subtitle')
-  }
-  if (reason.value === 'feature_unknown') return t('views.LockedRoute.feature_unknown_subtitle')
+  if (reason.value !== 'entitlement') return t(`views.LockedRoute.${reason.value}_subtitle`)
   if (!entitlementLabel.value) return t('views.LockedRoute.entitlement_subtitle_unknown')
   return t('views.LockedRoute.entitlement_subtitle', { entitlement: entitlementLabel.value })
 })
