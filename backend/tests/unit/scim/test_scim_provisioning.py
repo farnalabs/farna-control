@@ -708,6 +708,41 @@ class TestCrudCreate:
             resp = client.post(url, json=body, headers=AUTH_HEADERS)
         assert resp.status_code == 409
 
+    @pytest.mark.parametrize(
+        ("membership", "case"),
+        [
+            pytest.param(None, "no membership in this org", id="account_without_membership"),
+            pytest.param("tombstoned", "tombstoned membership", id="tombstoned_membership"),
+        ],
+    )
+    def test_create_over_a_non_live_membership_proceeds(
+        self,
+        client: TestClient,
+        membership: object,
+        case: str,
+    ) -> None:
+        """Only a LIVE membership blocks a create; an absent or tombstoned one re-provisions.
+
+        This is the create-side counterpart of the revive path: an IdP
+        delete-then-recreate must not 409 forever. It also covers both sides of
+        the ``membership is not None and deactivated_at is None`` guard.
+        """
+        existing = make_user()
+        if membership == "tombstoned":
+            mock_membership: MagicMock | None = MagicMock()
+            mock_membership.deactivated_at = "tombstoned"
+        else:
+            mock_membership = None
+        with (
+            patch("farna.api.routes.scim.get_account_by_email", new_callable=AsyncMock, return_value=existing),
+            patch("farna.api.routes.scim.get_membership_by_account_and_org", new_callable=AsyncMock, return_value=mock_membership),
+            patch("farna.api.routes.scim.scim_create_user", new_callable=AsyncMock, return_value=existing),
+            patch("farna.api.routes.scim.scim_user_active", new_callable=AsyncMock, return_value=True),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.post("/scim/v2/Users", json=USER_CREATE_BODY, headers=AUTH_HEADERS)
+        assert resp.status_code == 201, f"{case}: {resp.text}"
+
 
 class TestCrudUnauthorized:
     """Parametrized: list endpoints return 401 without auth header."""
@@ -915,6 +950,13 @@ class TestPatchUser:
 
         ``accounts.active`` stays true (SCIM writes the membership tombstone);
         the response must derive ``active`` from the membership state.
+
+        This is the fast unit-level echo check. It does NOT prove the
+        identity-map path: a mocked ``session.execute`` can be pre-shaped to
+        return a tombstoned membership, which is exactly the stale-read the real
+        bug produced. The real-session route coverage lives in
+        ``tests/unit/scim/test_scim_active_real_session.py``
+        (``test_deactivation_echo_and_a_following_get_both_report_inactive``).
         """
         session = make_mock_session()
         deactivated = make_membership()

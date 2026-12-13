@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.db.crud.account import get_account_by_email, get_account_by_id
 from farna.db.crud.base import apply_updates
-from farna.db.crud.org_membership import create_membership, get_membership_by_account_and_org
+from farna.db.crud.org_membership import create_membership, get_membership_by_account_and_org, reactivate_membership
 from farna.db.crud.team import create_team, delete_team, get_team, update_team
 from farna.db.crud.team_membership import (
     add_team_member,
@@ -170,16 +170,23 @@ async def scim_user_active(session: AsyncSession, org_id: uuid.UUID, account_id:
     account-global flag, which the SCIM channel never writes. A missing
     membership is treated as inactive (the account is not provisioned here).
 
-    The membership is REFRESHED from the database before its state is read.
-    A deactivation runs the ``deactivate_break_glass`` SECURITY DEFINER as raw
-    ``text()`` SQL, which does not notify the ORM identity map, so the
-    membership object loaded at the start of the request still carries the
-    pre-deactivation ``deactivated_at = None``. Without this refresh a
-    PUT/PATCH ``active=false`` echo would report the stale ``active=true``.
+    The membership is re-read with ``populate_existing`` so the identity-mapped
+    object is repopulated from the database. A deactivation runs the
+    ``deactivate_break_glass`` SECURITY DEFINER as raw ``text()`` SQL, which
+    does not notify the ORM identity map, so the membership object loaded at
+    the start of the request still carries the pre-deactivation
+    ``deactivated_at = None``. Without the repopulating read a PUT/PATCH
+    ``active=false`` echo would report the stale ``active=true``.
     """
-    membership = await get_membership_by_account_and_org(session, account_id, org_id)
-    if membership is not None:
-        await session.refresh(membership)
+    stmt = (
+        select(OrgMembership)
+        .where(
+            OrgMembership.account_id == account_id,
+            OrgMembership.organisation_id == org_id,
+        )
+        .execution_options(populate_existing=True)
+    )
+    membership = (await session.execute(stmt)).scalar_one_or_none()
     return membership is not None and membership.deactivated_at is None
 
 
@@ -198,12 +205,21 @@ async def scim_user_active_map(
     Only accounts with a membership in this org appear in the map; a missing
     membership (the account is not provisioned here) is absent, and the caller
     treats an absent id as inactive, matching :func:`scim_user_active`.
+
+    The query projects the columns straight from the database (it does not read
+    identity-mapped entities), and it carries ``populate_existing`` so it stays
+    a current-state read if it is ever widened to load the entity — a raw
+    ``deactivate_break_glass`` UPDATE must never leave this map stale.
     """
     if not account_ids:
         return {}
-    stmt = select(OrgMembership.account_id, OrgMembership.deactivated_at).where(
-        OrgMembership.organisation_id == org_id,
-        OrgMembership.account_id.in_(account_ids),
+    stmt = (
+        select(OrgMembership.account_id, OrgMembership.deactivated_at)
+        .where(
+            OrgMembership.organisation_id == org_id,
+            OrgMembership.account_id.in_(account_ids),
+        )
+        .execution_options(populate_existing=True)
     )
     rows = (await session.execute(stmt)).all()
     return {account_id: deactivated_at is None for account_id, deactivated_at in rows}
@@ -219,23 +235,28 @@ async def scim_update_user(
     active: bool | None = None,
     org_role: str | None = None,
 ) -> Account:
-    """Apply a SCIM user PUT to account identity fields and membership state.
+    """Apply a SCIM user PUT to account identity fields and revive the membership.
 
-    ``active`` is honoured as a MEMBERSHIP-scoped change, never as a write to
-    ``accounts.active`` (the operator-only global ban; see the module
-    docstring): ``active=True`` revives the org membership by clearing its
-    ``deactivated_at`` tombstone, and ``active=False`` tombstones it. This makes
-    a PUT/PATCH ``active=true`` against a suspended membership a real
-    re-enable instead of a no-op that still echoes ``active=false``.
+    ``active=True`` is honoured as a MEMBERSHIP-scoped re-enable, never as a
+    write to ``accounts.active`` (the operator-only global ban; see the module
+    docstring): a tombstoned org membership is revived in place through
+    :func:`reactivate_membership`, preserving its current role, so a PUT/PATCH
+    ``active=true`` against a suspended membership is a real re-enable instead
+    of a no-op that still echoed ``active=false``.
 
-    A SECURITY-CRITICAL deactivation (last-admin guard, credential-family
-    revocation via ``deactivate_break_glass``) must still run through
-    :func:`scim_deactivate_user`; the routes use that path for
-    ``active=False`` and reserve this function for activation and identity
-    updates. ``email`` and ``display_name`` remain account-global for the
+    ``active=False`` is REFUSED here rather than silently ignored. Deactivation
+    is SECURITY-CRITICAL (last-admin lockout guard + credential-family
+    revocation) and must run through :func:`scim_deactivate_user` /
+    ``deactivate_break_glass``; a direct tombstone write from this function
+    would bypass both. The routes already send every ``active=false`` down that
+    guarded path.
+
+    ``email`` and ``display_name`` remain account-global for the
     single-organisation Beta.
     """
     _refuse_if_break_glass(account, "update")
+    if active is False:
+        raise ValueError("scim_update_user cannot deactivate a membership: deactivation must run through scim_deactivate_user (last-admin guard and credential revocation live there)")
     updates: dict[str, object] = {}
     if email is not None:
         updates["email"] = email
@@ -251,19 +272,21 @@ async def scim_update_user(
             )
             .values(role=org_role)
         )
-    if active is not None:
-        # Membership-scoped (de)activation via a direct UPDATE: never the global
-        # ``accounts.active`` ban. ``active=True`` clears the tombstone (revive);
-        # ``active=False`` sets it.
-        await session.execute(
-            sa_update(OrgMembership)
-            .where(
-                OrgMembership.account_id == account.id,
-                OrgMembership.organisation_id == org_id,
-            )
-            .values(deactivated_at=None if active else datetime.now(UTC))
-        )
+    if active is True:
+        membership = await get_membership_by_account_and_org(session, account.id, org_id)
+        if membership is None:
+            # Unreachable through the routes (scim_get_user guarantees a
+            # membership) — fail loud rather than echo a false re-enable.
+            raise ValueError(f"SCIM update for account {account.id} has no membership in organisation {org_id}")
+        if membership.deactivated_at is not None:
+            await reactivate_membership(session, membership, membership.role)
     await session.flush()
+    # Populate the server-generated columns (``updated_at`` is ``onupdate``)
+    # while the transaction is open. Without this a backend that does not
+    # return the onupdate column from the UPDATE leaves it expired, so the
+    # route's post-commit response build would trigger a lazy load — which an
+    # AsyncSession (autobegin disabled) cannot service.
+    await session.refresh(account)
     return account
 
 
