@@ -919,11 +919,21 @@ def test_a_mixed_comment_and_executable_diff_still_requires_a_marker(tmp_path: P
     assert _module.product_has_executable_change(repo, base_ref, changed) is True
 
 
-# --- non-Python product files: strip only what is safe, else fail closed ----
+# --- non-Python product files fail closed: no text-level comment strip --------
+#
+# A text-level strip of HTML/CSS/`.vue` comment markers is unsound: the marker can
+# occur inside a string, attribute value, or template literal, where removing it
+# would swallow a real change confined to that literal. Only Python has a sound
+# comment-agnostic fingerprint (the AST), so every other type stays executable.
 
 
-def test_an_html_comment_only_vue_change_is_not_executable(tmp_path: Path):
-    """A change confined to an HTML comment in a ``.vue`` file is not executable."""
+def test_a_vue_comment_only_change_is_treated_as_executable(tmp_path: Path):
+    """A ``.vue`` diff fails closed: an HTML comment marker can live in a literal.
+
+    ``<!--...-->`` can sit inside a template literal or attribute value, so a
+    text-level strip would swallow a real change confined to that literal. A
+    ``.vue`` change therefore always counts as executable and the marker stays.
+    """
     repo = tmp_path / "repo"
     repo.mkdir()
     base_ref = _commit_base(repo, {_VUE_PRODUCT: _VUE_BASE})
@@ -931,8 +941,38 @@ def test_an_html_comment_only_vue_change_is_not_executable(tmp_path: Path):
 
     code = _module.evaluate("HTML comment only.", [_VUE_PRODUCT], repo, base_ref=base_ref)
 
-    assert code == 0
-    assert _module.product_has_executable_change(repo, base_ref, [_VUE_PRODUCT]) is False
+    assert code == 1
+    assert _module.product_has_executable_change(repo, base_ref, [_VUE_PRODUCT]) is True
+
+
+def test_a_vue_change_inside_a_template_literal_is_executable():
+    """A change inside a comment-looking template literal is a real, executable edit.
+
+    The old text-level strip removed ``<!--v1-->``/``<!--v2-->`` on both sides and
+    misread this executable change as comment-only (a fail-open). ``.vue`` now
+    fails closed, so the change stays executable.
+    """
+    base = '<template><div :title="`<!--v1-->`" /></template>'
+    head = '<template><div :title="`<!--v2-->`" /></template>'
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_css_change_inside_a_content_string_is_executable():
+    """A change inside a ``content`` string that looks like a CSS comment is real.
+
+    The old text-level strip removed ``/* v1 */``/``/* v2 */`` and misread the edit
+    as comment-only (a fail-open). ``.css`` now fails closed, so it stays executable.
+    """
+    base = '.x{content:"/* v1 */";}'
+    head = '.x{content:"/* v2 */";}'
+    assert _module.executable_change(base, head, ".css") is True
+
+
+def test_an_html_comment_only_change_is_treated_as_executable():
+    """``.html`` fails closed too: a comment-only change still requires the marker."""
+    base = "<p>old</p><!-- old note -->"
+    head = "<p>old</p><!-- new note -->"
+    assert _module.executable_change(base, head, ".html") is True
 
 
 def test_an_unsupported_product_file_type_is_treated_as_executable(tmp_path: Path):

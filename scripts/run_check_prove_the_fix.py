@@ -26,10 +26,12 @@ never enter the AST, so nothing a test asserts can fail without them, and naming
 test would be a false claim. A docstring edit is NOT exempt - a docstring is an
 AST node, so a test can assert on it (for example a pinned security note), and
 removing one can change test-observable behaviour. Rather than demand a test for a
-comment-only diff, the gate compares each changed product file's executable
-structure at the diff's base and head - the AST for Python (comments ignored,
-docstrings compared), comment-stripped text for the file types where that strip is
-safe (HTML/CSS comments), and fail-closed for anything it cannot fingerprint. When
+comment-only diff, the gate compares each changed Python file's executable
+structure at the diff's base and head via the AST (comments ignored, docstrings
+compared). Every other file type fails closed and stays executable: an HTML, CSS,
+``.vue``, ``.scss`` or ``.less`` comment marker can occur inside a string, an
+attribute value, or a template literal, where a text-level strip would swallow a
+real change confined to that literal. When
 nothing executable changed the gate passes with an explicit
 ``no executable change ... not gated`` message; any genuine executable change
 keeps the marker requirement exactly as before. The base side is read at the
@@ -233,15 +235,6 @@ def _normalised(changed_files: list[str]) -> list[str]:
 #: Upper bound on the ``git merge-base`` call, so a wedged git cannot hang CI.
 _GIT_TIMEOUT_SECONDS = 60
 
-#: File types whose comment form can be stripped SAFELY before the two sides are
-#: compared. Anything not listed is treated as executable (fail closed): a comment
-#: form we cannot remove without risking a false "no change" verdict is not
-#: handled, and the marker is then still required.
-_HTML_COMMENT_SUFFIXES = frozenset({".vue", ".html", ".htm"})
-_CSS_COMMENT_SUFFIXES = frozenset({".css", ".scss", ".less"})
-_HTML_COMMENT_ONLY_RE = re.compile(r"<!--.*?-->", re.DOTALL)
-_CSS_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
-
 
 def _python_signature(source: str) -> str | None:
     """The AST dump of *source*, or ``None`` if it will not parse.
@@ -261,17 +254,17 @@ def _python_signature(source: str) -> str | None:
 def _signature(source: str, suffix: str) -> str | None:
     """A structural fingerprint of one side of a product file, or ``None``.
 
-    ``None`` means this file type has no comment form we can strip safely, so the
-    caller treats the file as executable (fail closed). Python compares the full
-    AST (comments ignored, docstrings compared); HTML/CSS compare the text with
-    their own comment form removed.
+    ``None`` means this file type has no comment form we can strip SOUNDLY, so the
+    caller treats the file as executable (fail closed). Only Python qualifies: its
+    AST never carries comments (so a comment-only edit leaves the dump unchanged)
+    while a docstring stays an AST node and stays executable. HTML, CSS, ``.vue``,
+    ``.scss`` and ``.less`` are deliberately NOT fingerprinted: their comment
+    markers can occur inside a string, attribute value, or template literal, so a
+    text-level strip would remove a real change confined to that literal and
+    misclassify it as non-executable (a fail-open). They stay executable instead.
     """
     if suffix == ".py":
         return _python_signature(source)
-    if suffix in _HTML_COMMENT_SUFFIXES:
-        return _HTML_COMMENT_ONLY_RE.sub("", source)
-    if suffix in _CSS_COMMENT_SUFFIXES:
-        return _CSS_BLOCK_COMMENT_RE.sub("", source)
     return None
 
 
