@@ -388,7 +388,71 @@ verified. `--json` emits the same per-check breakdown as the CLI. The honest
 boundary is unchanged: it proves authorship, per-file integrity and
 re-derivation of the embedded chain against the signed summary; it does **not**
 prove that the chain shows no events were omitted, nor that the recorded facts
-are true.
+are true. The self-check adds three codes of its own: `5` when a supplied
+comparison did not match, its checksum input could not be used, or the
+verifier's own file could not be read (so no digest could be computed), `6`
+when it reported its facts and compared nothing, and `7` when it could not
+complete because an unexpected error stopped it finishing. A self-check run never exits
+`1`, which means a tampered pack; see
+[Checking the verifier itself](#checking-the-verifier-itself---self-check) below.
+
+### Checking the verifier itself (`--self-check`)
+
+A verifier cannot prove its own integrity: a replaced binary would print its own
+reassurance. So it does not claim one. `--self-check` reports **facts only** — the
+tool version, the evidence-pack format this build is written against (printed as
+`pack format:           1 (targeted, not enforced)`, because nothing enforces a
+pack's format against it yet), the path of the file it is running from, and the
+SHA-256 of that file's bytes (the script file, or `sys.executable` for a bundled
+executable) — plus the exact by-hand command to reproduce the digest, so the file
+can be checked without running this code at all:
+
+```
+python verify_evidence_pack.py --self-check
+```
+
+The by-hand equivalents it prints are, with the path single-quoted for each shell
+so a legal path containing shell metacharacters (`$`, a backtick, `%`, `[`, a
+space, a single quote) is passed through literally and still names the real file.
+A single quote in the path is escaped per shell - doubled for PowerShell, the
+`'\''` sequence for a POSIX shell:
+
+| Platform | Command |
+|---|---|
+| Linux | `sha256sum '<path>'` |
+| macOS | `shasum -a 256 '<path>'` |
+| Windows | `(Get-FileHash -LiteralPath '<path>' -Algorithm SHA256).Hash` |
+
+The only pass or fail path is a comparison you supply:
+
+- `--expect-digest <sha256>` pins the tool: the command exits non-zero (**5**) if
+  the file's digest does not equal the given value. The value is compared with or
+  without a `sha256:` prefix, case-insensitively. This is how a pipeline pins the
+  verifier as well as the pack.
+- `--checksums <path>` compares the same digest against a checksum file (a
+  `SHA256SUMS` entry naming this file). That file **must be obtained independently
+  of the artefact** — from the signed release manifest or the published
+  `SHA256SUMS`. A checksum file that travelled with the artefact proves nothing,
+  because the file and the checksum that vouches for it could have been swapped
+  together.
+
+The self-check never prints `OK`, `valid` or any other verdict word about its own
+integrity; the exit code is the answer, and exit `0` only when a supplied
+comparison matched. A bare `--self-check`, with no comparison, exits **6** — "facts
+reported, nothing compared" — so "facts printed" can never be read as "verified".
+Exit `5` means the comparison failed: a mismatch, a checksum file that could not
+be read, a checksum file larger than 4 MiB, a checksum file with no entry for
+this file, or the verifier's own file could not be read (so its digest could not
+be computed). Exit `7` means the self-check could not complete: an unexpected error
+(for example a broken output pipe) stopped it finishing. `5`, `6` and `7` are all
+distinct from the pack-verdict codes `0`–`4`, and a self-check run never exits `1`
+(the tampered-pack code), so none of them can be read as `VALID` or as a tampered
+pack. `--self-check` is mutually exclusive with the pack invocation.
+
+**What this does and does not prove.** The self-check catches corruption, a
+truncated download, the wrong architecture, and a mirror that swapped the file.
+It does **not** prove an uncompromised build. The stronger anchors are the signed
+release manifest, build provenance, and reading this script itself.
 
 ### Captured transcript (2026-12-12)
 
