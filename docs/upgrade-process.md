@@ -52,6 +52,12 @@ The script fails loudly (non-zero exit, nothing written) if any mirror has drift
 
 ## Upgrade Paths
 
+For the order of operations on each shape, the drain, the failed-migration
+abort state and the roll-forward rule, follow the
+[upgrade runbook](./operations/upgrade-runbook.md). This page carries the
+expand-and-contract rule, the stop record and the preflight contract that the
+runbook points at.
+
 ### Native single-install (Linux and macOS)
 
 The native single-install path supports the published Linux bundle and the
@@ -805,6 +811,7 @@ When upgrading, check for changes to:
 
 | Topic | Document |
 |-------|----------|
+| Per-shape upgrade runbook (drain, abort state, roll-forward) | [`docs/operations/upgrade-runbook.md`](./operations/upgrade-runbook.md) |
 | System requirements (platform support matrix) | [`docs/system-requirements.md`](./system-requirements.md) |
 | Deployment guide | [`docs/deployment.md`](./deployment.md) |
 | Deployment security | [`docs/deployment-security.md`](./deployment-security.md) §7 |
