@@ -282,23 +282,74 @@ def test_apply_user_patch_helpers_cover_all_operations() -> None:
         op="replace",
         value={"userName": "new@example.com", "active": True, "name": {"givenName": "New", "familyName": "Name"}},
     )
-    assert not scim_routes._apply_user_replace_op(account, replace)
+    # A replace carrying active=true is an ACTIVATION request, not a deactivation.
+    assert scim_routes._apply_user_replace_op(account, replace) == (False, True)
     assert account.email == "new@example.com"
     assert account.display_name == "New Name"
     assert account.active is True
 
-    # FAR-3229: the helpers report deactivation but never write accounts.active.
+    # FAR-3229: the helpers report membership-scoped (de)activation but never
+    # write accounts.active.
     replace_active = scim_routes.ScimPatchOperation(op="replace", path="active", value=False)
-    assert scim_routes._apply_user_replace_op(account, replace_active)
+    assert scim_routes._apply_user_replace_op(account, replace_active) == (True, False)
     assert account.active is True
-    assert scim_routes._apply_user_remove_op(account, scim_routes.ScimPatchOperation(op="remove", path="active"))
+    assert scim_routes._apply_user_remove_op(account, scim_routes.ScimPatchOperation(op="remove", path="active")) == (True, False)
     assert account.active is True
     assert scim_routes._apply_user_add_op(
         account,
         scim_routes.ScimPatchOperation(op="add", value={"userName": "again@example.com", "active": False}),
-    )
+    ) == (True, False)
     assert account.email == "again@example.com"
     assert account.active is True
+
+    # add with active=true is an activation request.
+    assert scim_routes._apply_user_add_op(
+        account,
+        scim_routes.ScimPatchOperation(op="add", value={"active": True}),
+    ) == (False, True)
+    # add with a path-addressed active value is an activation request too.
+    assert scim_routes._apply_user_add_op(
+        account,
+        scim_routes.ScimPatchOperation(op="add", path="active", value=True),
+    ) == (False, True)
+
+    # A replace whose value carries no active attribute requests neither change.
+    assert scim_routes._apply_user_replace_op(
+        account,
+        scim_routes.ScimPatchOperation(op="replace", value={"userName": "noop@example.com"}),
+    ) == (False, False)
+    # A replace value dict with neither userName nor active mutates nothing.
+    assert scim_routes._apply_user_replace_op(
+        account,
+        scim_routes.ScimPatchOperation(op="replace", value={"displayName": "x"}),
+    ) == (False, False)
+    # An add with a non-dict, non-active value requests neither change.
+    assert scim_routes._apply_user_add_op(
+        account,
+        scim_routes.ScimPatchOperation(op="add", value="ignored"),
+    ) == (False, False)
+    # An add whose value dict carries no active attribute requests neither change.
+    assert scim_routes._apply_user_add_op(
+        account,
+        scim_routes.ScimPatchOperation(op="add", value={"userName": "again2@example.com"}),
+    ) == (False, False)
+
+
+def test_apply_user_patch_ops_aggregates_active_flags() -> None:
+    account = MagicMock()
+    account.active = True
+    ops = [scim_routes.ScimPatchOperation(op="replace", path="active", value=True)]
+    assert scim_routes._apply_user_patch_ops(account, ops) == (False, True)
+
+    deactivating = [
+        scim_routes.ScimPatchOperation(op="replace", path="active", value=True),
+        scim_routes.ScimPatchOperation(op="remove", path="active"),
+    ]
+    # A deactivation wins over an activation in the same request (fail safe).
+    assert scim_routes._apply_user_patch_ops(account, deactivating) == (True, True)
+
+    no_active = [scim_routes.ScimPatchOperation(op="replace", value={"userName": "x@example.com"})]
+    assert scim_routes._apply_user_patch_ops(account, no_active) == (False, False)
 
 
 def test_apply_user_patch_ops_rejects_unknown_operation() -> None:

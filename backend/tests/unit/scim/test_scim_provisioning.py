@@ -19,7 +19,9 @@ from tests.unit.scim.helpers import (
     GROUP_CREATE_BODY,
     ORG_ID,
     PATCH_GROUP_ADD_MEMBER,
+    PATCH_USER_ACTIVATE_BODY,
     PATCH_USER_BODY,
+    PATCH_USER_RENAME_BODY,
     TEAM_ID,
     USER_CREATE_BODY,
     USER_ID,
@@ -861,6 +863,25 @@ class TestReplaceUser:
         assert resp.status_code == 200
         assert resp.json()["id"] == str(USER_ID)
 
+    def test_replace_active_true_revives_via_membership_update(self, client: TestClient) -> None:
+        """FAR-3229: PUT active=true re-enables a suspended user.
+
+        The membership revive flows through ``scim_update_user(active=True)``;
+        without it the PUT would return 200 with ``active=false`` and silently
+        fail to re-enable the account.
+        """
+        mock_user = make_user(active=True)
+        with (
+            patch("farna.api.routes.scim.scim_get_user", return_value=mock_user),
+            patch("farna.api.routes.scim.scim_update_user", new_callable=AsyncMock, return_value=mock_user) as update,
+            patch("farna.api.routes.scim.scim_user_active", new_callable=AsyncMock, return_value=True),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.put(f"/scim/v2/Users/{USER_ID}", json=USER_CREATE_BODY, headers=AUTH_HEADERS)
+        assert resp.status_code == 200
+        assert resp.json()["active"] is True
+        assert update.await_args.kwargs["active"] is True
+
 
 class TestPatchUser:
     def test_returns_200(self, client: TestClient) -> None:
@@ -912,6 +933,45 @@ class TestPatchUser:
             resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=PATCH_USER_BODY, headers=AUTH_HEADERS)
         assert resp.status_code == 200
         assert resp.json()["active"] is False
+
+    def test_patch_active_true_revives_tombstoned_membership(self, client: TestClient) -> None:
+        """FAR-3229: an explicit ``active=true`` re-enables a suspended user.
+
+        The membership revive is applied through ``scim_update_user(active=True)``
+        (the membership tombstone is cleared); otherwise the PATCH would return
+        200 with ``active=false`` and the re-enable would be a silent no-op.
+        """
+        mock_user = make_user(active=True)
+        with (
+            patch("farna.api.routes.scim.scim_get_user", return_value=mock_user),
+            patch("farna.api.routes.scim.scim_update_user", new_callable=AsyncMock, return_value=mock_user) as update,
+            patch("farna.api.routes.scim.scim_user_active", new_callable=AsyncMock, return_value=True),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=PATCH_USER_ACTIVATE_BODY, headers=AUTH_HEADERS)
+        assert resp.status_code == 200
+        assert resp.json()["active"] is True
+        update.assert_awaited_once()
+        assert update.await_args.kwargs["active"] is True
+
+    def test_patch_without_active_does_not_touch_membership(self, client: TestClient) -> None:
+        """A PATCH that names no active attribute only applies identity fields.
+
+        It must not call the revive/tombstone seams; it just flushes the session.
+        """
+        mock_user = make_user(active=True)
+        with (
+            patch("farna.api.routes.scim.scim_get_user", return_value=mock_user),
+            patch("farna.api.routes.scim.scim_update_user", new_callable=AsyncMock) as update,
+            patch("farna.api.routes.scim.scim_deactivate_user", new_callable=AsyncMock) as deactivate,
+            patch("farna.api.routes.scim.scim_user_active", new_callable=AsyncMock, return_value=True),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=PATCH_USER_RENAME_BODY, headers=AUTH_HEADERS)
+        assert resp.status_code == 200
+        update.assert_not_awaited()
+        deactivate.assert_not_awaited()
+        assert mock_user.email == "renamed@example.com"
 
 
 class TestNoActiveAdminGuard:

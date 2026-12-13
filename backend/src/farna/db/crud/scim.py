@@ -169,8 +169,17 @@ async def scim_user_active(session: AsyncSession, org_id: uuid.UUID, account_id:
     mutation response (create / replace / patch) echoes this rather than the
     account-global flag, which the SCIM channel never writes. A missing
     membership is treated as inactive (the account is not provisioned here).
+
+    The membership is REFRESHED from the database before its state is read.
+    A deactivation runs the ``deactivate_break_glass`` SECURITY DEFINER as raw
+    ``text()`` SQL, which does not notify the ORM identity map, so the
+    membership object loaded at the start of the request still carries the
+    pre-deactivation ``deactivated_at = None``. Without this refresh a
+    PUT/PATCH ``active=false`` echo would report the stale ``active=true``.
     """
     membership = await get_membership_by_account_and_org(session, account_id, org_id)
+    if membership is not None:
+        await session.refresh(membership)
     return membership is not None and membership.deactivated_at is None
 
 
@@ -207,16 +216,24 @@ async def scim_update_user(
     org_id: uuid.UUID,
     email: str | None = None,
     display_name: str | None = None,
-    active: bool | None = None,  # NOSONAR S1172 - retained call-site seam; activation is membership-scoped, never written here
+    active: bool | None = None,
     org_role: str | None = None,
 ) -> Account:
-    """Apply a SCIM user PUT to account identity fields.
+    """Apply a SCIM user PUT to account identity fields and membership state.
 
-    ``active`` is accepted for call-site compatibility but is NEVER written to
-    ``accounts.active``: activation/deactivation is membership-scoped
-    and runs through ``scim_deactivate_user``. ``email`` and ``display_name``
-    remain account-global for the single-organisation Beta (see the module
-    docstring).
+    ``active`` is honoured as a MEMBERSHIP-scoped change, never as a write to
+    ``accounts.active`` (the operator-only global ban; see the module
+    docstring): ``active=True`` revives the org membership by clearing its
+    ``deactivated_at`` tombstone, and ``active=False`` tombstones it. This makes
+    a PUT/PATCH ``active=true`` against a suspended membership a real
+    re-enable instead of a no-op that still echoes ``active=false``.
+
+    A SECURITY-CRITICAL deactivation (last-admin guard, credential-family
+    revocation via ``deactivate_break_glass``) must still run through
+    :func:`scim_deactivate_user`; the routes use that path for
+    ``active=False`` and reserve this function for activation and identity
+    updates. ``email`` and ``display_name`` remain account-global for the
+    single-organisation Beta.
     """
     _refuse_if_break_glass(account, "update")
     updates: dict[str, object] = {}
@@ -233,6 +250,18 @@ async def scim_update_user(
                 OrgMembership.organisation_id == org_id,
             )
             .values(role=org_role)
+        )
+    if active is not None:
+        # Membership-scoped (de)activation via a direct UPDATE: never the global
+        # ``accounts.active`` ban. ``active=True`` clears the tombstone (revive);
+        # ``active=False`` sets it.
+        await session.execute(
+            sa_update(OrgMembership)
+            .where(
+                OrgMembership.account_id == account.id,
+                OrgMembership.organisation_id == org_id,
+            )
+            .values(deactivated_at=None if active else datetime.now(UTC))
         )
     await session.flush()
     return account

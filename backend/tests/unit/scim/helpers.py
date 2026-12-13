@@ -36,6 +36,20 @@ PATCH_USER_BODY = {
     "Operations": [{"op": "replace", "path": "active", "value": False}],
 }
 
+#: A re-enable PATCH: an explicit ``active=true`` must revive a suspended
+#: membership rather than no-op and echo ``active=false`` (FAR-3229).
+PATCH_USER_ACTIVATE_BODY = {
+    "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+    "Operations": [{"op": "replace", "path": "active", "value": True}],
+}
+
+#: A PATCH that touches no active attribute: only identity fields change, and
+#: the route must flush without reviving or tombstoning the membership.
+PATCH_USER_RENAME_BODY = {
+    "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+    "Operations": [{"op": "replace", "value": {"userName": "renamed@example.com"}}],
+}
+
 PATCH_GROUP_ADD_MEMBER = {
     "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
     "Operations": [{"op": "add", "path": "members", "value": [{"value": str(USER_ID)}]}],

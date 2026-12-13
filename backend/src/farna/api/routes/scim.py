@@ -749,21 +749,25 @@ async def replace_user(
     return _user_to_scim(account, _get_base_url(settings), active=active)
 
 
-def _apply_user_replace_op(account: Account, op: ScimPatchOperation) -> bool:
-    """Apply a ``replace`` PATCH operation to a user; True when deactivation requested.
+def _apply_user_replace_op(account: Account, op: ScimPatchOperation) -> tuple[bool, bool]:
+    """Apply a ``replace`` PATCH operation to a user.
 
-    FAR-3229: never write ``account.active``. SCIM deactivation is
-    MEMBERSHIP-scoped (``deactivate_break_glass`` tombstones the per-org
-    membership); ``accounts.active`` is an operator-only global ban and a SCIM
-    PATCH must not lift or apply one. Only the non-identity email/name fields
-    mutate here (still account-global for single-organisation Beta).
+    Returns ``(deactivate_requested, activate_requested)``. FAR-3229: never
+    writes ``account.active``. SCIM active is MEMBERSHIP-scoped, so the caller
+    revives or tombstones the per-org membership from these flags;
+    ``accounts.active`` is an operator-only global ban and a SCIM PATCH must
+    not lift or apply one. Only the non-identity email/name fields mutate here
+    (still account-global for single-organisation Beta).
     """
     deactivate_requested = False
+    activate_requested = False
     if isinstance(op.value, dict):
         if "userName" in op.value:
             account.email = str(op.value["userName"])
         if "active" in op.value:
-            deactivate_requested = not bool(op.value["active"])
+            active = bool(op.value["active"])
+            deactivate_requested = not active
+            activate_requested = active
         name_data = op.value.get("name")
         if isinstance(name_data, dict):
             given = name_data.get("givenName") or ""
@@ -771,36 +775,52 @@ def _apply_user_replace_op(account: Account, op: ScimPatchOperation) -> bool:
             formatted = name_data.get("formatted") or (given + " " + family).strip()
             account.display_name = str(formatted).strip()
     if op.path == "active":
-        deactivate_requested = deactivate_requested or not bool(op.value)
-    return deactivate_requested
+        active = bool(op.value)
+        deactivate_requested = deactivate_requested or not active
+        activate_requested = activate_requested or active
+    return deactivate_requested, activate_requested
 
 
-def _apply_user_remove_op(account: Account, op: ScimPatchOperation) -> bool:  # NOSONAR S1172 - uniform op-dispatch signature with the add/replace arms; this arm never mutates the account
-    """Apply a ``remove`` PATCH operation to a user; True when deactivation requested.
+def _apply_user_remove_op(account: Account, op: ScimPatchOperation) -> tuple[bool, bool]:  # NOSONAR S1172 - uniform op-dispatch signature with the add/replace arms; this arm never mutates the account
+    """Apply a ``remove`` PATCH operation; returns ``(deactivate, activate)``.
 
-    FAR-3229: the request only reports deactivation — no ``accounts.active``
-    write happens on this ORM object.
+    Removing ``active`` is a deactivation request; a ``remove`` never activates.
+    FAR-3229: no ``accounts.active`` write happens on this ORM object.
     """
-    return op.path == "active"
+    return op.path == "active", False
 
 
-def _apply_user_add_op(account: Account, op: ScimPatchOperation) -> bool:
-    """Apply an ``add`` PATCH operation to a user; True when deactivation requested.
+def _apply_user_add_op(account: Account, op: ScimPatchOperation) -> tuple[bool, bool]:
+    """Apply an ``add`` PATCH operation; returns ``(deactivate, activate)``.
 
-    FAR-3229: no ``accounts.active`` write; only email/name are applied, and the
-    returned flag drives the membership-scoped deactivation.
+    FAR-3229: no ``accounts.active`` write; only email/name are applied, and
+    the returned flags drive the membership-scoped (de)activation.
     """
     deactivate_requested = False
-    if isinstance(op.value, dict) and "userName" in op.value:
-        account.email = str(op.value["userName"])
+    activate_requested = False
+    if isinstance(op.value, dict):
+        if "userName" in op.value:
+            account.email = str(op.value["userName"])
         if "active" in op.value:
-            deactivate_requested = not bool(op.value["active"])
-    return deactivate_requested
+            active = bool(op.value["active"])
+            deactivate_requested = not active
+            activate_requested = active
+    elif op.path == "active":
+        active = bool(op.value)
+        deactivate_requested = not active
+        activate_requested = active
+    return deactivate_requested, activate_requested
 
 
-def _apply_user_patch_ops(account: Account, operations: list[ScimPatchOperation]) -> bool:
-    """Apply SCIM User PATCH operations to an account; True when deactivation requested."""
+def _apply_user_patch_ops(account: Account, operations: list[ScimPatchOperation]) -> tuple[bool, bool]:
+    """Apply SCIM User PATCH operations to an account.
+
+    Returns ``(deactivate_requested, activate_requested)``; the caller revives
+    or tombstones the org membership from them. When both flags are set, a
+    deactivation wins (fail safe).
+    """
     deactivate_requested = False
+    activate_requested = False
     for op in operations:
         if op.op not in ("replace", "remove", "add"):
             raise _scim_error(
@@ -808,13 +828,14 @@ def _apply_user_patch_ops(account: Account, operations: list[ScimPatchOperation]
                 f"Unsupported PATCH operation '{op.op}'. Supported: replace, remove, add",
             )
         if op.op == "replace":
-            op_deactivate = _apply_user_replace_op(account, op)
+            op_deactivate, op_activate = _apply_user_replace_op(account, op)
         elif op.op == "remove":
-            op_deactivate = _apply_user_remove_op(account, op)
+            op_deactivate, op_activate = _apply_user_remove_op(account, op)
         else:
-            op_deactivate = _apply_user_add_op(account, op)
+            op_deactivate, op_activate = _apply_user_add_op(account, op)
         deactivate_requested = op_deactivate or deactivate_requested
-    return deactivate_requested
+        activate_requested = op_activate or activate_requested
+    return deactivate_requested, activate_requested
 
 
 @router.patch(
@@ -849,9 +870,18 @@ async def patch_user(
             account = await scim_get_user(session, principal.organisation_id, user_id)
             account = _require_human_scim_user(account, user_id, request)
 
-            deactivate_requested = _apply_user_patch_ops(account, req.Operations)
+            deactivate_requested, activate_requested = _apply_user_patch_ops(account, req.Operations)
             if deactivate_requested:
                 account = await _deactivate_scim_user(session, principal.organisation_id, user_id)
+            elif activate_requested:
+                # FAR-3229: an explicit ``active=true`` revives a tombstoned
+                # membership, so re-enabling is not a no-op that echoes false.
+                account = await scim_update_user(
+                    session,
+                    account,
+                    org_id=principal.organisation_id,
+                    active=True,
+                )
             else:
                 await session.flush()
             # FAR-3229: echo the membership-scoped active state.

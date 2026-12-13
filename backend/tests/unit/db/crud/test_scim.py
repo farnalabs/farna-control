@@ -252,6 +252,20 @@ class TestScimUserActive:
         with patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=None)):
             assert await scim_user_active(mock_session, _ORG_ID, _ACCOUNT_ID) is False
 
+    async def test_refreshes_membership_before_reading(self, mock_session: AsyncMock) -> None:
+        """The membership is refreshed so a raw deactivation UPDATE is observed.
+
+        ``deactivate_break_glass`` runs as raw ``text()`` SQL, which bypasses the
+        ORM identity map; without the refresh the echo reads the stale
+        pre-deactivation membership (deactivated_at=None -> active=true).
+        """
+        from farna.db.crud.scim import scim_user_active
+
+        membership = _make_membership()
+        with patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=membership)):
+            assert await scim_user_active(mock_session, _ORG_ID, _ACCOUNT_ID) is True
+        mock_session.refresh.assert_awaited_once_with(membership)
+
 
 class TestScimUpdateUser:
     async def test_applies_updates_and_flushes(self, mock_session: AsyncMock) -> None:
@@ -290,6 +304,29 @@ class TestScimUpdateUser:
 
         result = await scim_update_user(mock_session, account, org_id=_ORG_ID)
         assert result is account
+
+    async def test_active_true_revives_tombstoned_membership(self, mock_session: AsyncMock) -> None:
+        """FAR-3229: PUT/PATCH active=true clears the membership tombstone."""
+        account = _make_account()
+        from farna.db.crud.scim import scim_update_user
+
+        result = await scim_update_user(mock_session, account, org_id=_ORG_ID, active=True)
+        (stmt,) = mock_session.execute.call_args.args
+        assert stmt.compile().params["deactivated_at"] is None
+        assert result is account
+        mock_session.flush.assert_awaited_once()
+        # FAR-3229: the global operator ban is never written by SCIM.
+        assert account.active is True
+
+    async def test_active_false_tombstones_membership(self, mock_session: AsyncMock) -> None:
+        account = _make_account()
+        from farna.db.crud.scim import scim_update_user
+
+        await scim_update_user(mock_session, account, org_id=_ORG_ID, active=False)
+        (stmt,) = mock_session.execute.call_args.args
+        assert stmt.compile().params["deactivated_at"] is not None
+        # FAR-3229: the global operator ban is never written by SCIM.
+        assert account.active is True
 
 
 class TestScimDeactivateDelete:
@@ -694,3 +731,74 @@ class TestScimAgainstARealSession:
         assert active_map[suspended_id] is False
         assert unprovisioned_id not in active_map
         assert not await scim_user_active_map(real_session, org_id, [])
+
+    async def test_update_active_true_revives_a_tombstoned_membership(self, real_session: AsyncSession) -> None:
+        """FAR-3229: a real session proves PUT/PATCH active=true revives the membership.
+
+        A tombstoned membership is re-enabled by ``scim_update_user(active=True)``:
+        the tombstone is cleared in the database, and ``scim_user_active`` then
+        reports ``True``. The account-global flag never changes.
+        """
+        from datetime import UTC, datetime
+
+        from farna.db.crud.org_membership import create_membership
+        from farna.db.crud.scim import scim_update_user, scim_user_active
+        from farna.db.models.account import Account
+        from farna.db.models.organisation import Organisation
+
+        org_id = uuid.uuid4()
+        account_id = uuid.uuid4()
+        org = Organisation(id=org_id, name="SCIM Revive Org", slug="scim-revive-org")
+        suspended = Account(id=account_id, email="suspended@example.com", display_name="Suspended", active=True, is_break_glass=False)
+        real_session.add_all([org, suspended])
+        await real_session.flush()
+        membership = await create_membership(real_session, account_id=account_id, org_id=org_id)
+        membership.deactivated_at = datetime(2025, 1, 1, tzinfo=UTC)
+        await real_session.flush()
+        assert await scim_user_active(real_session, org_id, account_id) is False
+
+        await scim_update_user(real_session, suspended, org_id=org_id, active=True)
+
+        await real_session.refresh(membership)
+        assert membership.deactivated_at is None
+        assert await scim_user_active(real_session, org_id, account_id) is True
+
+    async def test_scim_user_active_reads_past_a_stale_identity_map(self, real_session: AsyncSession) -> None:
+        """FAR-3229 finding #3: the active echo must not read a stale membership.
+
+        A deactivation runs ``deactivate_break_glass`` as raw ``text()`` SQL,
+        which does not notify the ORM identity map. Reproduce that here: load the
+        membership (deactivated_at=None), mutate it with a raw UPDATE, then ask
+        ``scim_user_active`` — the refresh must observe the new tombstone and
+        return ``False``. Without the refresh the identity-mapped object still
+        reads ``True`` and a PUT/PATCH active=false echo lies.
+        """
+        from sqlalchemy import text
+
+        from farna.db.crud.org_membership import create_membership, get_membership_by_account_and_org
+        from farna.db.crud.scim import scim_user_active
+        from farna.db.models.account import Account
+        from farna.db.models.organisation import Organisation
+
+        org_id = uuid.uuid4()
+        account_id = uuid.uuid4()
+        org = Organisation(id=org_id, name="SCIM Stale Org", slug="scim-stale-org")
+        account = Account(id=account_id, email="stale@example.com", display_name="Stale", active=True, is_break_glass=False)
+        real_session.add_all([org, account])
+        await real_session.flush()
+        await create_membership(real_session, account_id=account_id, org_id=org_id)
+        await real_session.flush()
+
+        # Load the membership into the identity map, mirroring the request-start
+        # scim_get_user lookup.
+        loaded = await get_membership_by_account_and_org(real_session, account_id, org_id)
+        assert loaded is not None
+        assert loaded.deactivated_at is None
+
+        # Simulate the SECURITY DEFINER raw-SQL tombstone (identity-map blind).
+        await real_session.execute(
+            text("UPDATE org_memberships SET deactivated_at = CURRENT_TIMESTAMP WHERE account_id = :account_id AND organisation_id = :org_id"),
+            {"account_id": account_id.hex, "org_id": org_id.hex},
+        )
+
+        assert await scim_user_active(real_session, org_id, account_id) is False
