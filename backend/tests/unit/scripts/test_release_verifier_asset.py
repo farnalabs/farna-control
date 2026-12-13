@@ -28,6 +28,7 @@ VERIFIER = REPO_ROOT / "scripts" / "verify_evidence_pack.py"
 RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release-unified.yml"
 SMOKE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "native-release-smoke.yml"
 STAPLE_RETRY_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "macos-staple-retry.yml"
+BUNDLE_RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "bundle-release.yml"
 
 #: The bare asset name, as it appears in SHA256SUMS and the signed manifest.
 ASSET = "verify_evidence_pack.py"
@@ -42,6 +43,9 @@ FETCH_STEP = "Fetch the artifact to smoke + enforce the integrity gates"
 CONSISTENCY_STEP = "Detect whether the release metadata matches its artefacts"
 REGENERATE_STEP = "Regenerate SHA256SUMS and the signed release manifest"
 STAPLE_PUBLISH_STEP = "Publish the stapled DMG(s) and refreshed manifest"
+BUNDLE_STAGE_STEP = "Stage the standalone evidence verifier into the bundle"
+BUNDLE_SUMS_STEP = "Generate SHA256SUMS over every shipped file"
+BUNDLE_TARBALL_STEP = "Create tar.gz and its release checksum"
 
 
 def _workflow(path: Path) -> dict:
@@ -219,3 +223,31 @@ def test_the_staple_retry_republish_keeps_the_verifier_covered() -> None:
     publish = _run(_step_named(job, STAPLE_PUBLISH_STEP))
     assert f'if [[ -f "release-assets/{ASSET}" ]]; then' in publish, "the held publication must include the verifier only when present"
     assert f'ASSETS+=("release-assets/{ASSET}")' in publish, "the held publication must upload the verifier asset"
+
+
+def test_the_bundle_ships_the_verifier_inside_the_tarball() -> None:
+    """An install predating the exemption has no unversioned-name rule.
+
+    It reads ``verify_evidence_pack.py`` as a bundle member, so the tarball must
+    carry it; the bundle's own SHA256SUMS (generated over every shipped file)
+    then covers it.
+    """
+    job = _workflow(BUNDLE_RELEASE_WORKFLOW)["jobs"]["bundle"]
+    names = [str(step.get("name")) for step in _steps(job)]
+    assert BUNDLE_STAGE_STEP in names, "bundle-release.yml no longer stages the verifier into the bundle"
+    assert BUNDLE_SUMS_STEP in names, "bundle-release.yml no longer generates the bundle SHA256SUMS"
+    assert BUNDLE_TARBALL_STEP in names, "bundle-release.yml no longer builds the bundle tarball"
+    assert names.index(BUNDLE_STAGE_STEP) < names.index(BUNDLE_SUMS_STEP), "the verifier must be staged before the bundle is hashed"
+    assert names.index(BUNDLE_STAGE_STEP) < names.index(BUNDLE_TARBALL_STEP), "the verifier must be staged before the tarball is built"
+
+    run = _run(_step_named(job, BUNDLE_STAGE_STEP))
+    guard = f"if [ -f scripts/{ASSET} ]; then"
+    install = f'install -m 0755 scripts/{ASSET} "build/${{BUNDLE_ROOT}}/{ASSET}"'
+    assert guard in run, "the bundle stage must be guarded for a pre-change RC tag"
+    assert install in run, "the verifier must be staged into the bundle root"
+    assert run.index(guard) < run.index(install), "the install must run only inside the presence guard"
+    assert f'test -s "build/${{BUNDLE_ROOT}}/{ASSET}"' in run, "the staged bundle member must be proved non-empty"
+    assert "this RC predates the standalone evidence verifier; the bundle will not carry it" in run, "an absent verifier must warn loudly"
+
+    sums = _run(_step_named(job, BUNDLE_SUMS_STEP))
+    assert "find . -type f" in sums, "the bundle SHA256SUMS must hash every shipped file, including the verifier"

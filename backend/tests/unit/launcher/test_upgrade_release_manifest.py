@@ -42,14 +42,29 @@ _SIBLING_ASSETS = (
     "verify_evidence_pack.py",
 )
 _FAKE_PG_DUMP = b"#!/bin/sh\necho 'pg_dump (PostgreSQL) 16.15'\n"
+#: Bytes of the standalone verifier when a fixture ships it inside the bundle.
+_VERIFIER_BYTES = b"#!/usr/bin/env python3\nprint('standalone evidence verifier')\n"
 
 
-def _published_release(staging: Path, *, extra_entries: dict[str, str] | None = None) -> SimpleNamespace:
-    """The shared staged release, re-published with the real multi-platform manifest."""
+def _published_release(
+    staging: Path,
+    *,
+    extra_entries: dict[str, str] | None = None,
+    include_verifier_in_bundle: bool = False,
+) -> SimpleNamespace:
+    """The shared staged release, re-published with the real multi-platform manifest.
+
+    ``include_verifier_in_bundle`` ships ``verify_evidence_pack.py`` INSIDE the
+    tarball, which is the shape a pre-FAR-3216 binary needs: it has no
+    known-unversioned exemption, so it treats the name as a bundle member and
+    hash-checks the member against the manifest.
+    """
     release = _upgrade_release_fixture(staging, _VERSION)
     bundle_root = staging / f"farna-control-{_VERSION}-linux-amd64"
     pg_dump = bundle_root / "pg" / "bin" / "pg_dump"
     pg_dump.write_bytes(_FAKE_PG_DUMP)
+    if include_verifier_in_bundle:
+        (bundle_root / "verify_evidence_pack.py").write_bytes(_VERIFIER_BYTES)
 
     def _executable_pg_dump(member: tarfile.TarInfo) -> tarfile.TarInfo:
         if member.name.endswith("/pg_dump"):
@@ -61,6 +76,9 @@ def _published_release(staging: Path, *, extra_entries: dict[str, str] | None = 
 
     checksums = {release.tarball.name: hashlib.sha256(release.tarball.read_bytes()).hexdigest()}
     checksums.update({name: hashlib.sha256(name.encode()).hexdigest() for name in _SIBLING_ASSETS})
+    if include_verifier_in_bundle:
+        # The manifest entry now describes the bundle member's real bytes.
+        checksums["verify_evidence_pack.py"] = hashlib.sha256(_VERIFIER_BYTES).hexdigest()
     checksums.update(extra_entries or {})
     body = manifest_module.build_release_manifest(
         release=f"bundle-v{_VERSION}",
@@ -112,6 +130,33 @@ def test_unversioned_verifier_asset_is_a_sibling_release_asset(tmp_path):
     # exemption must not swallow it.
     (tmp_path / "verify_evidence_pack.py").write_bytes(b"bundle member")
     assert upgrade_module._is_sibling_release_asset("verify_evidence_pack.py", release, tmp_path) is False
+
+
+def test_pre_exemption_binary_verifies_the_verifier_inside_the_bundle(tmp_path, patched_trust_store):
+    """FAR-3216: an install that predates the exemption can still upgrade.
+
+    That binary only knows the version-delimited shape, so it reads the
+    unversioned name as a BUNDLE MEMBER. Shipping the verifier inside the
+    tarball lets it find and hash-check the member instead of failing with
+    "missing from the bundle".
+    """
+    release = _published_release(tmp_path, include_verifier_in_bundle=True)
+
+    bundle_dir = _run_artifact_gates(release, tmp_path)
+
+    assert (bundle_dir / "verify_evidence_pack.py").read_bytes() == _VERIFIER_BYTES
+
+
+def test_a_tampered_in_bundle_verifier_still_refuses(tmp_path, patched_trust_store):
+    """The bundle member is hash-checked, never skipped as a sibling asset."""
+    release = _published_release(
+        tmp_path,
+        include_verifier_in_bundle=True,
+        extra_entries={"verify_evidence_pack.py": "0" * 64},
+    )
+
+    with pytest.raises(upgrade_module.UpgradeError, match="sha256 MISMATCH"):
+        _run_artifact_gates(release, tmp_path)
 
 
 @pytest.mark.parametrize(

@@ -887,6 +887,21 @@ jobs:
           mkdir -p "$BUNDLE/frontend-dist"
           cp -a dist/. "$BUNDLE/frontend-dist/"
 
+      # FAR-3216: the verifier ships BOTH as a release asset and inside the
+      # bundle. An install predating the exemption in `_is_sibling_release_asset`
+      # runs the old version-delimited check, so it treats the unversioned name
+      # as a bundle member - a same-named bundle file lets that older binary
+      # verify it instead of failing with "missing from the bundle".
+      - name: Stage the standalone evidence verifier into the bundle
+        run: |
+          set -euo pipefail
+          if [ -f scripts/verify_evidence_pack.py ]; then
+            install -m 0755 scripts/verify_evidence_pack.py "build/${BUNDLE_ROOT}/verify_evidence_pack.py"
+            test -s "build/${BUNDLE_ROOT}/verify_evidence_pack.py"
+          else
+            echo "::warning::this RC predates the standalone evidence verifier; the bundle will not carry it"
+          fi
+
       - name: Generate SHA256SUMS over every shipped file
         run: |
           set -euo pipefail
