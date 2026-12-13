@@ -2,12 +2,15 @@
 
 Use this page to upgrade an installed Farna Control deployment in place. It has a
 shared section and one section per shape: [Helm](#helm-kubernetes),
-[Compose](#compose-single-server), [native bundle](#native-bundle-linux-and-macos)
-and [Fly](#fly). Follow the shared section first, then the section for your shape.
+[Compose](#compose-single-server), [native bundle](#native-bundle-linux-and-macos),
+[Fly](#fly) and [Railway](#railway). Follow the shared section first, then the
+section for your shape.
 
-Fly is Farna Control's own dogfood deployment, not a customer-supported shape; the supported customer shapes are Helm, Compose and the native bundles.
+This runbook covers the documented install paths: Docker Compose, self-hosted
+bare metal or VM, Fly.io, Railway, and the native bundle. The Helm chart is the
+recommended enterprise shape.
 
-The four shapes share one release discipline:
+The shapes share one release discipline:
 
 - migrations move forward, and a shipped migration is never edited;
 - a failed upgrade is recovered by rolling forward or, when the schema is invalid
@@ -716,6 +719,17 @@ so the release command is the normal path and the fallback is not.
    previous machines keep serving and the database is at K. Fix forward with a
    new deploy, or restore the out-of-band dump. The boot entrypoint's fallback
    migration is not a recovery path for a failed release; it takes no snapshot.
+
+## Railway
+
+Railway runs the same release container image with managed Postgres and Redis,
+configured through the Railway dashboard with the same environment variables
+(see [Option B of the deployment journey](../deployment-journey.md#option-b-railway)).
+It has no separate release stage, so migrations run through the image's boot
+entrypoint rather than a Fly-style release command. Follow the shared steps and
+run the preflight, and take an out-of-band `pg_dump` before a schema-changing
+deploy: the [Fly](#fly) section shows the dump and verify commands, using
+Railway's database connection details in place of the proxied URL.
 
 ## Related pages
 
