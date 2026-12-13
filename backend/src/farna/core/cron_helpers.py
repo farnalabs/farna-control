@@ -3547,37 +3547,39 @@ def _suppress_aclose() -> Any:
 #         upper:  c + Q <= B    =>   c <= B - Q = 169200s (47 h)
 #
 #       (both equalities are eligible: the scan rejects ``age > W``, not
-#       ``>=``), so the repairable range is [1800, 169200] seconds.
+#       ``>=``).
 #
 #   (2) MARKER — the normal fire path writes the epoch's catch-up marker
 #       (``_CATCHUP_MARKER_TTL`` M) and both ``_claim_catchup_marker`` and
 #       ``_fire_missed_cron_epochs`` refuse the epoch until it expires, so no
 #       catch-up can fire before E + M. M is DERIVED from the queue TTL
 #       (M = Q + FIRE_JOB_TIMEOUT * (RETRIES + 1) = 4500s, see the constant),
-#       so M > Q by construction: the marker outlives the shed hash and (1) is
-#       the binding repairability constraint. (2) now only decides where a shed
-#       fire can still be REPAIRED once the marker has gone:
+#       so M > Q by construction. The repair must still be able to fire once
+#       the marker has gone, i.e. the marker must expire while the epoch is
+#       still eligible:
 #                                    c + M <= W(c)   <=>   c >= M / 2 = 2250s
 #
 #       For a cadence in [1800, 2250) the marker outlives the whole eligibility
-#       window, so a shed fire is LOST rather than duplicated. That is the
-#       intended trade: during (E + G, E + Q] the scan cannot distinguish a
-#       lost fire from a fire job that is still queued, and firing there is
-#       exactly the duplicate this derivation must prevent. A 30-minute cadence
-#       loses at most one occurrence and resumes at its next epoch
-#       (``next_fire_at`` was already advanced); it is never fired twice for one
-#       instant.
+#       window, so a shed fire could NEVER be repaired. During
+#       (E + G, E + Q] the scan cannot distinguish a lost fire from one still
+#       queued, so shedding the hash there would LOSE the occurrence silently
+#       (and firing there is exactly the duplicate this derivation must
+#       prevent). Those cadences must therefore keep the hash UNBOUNDED rather
+#       than shed it into a repair path that cannot reach it, so (2) is the
+#       binding LOWER bound: the repairable range is the CLOSED interval
+#       [2250, 169200] seconds, i.e. ``_CATCHUP_MARKER_TTL // 2`` ..
+#       ``CATCHUP_BOUND_SECONDS - SAQ_QUEUED_JOB_TTL``.
 #
-# Just below 1800s the hash outlives the catch-up window: e.g. ``*/5`` (c=300)
-# is eligible only for ages in (600, 900], while the hash dies at age 3900 — and
-# its 4500s marker means no catch-up attempt is possible at all — so that epoch
-# can NEVER be re-fired and the occurrence is lost silently (the missed-fire
-# alert skips sub-hourly periods). Above 169200s the miss falls outside the 48h
-# bound before the hash even disappears. Cadences outside the range are
-# therefore EXEMPT from the queued TTL: their hash stays unbounded while queued
-# (the deployment ``maxmemory`` bound and the capacity alert are the backstop)
-# rather than being shed into a repair path that cannot reach it.
-_CATCHUP_REPAIRABLE_MIN_CADENCE = SAQ_QUEUED_JOB_TTL // 2
+# Just below 2250s a shed fire can never be re-fired: e.g. ``*/5`` (c=300) is
+# eligible only for ages in (600, 900], while the hash dies at age 3900 — and
+# its 4500s marker means no catch-up attempt is possible at all anyway — so that
+# epoch could NEVER be re-fired and the occurrence would be lost silently (the
+# missed-fire alert skips sub-hourly periods). Above 169200s the miss falls
+# outside the 48h bound before the hash even disappears. Cadences outside the
+# range are therefore EXEMPT from the queued TTL: their hash stays unbounded
+# while queued (the deployment ``maxmemory`` bound and the capacity alert are
+# the backstop) rather than being shed into a repair path that cannot reach it.
+_CATCHUP_REPAIRABLE_MIN_CADENCE = _CATCHUP_MARKER_TTL // 2
 _CATCHUP_REPAIRABLE_MAX_CADENCE = CATCHUP_BOUND_SECONDS - SAQ_QUEUED_JOB_TTL
 
 
@@ -3586,18 +3588,19 @@ def _cron_fire_ttl_is_repairable(row: Any, now: datetime) -> bool:
 
     ``True`` only for a cadence inside the derived repairable interval
     ``_CATCHUP_REPAIRABLE_MIN_CADENCE <= cadence <= _CATCHUP_REPAIRABLE_MAX_CADENCE``
-    (30 min .. 47 h) — see the derivation above: that is the range in which a
-    shed hash (gone at ``cadence + 3600s`` past the last fire) still leaves the
-    missed epoch inside the ``min(48h, cadence * 3)`` catch-up window. Whether a
-    shed fire is actually REACHED before the window closes depends on the
-    catch-up marker: once ``_CATCHUP_MARKER_TTL`` (4500s) has expired the epoch
-    is re-fired for every cadence at or above ``_CATCHUP_MARKER_TTL // 2``
-    (2250s); below that the marker outlives the window and the occurrence is
-    lost rather than duplicated. ``False`` for a shorter cadence (the hash
-    outlives the window, so the catch-up can never re-fire it), a longer one
-    (the miss falls outside the 48h bound), or an uncomputable cadence — all of
-    those must keep an unbounded queued hash rather than risk silently losing an
-    occurrence.
+    (``_CATCHUP_MARKER_TTL // 2`` .. 47 h) — see the derivation above: that is
+    the range in which BOTH a shed hash (gone at ``cadence + 3600s`` past the
+    last fire) AND the epoch's catch-up marker (``_CATCHUP_MARKER_TTL``, 4500s)
+    expire while the missed epoch is still inside the
+    ``min(48h, cadence * 3)`` catch-up window, so ``_fire_missed_cron_epochs``
+    really can re-fire it. The marker sets the floor: below
+    ``_CATCHUP_MARKER_TTL // 2`` (2250s) it outlives the eligibility window, so
+    a shed fire could never be repaired and the occurrence would be lost
+    silently rather than duplicated. ``False`` for a shorter cadence (a shed
+    fire is unreachable: the hash or the marker outlives the window), a longer
+    one (the miss falls outside the 48h bound), or an uncomputable cadence — all
+    of those must keep an unbounded queued hash rather than risk silently losing
+    an occurrence.
     """
     cadence = _cron_cadence_seconds(row.cron_expression, getattr(row, "cron_timezone", None), now)
     if cadence is None:
@@ -3627,10 +3630,10 @@ async def _enqueue_fire_job_async(
 
     * ``True`` (default) — catch-up, polling, ongoing and suite fire jobs, and
       cron fires whose cadence is inside the repairable interval
-      (``_cron_fire_ttl_is_repairable``: 30 min .. 47 h). A shed cron/catch-up
-      hash is re-fired by ``_fire_missed_cron_epochs`` — inside that interval
-      both the 3600s hash lifetime and the epoch's 960s catch-up marker expire
-      while the missed epoch is still inside the
+      (``_cron_fire_ttl_is_repairable``: ``_CATCHUP_MARKER_TTL // 2`` .. 47 h).
+      A shed cron/catch-up hash is re-fired by ``_fire_missed_cron_epochs`` —
+      inside that interval both the 3600s hash lifetime AND the epoch's 4500s
+      catch-up marker expire while the missed epoch is still inside the
       ``min(48h, cadence * 3)`` catch-up window (see the derivation at
       ``_CATCHUP_REPAIRABLE_MIN_CADENCE``); polling/ongoing are continuous
       scans that enqueue an equivalent job at the next interval, so a shed hash
@@ -3638,12 +3641,12 @@ async def _enqueue_fire_job_async(
     * ``False`` — the report fire, and a cron fire whose cadence is OUTSIDE
       that interval. ``next_send_at`` is advanced BEFORE the report enqueue and
       there is no rollback and no missed-report scan, so an expired hash is a
-      silently lost report slot; a sub-30-min cron's hash outlives the catch-up
-      window and a long-cadence (weekly/monthly) cron's next fire is too far
-      away for the scan to reach, so in both cases a TTL would drop the
-      occurrence silently. All of them stay unbounded while queued (the
-      ``maxmemory`` bound and the capacity alert are the backstop) but are
-      never silently dropped.
+      silently lost report slot; a sub-``_CATCHUP_MARKER_TTL // 2`` cron's hash
+      or marker outlives the catch-up window and a long-cadence
+      (weekly/monthly) cron's next fire is too far away for the scan to reach,
+      so in both cases a TTL would drop the occurrence silently. All of them
+      stay unbounded while queued (the ``maxmemory`` bound and the capacity
+      alert are the backstop) but are never silently dropped.
     """
     job = await q.enqueue(
         function,
@@ -3818,7 +3821,7 @@ async def _claim_catchup_marker(redis_client: AsyncRedis, trigger_id: uuid.UUID,
 
 async def _mark_catchup_fired(redis_client: AsyncRedis, trigger_id: uuid.UUID, missed_epoch: int) -> None:
     """Mark a catch-up fire so the same missed epoch is not re-fired while its
-    fire job is still pending (see :func:`_catchup_marker_ok`). Best-effort: a
+    fire job is still pending (see :func:`_claim_catchup_marker`). Best-effort: a
     marker write failure only re-opens the (small, grace-bounded) re-fire
     window, never a lost fire.
     """
