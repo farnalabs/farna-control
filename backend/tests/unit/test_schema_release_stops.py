@@ -246,12 +246,12 @@ def test_module_entry_point_runs(monkeypatch: pytest.MonkeyPatch, capsys: pytest
 
 def test_migration_files_at_a_ref_lists_the_versions_directory() -> None:
     """The total-map seed reads the on-chain files, not only the added ones."""
-    files = GENERATOR.GATE.migration_files_at("HEAD")
+    files = GENERATOR.migration_files_at("HEAD")
     names = {Path(path).stem for path in files}
     assert "0376_run_events" in names
     assert all(path.startswith(GENERATOR.GATE.MIGRATIONS_DIR + "/") for path in files)
 
 
 def test_migration_files_at_an_unknown_ref_fails_loudly() -> None:
-    with pytest.raises(GENERATOR.GATE.GateError):
-        GENERATOR.GATE.migration_files_at("no-such-ref-for-the-map")
+    with pytest.raises(SystemExit):
+        GENERATOR.migration_files_at("no-such-ref-for-the-map")

@@ -72,19 +72,6 @@ def added_migration_files(base: str, head: str) -> list[str]:
     return paths
 
 
-def migration_files_at(ref: str) -> list[str]:
-    """Repo-relative migration paths present at *ref*, sorted.
-
-    Used to seed the total revision→release map: files already present at the
-    earliest release are not "added" by any later pair, so they must still map
-    to a release.
-    """
-    result = _git("ls-tree", "-r", "--name-only", ref, "--", MIGRATIONS_DIR)
-    if result.returncode != 0:
-        raise GateError(f"git ls-tree {ref} failed: {result.stderr.strip()}")
-    return sorted(line for line in result.stdout.splitlines() if line.endswith(".py"))
-
-
 def materialise_from_ref(head: str, relative_path: str, destination: Path) -> Path:
     """Write the *head* blob for *relative_path* to *destination*.
 

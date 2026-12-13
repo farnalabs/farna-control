@@ -32,6 +32,7 @@ import argparse
 import itertools
 import json
 import re
+import subprocess
 import sys
 import tempfile
 from collections import Counter
@@ -106,6 +107,21 @@ def build_stops() -> tuple[ReleaseStop, ...]:
     return tuple(sorted(stops, key=lambda stop: (_tag_key("bundle-v" + stop.version), stop.migration)))
 
 
+def migration_files_at(ref: str) -> list[str]:
+    """Repo-relative migration paths present at *ref*, sorted.
+
+    Seeds the total revision→release map: files already present at the earliest
+    release are not "added" by any later pair, so they must still map to a
+    release. Lives here (not in the shipped gate core) because only this
+    generator needs it.
+    """
+    argv = ["git", "-C", str(REPO_ROOT), "ls-tree", "-r", "--name-only", ref, "--", GATE.MIGRATIONS_DIR]
+    result = subprocess.run(argv, capture_output=True, text=True, check=False)  # NOSONAR S8705 - fixed argv, git resolved from PATH
+    if result.returncode != 0:
+        raise SystemExit(f"git ls-tree {ref} failed: {result.stderr.strip()}")
+    return sorted(line for line in result.stdout.splitlines() if line.endswith(".py"))
+
+
 def build_revision_releases() -> tuple[tuple[str, str], ...]:
     """Map every revision on the tagged chain to the release that first carried it.
 
@@ -119,7 +135,7 @@ def build_revision_releases() -> tuple[tuple[str, str], ...]:
     """
     tags = release_tags()
     mapping: dict[str, str] = {}
-    for relative_path in GATE.migration_files_at(tags[0]):
+    for relative_path in migration_files_at(tags[0]):
         mapping.setdefault(Path(relative_path).stem, _version(tags[0]))
     for base, head in itertools.pairwise(tags):
         release = _version(head)
