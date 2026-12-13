@@ -2882,9 +2882,9 @@ jobs:
           # the version being released; -rc, bundle-v* and ci-verify-* helper
           # tags (FAR-2484) can never match.
           while IFS= read -r cand; do
-            case "$cand" in
-              v*-rc*) continue ;;
-            esac
+            if [[ "$cand" == v*-rc* ]]; then
+              continue
+            fi
             candver="${cand#v}"
             if [ "$candver" = "$VERSION" ]; then
               continue
@@ -3777,9 +3777,9 @@ jobs:
           # published GA tag (vX.Y.Z) strictly below the version being
           # released; -rc, bundle-v* and ci-verify-* helper tags never match.
           while IFS= read -r cand; do
-            case "$cand" in
-              v*-rc*) continue ;;
-            esac
+            if [[ "$cand" == v*-rc* ]]; then
+              continue
+            fi
             candver="${cand#v}"
             if [ "$candver" = "$VERSION" ]; then
               continue
@@ -5068,9 +5068,9 @@ jobs:
           # the version being released; -rc, bundle-v* and ci-verify-* helper
           # tags never match.
           while IFS= read -r cand; do
-            case "$cand" in
-              v*-rc*) continue ;;
-            esac
+            if [[ "$cand" == v*-rc* ]]; then
+              continue
+            fi
             candver="${cand#v}"
             if [ "$candver" = "$VERSION" ]; then
               continue
