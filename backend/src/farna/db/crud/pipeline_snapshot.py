@@ -677,6 +677,13 @@ async def _resolve_parameter_bindings(
                 continue
             resolved = _resolve_node_parameters(schema, sets_by_id, node)
             node["_resolved_parameters"] = resolved
+            # Bake the DECLARED parameter definitions next to the resolved
+            # values so the dispatch gate can validate the merge RESULT against
+            # what the schema actually declared. The key is the literal spelling
+            # of ``farna.core.parameter_validation.PARAMETER_DECLARATIONS_KEY``
+            # (this DB module may not import core, so the constant is not
+            # imported here; the two spellings are pinned together by test).
+            node["_parameter_declarations"] = list(schema.parameters or [])
             raw_set_id = node.get("parameter_set_id")
             parameter_bindings[str(node["id"])] = _build_parameter_binding(node, schema_id, resolved, raw_set_id)
     return parameter_bindings
