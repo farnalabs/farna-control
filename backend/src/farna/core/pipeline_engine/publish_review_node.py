@@ -11,7 +11,15 @@ resource (``pr_review`` for GitHub, ``mr_review`` for GitLab) whose
 * respects the pipeline autonomy switch - under ``manual_approval`` (the safe
   default) it refuses to post unless a human approval is recorded in state, so
   the SAME node serves the human-gated default and the automatic (fully
-  autonomous) mode;
+  autonomous) mode. The effective level is resolved with the SAME inputs a HITL
+  gate uses: the run's ceiling, the context-setter recommendation, and (behind
+  the default-OFF ``autonomy_gating`` flag) the pipeline's earned level combined
+  with the run's pinned-at-start value (FAR-3208 / ADR 062). A formal review
+  decision is the most consequential write in a review pipeline, so an earned
+  DEMOTION must bite here too: a demoted publish step refuses to post
+  (fail-closed) rather than auto-posting a decision the evidence no longer
+  supports. A promotion never loosens an in-flight run because resolution takes
+  ``min(pinned-at-start, live earned)``;
 * posts the formal decision through the forge connector and stores the
   :class:`~farna.core.review_publish.PublishDecisionRecord` with its inputs in
   the node output;
@@ -97,7 +105,14 @@ def _configured_gate_ids(binding: dict[str, Any]) -> set[str]:
     return gate_ids
 
 
-def _human_gate_refusal(state: dict[str, Any], *, node_id: str, binding: dict[str, Any] | None = None) -> str | None:
+def _human_gate_refusal(
+    state: dict[str, Any],
+    *,
+    node_id: str,
+    binding: dict[str, Any] | None = None,
+    earned_live: str | None = None,
+    gating_enabled: bool = False,
+) -> str | None:
     """Reason the decision may not be posted yet, or ``None`` when it may.
 
     Under ``manual_approval`` the decision is human-gated: it must not post
@@ -107,10 +122,23 @@ def _human_gate_refusal(state: dict[str, Any], *, node_id: str, binding: dict[st
     HITL resume (FAR-541), so an approval given at an earlier unrelated gate
     must never authorise posting a formal review. Under the automatic levels
     (``notify_on_complete`` / ``fully_autonomous``) the node posts directly.
+
+    ``earned_live`` / ``gating_enabled`` (FAR-3208) are the SAME live-earned and
+    flag inputs the HITL gate path forwards to :func:`resolve_autonomy`. Passing
+    them makes a publish decision resolve autonomy exactly as a gate does, so an
+    earned demotion (behind ``autonomy_gating``) refuses to post while a
+    promotion cannot loosen an in-flight run. The defaults reproduce base
+    resolution, so a caller that omits them (and the flag-OFF default) is
+    byte-identical to the pre-FAR-3208 behaviour.
     """
     run_context = state.get("run_context") or {}
     pipeline_default = run_context.get("_pipeline_default_autonomy")
-    effective = resolve_autonomy(pipeline_default, run_context).effective
+    effective = resolve_autonomy(
+        pipeline_default,
+        run_context,
+        earned_live=earned_live,
+        gating_enabled=gating_enabled,
+    ).effective
     if effective is not AutonomyLevel.MANUAL_APPROVAL:
         return None
     decision = state.get("_hitl_decision")
@@ -189,7 +217,24 @@ async def _run_publish_review_node(
         node_def=node_def,
     )
 
-    refusal = _human_gate_refusal(state, node_id=node_id, binding=binding)
+    # FAR-3208: resolve autonomy exactly as the HITL gate does. The flag is
+    # resolved first (fail-open, default OFF), so a default deployment pays no
+    # extra SELECT and resolves byte-identically to base autonomy; only with
+    # ``autonomy_gating`` ON is the live earned level read and combined with the
+    # run's pinned-at-start value inside resolve_autonomy (a demotion bites this
+    # decision point; a promotion cannot loosen an in-flight run).
+    gating_enabled, earned_live = await node_runner._resolve_live_autonomy(
+        org_id=state.get("_org_id"),
+        session_factory=session_factory,
+        pipeline_id=state.get("_pipeline_id"),
+    )
+    refusal = _human_gate_refusal(
+        state,
+        node_id=node_id,
+        binding=binding,
+        earned_live=earned_live,
+        gating_enabled=gating_enabled,
+    )
     if refusal is not None:
         return _failed(node_id, refusal)
 
