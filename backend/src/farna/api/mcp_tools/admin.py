@@ -457,6 +457,12 @@ async def get_audit_log(
 #: act of signing rather than the key.
 _EVIDENCE_SIGNING_MARKERS = ("signing key", "evidence signing", "could not sign")
 
+#: Log messages for the evidence-pack tools. Each is emitted from three error
+#: arms, so they are named once (SonarCloud S1192) rather than repeated as bare
+#: string literals.
+_MSG_EXPORT_EVIDENCE_PACK_FAILED = "export_evidence_pack failed"
+_MSG_GET_VERIFICATION_KEY_FAILED = "get_verification_key failed"
+
 
 def _evidence_signing_detail(detail: Any) -> str | None:
     """Return the signing-key detail text, or ``None`` when it is unrelated."""
@@ -535,15 +541,15 @@ async def export_evidence_pack(run_id: str) -> dict[str, Any]:
     except StarletteHTTPException as exc:
         return _evidence_pack_http_error_payload(exc)
     except ProgrammingError:
-        _log.exception("export_evidence_pack failed")
+        _log.exception(_MSG_EXPORT_EVIDENCE_PACK_FAILED)
         return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}
     except SQLAlchemyError as exc:
         if (contract_error := _tool_session_contract_error(exc, "mcp.export_evidence_pack")) is not None:
             return contract_error
-        _log.exception("export_evidence_pack failed")
+        _log.exception(_MSG_EXPORT_EVIDENCE_PACK_FAILED)
         return {"error": "database_unavailable", "detail": _MSG_DB_OPERATION_FAILED}
     except Exception as exc:
-        _log.exception("export_evidence_pack failed")
+        _log.exception(_MSG_EXPORT_EVIDENCE_PACK_FAILED)
         return _tool_exception_error("Failed to export evidence pack", exc, "mcp.export_evidence_pack")
 
 
@@ -571,15 +577,15 @@ async def get_verification_key() -> dict[str, Any]:
     except StarletteHTTPException as exc:
         return _verification_key_http_error_payload(exc)
     except ProgrammingError:
-        _log.exception("get_verification_key failed")
+        _log.exception(_MSG_GET_VERIFICATION_KEY_FAILED)
         return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}
     except SQLAlchemyError as exc:
         if (contract_error := _tool_session_contract_error(exc, "mcp.get_verification_key")) is not None:
             return contract_error
-        _log.exception("get_verification_key failed")
+        _log.exception(_MSG_GET_VERIFICATION_KEY_FAILED)
         return {"error": "database_unavailable", "detail": _MSG_DB_OPERATION_FAILED}
     except Exception as exc:
-        _log.exception("get_verification_key failed")
+        _log.exception(_MSG_GET_VERIFICATION_KEY_FAILED)
         return _tool_exception_error("Failed to get the verification key", exc, "mcp.get_verification_key")
 
 
