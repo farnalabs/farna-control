@@ -82,11 +82,13 @@ token. It compares the replayed status against the recorded status. Without
 `--assert-status` it reports differences and exits 0; with it, any difference
 exits 1.
 
-Replay for status agreement is only meaningful for read-only fixtures such as
-`discovery`. The write-cycle fixtures (`okta-full-cycle`, `entra-full-cycle`)
-create server-assigned resource ids and mutate then delete state, so a replay
-cannot reproduce their captured id-scoped requests; judge those from the
-captured transactions instead.
+Replay remaps resource ids. Each successful replayed `POST` create returns a
+server-assigned `id` that usually differs from the id captured at record time,
+so the harness rewrites that recorded id in every later id-scoped path, query and
+request body (`GET`/`PATCH`/`DELETE`, group member values, filter expressions).
+A full write cycle therefore replays against a fresh install (the create returns
+a new id) or the capture install (the original resource was deleted during
+cleanup).
 
 ## Fixture format (`scim-conformance/fixture/v1`)
 

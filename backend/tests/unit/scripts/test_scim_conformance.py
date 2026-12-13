@@ -17,6 +17,7 @@ from scim_conformance.core import (
     CaptureSession,
     FixtureError,
     HttpResponse,
+    _remap_ids,
     load_fixture,
     redact_headers,
     replay,
@@ -132,6 +133,53 @@ def test_replay_sends_the_current_token_not_the_recorded_one(tmp_path: Path) -> 
     transport, calls = _transport(200)
     replay(fixture, base_url="https://install.example.test", token="current-token", transport=transport)
     assert calls[0].headers["Authorization"] == "Bearer current-token"
+
+
+def test_replay_remaps_created_resource_ids_into_later_requests() -> None:
+    recorded_id = "11111111-1111-1111-1111-111111111111"
+    replayed_id = "22222222-2222-2222-2222-222222222222"
+    fixture = {
+        "schema": "scim-conformance/fixture/v1",
+        "transactions": [
+            {
+                "name": "users.create",
+                "request": {"method": "POST", "path": "/scim/v2/Users", "headers": {}, "body": "{}"},
+                "response": {"status": 201, "headers": {}, "body": json.dumps({"id": recorded_id})},
+            },
+            {
+                "name": "users.get",
+                "request": {"method": "GET", "path": f"/scim/v2/Users/{recorded_id}", "headers": {}, "body": None},
+                "response": {"status": 200, "headers": {}, "body": json.dumps({"id": recorded_id})},
+            },
+            {
+                "name": "groups.add-member",
+                "request": {
+                    "method": "PATCH",
+                    "path": "/scim/v2/Groups/group-1",
+                    "headers": {},
+                    "body": json.dumps({"Operations": [{"op": "add", "value": [{"value": recorded_id}]}]}),
+                },
+                "response": {"status": 200, "headers": {}, "body": "{}"},
+            },
+        ],
+    }
+    calls = []
+
+    def transport(request):
+        calls.append(request)
+        if request.method == "POST":
+            return HttpResponse(status=201, headers={}, body=json.dumps({"id": replayed_id}))
+        return HttpResponse(status=200, headers={}, body="{}")
+
+    results = replay(fixture, base_url="https://install.example.test", token=TOKEN, transport=transport)
+    assert all(result.matches for result in results)
+    assert calls[1].url == f"https://install.example.test/scim/v2/Users/{replayed_id}"
+    assert replayed_id in calls[2].body.decode("utf-8")
+    assert recorded_id not in calls[2].body.decode("utf-8")
+
+
+def test_remap_ids_respects_id_boundaries_and_ignores_empty() -> None:
+    assert _remap_ids("/scim/v2/Users/1/12", {"1": "X", "": "Y"}) == "/scim/v2/Users/X/12"
 
 
 def test_replay_report_write_failure_returns_the_fixture_error_exit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

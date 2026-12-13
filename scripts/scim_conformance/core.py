@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -295,12 +296,47 @@ class ReplayResult:
     error: str | None = None
 
 
-def _replay_request(record: Mapping[str, Any], base_url: str, token: str) -> HttpRequest | None:
+def _remap_ids(text: str, id_map: Mapping[str, str]) -> str:
+    """Replace each recorded resource id with the id from its replayed create.
+
+    Matching is bounded by a non-id character so a short recorded id cannot
+    corrupt a longer one (a numeric ``1`` must never rewrite ``12``); resource
+    ids are otherwise opaque.
+    """
+    for recorded_id, replayed_id in id_map.items():
+        if not recorded_id:
+            continue
+        pattern = rf"(?<![0-9A-Za-z-]){re.escape(recorded_id)}(?![0-9A-Za-z-])"
+        text = re.sub(pattern, lambda _match, new=replayed_id: new, text)
+    return text
+
+
+def _body_resource_id(body: Any) -> str | None:
+    """Return the top-level ``id`` of a JSON resource body, if it has one."""
+    if not isinstance(body, str):
+        return None
+    try:
+        parsed = json.loads(body)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(parsed, Mapping):
+        value = parsed.get("id")
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _replay_request(
+    record: Mapping[str, Any],
+    base_url: str,
+    token: str,
+    id_map: Mapping[str, str],
+) -> HttpRequest | None:
     request = record.get("request")
     if not isinstance(request, Mapping):
         return None
-    path = str(request.get("path") or "")
-    query = str(request.get("query") or "")
+    path = _remap_ids(str(request.get("path") or ""), id_map)
+    query = _remap_ids(str(request.get("query") or ""), id_map)
     url = base_url.rstrip("/") + (path if path.startswith("/") else f"/{path}")
     if query:
         url = f"{url}?{query}"
@@ -308,6 +344,8 @@ def _replay_request(record: Mapping[str, Any], base_url: str, token: str) -> Htt
     if token:
         headers["Authorization"] = f"Bearer {token}"
     body_text = request.get("body")
+    if isinstance(body_text, str):
+        body_text = _remap_ids(body_text, id_map)
     body = body_text.encode("utf-8") if isinstance(body_text, str) else None
     return HttpRequest(method=str(request.get("method") or "GET").upper(), url=url, headers=headers, body=body)
 
@@ -317,37 +355,51 @@ def _replay_record(
     base_url: str,
     token: str,
     transport: Transport,
-) -> ReplayResult:
-    """Replay one recorded transaction and describe how its status compared."""
+    id_map: Mapping[str, str],
+) -> tuple[ReplayResult, str | None]:
+    """Replay one transaction; return its result and any id from a create.
+
+    The second element is the server-assigned ``id`` from a successful replayed
+    ``POST`` create, so the caller can remap that recorded id onto every later
+    id-scoped request.
+    """
     name = str(record.get("name") or "<unnamed>")
     response = record.get("response")
     recorded_status = response.get("status") if isinstance(response, Mapping) else None
     expected = recorded_status if isinstance(recorded_status, int) else None
-    request = _replay_request(record, base_url, token)
+    request = _replay_request(record, base_url, token, id_map)
     if request is None:
-        return ReplayResult(
-            name=name,
-            recorded_status=expected,
-            replayed_status=None,
-            matches=False,
-            error="transaction was skipped during capture and cannot be replayed",
+        return (
+            ReplayResult(
+                name=name,
+                recorded_status=expected,
+                replayed_status=None,
+                matches=False,
+                error="transaction was skipped during capture and cannot be replayed",
+            ),
+            None,
         )
     try:
         replayed = transport(request)
     except TransportError as exc:
-        return ReplayResult(
-            name=name,
-            recorded_status=expected,
-            replayed_status=None,
-            matches=False,
-            error=str(exc),
+        return (
+            ReplayResult(
+                name=name,
+                recorded_status=expected,
+                replayed_status=None,
+                matches=False,
+                error=str(exc),
+            ),
+            None,
         )
-    return ReplayResult(
+    result = ReplayResult(
         name=name,
         recorded_status=expected,
         replayed_status=replayed.status,
         matches=expected is not None and replayed.status == expected,
     )
+    created_id = _body_resource_id(replayed.body) if request.method == "POST" and 200 <= replayed.status < 300 else None
+    return result, created_id
 
 
 def replay(
@@ -357,5 +409,23 @@ def replay(
     token: str = "",
     transport: Transport = urllib_transport,
 ) -> list[ReplayResult]:
-    """Replay every recorded request against a live server and compare status."""
-    return [_replay_record(record, base_url, token, transport) for record in fixture.get("transactions") or [] if isinstance(record, Mapping)]
+    """Replay every recorded request against a live server and compare status.
+
+    A recorded create returns a server-assigned ``id`` that differs on the
+    replayed install, so every later id-scoped ``GET``/``PATCH``/``DELETE`` path
+    and body is rewritten with the id from the replayed create response. That
+    lets a full write cycle replay against a fresh install (new ids) or the
+    capture install (the original resource was deleted during cleanup).
+    """
+    results: list[ReplayResult] = []
+    id_map: dict[str, str] = {}
+    for record in fixture.get("transactions") or []:
+        if not isinstance(record, Mapping):
+            continue
+        response = record.get("response")
+        recorded_id = _body_resource_id(response.get("body")) if isinstance(response, Mapping) else None
+        result, replayed_id = _replay_record(record, base_url, token, transport, id_map)
+        results.append(result)
+        if recorded_id and replayed_id and recorded_id != replayed_id:
+            id_map[recorded_id] = replayed_id
+    return results

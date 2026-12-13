@@ -71,11 +71,10 @@ python3 scripts/scim_conformance capture --base-url "$BASE_URL" --scenario entra
   --tenant entra-dev --build-sha "$SHA" --out docs/scim/evidence/2026-12-12-entra/entra-full-cycle.json
 ```
 
-Replay the read-only discovery fixture against the same (or a fresh) install.
-The write-cycle fixtures are not replayed for status agreement: they create
-server-assigned resource ids and mutate then delete state, so a replay cannot
-reproduce the captured id-scoped GET/PATCH/DELETE requests. Their conformance is
-judged from the captured transactions (AC1 to AC5), not from replay.
+Replay against the same (or a fresh) install. The harness remaps the
+server-assigned resource id from each replayed create response into the later
+id-scoped requests, so a full write cycle replays even though the create returns
+a new id and the captured resource was deleted during cleanup.
 
 ```bash
 python3 scripts/scim_conformance replay --base-url "$BASE_URL" \
