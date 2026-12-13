@@ -1,0 +1,744 @@
+# Upgrade runbook
+
+Use this page to upgrade an installed Farna Control deployment in place. It has a
+shared section and one section per shape: [Helm](#helm-kubernetes),
+[Compose](#compose-single-server), [native bundle](#native-bundle-linux-and-macos),
+[Fly](#fly) and [Railway](#railway). Follow the shared section first, then the
+section for your shape.
+
+This runbook covers the documented install paths: Docker Compose, self-hosted
+bare metal or VM, Fly.io, Railway, and the native bundle. The Helm chart is the
+recommended enterprise shape.
+
+The shapes share one release discipline:
+
+- migrations move forward, and a shipped migration is never edited;
+- a failed upgrade is recovered by rolling forward or, when the schema is invalid
+  or data is corrupt, by restoring the pre-upgrade snapshot;
+- a schema downgrade is not the way back.
+
+The policy behind the rollback rule is ADR 072 (schema/release skew is never a
+boot refusal). It decides that a release does not refuse to start because the
+database is ahead of it, that the previous image boots against the new schema and
+skips the migration it does not own, and that readiness degrades but stays ready.
+Parts of that decision are not in the code yet. Where a step below depends on
+work that has not landed, it says so and names the ticket, so a target-state note
+is never read as a description of today.
+
+## Before you start (all shapes)
+
+1. Read the release notes for the target version: breaking changes, new required
+   environment variables, changed defaults, and any new service dependency.
+
+2. Run the preflight from the target release, against the live database, before
+   the new release starts. That ordering is the only one in which the target's
+   migration files are on disk to classify.
+
+   ```bash
+   # from the target release, against the database the old release is using:
+   farna-control upgrade preflight --db-url "$DATABASE_ADMIN_URL"
+
+   # native single-install: also let it see the snapshots kept in the data dir:
+   farna-control upgrade preflight --data-dir "$DATA_DIR"
+   ```
+
+   The command is read-only. It never migrates, never writes, and does not need
+   the application to be running. It reports the database's schema revision and
+   release, the target version, the direction and distance between them, whether
+   the target declares an upgrade stop and the ordered releases to step through,
+   the migrations this release would run labelled additive or non-additive, and
+   the pre-upgrade backup it can see on disk.
+
+   How to read it:
+
+   - A **distance** (the database is behind or ahead by some releases) is
+     information, not a refusal under ADR 072. A database behind the code is
+     migrated forward. A database one release ahead is the rolling window.
+   - A **declared upgrade stop** is the one result that changes the plan. Do not
+     jump it: install the listed releases in order.
+   - A **non-additive migration** in the deploy window is a breaking change. It
+     needs a backup, and it is either a declared stop or a migration that should
+     have been deferred to a later release. See [Migrations](#migrations-who-runs-them-and-the-expand-only-rule).
+
+   Each verdict has a stable exit code. The authoritative list is the preflight
+   section of [the upgrade process page](../upgrade-process.md#preflight-report-what-an-upgrade-will-do-read-only);
+   this runbook does not copy it. Read the command's own text as well as its exit
+   code: a non-zero code is a verdict, and only the step-through verdict means
+   you must install intermediate releases.
+
+   Today the preflight still refuses a database that is more than one release
+   ahead of the target. ADR 072 removes that refusal (distance is reported,
+   never enforced). The change is in flight as PR #4260, which realigns the
+   preflight to ADR 072: by default it reports a database beyond the supported
+   window, or a jump that crosses a declared stop, as a warning and exits 0,
+   and `--strict` becomes the gate (exit 3 beyond supported, exit 4
+   stop-crossing). Until it lands, if the database is more than one release
+   ahead, install a release at or ahead of it rather than forcing the jump.
+
+3. Confirm that the target's migrations are additive. If the preflight labels
+   any migration non-additive, treat the release as breaking: take the backup
+   described below, and check whether the target is a declared upgrade stop.
+
+## Back up before a breaking release (all shapes)
+
+A backup is mandatory when the target declares an upgrade stop, when the
+preflight labels any migration non-additive, or when the release notes call the
+release breaking. Take one whenever you want a recovery point.
+
+| Shape | Automatic pre-upgrade snapshot | Where it lands |
+|---|---|---|
+| Compose | Yes, by the container entrypoint immediately before `alembic upgrade heads`, and only when a migration is pending | `/backups/pre-upgrade-dump-<tag>-<timestamp>/` in the `snapshot_data` volume; it needs `DATABASE_ADMIN_URL` |
+| Native bundle | Yes, by `farna-control upgrade` or the installer, before the binary swap, and only when a migration is pending against the new bundle | `<data-dir>/pre-upgrade-dump-<version>-<timestamp>/`, a sibling of `pgdata/` |
+| Helm | No | The chart sets no `FARNA_CONTROL_SNAPSHOT_DIR` and ships no pre-upgrade hook (FAR-2675). Take an out-of-band dump before `helm upgrade` |
+| Fly | No | The release command migrates before any machine boots and takes no snapshot. Take an out-of-band dump before a schema-changing deploy |
+
+The automatic snapshots share one guarantee: a dump is proven complete at dump
+time (pg_dump's completion marker is the final non-empty line) and checksummed,
+and retention keeps the two newest verified snapshots plus the newest snapshot
+that records the database's current schema. A failed or unverified dump aborts
+the upgrade, so no migration runs without a recovery point.
+
+On Helm and Fly there is no automatic snapshot. Take one out of band with
+`pg_dump` against the external database, or with `farna-control backup` from a
+host that can reach it, and store it off the cluster or off Fly. Verify it
+(`pg_restore --list` for a `pg_dump` archive, or `farna-control restore
+<dir> --dry-run` for a `farna-control backup` directory) before you change
+anything.
+
+How to restore, used only when the schema is invalid or data is corrupt:
+
+- **Compose:** `./compose-restore.sh --confirm <snapshot>` verifies the archive,
+  verifies the target, stops the application, restores, and stops. It never
+  restarts the stack. Start the previous release with
+  `./compose-rollback.sh <previous-version>`. Both helpers ship beside the
+  release compose file.
+- **Native bundle:** `farna-control restore <snapshot> --data-dir <data-dir>
+  --yes`, then run the `farna-control start --data-dir <data-dir>` command it
+  prints. Restore with the release that wrote the snapshot first, then roll the
+  code back if you still need to.
+- **Helm and Fly:** restore the out-of-band dump by hand (`pg_restore`, or
+  `farna-control restore` for a directory backup) following
+  [Backup and restore](backup.md). There is no shipped shape-specific helper.
+
+The Compose snapshot volume survives image replacement and `docker compose
+down`. Only `docker compose down -v` deletes it, and that also deletes the
+database.
+
+## The deploy drain (all shapes)
+
+The drain is an instance-wide admission freeze for sandbox work. Enter it before
+a rollout if you want new sandbox runs held back, and leave it after the new
+release is verified.
+
+```bash
+BASE=https://your-deployment.example.com
+
+# enter the drain
+curl -X POST "$BASE/api/v1/deployment/drain?active=true" \
+  -H "Authorization: Bearer $FARNA_CONTROL_DEPLOY_DRAIN_TOKEN"
+
+# read the drain state and the live sandbox population
+curl -s "$BASE/api/v1/deployment" | python -m json.tool
+# look for "deployment_drain" and "active_sandbox_runs"
+
+# leave the drain
+curl -X POST "$BASE/api/v1/deployment/drain?active=false" \
+  -H "Authorization: Bearer $FARNA_CONTROL_DEPLOY_DRAIN_TOKEN"
+```
+
+What it does today, stated precisely:
+
+- It refuses **new** runs whose frozen snapshot graph contains a top-level
+  `sandbox_agent` node. Non-sandbox graphs are admitted during an active drain.
+- It does **not** stop, cancel or quiesce work that is already running. There is
+  no cancel-on-drain. Wait for `active_sandbox_runs` to fall to the level you
+  accept, and know that non-sandbox runs continue throughout.
+- It is instance-wide, not per organisation or per team.
+- Only an exact `active` value of `true` refuses anything. A failure to read the
+  flag fails closed, so an unreadable drain state cannot silently admit a
+  sandbox run.
+- Releasing the drain nudges the dispatcher reconcile, so a run a drained worker
+  handed back as pending is re-dispatched in about one reconcile tick rather
+  than one full cron cadence.
+
+The drain is not a global quiesce. Do not describe it as one.
+
+Only Farna Control's own deploy pipeline composes the enter, wait and leave
+sequence automatically. On Helm, Compose, native and Fly it is optional and
+manual. If `FARNA_CONTROL_DEPLOY_DRAIN_TOKEN` is unset, the endpoint answers
+`503` and the drain is unavailable.
+
+## Migrations: who runs them and the expand-only rule
+
+| Shape | Who migrates | When |
+|---|---|---|
+| Helm | Every backend pod's entrypoint (`bootstrap_role`, the alignment guard, then `alembic upgrade heads`) | On pod start, before uvicorn serves. The SAQ pods override the entrypoint and do not migrate. There is no migration Job today (FAR-3132) |
+| Compose | The all-in-one container's entrypoint | On container start: `bootstrap_role`, the alignment guard, the snapshot when one is needed, then `alembic upgrade heads` |
+| Native bundle | The new bundle's boot lifespan | After the verified snapshot and the stop-and-swap |
+| Fly | The `[release]` command (`deploy/fly/release.sh`) | Once per deploy, before any machine boots. The boot entrypoint skips when the database is already at head, and keeps a bounded fallback if its probe reports the database behind |
+
+The migrations are **expand-only in the deploy window**. A rolling upgrade runs
+the new release's migrations first and then drains the previous release, so the
+previous release keeps serving the newer schema for that window. A migration
+that drops, renames, narrows or rewrites something breaks a still-running
+previous release. Contraction is therefore a later release, behind a declared
+upgrade stop, never part of the deploy-window migration. The full permitted and
+forbidden operation table, and the rule for annotating raw SQL with
+`migration-gate:`, are in
+[Expand-only in the deploy window](../upgrade-process.md#expand-only-in-the-deploy-window-pre-deploy-migration-rule).
+
+The migration advisory lock `(72001, 1)` serialises concurrent migrators, but a
+shape with no single owner still has every pod attempt the migration. On Helm
+today that is every backend pod, which is why FAR-3132 gives the chart one
+migration step.
+
+`backend/src/farna/db/migrations/env.py` runs the whole upgrade in one
+transaction. A failing `alembic upgrade heads` therefore rolls the batch back
+and leaves the database at the revision it was at when the run began. A
+migration that deliberately uses the autocommit escape hatch can leave partial
+effects outside that transaction; those migrations are annotated and reviewed,
+and they are the exception to the rollback statement.
+
+## Verify after the rollout (all shapes)
+
+- **Readiness.** `GET /healthz/ready` returns HTTP 200 with top-level
+  `"status": "ok"` and each check `ok`. The `break_glass` check may report
+  `degraded` when break-glass secrets are not configured; that is advisory.
+  During a rolling window an older instance may report `migrations: degraded`
+  with the revision lag in the detail and still return HTTP 200. That is
+  expected.
+- **Liveness.** `GET /healthz` returns 200.
+- **Running version.** `GET /api/v1/deployment` returns `version`, `git_sha`
+  and `build_timestamp`. Confirm the version is the release you intended.
+- **Distance.** Re-run the preflight against the running database. Today
+  readiness reports revision lag in the `migrations` detail; ADR 072's
+  release-distance readiness sub-check is FAR-3205.
+- **A real run.** Create and trigger a pipeline run and watch it reach a terminal
+  status. A `manual` node run has no sandbox agent, so it is admitted even while
+  a drain is active. Leave the drain first if the run must prove a
+  `sandbox_agent` node.
+
+## Rollback and recovery: roll forward, never downgrade
+
+The rule is **roll forward**. ADR 072 decides that the previous image boots
+against the new schema, skips the migration it does not own, and serves. The
+schema is not downgraded. A restore from the pre-upgrade snapshot is the last
+resort, used only when the schema is invalid or data is corrupt.
+
+`alembic downgrade` is not the way back. It moves one revision, not one release,
+it does not restore data an upgrade removed or rewrote, and not every migration
+has a working `downgrade()`. The nightly gate proves only the head migration's
+downgrade against a real database.
+
+**Today's gap.** The boot guard in `backend/src/farna/db/alignment.py` still
+refuses a database that records a revision the image does not ship, and exits
+`78`. A previous-release container that restarts against the newer schema is
+therefore refused; a previous-release container that is still running keeps
+serving. The migration skip that makes the no-refusal rule safe is also not in
+the image entrypoints yet. Both are FAR-3205 (guard) and FAR-3132 (skip). Until
+they land:
+
+- on Helm and Fly, the old instance stays until the new one is ready, so a
+  failed new release normally leaves the old one serving and you can roll
+  forward;
+- on Compose and native, the old application is stopped before the new one
+  starts, so a rollback to the previous image on the migrated schema is refused
+  today; roll forward, or restore;
+- the upgrade rehearsal records the refusal and the restore, so
+  [the installed-version rehearsal](upgrade-rehearsal.md) is the current
+  evidence.
+
+The supported claim is the **adjacent rollover**: the previous release serving
+the new schema. That is the only distance rehearsed. Beyond it the result is
+best effort, because an intervening contraction can remove a column or narrow a
+constraint an older release still reads, and the failure is a runtime query
+error rather than a clean refusal. The preflight and the stop record tell you
+when a jump crosses a declared stop.
+
+## The exact abort state for a failed migration
+
+This is the state a failed migration leaves behind, and what to do from it.
+
+**The state.**
+
+- The database is at revision **K**, the revision it had when the new release's
+  migration run began. For an ordinary migration (no autocommit escape hatch)
+  the run is one transaction, so a failing `alembic upgrade heads` rolled the
+  batch back to K. Alembic did not leave the schema halfway through the failing
+  revision.
+- The new release is **not serving**. On Compose and native it failed to start.
+  On Helm the new backend pod is crash-looping or not Ready. On Fly the release
+  command failed and the deploy stopped.
+- The previous release is either **still serving** (Helm and Fly, where the old
+  instance is normally kept until the new one is ready) or **stopped** (Compose
+  and native, which stop the old application before starting the new one). A
+  previous-release container that is forced to restart against the newer schema
+  is refused with exit `78` today (see the gap above).
+
+**Check these, in this order.**
+
+1. **Confirm K.** Read the recorded revision:
+
+   ```bash
+   # from a checkout of the release that owns the database (it translates the
+   # application URL):
+   uv run alembic current
+
+   # or with psql, using a synchronous postgresql:// URL:
+   psql "postgresql://<user>:<password>@<host>:5432/<database>" \
+     -c "SELECT version_num FROM alembic_version;"
+   ```
+
+   Compare it with the revision the preflight reported before the upgrade.
+
+2. **Read the failure.** The exact error, not a summary:
+
+   ```bash
+   # Helm
+   kubectl -n <namespace> logs deploy/farna-control-backend --previous
+   kubectl -n <namespace> describe pod -l app.kubernetes.io/component=backend
+
+   # Compose
+   TAG=<new-tag> docker compose -f deploy/compose/docker-compose.prod.yml logs farna-control
+
+   # Native bundle: the upgrade output, then the launcher log
+   tail -n 100 "<data-dir>/launcher.log"
+
+   # Fly
+   flyctl logs -a <app>
+   ```
+
+3. **Confirm what is serving.** Call `GET /healthz/ready` and
+   `GET /api/v1/deployment` on any surviving instance. If nothing answers, no
+   release is serving.
+
+4. **Confirm the recovery point.** Find the snapshot path the entrypoint or the
+   upgrade printed, or the out-of-band dump you took. Verify it before you rely
+   on it: `compose-restore.sh` runs a dry-run as part of its work,
+   `farna-control restore <dir> --dry-run` checks a directory backup, and
+   `pg_restore --list` checks a `pg_dump` archive.
+
+**The two valid next moves.**
+
+**A. Fix forward.** This is the preferred move, and it is available whenever the
+schema is valid and the previous release is adjacent. Either:
+
+- fix the cause and deploy a **new** release (never edit a shipped migration and
+  re-push the same image tag; cut a new release that supersedes it), or
+- if the new release failed outside the schema (a missing environment variable, a
+  bad secret, a readiness probe), correct that and redeploy the same release.
+
+If the failure is that the jump crossed a declared stop without stepping, do not
+retry the jump; install the listed releases in order.
+
+**B. Restore.** Use this only when the schema is invalid or data is corrupt, or
+when the preflight shows the next forward release genuinely cannot serve the
+schema. Restore the pre-upgrade snapshot, then start the release that owns it.
+This discards everything written after the snapshot was taken, which is why it is
+the second move and not the first.
+
+**Do not.**
+
+- Do not run `alembic downgrade` as the recovery.
+- Do not start a second migrator alongside the first. The advisory lock
+  serialises them, but two different images migrating the same chain is how a
+  database ends up at a revision neither image ships.
+- Do not deploy a release forward while the database's revision is unknown. Read
+  `alembic_version` first.
+
+Per shape, the "previous serving" half of the state is:
+
+- **Helm:** the default RollingUpdate for one replica keeps the old backend pod
+  until the new one is Ready, so the old release normally keeps serving. There
+  is no migration Job yet (FAR-3132), so the failed migration is the new pod's
+  entrypoint.
+- **Compose:** the old container is stopped before the new one starts, so a
+  failed start leaves nothing serving.
+- **Native:** the upgrade stops the stack, swaps `current`, and boots the new
+  bundle. A failed migration leaves the stack stopped.
+- **Fly:** the release command runs before machines roll, so a failed release
+  leaves the current machines serving.
+
+## Supported window and upgrade stops
+
+- **Supported claim:** the adjacent-release rollover, previous release serving
+  the new schema. Beyond that, best effort (ADR 072 Decision 4).
+- **Upgrade stops** are releases that cannot be entered directly from just any
+  predecessor. The record is generated from the release tags and is importable
+  without a database. Query one pair with:
+
+  ```bash
+  uv run --project backend python -m farna.schema_release.report \
+    --current v0.3.328 --target v0.4.0
+  ```
+
+  The generated list is in
+  [Released versions with an upgrade stop](../upgrade-process.md#released-versions-with-an-upgrade-stop).
+  The preflight reads the same record and prints the ordered releases to step
+  through. Do not rely on a copied list in a runbook; the record and the
+  preflight are regenerated every release.
+
+A stop means a rolling upgrade across the boundary is unsafe, and a direct
+stop-start jump is not supported either. Install each listed release in order.
+Expect lock contention from a non-concurrent index build or an
+immediately-valid constraint on a stop-start upgrade; that is not a failure.
+
+## Helm (Kubernetes)
+
+The chart is at `deploy/helm/farna-control/`. This section covers the upgrade of
+an existing release. Install steps and required values are in the chart README.
+
+**What is true today.** The chart has no migration Job and no pre-upgrade hook,
+and it does not set `FARNA_CONTROL_SNAPSHOT_DIR`. Each backend pod's entrypoint
+runs `bootstrap_role`, the alignment guard and `alembic upgrade heads` before
+uvicorn serves. With the default `backend.replicaCount` of 1 that is one
+migrating pod; with more replicas every backend pod attempts the migration and
+the advisory lock serialises them. The chart also takes no database snapshot
+(FAR-2675), and `helm rollback` reverts Kubernetes objects only, never data.
+Keep `backend.replicaCount` at 1 for the upgrade, and take an out-of-band backup
+first.
+
+1. **Run the preflight** from the target release against the live database, from
+   a host or a one-off pod that can reach it:
+
+   ```bash
+   farna-control upgrade preflight --db-url "$DATABASE_ADMIN_URL"
+   ```
+
+   Expected: the report described in [Before you start](#before-you-start-all-shapes).
+   Note any declared stop, and any non-additive migration.
+
+2. **Take an out-of-band backup.** There is no automatic snapshot. Run the
+   backup from a host that can reach the database and has `pg_dump` and `psql`
+   on `PATH`:
+
+   ```bash
+   farna-control backup --db-url "$DATABASE_ADMIN_URL" \
+     --output-dir "<off-cluster-path>/pre-upgrade-$(date +%Y%m%d-%H%M%S)"
+   farna-control restore "<off-cluster-path>/pre-upgrade-<timestamp>" --dry-run
+   ```
+
+   Store the directory off the cluster. Expected: the dry-run verifies every
+   checksum in the manifest and exits 0. A `pg_dump` archive works too; if you
+   use `pg_dump`, pass it a synchronous `postgresql://` URL rather than a
+   `postgresql+asyncpg://` application URL.
+
+3. **Record the starting state.**
+
+   ```bash
+   helm list -n <namespace>
+   kubectl -n <namespace> get pods
+   ```
+
+   Expected: the current chart revision and the running pods. Keep this output
+   with the backup path.
+
+4. **(Optional) enter the drain.** If the deployment has
+   `FARNA_CONTROL_DEPLOY_DRAIN_TOKEN` configured and you want new sandbox work
+   held back, enter it and watch `active_sandbox_runs` (see
+   [The deploy drain](#the-deploy-drain-all-shapes)). Remember that it does not
+   stop running work.
+
+5. **Upgrade the release.**
+
+   ```bash
+   helm upgrade farna-control ./deploy/helm/farna-control \
+     -n <namespace> -f <your-values-file> \
+     --wait --timeout 15m
+   ```
+
+   Expected: exit 0, the chart revision increments, a new backend pod starts,
+   its log shows `Running database migrations...` then `Migrations complete.
+   Starting uvicorn...`, and it becomes Ready. With the default RollingUpdate
+   for one replica the old backend pod is terminated only after the new one is
+   Ready. The chart sets no snapshot directory, so the entrypoint takes no
+   snapshot and prints no snapshot line at all; do not read that absence as a
+   backup.
+
+6. **Verify** with the shared checks in
+   [Verify after the rollout](#verify-after-the-rollout-all-shapes). For
+   Kubernetes, a port-forward or your ingress is the way to reach the API:
+
+   ```bash
+   kubectl -n <namespace> port-forward svc/farna-control-backend 8000:8000
+   curl -s http://127.0.0.1:8000/healthz/ready | python -m json.tool
+   curl -s http://127.0.0.1:8000/api/v1/deployment | python -m json.tool
+   ```
+
+   Expected: HTTP 200 from readiness with `status: ok` (or `migrations:
+   degraded` when an older pod is still serving), and the intended `version`.
+
+7. **Leave the drain** if you entered it.
+
+8. **If the migration fails**, follow
+   [the abort state](#the-exact-abort-state-for-a-failed-migration). The new
+   backend pod crash-loops, the old pod normally keeps serving, and the database
+   is at K. `helm rollback` is not a data recovery: it reverts the Kubernetes
+   objects only. Fix forward with a corrected release, or restore the
+   out-of-band dump.
+
+**When FAR-3132 lands**, the chart gains a pre-install and pre-upgrade migration
+Job that runs once with the product's advisory lock and completes before any
+workload rolls; the backend entrypoint then skips its migration. FAR-3132 also
+adds per-workload rollout settings, a PodDisruptionBudget and a grace period
+sized to the worker drain. Until then, this section's pod-migration note is the
+current procedure.
+
+## Compose (single server)
+
+The production compose file is `deploy/compose/docker-compose.prod.yml`. The
+repository file selects the image by `TAG`; the released bundle's copy pins that
+release's image literally. An upgrade pulls the new immutable image and restarts
+the all-in-one container. The commands below use the repository file, so `TAG`
+selects the release. If you deploy from the bundle, use the new bundle's
+`docker-compose.prod.yml` instead and run the same commands without changing
+`TAG`.
+
+**What is true today.** Compose stops the old container before starting the new
+one, so an upgrade has brief downtime and is not a rolling update. The service
+sets no `stop_grace_period`, so Docker's 10 second default applies and can
+SIGKILL the container before the SAQ worker drain completes; a deploy can
+therefore orphan an in-flight run, which the reconciler later re-dispatches.
+A stop window sized to the worker drain is FAR-3135. The pre-upgrade snapshot
+is automatic when a migration is pending.
+
+1. **Run the preflight from a container of the target image**, with the service
+   entrypoint overridden. The image's own entrypoint runs `bootstrap_role` and
+   the migrations, so it must not be used for a read-only command:
+
+   ```bash
+   TAG=<new-version> docker compose -f deploy/compose/docker-compose.prod.yml \
+     run --rm --no-deps --entrypoint farna-control farna-control \
+     upgrade preflight
+   ```
+
+   Expected: the report described in [Before you start](#before-you-start-all-shapes).
+   The container inherits `DATABASE_ADMIN_URL` from the service environment, so
+   no URL has to be exported in your shell.
+
+2. **Take a backup before a breaking release.** A routine additive upgrade gets
+   the automatic snapshot in step 4. For a breaking release, also copy the
+   snapshot volume off the host after step 4 (or take a `pg_dump` off host
+   first), so the recovery point does not live only on the failing host.
+
+3. **Pull the exact tag.**
+
+   ```bash
+   TAG=<new-version> docker compose -f deploy/compose/docker-compose.prod.yml \
+     pull farna-control
+   ```
+
+   Expected: the named image is pulled. Do not change a floating tag silently;
+   `TAG` names the release you intend to run.
+
+4. **Restart with the new image.**
+
+   ```bash
+   TAG=<new-version> docker compose -f deploy/compose/docker-compose.prod.yml \
+     up -d farna-control
+   ```
+
+   Expected: the container is recreated. The log shows the role bootstrap, then
+   `Running database migrations...`, then
+   `Pre-upgrade snapshot verified: /backups/pre-upgrade-dump-...` (or
+   `No pre-upgrade snapshot was needed ...`), then `Starting supervisord...`.
+   Read the snapshot path from the log and record it.
+
+5. **Verify** with the shared checks in
+   [Verify after the rollout](#verify-after-the-rollout-all-shapes):
+
+   ```bash
+   curl -s http://localhost/healthz/ready | python -m json.tool
+   curl -s http://localhost/api/v1/deployment | python -m json.tool
+   ```
+
+   Expected: HTTP 200 from readiness with `status: ok`, and the intended
+   `version`.
+
+6. **Leave the drain** if you entered it.
+
+7. **If the new container fails**, follow
+   [the abort state](#the-exact-abort-state-for-a-failed-migration). The old
+   container has already been stopped, so nothing is serving, and the database is
+   at K. The log names the snapshot path. For an invalid schema or corrupt data,
+   restore with the shipped helpers:
+
+   ```bash
+   ./compose-restore.sh --confirm /backups/pre-upgrade-dump-<tag>-<timestamp>
+   ./compose-rollback.sh <previous-version>
+   ```
+
+   Otherwise fix forward with a new tag. Compose rollback that changes the
+   database must go through the snapshot; a plain image swap back is refused by
+   the startup guard today (see [the gap](#rollback-and-recovery-roll-forward-never-downgrade)).
+
+## Native bundle (Linux and macOS)
+
+This section covers the published Linux bundle (`scripts/install.sh`) and the
+signed, notarized macOS installers. `farna-control upgrade <version>` drives the
+same upgrade. Windows native support is Beta and no signed Windows installer is
+published yet (FAR-2250), so there is no supported native Windows upgrade path
+today.
+
+**What is true today.** `farna-control upgrade` verifies the signed release
+manifest, takes an enforced pre-upgrade snapshot only when a migration is
+pending, stops the stack, swaps the `current` symlink, boots the new bundle's
+migrations and gates on health. It does not auto-restore on failure; it prints
+the snapshot path and the exact manual restore command instead.
+
+1. **Run the preflight** from the target release against the live database. The
+   installed (old) release's stop record may not know a future target, so use a
+   checkout or bundle of the target release:
+
+   ```bash
+   # from a target-release checkout that can reach the bundled database:
+   farna-control upgrade preflight --db-url "$DATABASE_ADMIN_URL"
+
+   # or from the target release's own CLI, pointed at the data dir:
+   farna-control upgrade preflight --data-dir "$DATA_DIR"
+   ```
+
+   Expected: the report described in [Before you start](#before-you-start-all-shapes),
+   including the pre-upgrade snapshots it can see in the data dir. If the target
+   bundle cannot be run before the swap, the upgrade's own fail-closed preflight
+   and its enforced snapshot are the safety net, and you can run the
+   schema-release preflight against the new release once it starts.
+
+2. **Take an extra backup for a breaking release.** The upgrade's enforced
+   snapshot is the recovery point when a migration is pending. For a breaking
+   release, also take an out-of-band backup, for example
+   `farna-control backup --data-dir "$DATA_DIR" --output-dir "<off-host-path>"`
+   while the launcher is running. A stopped native install has no bundled
+   database to dump.
+
+3. **Run the upgrade.**
+
+   ```bash
+   farna-control upgrade <target-version>
+   ```
+
+   Or run the published installer, which performs the same verified swap:
+
+   ```bash
+   bash scripts/install.sh
+   ```
+
+   Expected on success: `upgraded <previous> -> <target>`, the bundle path, and
+   the pre-upgrade snapshot path when one was taken. Expected on failure: a
+   refusal that names the snapshot and the exact `farna-control restore`
+   command, with no automatic restore.
+
+   `--skip-backup` skips the enforced dump, not the recovery point: it refuses
+   unless an intact snapshot of the database's current schema is already present.
+
+4. **Verify** with the shared checks in
+   [Verify after the rollout](#verify-after-the-rollout-all-shapes). The native
+   launcher prints its API port; use that for `/healthz/ready` and
+   `/api/v1/deployment`.
+
+5. **If the migration fails**, follow
+   [the abort state](#the-exact-abort-state-for-a-failed-migration). The stack
+   is stopped and the database is at K. Restore from the snapshot with the new
+   bundle first, then start the stack:
+
+   ```bash
+   farna-control restore <snapshot> --data-dir "$DATA_DIR" --yes
+   # then run the printed:
+   farna-control start --data-dir "$DATA_DIR"
+   ```
+
+   Roll the code back only after the restore if you still need to.
+
+macOS: `brew upgrade --cask farna-control`, then open the app. The package
+manager owns the app bytes and there is no in-app self-update. The DMG installer
+and the drag-to-Applications path are described in
+[the upgrade process page](../upgrade-process.md#native-single-install-linux-and-macos).
+A Mac that quarantines the download asks for permission on first launch; that
+is expected.
+
+## Fly
+
+Farna Control's own managed deployment runs on Fly.io. A Fly deploy uses the
+`[release]` command as the single migrator and a rolling strategy for the app
+machine.
+
+**What is true today.** `deploy/fly/release.sh` runs once per deploy, before any
+machine boots, and applies the migrations there. The boot entrypoint usually
+finds the database already at head and skips its migration work. Fly takes no
+pre-upgrade snapshot, and there is no switch to enable one: a schema-changing Fly
+deploy needs an out-of-band backup first. The boot entrypoint keeps a bounded
+unguarded fallback migration if its at-head probe reports the database behind,
+so the release command is the normal path and the fallback is not.
+
+1. **Run the preflight** from the target release against the live database.
+   Proxy the database and point the target release's CLI at it:
+
+   ```bash
+   flyctl proxy 5432 -a <db-app> &
+   farna-control upgrade preflight --db-url "postgresql://<user>:<password>@127.0.0.1:5432/<database>"
+   ```
+
+   Expected: the report described in [Before you start](#before-you-start-all-shapes).
+   Stop the proxy afterwards.
+
+2. **Take an out-of-band backup** before a schema-changing deploy:
+
+   ```bash
+   pg_dump "postgresql://<user>:<password>@127.0.0.1:5432/<database>" -Fc \
+     -f "pre-upgrade-$(date +%Y%m%d-%H%M%S).dump"
+   pg_restore --list "pre-upgrade-<timestamp>.dump" > /dev/null
+   ```
+
+   Store it off Fly. Expected: `pg_restore --list` exits 0.
+
+3. **(Optional) enter the drain** if the deployment has
+   `FARNA_CONTROL_DEPLOY_DRAIN_TOKEN` configured (see
+   [The deploy drain](#the-deploy-drain-all-shapes)).
+
+4. **Deploy through the normal path.**
+
+   ```bash
+   flyctl deploy
+   ```
+
+   Expected: the release command runs once and logs `Migrations complete`, then
+   the machines roll (`strategy = 'rolling'`, with at least one machine kept
+   running). `flyctl status` shows the new release, and `/healthz/ready` returns
+   200. Deploy with the normal command so the `[release]` command runs; an
+   image-only rollout that bypasses the release command applies no migration.
+
+5. **Verify** with the shared checks in
+   [Verify after the rollout](#verify-after-the-rollout-all-shapes). On Fly,
+   `flyctl status` gives the app URL, and `flyctl logs` shows the boot lines.
+
+6. **Leave the drain** if you entered it.
+
+7. **If the release fails**, follow
+   [the abort state](#the-exact-abort-state-for-a-failed-migration).
+   A failed release command stops the deploy before machines roll, so the
+   previous machines keep serving and the database is at K. Fix forward with a
+   new deploy, or restore the out-of-band dump. The boot entrypoint's fallback
+   migration is not a recovery path for a failed release; it takes no snapshot.
+
+## Railway
+
+Railway runs the same release container image with managed Postgres and Redis,
+configured through the Railway dashboard with the same environment variables
+(see [Option B of the deployment journey](../deployment-journey.md#option-b-railway)).
+It has no separate release stage, so migrations run through the image's boot
+entrypoint rather than a Fly-style release command. Follow the shared steps and
+run the preflight, and take an out-of-band `pg_dump` before a schema-changing
+deploy: the [Fly](#fly) section shows the dump and verify commands, using
+Railway's database connection details in place of the proxied URL.
+
+## Related pages
+
+- [Upgrade process](../upgrade-process.md): expand and contract, the stop record,
+  the preflight, and the shape notes.
+- [Backup and restore](backup.md): the snapshot formats and the restore tools.
+- [Installed-version upgrade rehearsal](upgrade-rehearsal.md): the observed
+  single-release cutover and the current rollback refusal.
+- [Coexistence rehearsal](coexistence-rehearsal.md): the observed two-release
+  window and its ranked blockers.
+- [Deployment drain](../product-map/infra/deployment-drain.md): the shipped
+  behaviour and its known gaps.

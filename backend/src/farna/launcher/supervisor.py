@@ -1743,8 +1743,8 @@ def _process_backend() -> _ProcessBackend | None:
     identity in :mod:`farna.launcher.win_lock`; see FAR-2346.
 
     The Windows arm answers through the Windows supervision seam instead: the
-    creation-time identity comes from :mod:`farna.launcher.win_lock`, and
-    children/parent/start-epoch/postgres identity come from
+    creation-time identity comes from :mod:`farna.launcher.win_lock`
+    and children/parent/start-epoch/postgres identity come from
     :func:`_windows_process_table`, :func:`_windows_start_epoch` and
     :func:`_windows_is_postgres`. The shim decision deliberately
     still reads only this backend, so Windows passes its children through

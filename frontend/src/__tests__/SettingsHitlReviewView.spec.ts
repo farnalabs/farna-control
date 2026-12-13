@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import type { Mock } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
@@ -2713,5 +2714,47 @@ describe('SettingsHitlReviewView — auto-refresh', () => {
     await nextTick()
 
     expect(gateLoads()).toBeGreaterThan(before)
+  })
+})
+
+describe('SettingsHitlReviewView — defensive payload edges', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    resetHitlReviewState()
+  })
+
+  it('treats a reviews envelope that omits items as an empty gate list', async () => {
+    const { api } = await import('../lib/api/client')
+    ;(api.GET as Mock).mockImplementation((url: string) =>
+      url === GATES_URL
+        ? Promise.resolve({ data: { total: 0 }, error: undefined })
+        : Promise.resolve({ data: { items: [] }, error: undefined }),
+    )
+    const wrapper = mount(SettingsHitlReviewView, {
+      global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
+    })
+    await flushPromises()
+    await nextTick()
+    const vm = wrapper.vm as unknown as { gates: unknown[] }
+    expect(vm.gates).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  it('treats a pipelines payload with no data envelope as an empty filter list', async () => {
+    const { api } = await import('../lib/api/client')
+    ;(api.GET as Mock).mockImplementation((url: string) =>
+      url === '/api/v1/pipelines'
+        ? Promise.resolve({ data: undefined, error: undefined })
+        : Promise.resolve({ data: { items: [], total: 0 }, error: undefined }),
+    )
+    const wrapper = mount(SettingsHitlReviewView, {
+      global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
+    })
+    await flushPromises()
+    await nextTick()
+    const vm = wrapper.vm as unknown as { pipelines: unknown[] }
+    expect(vm.pipelines).toHaveLength(0)
+    wrapper.unmount()
   })
 })
