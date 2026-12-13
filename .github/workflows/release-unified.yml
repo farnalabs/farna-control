@@ -626,7 +626,7 @@ jobs:
                   return (
                       "Could not delete the temporary CI-verification tag " + name
                       + " from origin after a retry; it is still present. A leaked "
-                      + "ci-verify-* tag can be mistaken for the changelog base by an "
+                      + "ci-verify-* tag can be mistaken for a release tag by an "
                       + "unfiltered tag lookup, so refusing to continue. Remove it with: "
                       + "gh api -X DELETE repos/" + repo + "/git/refs/tags/" + name
                   )
@@ -634,9 +634,9 @@ jobs:
               def sweep_stale_tags():
                   # A tag leaked by an earlier attempt for this exact commit (a
                   # cancelled, timed-out or SIGKILLed run skips every finally
-                  # block) must not survive: a tag-fetch plus an unfiltered
-                  # `git describe --tags` would otherwise pick it as the
-                  # changelog base. Remove any stale tag for this commit.
+                  # block) must not survive: a leaked ci-verify-* tag is not
+                  # inert (an unfiltered tag lookup can mistake it for a release
+                  # tag). Remove any stale tag for this commit.
                   names = list_tags(tag_prefix)
                   if names is None:
                       print("::warning::Could not list existing CI-verification tags for " + tag_prefix + ".")
@@ -968,9 +968,9 @@ jobs:
   # Backstop for the temporary CI-verification tags (FAR-2484)
   # A `finally` block cannot run when a job is SIGKILLed, times out or is
   # cancelled, and a create that succeeded with a lost response leaves a tag
-  # behind. A leaked ci-verify-* tag is not inert: an unfiltered
-  # `git describe --tags` could pick it as the changelog base. Every tag this
-  # run created is therefore reclaimed here even when the proving job died.
+  # behind. A leaked ci-verify-* tag is not inert: an unfiltered tag lookup
+  # can mistake it for a release tag. Every tag this run created is therefore
+  # reclaimed here even when the proving job died.
   # ---------------------------------------------------------------------------
   schema-gate-cleanup:
     name: Reclaim temporary CI-verification tags
@@ -2026,7 +2026,7 @@ jobs:
                   return (
                       "Could not delete the temporary CI-verification tag " + name
                       + " from origin after a retry; it is still present. A leaked "
-                      + "ci-verify-* tag can be mistaken for the changelog base by an "
+                      + "ci-verify-* tag can be mistaken for a release tag by an "
                       + "unfiltered tag lookup, so refusing to continue. Remove it with: "
                       + "gh api -X DELETE repos/" + repo + "/git/refs/tags/" + name
                   )
@@ -2034,9 +2034,9 @@ jobs:
               def sweep_stale_tags():
                   # A tag leaked by an earlier attempt for this exact commit (a
                   # cancelled, timed-out or SIGKILLed run skips every finally
-                  # block) must not survive: a tag-fetch plus an unfiltered
-                  # `git describe --tags` would otherwise pick it as the
-                  # changelog base. Remove any stale tag for this commit.
+                  # block) must not survive: a leaked ci-verify-* tag is not
+                  # inert (an unfiltered tag lookup can mistake it for a release
+                  # tag). Remove any stale tag for this commit.
                   names = list_tags(tag_prefix)
                   if names is None:
                       print("::warning::Could not list existing CI-verification tags for " + tag_prefix + ".")
@@ -2873,16 +2873,17 @@ jobs:
           marker_git push "$MARKER_REMOTE" --delete refs/heads/release-freeze
           echo "Swapped release-freeze for release-publication-hold while the promote PR merges."
           git fetch origin --tags
-          PREV_FILE="$(mktemp)"
-          PREV=""
-          # --match 'v*' pins the changelog base to release tags only: a leaked
-          # ci-verify-* helper tag (FAR-2484) must never become PREV.
-          if git describe --tags --match 'v*' --exclude 'v*-rc*' --abbrev=0 "${RC_SHA}^" > "$PREV_FILE" 2>/dev/null; then
-            PREV="$(cat "$PREV_FILE")"
-          fi
-          if [ -z "$PREV" ]; then
-            PREV="$(git rev-list --max-parents=0 "$RC_SHA" | tail -n1)"
-          fi
+          # FAR-3276: resolve the changelog base from the previous GA release by
+          # VERSION ORDER, never by `git describe` ancestry. A GA tag points at a
+          # release-metadata commit that is not an ancestor of main, so ancestry
+          # resolution skipped 0.4.8 and 0.4.9 and re-listed their PRs in 0.4.10.
+          # The generator is copied out of this workflow-matching checkout because
+          # the changelog commit is later built on the validated RC tree, whose
+          # copy of the script predates this fix.
+          CHANGELOG_TOOL="$RUNNER_TEMP/generate_changelog.py"
+          cp scripts/generate_changelog.py "$CHANGELOG_TOOL"
+          PREV="$(python3 "$CHANGELOG_TOOL" --from-previous "$VERSION" --print-base --to "$RC_SHA")"
+          echo "Changelog range: ${PREV}..${RC_SHA}"
            RETRY_MERGED="false"
            PR_NUMBER="$(gh pr list --repo "${GITHUB_REPOSITORY}" --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')"
            if [ -n "$PR_NUMBER" ]; then
@@ -2983,12 +2984,16 @@ jobs:
              fi
              if [ "$RETRY_MERGED" != "true" ]; then
               git checkout -B "$BRANCH" "$RC_SHA"
+              # The duplication guard compares the generated section with the
+              # sections already published at the validated RC.
+              RC_CHANGELOG="$(mktemp)"
+              git show "${RC_SHA}:CHANGELOG.md" > "$RC_CHANGELOG"
               EXPECTED_CHANGELOG="$(mktemp)"
-              python3 scripts/generate_changelog.py \
+              python3 "$CHANGELOG_TOOL" \
                 --from "$PREV" --to "$RC_SHA" \
-                --version "$VERSION" --body-only > "$EXPECTED_CHANGELOG"
+                --version "$VERSION" --body-only --guard-against "$RC_CHANGELOG" > "$EXPECTED_CHANGELOG"
               RELEASE_NOTES="$(mktemp)"
-              python3 scripts/generate_changelog.py \
+              python3 "$CHANGELOG_TOOL" \
                 --from "$PREV" --to "$RC_SHA" \
                 --version "$VERSION" --output CHANGELOG.md > "$RELEASE_NOTES"
               EXPECTED_SECTION="$(awk -v version="$VERSION" 'BEGIN { heading = "## [" version "] — " } index($0, heading) == 1 { found=1 } found && NR > 1 && index($0, "## [") == 1 && index($0, heading) != 1 { exit } found { print }' "$EXPECTED_CHANGELOG")"
@@ -3067,10 +3072,15 @@ jobs:
             fi
             PR_CHANGELOG="$(mktemp)"
             git show "${PR_SHA}:CHANGELOG.md" > "$PR_CHANGELOG"
+            # Guard the expected section against the sections published at the
+            # validated RC: a reused PR that carries a duplicated section must
+            # be refused, not published.
+            RC_CHANGELOG="$(mktemp)"
+            git show "${RC_SHA}:CHANGELOG.md" > "$RC_CHANGELOG"
             EXPECTED_CHANGELOG="$(mktemp)"
-            python3 scripts/generate_changelog.py \
+            python3 "$CHANGELOG_TOOL" \
               --from "$PREV" --to "$RC_SHA" \
-              --version "$VERSION" --body-only > "$EXPECTED_CHANGELOG"
+              --version "$VERSION" --body-only --guard-against "$RC_CHANGELOG" > "$EXPECTED_CHANGELOG"
             EXPECTED_SECTION="$(awk -v version="$VERSION" 'BEGIN { heading = "## [" version "] — " } index($0, heading) == 1 { found=1 } found && NR > 1 && index($0, "## [") == 1 && index($0, heading) != 1 { exit } found { print }' "$EXPECTED_CHANGELOG")"
             ACTUAL_SECTION="$(awk -v version="$VERSION" 'BEGIN { heading = "## [" version "] — " } index($0, heading) == 1 { found=1 } found && NR > 1 && index($0, "## [") == 1 && index($0, heading) != 1 { exit } found { print }' "$PR_CHANGELOG")"
             EXPECTED_SECTION="$(printf '%s\\n' "$EXPECTED_SECTION" | sed -E '1s/ — [0-9]{4}-[0-9]{2}-[0-9]{2}//')"
@@ -3755,22 +3765,24 @@ jobs:
             exit 1
           fi
 
-          PREV_FILE="$(mktemp)"
-          PREV=""
-          # --match 'v*' pins the changelog base to release tags only: a leaked
-          # ci-verify-* helper tag (FAR-2484) must never become PREV.
-          if git describe --tags --match 'v*' --exclude 'v*-rc*' --abbrev=0 "${GA_TAG}^" > "$PREV_FILE" 2>/dev/null; then
-            PREV="$(cat "$PREV_FILE")"
+          # FAR-3276: the same version-order base resolution as the promote step,
+          # reusing the generator the promote step copied out of the
+          # workflow-matching checkout (this step runs on the GA tag's tree,
+          # whose copy of the script may predate the fix).
+          CHANGELOG_TOOL="$RUNNER_TEMP/generate_changelog.py"
+          if [ ! -f "$CHANGELOG_TOOL" ]; then
+            echo "::error::The changelog generator copied by the promote step is missing; refusing to generate release notes from the GA tag's older copy."
+            exit 1
           fi
-          if [ -z "$PREV" ]; then
-            PREV="$(git rev-list --max-parents=0 "$GA_TAG" | tail -n1)"
-          fi
+          PREV="$(python3 "$CHANGELOG_TOOL" --from-previous "$VERSION" --print-base --to "$GA_TAG")"
           echo "Changelog range: ${PREV}..${GA_TAG}"
 
           # Generate release notes from the already-merged metadata. A notes
           # generation failure is fatal; there is no minimal-notes fallback that
-          # could hide a broken or incomplete CHANGELOG.
-          python3 scripts/generate_changelog.py \
+          # could hide a broken or incomplete CHANGELOG. The --output guard
+          # refuses a section that re-lists a PR already published in an earlier
+          # section (the same-version section is excluded, so a resume is safe).
+          python3 "$CHANGELOG_TOOL" \
             --from "$PREV" --to "$GA_TAG" \
             --version "$VERSION" --output CHANGELOG.md > "$NOTES_FILE"
 
@@ -5031,14 +5043,15 @@ jobs:
             exit 1
           fi
 
-          # Generate changelog and release notes
+          # Generate changelog and release notes. The base is the previous GA
+          # release resolved by VERSION ORDER (FAR-3276), never by `git describe`
+          # ancestry: a GA tag points at a release-metadata commit that is not an
+          # ancestor of main. This step runs on the cut/recut tree, which carries
+          # the fixed generator once the fix is on main, so no temp copy is
+          # needed here.
           NOTES_FILE="$(mktemp)"
-          # --match 'v*' pins the changelog base to release tags only: a leaked
-          # ci-verify-* helper tag (FAR-2484) must never become PREV.
-          PREV="$(git describe --tags --match 'v*' --abbrev=0 "${RC_TAG}^" 2>/dev/null || true)"
-          if [ -z "$PREV" ]; then
-            PREV="$(git rev-list --max-parents=0 "$RC_TAG" | tail -n1)"
-          fi
+          PREV="$(python3 scripts/generate_changelog.py --from-previous "$VERSION" --print-base --to "$RC_TAG")"
+          echo "Changelog range: ${PREV}..${RC_TAG}"
 
           python3 scripts/generate_changelog.py \
             --from "$PREV" --to "$RC_TAG" \

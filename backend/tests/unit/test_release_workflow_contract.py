@@ -2551,12 +2551,26 @@ def test_release_schema_gate_cleanup_reclaims_this_runs_tags(tmp_path: Path, mon
     assert sorted(deleted) == ["ci-verify-aaaaaaaaaaaa-4242", "ci-verify-bbbbbbbbbbbb-4242"]
 
 
-def test_changelog_base_resolution_ignores_helper_tags() -> None:
-    # A leaked ci-verify-* helper tag must never become the changelog base.
-    describes = [line for line in _release_workflow_text().splitlines() if "git describe --tags" in line and not line.lstrip().startswith("#")]
-    assert len(describes) >= 3
-    for line in describes:
-        assert "--match 'v*'" in line, line
+def test_changelog_base_is_resolved_by_version_order_not_git_describe() -> None:
+    # FAR-3276: a GA tag points at a release-metadata commit that is not an
+    # ancestor of main, so `git describe` ancestry skipped 0.4.8/0.4.9 and
+    # re-listed their PRs in the 0.4.10 section. No shell step may resolve the
+    # base by ancestry again: it is resolved by VERSION ORDER inside
+    # scripts/generate_changelog.py (whose selection also excludes RC and
+    # ci-verify-* helper tags), and generation and the expected-section
+    # validation share the one resolved base.
+    workflow = _release_workflow_text()
+    describe_code = [line for line in workflow.splitlines() if "git describe --tags" in line and not line.lstrip().startswith("#")]
+
+    assert not describe_code, "the changelog base must never be resolved by git describe ancestry"
+    assert workflow.count('--from-previous "$VERSION" --print-base') >= 3
+    # The promote step copies the generator out of the workflow-matching
+    # checkout, because it later builds the changelog commit on the validated RC
+    # tree, whose copy of the script predates the fix.
+    assert 'CHANGELOG_TOOL="$RUNNER_TEMP/generate_changelog.py"' in workflow
+    assert 'cp scripts/generate_changelog.py "$CHANGELOG_TOOL"' in workflow
+    # The duplication guard runs on the expected-section path too.
+    assert '--guard-against "$RC_CHANGELOG"' in workflow
 
 
 # ---------------------------------------------------------------------------

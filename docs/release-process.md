@@ -99,6 +99,12 @@ Only when all four pass does the job create and push the annotated GA tag.
 
 The GA tag is created at the **release-metadata commit**: exactly one commit on top of the validated RC commit whose only change is the generated `CHANGELOG.md`. The workflow proves that parent and that single-path diff before tagging, so the GA tag's tree is always the validated tree plus release metadata - never `main`'s later commits. The same metadata commit is landed on `main` through the protected promote PR (so the changelog is reviewed and merged normally), but the tag is not the merge commit: a merge onto an advanced `main` would carry every later commit into the GA tree. `promote_sha` (and therefore the GitHub Release target) is that release-metadata commit.
 
+### The changelog base
+
+The `CHANGELOG.md` section is generated from the range between the previous GA release and the validated RC commit. The previous release is selected by **version order** - the highest `vX.Y.Z` tag strictly below the version being released, ignoring `-rcN` and `ci-verify-*` tags - and the base is that tag's parent commit: the validated RC commit the release was promoted from. Ancestry-based resolution (`git describe`) is wrong here, because a GA tag points at a release-metadata commit that is **not** an ancestor of `main`; `git describe` therefore skips recent GA releases and the generated section re-lists the pull requests of every release it cannot reach. That defect produced the duplicated 0.4.8/0.4.9 entries in the 0.4.10 promote. The resolution lives in `scripts/generate_changelog.py` (`--from-previous`), and the promote step resolves it once and reuses it for the section and for the expected-section validation. With no earlier GA tag the root commit is the base.
+
+A duplication guard backs that up: before rendering, the generator compares the new section's pull-request numbers with the numbers already published in earlier sections and fails loudly on any overlap. The section for the version being written is excluded, so regenerating or resuming the same release is safe. The guard runs on the expected-section path and on the cut/recut release-notes path as well, so a wrong base can never publish a duplicate section.
+
 ### After the tag
 
 The GA tag is the release identity, so it is created and pushed before the remaining GA publication steps run. The following step regenerates the release notes from the merged metadata and creates or updates the GitHub Release. Its failure handling is deliberate:

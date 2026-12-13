@@ -23,6 +23,18 @@ Data collection walks ``git log <from>..<to>`` subjects for PR numbers
 lookup fails the PR is included as unlabelled and a warning is printed to
 stderr — a notes failure must never crash the release job.
 
+The start ref can be derived from the previous GA release with
+``--from-previous <X.Y.Z>``: the previous ``vX.Y.Z`` tag is selected by VERSION
+ORDER (not by ``git describe`` ancestry) and the base is its parent commit —
+the validated RC commit the GA release was built on. A GA tag points at a
+release-metadata commit that is not an ancestor of ``main``, so ancestry-based
+resolution silently skips GA releases and re-lists their pull requests.
+
+A duplication guard (``--guard-against <CHANGELOG.md>``, and always against
+``--output``) refuses to render a section whose PR numbers already appear in an
+earlier published section: that overlap is the observable symptom of a wrong
+changelog base, and it must fail loudly rather than publish the duplicate.
+
 Dependency-free (stdlib only; ``subprocess`` drives ``git`` / ``gh``).
 
 Unit tests: backend/tests/unit/tools/test_generate_changelog.py.
@@ -63,8 +75,21 @@ _LABEL_TO_SECTION: dict[str, str] = {
 _PR_SUFFIX_RE = re.compile(r"\(#(\d+)\)\s*$")
 _MERGE_SUBJECT_RE = re.compile(r"\bMerge pull request #(\d+)\b")
 
+# A GA release tag, strictly vX.Y.Z. This deliberately matches neither an RC tag
+# (vX.Y.Z-rcN), nor a helper tag (ci-verify-*), nor a namespaced tag such as
+# validated/vX.Y.Z-rcN — none of which may ever be the changelog base.
+_GA_TAG_RE = re.compile(r"^v(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)$")
+_VERSION_RE = re.compile(r"^v?(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)$")
+
+# One rendered PR line: "- [#123](url) — title" or "- #123 — title".
+_CHANGELOG_PR_LINE_RE = re.compile(r"^-\s+\[?#(?P<number>\d+)\]?")
+
 _UNRELEASED_HEADING_RE = re.compile(r"^## \[Unreleased\]")
 _SECTION_HEADING_PREFIX = "## ["
+
+
+class ChangelogBaseError(RuntimeError):
+    """The changelog base could not be resolved safely."""
 
 
 @dataclass(frozen=True)
@@ -120,6 +145,79 @@ def extract_pr_numbers(subjects: Sequence[str]) -> list[int]:
         seen.add(number)
         numbers.append(number)
     return numbers
+
+
+def _parse_version_tuple(version: str) -> tuple[int, int, int]:
+    """Parse ``X.Y.Z`` (or ``vX.Y.Z``) into a comparable tuple."""
+    match = _VERSION_RE.match(version.strip())
+    if match is None:
+        raise ChangelogBaseError(f"'{version}' is not an X.Y.Z release version")
+    return (int(match.group("major")), int(match.group("minor")), int(match.group("patch")))
+
+
+def select_previous_ga_tag(tags: Sequence[str], version: str) -> str | None:
+    """Return the highest ``vX.Y.Z`` tag strictly below *version*, by version order.
+
+    RC tags (``vX.Y.Z-rcN``), helper tags (``ci-verify-*``) and namespaced tags
+    (``validated/vX.Y.Z-rcN``) never match, so they can never become the base.
+    ``None`` means this is the first GA release.
+    """
+    target = _parse_version_tuple(version)
+    best_tag: str | None = None
+    best_version: tuple[int, int, int] | None = None
+    for raw in tags:
+        tag = raw.strip()
+        match = _GA_TAG_RE.match(tag)
+        if match is None:
+            continue
+        candidate = (int(match.group("major")), int(match.group("minor")), int(match.group("patch")))
+        if candidate >= target:
+            continue
+        if best_version is None or candidate > best_version:
+            best_tag, best_version = tag, candidate
+    return best_tag
+
+
+def extract_changelog_pr_numbers(text: str) -> set[int]:
+    """Return every PR number rendered as a changelog entry line in *text*."""
+    numbers: set[int] = set()
+    for line in text.splitlines():
+        match = _CHANGELOG_PR_LINE_RE.match(line)
+        if match is not None:
+            numbers.add(int(match.group("number")))
+    return numbers
+
+
+def extract_section(doc: str, version: str) -> str:
+    """Return the ``## [version]`` section of *doc*, or an empty string."""
+    heading = f"{_SECTION_HEADING_PREFIX}{version}]"
+    collected: list[str] = []
+    inside = False
+    for line in doc.splitlines():
+        if line.startswith(_SECTION_HEADING_PREFIX):
+            if line.startswith(heading):
+                inside = True
+                continue
+            if inside:
+                break
+            continue
+        if inside:
+            collected.append(line)
+    return "\n".join(collected)
+
+
+def find_duplicate_pr_numbers(new_section: str, existing_doc: str, version: str) -> list[int]:
+    """Return PR numbers the new section shares with an EARLIER published section.
+
+    The section for *version* itself is excluded, so regenerating or replacing
+    the same version is idempotent. Any overlap with another version's section
+    means the changelog base reached back past a release that was already
+    published — the defect this guard exists to catch.
+    """
+    new_numbers = extract_changelog_pr_numbers(new_section)
+    own_numbers = extract_changelog_pr_numbers(extract_section(existing_doc, version))
+    prior_numbers = extract_changelog_pr_numbers(existing_doc) - own_numbers
+    return sorted(new_numbers & prior_numbers)
 
 
 def classify_prs(prs: Sequence[PrInfo]) -> tuple[dict[str, list[PrInfo]], int]:
@@ -255,6 +353,58 @@ def _git_log_subjects(from_ref: str, to_ref: str) -> list[str]:
     return [line for line in out.splitlines() if line.strip()]
 
 
+def _git_root_commit(ref: str) -> str:
+    """Return the newest root commit reachable from *ref* (first release base)."""
+    rc, out, err = _run(["git", "rev-list", "--max-parents=0", ref])
+    roots = [line.strip() for line in out.splitlines() if line.strip()]
+    if rc != 0 or not roots:
+        raise ChangelogBaseError(
+            f"could not resolve a root commit for {ref} ({err.strip() or f'exit {rc}'}); refusing to guess a changelog base"
+        )
+    return roots[-1]
+
+
+def resolve_previous_ga_base(version: str, to_ref: str = "HEAD") -> str:
+    """Resolve the changelog base from the previous GA release, by version order.
+
+    The previous ``vX.Y.Z`` tag is selected by version order, never by ``git
+    describe`` ancestry: a GA tag points at a release-metadata commit that is
+    not an ancestor of ``main``, so ancestry resolution silently skips it and
+    re-lists the PRs of every GA release since the last one it can reach.
+
+    The base is the parent of that tag's release-metadata commit — the
+    validated RC commit on ``main``. This fails loudly (never falls back to a
+    wrong range) when the tag has no parent or the parent is not reachable from
+    *to_ref*. With no earlier GA tag the root commit is the base (first
+    release), as before.
+    """
+    rc, out, err = _run(["git", "tag", "--list", "v*"])
+    if rc != 0:
+        raise ChangelogBaseError(
+            f"could not list release tags ({err.strip() or f'exit {rc}'}); refusing to guess a changelog base"
+        )
+    previous_tag = select_previous_ga_tag(out.splitlines(), version)
+    if previous_tag is None:
+        root = _git_root_commit(to_ref)
+        _warn(f"no GA tag below v{version.lstrip('v')}; using the root commit {root} as the changelog base")
+        return root
+    rc, out, err = _run(["git", "rev-parse", "--verify", f"{previous_tag}^{{commit}}^"])
+    base = out.strip()
+    if rc != 0 or not base:
+        raise ChangelogBaseError(
+            f"the previous GA tag {previous_tag} has no parent commit "
+            f"({err.strip() or f'exit {rc}'}); refusing to guess a changelog base"
+        )
+    rc, _, _ = _run(["git", "merge-base", "--is-ancestor", base, to_ref])
+    if rc != 0:
+        raise ChangelogBaseError(
+            f"the changelog base {base} (parent of the {previous_tag} release-metadata commit) "
+            f"is not reachable from {to_ref}; refusing to generate a section from a wrong range"
+        )
+    _warn(f"changelog base {base} resolved from the previous GA tag {previous_tag}")
+    return base
+
+
 def _gh_available() -> bool:
     rc, _, _ = _run(["gh", "--version"])
     return rc == 0
@@ -334,12 +484,36 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Generate a label-driven changelog section from merged PRs.",
     )
-    parser.add_argument("--from", dest="from_ref", required=True, metavar="<ref>", help="start ref (exclusive)")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--from", dest="from_ref", metavar="<ref>", help="start ref (exclusive)")
+    source.add_argument(
+        "--from-previous",
+        dest="from_previous",
+        metavar="<X.Y.Z>",
+        help=(
+            "derive the start ref from the previous GA release: the highest vX.Y.Z tag strictly below "
+            "this version, by version order, and its parent commit"
+        ),
+    )
     parser.add_argument("--to", dest="to_ref", default="HEAD", metavar="<ref>", help="end ref (inclusive)")
-    parser.add_argument("--version", required=True, metavar="<X.Y.Z>", help="release version being written")
+    parser.add_argument("--version", metavar="<X.Y.Z>", help="release version being written")
     parser.add_argument("--output", type=Path, metavar="<path>", help="CHANGELOG.md to prepend/replace into")
     parser.add_argument("--summary", default="", metavar="<prose>", help="high-level narrative for the version section")
     parser.add_argument("--body-only", action="store_true", help="print markdown only; do not touch any file")
+    parser.add_argument(
+        "--print-base",
+        action="store_true",
+        help="print the resolved start ref and exit (requires --from-previous)",
+    )
+    parser.add_argument(
+        "--guard-against",
+        type=Path,
+        metavar="<path>",
+        help=(
+            "existing CHANGELOG.md to check the generated section against for PR numbers already "
+            "published in an earlier section; refuses to render on any overlap"
+        ),
+    )
     parser.add_argument(
         "--pr-limit",
         type=int,
@@ -350,17 +524,69 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _resolve_from_ref(args: argparse.Namespace) -> str:
+    """Return the start ref, resolving ``--from-previous`` when asked."""
+    if args.from_previous is None:
+        return str(args.from_ref)
+    try:
+        base = resolve_previous_ga_base(args.from_previous, args.to_ref)
+    except ChangelogBaseError as exc:
+        _warn(str(exc))
+        raise SystemExit(1) from exc
+    if args.print_base:
+        sys.stdout.write(base + "\n")
+        raise SystemExit(0)
+    return base
+
+
+def _guard_document(args: argparse.Namespace, existing: str) -> str | None:
+    """Pick the CHANGELOG.md the generated section is checked against.
+
+    ``--guard-against`` wins when given; otherwise the ``--output`` file itself
+    is the guard, so writing a changelog can never publish a duplicated section.
+    A named guard file that does not exist fails closed: silently skipping the
+    guard would defeat the one safety net that catches a wrong base.
+    """
+    if args.guard_against is not None:
+        if not args.guard_against.exists():
+            _warn(f"--guard-against file {args.guard_against} does not exist; refusing to skip the duplication guard")
+            raise SystemExit(1)
+        return args.guard_against.read_text(encoding="utf-8")
+    if args.output is not None:
+        return existing
+    return None
+
+
 def main(argv: Sequence[str] | None = None) -> None:
-    args = _build_parser().parse_args(argv)
-    prs = collect_prs(args.from_ref, args.to_ref, args.pr_limit)
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    if not args.print_base and not args.version:
+        parser.error("--version is required unless --print-base is used")
+    if args.print_base and args.from_previous is None:
+        parser.error("--print-base requires --from-previous")
+
+    from_ref = _resolve_from_ref(args)
+    prs = collect_prs(from_ref, args.to_ref, args.pr_limit)
     groups, other_count = classify_prs(prs)
     section = render_release_section(args.version, groups, other_count, args.summary, datetime.now(UTC).date())
+
+    existing = ""
+    if args.output is not None and args.output.exists():
+        existing = args.output.read_text(encoding="utf-8")
+    guard_doc = _guard_document(args, existing)
+    if guard_doc is not None:
+        duplicates = find_duplicate_pr_numbers(section, guard_doc, args.version)
+        if duplicates:
+            listed = ", ".join(f"#{number}" for number in duplicates)
+            _warn(
+                f"refusing to render {args.version}: the generated section re-lists PR(s) {listed} "
+                "already published in an earlier CHANGELOG section. The changelog base is probably wrong."
+            )
+            raise SystemExit(1)
+
     sys.stdout.write(section)
     if args.body_only or args.output is None:
         return
-    existing = ""
-    if args.output.exists():
-        existing = args.output.read_text(encoding="utf-8")
     updated = upsert_section(existing, section, args.version)
     with args.output.open("w", encoding="utf-8", newline="\n") as handle:
         handle.write(updated)
