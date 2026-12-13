@@ -1,4 +1,4 @@
-"""Windows owner-only DACL hardening for the launcher's credential files.
+"""Windows owner-only DACL hardening for the launcher's credential files; see FAR-3123.
 
 POSIX ``0o600`` mode bits are a no-op on Windows: a file created under the
 per-user data dir still inherits whatever discretionary ACL (DACL) its parent

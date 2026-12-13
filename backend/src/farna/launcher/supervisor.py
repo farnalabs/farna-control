@@ -803,7 +803,7 @@ class DataDirLock:
             raise
 
     def _acquire_windows(self) -> None:
-        """Take the Windows named mutex, then write the holder record.
+        """Take the Windows named mutex, then write the holder record; see FAR-2346.
 
         The mutex is the exclusivity primitive; the kernel releases it when the
         holder dies, so a crashed launcher leaves an ABANDONED mutex that the
@@ -1738,6 +1738,10 @@ def _process_backend() -> _ProcessBackend | None:
     """The ONE place ``sys.platform`` selects a /proc or libproc backend.
 
     ``None`` means no /proc/libproc backend exists for this platform (Windows).
+    Callers then keep their "unknown" contract; the one exception is
+    :func:`read_proc_starttime`, which falls back to the Windows creation-time
+    identity in :mod:`farna.launcher.win_lock`; see FAR-2346.
+
     The Windows arm answers through the Windows supervision seam instead: the
     creation-time identity comes from :mod:`farna.launcher.win_lock`
     (FAR-2346), and children/parent/start-epoch/postgres identity come from
@@ -1755,14 +1759,14 @@ def read_proc_starttime(pid: int) -> int | None:
     Linux reads ``/proc/<pid>/stat`` field 22 (clock ticks since boot); macOS
     reads ``pbi_start_tvsec``/``pbi_start_tvusec`` from
     ``proc_pidinfo(PROC_PIDTBSDINFO)``; Windows reads the process creation time
-    via ``GetProcessTimes``. Each is stable for one process and
+    via ``GetProcessTimes``; see FAR-2346. Each is stable for one process and
     changes when the PID is recycled, so equality is the "same process" test.
     """
     backend = _process_backend()
     if backend is None:
         # Windows has no /proc/libproc backend for children/parents yet, but it
         # does have a creation-time identity, so the holder record and the
-        # PID-reuse guard are meaningful there. An unreadable
+        # PID-reuse guard are meaningful there; see FAR-2346. An unreadable
         # identity keeps the documented "unknown" contract: this is a
         # best-effort read, so it degrades to None with a log, never a crash.
         if sys.platform == "win32":

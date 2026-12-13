@@ -7,7 +7,7 @@
 # rather than adding an entry here; regenerate with --update-baseline only
 # to prune stale entries or to freeze a reviewed, justified exception.
 #
-# entries: 2358
+# entries: 2352
 backend/src/farna/api/connector_team_gate.py	FAR-1515
 backend/src/farna/api/connector_team_gate.py	FAR-1618
 backend/src/farna/api/db_error_handling.py	FAR-1408
@@ -681,12 +681,6 @@ backend/src/farna/core/artifacts/gc.py	FAR-811
 backend/src/farna/core/artifacts/store.py	FAR-582
 backend/src/farna/core/artifacts/streaming.py	FAR-188
 backend/src/farna/core/artifacts/streaming.py	FAR-811
-backend/src/farna/core/audit_coverage.py	FAR-1385
-backend/src/farna/core/audit_coverage.py	FAR-1472
-backend/src/farna/core/audit_coverage.py	FAR-1516
-backend/src/farna/core/audit_coverage.py	FAR-1517
-backend/src/farna/core/audit_coverage.py	FAR-2281
-backend/src/farna/core/audit_coverage.py	FAR-247
 backend/src/farna/core/audit_logger/background.py	FAR-1549
 backend/src/farna/core/audit_logger/background.py	FAR-1561
 backend/src/farna/core/audit_logger/hashing.py	FAR-1697

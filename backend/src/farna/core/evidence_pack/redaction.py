@@ -1,0 +1,161 @@
+"""Pre-signing redaction for the signed evidence pack.
+
+A single-run evidence pack is normally complete: every event payload byte and
+the whole run record travel inside the signed artefact. An operator who wants to
+hand a pack to a wider audience — rather than to an auditor cleared for the raw
+output — can opt in to a REDACTED pack (``GET .../evidence-pack?redact=true``).
+
+Redaction happens BEFORE signing, and the chain is re-derived over the REDACTED
+events. That is deliberate: the builder and the offline verifier both run the
+same :func:`farna.core.evidence_pack.chain.recompute_chain` over the same
+redacted bytes, so a redacted pack still verifies VALID. The signed manifest
+records a ``redaction`` descriptor so a reader knows the pack is redacted and
+that its chain is a self-consistent integrity check over the redacted event set,
+not a linkage proof to the unredacted source chain.
+
+Two boundaries are load-bearing:
+
+* **Only event ``payload_json`` is touched.** The top-level event fields
+  (``id``, ``event_type``, ``actor_user_id``, ``resource_type``,
+  ``resource_id``, ``request_id``, ``previous_hash``, ``created_at``) are
+  structural — they feed the chain hash and the offline re-derivation, so they
+  are never rewritten. ``actor_user_id`` is a stable UUID the chain needs; the
+  human-readable ``actor_display_name`` lives INSIDE a payload and is redacted.
+* **The run record is redacted through the same walk.** Its ``error_detail`` and
+  nested ``run_classification.delivered_pr_urls`` are not event-payload keys and
+  are in no redaction class, so they are named explicitly as extra keys.
+
+The key vocabulary is reused from :mod:`farna.core.evidence_redaction` (the two
+existing classes and their field mapping) rather than re-listed here, so the two
+surfaces can never drift.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from farna.core.evidence_redaction import (
+    REDACTION_CLASS_FIELDS,
+    apply_redaction_with_extra_keys,
+)
+
+__all__ = [
+    "PACK_REDACTION_CLASSES",
+    "PACK_STRUCTURAL_REDACTED_KEYS",
+    "build_redaction_descriptor",
+    "redact_event_payloads",
+    "redact_run_record",
+]
+
+#: The redaction classes a redacted pack applies. Both are applied
+#: deterministically: this is an explicit export transformation chosen by the
+#: admin, not a role-derived decision.
+PACK_REDACTION_CLASSES: tuple[str, ...] = ("internal_metadata", "sensitive_output")
+
+#: Keys redacted under ``redact=true`` that are NOT in any redaction class: the
+#: event ``actor_display_name`` and the run-record ``error_detail`` /
+#: ``delivered_pr_urls``. They travel through the same any-depth walk as the
+#: class keys, so a nested occurrence is replaced too.
+PACK_STRUCTURAL_REDACTED_KEYS: frozenset[str] = frozenset({"actor_display_name", "error_detail", "delivered_pr_urls"})
+
+
+def _resolved_keys(classes: frozenset[str]) -> frozenset[str]:
+    """The full key set a redaction pass replaces (class keys plus extra keys).
+
+    Mirrors :func:`farna.core.evidence_redaction.apply_redaction_with_extra_keys`
+    (a class name that is not registered contributes nothing) without emitting
+    its per-call warning, so the "fields actually replaced" set can be collected
+    with a plain scan.
+    """
+    keys: set[str] = set(PACK_STRUCTURAL_REDACTED_KEYS)
+    for class_name in classes:
+        keys |= REDACTION_CLASS_FIELDS.get(class_name, frozenset())
+    return frozenset(keys)
+
+
+def _collect_replaced_keys(value: Any, keys: frozenset[str]) -> set[str]:
+    """Field names in *value* that sit in *keys*, at any depth.
+
+    This scans the ORIGINAL structure for exactly the names the walk replaces.
+    A non-dict, non-list scalar carries no key of its own and contributes
+    nothing.
+    """
+    found: set[str] = set()
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in keys:
+                # The walk replaces the value at a covered key wholesale, so a
+                # covered key is reported once and its subtree is never walked:
+                # a nested ``raw_output`` inside ``config`` is not a separately
+                # replaced field.
+                found.add(key)
+            else:
+                found |= _collect_replaced_keys(item, keys)
+    elif isinstance(value, list):
+        for item in value:
+            found |= _collect_replaced_keys(item, keys)
+    return found
+
+
+def redact_event_payloads(events: list[dict[str, Any]], classes: frozenset[str]) -> tuple[list[dict[str, Any]], int, set[str]]:
+    """Redact every event's ``payload_json`` through the shared walk.
+
+    Returns ``(redacted_events, changed_event_count, redacted_fields)``:
+
+    * ``redacted_events`` — shallow copies with ``payload_json`` replaced; every
+      other event key is left untouched (the chain needs them verbatim). The
+      other event values are scalars/``None``, so a shallow ``dict(event)`` copy
+      is sufficient to guarantee the input is not mutated — the only mutable
+      value, ``payload_json``, is replaced wholesale by the walk's own copy.
+    * ``changed_event_count`` — events whose payload VALUE actually changed.
+    * ``redacted_fields`` — the union of field names replaced across payloads.
+
+    The input events are never mutated. ``payload_json`` is walked for ANY shape
+    — a list or scalar payload is redacted (or returned unchanged) rather than
+    skipped, so a non-dict payload cannot fail open.
+    """
+    resolved = _resolved_keys(classes)
+    redacted_events: list[dict[str, Any]] = []
+    changed = 0
+    fields: set[str] = set()
+    for event in events:
+        cloned = dict(event)
+        payload = cloned.get("payload_json")
+        redacted_payload = apply_redaction_with_extra_keys(payload, classes, PACK_STRUCTURAL_REDACTED_KEYS)
+        if redacted_payload != payload:
+            changed += 1
+        fields |= _collect_replaced_keys(payload, resolved)
+        cloned["payload_json"] = redacted_payload
+        redacted_events.append(cloned)
+    return redacted_events, changed, fields
+
+
+def redact_run_record(record: dict[str, Any], classes: frozenset[str]) -> tuple[dict[str, Any], set[str]]:
+    """Redact the run/delivery record and report the field names replaced.
+
+    Uses the same any-depth walk as the events, so a nested
+    ``run_classification.delivered_pr_urls`` is replaced as well as the
+    top-level ``error_detail`` and any class-covered key such as ``snapshot_id``.
+    The input record is never mutated.
+    """
+    resolved = _resolved_keys(classes)
+    redacted = apply_redaction_with_extra_keys(record, classes, PACK_STRUCTURAL_REDACTED_KEYS)
+    return redacted, _collect_replaced_keys(record, resolved)
+
+
+def build_redaction_descriptor(rule_set: frozenset[str] | tuple[str, ...], redacted_fields: set[str], redacted_event_count: int) -> dict[str, Any]:
+    """The signed ``redaction`` descriptor embedded in a redacted pack's manifest.
+
+    Only asserted (not over-claimed): it states that redaction was applied, the
+    rule set used, the field names and event count it touched, and that the
+    chain was recomputed over the redacted events. It does not claim linkage to
+    the unredacted source — that is structurally not provable from a redacted
+    pack (see the module docstring).
+    """
+    return {
+        "applied": True,
+        "rule_set": sorted(rule_set),
+        "redacted_fields": sorted(redacted_fields),
+        "redacted_event_count": int(redacted_event_count),
+        "chain_recomputed_over_redacted": True,
+    }

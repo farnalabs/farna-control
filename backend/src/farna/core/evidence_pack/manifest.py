@@ -63,6 +63,7 @@ def build_manifest(
     files: list[EvidenceFile],
     audit_chain: dict[str, Any],
     truncation: Mapping[str, Any] | None = None,
+    redaction: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble the manifest payload that gets signed.
 
@@ -77,6 +78,11 @@ def build_manifest(
     anchor the retained segment is verified from (FAR-3161). It is added only
     when events were actually dropped, so an under-cap pack keeps its historical
     manifest shape byte-for-byte.
+
+    ``redaction`` is the descriptor stating that the pack was redacted before
+    signing and that its chain was recomputed over the redacted events. It is
+    added only when supplied, so an unredacted pack keeps its
+    historical manifest shape byte-for-byte.
     """
     manifest: dict[str, Any] = {
         "pack_version": EVIDENCE_PACK_VERSION,
@@ -92,4 +98,6 @@ def build_manifest(
         manifest["run_record_file"] = RUN_RECORD_FILE
     if truncation is not None:
         manifest["truncation"] = dict(truncation)
+    if redaction is not None:
+        manifest["redaction"] = dict(redaction)
     return manifest
