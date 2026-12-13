@@ -43,20 +43,22 @@ One instant is ``TICK`` seconds (the shipped scheduler tick is 60s). ``R`` is th
 epochs a schedule has rung, ``L`` the last epoch the fire job actually completed
 (``last_fired_at``), ``I`` the instants of the scan, ``A`` the active/paused state.
 
-A FALSIFIABLE FINDING, or "one property does not hold unconditionally"
----------------------------------------------------------------------
+A BOUNDARY THAT IS NOW CLOSED (FAR-3246)
+----------------------------------------
 Property 1 says a schedule fires at most one run per scheduled instant. Over the
-model that holds only while each enqueued fire job STARTS within the catch-up
-marker's lifetime (``_CATCHUP_MARKER_TTL`` = 960s, which covers the documented
-worst-case in-flight window ``FIRE_JOB_TIMEOUT * (FIRE_JOB_RETRIES + 1)`` = 900s).
-A job that stays QUEUED, unstarted, past the marker (the queue hash can live
-``SAQ_QUEUED_JOB_TTL`` = 3600s for a repairable cadence) has no marker any more,
-so the catch-up scan fires the same epoch again: two runs for one instant. That
-boundary is reachable and is pinned by
-``test_a_job_queued_past_the_marker_ttl_is_fired_twice``. The scheduler is out of
-scope for this ticket, so the finding is reported rather than fixed; the model
-proves the property inside the declared envelope and proves exactly where the
-envelope ends.
+model that holds for every fire job that STARTS within the catch-up marker's
+lifetime. The marker (``_CATCHUP_MARKER_TTL``) is DERIVED from the queue TTL plus
+the worst-case in-flight window
+(``SAQ_QUEUED_JOB_TTL + FIRE_JOB_TIMEOUT * (FIRE_JOB_RETRIES + 1)`` = 4500s), so
+it outlives the latest instant a queued job can still start. Before FAR-3246 the
+marker was 960s — sized only to the in-flight window — so a job that stayed
+QUEUED, unstarted, past the marker lost its record and the catch-up scan re-fired
+the epoch: two runs for one instant. The fix made the marker cover the queue TTL,
+so a job queued for any delay a job can actually wait is never re-fired:
+``test_a_job_queued_within_the_queue_ttl_is_never_re_fired`` pins the closed
+boundary and ``test_the_marker_now_outlives_the_queued_hash`` pins the constant
+relationship that guarantees it. The envelope is now the queue lifetime, not just
+the in-flight window.
 
 Run the report locally with::
 
@@ -103,9 +105,10 @@ EPOCH: Final[datetime] = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
 #: One model instant. The shipped ``fire_due_triggers`` system cron runs every 60s.
 TICK: Final[int] = 60
 
-#: A half-hourly cron. Its cadence sits exactly at the low end of the
-#: repairable band (``_CATCHUP_REPAIRABLE_MIN_CADENCE`` = 1800s), so the queued
-#: hash takes the status-gated TTL and the hazard below is reachable.
+#: A half-hourly cron. Its 1800s cadence is BELOW the repairable floor
+#: (``_CATCHUP_REPAIRABLE_MIN_CADENCE`` = ``_CATCHUP_MARKER_TTL // 2`` = 2250s), so
+#: a shed hash for it is exempt (unbounded). The model still pins the marker/queue
+#: relationship directly from the production constants below.
 CRON: Final[str] = "*/30 * * * *"
 
 CADENCE: Final[int] = ch._cron_cadence_seconds(CRON, "UTC", EPOCH)
@@ -124,9 +127,9 @@ HORIZON: Final[int] = 4 * CADENCE
 NEVER: Final[int] = -1
 
 #: A fire job's start delay is a model parameter; the shipped scheduler assumes it
-#: starts promptly. The sets below are the "inside the envelope" and "beyond the
-#: envelope" samples (the envelope is the marker TTL, not the worst-case in-flight
-#: window: the job may start after the in-flight budget only if it is queued).
+#: starts promptly. The sets below are "inside the old in-flight window" and "late
+#: but still within the queue TTL" samples. After FAR-3246 the marker outlives the
+#: queue TTL, so both sets sit inside the endpoint's envelope.
 TIMELY_START_DELAYS: Final[tuple[int, ...]] = (0, TICK, 600, 900)
 LATE_START_DELAYS: Final[tuple[int, ...]] = (1200, 1800, 3600)
 
@@ -335,7 +338,7 @@ def test_the_atomic_claim_guard_is_the_one_the_model_assumes() -> None:
 
 
 # ---------------------------------------------------------------------------
-# The envelope: the marker covers the in-flight budget, not an unbounded queue.
+# The envelope: the marker covers the queue lifetime plus the in-flight budget.
 # ---------------------------------------------------------------------------
 def test_the_marker_covers_the_worst_case_in_flight_window() -> None:
     """The marker outlives the documented worst-case in-flight window."""
@@ -343,29 +346,39 @@ def test_the_marker_covers_the_worst_case_in_flight_window() -> None:
     assert MARKER_TTL >= WORST_CASE_IN_FLIGHT
 
 
-def test_the_queued_hash_can_outlive_the_marker_for_a_repairable_cadence() -> None:
-    """Exposure: the queue hash TTL (3600s) exceeds the marker TTL (960s)."""
-    row = SimpleNamespace(cron_expression=CRON, cron_timezone="UTC")
+def test_the_marker_now_outlives_the_queued_hash() -> None:
+    """FAR-3246: the marker is derived from the queue TTL, closing the old exposure.
 
-    assert ch._cron_fire_ttl_is_repairable(row, EPOCH) is True
-    assert QUEUED_HASH_TTL > MARKER_TTL
-
-
-def test_a_job_queued_past_the_marker_ttl_is_fired_twice() -> None:
-    """THE BOUNDARY: a job unstarted past the marker is re-fired by the catch-up scan.
-
-    This is the reported finding, not a passing claim of the property: at-most-once
-    holds only while the fire job starts inside the marker's lifetime.
+    Before the fix the queued hash (3600s) outlived the 960s marker, so a job still
+    queued when the marker expired was re-fired. The marker now covers the whole
+    queue lifetime plus the worst-case in-flight window, by construction.
     """
-    repeated: dict[int, dict[int, int]] = {}
+    assert MARKER_TTL > QUEUED_HASH_TTL
+    assert MARKER_TTL >= QUEUED_HASH_TTL + WORST_CASE_IN_FLIGHT
+
+    # The model's half-hourly cadence is now BELOW the repairable floor, so its
+    # queued hash is exempt (unbounded) rather than shed into an unreachable repair.
+    half_hourly = SimpleNamespace(cron_expression=CRON, cron_timezone="UTC")
+    assert ch._cron_fire_ttl_is_repairable(half_hourly, EPOCH) is False
+
+    # An hourly cadence still sits inside the repairable band.
+    hourly = SimpleNamespace(cron_expression="0 * * * *", cron_timezone="UTC")
+    assert ch._cron_fire_ttl_is_repairable(hourly, EPOCH) is True
+
+
+def test_a_job_queued_within_the_queue_ttl_is_never_re_fired() -> None:
+    """THE CLOSED BOUNDARY: at-most-once now holds over the whole queue lifetime.
+
+    Before FAR-3246 a job queued past the 960s marker was re-fired by the catch-up
+    scan. The marker now outlives the queue TTL, so a job that stays queued for any
+    delay a job can actually wait is fired once, never twice.
+    """
+    assert max(LATE_START_DELAYS) == QUEUED_HASH_TTL
+    assert max(LATE_START_DELAYS) < MARKER_TTL
+
     for delay in LATE_START_DELAYS:
         world = SchedulerWorld(job_start_delay=delay).run()
-        duplicates = duplicate_epochs(world.fires)
-        assert duplicates, f"a job queued for {delay}s must be re-fired once the marker expires"
-        repeated[delay] = duplicates
-
-    assert repeated[1800][0] == 2
-    assert min(LATE_START_DELAYS) > MARKER_TTL
+        assert not duplicate_epochs(world.fires), f"a job queued for {delay}s was re-fired"
 
 
 # ---------------------------------------------------------------------------

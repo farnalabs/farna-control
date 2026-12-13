@@ -710,6 +710,7 @@ def test_create_pipeline_from_workflow_refuses_a_script_node_bound_to_agent_comm
     pipeline.name = "Script Workflow"
     agent_row = SimpleNamespace(
         id=uuid.uuid4(),
+        name="Script Agent",
         agent_commands=["opencode run -- conflicting"],
         token_budget=None,
         prompt_template=None,
@@ -748,6 +749,10 @@ def test_create_pipeline_from_workflow_refuses_a_script_node_bound_to_agent_comm
 
     assert resp.status_code == 422
     assert "mutually exclusive" in resp.json()["detail"]
+    # FAR-3203: the node the author supplied carries only ``script_command``;
+    # the conflicting ``agent_commands`` came from the bound Agent, so the
+    # refusal must name that Agent — the only row they can fix.
+    assert "supplied by Agent 'Script Agent'" in resp.json()["detail"]
 
 
 def _one_backend_page(*, org_id: uuid.UUID, backend_id: uuid.UUID) -> PageResult:
