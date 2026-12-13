@@ -729,6 +729,9 @@ jobs:
           # log on a bare "exit code 1" with no annotation.
           report_failure() { local status=$?; echo "::error::fetching the canary artifact failed (exit ${status}) - the failing command is the last one in the output above"; exit "${status}"; }
           trap report_failure ERR
+          # Sonar githubactions:S1192: one definition of the strict-protocol
+          # curl argument instead of repeating the literal on every download.
+          curl_proto="=https"
           if [ -n "${CANARY:-}" ]; then
             # CANARY leg: the PUBLISHED artifact from its public URL. The releases
             # feed is the source of truth; nothing is rebuilt on the runner.
@@ -793,14 +796,14 @@ jobs:
             fi
             echo "N_MINUS_1=${release_list}" >> "$GITHUB_ENV"
             echo "resolved N-1 release: ${release_list} (published, non-prerelease, earlier than ${tag})"
-            curl --proto '=https' -fsSL -o "${tarball}" \
+            curl --proto "${curl_proto}" -fsSL -o "${tarball}" \
               "https://github.com/${{ github.repository }}/releases/download/${tag}/${tarball}" \
               || { echo "::error::published artifact not downloadable at ${tag}"; exit 1; }
-            curl --proto '=https' -fsSL -o RELEASE_MANIFEST.json "https://github.com/${{ github.repository }}/releases/download/${tag}/RELEASE_MANIFEST.json" \
+            curl --proto "${curl_proto}" -fsSL -o RELEASE_MANIFEST.json "https://github.com/${{ github.repository }}/releases/download/${tag}/RELEASE_MANIFEST.json" \
               || { echo "::error::canary release ${tag} publishes no downloadable RELEASE_MANIFEST.json"; exit 1; }
-            curl --proto '=https' -fsSL -o RELEASE_MANIFEST.json.sig "https://github.com/${{ github.repository }}/releases/download/${tag}/RELEASE_MANIFEST.json.sig" \
+            curl --proto "${curl_proto}" -fsSL -o RELEASE_MANIFEST.json.sig "https://github.com/${{ github.repository }}/releases/download/${tag}/RELEASE_MANIFEST.json.sig" \
               || { echo "::error::canary release ${tag} publishes no downloadable RELEASE_MANIFEST.json.sig"; exit 1; }
-            curl --proto '=https' -fsSL -o SHA256SUMS "https://github.com/${{ github.repository }}/releases/download/${tag}/SHA256SUMS" \
+            curl --proto "${curl_proto}" -fsSL -o SHA256SUMS "https://github.com/${{ github.repository }}/releases/download/${tag}/SHA256SUMS" \
               || { echo "::error::canary release ${tag} publishes no downloadable SHA256SUMS"; exit 1; }
             # FAR-3216: decide from the SIGNED manifest, never the unsigned
             # SHA256SUMS: the manifest is the published promise. A release cut
@@ -811,7 +814,7 @@ jobs:
               echo "::error::cannot read the signed manifest to decide whether verify_evidence_pack.py must be present"; exit 1
             fi
             if [ "${verifier_declared}" = "yes" ]; then
-              curl --proto '=https' -fsSL -o verify_evidence_pack.py \
+              curl --proto "${curl_proto}" -fsSL -o verify_evidence_pack.py \
                 "https://github.com/${{ github.repository }}/releases/download/${tag}/verify_evidence_pack.py" \
                 || { echo "::error::the signed manifest declares verify_evidence_pack.py but the asset is not downloadable at ${tag}"; exit 1; }
               verifier_expected="$(awk '$2 == "verify_evidence_pack.py" {print $1}' SHA256SUMS)"
