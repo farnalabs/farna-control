@@ -1062,7 +1062,7 @@ def _write_redis_conf(data_dir: Path, port: int, password: str) -> Path:
     _write_env_file(str(conf_path), content)
     # 0600 is a no-op on Windows; the Redis config carries requirepass, so give
     # it the same owner-only, non-inherited DACL the other credential files get
-    # (FAR-3123). Lazy import: entry imports only env_safety at module level.
+    # See FAR-3123. Lazy import: entry imports only env_safety at module level.
     from farna.launcher.platform import is_windows
 
     if is_windows():
