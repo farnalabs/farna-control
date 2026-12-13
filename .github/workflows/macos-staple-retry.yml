@@ -810,9 +810,13 @@ jobs:
 
       # FAR-3268: the consistency check below verifies the release's checksum
       # signature, so this job needs the same pinned minisign the release signer
-      # used. The signing and re-attestation reuse the shared action's sign/attest
-      # modes.
-      - name: Install the pinned minisign signer/verifier
+      # used. This install is NOT a duplicate of the one the sign/verify modes
+      # perform: it must run BEFORE the consistency gate, which decides whether
+      # there is anything to sign at all. Without it that gate would find no
+      # minisign, report the release as inconsistent, and republish (and re-sign)
+      # on every three-hourly tick. Installing once here also means the sign and
+      # verify modes below reuse the binary from PATH.
+      - name: Install the pinned minisign the consistency gate needs
         uses: ./.actions-src/.github/actions/sign-release-checksums
         with:
           mode: install
@@ -1362,18 +1366,49 @@ jobs:
           print(f"Verified SHA256SUMS and the signed RELEASE_MANIFEST for {tag} against the published asset digests.")
           PY
 
-          # FAR-3268: the PUBLISHED checksum list must carry a valid signature under
-          # the committed key. This proves the bytes ON the release rather than the
-          # local copy signed before upload, and for a repaired release it is the
-          # proof that the fresh signature actually landed.
-          if [[ -f release/minisign.pub ]]; then
-            gh release download "$RELEASE_TAG" --repo "$REPO" --dir verify --clobber \
-              --pattern 'SHA256SUMS.minisig'
-            minisign -V -p release/minisign.pub -m verify/SHA256SUMS -x verify/SHA256SUMS.minisig < /dev/null
-            echo "The published SHA256SUMS.minisig on ${RELEASE_TAG} verifies under release/minisign.pub."
-          else
-            echo "::notice::release/minisign.pub is absent at this tag (a pre-FAR-3268 release); there is no published checksum signature to verify."
-          fi
+      # FAR-3268: the PUBLISHED checksum list must carry a valid signature under
+      # the committed key, and the published files must match it. That is proved
+      # by the SAME auditor script every other publisher runs, over the published
+      # bytes - never by a here-and-there `minisign -V` that could drift from it.
+      # The digest cross-check above is deliberately KEPT as well: it reads the
+      # release's own live asset records (including assets whose digest GitHub
+      # reports), while this reads only the downloaded bytes, so the two catch
+      # different faults.
+      #
+      # Skipped for a pre-FAR-3268 tag: such a release has no committed key and no
+      # published signature, so there is nothing to verify and nothing to fail on.
+      - name: Download the published release assets for auditor verification
+        if: >-
+          success() &&
+          (steps.consistency.outputs.needs_republish == 'true' || needs.resolve-target.outputs.publish_release == 'true') &&
+          steps.publish.outputs.published == 'true' &&
+          hashFiles('release/minisign.pub') != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.resolve-target.outputs.release_tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Every asset, so the directory is exactly what an offline auditor
+          # downloads from the release page. This step is gated on an ACTUAL
+          # publication above, so the extra download is not a per-tick cost.
+          dest="$RUNNER_TEMP/published-verified"
+          rm -rf "$dest"
+          mkdir -p "$dest"
+          gh release download "$RELEASE_TAG" --repo "$REPO" --dir "$dest" --clobber
+          ls -l "$dest"
+
+      - name: Verify the published bytes with the shipped auditor script
+        if: >-
+          success() &&
+          (steps.consistency.outputs.needs_republish == 'true' || needs.resolve-target.outputs.publish_release == 'true') &&
+          steps.publish.outputs.published == 'true' &&
+          hashFiles('release/minisign.pub') != ''
+        uses: ./.actions-src/.github/actions/sign-release-checksums
+        with:
+          mode: verify
+          verify-dir: ${{ runner.temp }}/published-verified
 
       # Records which DMGs are staple-verified, per artefact, so the 3-hourly
       # backstop short-circuits only when there is genuinely nothing left to do.
