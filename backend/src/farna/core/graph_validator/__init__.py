@@ -694,11 +694,19 @@ async def validate_sandbox_command_overlay(
     * ``_check_sandbox_git_content`` is already enforced at Agent create/update,
       so a git content ref cannot reach the graph through an Agent row and is
       not reachable through this overlay.
-    * Other graph writers still assign ``graph_nodes_json`` without this
-      overlay — template apply (``api/routes/templates.py``), library install
+    * A few graph writers still assign ``graph_nodes_json`` without this
+      overlay: pipeline clone/duplicate (``db/crud/pipeline.py``), snapshot
+      restore (``db/crud/pipeline_snapshot_versioning.py``), the demo seed
+      (``db/seed_demo.py``) and the onboarding example seeds
+      (``api/routes/onboarding.py``, which writes through
+      ``replace_pipeline_graph``). Template apply
+      (``api/routes/templates.py``), library install
       (``api/routes/library.py``) and workflow import
-      (``core/workflow_import_export/__init__.py``) — an explicit
-      out-of-scope residual.
+      (``core/workflow_import_export/__init__.py``) DO run this overlay. REST
+      save reaches the same checks through ``validate_definition``
+      (``api/routes/pipelines.py``), and any graph one of the writers above
+      persists is validated at run start by ``validate_for_run``, which runs
+      the same checks — so a violation is refused there rather than at save.
 
     Returns a ``ValidationResult``; the caller decides how to surface the error.
     """
