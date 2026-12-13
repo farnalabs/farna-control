@@ -26,6 +26,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError, S
 from farna.api.dependencies import _get_engine, _get_session_factory, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.api.routes import runs as runs_module
+from farna.api.services import run_application as run_application_module
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.core.pipeline_engine.recovery import (
@@ -762,7 +763,7 @@ def test_cancel_run_lock_timeout_maps_to_409_not_503() -> None:
 
 
 # ---------------------------------------------------------------------------
-# POST /runs (trigger) — error mapping via _create_manual_run
+# POST /runs (trigger) — error mapping via create_manual_run
 # ---------------------------------------------------------------------------
 
 
@@ -770,7 +771,7 @@ def test_cancel_run_lock_timeout_maps_to_409_not_503() -> None:
 def test_trigger_run_error_mapping(exc: Exception, expected: int) -> None:
     with (
         _fresh_client() as http,
-        patch("farna.api.routes.runs._create_manual_run", new_callable=AsyncMock, side_effect=exc),
+        patch("farna.api.routes.runs.create_manual_run", new_callable=AsyncMock, side_effect=exc),
         patch("farna.api.routes.runs.dispatch_run", new_callable=AsyncMock, return_value=("enqueued", "job")),
     ):
         resp = http.post("/api/v1/runs", json={"pipeline_id": str(_PIPELINE_ID), "input_payload": {}})
@@ -1006,7 +1007,7 @@ def test_find_entry_candidates_rejects_empty_graph() -> None:
     from fastapi import HTTPException
 
     with pytest.raises(HTTPException, match="no nodes"):
-        runs_module._find_entry_candidates({})
+        run_application_module._find_entry_candidates({})
 
 
 async def test_require_valid_entry_agent_rejects_missing_agent() -> None:
@@ -1016,7 +1017,7 @@ async def test_require_valid_entry_agent_rejects_missing_agent() -> None:
     _queue_execute(session, [_result(scalar_one_or_none=None)])
     entry_node = {"id": "n1", "agent_id": str(uuid.uuid4())}
     with pytest.raises(HTTPException, match="not found"):
-        await runs_module._require_valid_entry_agent(session, entry_node)
+        await run_application_module._require_valid_entry_agent(session, entry_node)
 
 
 async def test_validate_run_input_basics_rejects_non_dict_payload() -> None:
@@ -1028,7 +1029,7 @@ async def test_validate_run_input_basics_rejects_non_dict_payload() -> None:
     _queue_execute(session, [_result(scalar_one_or_none=MagicMock())])
     graph = {"nodes": [{"id": "n1", "agent_id": str(uuid.uuid4())}], "edges": []}
     with pytest.raises(HTTPException, match="JSON object"):
-        await runs_module._validate_run_input_basics(session, graph, MagicMock(), "not-a-dict")
+        await run_application_module._validate_run_input_basics(session, graph, "not-a-dict")
 
 
 async def test_enforce_trigger_rate_limit_paths() -> None:
@@ -1037,7 +1038,7 @@ async def test_enforce_trigger_rate_limit_paths() -> None:
     pipeline.id = _PIPELINE_ID
     pipeline.rate_limit_config = None
     # No rate limit configured → None without querying.
-    assert await runs_module._enforce_trigger_rate_limit(session, pipeline, {}) is None
+    assert await run_application_module._enforce_trigger_rate_limit(session, pipeline, {}) is None
 
     pipeline.rate_limit_config = {"max_triggers": 1, "window_seconds": 60}
     with (
@@ -1051,7 +1052,7 @@ async def test_enforce_trigger_rate_limit_paths() -> None:
             return_value=0,
         ),
     ):
-        assert await runs_module._enforce_trigger_rate_limit(session, pipeline, {}) == "rl-key"
+        assert await run_application_module._enforce_trigger_rate_limit(session, pipeline, {}) == "rl-key"
 
     with (
         patch(
@@ -1067,7 +1068,7 @@ async def test_enforce_trigger_rate_limit_paths() -> None:
         from fastapi import HTTPException
 
         with pytest.raises(HTTPException, match="Rate limit exceeded"):
-            await runs_module._enforce_trigger_rate_limit(session, pipeline, {})
+            await run_application_module._enforce_trigger_rate_limit(session, pipeline, {})
 
 
 async def test_create_manual_run_missing_snapshot_maps_to_404() -> None:
@@ -1075,17 +1076,17 @@ async def test_create_manual_run_missing_snapshot_maps_to_404() -> None:
 
     session = _make_session()
     principal = TenantPrincipal(username="t", organisation_id=_ORG_ID, account_id=_USER_ID, org_role="admin")
-    req = runs_module.TriggerRunRequest(pipeline_id=_PIPELINE_ID, input_payload={})
+    command = run_application_module.ManualRunCommand(pipeline_id=_PIPELINE_ID, input_payload={})
     with (
-        patch("farna.api.routes.runs.get_pipeline", new_callable=AsyncMock, return_value=MagicMock()),
+        patch("farna.api.services.run_application.get_pipeline", new_callable=AsyncMock, return_value=MagicMock()),
         patch(
-            "farna.api.routes.runs.create_snapshot_from_live_graph",
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
             new_callable=AsyncMock,
             return_value=None,
         ),
         pytest.raises(HTTPException, match="not found"),
     ):
-        await runs_module._create_manual_run(session, principal, req)
+        await run_application_module.create_manual_run(session, principal, command)
 
 
 def test_build_fixture_map_per_node_shape() -> None:

@@ -35,11 +35,11 @@ from sqlalchemy.sql import Select
 import farna.api.mcp_server as ms
 from farna.api.mcp_tools import pipelines as mcp_pipelines
 from farna.api.routes import model_backends as model_backends_module
-from farna.api.routes import runs as runs_module
 from farna.api.routes.model_backends import ModelBackendCreate, ModelBackendUpdate, _EndpointUpdate
 from farna.api.routes.pipelines import _reapply_team_gate_inside_mutation_txn
-from farna.api.routes.runs import _create_manual_run
 from farna.api.routes.triggers import _require_team_gate_in_txn
+from farna.api.services import run_application as run_application_module
+from farna.api.services.run_application import ManualRunCommand, create_manual_run
 from farna.api.team_scope import TEAM_BOUNDARY_VIOLATION_CODE, enforce_principal_team_scope
 from farna.auth.jwt import TenantPrincipal
 from tests.unit.api.mock_session import configure_mock_session
@@ -193,7 +193,7 @@ class TestPipelineMutationGate:
 
 
 # ---------------------------------------------------------------------------
-# 3. POST /runs -> _create_manual_run
+# 3. POST /runs -> create_manual_run
 # ---------------------------------------------------------------------------
 
 
@@ -201,12 +201,8 @@ class TestManualRunBoundary:
     """A run is never created for a pipeline outside the credential's team."""
 
     @staticmethod
-    def _req() -> MagicMock:
-        req = MagicMock()
-        req.pipeline_id = _PIPELINE_ID
-        req.input_payload = {}
-        req.work_item_refs = None
-        return req
+    def _req() -> ManualRunCommand:
+        return ManualRunCommand(pipeline_id=_PIPELINE_ID, input_payload={}, work_item_refs=None)
 
     async def _create(
         self,
@@ -216,24 +212,24 @@ class TestManualRunBoundary:
         create_run = AsyncMock(return_value=MagicMock())
         snapshot = MagicMock(graph_json={})
         with (
-            patch.object(runs_module, "get_pipeline", new=AsyncMock(return_value=pipeline)),
-            patch.object(runs_module, "create_snapshot_from_live_graph", new=AsyncMock(return_value=snapshot)) as snapshot_write,
-            patch.object(runs_module, "_validate_run_input_basics", new=AsyncMock()),
-            patch.object(runs_module, "_enforce_trigger_rate_limit", new=AsyncMock(return_value="rl")),
-            patch.object(runs_module, "create_run", new=create_run),
+            patch.object(run_application_module, "get_pipeline", new=AsyncMock(return_value=pipeline)),
+            patch.object(run_application_module, "create_snapshot_from_live_graph", new=AsyncMock(return_value=snapshot)) as snapshot_write,
+            patch.object(run_application_module, "_validate_run_input_basics", new=AsyncMock()),
+            patch.object(run_application_module, "_enforce_trigger_rate_limit", new=AsyncMock(return_value="rl")),
+            patch.object(run_application_module, "create_run", new=create_run),
         ):
-            await _create_manual_run(AsyncMock(), principal, self._req())
+            await create_manual_run(AsyncMock(), principal, self._req())
         return pipeline, snapshot_write, create_run
 
     async def test_team_a_key_cannot_create_a_run_on_a_team_b_pipeline(self) -> None:
         create_run = AsyncMock()
         with (
-            patch.object(runs_module, "get_pipeline", new=AsyncMock(return_value=_pipeline_row(owner_team_id=_TEAM_B))),
-            patch.object(runs_module, "create_snapshot_from_live_graph", new=AsyncMock()) as snapshot_write,
-            patch.object(runs_module, "create_run", new=create_run),
+            patch.object(run_application_module, "get_pipeline", new=AsyncMock(return_value=_pipeline_row(owner_team_id=_TEAM_B))),
+            patch.object(run_application_module, "create_snapshot_from_live_graph", new=AsyncMock()) as snapshot_write,
+            patch.object(run_application_module, "create_run", new=create_run),
             pytest.raises(HTTPException) as exc_info,
         ):
-            await _create_manual_run(AsyncMock(), _principal(team_id=_TEAM_A), self._req())
+            await create_manual_run(AsyncMock(), _principal(team_id=_TEAM_A), self._req())
         _assert_typed_boundary(exc_info)
         snapshot_write.assert_not_awaited()
         create_run.assert_not_awaited()
