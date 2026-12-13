@@ -98,6 +98,9 @@
         </ul>
       </Notice>
 
+      <!-- FAR-2916: enforced-versus-advisory for the required forge check. -->
+      <ForgeEnforcementNotice :display="forgeEnforcement" />
+
       <!-- Queue position banner (pending + waiting on sandbox capacity) -->
       <Notice
         v-if="run.status === 'pending' && run.capacity?.waiting"
@@ -1066,6 +1069,7 @@ import { useCurrentUser } from '../composables/useCurrentUser'
 import { useRunSurfacePermissions } from '../composables/useRunSurfacePermissions'
 import { useGithubWorkItems, type RunPrContext, type WorkItemRef } from '../composables/useGithubWorkItems'
 import { useRunNodeEntries, type NodeEntry, type NodeTokenUsage } from '../composables/useRunNodeEntries'
+import { useForgeEnforcement } from '../composables/useForgeEnforcement'
 import { useRunEventStream } from '../composables/useRunEventStream'
 import BaseCard from '../components/ui/BaseCard.vue'
 import CardHeader from '../components/ui/CardHeader.vue'
@@ -1085,6 +1089,7 @@ import RunEvidencePackExport from '../components/runs/RunEvidencePackExport.vue'
 import RunPipelineVersionLink from '../components/runs/RunPipelineVersionLink.vue'
 import RunTraceLink from '../components/runs/RunTraceLink.vue'
 import RunAttemptHistory from '../components/runs/RunAttemptHistory.vue'
+import ForgeEnforcementNotice from '../components/runs/ForgeEnforcementNotice.vue'
 import { isAnalyzableFailure, type AnalyzeRunInfo } from '../components/runs/analyzeRun'
 import Dialog from 'primevue/dialog'
 import Button from '../components/ui/Button.vue'
@@ -1900,6 +1905,12 @@ const lastNodeOutput = computed(() => {
   }
   return null
 })
+
+// FAR-2916: the enforced-versus-advisory read for the farna-control/verdict
+// status check, surfaced from whichever node output carries the enforcement
+// block (the branch_protection query node or a publish result that passed
+// `branch`). Null when the run did not touch the forge enforcement read.
+const forgeEnforcement = useForgeEnforcement(() => runIO.value?.outputs_json)
 
 const formattedOutput = computed(() => {
   const output = lastNodeOutput.value
