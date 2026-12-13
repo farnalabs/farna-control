@@ -66,6 +66,7 @@ from farna.auth.dependencies import (
     resolve_role_from_membership,
 )
 from farna.auth.jwt import TenantPrincipal
+from farna.auth.permissions import PermissionDenied, assert_org_role
 from farna.auth.team_rbac import VALID_ORG_ROLES, org_role_level
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event_isolated
@@ -95,16 +96,31 @@ _MSG_AUDIT_KEY_FAILED = "service_accounts.key_audit_failed"
 
 _KEY_ROLES = ("operator", "runner")
 
+#: Subject label for the central admin-floor comparator on this surface.
+_CODE_ROUTES_SERVICE_ACCOUNTS = "routes.service_accounts"
+
 router = APIRouter(prefix="/api/v1/service-accounts", tags=["service-accounts"])
 
 
-def _require_admin(principal: TenantPrincipal, action: str) -> None:
-    """Raise 403 unless the principal holds the org ``admin`` role."""
-    if principal.org_role != "admin":
+def _require_org_admin(principal: TenantPrincipal, action: str) -> None:
+    """Raise 403 unless the principal holds the org ``admin`` role.
+
+    Routed through the central comparator ``assert_org_role`` (the same
+    primitive ``require_permission`` uses internally) instead of a hand-rolled
+    ``org_role != "admin"`` compare, so the admin floor is declared once by the
+    auth comparator and never re-implemented per route module. This mirrors the
+    admin.py / api_keys.py central-gate retirement: the 403 status and the
+    ``Only admin users can {action}`` detail are preserved verbatim, and the
+    check is a HARD gate (``kill_switch_eligible=False``) because the retired
+    inline compare was never lifted by the org authz kill switch.
+    """
+    try:
+        assert_org_role(principal.org_role, "admin", _CODE_ROUTES_SERVICE_ACCOUNTS, kill_switch_eligible=False)
+    except PermissionDenied:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Only admin users can {action}",
-        )
+        ) from None
 
 
 def _normalise_name(name: str) -> str:
@@ -321,7 +337,7 @@ async def create_service_account_endpoint(
     principal: TenantPrincipal = Depends(get_current_tenant_user),
 ) -> ServiceAccountResponse:
     """Create a service principal with its own name and an org role ≤ operator."""
-    _require_admin(principal, "create service accounts")
+    _require_org_admin(principal, "create service accounts")
     name = _normalise_name(req.name)
     role = _validate_service_org_role(req.role)
 
@@ -358,7 +374,7 @@ async def list_service_accounts_endpoint(
     principal: TenantPrincipal = Depends(get_current_tenant_user),
 ) -> ServiceAccountListResponse:
     """List the org's service principals (admins only — same floor as /admin/users)."""
-    _require_admin(principal, "list service accounts")
+    _require_org_admin(principal, "list service accounts")
     validate_page(page)
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
@@ -386,7 +402,7 @@ async def get_service_account_endpoint(
     principal: TenantPrincipal = Depends(get_current_tenant_user),
 ) -> ServiceAccountResponse:
     """Read one service principal."""
-    _require_admin(principal, "read service accounts")
+    _require_org_admin(principal, "read service accounts")
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
@@ -411,7 +427,7 @@ async def update_service_account_endpoint(
     principal: TenantPrincipal = Depends(get_current_tenant_user),
 ) -> ServiceAccountResponse:
     """Rename a service principal and/or assign a new org role (≤ operator)."""
-    _require_admin(principal, "update service accounts")
+    _require_org_admin(principal, "update service accounts")
     if req.name is None and req.role is None:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -470,7 +486,7 @@ async def decommission_service_account_endpoint(
     same transaction. The human user surface refuses service targets, so the
     membership tombstone can never be cleared behind this endpoint's back.
     """
-    _require_admin(principal, "decommission service accounts")
+    _require_org_admin(principal, "decommission service accounts")
 
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
@@ -598,7 +614,7 @@ async def create_service_account_key_endpoint(
                 detail="An API key may only mint keys for its own principal",
             )
     else:
-        _require_admin(principal, "mint service-account API keys")
+        _require_org_admin(principal, "mint service-account API keys")
 
     expires_at = _parse_future_expires_at(req.expires_at)
     if req.grants is not None:
