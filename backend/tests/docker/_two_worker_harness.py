@@ -7,8 +7,8 @@ capacity proof against one Docker engine, a real Postgres and a real Redis:
 * the settings environment both the pytest process and the spawned SAQ workers
   read (one source, so the two can never disagree about the org cap, the queue
   name or the retry budgets);
-* Alembic migration plus the LangGraph checkpoint DDL (the saver tables are not
-  part of the Alembic chain - ``ModuloPostgresSaver`` creates them);
+* the throwaway workspace bridge the proof attaches to (never the production
+  ``modulo-runner-workspace`` - a unique network created and deleted here);
 * the capacity topology seeding (an org with an explicit
   ``sandbox_concurrency_limit``, environment profile, pipeline, snapshot and N
   ``pending`` runs);
@@ -131,77 +131,34 @@ def settings_env(*, db_url: str, redis_url: str) -> dict[str, str]:
 
 
 # ---------------------------------------------------------------------------
-# Database: migrate, checkpoint DDL, seed
+# Database: seed (roles + migration + checkpoint DDL live in ``_backend_stack``)
 # ---------------------------------------------------------------------------
 
 
-async def apply_migrations(db_url: str) -> None:
-    """Create the runtime roles, then walk the Alembic chain to head.
+async def ensure_workspace_network(network: str) -> str:
+    """Create the throwaway workspace bridge this proof attaches to.
 
-    Mirrors ``test_runners_strip_e2e.migrated_db_url``: the migration chain
-    references the deployment's role names, so they must exist first.
-    """
-    from unittest.mock import patch
-
-    from alembic import command
-    from alembic.config import Config
-    from sqlalchemy import text
-    from sqlalchemy.ext.asyncio import create_async_engine
-    from sqlalchemy.pool import NullPool
-
-    config = Config(BACKEND_ROOT / "alembic.ini")
-    config.set_main_option("sqlalchemy.url", db_url)
-    config.set_main_option("script_location", str(BACKEND_ROOT / "src" / "farna" / "db" / "migrations"))
-    config.config_file_name = None
-
-    engine = create_async_engine(db_url, poolclass=NullPool)
-    try:
-        async with engine.connect() as conn:
-            await conn.execute(text('DROP ROLE IF EXISTS "farna_control_migrate"'))
-            await conn.execute(text('DROP ROLE IF EXISTS "farna_control_breakglass"'))
-            await conn.execute(text('DROP ROLE IF EXISTS "farna_control_app"'))
-            await conn.execute(text("CREATE ROLE farna_control_migrate NOSUPERUSER NOLOGIN BYPASSRLS"))
-            await conn.execute(text("CREATE ROLE farna_control_breakglass LOGIN BYPASSRLS PASSWORD 'bgpass'"))
-            await conn.execute(text("CREATE ROLE farna_control_app NOSUPERUSER NOBYPASSRLS LOGIN PASSWORD 'apppass'"))
-            await conn.commit()
-    finally:
-        await engine.dispose()
-
-    with patch.dict(os.environ, {"DATABASE_ADMIN_URL": db_url, "DATABASE_URL": db_url}):
-        await asyncio.to_thread(command.upgrade, config, "heads")
-
-
-async def create_checkpoint_tables(db_url: str) -> None:
-    """Create the LangGraph checkpoint tables (outside the Alembic chain)."""
-    from sqlalchemy import text
-    from sqlalchemy.ext.asyncio import create_async_engine
-    from sqlalchemy.pool import NullPool
-
-    from farna.core.pipeline_engine.modulo_saver import ModuloPostgresSaver
-
-    engine = create_async_engine(db_url, poolclass=NullPool)
-    try:
-        async with engine.connect() as conn:
-            for ddl in ModuloPostgresSaver.MIGRATIONS:
-                await conn.execute(text(ddl))
-            await conn.commit()
-    finally:
-        await engine.dispose()
-
-
-async def ensure_workspace_network() -> str:
-    """The launcher's boot action: make sure the workspace bridge exists.
-
-    The Docker provider attaches a provisioned workspace to
-    ``modulo-runner-workspace`` under the default (outbound) egress posture, so
-    a missing network would fail the create instead of exercising capacity.
+    The Docker provider attaches a provisioned workspace to the network named by
+    the environment profile's ``config_json.workspace_network`` under the default
+    (outbound) egress posture, so the caller passes a dedicated throwaway name
+    (never the production ``modulo-runner-workspace``) and deletes it afterwards.
     """
     from farna.core.bundled_runner.workspace_network import ensure_workspace_network as _ensure
 
-    report = await _ensure()
+    report = await _ensure(network)
     if report.state in ("failed", "unreachable"):
-        raise TwoWorkerProofError(f"workspace network could not be ensured: {report.state} {report.detail}")
+        raise TwoWorkerProofError(f"workspace network '{network}' could not be ensured: {report.state} {report.detail}")
     return report.state
+
+
+async def delete_workspace_network(network: str) -> None:
+    """Remove the throwaway workspace bridge (best-effort; it is ours alone)."""
+    import aiodocker
+
+    async with aiodocker.Docker() as docker:
+        with contextlib.suppress(aiodocker.exceptions.DockerError):
+            handle = await docker.networks.get(network)
+            await handle.delete()
 
 
 async def ensure_sandbox_image() -> None:
@@ -230,12 +187,15 @@ class SeededCapacityTopology:
     cap: int
 
 
-async def seed_capacity_topology(engine: Any, *, cap: int, run_count: int) -> SeededCapacityTopology:
+async def seed_capacity_topology(engine: Any, *, cap: int, run_count: int, workspace_network: str) -> SeededCapacityTopology:
     """Seed one org (with an explicit runner cap) plus ``run_count`` pending runs.
 
     ``sandbox_concurrency_limit`` is written as an EXPLICIT int, which the D8
     reader treats as a gate over every provider tier (an absent key would fall
     back to the Docker-tier default of 4, which this proof must not rely on).
+    The environment profile pins ``config_json.workspace_network`` to the caller's
+    throwaway bridge so the dispatched workspace attaches to a network the test
+    owns and removes, never the production ``modulo-runner-workspace``.
     """
     from sqlalchemy import text
 
@@ -282,7 +242,7 @@ async def seed_capacity_topology(engine: Any, *, cap: int, run_count: int) -> Se
                 "INSERT INTO environment_profiles (id, organisation_id, name, provider_type, image_ref, "
                 "capabilities_json, max_node_seconds, config_json, network_policy, initialisation_strategy, "
                 "secret_refs_json, persistence_policy, status, account_id, visibility) "
-                "VALUES (:id, :oid, :name, 'runner_docker', :image, '[]'::json, 300, '{}'::json, "
+                "VALUES (:id, :oid, :name, 'runner_docker', :image, '[]'::json, 300, CAST(:config AS json), "
                 "'outbound', 'managed_inputs', '[]'::json, 'ephemeral', 'active', :aid, 'org')"
             ),
             {
@@ -290,6 +250,7 @@ async def seed_capacity_topology(engine: Any, *, cap: int, run_count: int) -> Se
                 "oid": str(org_id),
                 "name": "Capacity Proof Runner",
                 "image": SANDBOX_IMAGE,
+                "config": json.dumps({"workspace_network": workspace_network}),
                 "aid": str(account_id),
             },
         )
@@ -442,23 +403,33 @@ class WorkerProcess:
         return self.process.poll()
 
     def stop(self, *, grace_seconds: int = 60) -> None:
-        """Shut the worker down gracefully, then by force if it will not go."""
-        if self.process.poll() is None:
-            try:
-                if os.name == "nt":
-                    self.process.send_signal(signal.CTRL_BREAK_EVENT)
-                else:
-                    self.process.terminate()
-            except (OSError, ValueError):
-                self.process.kill()
+        """Shut the worker down gracefully, then by force if it will not go.
+
+        NEVER raises: a shutdown-delay (``TimeoutExpired``) escaping this method
+        used to abort a caller's bare ``finally`` sequence, skipping the second
+        worker / observer / Docker-client cleanup and swallowing the original
+        assertion error (FAR-3278 gate finding). The post-kill wait is also
+        bounded and best-effort, and the log handle is always closed.
+        """
         try:
-            self.process.wait(timeout=grace_seconds)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait(timeout=grace_seconds)
+            if self.process.poll() is None:
+                try:
+                    if os.name == "nt":
+                        self.process.send_signal(signal.CTRL_BREAK_EVENT)
+                    else:
+                        self.process.terminate()
+                except (OSError, ValueError):
+                    self.process.kill()
+            try:
+                self.process.wait(timeout=grace_seconds)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                    self.process.wait(timeout=grace_seconds)
         finally:
             if self._log_handle is not None:
-                self._log_handle.close()
+                with contextlib.suppress(Exception):
+                    self._log_handle.close()
                 self._log_handle = None
 
     def log_tail(self, *, lines: int = 40) -> str:
@@ -535,16 +506,73 @@ async def live_marker_run_ids(engine: Any, run_ids: tuple[uuid.UUID, ...]) -> fr
 
     Exactly the capacity gate's population: a ``running`` row whose
     ``sandbox_dispatch_state`` is non-null and is not the capacity-neutral
-    ``cleared_at_hitl`` tombstone
-    (``crud.run.count_active_runner_dispatches_for_org``).
+    ``cleared_at_hitl`` tombstone. The predicate is the SHIPPED
+    ``crud.run.RUNNER_TOMBSTONE_EXCLUSION_SQL`` (the same constant
+    ``count_active_runner_dispatches_for_org`` applies via ``text(...)``), never a
+    hand-copied ``LIKE`` literal - a marker-serialization change must move the
+    proof's population with production, not silently measure something else.
     """
-    stmt, params = _run_scoped_sql(
-        "SELECT id FROM runs WHERE id IN ({runs}) AND status = 'running' AND sandbox_dispatch_state IS NOT NULL AND sandbox_dispatch_state NOT LIKE '%\"state\": \"cleared_at_hitl\"%'",
-        run_ids,
+    from sqlalchemy import select, text
+
+    from farna.db.crud.run import RUNNER_TOMBSTONE_EXCLUSION_SQL
+    from farna.db.models import Run
+
+    stmt = select(Run.id).where(
+        Run.id.in_(run_ids),
+        Run.status == "running",
+        Run.sandbox_dispatch_state.isnot(None),
+        text(RUNNER_TOMBSTONE_EXCLUSION_SQL),
     )
+    async with engine.connect() as conn:
+        rows = (await conn.execute(stmt)).all()
+    return frozenset(row[0] for row in rows)
+
+
+async def marker_bearing_run_ids(engine: Any, run_ids: tuple[uuid.UUID, ...]) -> frozenset[uuid.UUID]:
+    """The seeded runs carrying ANY non-null dispatch marker, regardless of status.
+
+    This is the population ``reconcile_runner_dispatch_markers`` actually SCANS:
+    its candidate query selects ``sandbox_dispatch_state IS NOT NULL`` with no
+    status filter. Reading the running-only population after every run is
+    terminal would be empty by construction and could never fail, so the
+    "no marker survives" proof reads THIS set instead.
+    """
+    stmt, params = _run_scoped_sql("SELECT id FROM runs WHERE id IN ({runs}) AND sandbox_dispatch_state IS NOT NULL", run_ids)
     async with engine.connect() as conn:
         rows = (await conn.execute(stmt, params)).all()
     return frozenset(row[0] for row in rows)
+
+
+async def seed_stale_terminal_marker(engine: Any, run_id: uuid.UUID, *, written_at_iso: str) -> None:
+    """Stamp a deliberately-stale, non-fence marker on a TERMINAL run.
+
+    The shipped sweep clears a non-fence marker on a terminal row (rule d1) the
+    moment it scans it, so seeding one here guarantees the sweep has a real
+    candidate row: without it ``sweep.scanned`` is 0 and the "cleared" half of
+    the proof can never fail. The marker is built from the production vocabulary
+    (``MARKER_STATE_DISPATCHING`` / ``RUNNER_PROVIDER_DOCKER``) so no hand-copied
+    state string can drift from what production writes.
+    """
+    from sqlalchemy import text
+
+    from farna.core.runner_capacity import MARKER_STATE_DISPATCHING, RUNNER_PROVIDER_DOCKER
+
+    marker = json.dumps(
+        {
+            "state": MARKER_STATE_DISPATCHING,
+            "attempt_key": "far-3278-stale-proof",
+            "provider": RUNNER_PROVIDER_DOCKER,
+            "written_at": written_at_iso,
+        }
+    )
+    async with engine.connect() as conn, conn.begin():
+        result = await conn.execute(
+            text("UPDATE runs SET sandbox_dispatch_state = :marker WHERE id = :rid AND status <> 'running'"),
+            {"marker": marker, "rid": str(run_id)},
+        )
+        affected = result.rowcount
+    if affected != 1:
+        raise TwoWorkerProofError(f"could not seed a stale marker on terminal run {run_id}: {affected} rows updated")
 
 
 async def run_statuses(engine: Any, run_ids: tuple[uuid.UUID, ...]) -> dict[uuid.UUID, str]:
@@ -626,18 +654,24 @@ async def wait_for_completed_attempts(
 
 
 async def worker_ids_from_stats(redis_url: str) -> frozenset[str]:
-    """The worker ids that have registered liveness stats for the ``runs`` queue.
+    """The worker ids whose liveness stats have NOT yet expired.
 
-    SAQ keeps one member per live worker in the ``saq:<queue>:stats`` sorted
-    set (each member is ``saq:<queue>:worker_info:<uuid>``); the trailing uuid
-    is the worker's own id, and it is the same identity stamped onto every job
-    that worker processes.
+    SAQ keeps one member per registered worker in the ``saq:<queue>:stats``
+    sorted set, scored at ``last-write + ttl`` (``RedisQueue.write_worker_info``:
+    ``zadd(self._stats, {key: current + millis(ttl)})``). Production reads it
+    SCORE-BOUNDED to "not yet expired" (``RedisQueue.worker_info``:
+    ``zrangebyscore(self._stats, now(), "inf")``). A plain ``zrange(0, -1)``
+    would also return members whose score has already passed - i.e. DEAD workers
+    that linger in the set until the next write prunes them (the stopped
+    ``control`` worker is exactly this). ``saq.utils.now()`` is the same
+    millisecond clock SAQ writes with, so this matches production exactly.
     """
     from redis import asyncio as aioredis
+    from saq.utils import now as saq_now
 
     client = aioredis.from_url(redis_url)
     try:
-        members = await client.zrange(f"saq:{RUNS_QUEUE}:stats", 0, -1)
+        members = await client.zrangebyscore(f"saq:{RUNS_QUEUE}:stats", saq_now(), "+inf")
     finally:
         await client.aclose()
     ids: set[str] = set()
@@ -860,16 +894,30 @@ class DockerRunObserver:
 # ---------------------------------------------------------------------------
 
 
-async def wait_for_workers_listening(redis_url: str, *, expected: int, deadline_seconds: float) -> frozenset[str]:
-    """Wait until ``expected`` workers have registered liveness stats."""
+async def wait_for_workers_listening(
+    redis_url: str,
+    *,
+    expected: int,
+    deadline_seconds: float,
+    exclude_ids: frozenset[str] = frozenset(),
+) -> frozenset[str]:
+    """Wait until ``expected`` live workers (excluding ``exclude_ids``) registered.
+
+    ``exclude_ids`` drops worker ids the caller knows are NOT part of this
+    scenario - the stopped ``control`` worker lingers in the stats sorted set
+    (score-bounded reads drop it only once its TTL passes, up to 60s), so a
+    two-worker gate that counted it would pass with one live worker plus a
+    corpse. The returned set is exactly the eligible live ids, so a caller can
+    assert it equals the workers it started.
+    """
     deadline = time.monotonic() + deadline_seconds
     while time.monotonic() < deadline:
-        ids = await worker_ids_from_stats(redis_url)
+        ids = (await worker_ids_from_stats(redis_url)) - exclude_ids
         if len(ids) >= expected:
             return ids
         await asyncio.sleep(0.5)
-    registered = await worker_ids_from_stats(redis_url)
-    raise TwoWorkerProofError(f"only {len(registered)} of {expected} workers registered within {deadline_seconds:.0f}s: {sorted(registered)}")
+    registered = (await worker_ids_from_stats(redis_url)) - exclude_ids
+    raise TwoWorkerProofError(f"only {len(registered)} of {expected} workers registered within {deadline_seconds:.0f}s: {sorted(registered)} (excluded={sorted(exclude_ids)})")
 
 
 async def wait_for_all_terminal(

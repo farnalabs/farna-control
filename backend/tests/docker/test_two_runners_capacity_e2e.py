@@ -29,8 +29,11 @@ The evidence, all observable:
 * the Docker engine saw exactly ONE workspace-container create per run label
   (``farna-control.run.id``), and never more than the cap of them concurrently
   alive;
-* zero live markers remain after every run is terminal AND after the shipped
-  ``reconcile_runner_dispatch_markers`` sweep runs;
+* no dispatch marker survives the shipped ``reconcile_runner_dispatch_markers``
+  sweep: the sweep's own scan population (any marker-bearing row, regardless of
+  status) is read, a deliberately-stale marker is seeded on a terminal run, and
+  the sweep is required to scan and clear it (``sweep.scanned >= 1``,
+  ``sweep.cleared >= 1``, nothing left);
 * both worker identities processed jobs - the same identity in
   ``saq:runs:stats`` and on the per-run job payload.
 
@@ -44,9 +47,12 @@ every PR.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
+import uuid
 from collections.abc import AsyncGenerator, Generator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import aiodocker
@@ -56,23 +62,28 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 from testcontainers.community.redis import RedisContainer
 
+from tests.docker._backend_stack import (
+    asyncpg_url,
+    create_checkpoint_tables,
+    migrate_database,
+)
 from tests.docker._two_worker_harness import (
     DockerRunObserver,
     WorkerProcess,
-    apply_migrations,
     capture_job_attribution,
     claim_counts,
-    create_checkpoint_tables,
+    delete_workspace_network,
     drive_dispatcher_reconcile_until_terminal,
     enqueue_runs,
     ensure_sandbox_image,
     ensure_workspace_network,
-    live_marker_run_ids,
+    marker_bearing_run_ids,
     reconcile_dispatch_markers,
     run_diagnostics,
     run_statuses,
     sample_peak_live_markers,
     seed_capacity_topology,
+    seed_stale_terminal_marker,
     settings_env,
     spawn_runs_worker,
     wait_for_all_terminal,
@@ -86,6 +97,13 @@ pytestmark = [pytest.mark.docker]
 _BACKEND_ROOT = Path(__file__).resolve().parents[2]
 
 _log = logging.getLogger(__name__)
+
+#: Worker ids registered by an EARLIER scenario in this module (the stopped
+#: ``control`` worker). SAQ keeps a stopped worker's stats member until its TTL
+#: (up to 60s) passes, so the two-worker proof must exclude these ids when it
+#: gates on "two workers are listening" - otherwise one live worker plus the
+#: corpse of the control worker would satisfy a two-worker gate.
+_control_worker_ids: set[str] = set()
 
 #: The organisation's runner cap both scenarios are measured against. Two is
 #: the smallest cap that still proves TWO runners can be useful at once; a cap
@@ -147,7 +165,18 @@ def postgres_container() -> Generator[object, None, None]:
 @pytest.fixture(scope="module")
 def db_url(postgres_container: object) -> str:
     raw = postgres_container.get_connection_url()  # type: ignore[attr-defined]
-    return str(raw).replace("postgresql://", "postgresql+asyncpg://", 1).replace("psycopg2", "asyncpg")
+    return asyncpg_url(str(raw))
+
+
+@pytest.fixture(scope="module")
+def workspace_network_name() -> str:
+    """A UNIQUE throwaway workspace bridge (never ``modulo-runner-workspace``).
+
+    Mirrors ``test_runner_workspace_network.py``'s convention: each run uses its
+    own named bridge and deletes it, so the proof can never adopt or leave behind
+    the deployment's production network on the ambient engine.
+    """
+    return f"farna-control-test-workspace-net-{uuid.uuid4().hex[:12]}"
 
 
 @pytest.fixture(scope="module")
@@ -172,13 +201,25 @@ def worker_env(
 
 
 @pytest_asyncio.fixture(scope="module")
-async def prepared_database(db_url: str, worker_env: dict[str, str]) -> str:
-    """Migrate the database and prepare the engine-side prerequisites."""
-    await apply_migrations(db_url)
+async def prepared_database(
+    db_url: str,
+    worker_env: dict[str, str],
+    workspace_network_name: str,
+) -> AsyncGenerator[str, None]:
+    """Migrate the database, create the throwaway network, then tear it down.
+
+    The workspace bridge is created here (once, module-scoped) and DELETED on
+    teardown so the proof leaves no network behind on the shared engine.
+    """
+    await migrate_database(db_url, backend_root=_BACKEND_ROOT)
     await create_checkpoint_tables(db_url)
-    await ensure_workspace_network()
+    await ensure_workspace_network(workspace_network_name)
     await ensure_sandbox_image()
-    return db_url
+    try:
+        yield db_url
+    finally:
+        with contextlib.suppress(Exception):
+            await delete_workspace_network(workspace_network_name)
 
 
 @pytest_asyncio.fixture(scope="module")
@@ -205,6 +246,7 @@ async def test_single_worker_completes_one_sandbox_run(
     worker_env: dict[str, str],
     worker_log_dir: Path,
     redis_url: str,
+    workspace_network_name: str,
 ) -> None:
     """A single run completes end to end, so a later failure is about capacity.
 
@@ -212,7 +254,7 @@ async def test_single_worker_completes_one_sandbox_run(
     image, the worker and the script-mode node all work on their own. Without
     it, a failure in the two-runner proof could not be attributed.
     """
-    topology = await seed_capacity_topology(engine, cap=ORG_CAP, run_count=1)
+    topology = await seed_capacity_topology(engine, cap=ORG_CAP, run_count=1, workspace_network=workspace_network_name)
     workers: list[WorkerProcess] = []
     try:
         workers.append(
@@ -223,10 +265,15 @@ async def test_single_worker_completes_one_sandbox_run(
                 env=worker_env,
             )
         )
-        await wait_for_workers_listening(
-            redis_url,
-            expected=1,
-            deadline_seconds=WORKER_REGISTRATION_DEADLINE_SECONDS,
+        # Capture the control worker's identity so the two-worker scenario can
+        # exclude this now-stopped worker from its "two workers listening" gate
+        # (its stats member lingers in the sorted set for up to its 60s TTL).
+        _control_worker_ids.update(
+            await wait_for_workers_listening(
+                redis_url,
+                expected=1,
+                deadline_seconds=WORKER_REGISTRATION_DEADLINE_SECONDS,
+            )
         )
         await enqueue_runs(
             redis_url,
@@ -238,11 +285,14 @@ async def test_single_worker_completes_one_sandbox_run(
         statuses = await wait_for_all_terminal(engine, topology.run_ids, deadline_seconds=RUN_DEADLINE_SECONDS)
     finally:
         for worker in workers:
-            worker.stop()
+            with contextlib.suppress(Exception):
+                worker.stop()
 
     tail = workers[0].log_tail()
     assert statuses[topology.run_ids[0]] == "complete", f"the control run did not complete: {await run_diagnostics(engine, topology.run_ids)}\n--- worker log ---\n{tail}"
-    assert not await live_marker_run_ids(engine, topology.run_ids), f"the control run left a live dispatch marker behind\n--- worker log ---\n{tail}"
+    # Regardless-of-status marker read: a running-only read would be empty by
+    # construction once the run is terminal and could never fail.
+    assert not await marker_bearing_run_ids(engine, topology.run_ids), f"the control run left a dispatch marker behind after completion\n--- worker log ---\n{tail}"
 
 
 # ---------------------------------------------------------------------------
@@ -255,13 +305,14 @@ async def test_two_runners_enforce_the_org_cap_and_release_every_slot(
     worker_env: dict[str, str],
     worker_log_dir: Path,
     redis_url: str,
+    workspace_network_name: str,
 ) -> None:
     """Two real runners share one org cap: admitted at most R at once, all N finish.
 
     The assertions are ordered from the strongest observable fact outward, and
     every one of them carries its evidence in the failure message.
     """
-    topology = await seed_capacity_topology(engine, cap=ORG_CAP, run_count=RUN_COUNT)
+    topology = await seed_capacity_topology(engine, cap=ORG_CAP, run_count=RUN_COUNT, workspace_network=workspace_network_name)
     workers: list[WorkerProcess] = []
     docker = aiodocker.Docker()
     observer = DockerRunObserver(docker, run_ids=topology.run_ids)
@@ -276,14 +327,18 @@ async def test_two_runners_enforce_the_org_cap_and_release_every_slot(
                     env=worker_env,
                 )
             )
-        # Both workers must be listening before anything is enqueued, or the
-        # first wave would be claimed by one worker alone and "two runners" would
-        # be untested.
-        await wait_for_workers_listening(
+        # Both of THESE workers must be listening before anything is enqueued,
+        # or the first wave could be claimed by one worker alone. Exclude the
+        # (now-stopped) control worker: its stats member lingers for up to its
+        # 60s TTL, so counting it would let one live worker satisfy the gate.
+        registered_workers = await wait_for_workers_listening(
             redis_url,
             expected=2,
             deadline_seconds=WORKER_REGISTRATION_DEADLINE_SECONDS,
+            exclude_ids=frozenset(_control_worker_ids),
         )
+        # Exactly the two new workers - not one plus a corpse, not a third.
+        assert len(registered_workers) == 2, f"expected exactly the two new capacity workers to register, saw {sorted(registered_workers)} (control excluded: {sorted(_control_worker_ids)})"
         await enqueue_runs(
             redis_url,
             topology,
@@ -297,37 +352,71 @@ async def test_two_runners_enforce_the_org_cap_and_release_every_slot(
         #     the gate parked (its documented recovery owner);
         #   * the attribution capture reads each run's job payload while the job
         #     is alive (these jobs are discarded when they finish).
-        peak_result, _reconcile_progress, snapshots = await asyncio.gather(
-            sample_peak_live_markers(engine, topology.run_ids, deadline_seconds=RUN_DEADLINE_SECONDS),
-            drive_dispatcher_reconcile_until_terminal(
-                engine,
-                topology.run_ids,
-                slot_count=ORG_CAP,
-                deadline_seconds=RUN_DEADLINE_SECONDS,
+        background = [
+            asyncio.create_task(sample_peak_live_markers(engine, topology.run_ids, deadline_seconds=RUN_DEADLINE_SECONDS)),
+            asyncio.create_task(
+                drive_dispatcher_reconcile_until_terminal(
+                    engine,
+                    topology.run_ids,
+                    slot_count=ORG_CAP,
+                    deadline_seconds=RUN_DEADLINE_SECONDS,
+                )
             ),
-            capture_job_attribution(redis_url, topology.run_ids, deadline_seconds=RUN_DEADLINE_SECONDS),
-        )
+            asyncio.create_task(capture_job_attribution(redis_url, topology.run_ids, deadline_seconds=RUN_DEADLINE_SECONDS)),
+        ]
+        # ``asyncio.gather`` propagates the FIRST exception WITHOUT cancelling
+        # its siblings (CPython docs), so a failed assertion would leave the
+        # reconcile driver re-enqueueing runs into a queue whose workers are
+        # stopped, for up to the deadline. Hold the tasks and cancel them in a
+        # finally, always awaiting them to completion before stopping workers.
+        try:
+            peak_result, _reconcile_progress, snapshots = await asyncio.gather(*background)
+        finally:
+            for task in background:
+                task.cancel()
+            await asyncio.gather(*background, return_exceptions=True)
         peak_live_markers, peak_marker_run_ids = peak_result
         statuses = await run_statuses(engine, topology.run_ids)
         claim_count_by_run = await claim_counts(engine, topology.run_ids)
-        # Read the queue's liveness registry NOW: both workers have just
-        # processed jobs, so both are registered (the registry is TTL-bounded,
-        # and an earlier snapshot could still hold a worker from the control
-        # test instead of one of these two).
-        final_registered = await worker_ids_from_stats(redis_url)
-        # Stop the workers before the marker reads: nothing may mutate the
+        # Read the queue's liveness registry NOW (score-bounded, excluding the
+        # stopped control worker): both of THESE workers just processed jobs, so
+        # both are freshly registered.
+        final_registered = (await worker_ids_from_stats(redis_url)) - frozenset(_control_worker_ids)
+        # Wait for the durable per-attempt bookkeeping WHILE the workers are still
+        # alive: ``mark_complete`` commits ``status='complete'`` and THEN calls
+        # ``record_attempt_close`` on the worker, so stopping the worker inside
+        # that window aborts the close and leaves the final attempt's
+        # ``terminal_reason`` NULL forever (the capacity-denied runs are the ones
+        # most exposed, because they complete last after re-dispatch).
+        attempts = await wait_for_completed_attempts(engine, topology.run_ids, deadline_seconds=120)
+        # Now stop the workers before the marker reads: nothing may mutate the
         # marker table between the observation and the assertions.
         for worker in workers:
-            worker.stop()
-        live_after_terminal = await live_marker_run_ids(engine, topology.run_ids)
+            with contextlib.suppress(Exception):
+                worker.stop()
+        # The sweep scans ANY marker-bearing row (regardless of status); a
+        # running-only read here is empty by construction once every run is
+        # terminal and could never fail.
+        markers_after_terminal = await marker_bearing_run_ids(engine, topology.run_ids)
+        # Seed one deliberately-stale marker on a terminal run so the shipped
+        # sweep has a real candidate row: without it sweep.scanned is 0 and the
+        # "cleared" half of the proof can never go red.
+        stale_marker_run_id = topology.run_ids[-1]
+        await seed_stale_terminal_marker(
+            engine,
+            stale_marker_run_id,
+            written_at_iso=(datetime.now(UTC) - timedelta(hours=1)).isoformat(),
+        )
+        markers_before_sweep = await marker_bearing_run_ids(engine, topology.run_ids)
         sweep_result = await reconcile_dispatch_markers(engine)
-        live_after_sweep = await live_marker_run_ids(engine, topology.run_ids)
-        attempts = await wait_for_completed_attempts(engine, topology.run_ids, deadline_seconds=120)
+        markers_after_sweep = await marker_bearing_run_ids(engine, topology.run_ids)
     finally:
         for worker in workers:
-            worker.stop()
+            with contextlib.suppress(Exception):
+                worker.stop()
         await observer.stop()
-        await docker.close()
+        with contextlib.suppress(Exception):
+            await docker.close()
 
     observation = observer.observation
     diagnostics = await run_diagnostics(engine, topology.run_ids)
@@ -393,11 +482,16 @@ async def test_two_runners_enforce_the_org_cap_and_release_every_slot(
     assert observation.peak_concurrent <= ORG_CAP, f"{observation.peak_concurrent} workspace containers were alive at once, above the cap of {ORG_CAP} (runs: {sorted(observation.peak_run_ids)})"
     assert observation.peak_concurrent == ORG_CAP, f"workspace containers only reached {observation.peak_concurrent} of the cap of {ORG_CAP} concurrently\ncreates={observation.creates}\n{diagnostics}"
 
-    # 5. No slot leaks: zero live markers once everything is terminal, and zero
-    #    again after the shipped reconciliation sweep.
-    assert not live_after_terminal, f"a live dispatch marker survived every run becoming terminal: {sorted(str(run_id) for run_id in live_after_terminal)}"
+    # 5. No slot leaks, proven falsifiably. The population is marker-bearing
+    #    rows REGARDLESS of status (the sweep's own scan population) - a
+    #    running-only read is empty by construction once every run is terminal.
+    #    We seed a deliberately-stale marker on a terminal run, then require the
+    #    shipped sweep to scan and clear it, leaving no marker behind.
+    assert stale_marker_run_id in markers_before_sweep, f"the seeded stale marker was not visible on terminal run {stale_marker_run_id}; markers_before_sweep={sorted(str(run_id) for run_id in markers_before_sweep)}"
     assert sweep_result["orgs_failed"] == 0, f"the marker sweep reported failures: {sweep_result}"
-    assert not live_after_sweep, f"a live dispatch marker survived reconcile_runner_dispatch_markers: {sorted(str(run_id) for run_id in live_after_sweep)} (sweep={sweep_result})"
+    assert sweep_result["scanned"] >= 1, f"the marker sweep scanned no rows, so the cleanup was never exercised: {sweep_result}"
+    assert sweep_result["cleared"] >= 1, f"the marker sweep cleared no rows despite a seeded stale terminal marker: {sweep_result}"
+    assert not markers_after_sweep, f"a dispatch marker survived reconcile_runner_dispatch_markers: {sorted(str(run_id) for run_id in markers_after_sweep)} (markers_after_terminal={sorted(str(run_id) for run_id in markers_after_terminal)}, sweep={sweep_result})"
 
     # 6. Both worker processes did real work: two distinct identities, each
     #    stamped on at least one run's job, and both among the workers that
@@ -405,7 +499,7 @@ async def test_two_runners_enforce_the_org_cap_and_release_every_slot(
     job_worker_ids = {snapshot.worker_id for snapshot in snapshots.values() if snapshot.worker_id}
     assert len(snapshots) == RUN_COUNT, f"expected {RUN_COUNT} job payloads, read {len(snapshots)}"
     assert len(job_worker_ids) == 2, f"expected two distinct worker identities to consume jobs, saw {sorted(job_worker_ids)}\nregistered={sorted(final_registered)}\n{worker_logs}"
-    assert job_worker_ids <= set(final_registered), f"a job was processed by an identity that never registered on this queue: {sorted(job_worker_ids - set(final_registered))}"
+    assert set(final_registered) == job_worker_ids, f"the registered-worker set is not exactly the two identities that consumed jobs: job={sorted(job_worker_ids)} registered={sorted(final_registered)} (control excluded)"
     unattributed = [str(rid) for rid, snapshot in snapshots.items() if not snapshot.worker_id]
     assert not unattributed, f"a run's job carries no worker attribution: {unattributed}\n{worker_logs}"
     assert all((snapshot.attempts or 0) >= 1 for snapshot in snapshots.values()), f"a job payload reports zero attempts: {[(str(rid), snapshot.attempts) for rid, snapshot in snapshots.items()]}"

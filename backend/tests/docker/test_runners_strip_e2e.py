@@ -36,7 +36,6 @@ import uuid
 from collections.abc import AsyncGenerator, Generator
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 import aiodocker
 import pytest
@@ -54,6 +53,7 @@ from testcontainers.community.postgres import PostgresContainer
 from farna.core.bundled_runner.health_probe import run_runner_health_probe
 from farna.core.runtime_provider import WorkspaceSpec
 from farna.core.runtime_provider.docker import DockerRuntimeProvider
+from tests.docker._backend_stack import asyncpg_url, migrate_database
 
 pytestmark = [pytest.mark.docker]
 
@@ -148,38 +148,26 @@ def db_url(
     postgres_container: PostgresContainer,
     session_monkeypatch: pytest.MonkeyPatch,
 ) -> str:
-    url = postgres_container.get_connection_url()
-    url = url.replace("postgresql://", "postgresql+asyncpg://", 1).replace("psycopg2", "asyncpg")
+    url = asyncpg_url(postgres_container.get_connection_url())
     session_monkeypatch.setenv("DATABASE_URL", url)
     return url
 
 
 @pytest.fixture(scope="module")
 def migrated_db_url(db_url: str) -> str:
-    from alembic import command
-    from alembic.config import Config
+    """Migrate through the SHARED stack helper, then seed the RLS app role.
 
-    config = Config(_BACKEND_ROOT / "alembic.ini")
-    config.set_main_option("sqlalchemy.url", db_url)
-    config.set_main_option("script_location", str(_BACKEND_ROOT / "src" / "farna" / "db" / "migrations"))
-    config.config_file_name = None
+    The deployment-role + Alembic bootstrap is ``tests.docker._backend_stack``'s
+    job (shared with the two-worker capacity proof so the two copies cannot
+    drift). Only the strip-specific RLS app role (``modulo_runners_e2e_app``) and
+    its grants live here - that is what makes the HTTP strip read under RLS the
+    way the ``farna_control_app`` production role does.
+    """
 
     async def _migrate() -> None:
-        eng = create_async_engine(db_url)
+        await migrate_database(db_url, backend_root=_BACKEND_ROOT, precreate_alembic_version=True)
+        eng = create_async_engine(db_url, poolclass=NullPool)
         try:
-            async with eng.connect() as conn:
-                await conn.execute(
-                    text("CREATE TABLE IF NOT EXISTS alembic_version (version_num VARCHAR(255) NOT NULL PRIMARY KEY)"),
-                )
-                await conn.execute(text('DROP ROLE IF EXISTS "farna_control_migrate"'))
-                await conn.execute(text('DROP ROLE IF EXISTS "farna_control_breakglass"'))
-                await conn.execute(text('DROP ROLE IF EXISTS "farna_control_app"'))
-                await conn.execute(text("CREATE ROLE farna_control_migrate NOSUPERUSER NOLOGIN BYPASSRLS"))
-                await conn.execute(text("CREATE ROLE farna_control_breakglass LOGIN BYPASSRLS PASSWORD 'bgpass'"))
-                await conn.execute(text("CREATE ROLE farna_control_app NOSUPERUSER NOBYPASSRLS LOGIN PASSWORD 'apppass'"))
-                await conn.commit()
-            with patch.dict(os.environ, {"DATABASE_ADMIN_URL": db_url, "DATABASE_URL": db_url}):
-                command.upgrade(config, "heads")
             async with eng.connect() as conn:
                 await conn.execute(text(f'DROP ROLE IF EXISTS "{_APP_ROLE}"'))
                 await conn.execute(text(f'CREATE ROLE "{_APP_ROLE}" NOSUPERUSER NOBYPASSRLS NOLOGIN'))

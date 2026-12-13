@@ -429,10 +429,11 @@ rather than containers.
   - two DISTINCT worker identities consumed the jobs (both registered in
     `saq:runs:stats` and both stamped on job payloads).
 
-  It runs in the reusable Runner CI harness workflow as the opt-in
-  `two-worker-capacity` job: on the weekly backstop schedule, and on a change to
-  the runner surface that harness already watches. It is not part of the per-PR
-  merge train, because it is minutes of real Docker work.
+  It runs in the reusable Runner CI harness workflow as the `two-worker-capacity`
+  job: on the weekly backstop schedule, and whenever a change touches the proof's
+  own inputs (`test_two_runners_capacity_e2e.py`, `_two_worker_harness.py` or the
+  shared `_backend_stack.py`). It is not run on an ordinary runner-surface PR,
+  because it is minutes of real Docker work.
 - The capacity gate admits at most `sandbox_concurrency_limit` concurrent
   sandbox dispatches even when independent database sessions race it, with
   per-org isolation (`backend/tests/integration/test_runner_capacity_gate.py`).
