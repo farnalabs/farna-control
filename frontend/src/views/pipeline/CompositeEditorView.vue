@@ -209,7 +209,7 @@ type CompositePortWire = {
   required?: boolean
   default_value?: unknown
   multiline?: boolean
-  options?: ParameterPort['options']
+  options: ParameterPort['options']
 }
 
 const compositeName = ref('')
