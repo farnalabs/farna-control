@@ -484,10 +484,13 @@ migration:
   # PGOPTIONS (-c lock_timeout / -c statement_timeout). lock_timeout bounds a
   # statement's wait for a competing lock (so a wedged lock holder surfaces as a
   # fast, legible failure instead of a Job that hangs the rollout);
-  # statement_timeout bounds a runaway statement. Both are generous enough for a
-  # real migration; tighten them if your migrations are small and fast.
+  # statement_timeout bounds a runaway statement. statement_timeout MUST stay
+  # below activeDeadlineSeconds (below), otherwise Kubernetes kills the Job
+  # before Postgres can fail the statement with a legible timeout error - the
+  # guarantee would never fire. Both are generous enough for a real migration;
+  # tighten them if your migrations are small and fast.
   lockTimeoutSeconds: 60
-  statementTimeoutSeconds: 3600
+  statementTimeoutSeconds: 1500
   # Retries a transient connection failure at Job start without looping into a
   # half-applied schema (each migration revision is transactional).
   backoffLimit: 2

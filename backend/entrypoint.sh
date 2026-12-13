@@ -28,8 +28,8 @@ case "${FARNA_CONTROL_SKIP_BOOT_MIGRATION:-}" in
     SKIP_MIGRATION=1
     ;;
   *)
-    # Unset or any other value: this pod keeps the boot migration (the default).
-    ;;
+    # Unset/anything else: this pod keeps ownership and migrates on boot.
+    : ;;
 esac
 
 # FAR-2911: a container install must be able to sign one run's evidence pack

@@ -39,7 +39,6 @@ __all__ = [
     "AlignmentCheckError",
     "AlignmentResult",
     "DatabaseAheadError",
-    "alignment_state",
     "app_version",
     "check_alignment",
     "database_url_from_env",
@@ -248,18 +247,6 @@ def _evaluate(database_url: str | None) -> tuple[str, str | None]:
     return STATE_AHEAD, format_refusal(result)
 
 
-def alignment_state(database_url: str | None) -> str:
-    """The migration-owner verdict: :data:`STATE_AHEAD` or :data:`STATE_OK`.
-
-    Never raises.  A missing URL or an unreadable database is :data:`STATE_OK`
-    (fail open, ADR 072 Decision 6): the caller proceeds and the migration
-    runner reports the real fault with its own error, exactly as the default
-    :func:`main` contract does.  This is what an entrypoint uses to decide
-    whether to skip its own migration (ADR 072 Decision 3).
-    """
-    return _evaluate(database_url)[0]
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     """Entrypoint for ``python -m farna.db.alignment``.
 
@@ -271,8 +258,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     or :data:`STATE_OK`) on stdout, the loud human reason on stderr, and always
     a 0 return - the caller owns the migration decision.  The default (no flag)
     keeps the refusal for every caller that does not branch on the verdict.
+
+    ``__main__`` calls ``main()`` with no argument, so ``argv`` is ``None`` and
+    the real command line (``python -m farna.db.alignment --report``) must be
+    read from ``sys.argv``.  Defaulting to an empty list here silently ignored
+    ``--report`` and made the report-mode entrypoints crash-loop on an ahead
+    database (FAR-3132).
     """
-    args = list(argv) if argv is not None else []
+    args = list(sys.argv[1:] if argv is None else argv)
     report = "--report" in args
     database_url = database_url_from_env()
     if report:

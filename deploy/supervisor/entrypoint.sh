@@ -48,8 +48,8 @@ case "${FARNA_CONTROL_SKIP_BOOT_MIGRATION:-}" in
     SKIP_MIGRATION=1
     ;;
   *)
-    # Unset or any other value: this container keeps the boot migration (the default).
-    ;;
+    # Unset/anything else: this container keeps ownership and migrates on boot.
+    : ;;
 esac
 
 if [ "$SKIP_MIGRATION" -eq 0 ]; then

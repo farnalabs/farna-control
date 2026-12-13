@@ -21,8 +21,16 @@
   The Job's DB URLs are read from the Secret when it exists (the upgrade path)
   and rendered directly from the chart's values/helpers on a fresh install,
   because a pre-install hook runs before the release's Secret resource is
-  created. This is the only way the pre-install Job can reach the database
-  without deleting and recreating the Secret on every upgrade.
+  created. `hook-succeeded` deletes the Job as soon as it completes, so that
+  fresh-install plaintext Job spec never lingers in the namespace for a reader
+  who can `get jobs` but not `get secrets`; on every upgrade the URLs come from
+  `secretKeyRef` and never appear in the Job spec at all.
+
+  The command mirrors the pod entrypoint's FAR-3132 guarantee: with a database
+  AHEAD of this image (rolling back to an older release), it SKIPS `alembic
+  upgrade heads` and exits 0 so the pre-upgrade hook succeeds and the older pods
+  serve the newer schema, instead of aborting the hook with "Can't locate
+  revision identified by <N>".
 */}}
 {{- $fullname := include "farna-control.fullname" . }}
 {{- $namespace := include "farna-control.namespace" . }}
@@ -39,7 +47,7 @@ metadata:
   annotations:
     "helm.sh/hook": pre-install,pre-upgrade
     "helm.sh/hook-weight": "-10"
-    "helm.sh/hook-delete-policy": before-hook-creation
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 spec:
   backoffLimit: {{ .Values.migration.backoffLimit }}
   activeDeadlineSeconds: {{ .Values.migration.activeDeadlineSeconds }}
@@ -93,6 +101,16 @@ spec:
               fi
               echo "=== Migration Job: bootstrap roles (idempotent) ==="
               python -m farna.db.bootstrap_role
+              # FAR-3132 / ADR 072 Decision 3: skip the migration when the
+              # database is AHEAD of this image (rolling back to an older
+              # release). A pre-upgrade hook that fails would abort the release;
+              # report mode prints a verdict token and never exits 78.
+              ALIGNMENT_STATE="$(python -m farna.db.alignment --report)" || ALIGNMENT_STATE="ok"
+              if [ "$ALIGNMENT_STATE" = "ahead" ]; then
+                echo "SKIP MIGRATION: the database is AHEAD of this image (farna-control ${FARNA_CONTROL_VERSION:-unknown}); this Job does not own the migration and the workloads will serve the existing schema (ADR 072 Decision 3). The reason was logged above." >&2
+                echo "=== Migration Job: skipped (database ahead) ==="
+                exit 0
+              fi
               echo "=== Migration Job: alembic upgrade heads ==="
               alembic upgrade heads
               echo "=== Migration Job: complete ==="

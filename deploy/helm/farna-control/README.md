@@ -368,7 +368,11 @@ the product uses — `python -m farna.db.bootstrap_role` then `alembic upgrade
 heads` — with `SET lock_timeout` and `SET statement_timeout` applied to its
 libpq connections (via `PGOPTIONS`). `alembic upgrade heads` takes the product's
 existing migration advisory lock (`pg_try_advisory_lock(72001, 1)`), so two runs
-can never overlap.
+can never overlap. If the database is **ahead** of the Job's image (a rollback to
+an older release), the Job asks the shared alignment guard in report mode and
+**skips** the migration, exiting 0 so the pre-upgrade hook succeeds and the older
+pods serve the newer schema instead of aborting with "Can't locate revision
+identified by <N>".
 
 When `migration.enabled` is true (the default), every workload is given
 `FARNA_CONTROL_SKIP_BOOT_MIGRATION=1`, so the Job is the **only** Alembic
@@ -382,7 +386,7 @@ ordering a guarantee rather than a hope. A fresh install migrates through the
 | `migration.enabled` | `true` | Render the Job and set the workloads' skip env. `false` = migrate on boot as before (e.g. an external migrator owns the schema). |
 | `migration.image.*` | backend image | The image the Job runs; empty `tag` resolves to the chart `appVersion`. |
 | `migration.lockTimeoutSeconds` | `60` | Per-statement lock wait bound (`-c lock_timeout`). |
-| `migration.statementTimeoutSeconds` | `3600` | Per-statement bound (`-c statement_timeout`). |
+| `migration.statementTimeoutSeconds` | `1500` | Per-statement bound (`-c statement_timeout`). Must stay below `migration.activeDeadlineSeconds` (`1800`) so Postgres fails a runaway statement with a legible timeout before Kubernetes kills the Job. |
 | `migration.backoffLimit` | `2` | Job retries for a transient connection failure at start. |
 
 Costs and limits: a failed migration fails the hook, so the release aborts

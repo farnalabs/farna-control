@@ -7,14 +7,14 @@
 # cluster without the real application images or a live database.
 #
 # The chart ships neither Postgres nor Redis as a production dependency. For the
-# lifecycle test the workloads are replaced by tiny static-image stubs
-# (hashicorp/http-echo, nginx:alpine) whose only job is to bind the right port
-# and answer the readiness probes; the migration Job runs a stub command. This
-# makes the test fast, hermetic and independent of GHCR image availability. It
-# proves Helm's install/upgrade/rollback/drain mechanics and the Job/workload
-# ordering - it does NOT prove a real Alembic migration against Postgres (that
-# is covered by helm template assertions in the same script plus the product's
-# own migration tests).
+# lifecycle test the workloads are replaced by one tiny locally-built stub image
+# (a python:3.12-alpine base running a 200-to-everything server) whose only job is
+# to bind the right port and answer the readiness probes; the migration Job runs
+# a stub command. This makes the test fast, hermetic and independent of GHCR
+# image availability. It proves Helm's install/upgrade/rollback/drain mechanics
+# and the Job/workload ordering - it does NOT prove a real Alembic migration
+# against Postgres (that is covered by helm template assertions in the same
+# script plus the product's own migration tests).
 #
 # Two image tags are used so "upgrade" is a real image change: the script
 # retags the tiny stub image v1 -> v2 locally and loads both into the node,
@@ -47,9 +47,7 @@ redis:
 postgres:
   host: "postgres"
   port: 5432
-  database: modulo
   username: farna_control_app
-  adminUsername: modulo
   systemUsername: farna_control_system
   password: "lifecycle-test-not-a-real-password"
 
