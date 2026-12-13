@@ -246,3 +246,16 @@ def test_graph_validator_comment_ids_are_all_baselined():
     baselined = {ticket for relpath, ticket in mod._load_baseline(mod.BASELINE_PATH) if relpath == rel}
     found = {occurrence.ticket for occurrence in mod.scan_file(path)}
     assert found <= baselined, f"bracketed ticket id(s) outside the baseline in {rel}: {sorted(found - baselined)}"
+
+
+# Proving test for the repo-wide de-bracketing sweeps: the whole-tree guard.
+def test_repository_tree_has_no_new_bracketed_ticket_ids(capsys):
+    """The real repo tree carries no bracketed ticket id outside the baseline.
+
+    Runs the checker's own ``main`` against the REAL tree (no re-pointed roots)
+    and requires a clean result. A bracketed ticket id reintroduced into any
+    production comment or docstring becomes a pair the shrink-only baseline does
+    not hold, so this fails.
+    """
+    assert mod.main([]) == 0
+    assert "clean" in capsys.readouterr().err
