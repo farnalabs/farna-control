@@ -77,6 +77,23 @@ if ! grep -q "VALKEY_VERSION \"${VERSION}\"" "$source_dir/repo/src/version.h"; t
     exit 1
 fi
 
+# MSYS2 portability (FAR-2323): src/fmacros.h defines _GNU_SOURCE only under
+# __linux__. debug.c uses Dl_info and dladdr unconditionally, and MSYS2's
+# <dlfcn.h> - like glibc - keeps them behind __GNU_VISIBLE, i.e. visible only
+# when _GNU_SOURCE is defined. Without it the pinned source does not compile
+# ("unknown type name 'Dl_info'" and "implicit declaration of function
+# 'dladdr'"). Extend the guard to the MSYS2 POSIX toolchain (_GNU_SOURCE is
+# what the Linux build defines via the same block); nothing else about the
+# pinned source changes. Fail closed if the pinned fmacros.h layout has moved.
+if ! sed -i 's/^#if defined(__linux__)$/#if defined(__linux__) || defined(__MSYS__) || defined(__CYGWIN__)/' "$source_dir/repo/src/fmacros.h"; then
+    echo "build-valkey: failed to apply the MSYS2 _GNU_SOURCE portability patch" >&2
+    exit 1
+fi
+if ! grep -q "defined(__MSYS__)" "$source_dir/repo/src/fmacros.h"; then
+    echo "build-valkey: MSYS2 _GNU_SOURCE portability patch did not apply; the pinned fmacros.h layout has changed" >&2
+    exit 1
+fi
+
 echo "build-valkey: building with $(gcc --version | head -n 1)"
 # MALLOC=libc skips jemalloc (which does not build under MSYS2); TLS is off so no
 # OpenSSL headers are needed. This is the standard upstream build, just with the
