@@ -116,7 +116,7 @@ class TestScimDatabaseErrors:
         url = url_template.format(id=entity_id) if entity_id else url_template
 
         with (
-            patch(mock_target, side_effect=side_effect),
+            patch(mock_target, side_effect=side_effect, new_callable=AsyncMock),
             patch("farna.api.routes.scim.set_rls_org"),
             patch("farna.api.routes.scim.assert_not_last_admin", new_callable=AsyncMock),
             patch(

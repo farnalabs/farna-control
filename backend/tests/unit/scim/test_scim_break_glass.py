@@ -120,7 +120,7 @@ class TestBreakGlassMutationsAreRefused:
         client = scim_client()
         with (
             patch("farna.api.routes.scim.scim_create_user", new=AsyncMock()) as create,
-            patch("farna.api.routes.scim.get_account_by_email", return_value=_BREAK_GLASS),
+            patch("farna.api.routes.scim.get_account_by_email", new=AsyncMock(return_value=_BREAK_GLASS)),
             patch("farna.api.routes.scim.set_rls_org"),
         ):
             resp = client.post("/scim/v2/Users", json=USER_CREATE_BODY, headers=AUTH_HEADERS)

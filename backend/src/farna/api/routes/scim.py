@@ -772,7 +772,7 @@ def _apply_user_replace_op(account: Account, op: ScimPatchOperation) -> bool:
     return deactivate_requested
 
 
-def _apply_user_remove_op(account: Account, op: ScimPatchOperation) -> bool:
+def _apply_user_remove_op(account: Account, op: ScimPatchOperation) -> bool:  # NOSONAR S1172 - uniform op-dispatch signature with the add/replace arms; this arm never mutates the account
     """Apply a ``remove`` PATCH operation to a user; True when deactivation requested.
 
     FAR-3229: the request only reports deactivation — no ``accounts.active``

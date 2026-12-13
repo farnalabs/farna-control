@@ -208,7 +208,7 @@ class TestInputValidation:
     def test_create_user_invalid_schemas_returns_422(self, client: TestClient) -> None:
         body = {**USER_CREATE_BODY, "schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"]}
         with (
-            patch("farna.api.routes.scim.get_account_by_email", return_value=None),
+            patch("farna.api.routes.scim.get_account_by_email", new_callable=AsyncMock, return_value=None),
             patch("farna.api.routes.scim.set_rls_org"),
             patch(
                 "farna.api.routes.scim.scim_create_user",
@@ -693,10 +693,12 @@ class TestCrudCreate:
         # test_scim_deactivate_and_recreate_reversible).
         mock_membership = MagicMock()
         mock_membership.deactivated_at = None
+        patch_kwargs = {"new_callable": AsyncMock} if "get_account_by_email" in mock_duplicate_target else {}
         with (
-            patch(mock_duplicate_target, return_value=duplicate_return),
+            patch(mock_duplicate_target, return_value=duplicate_return, **patch_kwargs),
             patch(
                 "farna.api.routes.scim.get_membership_by_account_and_org",
+                new_callable=AsyncMock,
                 return_value=mock_membership,
             ),
             patch("farna.api.routes.scim.set_rls_org"),
@@ -771,7 +773,7 @@ class TestCreateUser:
         with (
             patch("farna.api.routes.scim.scim_create_user", return_value=_MOCK_USER),
             patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
-            patch("farna.api.routes.scim.get_account_by_email", return_value=None),
+            patch("farna.api.routes.scim.get_account_by_email", new_callable=AsyncMock, return_value=None),
             patch("farna.api.routes.scim.set_rls_org"),
         ):
             resp = client.post(
@@ -801,7 +803,7 @@ class TestCreateUser:
         body = {**USER_CREATE_BODY, "active": False}
         with (
             patch("farna.api.routes.scim.scim_create_user", return_value=make_user(active=True)),
-            patch("farna.api.routes.scim.get_account_by_email", return_value=None),
+            patch("farna.api.routes.scim.get_account_by_email", new_callable=AsyncMock, return_value=None),
             patch("farna.api.routes.scim.set_rls_org"),
         ):
             resp = client.post("/scim/v2/Users", json=body, headers=AUTH_HEADERS)
@@ -994,7 +996,7 @@ class TestNoScimRouteSetsOrgRole:
 
     def test_create_user_org_role_field_is_ignored(self, client: TestClient) -> None:
         with (
-            patch("farna.api.routes.scim.get_account_by_email", return_value=None),
+            patch("farna.api.routes.scim.get_account_by_email", new_callable=AsyncMock, return_value=None),
             patch("farna.api.routes.scim.set_rls_org"),
             patch("farna.api.routes.scim.scim_create_user", return_value=_MOCK_USER) as create_mock,
         ):

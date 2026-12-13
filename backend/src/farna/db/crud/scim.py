@@ -207,7 +207,7 @@ async def scim_update_user(
     org_id: uuid.UUID,
     email: str | None = None,
     display_name: str | None = None,
-    active: bool | None = None,
+    active: bool | None = None,  # NOSONAR S1172 - retained call-site seam; activation is membership-scoped, never written here
     org_role: str | None = None,
 ) -> Account:
     """Apply a SCIM user PUT to account identity fields.
