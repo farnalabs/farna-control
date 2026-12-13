@@ -504,7 +504,7 @@ stack is up:
   to the compose env file you created in step 1, **before** step 2. The boot
   seeder creates the account and the setup screen does not appear. The first
   seeded human is org admin and system admin; only when a human already exists
-  does the legacy rule apply (literal `admin` / `admin@modulo.run` gets the admin
+  does the legacy rule apply (literal `admin` / `admin@farna.dev` gets the admin
   role, any other address is a `runner`). Plaintext is bcrypt-hashed at seed
   time.
 - **Create it after the stack is up.** From the `farna-control` container:

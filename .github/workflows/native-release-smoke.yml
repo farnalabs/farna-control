@@ -302,7 +302,7 @@ jobs:
           if [ -z "${ADMIN_PASSWORD}" ]; then
             echo "::error::precondition missing: SMOKE_ADMIN_PASSWORD secret is not set - refusing to run a partially-faked smoke"; exit 1
           fi
-          farna-control users add admin@modulo.run --admin --password "${ADMIN_PASSWORD}"
+          farna-control users add admin@farna.dev --admin --password "${ADMIN_PASSWORD}"
 
       - name: Endpoint smoke (health, SPA, authenticated API, MCP initialize, WS handshake)
         env:
@@ -313,7 +313,7 @@ jobs:
           # Every request prints its own labelled status line, so a failure names
           # the request that failed instead of an unlabelled `curl: (22)`.
           status() { curl -s -o /dev/null -w '%{http_code}' "$@" || echo "curl_failed"; }
-          login_body="{\"email\":\"admin@modulo.run\",\"password\":\"${ADMIN_PASSWORD}\"}"
+          login_body="{\"email\":\"admin@farna.dev\",\"password\":\"${ADMIN_PASSWORD}\"}"
           mcp_payload='{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "0"}}}'
 
           healthz="$(status --retry 30 --retry-connrefused --retry-max-time 60 "${BASE}/healthz")"  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
@@ -599,7 +599,7 @@ jobs:
             farna-control status || true
             echo "::error::components not running after the upgrade: ${down}"; exit 1
           fi
-          farna-control users list --data-dir "${DATA_DIR}" | grep -q 'admin@modulo.run' \
+          farna-control users list --data-dir "${DATA_DIR}" | grep -q 'admin@farna.dev' \
             || { echo "::error::the seeded admin did not survive the upgrade"; exit 1; }
           farna-control stop \
             || { echo "::error::could not stop the launcher at the end of the in-place upgrade step"; exit 1; }
@@ -930,7 +930,7 @@ jobs:
           if [ -z "${ADMIN_PASSWORD}" ]; then
             echo "::error::precondition missing: SMOKE_ADMIN_PASSWORD secret is not set - refusing to run a partially-faked smoke"; exit 1
           fi
-          farna-control users add admin@modulo.run --admin --password "${ADMIN_PASSWORD}" \
+          farna-control users add admin@farna.dev --admin --password "${ADMIN_PASSWORD}" \
             || { echo "::error::could not seed the canary admin user (farna-control users add)"; exit 1; }
 
       - name: Endpoint smoke (health, SPA, authenticated API, MCP initialize, WS handshake)
@@ -943,7 +943,7 @@ jobs:
           # Every request prints its own labelled status line, so a failure names
           # the request that failed instead of an unlabelled `curl: (22)`.
           status() { curl -s -o /dev/null -w '%{http_code}' "$@" || echo "curl_failed"; }
-          login_body="{\"email\":\"admin@modulo.run\",\"password\":\"${ADMIN_PASSWORD}\"}"
+          login_body="{\"email\":\"admin@farna.dev\",\"password\":\"${ADMIN_PASSWORD}\"}"
           mcp_payload='{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "0"}}}'
 
           healthz="$(status --retry 30 --retry-connrefused --retry-max-time 60 "${BASE}/healthz")"  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
@@ -1266,7 +1266,7 @@ jobs:
             farna-control status || true
             echo "::error::components not running after the upgrade: ${down}"; exit 1
           fi
-          farna-control users list --data-dir "${DATA_DIR}" | grep -q 'admin@modulo.run' \
+          farna-control users list --data-dir "${DATA_DIR}" | grep -q 'admin@farna.dev' \
             || { echo "::error::the seeded admin did not survive the upgrade"; exit 1; }
           farna-control stop \
             || { echo "::error::could not stop the launcher at the end of the in-place upgrade step"; exit 1; }
@@ -1390,7 +1390,7 @@ jobs:
           echo "N-1 upgrade leg: installed predecessor ${N_MINUS_1} (${prev_ver}); upgrading it to the target ${TAG} (${target_ver})"
           farna-control start --detach \
             || { echo "::error::the N-1 launcher did not start (farna-control start --detach)"; exit 1; }
-          farna-control users add n1-seed@modulo.run --admin --password "${ADMIN_PASSWORD}" \
+          farna-control users add n1-seed@farna.dev --admin --password "${ADMIN_PASSWORD}" \
             || { echo "::error::could not seed the N-1 admin user (farna-control users add)"; exit 1; }
           n1_data_dir="$(farna-control status --json | jq -r '.data_dir // empty')"
           if [ -z "${n1_data_dir}" ]; then
@@ -1447,7 +1447,7 @@ jobs:
           if [ "${upgraded_data_dir}" != "${n1_data_dir}" ]; then
             echo "::error::the upgraded release moved to another data dir (${upgraded_data_dir:-none}, was ${n1_data_dir})"; exit 1
           fi
-          farna-control users list --data-dir "${n1_data_dir}" | grep -q 'n1-seed@modulo.run' \
+          farna-control users list --data-dir "${n1_data_dir}" | grep -q 'n1-seed@farna.dev' \
             || { echo "::error::seeded N-1 data did not survive the upgrade"; exit 1; }
           farna-control stop \
             || { echo "::error::could not stop the upgraded launcher at the end of the N-1 leg"; exit 1; }

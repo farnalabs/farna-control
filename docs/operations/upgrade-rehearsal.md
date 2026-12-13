@@ -92,9 +92,9 @@ schema.
 - The host should not be a shared production box: this binds a non-default port
   and creates a disposable compose project. Never point it at `control.farna.dev`.
 - An env file (the bundle's `.env`) that additionally contains:
-  - `FARNA_CONTROL_USERS=admin@modulo.run:<password>` - the rehearsal logs in as
+  - `FARNA_CONTROL_USERS=admin@farna.dev:<password>` - the rehearsal logs in as
     this principal. The boot seeder grants the `admin` org role only to `admin`
-    or `admin@modulo.run` (`backend/src/farna/db/seed.py`), and the rehearsal's
+    or `admin@farna.dev` (`backend/src/farna/db/seed.py`), and the rehearsal's
     writes need it.
   - `FARNA_CONTROL_BREAK_GLASS_SECRET`, `FARNA_CONTROL_BREAK_GLASS_STANDBY_SECRET`
     and `FARNA_CONTROL_BREAK_GLASS_DATABASE_URL` - so the `break_glass`
@@ -166,7 +166,7 @@ python3 "$REPO_ROOT/scripts/render_validation_compose.py" \
 # 4. Add the rehearsal login and break-glass config (append to the bundle .env).
 DBPW=$(grep '^FARNA_CONTROL_DB_PASSWORD=' "$WORK/to/.env" | cut -d= -f2-)
 cat >> "$WORK/to/.env" <<EOF
-FARNA_CONTROL_USERS=admin@modulo.run:Rehearsal-$(openssl rand -hex 8)
+FARNA_CONTROL_USERS=admin@farna.dev:Rehearsal-$(openssl rand -hex 8)
 FARNA_CONTROL_BREAK_GLASS_SECRET=$(openssl rand -hex 20)
 FARNA_CONTROL_BREAK_GLASS_STANDBY_SECRET=$(openssl rand -hex 20)
 FARNA_CONTROL_BREAK_GLASS_DATABASE_URL=postgresql+asyncpg://farna_control_breakglass:${DBPW}@postgres:5432/farna_control
