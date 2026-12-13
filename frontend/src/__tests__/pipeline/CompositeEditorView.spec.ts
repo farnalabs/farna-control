@@ -648,3 +648,29 @@ describe('CompositeEditorView', () => {
     wrapper.unmount()
   })
 })
+
+describe('CompositeEditorView — defensive payload edges', () => {
+  it('starts with empty ports and no name when the template payload is absent', async () => {
+    // The template GET resolves with no data (an empty/failed envelope still
+    // resolves rather than rejecting). The editor must not crash: it falls back
+    // to an empty port list and blank name, and still renders the canvas from
+    // the editor payload.
+    getMock.mockImplementation((url: string) => {
+      if (url === '/api/v1/composite-templates/{template_id}') {
+        return Promise.resolve({ data: null, error: undefined })
+      }
+      if (url === '/api/v1/composite-templates/{template_id}/editor') {
+        return Promise.resolve({ data: editorPayload(), error: undefined })
+      }
+      return Promise.resolve({ data: null, error: undefined })
+    })
+    const wrapper = mountView()
+    await flush()
+    const vm = wrapper.vm as unknown as { ports: unknown[]; compositeName: string; flowNodes: unknown[] }
+    expect(vm.ports).toEqual([])
+    expect(vm.compositeName).toBe('')
+    expect(wrapper.find('.vue-flow-stub').exists()).toBe(true)
+    expect(vm.flowNodes).toHaveLength(2)
+    wrapper.unmount()
+  })
+})

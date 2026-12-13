@@ -389,6 +389,7 @@ import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useDataFetch } from '../composables/useDataFetch'
 import { api } from '../lib/api/client'
+import type { components } from '../lib/api/schema'
 import PageHeader from '../components/shared/PageHeader.vue'
 import FilterBar from '../components/shared/FilterBar.vue'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
@@ -490,14 +491,14 @@ const { loading, error, data: gates, fetched, load: loadGates } = useDataFetch<G
     if (res.error || !res.data || res.response?.ok === false) {
       return { error: res.error ?? { detail: 'Failed to load HITL gates' } }
     }
-    const payload = (res.data as any) || {}
+    const payload = res.data as { total?: number; items?: components['schemas']['ReviewResponse'][] }
     totalGates.value = payload.total ?? 0
-    return { data: ((payload.items || []) as any[]).map((g) => ({
+    return { data: ((payload.items ?? []).map((g) => ({
       ...g,
       run_id: String(g.run_id),
       pipeline_id: String(g.pipeline_id),
       claimed_by: g.claimed_by ? String(g.claimed_by) : null,
-    })) }
+    })) as GateItem[]) }
   },
   // silentRefetch (FAR-691): the 30s auto-refresh and the filter/date/page
   // refetches must not flip `loading` — the list branch stays mounted, so an
@@ -510,7 +511,7 @@ const { load: loadPipelines, data: pipelines } = useDataFetch<PipelineItem[]>(
   async () => {
     const res = await api.GET('/api/v1/pipelines')
     if (res.error) return { error: res.error }
-    return { data: (res.data as any)?.items || [] }
+    return { data: (res.data as { items?: PipelineItem[] } | undefined)?.items || [] }
   },
   { immediate: false, initialValue: [] as PipelineItem[] }
 )

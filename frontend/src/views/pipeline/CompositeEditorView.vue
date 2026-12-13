@@ -148,10 +148,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, shallowRef, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { VueFlow } from '@vue-flow/core'
+import type { Node as FlowNode, Edge as FlowEdge } from '@vue-flow/core'
 import { Background } from '@vue-flow/background'
 import '@vue-flow/core/dist/style.css'
 import '@vue-flow/core/dist/theme-default.css'
@@ -184,11 +185,41 @@ const compositeId = route.params.id as string
 const { isOperator } = useCurrentUser()
 const canManage = isOperator
 
+// Backend shapes carried through the editor adapter. Declared as `type` (not
+// `interface`) so they carry an implicit index signature and stay assignable to
+// the `Record<string, unknown>` node list the PortDefinitionPanel consumes.
+type CompositeBackendNode = {
+  id: string
+  node_type: string
+  label?: string | null
+  position?: { x: number; y: number }
+}
+type CompositeBackendEdge = {
+  id?: string
+  source_node_id: string
+  target_node_id: string
+  edge_type?: string
+}
+type CompositePortWire = {
+  id: string
+  name: string
+  label: string
+  description?: string | null
+  type?: ParameterPort['type']
+  required?: boolean
+  default_value?: unknown
+  multiline?: boolean
+  options: ParameterPort['options']
+}
+
 const compositeName = ref('')
-const flowNodes = ref<any[]>([])
-const flowEdges = ref<any[]>([])
-const rawNodes = ref<any[]>([])
-const rawEdges = ref<any[]>([])
+// shallowRef: VueFlow nodes/edges are a recursive type; a deep `ref` makes Vue's
+// UnwrapRef blow up ("type instantiation excessively deep"). The arrays are
+// replaced wholesale on load, so shallow reactivity is sufficient.
+const flowNodes = shallowRef<FlowNode[]>([])
+const flowEdges = shallowRef<FlowEdge[]>([])
+const rawNodes = ref<Record<string, unknown>[]>([])
+const rawEdges = ref<Record<string, unknown>[]>([])
 const ports = ref<ParameterPort[]>([])
 const showPortPanel = ref(true)
 const showSaveAsComposite = ref(false)
@@ -210,7 +241,7 @@ function closeSaveAsDialog(): void {
 
 const nodeTypes = { agent: 'agent', manual: 'manual', composite: 'composite', dispatch: 'dispatch' }
 
-const flowNodeIds = computed(() => flowNodes.value.map((n: any) => n.id))
+const flowNodeIds = computed(() => flowNodes.value.map((n) => n.id))
 
 function resolveNodeType(nodeType: string): string {
   if (nodeType === 'manual') return 'manual'
@@ -221,7 +252,7 @@ function resolveNodeType(nodeType: string): string {
   return 'agent'
 }
 
-function convertBackendNode(n: any): any {
+function convertBackendNode(n: CompositeBackendNode): FlowNode {
   const nodeType = resolveNodeType(n.node_type)
   return {
     id: n.id,
@@ -231,7 +262,7 @@ function convertBackendNode(n: any): any {
   }
 }
 
-function convertBackendEdge(e: any, i: number): any {
+function convertBackendEdge(e: CompositeBackendEdge, i: number): FlowEdge {
   return {
     id: e.id || `edge-${i}`,
     source: e.source_node_id,
@@ -254,11 +285,11 @@ const { loading, error: pageError, load: retry } = useDataFetch(
     const templateData = templateResp?.data ?? null
     const editorData = editorResp?.data ?? null
 
-    const template = templateData as any
-    const editor = editorData as any
+    const template = templateData
+    const editor = editorData
 
     compositeName.value = template?.name ?? ''
-    ports.value = (template?.parameter_ports_json ?? []).map((p: any) => ({
+    ports.value = ((template?.parameter_ports_json ?? []) as CompositePortWire[]).map((p) => ({
       id: p.id,
       name: p.name,
       label: p.label,
@@ -271,11 +302,11 @@ const { loading, error: pageError, load: retry } = useDataFetch(
       default_value: p.default_value,
       multiline: p.multiline || false,
       options: p.options ?? null,
-    }))
+    })) as ParameterPort[]
     rawNodes.value = editor?.nodes ?? []
     rawEdges.value = editor?.edges ?? []
-    flowNodes.value = rawNodes.value.map(convertBackendNode)
-    flowEdges.value = rawEdges.value.map(convertBackendEdge)
+    flowNodes.value = (rawNodes.value as CompositeBackendNode[]).map(convertBackendNode)
+    flowEdges.value = (rawEdges.value as CompositeBackendEdge[]).map((edge, i) => convertBackendEdge(edge, i))
 
     // useDataFetch's queryFn returns `result.data`; vue-query rejects an
     // undefined query result ("data is undefined"), so always resolve with a

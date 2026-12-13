@@ -420,6 +420,8 @@ Authorship still verified (the manifest was untouched), but the events file's
 SHA-256 no longer matched the signed file list, the re-derived chain disagreed
 with the signed summary, and the verifier exited `1`.
 
+Verification of the two implementations is itself tested. `backend/tests/fixtures/evidence_packs/` holds frozen packs produced by a shipped exporter with an ephemeral keypair: a verified pack, a tampered pack, and a pack whose signed chain does not declare the evidence verified. A golden test runs both the platform verifier and this standalone script against each one and asserts the recorded verdict and exit code. This is what pins backwards compatibility. The parity guard alone cannot catch a format change that breaks an older pack, because the exporter and both verifiers move together, and these fixtures do not.
+
 ## Proving it offline
 
 "Offline" is a claim that has to be observed rather than asserted. It is proven
