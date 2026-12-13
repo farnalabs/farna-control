@@ -27,6 +27,7 @@ TAG_STEP = "Push the bundle tag"
 MANIFEST_NAME = "release-artefacts/RELEASE_MANIFEST.json"
 SIGNATURE_NAME = "release-artefacts/RELEASE_MANIFEST.json.sig"
 SUMS_NAME = "release-artefacts/SHA256SUMS"
+SUMS_SIGNATURE_NAME = "release-artefacts/SHA256SUMS.minisig"
 
 _EXPECTED_TAG_ENV = "bundle-v${{ inputs.version }}"
 
@@ -93,35 +94,42 @@ def test_manifest_and_signature_are_written_last() -> None:
     assets = _array_items(script, "ASSETS")
     manifest_assets = _array_items(script, "MANIFEST_ASSETS")
 
-    assert len(manifest_assets) == 3, f"the manifest trio must stay exactly three assets, got {manifest_assets}"
+    # Four, and in this exact order. FAR-3268 added the detached minisign
+    # signature over SHA256SUMS, which must follow the list it signs (so the
+    # signature is never written before the bytes it covers) and must still
+    # precede the manifest pair, so the manifest and its signature remain the
+    # completeness markers a reader looks for last.
+    assert len(manifest_assets) == 4, f"the manifest quartet must stay exactly four assets, got {manifest_assets}"
 
-    # The split IS the replacement order: the manifest trio never rides in the
+    # The split IS the replacement order: the manifest quartet never rides in the
     # binary/portable group that is uploaded first.
     for name in manifest_assets:
         assert name not in assets, f"{name} must be uploaded after the binary/portable assets, not with them"
 
-    # The trio's own order puts the manifest second-last and the signature last,
-    # so the completeness marker and its signature are the final writes.
+    # The checksum list, its signature, then the manifest second-last and its
+    # signature last, so the completeness marker and its signature are the final
+    # writes.
     assert manifest_assets[0] == SUMS_NAME
-    assert manifest_assets[1] == MANIFEST_NAME
-    assert manifest_assets[2] == SIGNATURE_NAME
+    assert manifest_assets[1] == SUMS_SIGNATURE_NAME
+    assert manifest_assets[2] == MANIFEST_NAME
+    assert manifest_assets[3] == SIGNATURE_NAME
 
     # openapi.json is not a manifest artefact: it belongs to the first group.
     assert "release-artefacts/openapi.json" in assets
 
     # And the recut arm writes the groups in that order: the portable set first,
-    # then a loop over the manifest trio (whose iteration order is the array
+    # then a loop over the manifest quartet (whose iteration order is the array
     # above), so the signature is the final asset write.
     existing, _ = _publication_arms(script)
     logical = _logical_lines(existing)
     uploads = _upload_commands(existing)
     assert "${ASSETS[@]}" in uploads[0], "the portable/binary assets must be replaced first"
 
-    trio_loop = next(line for line in logical if line.startswith("for ") and "${MANIFEST_ASSETS[@]}" in line)
-    trio_loop_index = logical.index(trio_loop)
-    assert trio_loop_index > logical.index(uploads[0]), "the manifest trio must be uploaded after the portable set"
-    loop_var = trio_loop.split()[1]
-    loop_body = logical[trio_loop_index + 1]
+    quartet_loop = next(line for line in logical if line.startswith("for ") and "${MANIFEST_ASSETS[@]}" in line)
+    quartet_loop_index = logical.index(quartet_loop)
+    assert quartet_loop_index > logical.index(uploads[0]), "the manifest quartet must be uploaded after the portable set"
+    loop_var = quartet_loop.split()[1]
+    loop_body = logical[quartet_loop_index + 1]
     assert loop_body.startswith("gh release upload")
     assert f'"${loop_var}"' in loop_body
     assert "--clobber" in loop_body.split()
