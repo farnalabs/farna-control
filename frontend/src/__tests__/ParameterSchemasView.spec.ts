@@ -846,3 +846,102 @@ describe('ParameterSchemasView — tab timer hygiene', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 })
+
+describe('ParameterSchemasView — defensive payload edges', () => {
+  it('opens a schema whose parameters payload is absent with no parameter blocks', async () => {
+    // editSchema reads `(schema.parameters || [])`; a schema that omits the
+    // field must open with zero parameter blocks rather than throwing.
+    const wrapper = await mountWithSchemas([schemaItem({ parameters: undefined })])
+    await wrapper.find('tbody tr').trigger('click')
+    await flush()
+    expect(wrapper.find('[data-testid="paramschema-param-0"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('No parameters')
+  })
+
+  it('treats a missing sets payload as an empty set list', async () => {
+    mockGet((url) => {
+      if (url === '/api/v1/parameter-schemas/{schema_id}/sets') return { data: undefined, error: undefined }
+      if (url === '/api/v1/parameter-schemas') return listPayload()
+      if (url === '/api/v1/schemas') return listPayload()
+      if (url === '/api/v1/model-backends') return { data: { items: [] }, error: undefined }
+      return { data: undefined, error: { detail: 'x' } }
+    })
+    const wrapper = mountView()
+    await flush()
+    await wrapper.find('tbody tr').trigger('click')
+    await flush()
+    await switchTab(wrapper, 'Parameter Sets')
+    expect(wrapper.text()).toContain('No parameter sets')
+  })
+
+  it('falls back to set version 1 when the edited set is no longer in the list', async () => {
+    ;(api.PUT as Mock).mockResolvedValue({ data: setItem({ version: 1 }), error: undefined })
+    const wrapper = await openEditorAtSetsTab()
+    const vm = wrapper.vm as unknown as {
+      editingSet: boolean
+      editingSetId: string | null
+      setForm: { name: string; description?: string; values: Record<string, unknown> }
+      saveSet: () => Promise<void>
+    }
+    vm.editingSet = true
+    vm.editingSetId = 'ghost-set'
+    vm.setForm = { name: 'Ghost', description: '', values: {} }
+    await vm.saveSet()
+    await flush()
+    expect(api.PUT).toHaveBeenCalledTimes(1)
+    const [, opts] = (api.PUT as Mock).mock.calls[0]
+    expect(opts.body.version).toBe(1)
+  })
+
+  it('treats a 2xx validation body with valid:false and no errors as an empty error list', async () => {
+    ;(api.POST as Mock).mockResolvedValue({ data: { valid: false }, error: undefined })
+    const wrapper = await openEditor()
+    await switchTab(wrapper, 'Validate')
+    const validateButtons = wrapper.findAll('button').filter((b) => b.text() === 'Validate')
+    await validateButtons[validateButtons.length - 1].trigger('click')
+    await flush()
+    expect(wrapper.text()).toContain('Validation failed:')
+    expect(wrapper.findAll('li')).toHaveLength(0)
+  })
+
+  it('renders an error entry that has neither field nor message by falling back to the entry itself', async () => {
+    ;(api.POST as Mock).mockResolvedValue({ data: undefined, error: { detail: [{}] } })
+    const wrapper = await openEditor()
+    await switchTab(wrapper, 'Validate')
+    const validateButtons = wrapper.findAll('button').filter((b) => b.text() === 'Validate')
+    await validateButtons[validateButtons.length - 1].trigger('click')
+    await flush()
+    const items = wrapper.findAll('li')
+    expect(items).toHaveLength(1)
+    // Vue renders an object with no field/message as its JSON-ish display.
+    expect(items[0].text()).toBe('{}')
+  })
+
+  it('treats picker payloads that omit items as empty option lists', async () => {
+    mockGet((url) => {
+      if (url === '/api/v1/parameter-schemas') return listPayload()
+      if (url === '/api/v1/model-backends') return { data: {}, error: undefined }
+      if (url === '/api/v1/schemas') return { data: {}, error: undefined }
+      return { data: undefined, error: { detail: 'x' } }
+    })
+    const wrapper = mountView()
+    await flush()
+    const vm = wrapper.vm as unknown as { modelBackends: unknown[]; allSchemas: unknown[] }
+    expect(vm.modelBackends).toHaveLength(0)
+    expect(vm.allSchemas).toHaveLength(0)
+  })
+
+  it('skips the picker assignment when the picker response carries no data envelope', async () => {
+    mockGet((url) => {
+      if (url === '/api/v1/parameter-schemas') return listPayload()
+      if (url === '/api/v1/model-backends') return { data: undefined, error: undefined }
+      if (url === '/api/v1/schemas') return { data: undefined, error: undefined }
+      return { data: undefined, error: { detail: 'x' } }
+    })
+    const wrapper = mountView()
+    await flush()
+    const vm = wrapper.vm as unknown as { modelBackends: unknown[]; allSchemas: unknown[] }
+    expect(vm.modelBackends).toHaveLength(0)
+    expect(vm.allSchemas).toHaveLength(0)
+  })
+})

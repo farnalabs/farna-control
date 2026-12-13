@@ -1022,14 +1022,46 @@ def _redis_child(launcher_state: Any, secrets: Any, bin_dir: Path, data_dir: Pat
     )
 
 
+_MSYS_DRIVE_PATH = re.compile(r"^([A-Za-z]):[\\/](.*)$")
+
+
+def _msys_path(path: str) -> str:
+    """Render a Windows drive path in the MSYS2 POSIX form the Valkey binary reads.
+
+    The bundled ``redis-server`` is an MSYS2 binary (it links ``msys-2.0.dll``),
+    so it resolves a filesystem path from argv - or from the config ``dir``
+    directive - as a POSIX path under the MSYS root. A native Windows path such
+    as ``C:\\Users\\x\\data`` is therefore re-read relative to that root and
+    cannot be opened; the CI PING gate hit exactly this with
+    ``can't open config file '/D:\\...\\valkey.conf'`` on the Windows bundle.
+    ``cygpath``
+    maps a drive path to ``/c/Users/x/data``; do the same here so the native
+    launcher never relies on the MSYS2 runtime's argument conversion. A POSIX
+    path, or one without a drive letter, is returned unchanged.
+    """
+    match = _MSYS_DRIVE_PATH.match(path)
+    if match is None:
+        return path
+    drive, remainder = match.group(1).lower(), match.group(2)
+    converted = remainder.replace("\\", "/")
+    return f"/{drive}/{converted}"
+
+
 def _redis_server_argv(bin_dir: Path, port: int, password: str, data_dir: Path) -> list[str]:
-    """Build the redis-server invocation: config file carries the password."""
+    """Build the redis-server invocation: config file carries the password.
+
+    ``argv[1]`` is rendered in its MSYS2 POSIX form because the bundled
+    ``redis-server`` is an MSYS2 binary: a native Windows path in argv is
+    re-read against the MSYS root and cannot be opened, so the shipped bundle
+    would fail to boot Redis. ``argv[0]`` stays a native path - the
+    OS loader needs the executable as one.
+    """
     from farna.launcher.initdb import _binary
 
     conf_path = _write_redis_conf(data_dir, port, password)
     return [
         _binary(bin_dir, "redis-server"),
-        str(conf_path),
+        _msys_path(str(conf_path)),
     ]
 
 
@@ -1067,7 +1099,7 @@ def _write_redis_conf(data_dir: Path, port: int, password: str) -> Path:
             f"port {port}",
             f"bind {POSTGRES_HOST}",
             f"requirepass {password}",
-            f"dir {_redis_quote(str(redis_dir))}",
+            f"dir {_redis_quote(_msys_path(str(redis_dir)))}",
             'save ""',
             "appendonly no",
             "",
