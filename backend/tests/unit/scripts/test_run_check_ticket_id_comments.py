@@ -9,6 +9,7 @@ appears in a production comment or docstring. These tests drive the real
 
 from __future__ import annotations
 
+import re
 import sys
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
@@ -221,6 +222,34 @@ def test_update_baseline_refuses_unparseable_source(tmp_path, monkeypatch, capsy
 
     assert mod.main(["--update-baseline"]) == 1
     assert "cannot parse" in capsys.readouterr().err
+
+
+def test_repository_tree_has_no_new_bracketed_ticket_ids(capsys):
+    """The real guard, over the real tree, reports no NEW bracketed ticket id.
+
+    End-to-end proof for the pre-commit gate: this runs the same ``main()`` path
+    the hook runs - the real ``backend/src`` and ``frontend/src`` trees against
+    the committed baseline, using the module's real defaults (no monkeypatch, no
+    re-pointed temp tree). If a bracketed ticket id is reintroduced into a
+    production comment or docstring it becomes a NEW ``(file, id)`` pair,
+    ``main`` returns 1, and this test fails.
+
+    The non-vacuous guards matter: an empty scan (wrong root or suffix set)
+    would return 0 without proving anything, so the production file set and the
+    reported occurrence count are asserted non-empty. The scan is the checker's
+    real cost (~1400 files), so ``main`` is invoked exactly once here.
+    """
+    files = mod.iter_scan_files()
+    assert files, "the ticket-id guard found no production source files to scan"
+    assert mod._load_baseline(mod.BASELINE_PATH), "the committed baseline is empty; the ratchet has nothing to compare"
+
+    assert mod.main([]) == 0
+
+    err = capsys.readouterr().err
+    assert "no new bracketed ticket ids" in err
+    occurrence_count = re.search(r"(\d+) occurrence\(s\)", err)
+    assert occurrence_count is not None
+    assert int(occurrence_count.group(1)) > 0
 
 
 def test_parse_baseline_rejects_malformed_entry():
