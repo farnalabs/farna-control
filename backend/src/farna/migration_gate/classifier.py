@@ -1,4 +1,4 @@
-"""Expand-only migration classifier (FAR-3131 core, extracted for FAR-3138).
+"""Expand-only migration classifier: the core extracted for the shipped release preflight.
 
 The classifier imports each migration and runs its ``upgrade()`` against a
 recording stand-in for ``alembic.op``. It reads the structured operation objects

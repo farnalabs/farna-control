@@ -55,7 +55,7 @@ _RAW_OUTPUT_MARKER_PERSIST_TIMEOUT = 5.0
 # (3s — fail-open to provision normally on a hung DB, never block dispatch).
 _IDEMPOTENCY_GATE_READ_TIMEOUT = 3.0
 
-# Credential redaction for retained raw output (FAR-188 QA round 2): sandbox
+# Credential redaction for retained raw output: sandbox
 # commands run with OPENCODE_API_KEY and GITHUB_TOKEN (a PAT) injected, and
 # agent ``git push``/``git clone``/``gh`` output routinely embeds tokenized
 # URLs like ``https://x-access-token:<PAT>@github.com/...``. The stored
