@@ -73,13 +73,7 @@ import {
     type State,
 } from "@antithesishq/bombadil/browser";
 import { isAction } from "@antithesishq/bombadil/actions";
-import {
-    defaultActions,
-    noConsoleErrors,
-    noHttpErrorCodes,
-    noUncaughtExceptions,
-    noUnhandledPromiseRejections,
-} from "@antithesishq/bombadil/browser/defaults";
+import { defaultActions } from "@antithesishq/bombadil/browser/defaults";
 
 // Bombadil's stock browser properties: noHttpErrorCodes,
 // noUncaughtExceptions, noUnhandledPromiseRejections and noConsoleErrors.
@@ -93,7 +87,7 @@ export {
     noHttpErrorCodes,
     noUncaughtExceptions,
     noUnhandledPromiseRejections,
-};
+} from "@antithesishq/bombadil/browser/defaults";
 
 /**
  * Normalise an accessible name / text content for comparison: collapse all
