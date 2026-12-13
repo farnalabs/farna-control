@@ -84,6 +84,7 @@ export default {
       "feature_unknown_heading": "{capability} is not available right now",
       "feature_unknown_subtitle": "Your plan could not be loaded, so this page's availability is unknown. Try again in a moment.",
       "available_body": "Your licence now covers {capability}.",
+      "feature_available_body": "{capability} is available now.",
       "open_capability": "Open {capability}",
       "back_to_dashboard": "Back to the Dashboard"
     },

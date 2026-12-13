@@ -328,6 +328,11 @@ describe('LockedRouteView', () => {
     await wrapper.vm.$nextTick()
 
     expect(wrapper.find('[data-testid="locked-route-available"]').exists()).toBe(true)
+    // A flag resolving after a retry did not change the licence, so the card
+    // must not claim an upgrade happened.
+    expect(wrapper.get('[data-testid="locked-route-available"]').text()).toContain(
+      'Webhook Deliveries is available now',
+    )
     expect(wrapper.get('[data-testid="locked-route-open"]').attributes('href')).toBe(
       '/admin/notification-delivery',
     )

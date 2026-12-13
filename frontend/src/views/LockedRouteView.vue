@@ -28,7 +28,7 @@
         data-testid="locked-route-available"
       >
         <p class="text-sm text-muted-foreground">
-          {{ $t('views.LockedRoute.available_body', { capability: capabilityLabel }) }}
+          {{ availableBody }}
         </p>
         <router-link
           v-if="fromPath"
@@ -232,6 +232,17 @@ const capabilityLabel = computed(() => {
   if (typeof raw === 'string' && raw) return raw
   return t('views.LockedRoute.this_page')
 })
+
+/**
+ * What the "now available" card says once the gate opens. A licence that was
+ * upgraded covers the capability; a FLAG that resolved after a retry does not
+ * change the licence at all, so it must not claim that it did.
+ */
+const availableBody = computed(() =>
+  gateKind.value === 'feature'
+    ? t('views.LockedRoute.feature_available_body', { capability: capabilityLabel.value })
+    : t('views.LockedRoute.available_body', { capability: capabilityLabel.value }),
+)
 
 const heading = computed(() => {
   if (reason.value === 'role') {
