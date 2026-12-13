@@ -43,9 +43,9 @@
       are assertive.
 
       The polite region is a native <output>, which carries the status role
-      implicitly, so no explicit role="status" is set (FAR-1812 /
-      SonarCloud Web:S6819). `block` keeps the old <p> layout (output is
-      inline by default, which would drop the `mt-2` top margin).
+      implicitly, so no explicit role="status" is set (SonarCloud Web:S6819
+      flags role="status" and wants <output>). `block` keeps the old <p> layout
+      (output is inline by default, which would drop the `mt-2` top margin).
     -->
     <output
       aria-live="polite"

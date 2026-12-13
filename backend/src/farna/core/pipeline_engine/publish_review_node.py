@@ -14,7 +14,7 @@ resource (``pr_review`` for GitHub, ``mr_review`` for GitLab) whose
   autonomous) mode. The effective level is resolved with the SAME inputs a HITL
   gate uses: the run's ceiling, the context-setter recommendation, and (behind
   the default-OFF ``autonomy_gating`` flag) the pipeline's earned level combined
-  with the run's pinned-at-start value (FAR-3208 / ADR 062). A formal review
+  with the run's pinned-at-start value (ADR 062). A formal review
   decision is the most consequential write in a review pipeline, so an earned
   DEMOTION must bite here too: a demoted publish step refuses to post
   (fail-closed) rather than auto-posting a decision the evidence no longer
@@ -123,7 +123,7 @@ def _human_gate_refusal(
     must never authorise posting a formal review. Under the automatic levels
     (``notify_on_complete`` / ``fully_autonomous``) the node posts directly.
 
-    ``earned_live`` / ``gating_enabled`` (FAR-3208) are the SAME live-earned and
+    ``earned_live`` / ``gating_enabled`` are the SAME live-earned and
     flag inputs the HITL gate path forwards to :func:`resolve_autonomy`. Passing
     them makes a publish decision resolve autonomy exactly as a gate does, so an
     earned demotion (behind ``autonomy_gating``) refuses to post while a

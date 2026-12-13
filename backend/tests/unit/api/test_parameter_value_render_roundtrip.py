@@ -51,6 +51,7 @@ from farna.core.pipeline_engine.node_runner import (
 from farna.db.crud.pipeline_snapshot import _resolve_node_parameters
 from farna.db.models.parameter_schema import ParameterSchema
 from farna.db.models.parameter_set import ParameterSet
+from farna.util.sandbox_render import TemplateRenderError
 
 _SCHEMA_ID = uuid.UUID("00000000-0000-0000-0000-0000000000aa")
 _SET_ID = uuid.UUID("00000000-0000-0000-0000-0000000000bb")
@@ -258,12 +259,14 @@ def test_quoted_number_is_a_string_to_the_renderer() -> None:
     """The failure half of type fidelity: ``"7"`` concatenates, it does not add.
 
     ``"7" + 1`` raises ``TypeError`` rather than producing ``"71"``, because
-    Jinja refuses str/int addition; the agent-prompt path lets that propagate,
-    which is why the unchecked path pinned below is a dispatch failure and not
-    a silently wrong prompt.
+    Jinja refuses str/int addition; the agent-prompt path lets that propagate as
+    the typed ``TemplateRenderError`` (carrying the ``TypeError``), which is why
+    the unchecked path pinned below is a dispatch failure and not a silently
+    wrong prompt.
     """
-    with pytest.raises(TypeError):
+    with pytest.raises(TemplateRenderError) as raised:
         _render_agent("{{ parameter.p + 1 }}", {"p": "7"})
+    assert isinstance(raised.value.cause, TypeError)
 
 
 # ---------------------------------------------------------------------------
@@ -298,8 +301,9 @@ def test_a_rejected_value_still_reaches_the_renderer_from_every_layer() -> None:
     assert _resolve_node_parameters(bare, {_SET_ID: parameter_set}, set_bound)["p"] == quoted
     assert _resolve_node_parameters(bare, {}, {"parameter_overrides": {"p": quoted}})["p"] == quoted
 
-    with pytest.raises(TypeError):
+    with pytest.raises(TemplateRenderError) as raised:
         _render_agent("{{ parameter.p + 1 }}", {"p": quoted})
+    assert isinstance(raised.value.cause, TypeError)
 
     sandbox_result = _render_sandbox("{{ parameter.p + 1 }}", "echo hi", {"p": quoted})
     assert isinstance(sandbox_result, dict)

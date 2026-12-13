@@ -80,6 +80,7 @@ from farna.core.runtime_provider.hub import RuntimeProviderHub
 from farna.core.workspace_labels import EGRESS_POSTURE, NODE_ID, ORG_ID, RUN_ID, stamp
 from farna.settings import MAX_NODE_TIMEOUT_SECONDS
 from farna.util import validate_workspace_network
+from farna.util.sandbox_render import TemplateRenderError, render_template
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -1079,9 +1080,10 @@ def _render_agent_template(
     elif _node_def.get("model_class"):
         raise ValueError(f"sandbox_agent node '{node_id}' declares model_class {_node_def.get('model_class')!r} but no model was resolved at snapshot mint (no baked _resolved_model and no run-override model) — refusing to dispatch pre-sandbox (ADR 037 D3)")
     try:
-        rendered_prompt = env.from_string(agent_prompt_template).render(**template_vars)
-        rendered_agent_command = env.from_string(agent_command).render(**template_vars)
-    except jinja2.UndefinedError as _exc:
+        rendered_prompt = render_template(env, agent_prompt_template, context=template_vars, label="Prompt template")
+    except TemplateRenderError as _exc:
+        if not isinstance(_exc.cause, jinja2.UndefinedError):
+            raise
         _log.warning("runner_dispatch.template_missing_input run=%s: %s", run_id, _exc)
         return {
             "status": "skipped",
@@ -1090,14 +1092,30 @@ def _render_agent_template(
             "agent_stderr": "",
             "exit_code": 0,
         }
-    except (TypeError, jinja2.TemplateSyntaxError) as _exc:
-        _log.warning(
-            "runner_dispatch.agent_command_not_template run=%s node=%s; verbatim: %s",
-            run_id,
-            node_id,
-            _exc,
-        )
-        rendered_agent_command = agent_command
+    try:
+        rendered_agent_command = render_template(env, agent_command, context=template_vars, label="agent_command template")
+    except TemplateRenderError as _exc:
+        if isinstance(_exc.cause, jinja2.UndefinedError):
+            _log.warning("runner_dispatch.template_missing_input run=%s: %s", run_id, _exc)
+            return {
+                "status": "skipped",
+                "summary": f"Skipped: prompt template references missing input fields ({_exc})",
+                "agent_stdout": "",
+                "agent_stderr": "",
+                "exit_code": 0,
+            }
+        if isinstance(_exc.cause, (TypeError, jinja2.TemplateSyntaxError)):
+            _log.warning(
+                "runner_dispatch.agent_command_not_template run=%s node=%s; verbatim: %s",
+                run_id,
+                node_id,
+                _exc,
+            )
+            rendered_agent_command = agent_command
+        else:
+            # A pathological template or a render that exceeded the output cap is
+            # a hard failure, never a silent skip/verbatim fallback.
+            raise
     if rendered_agent_command and not rendered_agent_command.strip():
         raise ValueError(f"sandbox_agent node '{node_id}' rendered agent_command is empty after template resolution — a sandbox agent cannot run an empty command") from None
     return (rendered_prompt, rendered_agent_command, json.dumps(raw_input))

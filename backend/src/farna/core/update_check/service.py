@@ -1,4 +1,4 @@
-"""Opt-in version-notification update check (FAR-3137).
+"""Opt-in version-notification update check.
 
 Decision (2026-12-10): no unattended self-upgrade on customer infrastructure.
 The operator is TOLD, not mutated. This service is the telling:

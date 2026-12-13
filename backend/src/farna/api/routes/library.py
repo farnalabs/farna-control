@@ -2998,8 +2998,8 @@ async def create_pipeline_from_template_endpoint(
             # that Agent's ``agent_commands`` overlaid — the SAME Agent state the
             # run snapshot materialises. Routes through the SHARED
             # ``validate_sandbox_command_overlay`` helper (never a copy of the
-            # rule) and is deliberately not the full ``validate_definition``
-            # (FAR-688). A conflict is REFUSED rather than reconciled: the
+            # rule) and is deliberately not the full ``validate_definition``.
+            # A conflict is REFUSED rather than reconciled: the
             # bound Agent may be shared by other pipelines, so overwriting its
             # commands here would silently change them (the FAR-2008
             # trust-boundary lesson).
