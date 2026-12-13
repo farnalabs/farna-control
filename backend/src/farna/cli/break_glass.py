@@ -295,7 +295,7 @@ async def activate(
 
         email: str | None = None
         for _ in range(_ACTIVATION_EMAIL_TRIES):
-            candidate = f"break-glass-{secrets.token_hex(8)}@modulo.run"
+            candidate = f"break-glass-{secrets.token_hex(8)}@farna.dev"
             existing = (await session.execute(select(Account.id).where(Account.email == candidate))).scalar_one_or_none()
             if existing is None:
                 email = candidate
@@ -592,7 +592,7 @@ def _confirm_interactive(org: Organisation) -> bool:
 def _print_dry_run(org: Organisation, ttl_minutes: int, reason: str, actor: str) -> None:
     click.echo(f"[dry-run] would activate break-glass for org {org.name} (id={org.id}, slug={org.slug})")
     click.echo(f"[dry-run] ttl_minutes={ttl_minutes}, reason={reason!r}, operator={actor}")
-    click.echo("[dry-run] would create a fresh break-glass-<16-hex>@modulo.run org admin, write the break_glass_activated audit, and print a single-use credential once")
+    click.echo("[dry-run] would create a fresh break-glass-<16-hex>@farna.dev org admin, write the break_glass_activated audit, and print a single-use credential once")
 
 
 def _deliver_credential(credential: str, *, yes: bool) -> None:

@@ -1295,7 +1295,7 @@ jobs:
       - name: Configure git
         run: |
           git config user.name "modulo-release-bot"
-          git config user.email "bot@modulo.run"
+          git config user.email "bot@farna.dev"
 
       - name: Set up uv
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78

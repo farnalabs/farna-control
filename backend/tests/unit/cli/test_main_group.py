@@ -194,7 +194,7 @@ def _set_credential_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FERNET_KEY", FERNET_KEY)
     monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@host:5432/farna_control")
     monkeypatch.setenv("REDIS_URL", "redis://:redis-secret@cache-host:16379/0")
-    monkeypatch.setenv("FARNA_CONTROL_USERS", f"admin@modulo.run:{_USER_PASSWORD}")
+    monkeypatch.setenv("FARNA_CONTROL_USERS", f"admin@farna.dev:{_USER_PASSWORD}")
     monkeypatch.setenv(
         "FARNA_CONTROL_OIDC_PROVIDERS",
         f'[{{"provider_id": "okta", "client_id": "abc", "client_secret": "{_OIDC_CLIENT_SECRET}"}}]',
@@ -221,7 +221,7 @@ def test_env_redacts_every_real_credential_carrier(monkeypatch: pytest.MonkeyPat
     )
     for secret in secrets:
         assert secret not in result.output, f"{secret!r} leaked through farna-control env"
-    assert "admin@modulo.run:plaintext-password-1" not in result.output
+    assert "admin@farna.dev:plaintext-password-1" not in result.output
     if as_json:
         payload = json.loads(result.output)
         assert payload["users"] == "<redacted>"

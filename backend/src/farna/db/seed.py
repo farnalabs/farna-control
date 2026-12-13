@@ -311,7 +311,7 @@ async def append_user_grant_audit(
     """Record a user-credential / role grant on the organisation's audit chain.
 
     A seed entry creates a login credential and — for ``admin`` /
-    ``admin@modulo.run`` — the ``admin`` role, with no HTTP principal in
+    ``admin@farna.dev`` — the ``admin`` role, with no HTTP principal in
     scope; ``farna-control users add --admin`` escalates a seeded membership to
     ``admin`` the same way (FAR-1574). Either way the event carries the
     SYSTEM actor plus an honest ``actor_source`` (``boot_seed`` /
@@ -437,7 +437,7 @@ async def seed_modulo_user(session: Any, org: Any, entry: str) -> None:
     membership = OrgMembership(
         account_id=account.id,
         organisation_id=org.id,
-        role="admin" if is_first_human or email in ("admin", "admin@modulo.run") else "runner",
+        role="admin" if is_first_human or email in ("admin", "admin@farna.dev") else "runner",
     )
     session.add(membership)
     _log.info("startup.user_seeded", extra={"email": email})
@@ -481,7 +481,7 @@ async def rehash_existing_user(session: Any, org: Any, existing_account: Any, em
         )
     )
     membership = mem_result.scalar_one_or_none()
-    admin_role = "admin" if email in ("admin", "admin@modulo.run") else None
+    admin_role = "admin" if email in ("admin", "admin@farna.dev") else None
     previous_role = membership.role if membership is not None else None
     if membership is not None:
         if admin_role and membership.role != "admin":
