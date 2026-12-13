@@ -164,15 +164,16 @@ exhaustive model and the sampled integration interleaving, not by the census.
 
 ## 8. The integration interleaving
 
-`backend/tests/integration/test_run_lifecycle_stateful.py` is extended with
-`test_queue_expiry_and_redispatch_of_a_capacity_demoted_run`, which drives the real
-functions against Postgres: claim, demote for capacity
-(`_admit_under_capacity`), then the real `stale_run_recovery_sweep`. It proves both
-bounds that keep a demoted run from stranding: on a pipeline with a finite
-`queue_timeout_seconds` the aged demoted run is superseded (`rejected` /
-`queue.expired`) and never re-dispatched, while on a pipeline with a NULL
-`queue_timeout_seconds` it is left queued and re-dispatchable (the stranded
-re-dispatch refreshes it).
+`backend/tests/integration/test_run_lifecycle_stateful.py` is extended with two
+tests that drive the real functions against Postgres — claim, demote for capacity
+(`_admit_under_capacity`), then the real `stale_run_recovery_sweep`. Together they
+prove both bounds that keep a demoted run from stranding.
+`test_queue_expiry_supersedes_a_capacity_demoted_run` covers a pipeline with a
+finite `queue_timeout_seconds`: the aged demoted run is superseded (`rejected` /
+`queue.expired`) and never re-dispatched (queue expiry runs before the stranded
+re-dispatch arm). `test_null_queue_timeout_leaves_a_demoted_run_redispatchable`
+covers a pipeline with a NULL `queue_timeout_seconds`: the run is left queued and
+re-dispatchable (the stranded re-dispatch refreshes its heartbeat).
 
 ## 9. How to run it
 
