@@ -114,6 +114,9 @@ def _nginx_template() -> str:
         "    location / {\n"
         "        try_files $uri $uri/ /index.html;\n"
         "    }\n"
+        "    location = /scim {\n"
+        "        return 308 /scim/;\n"
+        "    }\n"
         "    location ^~ /scim/ {\n"
         "        client_max_body_size 2m;\n"
         "        limit_req zone=scim burst=100 nodelay;\n"
@@ -131,6 +134,41 @@ def _nginx_template() -> str:
 def test_nginx_template_is_valid() -> None:
     """The baseline template passes, so each negative case below is a real mutation."""
     assert not _module.check_nginx(_nginx_template())
+
+
+def test_nginx_missing_bare_redirect_is_rejected() -> None:
+    """The bare `/scim` path needs its own exact location or it hits the SPA."""
+    text = _nginx_template().replace(
+        "    location = /scim {\n        return 308 /scim/;\n    }\n",
+        "",
+        1,
+    )
+
+    problems = _module.check_nginx(text)
+
+    assert any("bare /scim" in problem for problem in problems), problems
+
+
+def test_nginx_bare_location_without_redirect_target_is_rejected() -> None:
+    """The exact location must redirect into the prefix (or proxy to the API)."""
+    text = _nginx_template().replace("return 308 /scim/;", "return 200;", 1)
+
+    problems = _module.check_nginx(text)
+
+    assert any("must redirect to /scim/" in problem for problem in problems), problems
+
+
+def test_nginx_duplicate_bare_location_is_rejected() -> None:
+    """A second exact `/scim` block is ambiguous and must be reported."""
+    text = _nginx_template().replace(
+        "    location ^~ /scim/ {",
+        "    location = /scim {\n        return 308 /scim/;\n    }\n    location ^~ /scim/ {",
+        1,
+    )
+
+    problems = _module.check_nginx(text)
+
+    assert any("exactly one exact" in problem for problem in problems), problems
 
 
 @pytest.mark.parametrize(
@@ -195,7 +233,7 @@ def _caddy_template() -> str:
         "        reverse_proxy localhost:8000\n"
         "    }\n"
         "    @scim {\n"
-        "        path /scim/*\n"
+        "        path /scim /scim/*\n"
         "    }\n"
         "    handle @scim {\n"
         "        request_body {\n"
@@ -226,10 +264,19 @@ def test_caddy_template_is_valid() -> None:
     assert not _module.check_caddy(_caddy_template())
 
 
+def test_caddy_matcher_missing_bare_path_is_rejected() -> None:
+    """`path /scim/*` alone leaves the bare `/scim` path to the SPA."""
+    text = _caddy_template().replace("path /scim /scim/*", "path /scim/*", 1)
+
+    problems = _module.check_caddy(text)
+
+    assert any("bare `path /scim`" in problem for problem in problems), problems
+
+
 @pytest.mark.parametrize(
     ("needle", "replacement", "expected"),
     [
-        ("path /scim/*", "path /scim", "path /scim/*"),
+        ("path /scim /scim/*", "path /scim/*", "bare"),
         ("zone scim {", "zone api {", "scim"),
         ("max_size 2MB", "", "max_size"),
         ("header_up X-Forwarded-Proto {scheme}", "", "X-Forwarded-Proto"),

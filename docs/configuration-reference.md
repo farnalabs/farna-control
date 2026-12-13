@@ -765,7 +765,8 @@ The SCIM 2.0 provisioning surface is built into the codebase but switched OFF by
 default. While off, its router is not mounted: the `/scim/v2/...` routes do not
 exist and the paths are absent from `/openapi.json`. Every shipped front door
 (this bundle's nginx, the Fly and Helm front doors, and the Caddy configuration)
-now routes `/scim/` to the backend, but the router stays unmounted until
+now routes both the bare `/scim` path and the `/scim/` subtree to the backend,
+but the router stays unmounted until
 `FARNA_CONTROL_SCIM_ENABLED=true`, so the feature is still not offered in a
 normal deployment. It is planned for Beta; turning it on before then is an
 explicit opt-in for development and validation only.

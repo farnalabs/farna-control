@@ -131,11 +131,13 @@
     # SCIM 2.0 provisioning (FAR-3235) — dedicated handler, own rate-limit zone
     # -------------------------------------------------------------------------
     # `handle` blocks are mutually exclusive and evaluated in file order, so this
-    # one must sit BEFORE the installer and the SPA catch-all below: a /scim/*
-    # path then reaches the backend and can never be answered 200 HTML by the
-    # SPA shell (the original FAR-2956 finding). The backend router is under
-    # /scim/v2 and is opt-in (FARNA_CONTROL_SCIM_ENABLED, default off); this
-    # handler makes the front door ready for the switch-on.
+    # one must sit BEFORE the installer and the SPA catch-all below: a /scim or
+    # /scim/* path then reaches the backend and can never be answered 200 HTML by
+    # the SPA shell (the original FAR-2956 finding). Both the bare `/scim` path
+    # (no trailing slash) and the `/scim/` subtree are matched explicitly. The
+    # backend router is under /scim/v2 and is opt-in
+    # (FARNA_CONTROL_SCIM_ENABLED, default off); this handler makes the front
+    # door ready for the switch-on.
     #
     # Deliberately PUBLIC with NO mandatory CIDR allowlist: Entra ID has no
     # stable egress ranges, so a mandatory allowlist would silently break
@@ -144,7 +146,7 @@
     # and answer it 403 before the reverse_proxy (optional, not required).
     # Auth is the backend's shared-secret bearer token, not network position.
     @scim {
-        path /scim/*
+        path /scim /scim/*
     }
     handle @scim {
         # A SCIM user/group representation is a few KiB (a large group sync can

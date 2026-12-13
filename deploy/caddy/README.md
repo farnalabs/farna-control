@@ -31,7 +31,7 @@ caddy start --config Caddyfile
 | `/healthz*`              | Backend:8000  | Liveness + readiness probes    |
 | `/metrics`               | Backend:8000  | Prometheus metrics             |
 | `/api/*`                 | Backend:8000  | REST API                       |
-| `/scim/*`                | Backend:8000  | SCIM 2.0 provisioning (own `scim` rate-limit zone, 2MB body cap; see Rate Limiting) |
+| `/scim`, `/scim/*`       | Backend:8000  | SCIM 2.0 provisioning (own `scim` rate-limit zone, 2MB body cap; bare `/scim` and the subtree both match; see Rate Limiting) |
 | `/mcp*`                  | Backend:8000  | MCP SSE endpoint (no buffering)|
 | `/ws*`                   | Backend:8000  | WebSocket (legacy prefix)      |
 | `/api/v1/runs/*/ws`      | Backend:8000  | Run event streaming (WebSocket)|
@@ -114,7 +114,7 @@ uses a sliding window (`events` / `window`), not a burst allowance. The
 `rate_limit` directive requires Caddy v2.7+. Disable by removing the
 `rate_limit` blocks for older versions.
 
-**This Caddyfile requires Caddy v2.10+ overall.** The `/scim/*` handler caps
+**This Caddyfile requires Caddy v2.10+ overall.** The `/scim` handler caps
 request bodies with `request_body { max_size 2MB }`, a subdirective that was
 added in **Caddy 2.10.0** and is still marked **experimental** upstream (its
 syntax may change in a future release). On a Caddy below 2.10 the whole

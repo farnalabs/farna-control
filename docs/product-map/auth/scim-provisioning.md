@@ -27,10 +27,11 @@ status: partial
 tested, but it is not offered: `FARNA_CONTROL_SCIM_ENABLED` defaults off, so the
 `/scim/v2/*` router is not mounted, the routes do not exist and the paths are
 absent from `/openapi.json`. Every shipped front door now carries a dedicated
-`/scim/` route (nginx `location ^~ /scim/`, Caddy `@scim`) that proxies to the
-backend instead of the SPA, so the front door is READY for the switch-on and an
-IdP SCIM request can never be answered 200 HTML; the backend router itself stays
-off until `FARNA_CONTROL_SCIM_ENABLED=true`. The `status: partial` frontmatter
+SCIM route (nginx `location ^~ /scim/` plus an exact `location = /scim`
+redirect, Caddy `@scim` matching both the bare path and the subtree) that proxies
+to the backend instead of the SPA, so the front door is READY for the switch-on
+and an IdP SCIM request can never be answered 200 HTML; the backend router itself
+stays off until `FARNA_CONTROL_SCIM_ENABLED=true`. The `status: partial` frontmatter
 below is DERIVED from the behaviour bindings (proof of the built code), not a
 claim that the feature is available.
 
@@ -126,7 +127,8 @@ RLS and is audited fail-closed (ADR 047).
 - **Disabled by default and not offered (FAR-2956).** The surface exists only
   in code: the router is mounted solely when `FARNA_CONTROL_SCIM_ENABLED=true`.
   Every shipped front door (nginx, Caddy, the compose bundle, Helm) now routes
-  `/scim/` to the backend, so the front door is ready for the switch-on, but the
+  both the bare `/scim` path and the `/scim/` subtree to the backend, so the
+  front door is ready for the switch-on, but the
   backend surface is still not offered until the flag is set. Re-enabling it is
   planned for Beta, scoped to a self-hosted,
   single-organisation install, and needs real IdP conformance against Okta and

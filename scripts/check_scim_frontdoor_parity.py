@@ -13,6 +13,9 @@ What it asserts, per shipped front door:
 * nginx - exactly one ``location ^~ /scim/`` block (a ``^~`` PREFIX location,
   so neither the ``location /`` SPA catch-all nor the static-extension regex can
   capture a SCIM path), with:
+    - an exact ``location = /scim`` block that redirects the bare path (no
+      trailing slash, which a ``^~ /scim/`` prefix does NOT match) into the
+      ``/scim/`` prefix so it cannot fall through to the SPA either,
     - an explicit ``client_max_body_size`` (its own cap, not an inherited one),
     - ``limit_req zone=scim`` backed by a file-level
       ``limit_req_zone ... zone=scim:`` (its own bucket, never ``/api``'s),
@@ -20,7 +23,8 @@ What it asserts, per shipped front door:
     - the forwarding headers ``Host`` / ``X-Real-IP`` / ``X-Forwarded-For`` /
       ``X-Forwarded-Proto``,
     - no ``try_files ... index.html`` SPA fallback inside the block.
-* Caddy - a ``@scim`` matcher for ``/scim/*`` and a ``handle @scim`` block that
+* Caddy - a ``@scim`` matcher for both the bare ``/scim`` path and ``/scim/*``
+  and a ``handle @scim`` block that
   sits BEFORE the SPA catch-all, with an explicit ``request_body`` ``max_size``,
   a dedicated ``rate_limit`` ``zone scim`` (never the ``api`` zone) and the
   ``X-Real-IP`` / ``X-Forwarded-For`` / ``X-Forwarded-Proto`` forwarding
@@ -126,21 +130,42 @@ _NGINX_SPA_FALLBACK = re.compile(r"try_files\s+[^;\s][^;]*index\.html\s*;")
 
 
 def find_nginx_scim_location(text: str) -> tuple[str, str, int, int] | None:
-    """Return ``(modifier, uri, span_start, span_end)`` for a SCIM location.
+    """Return ``(modifier, uri, span_start, span_end)`` for the SCIM PREFIX location.
 
-    The span covers the whole ``location ... { ... }`` (keyword through the
-    closing brace, end-exclusive), so a test can strip it precisely. ``None``
-    when no location mentions ``scim``. The modifier is ``""`` when absent.
+    Only a location whose URI starts with the ``/scim/`` prefix is returned, so
+    the exact bare-path redirect (``location = /scim``) is not mistaken for the
+    prefix block. The span covers the whole ``location ... { ... }`` (keyword
+    through the closing brace, end-exclusive), so a test can strip it precisely.
+    ``None`` when no prefix location exists. The modifier is ``""`` when absent.
     """
     for match in _NGINX_LOCATION.finditer(text):
         modifier = match.group(1) or ""
         uri = match.group(2)
-        if "scim" not in uri.lower():
+        if not uri.startswith(SCIM_PREFIX):
             continue
         body = _block_after(text, match.end())
         span_start = match.start()
         span_end = match.end() + len(body) + 1  # past the closing brace
         return modifier, uri, span_start, span_end
+    return None
+
+
+def find_nginx_scim_bare_location(text: str) -> tuple[int, int] | None:
+    """Return the whole-span ``(start, end)`` of an exact ``location = /scim``.
+
+    A ``^~ /scim/`` prefix does not match the bare ``/scim`` path (no trailing
+    slash), so a separate exact location must catch it before the SPA does.
+    ``None`` when it is absent.
+    """
+    for match in _NGINX_LOCATION.finditer(text):
+        modifier = match.group(1) or ""
+        uri = match.group(2)
+        if modifier != "=" or uri != SCIM_PREFIX.rstrip("/"):
+            continue
+        body = _block_after(text, match.end())
+        span_start = match.start()
+        span_end = match.end() + len(body) + 1  # past the closing brace
+        return span_start, span_end
     return None
 
 
@@ -154,10 +179,24 @@ def check_nginx(text: str) -> list[str]:
     modifier, uri, span_start, span_end = located
     block = text[span_start:span_end]
 
-    # Exactly one SCIM location; a second one makes precedence ambiguous.
-    scim_locations = [m for m in _NGINX_LOCATION.finditer(text) if "scim" in m.group(2).lower()]
+    # Exactly one SCIM prefix location; a second one makes precedence ambiguous.
+    scim_locations = [m for m in _NGINX_LOCATION.finditer(text) if m.group(2).startswith(SCIM_PREFIX)]
     if len(scim_locations) != 1:
-        problems.append(f"expected exactly one SCIM location, found {len(scim_locations)}")
+        problems.append(f"expected exactly one SCIM prefix location, found {len(scim_locations)}")
+
+    # The bare `/scim` path (no trailing slash) is not matched by `^~ /scim/`,
+    # so it needs its own exact location or it falls through to the SPA.
+    bare_locations = [m for m in _NGINX_LOCATION.finditer(text) if (m.group(1) or "") == "=" and m.group(2) == SCIM_PREFIX.rstrip("/")]
+    if not bare_locations:
+        problems.append(f"no exact `location = {SCIM_PREFIX.rstrip('/')}` redirect: the bare {SCIM_PREFIX.rstrip('/')} path (no trailing slash) would fall through to the SPA")
+    else:
+        if len(bare_locations) != 1:
+            problems.append(f"expected exactly one exact `location = {SCIM_PREFIX.rstrip('/')}` block, found {len(bare_locations)}")
+        bare = find_nginx_scim_bare_location(text)
+        assert bare is not None  # guarded by bare_locations above
+        bare_block = text[bare[0] : bare[1]]
+        if not re.search(rf"return\s+30[1278]\s+{re.escape(SCIM_PREFIX)}\s*;", bare_block) and not re.search(r"proxy_pass\s+http://", bare_block):
+            problems.append(f"`location = {SCIM_PREFIX.rstrip('/')}` must redirect to {SCIM_PREFIX} or proxy to the API")
 
     if modifier != "^~":
         problems.append(f"SCIM location {uri!r} must use the `^~` prefix modifier (found {modifier!r}) so the SPA catch-all and the static-extension regex cannot capture it")
@@ -221,8 +260,13 @@ def check_caddy(text: str) -> list[str]:
     if matcher is None:
         return [f"no `@scim` matcher: a {SCIM_PREFIX} request would fall through to the SPA"]
     matcher_block = text[matcher[0] : matcher[1]]
-    if not re.search(rf"path\s+{re.escape(SCIM_PREFIX)}\*", matcher_block):
+    path_directive = re.search(r"path\s+([^}\n]*)", matcher_block)
+    tokens = path_directive.group(1).split() if path_directive else []
+    bare = SCIM_PREFIX.rstrip("/")
+    if f"{SCIM_PREFIX}*" not in tokens:
         problems.append(f"`@scim` matcher does not match `path {SCIM_PREFIX}*`")
+    if bare not in tokens:
+        problems.append(f"`@scim` matcher does not match the bare `path {bare}` (no trailing slash)")
 
     handle = find_caddy_scim_handle(text)
     if handle is None:
