@@ -2536,9 +2536,38 @@ def api_inventory() -> list[ApiRoute]:
     return sorted(routes)
 
 
+#: Routes that are machine-only and gated OUT of the generated frontend client.
+#: SCIM 2.0 is mounted only when ``FARNA_CONTROL_SCIM_ENABLED`` is set, so it is
+#: absent from ``schema.ts`` (the generator leaves the feature off). It has no
+#: frontend type, so it cannot have a SAMPLED / CONTRACT / SHAPED round-trip
+#: case - every one of those requires a generated frontend response type. These
+#: routes are therefore a documented, structurally-guarded exemption rather than
+#: a silent gap: ``test_machine_only_routes_are_absent_from_the_frontend_schema``
+#: fails if any of them ever appears in ``schema.ts`` (forcing a real case) or
+#: if a non-SCIM route is added here.
+MACHINE_ONLY_ROUTES: frozenset[str] = frozenset(
+    {
+        "delete /scim/v2/Groups/{group_id}",
+        "delete /scim/v2/Users/{user_id}",
+        "get /scim/v2/Groups",
+        "get /scim/v2/Groups/{group_id}",
+        "get /scim/v2/ServiceProviderConfig",
+        "get /scim/v2/Users",
+        "get /scim/v2/Users/{user_id}",
+        "patch /scim/v2/Groups/{group_id}",
+        "patch /scim/v2/Users/{user_id}",
+        "post /scim/v2/Groups",
+        "post /scim/v2/Users",
+        "put /scim/v2/Groups/{group_id}",
+        "put /scim/v2/Users/{user_id}",
+    }
+)
+
+
 def _covered_route_ids() -> set[str]:
-    """Route ids the ratchet treats as covered (live, contract-only, refusal, shaped)."""
-    return {f"{sample['method'].lower()} {sample['path']}" for sample in (*ALL_SAMPLED_ROUTES, *REFUSAL_SAMPLED_ROUTES, *SHAPED_SAMPLED_ROUTES)}
+    """Route ids the ratchet treats as covered (live, contract-only, refusal, shaped, machine-only)."""
+    declared = {f"{sample['method'].lower()} {sample['path']}" for sample in (*ALL_SAMPLED_ROUTES, *REFUSAL_SAMPLED_ROUTES, *SHAPED_SAMPLED_ROUTES)}
+    return declared | set(MACHINE_ONLY_ROUTES)
 
 
 def _load_roundtrip_baseline() -> set[str]:
@@ -3293,6 +3322,36 @@ def test_changed_api_routes_are_covered_or_baselined() -> None:
     message = "A route whose handler changed or was added has no contract round-trip case:\n  " + "\n  ".join(findings)
     message += "\nAdd it to SAMPLED_ROUTES (a live case with a real payload), CONTRACT_SAMPLED_ROUTES (deterministic-only), or REFUSAL_SAMPLED_ROUTES (a route that always refuses and serves no success body). The baseline only covers routes that predate the mechanism and were not changed in this PR."
     assert not findings, message
+
+
+def test_machine_only_routes_are_absent_from_the_frontend_schema() -> None:
+    """The machine-only exemption must stay honest and narrow.
+
+    Every exempted route must be a real SCIM route (so the exemption cannot
+    silently absorb an unrelated route) and must be ABSENT from the generated
+    frontend schema ``schema.ts`` (the generator leaves SCIM off). If SCIM is
+    ever advertised to the frontend client, its operation appears in
+    ``schema.ts`` and this test fails - forcing a real round-trip case instead
+    of leaving a stale exemption.
+    """
+    from farna.api.main import app
+
+    app_schema = app.openapi()
+    ts_text = _frontend_schema_text()
+    inventory = {route.route_id for route in api_inventory()}
+    problems: list[str] = []
+    for route_id in sorted(MACHINE_ONLY_ROUTES):
+        if " /scim/v2/" not in route_id:
+            problems.append(f"{route_id}: machine-only exemption is only for SCIM routes")
+            continue
+        if route_id not in inventory:
+            problems.append(f"{route_id}: machine-only route is not in the live inventory")
+            continue
+        method, path = route_id.split(" ", 1)
+        operation_id = app_schema["paths"][path][method]["operationId"]
+        if _ts_operation_response_type(ts_text, operation_id) is not None:
+            problems.append(f"{route_id}: now has a generated frontend type; give it a real round-trip case and drop the exemption")
+    assert not problems, "\n".join(problems)
 
 
 # ---------------------------------------------------------------------------

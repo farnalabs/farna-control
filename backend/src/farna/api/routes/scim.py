@@ -38,11 +38,13 @@ from farna.core.audit_coverage import (
 )
 from farna.core.principals import KIND_MACHINE, is_service_account
 from farna.core.runtime_config.key_bridge import get_public_url
+from farna.db.crud.account import get_account_by_email
 from farna.db.crud.last_admin_guard import (
     LastAdminLockoutError,
     LastAdminLockoutUnavailableError,
     assert_not_last_admin,
 )
+from farna.db.crud.org_membership import get_membership_by_account_and_org
 from farna.db.crud.scim import (
     scim_add_group_member,
     scim_create_group,
@@ -160,6 +162,31 @@ def _skip_undisclosable_member(user: Account | None) -> bool:
         _log.warning("SCIM group member reference not applied: principal is not provisionable")
         return True
     return False
+
+
+async def _assert_user_create_allowed(
+    session: AsyncSession,
+    request: Request,
+    org_id: uuid.UUID,
+    user_name: str,
+) -> None:
+    """Refuse a SCIM user create that collides with a protected existing account.
+
+    A break-glass collision must neither re-activate nor disclose the account:
+    it gets the same 409 an ordinary existing account gets, with no mutation.
+    A live (non-deactivated) membership in this org is also a 409. Read-only:
+    no row is written here.
+    """
+    existing = await get_account_by_email(session, user_name)
+    if existing is None:
+        return
+    if _is_break_glass(existing):
+        bind_audit_resource(request, existing.id)
+        bind_audit_reason(request, _REASON_BREAK_GLASS_PROTECTED)
+        raise _scim_error(status.HTTP_409_CONFLICT, f"User with userName {user_name} already exists")
+    membership = await get_membership_by_account_and_org(session, existing.id, org_id)
+    if membership is not None and membership.deactivated_at is None:
+        raise _scim_error(status.HTTP_409_CONFLICT, f"User with userName {user_name} already exists in this org")
 
 
 _SCIM_ADMIN_CALLER_SQL = text("SELECT a.id FROM org_memberships om JOIN accounts a ON a.id = om.account_id WHERE om.organisation_id = :org AND om.role = 'admin' AND om.deactivated_at IS NULL AND a.active IS TRUE AND a.is_break_glass IS FALSE ORDER BY om.joined_at, a.id LIMIT 1")
@@ -502,28 +529,7 @@ async def create_user(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
-
-            from farna.db.crud.account import get_account_by_email
-            from farna.db.crud.org_membership import get_membership_by_account_and_org
-
-            existing = await get_account_by_email(session, req.userName)
-            if existing is not None and _is_break_glass(existing):
-                # FAR-3231: a break-glass collision must neither re-activate the
-                # account nor disclose it. The same 409 an ordinary existing
-                # account gets, with no mutation.
-                bind_audit_resource(request, existing.id)
-                bind_audit_reason(request, _REASON_BREAK_GLASS_PROTECTED)
-                raise _scim_error(
-                    status.HTTP_409_CONFLICT,
-                    f"User with userName {req.userName} already exists",
-                )
-            if existing is not None:
-                membership = await get_membership_by_account_and_org(session, existing.id, principal.organisation_id)
-                if membership is not None and membership.deactivated_at is None:
-                    raise _scim_error(
-                        status.HTTP_409_CONFLICT,
-                        f"User with userName {req.userName} already exists in this org",
-                    )
+            await _assert_user_create_allowed(session, request, principal.organisation_id, req.userName)
 
             display_name = req.userName
             if req.name and req.name.formatted:
