@@ -16,6 +16,7 @@
 <template>
   <input
     ref="inputEl"
+    :id="id"
     type="file"
     v-bind="$attrs"
     class="block w-full cursor-pointer text-sm file:mr-3 file:cursor-pointer file:rounded-md file:border file:border-border file:bg-secondary/40 file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-foreground hover:file:bg-secondary/60"
@@ -26,6 +27,8 @@
 import { ref } from 'vue'
 
 defineOptions({ name: 'FileInput', inheritAttrs: false })
+
+defineProps<{ id?: string }>()
 
 const inputEl = ref<HTMLInputElement | null>(null)
 
