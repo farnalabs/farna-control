@@ -163,7 +163,12 @@ class CaptureSession:
         """Build the outgoing request for one SCIM call."""
         normalized_path = path if path.startswith("/") else f"/{path}"
         url = self.base_url.rstrip("/") + normalized_path
-        query_string = query if isinstance(query, str) else urllib.parse.urlencode(query, doseq=True) if query else ""
+        if isinstance(query, str):
+            query_string = query
+        elif query:
+            query_string = urllib.parse.urlencode(query, doseq=True)
+        else:
+            query_string = ""
         if query_string:
             url = f"{url}?{query_string}"
         merged_headers: dict[str, str] = {"Accept": "application/scim+json"}
@@ -307,6 +312,44 @@ def _replay_request(record: Mapping[str, Any], base_url: str, token: str) -> Htt
     return HttpRequest(method=str(request.get("method") or "GET").upper(), url=url, headers=headers, body=body)
 
 
+def _replay_record(
+    record: Mapping[str, Any],
+    base_url: str,
+    token: str,
+    transport: Transport,
+) -> ReplayResult:
+    """Replay one recorded transaction and describe how its status compared."""
+    name = str(record.get("name") or "<unnamed>")
+    response = record.get("response")
+    recorded_status = response.get("status") if isinstance(response, Mapping) else None
+    expected = recorded_status if isinstance(recorded_status, int) else None
+    request = _replay_request(record, base_url, token)
+    if request is None:
+        return ReplayResult(
+            name=name,
+            recorded_status=expected,
+            replayed_status=None,
+            matches=False,
+            error="transaction was skipped during capture and cannot be replayed",
+        )
+    try:
+        replayed = transport(request)
+    except TransportError as exc:
+        return ReplayResult(
+            name=name,
+            recorded_status=expected,
+            replayed_status=None,
+            matches=False,
+            error=str(exc),
+        )
+    return ReplayResult(
+        name=name,
+        recorded_status=expected,
+        replayed_status=replayed.status,
+        matches=expected is not None and replayed.status == expected,
+    )
+
+
 def replay(
     fixture: Mapping[str, Any],
     *,
@@ -315,45 +358,4 @@ def replay(
     transport: Transport = urllib_transport,
 ) -> list[ReplayResult]:
     """Replay every recorded request against a live server and compare status."""
-    results: list[ReplayResult] = []
-    for record in fixture.get("transactions") or []:
-        if not isinstance(record, Mapping):
-            continue
-        name = str(record.get("name") or "<unnamed>")
-        response = record.get("response")
-        recorded_status = response.get("status") if isinstance(response, Mapping) else None
-        request = _replay_request(record, base_url, token)
-        if request is None:
-            results.append(
-                ReplayResult(
-                    name=name,
-                    recorded_status=recorded_status if isinstance(recorded_status, int) else None,
-                    replayed_status=None,
-                    matches=False,
-                    error="transaction was skipped during capture and cannot be replayed",
-                )
-            )
-            continue
-        try:
-            replayed = transport(request)
-        except TransportError as exc:
-            results.append(
-                ReplayResult(
-                    name=name,
-                    recorded_status=recorded_status if isinstance(recorded_status, int) else None,
-                    replayed_status=None,
-                    matches=False,
-                    error=str(exc),
-                )
-            )
-            continue
-        expected = recorded_status if isinstance(recorded_status, int) else None
-        results.append(
-            ReplayResult(
-                name=name,
-                recorded_status=expected,
-                replayed_status=replayed.status,
-                matches=expected is not None and replayed.status == expected,
-            )
-        )
-    return results
+    return [_replay_record(record, base_url, token, transport) for record in fixture.get("transactions") or [] if isinstance(record, Mapping)]

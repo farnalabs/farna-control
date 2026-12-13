@@ -20,6 +20,13 @@ USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User"
 GROUP_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:Group"
 PATCH_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:PatchOp"
 
+USERS_PATH = "/scim/v2/Users"
+USERS_GET_STEP = "users.get"
+GROUPS_ADD_MEMBER_STEP = "groups.add-member"
+GROUPS_REMOVE_MEMBER_STEP = "groups.remove-member"
+GROUP_ID_MISSING = "groups.create did not return a resource id"
+USER_ID_MISSING = "no user id to add"
+
 
 @dataclass(frozen=True)
 class Scenario:
@@ -66,14 +73,14 @@ def okta_full_cycle(session: CaptureSession) -> None:
     session.call(
         "users.filter-before-create",
         "GET",
-        "/scim/v2/Users",
+        USERS_PATH,
         query={"filter": f'userName eq "{email}"'},
     )
 
     created = session.call(
         "users.create",
         "POST",
-        "/scim/v2/Users",
+        USERS_PATH,
         body={
             "schemas": [USER_SCHEMA],
             "externalId": external_id,
@@ -86,9 +93,9 @@ def okta_full_cycle(session: CaptureSession) -> None:
     user_id = _resource_id(created)
 
     if user_id is None:
-        session.mark_skipped("users.get", "users.create did not return a resource id")
+        session.mark_skipped(USERS_GET_STEP, "users.create did not return a resource id")
     else:
-        session.call("users.get", "GET", f"/scim/v2/Users/{user_id}")
+        session.call(USERS_GET_STEP, "GET", f"/scim/v2/Users/{user_id}")
         session.call(
             "users.patch.update-name",
             "PATCH",
@@ -132,7 +139,7 @@ def okta_full_cycle(session: CaptureSession) -> None:
     session.call(
         "users.filter.unsupported",
         "GET",
-        "/scim/v2/Users",
+        USERS_PATH,
         query={"filter": 'userName co "example"'},
     )
 
@@ -150,14 +157,14 @@ def okta_full_cycle(session: CaptureSession) -> None:
     group_id = _resource_id(group)
 
     if group_id is None:
-        session.mark_skipped("groups.add-member", "groups.create did not return a resource id")
-        session.mark_skipped("groups.remove-member", "groups.create did not return a resource id")
+        session.mark_skipped(GROUPS_ADD_MEMBER_STEP, GROUP_ID_MISSING)
+        session.mark_skipped(GROUPS_REMOVE_MEMBER_STEP, GROUP_ID_MISSING)
     elif user_id is None:
-        session.mark_skipped("groups.add-member", "no user id to add")
-        session.mark_skipped("groups.remove-member", "no user id to add")
+        session.mark_skipped(GROUPS_ADD_MEMBER_STEP, USER_ID_MISSING)
+        session.mark_skipped(GROUPS_REMOVE_MEMBER_STEP, USER_ID_MISSING)
     else:
         session.call(
-            "groups.add-member",
+            GROUPS_ADD_MEMBER_STEP,
             "PATCH",
             f"/scim/v2/Groups/{group_id}",
             body={
@@ -167,7 +174,7 @@ def okta_full_cycle(session: CaptureSession) -> None:
         )
         session.call("groups.get.after-add", "GET", f"/scim/v2/Groups/{group_id}")
         session.call(
-            "groups.remove-member",
+            GROUPS_REMOVE_MEMBER_STEP,
             "PATCH",
             f"/scim/v2/Groups/{group_id}",
             body={
@@ -183,7 +190,7 @@ def okta_full_cycle(session: CaptureSession) -> None:
         recreated = session.call(
             "users.recreate-same-external-id",
             "POST",
-            "/scim/v2/Users",
+            USERS_PATH,
             body={
                 "schemas": [USER_SCHEMA],
                 "externalId": external_id,
@@ -214,20 +221,20 @@ def entra_full_cycle(session: CaptureSession) -> None:
     session.call(
         "provisioning-test-connection",
         "GET",
-        "/scim/v2/Users",
+        USERS_PATH,
         query={"filter": f'externalId eq "{probe_id}"'},
     )
     session.call(
         "users.filter-before-create",
         "GET",
-        "/scim/v2/Users",
+        USERS_PATH,
         query={"filter": f'userName eq "{email}"'},
     )
 
     created = session.call(
         "users.create",
         "POST",
-        "/scim/v2/Users",
+        USERS_PATH,
         body={
             "schemas": [USER_SCHEMA],
             "externalId": external_id,
@@ -242,20 +249,20 @@ def entra_full_cycle(session: CaptureSession) -> None:
     session.call(
         "users.filter.by-user-name",
         "GET",
-        "/scim/v2/Users",
+        USERS_PATH,
         query={"filter": f'userName eq "{email}"'},
     )
     session.call(
         "users.filter.by-external-id",
         "GET",
-        "/scim/v2/Users",
+        USERS_PATH,
         query={"filter": f'externalId eq "{external_id}"'},
     )
 
     if user_id is None:
-        session.mark_skipped("users.get", "users.create did not return a resource id")
+        session.mark_skipped(USERS_GET_STEP, "users.create did not return a resource id")
     else:
-        session.call("users.get", "GET", f"/scim/v2/Users/{user_id}")
+        session.call(USERS_GET_STEP, "GET", f"/scim/v2/Users/{user_id}")
         session.call(
             "users.patch.deactivate-replace-capitalised",
             "PATCH",
@@ -280,7 +287,7 @@ def entra_full_cycle(session: CaptureSession) -> None:
     session.call(
         "users.filter.unsupported",
         "GET",
-        "/scim/v2/Users",
+        USERS_PATH,
         query={"filter": 'emails.value eq "user@example.com"'},
     )
 
@@ -298,11 +305,11 @@ def entra_full_cycle(session: CaptureSession) -> None:
     group_id = _resource_id(group)
 
     if group_id is None:
-        session.mark_skipped("groups.add-member", "groups.create did not return a resource id")
-        session.mark_skipped("groups.remove-member", "groups.create did not return a resource id")
+        session.mark_skipped(GROUPS_ADD_MEMBER_STEP, GROUP_ID_MISSING)
+        session.mark_skipped(GROUPS_REMOVE_MEMBER_STEP, GROUP_ID_MISSING)
     elif user_id is None:
-        session.mark_skipped("groups.add-member", "no user id to add")
-        session.mark_skipped("groups.remove-member", "no user id to add")
+        session.mark_skipped(GROUPS_ADD_MEMBER_STEP, USER_ID_MISSING)
+        session.mark_skipped(GROUPS_REMOVE_MEMBER_STEP, USER_ID_MISSING)
     else:
         session.call(
             "groups.add-member-capitalised",
