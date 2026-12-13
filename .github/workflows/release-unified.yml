@@ -4592,6 +4592,8 @@ jobs:
       # fail with "missing from the bundle", so the stage requires BOTH the tag
       # script AND the member inside the shipped tarball.
       - name: Stage the standalone evidence verifier
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           TARBALL="release-artefacts/farna-control-${VERSION}-linux-amd64.tar.gz"

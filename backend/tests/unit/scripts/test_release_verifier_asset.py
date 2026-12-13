@@ -104,7 +104,9 @@ def test_the_manifest_job_stages_the_verifier_before_building_the_manifest() -> 
     assert MANIFEST_STEP in names, "final-release-manifest no longer builds the signed manifest"
     assert names.index(STAGE_STEP) < names.index(MANIFEST_STEP), "the verifier must be staged before the manifest hashes it"
 
-    run = _run(_step_named(job, STAGE_STEP))
+    stage = _step_named(job, STAGE_STEP)
+    assert stage["env"]["VERSION"] == "${{ inputs.version }}", "the stage step must receive VERSION (the job has no job-level env; without it set -u aborts every cut)"
+    run = _run(stage)
     assert 'TARBALL="release-artefacts/farna-control-${VERSION}-linux-amd64.tar.gz"' in run, "the stage must target the shipped bundle tarball"
     script_guard = f"[ -f scripts/{ASSET} ]"
     tarball_guard = '[ -f "$TARBALL" ]'
