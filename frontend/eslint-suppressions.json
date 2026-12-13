@@ -436,32 +436,12 @@
   },
   "src/views/ParameterSchemasView.vue": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 14
+      "count": 3
     }
   },
   "src/views/PipelineEditorView.vue": {
     "@typescript-eslint/no-explicit-any": {
       "count": 130
-    }
-  },
-  "src/views/PipelineListView.vue": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 5
-    }
-  },
-  "src/views/SettingsHitlReviewView.vue": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 3
-    }
-  },
-  "src/views/VariantCompareView.vue": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    }
-  },
-  "src/views/pipeline/CompositeEditorView.vue": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 12
     }
   },
   "tests/e2e/app-bootstrap.spec.ts": {

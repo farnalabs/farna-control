@@ -634,7 +634,7 @@ async def _load_bound_sandbox_agent_commands(
     the empty list here, let the save through, and disagree with the run — the
     very divergence this overlay exists to remove.
 
-    The returned mapping also carries each Agent's label, so the
+    The returned mapping also carries each Agent's label so the
     save-path refusal can name the Agent that supplied a conflicting
     ``agent_commands``; the map itself is still keyed by id and read as a plain
     mapping everywhere else.
@@ -769,8 +769,8 @@ async def validate_sandbox_command_overlay(
     ``False``, so its refusal is the byte-identical base message and the
     MCP/REST parity this helper exists to guarantee (FAR-3144 / FAR-3180) holds.
 
-    Template apply, library install and workflow import now DO run this overlay
-    , so none of those three graph-write surfaces assigns
+    Template apply, library install and workflow import now DO run this overlay,
+    so none of those three graph-write surfaces assigns
     ``graph_nodes_json`` without the run-snapshot command check. Other writers
     (for example ``db/crud/pipeline.py`` and ``db/seed_demo.py``) are outside
     this helper's scope.
