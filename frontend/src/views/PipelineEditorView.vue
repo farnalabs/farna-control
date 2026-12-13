@@ -1531,8 +1531,8 @@
                   <textarea
                     v-if="paramDefByKey(pkey)?.type === 'string' && paramDefByKey(pkey)?.multiline"
                     :id="'pipelineeditorview-override-' + pkey"
-                    :value="overrideTextValue(pkey)"
-                    @input="onOverrideText(pkey, $event)"
+                    :value="textValue(selectedNodeOverrides[pkey])"
+                    @input="onTextInput(selectedNodeOverrides, pkey, $event)"
                     :readonly="graphReadOnly"
                     class="w-full rounded-lg border border-input bg-background px-2 py-1 text-xs"
                     rows="2"
@@ -1540,7 +1540,7 @@
                   <Input
                     v-else-if="paramDefByKey(pkey)?.type === 'string'"
                     :id="'pipelineeditorview-override-' + pkey"
-                    :model-value="overrideTextValue(pkey)"
+                    :model-value="textValue(selectedNodeOverrides[pkey])"
                     @update:model-value="(value) => setOverride(pkey, value)"
                     type="text"
                     :readonly="graphReadOnly"
@@ -1549,7 +1549,7 @@
                   <Input
                     v-else-if="paramDefByKey(pkey)?.type === 'number'"
                     :id="'pipelineeditorview-override-' + pkey"
-                    :model-value="overrideTextValue(pkey)"
+                    :model-value="textValue(selectedNodeOverrides[pkey])"
                     @update:model-value="(value) => setOverride(pkey, value)"
                     type="number"
                     :disabled="graphReadOnly"
@@ -2575,6 +2575,7 @@ import {
   type ParameterSchemaRecord, type ParameterSetRecord, type PipelineRecord, type SchemaRecord, type SnapshotRecord,
 } from './pipelineEditorTypes'
 import { convertBackendEdge, convertBackendNode } from './pipelineEditorGraph'
+import { narrowValueMap, onTextInput, setValue, textValue, type ParameterValueMap } from './parameterValues'
 defineExpose({ convertBackendNode, convertBackendEdge })
 
 // `AppSelect` and the PrimeVue-shaped `Select` are the SAME component. It is
@@ -3866,46 +3867,12 @@ const paramSets = ref<ParameterSetRecord[]>([])
 const selectedNodeParamSetId = ref<string | undefined>(undefined)
 
 /**
- * The runtime kinds a node parameter override can hold. One entry feeds a
- * textarea, two text/number inputs and four AppSelects (one carrying a
- * boolean), so the map is a union and each binding narrows through the
- * accessors below.
+ * Per-key node parameter overrides; `undefined` is the "no override" sentinel.
+ * The narrowing accessors live in the shared `parameterValues` module so the
+ * pipeline editor and the parameter-schema editor bind the same union type
+ * through one implementation.
  */
-type PipelineParameterValue = string | number | boolean | null
-/** A per-key override map; `undefined` is the "no override" sentinel. */
-type PipelineParameterValueMap = Record<string, PipelineParameterValue | undefined>
-/** The `typeof` names an override slot may hold (`null` is checked separately). */
-const STORABLE_OVERRIDE_TYPES = new Set(['string', 'number', 'boolean'])
-
-/** True when `value` is one of the kinds an override slot stores. */
-function isStorableOverride(value: unknown): value is PipelineParameterValue | undefined {
-  return value === undefined || value === null || STORABLE_OVERRIDE_TYPES.has(typeof value)
-}
-
-const selectedNodeOverrides = ref<PipelineParameterValueMap>({})
-
-/** The text a text input or textarea shows for `key` (a boolean never fits). */
-function overrideTextValue(key: string): string | number | null {
-  const value = selectedNodeOverrides.value[key]
-  return typeof value === 'string' || typeof value === 'number' ? value : null
-}
-
-/** Commit a native text control's input event into the override map. */
-function onOverrideText(key: string, event: Event): void {
-  const target = event.target
-  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
-    setOverride(key, target.value)
-  }
-}
-
-/** Narrow a wire override map (free-form JSON) to the kinds the editor binds. */
-function narrowOverrideMap(raw: Record<string, unknown> | null | undefined): PipelineParameterValueMap {
-  const narrowed: PipelineParameterValueMap = {}
-  for (const [key, value] of Object.entries(raw ?? {})) {
-    if (isStorableOverride(value)) narrowed[key] = value
-  }
-  return narrowed
-}
+const selectedNodeOverrides = ref<ParameterValueMap>({})
 
 function agentParamSchema(agentId: string | null | undefined): ParameterSchemaRecord | undefined {
   const agent = agents.value.find((a) => a.id === agentId)
@@ -3972,8 +3939,7 @@ const schemaOverrideOptions = computed(() => [
 ])
 
 function setOverride(key: string, value: unknown) {
-  const next = value === null ? undefined : value
-  if (isStorableOverride(next)) selectedNodeOverrides.value[key] = next
+  setValue(selectedNodeOverrides.value, key, value === null ? undefined : value)
 }
 
 function onParamSetChange(value?: unknown) {
@@ -3988,7 +3954,7 @@ function onParamSetChange(value?: unknown) {
     return
   }
   const set = paramSets.value.find((ps) => ps.id === selectedNodeParamSetId.value)
-  selectedNodeOverrides.value = narrowOverrideMap(set?.values)
+  selectedNodeOverrides.value = narrowValueMap(set?.values)
   // Also update the backend node data
   if (selectedNodeData.value) {
     selectedNodeData.value.parameter_set_id = selectedNodeParamSetId.value
@@ -4507,7 +4473,7 @@ function onNodeClick(event: CanvasNodeClickEvent) {
   // Populate parameter set + overrides
   if (backendNode?.parameter_set_id) {
     selectedNodeParamSetId.value = backendNode.parameter_set_id
-    selectedNodeOverrides.value = narrowOverrideMap(backendNode.parameter_overrides)
+    selectedNodeOverrides.value = narrowValueMap(backendNode.parameter_overrides)
     void loadParamSets()
   } else {
     selectedNodeParamSetId.value = undefined

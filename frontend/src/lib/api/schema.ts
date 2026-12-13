@@ -12249,6 +12249,8 @@ export interface components {
             template_id: string | null;
             /** Agent Commands */
             agent_commands: string[] | null;
+            /** Parameter Schema Id */
+            parameter_schema_id?: string | null;
             /** Schema Profile */
             schema_profile?: string | null;
             /**

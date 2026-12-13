@@ -15,7 +15,7 @@ export type SchemaRecord = components['schemas']['farna__api__routes__schemas__S
 export type ParameterSchemaRecord = components['schemas']['farna__api__routes__parameter_schemas__SchemaResponse']
 export type ParameterSetRecord = components['schemas']['SetResponse']
 export type SnapshotRecord = components['schemas']['SnapshotResponse']
-export type AgentRecord = components['schemas']['AgentResponse'] & { parameter_schema_id?: string | null }
+export type AgentRecord = components['schemas']['AgentResponse']
 export type ParameterDefinition = components['schemas']['ParameterDef']
 export interface EditableConnectorBinding { type: string; instance_id: string; operation: ConnectorBindingWire['operation']; dispatch_action?: ConnectorBindingWire['dispatch_action']; resource?: string | null; filters?: Record<string, unknown>; data?: Record<string, unknown> }
 export type EditorNode = Omit<Partial<PipelineGraphNodeWire>, 'id' | 'connector_binding' | 'capability_scope'> & { id: string; connector_binding?: EditableConnectorBinding | null; capability_scope?: CapabilityScopeLike | null; width?: number; height?: number }

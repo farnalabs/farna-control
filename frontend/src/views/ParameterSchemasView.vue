@@ -805,7 +805,7 @@ import { Trash2, ChevronLeft, X } from '@lucide/vue'
 import {
   textValue, setValue, setDefault, onTextInput, narrowValueMap,
   type ParameterValueMap, type ParameterDef,
-} from './parameterSchemaValues'
+} from './parameterValues'
 
 interface SchemaItem {
   id: string
