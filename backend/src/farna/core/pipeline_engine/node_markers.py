@@ -658,7 +658,7 @@ async def _read_run_raw_output_markers_for_gate(
         async with session_factory() as session, session.begin():
             await set_rls_org(session, org_uuid)
             await set_rls_execution_context(session)
-            # Storage re-point: ONE fenced statement — the
+            # Storage re-point (qa M4/M5): ONE fenced statement — the
             # run-row predicate SELECT above is gone; the fence lives inside
             # the repo reader.
             return await read_run_markers_fenced(

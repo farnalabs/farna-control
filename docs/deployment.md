@@ -662,7 +662,7 @@ grow the SAQ queue until every enqueue failed. `volatile-lru` evicts only
 TTL-bearing job hashes; the queue's structural keys are persistent, and no
 accepted work is silently dropped: a shed **run** job is re-dispatched by
 `dispatcher_reconcile`, a shed **cron** fire whose cadence is inside the
-catch-up range (`30 min .. 47 h`) is re-fired by `_fire_missed_cron_epochs`, and
+catch-up range (`37.5 min .. 46.75 h`) is re-fired by `_fire_missed_cron_epochs`, and
 a **polling/ongoing** fire is re-enqueued by its next scan. The paths with no
 repair - scheduled reports, `suite_run` executions, and cron fires outside that
 cadence range - deliberately keep their job hash unbounded while queued instead

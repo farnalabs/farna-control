@@ -22,6 +22,7 @@ expired.
 from __future__ import annotations
 
 import json
+import uuid
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -155,10 +156,12 @@ def _cron_row(expression: str) -> SimpleNamespace:
 @pytest.mark.parametrize(
     ("expression", "expected"),
     [
-        # FAR-2002: the short range. A shed hash is gone at
-        # ``cadence + 3600s`` past the last fire, but the catch-up window is
-        # ``min(48h, cadence * 3)`` — for every cadence below 1800s the hash
-        # outlives the window, so the catch-up can NEVER re-fire the epoch.
+        # FAR-2002 / FAR-3246: a shed hash is gone at ``cadence + 3600s`` past
+        # the last fire, but the catch-up can re-fire the epoch only when BOTH
+        # the hash AND the 4500s catch-up marker expire while the epoch is still
+        # inside the ``min(48h, cadence * 3)`` window. The marker outlives the
+        # window for every cadence below ``_CATCHUP_MARKER_TTL // 2`` = 2250s,
+        # so the catch-up can NEVER re-fire those and the hash stays unbounded.
         # Every sample here is a UNIFORM cadence: the gap between consecutive
         # fires is the same wherever the wall clock happens to be. Irregular
         # expressions such as ``*/29`` (fires :00, :29, :58 - so :58 -> :00 is
@@ -172,7 +175,7 @@ def _cron_row(expression: str) -> SimpleNamespace:
         ("*/5 * * * *", False),  # 300s - window closes at 900s, hash dies at 3900s
         ("*/15 * * * *", False),  # 900s - window closes at 2700s, hash dies at 4500s
         # The derived floor/ceiling of the repairable interval (inclusive).
-        ("*/30 * * * *", True),  # 1800s - floor: hash expiry lands exactly on the edge
+        ("*/30 * * * *", False),  # 1800s - below the 2250s marker floor: shed fire unreachable
         ("0 * * * *", True),  # 3600s - hourly, well inside the window
         ("0 0 * * *", True),  # 86400s - daily, still inside the 48h bound
         ("0 0 * * 0", False),  # 604800s - weekly, beyond the 48h bound
@@ -182,7 +185,7 @@ def _cron_row(expression: str) -> SimpleNamespace:
         "every-minute-60s",
         "every-5-min-300s",
         "every-15-min-900s",
-        "30-min-at-floor",
+        "30-min-below-floor",
         "hourly-3600s",
         "daily-86400s",
         "weekly-604800s",
@@ -193,37 +196,115 @@ def test_cron_ttl_is_repairable_only_inside_the_catchup_window(expression: str, 
     assert ch._cron_fire_ttl_is_repairable(_cron_row(expression), datetime.now(UTC)) is expected
 
 
-def test_repairable_interval_is_derived_from_both_catchup_conditions() -> None:
+def test_repairable_interval_requires_both_hash_and_marker_to_expire_in_window() -> None:
     """Pin the arithmetic, not just the sampled cadences above.
 
-    The floor/ceiling must be the exact edges where BOTH conditions still hold:
-    the hash-lifetime condition ``c + Q <= min(B, 3c)`` and the marker
-    condition ``c + M <= min(B, 3c)`` (implied by the first, since Q > M).
+    A shed hash is repairable only when BOTH the hash-lifetime condition
+    ``c + Q <= W(c)`` AND the marker-reachability condition ``c + M <= W(c)``
+    hold: the epoch must still be eligible both when the shed hash disappears
+    and when the catch-up marker expires. Because the marker is DERIVED from Q
+    (FAR-3246) with M > Q, the marker condition is the binding LOWER bound and
+    the hash-lifetime condition the binding upper bound.
     """
     queued_ttl = ch.SAQ_QUEUED_JOB_TTL
     bound = ch.CATCHUP_BOUND_SECONDS
     marker_ttl = ch._CATCHUP_MARKER_TTL
+    in_flight = ch.FIRE_JOB_TIMEOUT * (ch.FIRE_JOB_RETRIES + 1)
     floor = ch._CATCHUP_REPAIRABLE_MIN_CADENCE
     ceiling = ch._CATCHUP_REPAIRABLE_MAX_CADENCE
 
     def window(cadence: int) -> int:
         return min(bound, cadence * 3)
 
-    assert floor == queued_ttl // 2
-    assert floor == 1800  # 30 min
-    assert ceiling == bound - queued_ttl
-    assert ceiling == 169200  # 47 h
+    assert marker_ttl == queued_ttl + in_flight
+    assert marker_ttl == 4500
 
-    # At the floor both conditions hold at equality, so the closed edge is
-    # repairable; one second lower and the hash outlives the window.
-    assert floor + queued_ttl == window(floor)
-    assert floor + marker_ttl <= window(floor)
-    assert (floor - 1) + queued_ttl > window(floor - 1)
+    # The floor is the marker-reachability edge (M/2), which is tighter than the
+    # hash-lifetime edge (Q/2). Because the marker now outlives the queue TTL
+    # (M > Q), the marker is also the binding ceiling: the latest repairable
+    # cadence is the one whose marker still expires inside the 48h bound, i.e.
+    # B - M. Both edges are therefore derived from max(Q, M) so the close-out is
+    # symmetric.
+    assert marker_ttl // 2 == 2250
+    assert floor == marker_ttl // 2
+    assert floor == 2250  # 37.5 min
+    assert floor > queued_ttl // 2
+    assert ceiling == bound - marker_ttl
+    assert ceiling == 168300  # 46.75 h
 
-    # Same at the ceiling: the equality case is eligible, one second above is
-    # outside the 48h bound.
-    assert ceiling + queued_ttl == window(ceiling)
-    assert (ceiling + 1) + queued_ttl > window(ceiling + 1)
+    # At the floor the marker expires exactly at the eligibility edge, so the
+    # closed edge is repairable; one second lower and the marker outlives the
+    # window (the shed fire could never be repaired).
+    assert floor + marker_ttl == window(floor)
+    assert (floor - 1) + marker_ttl > window(floor - 1)
+    # The hash is still shed while the epoch is eligible at the floor too.
+    assert floor + queued_ttl <= window(floor)
+
+    # At the ceiling the marker (the last lifetime to expire) is shed exactly at
+    # the 48h edge; one second above the marker outlives the bound, so a shed
+    # fire could never be repaired. This is the symmetric upper assertion to the
+    # floor's ``floor + M == W(floor)``.
+    assert ceiling + marker_ttl == window(ceiling)
+    assert (ceiling + 1) + marker_ttl > window(ceiling + 1)
+    # The hash is still shed while the epoch is eligible at the ceiling too.
+    assert ceiling + queued_ttl <= window(ceiling)
+
+    # Repair reachability: an hourly cron's shed fire is still reached inside
+    # its window; below the 2250s marker floor it would be lost, not duplicated.
+    assert 3600 + marker_ttl <= window(3600)
+    assert (floor - 1) + marker_ttl > window(floor - 1)
+
+
+def test_marker_outlives_every_instant_a_queued_fire_job_can_start() -> None:
+    """FAR-3246: the consumed-epoch marker must not expire while a job can start.
+
+    The regression this pins: the marker used to be 960s — the worst-case
+    in-flight window only — while a queued fire job's hash lives
+    ``SAQ_QUEUED_JOB_TTL`` = 3600s. A job queued past 960s therefore lost its
+    marker and ``_fire_missed_cron_epochs`` re-fired the epoch: two runs for one
+    scheduled instant. The delays below are the ones the old constant
+    duplicated at; every one must now be inside the marker.
+    """
+    latest_start = ch.SAQ_QUEUED_JOB_TTL
+    in_flight = ch.FIRE_JOB_TIMEOUT * (ch.FIRE_JOB_RETRIES + 1)
+
+    # Lower bound, taken from the constants themselves rather than from the
+    # shipped expression, so a future tuning change that shortens the marker
+    # (or drops its queue-TTL term) fails here.
+    assert latest_start <= ch._CATCHUP_MARKER_TTL
+    assert latest_start + in_flight <= ch._CATCHUP_MARKER_TTL
+
+    # ...and exactly the tight bound: a marker longer than this is wasted
+    # time in which a genuinely lost fire cannot be repaired.
+    assert latest_start + in_flight == ch._CATCHUP_MARKER_TTL
+
+    for delayed_start in (1200, 1800, latest_start):
+        assert delayed_start < ch._CATCHUP_MARKER_TTL
+
+
+async def test_marker_written_at_enqueue_refuses_a_catchup_claim_for_the_whole_queue_life() -> None:
+    """FAR-3246 regression, behaviourally through the real Redis writes.
+
+    The marker the normal enqueue path writes must still be live when a fire job
+    has been queued for ``SAQ_QUEUED_JOB_TTL`` seconds (and for the in-flight
+    budget after that start), so ``_claim_catchup_marker`` refuses the catch-up
+    and the epoch cannot be fired a second time. At the old 960s TTL the key was
+    already gone by then, which is exactly the duplicate this closes.
+    """
+    redis = _OpenFakeRedis(decode_responses=True)
+    trigger_id = uuid.uuid4()
+    epoch = 1_767_225_600
+    await ch._mark_catchup_fired(redis, trigger_id, epoch)
+    key = f"{ch._CATCHUP_MARKER_PREFIX}:{trigger_id}:{epoch}"
+
+    remaining = await redis.ttl(key)
+    in_flight = ch.FIRE_JOB_TIMEOUT * (ch.FIRE_JOB_RETRIES + 1)
+    assert remaining >= ch.SAQ_QUEUED_JOB_TTL
+    assert remaining >= ch.SAQ_QUEUED_JOB_TTL + in_flight
+    assert remaining > 960  # the old TTL, which a queued job could outlive
+
+    # While the marker is live the catch-up claim loses, so nothing re-fires.
+    assert await ch._claim_catchup_marker(redis, trigger_id, epoch) is False
 
 
 def test_uncomputable_cadence_is_not_repairable(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -236,10 +317,12 @@ def test_uncomputable_cadence_is_not_repairable(monkeypatch: pytest.MonkeyPatch)
 @pytest.mark.parametrize(
     ("cadence", "expected"),
     [
-        (1799, False),  # just below the derived floor
-        (1800, True),  # the floor itself (closed interval)
-        (169200, True),  # the ceiling itself (closed interval)
-        (169201, False),  # just above the derived ceiling
+        (1799, False),  # well below the derived floor
+        (1800, False),  # the OLD hash-lifetime floor — now below the marker floor
+        (2249, False),  # just below the derived floor
+        (2250, True),  # the floor itself (closed interval)
+        (168300, True),  # the ceiling itself (closed interval)
+        (168301, False),  # just above the derived ceiling
     ],
 )
 def test_repairable_boundaries_exact_seconds(monkeypatch: pytest.MonkeyPatch, cadence: int, expected: bool) -> None:
@@ -253,7 +336,7 @@ async def test_short_cadence_cron_fire_passes_repairable_false(monkeypatch: pyte
     """Pin the call site: a */5 fire must NOT take the queued TTL.
 
     This is the FAR-2002 regression — the helper used to return True for every
-    cadence <= 47h, so */5 (and * * * * *) took a 3600s TTL they had no repair
+    cadence <= 46.75h, so */5 (and * * * * *) took a 3600s TTL they had no repair
     path for.
     """
     enqueue = AsyncMock(return_value="job-1")
