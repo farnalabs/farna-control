@@ -29,7 +29,9 @@ evidence_packs/
 All three packs were signed by the SAME ephemeral keypair, so the single
 `public_key.pem` is their matching public key. The private key was never written
 anywhere and is not recoverable from these files; the keypair is a fixture, not a
-credential.
+credential. `public_key.pem` is a public fixture: the repository-root
+`.gitignore` re-includes this exact path past its `*.pem` rule, and the private
+half does not exist anywhere.
 
 ## What each fixture pins
 
