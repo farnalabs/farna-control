@@ -209,6 +209,23 @@ const requiredEntitlement = computed(() => {
   return typeof raw === 'string' ? raw : ''
 })
 
+/**
+ * Whether the gate is now OPEN, read LIVE from the store the FeatureGate body
+ * itself reads. The header must follow this, not the static `reason` query:
+ * otherwise a successful `feature_unknown` retry (or reloading the locked URL
+ * once the flag is on) flips the body to "available" while the H1 still reads
+ * "not available right now" and the subtitle still blames an unloadable plan.
+ * A bare entitlement lock that names no entitlement stays on the unknown
+ * wording so the page still says what the manifest could not provide.
+ */
+const gateOpen = computed(() => {
+  if (gateKind.value === 'feature') return planStore.featureEnabled(featureFlagName.value)
+  if (gateKind.value === 'entitlement') {
+    return requiredEntitlement.value !== '' && planStore.hasEntitlement(requiredEntitlement.value)
+  }
+  return false
+})
+
 const entitlementLabel = computed(() =>
   requiredEntitlement.value
     ? planStore.getEntitlementLabel(requiredEntitlement.value)
@@ -245,6 +262,9 @@ const availableBody = computed(() =>
 )
 
 const heading = computed(() => {
+  if (gateOpen.value) {
+    return t('views.LockedRoute.available_heading', { capability: capabilityLabel.value })
+  }
   if (reason.value === 'role') {
     return t('views.LockedRoute.role_heading', { capability: capabilityLabel.value })
   }
@@ -270,6 +290,7 @@ const heading = computed(() => {
 })
 
 const subtitle = computed(() => {
+  if (gateOpen.value) return t('views.LockedRoute.available_subtitle')
   if (reason.value === 'role') return t('views.LockedRoute.role_subtitle')
   if (reason.value === 'system_admin') return t('views.LockedRoute.system_admin_subtitle')
   if (reason.value === 'feature_instance') return t('views.LockedRoute.feature_instance_subtitle')

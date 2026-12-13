@@ -161,7 +161,12 @@ const isCommercialGate = computed(
  * from it, so the three lock states can never show one another's wording:
  *
  * - `licence`      the plan does not include the capability (upgrade fixes it)
- * - `instance`     disabled above the organisation (system administrator)
+ * - `instance`     off with no org override recorded — the instance kill
+ *                  switch, a default-OFF flag, or (for a caller who never
+ *                  loaded overrides) an org disable. The SPA cannot tell these
+ *                  apart, so the copy asks an ADMINISTRATOR generically rather
+ *                  than sending the caller to a system administrator who may
+ *                  not be able to help (FAR-3298 review).
  * - `organisation` disabled by this organisation's own override
  * - `unknown`      the plan never resolved — offer a RETRY, never a redirect,
  *                  because nothing can be said about the flag yet
@@ -204,8 +209,11 @@ const gateBody = computed(() => {
     case 'unknown':
       return t("components.FeatureGate.unknown_body");
     default: {
+      // FAR-3298 review: the View Plans CTA already links to the pricing page,
+      // so the raw public URL does not belong in visible body copy (it read as
+      // a copy regression from the previous short in-app path).
       const label = planStore.getEntitlementLabel(entitlementKey.value as string);
-      return `${t("components.FeatureGate.available_on_higher_plan_tier")} — ${label} — ${props.pricingUrl}`;
+      return `${t("components.FeatureGate.available_on_higher_plan_tier")} — ${label}`;
     }
   }
 });

@@ -245,7 +245,7 @@ describe('LockedRouteView', () => {
   // to "available".
   // ---------------------------------------------------------------------
 
-  it('names the instance as the reason a flag-gated page is disabled', () => {
+  it('explains a disabled flag without over-attributing the disable to the instance', () => {
     seedPlan('community')
     usePlanStore().$patch({ features: { observability: false } })
     const wrapper = mountLocked({
@@ -255,11 +255,15 @@ describe('LockedRouteView', () => {
       reason: 'feature_instance',
     })
 
+    // `feature_instance` covers the instance kill switch, a default-OFF flag
+    // and an org disable for a caller who never loaded overrides, so the copy
+    // names the capability but not a specific administrator (FAR-3298 review).
     expect(wrapper.get('[data-testid="locked-route-header"]').text()).toContain(
-      'Observability is disabled on this instance',
+      'Observability is disabled',
     )
     const lock = wrapper.get('[data-testid^="feature-gate-lock-"]')
-    expect(lock.text()).toContain('Only a system administrator can enable it')
+    expect(lock.text()).toContain('Ask an administrator')
+    expect(lock.text()).not.toContain('Only a system administrator')
     // No upgrade CTA: a purchase cannot re-enable a behaviour flag.
     expect(lock.find('a').exists()).toBe(false)
     expect(wrapper.get('[data-testid="locked-route-dashboard"]').attributes('href')).toBe('/')
@@ -333,6 +337,12 @@ describe('LockedRouteView', () => {
     expect(wrapper.get('[data-testid="locked-route-available"]').text()).toContain(
       'Webhook Deliveries is available now',
     )
+    // The header must follow the live state too: a title that still claimed
+    // "not available right now" above an "available now" card is exactly the
+    // self-contradiction the FAR-3298 review flagged.
+    const header = wrapper.get('[data-testid="locked-route-header"]').text()
+    expect(header).toContain('Webhook Deliveries is available')
+    expect(header).not.toContain('not available right now')
     expect(wrapper.get('[data-testid="locked-route-open"]').attributes('href')).toBe(
       '/admin/notification-delivery',
     )
