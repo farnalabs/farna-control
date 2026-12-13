@@ -718,6 +718,7 @@ only_mutate = [
     "src/farna/core/runtime_config/key_bridge.py",
     "src/farna/auth/jwt.py",
     "src/farna/core/ssrf.py",
+    "src/farna/core/evidence_pack/verify.py",
 ]
 runner = "pytest -q --timeout=60 -m 'not integration and not e2e'"
 backup = false
@@ -741,6 +742,11 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/auth/test_jwt.py",
     "tests/unit/core/hitl_manager/test_hitl_jwt.py",
     "tests/unit/core/test_ssrf.py",
+    "tests/unit/cli/test_evidence_verify.py",
+    "tests/unit/core/evidence_pack/test_evidence_pack.py",
+    "tests/unit/core/evidence_pack/test_truncation.py",
+    "tests/unit/core/evidence_pack/test_evidence_pack_properties.py",
+    "tests/unit/core/evidence_pack/test_run_record_extra_file.py",
 ]
 
 [tool.importlinter]

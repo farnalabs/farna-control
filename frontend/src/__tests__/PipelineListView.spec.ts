@@ -1691,3 +1691,26 @@ describe('PipelineListView', () => {
     }
   })
 })
+
+describe('PipelineListView — defensive payload edges', () => {
+  it('falls back to a zero total count when the count response omits total', async () => {
+    // loadTotalCount reads `total` off the page_size=1 pipelines envelope. A
+    // payload that omits it must resolve to 0 (never leave the ref undefined,
+    // which would break the folder "All" count), rather than crashing.
+    mockResponses['/api/v1/pipelines?page_size=1'] = { items: [] }
+    try {
+      await router.push('/pipelines')
+      await router.isReady()
+      const wrapper = mount(PipelineListView, {
+        global: { plugins: [router], stubs: { ErrorAlert: true, FolderTree: true } },
+      })
+      await flushPromises()
+      await nextTick()
+      const vm = wrapper.vm as unknown as { totalPipelineCount: number }
+      expect(vm.totalPipelineCount).toBe(0)
+      wrapper.unmount()
+    } finally {
+      delete mockResponses['/api/v1/pipelines?page_size=1']
+    }
+  })
+})
