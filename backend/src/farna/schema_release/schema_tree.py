@@ -1,4 +1,4 @@
-"""Enumerate the migrations a target release would run (FAR-3138).
+"""Enumerate the migrations a target release would run.
 
 The upgrade preflight runs from the TARGET release against the OLD database. The
 migrations that would run are therefore the ones between the database's recorded

@@ -1,4 +1,4 @@
-"""Admin surface for the opt-in version-notification update check (FAR-3137).
+"""Admin surface for the opt-in version-notification update check.
 
 System-admin gated (``system.config.manage``, the same instance-wide config gate
 the SystemConfig admin surface uses). Four operations:
@@ -104,8 +104,8 @@ async def get_update_check_status(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     # The status READ is gated by the org-level configuration read key
     # (``org.config``, viewer floor) via the any-credential variant, mirroring
-    # the sibling instance-level admin read ``GET /api/v1/admin/air-gap/readiness``
-    # (FAR-2978). The read-credential ratchet's documented preference for a NEW
+    # the sibling instance-level admin read ``GET /api/v1/admin/air-gap/readiness``.
+    # The read-credential ratchet's documented preference for a NEW
     # non-``mk_``-capable read is to widen the route rather than freeze another
     # JWT-only allowlist entry, and nothing in the status payload is
     # human-review-only. The mutating operations (config/run/import) below stay

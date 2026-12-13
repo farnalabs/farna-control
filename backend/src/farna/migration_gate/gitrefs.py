@@ -1,4 +1,4 @@
-"""Git release/ref resolution for the migration gate (FAR-3131, FAR-3138).
+"""Git release/ref resolution for the migration gate.
 
 Published releases are the immutable ``bundle-vX.Y.Z`` tags. These helpers
 resolve the last release reachable from a ref, the migrations a release pair
