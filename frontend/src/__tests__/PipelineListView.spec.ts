@@ -1769,6 +1769,38 @@ describe('PipelineListView create action (FAR-3223)', () => {
     wrapper.unmount()
   })
 
+  it('renders exactly one create action when the pipeline list fails to load', async () => {
+    // A failed list load renders the load-error alert instead of the empty
+    // state, so the empty-state create action is not in the DOM; the header
+    // action must still be there or the page would offer create nowhere.
+    // Structurally typed (no `any`): the mocked client is a plain vi.fn.
+    const getMock = api.GET as unknown as {
+      getMockImplementation: () => ((url: string, options?: unknown) => Promise<unknown>) | undefined
+      mockImplementation: (fn: (url: string, options?: unknown) => Promise<unknown>) => void
+    }
+    const original = getMock.getMockImplementation()
+    getMock.mockImplementation((url: string) =>
+      url === '/api/v1/pipelines'
+        ? Promise.reject(new Error('pipelines down'))
+        : original
+          ? original(url)
+          : Promise.resolve({ data: mockResponses.default, error: undefined }),
+    )
+    try {
+      const wrapper = await mountList()
+
+      expect(wrapper.findAll(createTestId)).toHaveLength(1)
+      expect(wrapper.find(`header ${createTestId}`).exists()).toBe(true)
+      const loadError = wrapper.find('[role="alert"]')
+      expect(loadError.exists()).toBe(true)
+      expect(loadError.text()).toContain('pipelines down')
+
+      wrapper.unmount()
+    } finally {
+      if (original) getMock.mockImplementation(original)
+    }
+  })
+
   it('renders no create action when the role may not create, keeping Browse Library', async () => {
     roleMock.value = 'viewer'
     const wrapper = await mountList()
@@ -1843,6 +1875,8 @@ describe('PipelineListView create action (FAR-3223)', () => {
     const errorAlert = wrapper.find('[data-testid="pipeline-list-create-error"]')
     expect(errorAlert.exists()).toBe(true)
     expect(errorAlert.text()).toContain('Failed to create pipeline:')
+    // The retry affordance re-runs the create (never a dead banner).
+    expect(wrapper.find('[data-testid="pipeline-list-create-error"] [data-testid="error-alert-retry"]').exists()).toBe(true)
     // The list stays put: no editor navigation happened and the seeded row is
     // still rendered.
     expect(editorNavigations()).toHaveLength(0)

@@ -724,14 +724,22 @@ const search = ref('')
 // FAR-3223: "New Pipeline" creates a blank pipeline and opens its editor; the
 // empty state's separate "Browse Library" action stays the unfiltered /library
 // route. The header and empty-state create buttons are complements (see
-// `showEmptyStateCreate`), so exactly one `pipeline-list-new-pipeline` element
-// renders whenever the role may create — and none when it may not.
+// `showEmptyStateCreate`): the empty state owns the create action only when the
+// list loaded successfully with zero rows; the header renders it in every other
+// state (loading, list-load error, rows), so exactly one
+// `pipeline-list-new-pipeline` element exists whenever the role may create — and
+// none when it may not.
 const creating = ref(false)
 const createError = ref<string | null>(null)
 const CREATE_NAME_ATTEMPTS = 20
 
 const showEmptyStateCreate = computed(
-  () => !loading.value && foldersReady.value && allPipelines.value.length === 0 && !search.value,
+  () =>
+    !loading.value &&
+    !error.value &&
+    foldersReady.value &&
+    allPipelines.value.length === 0 &&
+    !search.value,
 )
 
 function isConflict(err: unknown, response: Response | undefined): boolean {
