@@ -101,7 +101,7 @@ class TestMissedFireCatchupBounds:
     @pytest.mark.parametrize(
         ("expression", "repairable"),
         [
-            ("0 * * * *", True),  # 1h: inside 30min..47h
+            ("0 * * * *", True),  # 1h: inside 37.5min..46.75h
             ("0 9 * * *", True),  # 24h: inside
             ("*/5 * * * *", False),  # 5min: hash outlives the window
             ("0 9 * * 1", False),  # 7d: beyond the 48h bound
