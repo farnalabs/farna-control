@@ -1030,6 +1030,32 @@ async def _check_idempotency_gate(
     return None
 
 
+def _apply_model_template_var(
+    template_vars: dict[str, Any],
+    node_def: dict[str, Any] | None,
+    state: dict[str, Any],
+    node_id: str,
+) -> None:
+    """Populate ``template_vars["model"]`` from the snapshot's baked model.
+
+    FAR-1743 / ADR 037 rev 2 (EXPERIMENTAL): the top-level ``{{ model }}``
+    template variable is the SNAPSHOT's baked ``_resolved_model`` with the run's
+    frozen ``_run_overrides.model`` folded in pre-dispatch (run override wins) -
+    the same interpolation the E2B node-runner path performs; never a registry
+    read and never a write to ``input.model``. Fail closed when an opted-in node
+    has no value. Lazy import keeps this module dependency-light (mirrors the
+    jinja helper).
+    """
+    from farna.core.model_class_registry import effective_model_template_value
+
+    _node_def = node_def or {}
+    _model_value = effective_model_template_value(_node_def, state.get("run_context") or {})
+    if _model_value is not None:
+        template_vars["model"] = _model_value
+    elif _node_def.get("model_class"):
+        raise ValueError(f"sandbox_agent node '{node_id}' declares model_class {_node_def.get('model_class')!r} but no model was resolved at snapshot mint (no baked _resolved_model and no run-override model) — refusing to dispatch pre-sandbox (ADR 037 D3)")
+
+
 def _render_agent_template(
     *,
     sandbox_mode: str,
@@ -1063,22 +1089,11 @@ def _render_agent_template(
         "run_context": scoped_run_context,
         "input": raw_input,
     }
-    # FAR-1743 / ADR 037 rev 2 (EXPERIMENTAL): the top-level `{{ model }}`
-    # template variable from the SNAPSHOT's baked `_resolved_model`, with the
-    # run's frozen `_run_overrides.model` folded in pre-dispatch (run override
-    # wins) — the same interpolation the E2B node-runner path performs; never a
-    # registry read and never a write to `input.model`. Reads the FULL
-    # run_context from state (not the context_scope-filtered view). Fail closed
-    # before any workspace provisioning when an opted-in node has no value.
-    # Lazy import: this module stays dependency-light (mirrors the jinja helper).
-    from farna.core.model_class_registry import effective_model_template_value
-
-    _node_def = node_def or {}
-    _model_value = effective_model_template_value(_node_def, state.get("run_context") or {})
-    if _model_value is not None:
-        template_vars["model"] = _model_value
-    elif _node_def.get("model_class"):
-        raise ValueError(f"sandbox_agent node '{node_id}' declares model_class {_node_def.get('model_class')!r} but no model was resolved at snapshot mint (no baked _resolved_model and no run-override model) — refusing to dispatch pre-sandbox (ADR 037 D3)")
+    # FAR-1743 / ADR 037 rev 2 (EXPERIMENTAL): resolve the top-level `{{ model }}`
+    # template variable (baked snapshot model with run override folded in). See
+    # ``_apply_model_template_var``. Fail closed before any workspace
+    # provisioning when an opted-in node has no value.
+    _apply_model_template_var(template_vars, node_def, state, node_id)
     try:
         rendered_prompt = render_template(env, agent_prompt_template, context=template_vars, label="Prompt template")
     except TemplateRenderError as _exc:
