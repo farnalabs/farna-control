@@ -5,6 +5,8 @@ shared section and one section per shape: [Helm](#helm-kubernetes),
 [Compose](#compose-single-server), [native bundle](#native-bundle-linux-and-macos)
 and [Fly](#fly). Follow the shared section first, then the section for your shape.
 
+Fly is Farna Control's own dogfood deployment, not a customer-supported shape; the supported customer shapes are Helm, Compose and the native bundles.
+
 The four shapes share one release discipline:
 
 - migrations move forward, and a shipped migration is never edited;
@@ -63,10 +65,12 @@ is never read as a description of today.
 
    Today the preflight still refuses a database that is more than one release
    ahead of the target. ADR 072 removes that refusal (distance is reported,
-   never enforced), and the removal is outstanding as a separate ADR 072
-   follow-up; it is not part of the boot guard ticket FAR-3205. Until it lands,
-   if the database is more than one release ahead, install a release at or ahead
-   of it rather than forcing the jump.
+   never enforced). The change is in flight as PR #4260, which realigns the
+   preflight to ADR 072: by default it reports a database beyond the supported
+   window, or a jump that crosses a declared stop, as a warning and exits 0,
+   and `--strict` becomes the gate (exit 3 beyond supported, exit 4
+   stop-crossing). Until it lands, if the database is more than one release
+   ahead, install a release at or ahead of it rather than forcing the jump.
 
 3. Confirm that the target's migrations are additive. If the preflight labels
    any migration non-additive, treat the release as breaking: take the backup
