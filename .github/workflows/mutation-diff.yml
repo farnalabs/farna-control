@@ -70,11 +70,20 @@ jobs:
     # a verdict out of the check name is how a gate fails open.
     name: "Mutation diff (changed functions in scope)"
     runs-on: ubicloud-standard-4
-    # Runaway guard only. The wrapper's own --budget-minutes 12 is the enforcing
-    # limit and it bounds THE WHOLE 12-minute subprocess (mutmut generation, the
+    # Runaway guard only. The wrapper's own --budget-minutes 15 is the enforcing
+    # limit and it bounds THE WHOLE 15-minute subprocess (mutmut generation, the
     # test-selection stats pass, and the scoped mutant run); anything the job
     # spends outside that subprocess (checkout, uv sync) is separate. This outer
     # timeout is set far above that sum so it never becomes the real limit.
+    #
+    # 15 is the script's MAX_BUDGET_MINUTES (the documented ceiling). The gate
+    # mutates every function in a changed module, and farna.core.graph_validator
+    # now runs ~4,600 mutants; recent graph_validator PRs needed ~10-11.5 min and
+    # this one crossed the old 12-minute wall with ~490 mutants (including the
+    # changed _check_sandbox_agent_config) left undecided - a budget exhaustion
+    # reports inconclusive and fails the gate. The ceiling gives the headroom to
+    # finish without lowering the bar: the gate still requires zero new
+    # survivors and every gated function decided.
     timeout-minutes: 30
     continue-on-error: ${{ vars.MUTATION_DIFF_BLOCKING != 'true' }}
     defaults:
@@ -119,7 +128,7 @@ jobs:
           set +e
           uv run --no-build --no-sync python ../scripts/run_diff_mutation.py \
             --base "$BASE_SHA" \
-            --budget-minutes 12 \
+            --budget-minutes 15 \
             --github-annotations \
             --json-out /tmp/mutation-diff.json \
             $blocking_flag
