@@ -83,7 +83,8 @@ binary that cannot run fails the build, not the operator's first boot.
 **Runtime DLLs.** `msys-2.0.dll` and the gcc/MSYS support DLLs are staged beside
 `redis-server.exe` in `bin/`. Windows resolves a dependent DLL from the
 executable's own directory first, so they load without a PATH entry; the
-launcher also puts `bin/` on each supervised child's PATH. The
+launcher's supervised-child `PATH` covers only the bundle's `redis`, `pg\bin`
+and `runtime\bin` directories, not `bin\`. The
 `scripts/test-windows-installer.ps1` fixture asserts that a `msys-2.0.dll` in the
 Valkey payload survives staging into `bin/`.
 

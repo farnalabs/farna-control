@@ -129,6 +129,9 @@ jobs:
             gcc
             binutils
             diffutils
+            gawk
+            coreutils
+            pkg-config
       - name: Build Valkey from pinned source and prove PING on the build output
         id: valkey
         shell: msys2 {0}

@@ -307,6 +307,13 @@ def test_valkey_is_built_from_pinned_source(repo_root: Path, windows_pins: dict[
     # A portable build: no jemalloc (which does not build under MSYS2), no TLS.
     assert "MALLOC=libc" in build_script
     assert "BUILD_TLS=no" in build_script
+    # FAR-2323: the MSYS2 _GNU_SOURCE portability patch (debug.c needs Dl_info /
+    # dladdr, which fmacros.h only exposes under _GNU_SOURCE) is applied with a
+    # sed guard and re-checked, so a moved upstream guard fails loudly instead of
+    # silently dropping the fix.
+    assert "defined(__MSYS__)" in build_script
+    assert "src/fmacros.h" in build_script
+    assert "sed -i" in build_script
     # The script runs a real PING/SET/GET smoke and collects the runtime DLLs
     # (msys-2.0.dll) beside the executables.
     assert "ping" in build_script.lower()
@@ -317,6 +324,12 @@ def test_valkey_is_built_from_pinned_source(repo_root: Path, windows_pins: dict[
     # the staged, renamed server to prove PING on the artefact.
     assert "msys2/setup-msys2@" in workflow_source
     assert "msystem: MSYS" in workflow_source
+    # The build script needs awk and nproc, which are NOT part of the MSYS2 base
+    # image the runner starts from; the setup step must install them explicitly.
+    setup_step = workflow_step(workflow_source, "Set up MSYS2 for the Valkey source build")
+    installed = setup_step.get("with", {}).get("install", "")
+    for package in ("gawk", "coreutils"):
+        assert package in installed, package
     build_step = workflow_step(workflow_source, "Build Valkey from pinned source and prove PING on the build output")
     assert "build-valkey.sh" in build_step["run"]
     build_env = build_step.get("env", {})
