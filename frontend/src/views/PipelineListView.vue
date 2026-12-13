@@ -426,6 +426,7 @@ import Button from 'primevue/button'
 import Select from '../components/shared/AppSelect.vue'
 import Menu from 'primevue/menu'
 import { api } from '../lib/api/client'
+import type { paths } from '../lib/api/schema'
 import { useApi } from '../composables/useApi'
 import { withTimeout } from '../lib/asyncUtils'
 import { formatDateShort } from '../lib/formatDate'
@@ -465,6 +466,15 @@ interface PipelineListResponse {
   page_size: number
 }
 
+/** Query parameters for the pipelines list (typed from the generated schema). */
+type PipelinesQuery = NonNullable<paths['/api/v1/pipelines']['get']['parameters']['query']>
+
+/** Minimal run-list item shape used to resolve the Last-Run column. */
+interface RunListItem {
+  pipeline_id: string
+  created_at: string
+}
+
 const router = useRouter()
 const { t } = useI18n()
 const { get, patch: patchUntyped } = useApi()
@@ -478,7 +488,7 @@ const selectedFolderId = ref<string | null>(null)
 
 const { loading, error, data: pipelinesResp, load: loadPipelines } = useDataFetch<PipelineListResponse>(
   async () => {
-    const params: Record<string, any> = { page_size: 100 }
+    const params: PipelinesQuery = { page_size: 100 }
     if (selectedFolderId.value) {
       params.folder_id = selectedFolderId.value
     }
@@ -513,7 +523,7 @@ async function loadLastRunDates() {
     // because FAR-2957 now rejects an undeclared query parameter with a 422.
     const response = await api.GET('/api/v1/runs', { params: { query: { page_size: 100 } } })
     if (response.data) {
-      const items = (response.data as any).items as any[]
+      const items = (response.data as { items: RunListItem[] }).items
       const map: Record<string, string> = {}
       for (const run of items) {
         if (run.pipeline_id && !map[run.pipeline_id]) {
@@ -541,7 +551,7 @@ async function loadTriggers() {
     // older pipelines honestly show "—" (absence of data, not absence of triggers).
     const response = await api.GET('/api/v1/triggers', { params: { query: { page_size: 100 } } })
     if (response.data) {
-      const items = (response.data as any).items as TriggerItem[]
+      const items = (response.data as { items: TriggerItem[] }).items
       const map: Record<string, string> = {}
       for (const t of items) {
         if (!map[t.pipeline_id]) {
@@ -584,7 +594,7 @@ async function loadTotalCount() {
   try {
     const response = await api.GET('/api/v1/pipelines', { params: { query: { page_size: 1 } } })
     if (response.data) {
-      totalPipelineCount.value = (response.data as any).total ?? 0
+      totalPipelineCount.value = (response.data as { total?: number }).total ?? 0
     }
   } catch {
     // optional
