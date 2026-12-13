@@ -158,6 +158,11 @@ PACK_FORMAT = "1"
 #: large ``--checksums`` input fails fast as ``5`` rather than exhausting memory.
 _MAX_CHECKSUMS_BYTES = 4 * 1024 * 1024
 
+#: The optional algorithm prefix on a supplied digest (as printed by ``sha256sum``
+#: in certain modes and by some checksum manifests). One definition so the printed
+#: label, the accepted-prefix check and the prefix length can never drift apart.
+_SHA256_PREFIX = "sha256:"
+
 #: Defensive ceiling on a single bundle file, and the equivalent base64 length.
 _MAX_FILE_BYTES = 512 * 1024 * 1024
 _MAX_BASE64_CHARS = (4 * _MAX_FILE_BYTES // 3) + 4
@@ -981,8 +986,8 @@ def normalize_expected_digest(value: str) -> str:
     ``SHA256:ABCDEF`` and ``abcdef`` denote the same digest.
     """
     text = value.strip()
-    if text[: len("sha256:")].lower() == "sha256:":
-        text = text[len("sha256:") :]
+    if text[: len(_SHA256_PREFIX)].lower() == _SHA256_PREFIX:
+        text = text[len(_SHA256_PREFIX) :]
     return text.strip().lower()
 
 
@@ -1045,7 +1050,7 @@ def self_check_facts(path: Path, digest: str) -> str:
         f"tool version:          {TOOL_VERSION}",
         f"pack format:           {PACK_FORMAT} (targeted, not enforced)",
         f"file:                  {path_text}",
-        f"sha256:                {digest}",
+        f"{_SHA256_PREFIX}                {digest}",
         "",
         "Reproduce the digest by hand (compare it to the sha256 line above):",
         f"  Linux:   sha256sum {_posix_single_quote(path_text)}",
@@ -1085,7 +1090,7 @@ def _compare_against_checksums(out: TextIO, path: Path, digest: str, checksums_p
     try:
         # ``utf-8-sig`` drops a byte-order mark, so a BOM-prefixed SHA256SUMS does
         # not turn the first digest token into "\ufeff<hex>" and fail the match.
-        text = checksums_path.read_text(encoding="utf-8-sig")
+        text = checksums_path.read_text(encoding="utf-8-sig")  # NOSONAR pythonsecurity:S8707: operator-supplied --checksums CLI path in a local offline verifier: not untrusted input, and the CLI exists to read a path the operator names
     except (OSError, UnicodeDecodeError) as exc:
         _write_out(out, f"could not read the checksum file {checksums_path}: {exc}\n")
         return EXIT_SELF_CHECK_FAILED

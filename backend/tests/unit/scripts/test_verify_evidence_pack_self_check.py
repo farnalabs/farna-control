@@ -120,6 +120,23 @@ def _powershell_exe() -> str | None:
     return shutil.which("pwsh") or shutil.which("powershell")
 
 
+def _digest_from_windows_output(stdout: str) -> str | None:
+    """Return the SHA-256 a ``Get-FileHash`` run printed, or ``None`` if absent.
+
+    ``Get-FileHash``'s default (table) formatting wraps the ``Hash`` column across
+    lines when the terminal is narrow; the Linux CI runner's ``pwsh`` does this, so
+    a contiguous 64-hex search over the raw output finds nothing. Only the
+    whitespace-separated tokens that are entirely hexadecimal are kept - the
+    ``Algorithm`` column (``SHA256``) and the ``Path`` column never are - and they
+    are rejoined before the 64-hex search, so a wrapped digest is reassembled and a
+    neighbouring label cannot merge into it. The result is lowercased so it
+    compares directly to ``hashlib`` output.
+    """
+    fragments = [token for token in re.split(r"\s+", stdout.strip()) if re.fullmatch(r"[0-9A-Fa-f]+", token)]
+    match = re.search(r"[0-9A-Fa-f]{64}", "".join(fragments))
+    return match.group(0).lower() if match is not None else None
+
+
 # ---------------------------------------------------------------------------
 # Facts and the by-hand reproduction command
 # ---------------------------------------------------------------------------
@@ -333,6 +350,33 @@ def test_non_ascii_path_is_printed_exactly_when_captured_as_utf8(tmp_path: Path)
     assert "Traceback" not in completed.stderr
 
 
+#: A fixed SHA-256 used only to build synthetic ``Get-FileHash`` samples.
+_SAMPLE_DIGEST = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+
+def test_digest_from_windows_output_rejoins_a_wrapped_hash_column() -> None:
+    # The Linux CI runner's pwsh wraps the Hash column across two lines; the pieces
+    # must be rejoined before the 64-hex search, or the digest is missed entirely.
+    wrapped = (
+        "Algorithm       Hash                                                             Path\n"
+        "---------       ----                                                             ----\n"
+        f"SHA256          {_SAMPLE_DIGEST[:32]}\n"
+        f"                {_SAMPLE_DIGEST[32:]}                                          C:\\x\\file.py\n"
+    )
+
+    assert _digest_from_windows_output(wrapped) == _SAMPLE_DIGEST
+
+
+def test_digest_from_windows_output_reads_a_two_column_sample() -> None:
+    two_column = f"SHA256  {_SAMPLE_DIGEST.upper()}\n"
+
+    assert _digest_from_windows_output(two_column) == _SAMPLE_DIGEST
+
+
+def test_digest_from_windows_output_is_none_when_there_is_no_hash() -> None:
+    assert _digest_from_windows_output("Get-FileHash : Cannot find path\n") is None
+
+
 def test_printed_windows_command_reproduces_the_digest_for_a_metacharacter_path(tmp_path: Path) -> None:
     # A legal path may contain characters a shell would otherwise expand: ``[`` is
     # a wildcard to ``Get-FileHash`` (unless ``-LiteralPath`` is used), ``$`` is a
@@ -365,9 +409,9 @@ def test_printed_windows_command_reproduces_the_digest_for_a_metacharacter_path(
         check=False,
     )
 
-    match = re.search(r"\b[0-9A-Fa-f]{64}\b", result.stdout)
-    assert match is not None, result.stdout + result.stderr
-    assert match.group(0).lower() == expected_digest
+    digest = _digest_from_windows_output(result.stdout)
+    assert digest is not None, result.stdout + result.stderr
+    assert digest == expected_digest
 
 
 def test_posix_single_quote_escapes_an_embedded_single_quote() -> None:
@@ -417,9 +461,9 @@ def test_printed_windows_command_reproduces_the_digest_for_a_quote_bracket_space
         check=False,
     )
 
-    match = re.search(r"\b[0-9A-Fa-f]{64}\b", result.stdout)
-    assert match is not None, result.stdout + result.stderr
-    assert match.group(0).lower() == expected_digest
+    digest = _digest_from_windows_output(result.stdout)
+    assert digest is not None, result.stdout + result.stderr
+    assert digest == expected_digest
 
 
 # ---------------------------------------------------------------------------
