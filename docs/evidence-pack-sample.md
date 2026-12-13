@@ -108,8 +108,8 @@ JSON and its length does not change; only its SHA-256 changes, from
 `de31eab45b0f4d519c80eef12a70ce9f610bd22249fa49c97d2997e778ba6e80` (the value
 in the signed manifest) to
 `0024fb665c680e36500a5b3c1a4c7850b72eea1e50a903ff83aec0a278d659e8`. The
-mutation is applied by code in the generator, so it is reproducible and cannot
-drift from this description.
+mutation is applied by code in the generator rather than by hand, so this exact
+change is reproducible.
 
 ## What this proves, and what it does not
 
@@ -125,9 +125,11 @@ and no login.
 pack proves the integrity of what it holds, not that nothing was left out. It
 does not prove that the recorded facts are true: a signature over an observation
 attests that the observation was recorded and not altered, not that the world was
-as recorded. And this particular pack is synthetic, so it is evidence about the
-mechanism, not about any real delivery: it describes no customer, no real
-pipeline and no real run.
+as recorded. It also does not establish on its own that the key is the right
+key: that rests on trusting where you got `verification-key.pem`, which here is
+the file committed beside the pack. And this particular pack is synthetic, so it
+is evidence about the mechanism, not about any real delivery: it describes no
+customer, no real pipeline and no real run.
 
 ## How the sample was made
 
