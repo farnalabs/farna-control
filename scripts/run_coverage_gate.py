@@ -228,6 +228,16 @@ _EXCLUDE_PATTERNS: list[str] = [
     # protection), but no line-coverage data for them reaches coverage.xml, so
     # every changed line would otherwise register as "0% unmeasured".
     ".github/scripts/**",
+    # Everything under ``docs/`` is illustrative documentation — sample
+    # generators, example scripts and API snippets included — never imported or
+    # executed by any suite and never instrumented by ``pytest --cov=src/farna``,
+    # so every changed line would otherwise register as "0% unmeasured".
+    # Observed on merge-train run 49158647016: the run failed at 64.6% solely
+    # because ``docs/examples/evidence-pack/generate_sample.py`` (120 executable
+    # lines) was counted as production source. This entry subsumes the older,
+    # narrower ``docs/api/examples/**`` pattern below, which is deliberately kept
+    # rather than removed so the matching set does not churn.
+    "docs/**",
     "docs/api/examples/**",
     # Docs example scripts outside ``docs/api/examples/**`` (e.g. the synthetic
     # evidence-pack generator under ``docs/examples/**``) are the same class of
@@ -1875,23 +1885,75 @@ def _uncovered_branch_entries(
     return uncovered
 
 
+def _unmeasured_sink_entries(
+    changed_files: dict[str, int],
+    json_data: dict | None,
+    report_path: Path,
+    language: str,
+    js_src_root: str,
+    safe_range: str,
+) -> list[dict[str, object]]:
+    """Return ``kind="unmeasured"`` entries for production files the report never saw.
+
+    The merge train's coverage-culprit attribution
+    (``.github/scripts/merge_train_coverage_culprits.py``) intersects the
+    artifact's ``file``/``line`` entries against each admitted PR's added lines.
+    A file the coverage report never measured at all produces no ``src_stats``
+    entry and so emitted no ``line``/``branch`` entry, leaving the triage unable
+    to name a culprit: it fell back to holding the whole batch and penalising
+    every admitted PR. Observed on merge-train run 49158647016, where
+    ``docs/examples/evidence-pack/generate_sample.py`` was charged 120
+    unmeasured lines while the artifact reported ``{"uncovered": []}``. One
+    entry per ADDED line of such a file gives the triage the shape it already
+    intersects.
+
+    Diagnostics only: this never changes the gate's verdict or exit code. A file
+    whose added line numbers cannot be determined (git diff failed) contributes
+    nothing, so the whole-batch fallback stays correct.
+    """
+    if not json_data or not isinstance(json_data.get("src_stats"), dict):
+        return []
+    src_stats = {_path_key(key) for key in json_data["src_stats"]}
+    present = {_path_key(key) for key in _report_counts_files(changed_files, report_path, language, js_src_root)}
+    absent = {
+        path: changed
+        for path, changed in changed_files.items()
+        if _path_is_absent_from_report(path, src_stats, present)
+    }
+    if not absent:
+        return []
+    entries: list[dict[str, object]] = []
+    for path, added_lines in _collect_added_line_numbers(absent, safe_range).items():
+        entries.extend({"file": path, "line": line, "kind": "unmeasured"} for line in sorted(added_lines))
+    return entries
+
+
 def _uncovered_locations(
     json_data: dict | None,
     report_path: Path | None,
     language: str,
     js_src_root: str = DEFAULT_JS_SRC_ROOT,
+    *,
+    changed_files: dict[str, int] | None = None,
+    safe_range: str | None = None,
 ) -> list[dict[str, object]]:
     """Return uncovered ``(file, line, kind)`` entries for one language.
 
     ``file`` keeps the diff-cover spelling (repo-relative POSIX, which may carry
     a leading ``backend/``); the merge-train matcher normalises that on both
     sides.  ``kind`` is ``"line"`` for a statement diff-cover reports as a
-    violation line and ``"branch"`` for a partially-covered branch line read
-    from the raw report.  diff-cover as invoked here does not enable its own
-    branch mode, so branch misses are not in its ``violation_lines``; they are
-    recovered from the raw report the gate already parses, restricted to the
-    lines diff-cover measured so the artifact stays within the changed-line
-    scope.
+    violation line, ``"branch"`` for a partially-covered branch line read from
+    the raw report, and ``"unmeasured"`` for every added line of a production
+    file absent from BOTH ``src_stats`` and the raw report's file list (see
+    :func:`_unmeasured_sink_entries`).  diff-cover as invoked here does not
+    enable its own branch mode, so branch misses are not in its
+    ``violation_lines``; they are recovered from the raw report the gate already
+    parses, restricted to the lines diff-cover measured so the artifact stays
+    within the changed-line scope.
+
+    The unmeasured entries are emitted only when *changed_files* and *safe_range*
+    are supplied — the caller has both, so a file charged at 0% for never
+    appearing in the report is attributable to the PR that added it.
 
     This never influences the gate's verdict — the caller writes it only when
     ``--violations-out`` was supplied.
@@ -1901,13 +1963,20 @@ def _uncovered_locations(
     measured, uncovered, line_entries = _measured_lines_and_violations(json_data["src_stats"])
     if report_path is not None and report_path.exists():
         uncovered.extend(_uncovered_branch_entries(report_path, language, measured, line_entries, js_src_root))
+        if changed_files and safe_range:
+            uncovered.extend(
+                _unmeasured_sink_entries(changed_files, json_data, report_path, language, js_src_root, safe_range)
+            )
     return uncovered
 
 
 def _write_violations_report(path: Path, uncovered_by_language: dict[str, list[dict[str, object]]]) -> None:
     """Write the compact uncovered-locations artifact for the merge-train triage.
 
-    Shape: ``{"uncovered": [{"file", "line", "kind"}], "languages": {lang: n}}``.
+    Shape: ``{"uncovered": [{"file", "line", "kind"}], "languages": {lang: n}}``,
+    where ``kind`` is ``"line"`` (a diff-cover violation line), ``"branch"`` (a
+    partially-covered branch line) or ``"unmeasured"`` (an added line of a
+    production file the coverage report never measured at all).
     Writing is best effort and never changes the gate's exit code: a failure is
     surfaced as a loud warning, and the triage falls back to holding the whole
     batch when the artifact is absent (FAR-2949).
@@ -2013,6 +2082,19 @@ def _report_counts_files(
     return present
 
 
+def _path_is_absent_from_report(path: str, src_stats_keys: set[str], present_keys: set[str]) -> bool:
+    """True when *path* is in neither ``src_stats`` nor the raw report's file list.
+
+    Both *src_stats_keys* and *present_keys* must already be in the normalised
+    key space (:func:`_path_key`).  A file absent from both is genuinely
+    unmeasured (brand-new, never executed by any suite); a file absent only
+    from ``src_stats`` is present in the report and merely has no instrumentable
+    changed lines, so it must not be scored as unmeasured 0%.
+    """
+    key = _path_key(path)
+    return key not in src_stats_keys and key not in present_keys
+
+
 def _unmeasured_file_lines(
     changed_files: dict[str, int],
     json_data: dict | None,
@@ -2049,8 +2131,7 @@ def _unmeasured_file_lines(
     present = {_path_key(key) for key in (present_files or set())}
     unmeasured = 0
     for path, changed in changed_files.items():
-        key = _path_key(path)
-        if key not in src_stats and key not in present:
+        if _path_is_absent_from_report(path, src_stats, present):
             unmeasured += changed
     return unmeasured
 
@@ -2465,7 +2546,16 @@ def evaluate(
     # --- Run diff-cover with JSON report to detect unmeasured lines ---
     json_data = _get_diff_cover_json(report_path.resolve(), compare_branch)
     if violations_sink is not None:
-        violations_sink.setdefault(language, []).extend(_uncovered_locations(json_data, report_path, language, js_src_root))
+        violations_sink.setdefault(language, []).extend(
+            _uncovered_locations(
+                json_data,
+                report_path,
+                language,
+                js_src_root,
+                changed_files=changed_files,
+                safe_range=_diff_range(compare_branch),
+            )
+        )
     rc, output = _run_diff_cover(report_path.resolve(), compare_branch, fail_under)
 
     # --- diff-cover found no coverage data for the changed lines ---
