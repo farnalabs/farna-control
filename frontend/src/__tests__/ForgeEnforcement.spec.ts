@@ -71,6 +71,8 @@ describe('ForgeEnforcement', () => {
     // Legacy mixed envelope: the return lives under `output`.
     expect(findForgeEnforcement({ read: { output: { records: [block] } } })).toEqual(block)
     expect(findForgeEnforcement({ publish: { output: { enforcement: block } } })).toEqual(block)
+    // A non-block `enforcement` value must not stop the records scan.
+    expect(findForgeEnforcement({ publish: { enforcement: 'not-a-block', records: [block] } })).toEqual(block)
   })
 
   it('returns no enforcement state for runs that did not read branch protection', () => {
@@ -81,6 +83,8 @@ describe('ForgeEnforcement', () => {
     expect(findForgeEnforcement({ node: 'plain string output' })).toBeNull()
     // The published `check` carries a context and a verdict state but no enforcement.
     expect(findForgeEnforcement({ publish: { check: { context: CONTEXT, state: 'success' } } })).toBeNull()
+    // A records array with no enforcement block falls through, not a false hit.
+    expect(findForgeEnforcement({ read: { records: [{ context: CONTEXT }], total: 1 } })).toBeNull()
   })
 
   it('returns null for an unrecognised reason instead of guessing a state', () => {
@@ -152,6 +156,16 @@ describe('ForgeEnforcement', () => {
     expect(notice.attributes('data-forge-enforcement-state')).toBe('unreadable')
     expect(notice.text()).toContain('could not be read')
     expect(wrapper.get('[data-testid="run-detail-forge-enforcement-remediation"]').text()).toContain('branch-protection read access')
+    wrapper.unmount()
+  })
+
+  it('renders a reason without a branch name without leaking a placeholder', () => {
+    const wrapper = mountNotice(mapForgeEnforcement(enforcement({ branch: undefined, reason: 'not_required' })))
+
+    const reason = wrapper.get('[data-testid="run-detail-forge-enforcement-reason"]').text()
+    expect(reason).toContain('not farna-control/verdict')
+    expect(reason).not.toContain('undefined')
+    expect(reason).not.toContain('null')
     wrapper.unmount()
   })
 
