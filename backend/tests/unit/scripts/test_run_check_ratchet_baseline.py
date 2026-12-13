@@ -700,6 +700,111 @@ def _run_counted(repo: Path, *args: str, extra_env: dict[str, str] | None = None
     return _run_script(repo, "--baseline", BASELINE, *args, extra_env=extra_env)
 
 
+# --- ticket-id drift resets (FAR-3254) -------------------------------------
+#
+# The ticket-id ratchet only fails when an added (file, ticket) pair's bracketed
+# id is ABSENT from that file at the base revision. A pair already in the base
+# source is drift the baseline fell behind on (the merge queue squash-merges
+# through the GitHub API, so the pre-commit checker never re-runs); blessing it
+# removes no gate strength. These cases pin both directions AND the fail-closed
+# branches (a file absent at the base, a malformed entry), so the hole the guard
+# exists to close - a PR blessing an id it just introduced - stays shut.
+_TICKET_ID_BASELINE = f"{ARCH}/ticket_id_comment_baseline.txt"
+
+
+def _ticket_source_repo(tmp_path: Path) -> tuple[Path, str]:
+    """A throwaway repo whose base commit carries a bracketed id in a source file."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.email", "ratchet-test@example.com")
+    _git(repo, "config", "user.name", "Ratchet Test")
+    _git(repo, "config", "commit.gpgsign", "false")
+    _write_file(repo, "backend/src/a.py", "# (FAR-1) a pre-existing bracketed id\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    return repo, _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+def test_ticket_id_pair_already_in_base_source_is_a_drift_reset(tmp_path):
+    repo, base = _ticket_source_repo(tmp_path)
+
+    permitted, notes = mod._ticket_id_drift_resets(repo, base, frozenset({"backend/src/a.py\tFAR-1"}))
+
+    assert permitted == frozenset({"backend/src/a.py\tFAR-1"})
+    assert not notes
+
+
+def test_ticket_id_pair_absent_from_base_source_is_not_permitted(tmp_path):
+    """The hole stays closed: a newly introduced id is still a loosening."""
+    repo, base = _ticket_source_repo(tmp_path)
+
+    permitted, notes = mod._ticket_id_drift_resets(repo, base, frozenset({"backend/src/a.py\tFAR-9"}))
+
+    assert not permitted
+    assert any("does not carry" in note for note in notes)
+
+
+def test_ticket_id_pair_for_a_file_absent_at_base_is_not_permitted(tmp_path):
+    """Fail closed: an unknowable base (no such file) is treated as a loosening."""
+    repo, base = _ticket_source_repo(tmp_path)
+
+    permitted, notes = mod._ticket_id_drift_resets(repo, base, frozenset({"backend/src/missing.py\tFAR-1"}))
+
+    assert not permitted
+    assert any("does not exist" in note for note in notes)
+
+
+def test_ticket_id_malformed_entry_is_not_permitted(tmp_path):
+    """Fail closed: an entry that is not a <path>\\tFAR-<n> pair is a loosening."""
+    repo, base = _ticket_source_repo(tmp_path)
+
+    permitted, notes = mod._ticket_id_drift_resets(repo, base, frozenset({"not-a-pair"}))
+
+    assert not permitted
+    assert any("not a" in note for note in notes)
+
+
+def test_ticket_id_reset_applies_only_to_the_declared_ratchet():
+    """Every other ratchet keeps the plain add-is-looser direction."""
+    other = _ratchet("audit-coverage")
+
+    assert other.reset_added is None
+    assert _ratchet("ticket-id-comments").reset_added is mod._ticket_id_drift_resets
+
+
+def test_end_to_end_ticket_id_drift_reset_passes_and_is_reported(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _write_file(repo, "backend/src/a.py", "# (FAR-1) a pre-existing bracketed id\n")
+    base = _commit_all(repo, "add a source file that already carries a bracketed id")
+    _write_file(repo, _TICKET_ID_BASELINE, "backend/src/a.py\tFAR-1\n")
+    _commit_all(repo, "bless the pre-existing drift")
+
+    proc = _run_script(repo, "--base", base)
+
+    assert proc.returncode == 0, proc.stderr
+    assert "RESET" in proc.stderr
+    assert "pre-existing drift pair(s) reset" in proc.stderr
+    assert "backend/src/a.py" in proc.stderr
+
+
+def test_end_to_end_ticket_id_pair_absent_from_base_source_still_fails(tmp_path):
+    """The guard's hole stays closed: blessing a newly introduced id fails."""
+    repo = _make_all_ratchets_repo(tmp_path)
+    _write_file(repo, "backend/src/a.py", "# clean source with no bracket\n")
+    base = _commit_all(repo, "a base source file with no bracketed id")
+    _write_file(repo, "backend/src/a.py", "# (FAR-9) newly introduced by this change\n")
+    _write_file(repo, _TICKET_ID_BASELINE, "backend/src/a.py\tFAR-9\n")
+    _commit_all(repo, "introduce and bless a new bracketed id")
+
+    proc = _run_script(repo, "--base", base)
+
+    assert proc.returncode == 1, proc.stderr
+    assert "[ticket-id-comments]" in proc.stderr
+    assert "ADDED" in proc.stderr
+    assert "FAR-9" in proc.stderr
+
+
 # --- legacy counted mode ---------------------------------------------------
 def test_end_to_end_unchanged_baseline_passes(tmp_path):
     repo = _make_repo(tmp_path)

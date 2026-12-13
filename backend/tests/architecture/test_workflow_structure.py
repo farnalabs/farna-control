@@ -4141,3 +4141,39 @@ def test_ticket_gate_guard_flags_a_pytest_suite() -> None:
     """The step must invoke only the checker, never widen into a pytest suite."""
     violations = _ticket_id_gate_violations(_synthetic_ticket_gate_workflow({"run": _TICKET_GATE_RUN + " && uv run --no-build --no-sync python -m pytest tests/architecture/"}))
     assert any("runs pytest" in violation for violation in violations), "guard did not flag a pytest invocation in the ratchet step:\n" + "\n".join(violations)
+
+
+def test_ticket_gate_guard_flags_a_missing_backend_lint_job() -> None:
+    """No `backend-lint` job means the ratchet has no unconditional home."""
+    violations = _ticket_id_gate_violations({"jobs": {"lint": {"steps": [{"run": _TICKET_GATE_RUN}]}}})
+    assert any("has no `backend-lint` job" in violation for violation in violations), "guard did not flag a missing backend-lint job:\n" + "\n".join(violations)
+
+
+def test_ticket_gate_guard_flags_a_job_level_continue_on_error() -> None:
+    """An advisory `backend-lint` job makes a failing ratchet non-blocking."""
+    violations = _ticket_id_gate_violations(_synthetic_ticket_gate_workflow(job_overrides={"continue-on-error": True}))
+    assert any("`backend-lint` job is advisory" in violation for violation in violations), "guard did not flag a job-level continue-on-error:\n" + "\n".join(violations)
+
+
+def test_ticket_gate_guard_flags_a_step_without_the_synced_venv_flags() -> None:
+    """The checker must run against the synced venv (`--no-build ... --no-sync`)."""
+    violations = _ticket_id_gate_violations(_synthetic_ticket_gate_workflow({"run": f"python {TICKET_ID_CHECKER}"}))
+    assert any("does not run against the synced venv" in violation for violation in violations), "guard did not flag the missing `uv run --no-build ... --no-sync` invocation:\n" + "\n".join(violations)
+
+
+def test_ticket_gate_guard_flags_a_quoted_checker_not_named_explicitly() -> None:
+    """A quoted mention is not the checker being named as a token."""
+    violations = _ticket_id_gate_violations(_synthetic_ticket_gate_workflow({"run": f'uv run --no-build --no-sync python "{TICKET_ID_CHECKER}"'}))
+    assert any("does not name" in violation for violation in violations), "guard did not flag a quoted (non-token) checker path:\n" + "\n".join(violations)
+
+
+def test_ticket_gate_guard_flags_swallowed_exit_via_echo() -> None:
+    """A `|| echo` suffix discards the checker's non-zero exit."""
+    violations = _ticket_id_gate_violations(_synthetic_ticket_gate_workflow({"run": _TICKET_GATE_RUN + ' || echo "skipped"'}))
+    assert any("no-op fallback" in violation and "'|| echo'" in violation for violation in violations), "guard did not flag a `|| echo` no-op fallback:\n" + "\n".join(violations)
+
+
+def test_ticket_gate_guard_flags_swallowed_exit_via_colon() -> None:
+    """A `|| :` suffix turns a failing scan into a green step."""
+    violations = _ticket_id_gate_violations(_synthetic_ticket_gate_workflow({"run": _TICKET_GATE_RUN + " || :"}))
+    assert any("no-op fallback" in violation and "'|| :'" in violation for violation in violations), "guard did not flag a `|| :` no-op fallback:\n" + "\n".join(violations)

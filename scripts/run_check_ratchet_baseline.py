@@ -23,7 +23,10 @@ duplicate_test_body_baseline.txt             added entry
 duplicate_validation_predicate_baseline.txt  a new tolerated duplicate pair
 noop_bdd_then_baseline.txt                   added entry
 self_asserting_bdd_baseline.txt              added entry
-ticket_id_comment_baseline.txt               an added (file, ticket) entry
+ticket_id_comment_baseline.txt               an added (file, ticket) entry whose
+                                             bracketed id is ABSENT from that
+                                             file at the base (a pair already in
+                                             the base source is a drift reset)
 backend/pyproject.toml [coverage.report]     ``fail_under`` LOWERED
 .github/scripts/coverage-thresholds.sh       any floor LOWERED
 scripts/run_coverage_gate.py                 floor LOWERED, ``TINY_DIFF_THRESHOLD`` RAISED
@@ -71,6 +74,21 @@ did not exist at the base revision, so there is nothing to loosen; the guard
 therefore ignores added entries whose file is absent at the base. An entry
 added for a file that already existed in the base tree is still a loosening and
 still fails.
+
+A ticket-id entry carries a similar distinction, keyed on the SOURCE rather than
+the baseline. The checker (``run_check_ticket_id_comments.py``) only fails when a
+bracketed ``(FAR-<n>)`` occurrence appears that the baseline does not freeze, and
+that baseline can drift on ``main`` because the merge queue squash-merges through
+the GitHub API, which runs no pre-commit hooks. Regenerating the baseline then
+blesses pairs that were ALREADY in the base revision's source. Such an entry
+removes no gate strength - the id was already there before this change - so the
+guard reports it as a drift RESET and passes. The hole it must keep closed is a
+PR that adds a bracketed id to a source file AND to the baseline in the same
+change: that id is ABSENT from the base source, so the pair stays a loosening.
+Membership is read from the base revision (``git show <rev>:<path>``), never the
+working tree. Every unknowable case fails closed: a file absent at the base, a
+base read failure, a malformed entry, or a base source that does not carry the
+bracketed id all remain loosenings.
 
 Excluded by nature: the frontend visual-regression baselines (PNG snapshots
 under ``frontend/tests/``). A snapshotted image has no useful value/set diff -
@@ -428,6 +446,60 @@ def _without_new_file_entries(
         return current
     present_at_base = {path for path in added if _path_exists_at_rev(repo_root, rev, path)}
     return {path: count for path, count in current.items() if path in base or path in present_at_base}
+
+
+#: A ticket-id baseline entry: a repo-relative path and a Linear ticket id, tab
+#: separated (the shape ``run_check_ticket_id_comments.py`` writes).
+_TICKET_ID_ENTRY_RE = re.compile(r"^(?P<path>[^\t]+)\t(?P<ticket>FAR-\d+)$")
+
+
+def _ticket_id_drift_resets(repo_root: Path, rev: str, added: frozenset[str]) -> tuple[frozenset[str], list[str]]:
+    """Return the added ticket-id pairs that reset pre-existing drift, plus notes.
+
+    An added ``(file, ticket)`` pair is a genuine loosening only when the BASE
+    revision's copy of *file* does NOT already carry that bracketed ticket id.
+    When it does, the working-tree entry merely freezes drift that was already
+    in the base source (the merge queue squash-merges through the GitHub API, so
+    the pre-commit checker never re-runs and the baseline can fall behind), so it
+    removes no gate strength and is permitted.
+
+    The hole this keeps closed: a PR that adds a bracketed id to a source file
+    AND to the baseline in the same change. That id is absent from the base
+    source, so the pair is still returned as NOT permitted and reported as a
+    loosening.
+
+    Membership is read from the base revision only (``git show <rev>:<path>``),
+    never the working tree, and the match uses the bracketed form the checker
+    itself matches (``(FAR-<n>`` / ``[FAR-<n>``) so an id that appears only
+    inside a normal string literal is not mistaken for a comment occurrence.
+
+    Fail closed: a pair whose file is absent at the base, whose base read fails,
+    whose entry cannot be parsed, or whose base copy lacks the bracketed id is
+    left in the ``added`` set (a loosening). The returned notes make every such
+    case visible instead of reporting a bare, unexplained add.
+    """
+    permitted: set[str] = set()
+    notes: list[str] = []
+    for entry in sorted(added):
+        match = _TICKET_ID_ENTRY_RE.match(entry)
+        if match is None:
+            notes.append(f"{entry!r} is not a '<path>\\tFAR-<n>' pair; treated as a loosening")
+            continue
+        path = match.group("path")
+        ticket = match.group("ticket")
+        try:
+            base_source = read_baseline_at_rev(repo_root, rev, path)
+        except RatchetError as exc:
+            notes.append(f"{entry!r}: could not read {path!r} at {rev} ({exc}); treated as a loosening")
+            continue
+        if base_source is None:
+            notes.append(f"{entry!r}: {path!r} does not exist at {rev}; treated as a loosening")
+            continue
+        if re.search(rf"[(\[]{re.escape(ticket)}\b", base_source):
+            permitted.add(entry)
+            continue
+        notes.append(f"{entry!r}: {path!r} at {rev} does not carry the bracketed {ticket}; treated as a loosening")
+    return frozenset(permitted), notes
 
 
 def compare(base: dict[str, int], current: dict[str, int]) -> tuple[list[str], list[tuple[str, int, int]]]:
@@ -1308,6 +1380,13 @@ class Ratchet:
     #: that did not exist at the base revision is a legitimate new-file
     #: baseline (see ``_without_new_file_entries``), never a loosening.
     allow_new_file_entries: bool = False
+    #: Optional classifier for entries present in the working tree but absent
+    #: from the base baseline. It returns the subset that RESETS pre-existing
+    #: drift (permitted, reported as ``RESET``) plus human-readable notes for
+    #: entries whose base membership could not be established. ``None`` means
+    #: every added entry is a loosening. Only the ticket-id ratchet uses it
+    #: (FAR-3254, see ``_ticket_id_drift_resets``).
+    reset_added: Callable[[Path, str, frozenset[str]], tuple[frozenset[str], list[str]]] | None = None
 
 
 RATCHETS: tuple[Ratchet, ...] = (
@@ -1357,9 +1436,10 @@ RATCHETS: tuple[Ratchet, ...] = (
     Ratchet(
         "ticket-id-comments",
         f"{_ARCH}/ticket_id_comment_baseline.txt",
-        "bracketed ticket-id comment pairs (add = looser)",
+        "bracketed ticket-id comment pairs (add for a pair absent from the base source = looser; a pair already in the base source is a drift reset)",
         _parse_line_set,
         _added_set_loosenings,
+        reset_added=_ticket_id_drift_resets,
     ),
     Ratchet(
         "coverage-floor",
@@ -1585,6 +1665,27 @@ def _print_unreadable_base(ratchet_key: str, rev: str, why: str, exc: RatchetErr
     )
 
 
+def _apply_drift_resets(repo_root: Path, rev: str, ratchet: Ratchet, base: Any, current: Any) -> tuple[Any, list[str]]:
+    """Drop entries that reset pre-existing drift, returning the permitted ones.
+
+    Only a ratchet that declares ``reset_added`` can permit an added entry; for
+    every other ratchet this is a pass-through with no resets. A permitted entry
+    is removed from the working-tree side before the direction comparison runs,
+    so it cannot also be reported as an add.
+    """
+    if ratchet.reset_added is None:
+        return current, []
+    added = frozenset(current) - frozenset(base)
+    if not added:
+        return current, []
+    permitted, notes = ratchet.reset_added(repo_root, rev, added)
+    for note in notes:
+        print(f"ratchet-baseline guard: NOTE - [{ratchet.key}] {note}", file=sys.stderr)
+    if not permitted:
+        return current, []
+    return frozenset(current) - permitted, sorted(permitted)
+
+
 def _check_ratchet(repo_root: Path, rev: str, why: str, ratchet: Ratchet) -> tuple[str, list[str]]:
     """Classify one ratchet against the base, isolating its fail/skip branches.
 
@@ -1618,6 +1719,7 @@ def _check_ratchet(repo_root: Path, rev: str, why: str, ratchet: Ratchet) -> tup
 
     try:
         comparison_current = _without_new_file_entries(repo_root, rev, base, current) if ratchet.allow_new_file_entries else current
+        comparison_current, resets = _apply_drift_resets(repo_root, rev, ratchet, base, comparison_current)
         findings = ratchet.loosenings(base, comparison_current)
     except RatchetError as exc:
         # A working-tree-side comparison failure (e.g. an unclassified mypy
@@ -1625,9 +1727,15 @@ def _check_ratchet(repo_root: Path, rev: str, why: str, ratchet: Ratchet) -> tup
         print(f"ratchet-baseline guard: FAILED CLOSED - [{ratchet.key}] {ratchet.path}: {exc}", file=sys.stderr)
         return "fatal", []
 
+    for entry in resets:
+        print(
+            f"ratchet-baseline guard: RESET - [{ratchet.key}] {entry}: the bracketed ticket id already exists in this file at {rev}, so this blessing resets pre-existing drift rather than loosening the gate.",
+            file=sys.stderr,
+        )
     if findings:
         return "loosened", findings
-    print(f"ratchet-baseline guard: OK - [{ratchet.key}] {ratchet.path} is not loosened against {rev}.", file=sys.stderr)
+    reset_note = f" ({len(resets)} pre-existing drift pair(s) reset)" if resets else ""
+    print(f"ratchet-baseline guard: OK - [{ratchet.key}] {ratchet.path} is not loosened against {rev}{reset_note}.", file=sys.stderr)
     return "ok", []
 
 
