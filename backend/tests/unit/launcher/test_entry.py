@@ -1846,6 +1846,25 @@ def test_run_state_install_signal_handlers_on_windows(monkeypatch: pytest.Monkey
     assert state.force_exit.is_set()
 
 
+def test_run_state_install_signal_handlers_on_windows_without_sigbreak(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    # A host with no SIGBREAK: getattr returns None, the SIGBREAK arm is skipped
+    # and the handler returns before wiring SIGTERM.
+    monkeypatch.delattr(signal, "SIGBREAK", raising=False)
+    registered: dict[int, Callable[[int, object], None]] = {}
+
+    def _fake_signal(signum: int, handler: Callable[[int, object], None]) -> None:
+        registered[signum] = handler
+
+    monkeypatch.setattr(entry_module.signal, "signal", _fake_signal)
+
+    state = entry_module._RunState()
+    state.install_signal_handlers()
+
+    assert signal.SIGINT in registered
+    assert len(registered) == 1
+
+
 # ---------------------------------------------------------------------------
 # _RunState.stop_monitor
 # ---------------------------------------------------------------------------

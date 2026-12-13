@@ -44,6 +44,8 @@ from farna.launcher.supervisor import (
     _parent_of,
     _pid_starttime_epoch,
     _release_launcher_job,
+    _signal_holder,
+    _signal_quietly,
     _signal_windows_child,
     _signal_windows_holder,
     _windows_process_table,
@@ -777,6 +779,102 @@ def test_real_supervision_seam_refuses_off_windows(monkeypatch: pytest.MonkeyPat
 
     with pytest.raises(WindowsSupervisionError):
         supervisor_module._windows_supervision()
+
+
+# ---------------------------------------------------------------------------
+# Stop-path arms and the real ctypes binding (changed-lines coverage)
+# ---------------------------------------------------------------------------
+
+
+def test_signal_holder_win32_delegates_to_the_windows_arm(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(supervisor_module.sys, "platform", "win32")
+    calls: list[tuple[LockHolder, Path, float]] = []
+
+    def _fake(holder: LockHolder, lock_path: Path, timeout: float) -> int | None:
+        calls.append((holder, lock_path, timeout))
+        return None
+
+    monkeypatch.setattr(supervisor_module, "_signal_windows_holder", _fake)
+    holder = _holder(7000)
+    lock_path = tmp_path / "launcher.lock"
+
+    assert _signal_holder(holder, lock_path, 5.0) is None
+    assert calls == [(holder, lock_path, 5.0)]
+
+
+def test_await_lock_release_posix_treats_a_failed_probe_as_dead(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(supervisor_module.sys, "platform", "linux")
+    monkeypatch.setattr(supervisor_module, "_lock_is_free", lambda _path: False)
+
+    def _dead(_pid: int, _sig: int) -> None:
+        raise OSError("no such process")
+
+    monkeypatch.setattr(supervisor_module.os, "kill", _dead)
+
+    # The holder is gone but the lock still reads held: an unconfirmable stop is 1.
+    assert _await_lock_release(tmp_path / "launcher.lock", 7001, 5.0) == 1
+
+
+def test_signal_quietly_win32_terminates_the_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = install_fake_windows_supervision(monkeypatch)
+    monkeypatch.setattr(supervisor_module.sys, "platform", "win32")
+
+    _signal_quietly(7002, signal.SIGTERM)
+
+    assert fake.terminated_pids == [7002]
+
+
+def test_windows_start_epoch_none_token_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(win_lock, "process_starttime", lambda _pid: None)
+
+    assert _windows_start_epoch(7003) is None
+
+
+def test_release_logs_when_terminate_job_raises(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    fake = install_fake_windows_supervision(monkeypatch)
+    job = _launcher_job()
+
+    def _boom(_job: int) -> None:
+        raise WindowsSupervisionError("terminate failed")
+
+    monkeypatch.setattr(fake, "terminate_job", _boom)
+
+    with caplog.at_level(logging.WARNING, logger="farna.launcher.supervisor"):
+        _release_launcher_job(terminate=True)
+
+    assert any("job_terminate_failed" in record.message for record in caplog.records)
+    assert fake.closed_handles == [job]
+    assert supervisor_module._LAUNCHER_JOB is None
+
+
+def test_windows_supervision_builds_the_real_ctypes_binding(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _BoundFunction:
+        restype = None
+        argtypes = None
+
+    class _FakeWinDLL:
+        def __getattr__(self, _name: str) -> _BoundFunction:
+            return _BoundFunction()
+
+    monkeypatch.setattr(supervisor_module.ctypes, "WinDLL", lambda *_a, **_k: _FakeWinDLL(), raising=False)
+    monkeypatch.setattr(supervisor_module, "_WINDOWS_SUPERVISION", None)
+
+    supervision = supervisor_module._windows_supervision()
+
+    assert isinstance(supervision, _WindowsSupervision)
+    assert supervisor_module._WINDOWS_SUPERVISION is supervision
+
+
+def test_supervisor_start_win32_installs_console_handler(monkeypatch: pytest.MonkeyPatch) -> None:
+    installed: list[object] = []
+    monkeypatch.setattr(supervisor_module.sys, "platform", "win32")
+    monkeypatch.setattr(supervisor_module, "_install_console_ctrl_handler", lambda handler: installed.append(handler) or True)
+    monkeypatch.setattr(supervisor_module, "_resolve_bundled_postgres_version", lambda: None)
+
+    supervisor = Supervisor(SupervisorKnobs())
+    supervisor.start(start_monitor=False)
+
+    assert installed == [supervisor._console_ctrl_event]
 
 
 # ---------------------------------------------------------------------------
