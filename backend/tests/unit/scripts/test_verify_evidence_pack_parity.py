@@ -38,7 +38,6 @@ import importlib.util
 import json
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -480,12 +479,13 @@ def test_standalone_verifier_has_no_dynamic_imports_or_exec() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Constants pinned to their single source of truth
+# PACK_FORMAT pinned to its single source of truth
 #
-# ``PACK_FORMAT`` duplicates ``EVIDENCE_PACK_VERSION`` and ``TOOL_VERSION`` is a
-# hand-maintained copy of the product version. Neither has a runtime link (the
-# script must not import ``farna``), so these tests are the link: each fails the
-# moment its constant drifts from the value it mirrors.
+# ``PACK_FORMAT`` duplicates ``EVIDENCE_PACK_VERSION`` and has no runtime link
+# (the script must not import ``farna``), so this test is the link: it fails the
+# moment the constant drifts from the value it mirrors. ``TOOL_VERSION`` is
+# deliberately NOT pinned here - it is the verifier's own independent semantic
+# version, not a copy of the product release (see the self-check suite).
 # ---------------------------------------------------------------------------
 
 
@@ -506,13 +506,3 @@ def test_pack_format_matches_the_platform_evidence_pack_version() -> None:
     module = _load_script_module()
 
     assert module.PACK_FORMAT == EVIDENCE_PACK_VERSION
-
-
-def test_tool_version_matches_the_product_version() -> None:
-    pyproject = Path(__file__).resolve().parents[3] / "pyproject.toml"
-    product_version = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
-
-    module = _load_script_module()
-    tool_version = module.TOOL_VERSION
-
-    assert tool_version == product_version

@@ -60,23 +60,30 @@ chain shows no events were omitted, nor that the recorded facts are true.
 The verifier also carries a **self-check** surface (``--self-check``) that
 reports, as facts only, its own version, the evidence-pack format this build is
 written against, the path of the file it is running from, and that file's
-SHA-256, plus the exact by-hand command to reproduce the digest. It never claims
-its own integrity is good: a replaced binary would print its own reassurance, so
-the command states facts and instructions only. A supplied digest comparison
-(``--expect-digest`` or ``--checksums``) is the only pass/fail path, and the
-value it is checked against must be obtained independently of the artefact. A
-bare ``--self-check`` compares nothing and exits ``6``, so "facts printed" can
-never be read as "verified". The self-check catches corruption and a swapped
-file; it does **not** prove an uncompromised build - the stronger anchors are the
-signed release manifest, build provenance, and reading this script itself.
+SHA-256, plus the exact by-hand command to reproduce the digest. That version is
+the verifier's own independent semantic version (``TOOL_VERSION``): it is bumped
+when this file's behaviour changes and is deliberately **not** coupled to the
+product release, because ``scripts/bump-version.py`` never rewrites this
+standalone script - a product version bump must never fail this file's tests or
+block a release. It never claims its own integrity is good: a replaced binary
+would print its own reassurance, so the command states facts and instructions
+only. A supplied digest comparison (``--expect-digest`` or ``--checksums``) is
+the only pass/fail path, and the value it is checked against must be obtained
+independently of the artefact. A bare ``--self-check`` compares nothing and exits
+``6``, so "facts printed" can never be read as "verified". The self-check catches
+corruption and a swapped file; it does **not** prove an uncompromised build - the
+stronger anchors are the signed release manifest, build provenance, and reading
+this script itself.
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import hashlib
 import json
+import os
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -122,12 +129,14 @@ EXIT_SELF_CHECK_NO_COMPARISON = 6
 #: misread as a verdict about a pack the self-check never inspects.
 EXIT_SELF_CHECK_INCOMPLETE = 7
 
-#: This verifier's own version string. The script never imports ``farna``, so it
-#: carries the value itself rather than reading it at runtime - but a parity test
-#: (``test_verify_evidence_pack_parity.py``) pins it to the product version in
-#: ``backend/pyproject.toml``, so a product version bump fails that test until this
-#: constant is bumped with it. That is the bump mechanism.
-TOOL_VERSION = "0.4.10"
+#: This verifier's own semantic version (``MAJOR.MINOR.PATCH``). It is independent
+#: of the product release on purpose: the verifier ships as a standalone file an
+#: auditor copies next to a pack, so its version tracks changes to *this
+#: verifier's own behaviour* - not the platform's release cadence. Bump it here
+#: whenever the checks or the printed facts change. It is deliberately NOT written
+#: by ``scripts/bump-version.py`` and NOT tied to ``backend/pyproject.toml``: a
+#: product version bump must never turn this file's tests red and block a release.
+TOOL_VERSION = "1.1.0"
 
 #: The evidence-pack format this verifier's checks are written against
 #: (``manifest.pack_version``). ``--self-check`` reports it as a fact about this
@@ -902,71 +911,58 @@ def _has_oversize_file(manifest: Mapping[str, Any], files: Mapping[str, Any]) ->
 # ---------------------------------------------------------------------------
 
 
-def _reconfigure_stdout_for_self_check(out: TextIO) -> None:
-    """Reconfigure *out* to UTF-8 with a lossless error handler, when it supports it.
+def _reconfigure_stdout_for_self_check(out: TextIO) -> bool:
+    """Reconfigure *out* to UTF-8 with ``errors="surrogateescape"`` when supported.
 
     The self-check prints the verifier's own absolute path and the by-hand
     commands that name it. On a stream whose codec cannot represent that path (a
     cp1252 console, a legacy redirect) the default strict handler would raise
     :class:`UnicodeEncodeError` mid-print and escape as a traceback. Reconfiguring
-    to UTF-8 makes the path and the commands exact, and ``errors="backslashreplace"``
-    means even an unencodable code point is written as an unambiguous escape rather
-    than silently replaced with ``?`` - so a redirected file is always correct.
+    to UTF-8 makes the path and the commands exact, and ``errors="surrogateescape"``
+    means a path byte Python could only represent as a surrogate round-trips to its
+    real byte instead of being substituted - so a redirected file is always
+    correct.
 
-    A stream without ``reconfigure`` (an in-memory test double) is left alone; the
-    writer then degrades visibly rather than raising. This is a best-effort step:
-    a stream that refuses reconfiguration keeps its own codec.
+    Returns whether the stream was reconfigured. A stream without ``reconfigure``
+    (an in-memory test double, a bare pipe wrapper) is written as exact UTF-8
+    bytes through its ``buffer`` instead - see ``_write_out``. A stream that
+    exposes ``reconfigure`` but refuses it keeps its own codec, and a write that
+    then fails reaches the ``main`` boundary as exit ``7``; there is no silent
+    substitution on any path.
     """
-    if not hasattr(out, "reconfigure"):
-        return
+    reconfigure = getattr(out, "reconfigure", None)
+    if reconfigure is None:
+        return False
     try:
-        out.reconfigure(encoding="utf-8", errors="backslashreplace")
+        reconfigure(encoding="utf-8", errors="surrogateescape")
     except (ValueError, OSError, AttributeError):
         # Already detached, or a wrapper that exposes the method without
-        # supporting it. The writer's last-resort path still prevents a traceback.
-        return
-
-
-#: Printed when the last-resort degrade path had to replace a character, so a
-#: reader is told the display may not match the real path byte-for-byte.
-_LOSSY_NOTICE = "[notice] the display may be lossy: some characters could not be encoded and were replaced\n"
-
-
-def _write_lossy(out: TextIO, text: str) -> None:
-    """Last-resort write for a stream that could not be reconfigured.
-
-    Only reached when a stream without ``reconfigure`` raised
-    :class:`UnicodeEncodeError`. Every character the stream's codec cannot encode
-    is replaced (encode-side ``errors="replace"`` yields ``?``, which every codec
-    can represent), and if anything was replaced a visible notice is printed so the
-    output is never silently corrupted. The fallback encoding is UTF-8 when the
-    stream exposes none. If even the ASCII backslash-escaped form cannot be
-    written, the failure propagates to the ``main`` boundary, which reports it as
-    exit ``7`` rather than a traceback.
-    """
-    encoding = getattr(out, "encoding", None) or "utf-8"
-    try:
-        degraded = text.encode(encoding, errors="replace").decode(encoding, errors="replace")
-    except (LookupError, UnicodeError):
-        degraded = text.encode("ascii", errors="backslashreplace").decode("ascii")
-    out.write(degraded)
-    if degraded != text:
-        out.write(_LOSSY_NOTICE)
+        # supporting it. ``_write_out`` still writes exact bytes to the buffer.
+        return False
+    return True
 
 
 def _write_out(out: TextIO, text: str) -> None:
-    """Write *text* to *out*, degrading unencodable characters instead of raising.
+    """Write *text* to *out* exactly, never substituting a character.
 
-    A path (or a BOM) that the output stream's codec cannot represent would
-    otherwise raise :class:`UnicodeEncodeError` and, in the self-check, escape
-    ``main`` as a traceback. This is only used by the self-check output; the pack
-    path writes directly, exactly as it always has, so machine-readable output is
-    never altered.
+    A stream that supports ``reconfigure`` has already been set to UTF-8 with
+    ``errors="surrogateescape"`` (see ``_reconfigure_stdout_for_self_check``), so
+    ``out.write`` emits the exact bytes - including a path byte Python could only
+    represent as a surrogate. A stream without ``reconfigure`` is written as exact
+    UTF-8 bytes through its ``buffer``. A write that still fails (a broken pipe, a
+    closed stream) is left to propagate to the ``main`` boundary, which reports the
+    reason and returns exit ``7``. This is only used by the self-check output; the
+    pack path writes directly, exactly as it always has, so machine-readable output
+    is never altered.
     """
-    try:
+    if getattr(out, "reconfigure", None) is not None:
         out.write(text)
-    except UnicodeEncodeError:
-        _write_lossy(out, text)
+        return
+    buffer = getattr(out, "buffer", None)
+    if buffer is not None:
+        buffer.write(text.encode("utf-8", errors="surrogateescape"))
+        return
+    out.write(text)
 
 
 def running_file_path() -> Path:
@@ -1023,25 +1019,50 @@ def _parse_checksum_entries(text: str) -> list[tuple[str, str]]:
     return entries
 
 
+def _posix_single_quote(text: str) -> str:
+    """Quote *text* as a POSIX shell single-quoted string.
+
+    Inside single quotes every character is literal, so a path containing ``$``,
+    a backtick or a space is passed through unchanged. The one character a single
+    quote cannot hold is the single quote itself, which the standard
+    ``'\\''`` sequence closes, escapes and reopens.
+    """
+    return "'" + text.replace("'", "'\\''") + "'"
+
+
+def _powershell_single_quote(text: str) -> str:
+    """Quote *text* as a PowerShell single-quoted string.
+
+    Inside a PowerShell single-quoted string every character is literal - ``$``
+    is not expanded, a backtick is not an escape, and ``[`` is not a wildcard
+    (``Get-FileHash -LiteralPath`` does not glob it anyway). The only escape is a
+    single quote, written as two single quotes.
+    """
+    return "'" + text.replace("'", "''") + "'"
+
+
 def self_check_facts(path: Path, digest: str) -> str:
     """Render the self-check facts and the by-hand reproduction command.
 
     Facts only: no ``OK``, no ``valid``, no tick. The by-hand commands reproduce
-    the digest without running this code at all.
+    the digest without running this code at all. The path is single-quoted for
+    each shell so a legal path containing shell metacharacters (``$``, a backtick,
+    ``%``, ``[``) is passed through literally and the command still names the real
+    file.
     """
+    path_text = str(path)
     lines = [
         "verify_evidence_pack.py self-check",
         "",
         f"tool version:          {TOOL_VERSION}",
         f"pack format:           {PACK_FORMAT} (targeted, not enforced)",
-        f"file:                  {path}",
+        f"file:                  {path_text}",
         f"sha256:                {digest}",
         "",
         "Reproduce the digest by hand (compare it to the sha256 line above):",
-        f'  Linux:   sha256sum "{path}"',
-        f'  macOS:   shasum -a 256 "{path}"',
-        f'  Windows: Get-FileHash -Algorithm SHA256 "{path}"',
-        f'  Windows: certutil -hashfile "{path}" SHA256',
+        f"  Linux:   sha256sum {_posix_single_quote(path_text)}",
+        f"  macOS:   shasum -a 256 {_posix_single_quote(path_text)}",
+        f"  Windows: Get-FileHash -LiteralPath {_powershell_single_quote(path_text)} -Algorithm SHA256",
         "",
         "This catches corruption and a swapped file. It does NOT prove an",
         "uncompromised build. The stronger anchors are the signed release manifest,",
@@ -1265,9 +1286,10 @@ def _build_parser() -> argparse.ArgumentParser:
             "swapped file; it does NOT prove an uncompromised build. The stronger "
             "anchors are the signed release manifest, build provenance, and "
             "reading this script itself. Reproduce the digest by hand: "
-            'sha256sum "<file>" or shasum -a 256 "<file>" on Linux and macOS; '
-            'Get-FileHash -Algorithm SHA256 "<file>" or certutil -hashfile "<file>" '
-            "SHA256 on Windows."
+            "sha256sum '<file>' or shasum -a 256 '<file>' on Linux and macOS; "
+            "Get-FileHash -LiteralPath '<file>' -Algorithm SHA256 on Windows. "
+            "The path is single-quoted for each shell so a legal path containing "
+            "shell metacharacters is passed through literally."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -1384,17 +1406,49 @@ def _try_write_out(stream: TextIO, text: str) -> bool:
 
 
 def _report_self_check_failure(exc: BaseException) -> None:
-    """Report why the self-check could not complete, without letting the report raise.
+    """Report why the self-check could not complete, on stderr, never raising.
 
-    The reason is printed through the safe writer so a boundary failure is never
-    silent. If that write fails (the same broken pipe that stopped the
-    self-check), the report falls back to ``stderr``; if both fail, the caller still
-    returns exit ``7`` rather than a traceback.
+    The reason is printed to ``stderr`` so a broken ``stdout`` - the common reason
+    the self-check could not finish - cannot swallow the report. If even
+    ``stderr`` fails, the caller still returns exit ``7`` rather than a traceback.
     """
     message = f"self-check could not complete: {type(exc).__name__}: {exc}\n"
-    if _try_write_out(sys.stdout, message):
-        return
     _try_write_out(sys.stderr, message)
+
+
+def _flush_self_check_streams() -> None:
+    """Flush the self-check output before returning, so a broken pipe surfaces now.
+
+    The interpreter also flushes ``sys.stdout`` at shutdown, but that flush runs
+    outside the ``main`` guard. A broken pipe there replaces the intended exit
+    ``7`` with the interpreter's ``120``, so the flush must happen where the
+    failure can be caught.
+    """
+    sys.stdout.flush()
+    sys.stderr.flush()
+
+
+def _redirect_stdout_to_devnull() -> None:
+    """Point stdout's file descriptor at the null device (best effort).
+
+    After a failed flush the interpreter still flushes ``sys.stdout`` at shutdown.
+    If that flush hits the same broken pipe it replaces the exit code with ``120``.
+    Redirecting the descriptor to the null device makes the shutdown flush a no-op,
+    so the caller's exit ``7`` survives. Wrapped because a stream without a real
+    file descriptor (an in-memory test double) has nothing to redirect.
+    """
+    try:
+        fileno = sys.stdout.fileno()
+    except (AttributeError, ValueError, OSError):
+        return
+    try:
+        devnull_fd = os.open(os.devnull, os.O_WRONLY)
+    except OSError:
+        return
+    with contextlib.suppress(OSError):
+        os.dup2(devnull_fd, fileno)
+    with contextlib.suppress(OSError):
+        os.close(devnull_fd)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1404,13 +1458,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.self_check:
         _reconfigure_stdout_for_self_check(sys.stdout)
         try:
-            return _run_self_check_mode(parser, args)
+            code = _run_self_check_mode(parser, args)
+            _flush_self_check_streams()
+            return code
         except Exception as exc:
             # ``SystemExit`` (a usage error from ``parser.error``) is a BaseException
             # and is deliberately not caught, so usage errors keep exiting 2. Any
-            # other unexpected error is reported as exit 7 - never a traceback, and
-            # never the tampered-pack code 1.
+            # other unexpected error - including a broken output pipe that only
+            # fails at the flush - is reported as exit 7: never a traceback, and
+            # never the tampered-pack code 1. Redirecting the descriptor keeps the
+            # interpreter's shutdown flush from replacing 7 with 120.
             _report_self_check_failure(exc)
+            _redirect_stdout_to_devnull()
             return EXIT_SELF_CHECK_INCOMPLETE
     return _run_pack_mode(parser, args)
 

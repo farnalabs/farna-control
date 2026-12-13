@@ -19,10 +19,14 @@ reproduce the digest. These tests pin the ratified constraints:
   a UTF-8 BOM on that file does not defeat the comparison;
 * the printed ``file:`` path and by-hand commands are exact for a directory whose
   name contains a non-ASCII character, because the output stream is reconfigured to
-  UTF-8 (captured as UTF-8 and compared to the real absolute path);
+  UTF-8; the child is forced onto a cp1252 stdout so the exact-path assertion can
+  only pass when the reconfigure works;
+* the printed by-hand commands single-quote the path, so a legal path containing
+  shell metacharacters (``[x[``, ``$var``) is passed through literally and the
+  printed Windows command reproduces the digest when run;
 * an unexpected error during the self-check (for example a broken output pipe)
-  exits ``7`` - "could not complete" - never ``1``, and never escapes as a
-  traceback;
+  exits ``7`` - "could not complete" - never ``1``, and never the interpreter's
+  ``120`` that a failed shutdown flush would produce;
 * a checksum file larger than 4 MiB is refused with ``5`` rather than read into
   memory;
 * the existing pack invocation keeps working and the new surface is mutually
@@ -36,8 +40,10 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -95,6 +101,19 @@ def _assert_no_verdict_word(stdout: str) -> None:
     assert not offenders, f"self-check printed a verdict word: {offenders}"
 
 
+def _printed_windows_command(stdout: str) -> str:
+    for line in stdout.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("Windows:"):
+            return stripped[len("Windows:") :].strip()
+    msg = f"no Windows by-hand command in output:\n{stdout}"
+    raise AssertionError(msg)
+
+
+def _powershell_exe() -> str | None:
+    return shutil.which("pwsh") or shutil.which("powershell")
+
+
 # ---------------------------------------------------------------------------
 # Facts and the by-hand reproduction command
 # ---------------------------------------------------------------------------
@@ -114,6 +133,22 @@ def test_self_check_reports_version_pack_format_path_and_digest() -> None:
     assert printed == expected
 
 
+def test_tool_version_is_its_own_semver_and_printed_by_the_self_check() -> None:
+    # The verifier's version is its own semantic version, independent of the
+    # product release: ``scripts/bump-version.py`` never rewrites this script, so a
+    # product version bump must never turn this test red and block a release. It
+    # only has to be a valid MAJOR.MINOR.PATCH string, and it must be the value the
+    # self-check prints.
+    module = _load_script_module()
+
+    assert re.fullmatch(r"\d+\.\d+\.\d+", module.TOOL_VERSION)
+
+    completed = _run("--self-check")
+
+    assert completed.returncode == 6
+    assert f"tool version:          {module.TOOL_VERSION}" in completed.stdout
+
+
 def test_bare_self_check_exits_six_because_it_compares_nothing() -> None:
     completed = _run("--self-check")
 
@@ -128,10 +163,10 @@ def test_self_check_prints_the_by_hand_reproduction_command_for_the_actual_path(
 
     assert completed.returncode == 6
     path = _printed_file(completed.stdout)
-    assert f'sha256sum "{path}"' in completed.stdout
-    assert f'shasum -a 256 "{path}"' in completed.stdout
-    assert f'Get-FileHash -Algorithm SHA256 "{path}"' in completed.stdout
-    assert f'certutil -hashfile "{path}" SHA256' in completed.stdout
+    assert f"sha256sum '{path}'" in completed.stdout
+    assert f"shasum -a 256 '{path}'" in completed.stdout
+    assert f"Get-FileHash -LiteralPath '{path}' -Algorithm SHA256" in completed.stdout
+    assert "certutil" not in completed.stdout
 
 
 def test_self_check_states_the_limit_and_the_stronger_anchors() -> None:
@@ -269,24 +304,62 @@ def test_checksums_without_an_entry_for_this_file_exits_five(tmp_path: Path) -> 
 
 
 def test_non_ascii_path_is_printed_exactly_when_captured_as_utf8(tmp_path: Path) -> None:
-    # U+03BB (GREEK SMALL LETTER LAMDA) is not representable in cp1252. The
-    # self-check reconfigures stdout to UTF-8, so the printed ``file:`` line and the
-    # by-hand commands name the real path exactly - not a ``?``-substituted one that
-    # would name a file that does not exist.
+    # U+03BB (GREEK SMALL LETTER LAMDA) is not representable in cp1252. The child
+    # is forced onto a cp1252 stdout (PYTHONIOENCODING overrides UTF-8 mode), so
+    # the exact-path assertion can only pass when the self-check reconfigures
+    # stdout to UTF-8: without that reconfigure the write raises and the run exits
+    # 7, never 6. A plain UTF-8 runner would mask a missing reconfigure.
     directory = tmp_path / "\u03bb-verifier"
     directory.mkdir()
     copied = directory / SCRIPT.name
     copied.write_bytes(SCRIPT.read_bytes())
     expected_path = str(copied.resolve())
 
-    completed = _run_file(copied, "--self-check")
+    completed = _run_file(copied, "--self-check", env={"PYTHONIOENCODING": "cp1252"})
 
     assert completed.returncode == 6
     assert completed.returncode != 1
     assert _printed_file(completed.stdout) == expected_path
-    assert f'sha256sum "{expected_path}"' in completed.stdout
-    assert f'Get-FileHash -Algorithm SHA256 "{expected_path}"' in completed.stdout
+    assert f"sha256sum '{expected_path}'" in completed.stdout
+    assert f"Get-FileHash -LiteralPath '{expected_path}' -Algorithm SHA256" in completed.stdout
     assert "Traceback" not in completed.stderr
+
+
+def test_printed_windows_command_reproduces_the_digest_for_a_metacharacter_path(tmp_path: Path) -> None:
+    # A legal path may contain characters a shell would otherwise expand: ``[`` is
+    # a wildcard to ``Get-FileHash`` (unless ``-LiteralPath`` is used), ``$`` is a
+    # PowerShell expansion inside double quotes, and ``%...%`` is a cmd expansion.
+    # The printed command must single-quote the path (``$`` literal, ``[`` literal
+    # via ``-LiteralPath``) so it names the real file. Running the printed command
+    # and matching its digest to an independent hash proves it is runnable.
+    powershell = _powershell_exe()
+    if powershell is None:
+        pytest.skip("PowerShell is not available to run the printed Windows command")
+
+    directory = tmp_path / "[x[ $var"
+    directory.mkdir()
+    copied = directory / SCRIPT.name
+    copied.write_bytes(SCRIPT.read_bytes())
+    expected_digest = hashlib.sha256(copied.read_bytes()).hexdigest()
+
+    completed = _run_file(copied, "--self-check")
+    assert completed.returncode == 6
+
+    command = _printed_windows_command(completed.stdout)
+    assert "[x[" in command
+    assert "$var" in command
+
+    result = subprocess.run(  # noqa: S603 - fixed argv, no shell, trusted inputs
+        [powershell, "-NoProfile", "-Command", command],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+    match = re.search(r"\b[0-9A-Fa-f]{64}\b", result.stdout)
+    assert match is not None, result.stdout + result.stderr
+    assert match.group(0).lower() == expected_digest
 
 
 # ---------------------------------------------------------------------------
@@ -326,6 +399,28 @@ def test_self_check_write_failure_exits_seven_not_one(monkeypatch: pytest.Monkey
     assert code != 1
 
 
+def test_broken_output_pipe_exits_seven_not_120() -> None:
+    # A broken stdout pipe must surface as exit 7 ("could not complete"), never as
+    # the interpreter's 120, which it emits when the shutdown flush fails outside
+    # the guard. The read end is closed BEFORE the child starts, so its very first
+    # write fails deterministically rather than racing a buffered success.
+    read_fd, write_fd = os.pipe()
+    os.close(read_fd)
+    try:
+        completed = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            [sys.executable, str(SCRIPT), "--self-check"],
+            stdout=write_fd,
+            stderr=subprocess.PIPE,
+            timeout=120,
+            check=False,
+        )
+    finally:
+        os.close(write_fd)
+
+    assert completed.returncode == 7
+    assert completed.returncode != 120
+
+
 def test_oversized_checksum_file_is_refused_with_five(tmp_path: Path) -> None:
     checksums = tmp_path / "SHA256SUMS"
     with checksums.open("wb") as handle:
@@ -357,10 +452,57 @@ def test_self_check_rejects_public_key_and_json() -> None:
     assert with_json.returncode == 2
 
 
-def test_pack_mode_rejects_self_check_only_flags() -> None:
-    completed = _run("pack.json", "--public-key", "key.pem", "--expect-digest", "0" * 64)
+def _build_minimal_pack(tmp_path: Path) -> tuple[Path, Path]:
+    """Write a real, valid single-event org-scope evidence pack and its public key.
 
-    assert completed.returncode == 2
+    Built with the platform's own ``build_evidence_pack`` and a fresh Ed25519
+    keypair, so a pack-mode run genuinely verifies (exit 0). ``farna`` is imported
+    lazily inside the function so this module's top-level import block stays
+    stdlib + pytest (ruff classifies ``farna`` differently by invocation directory).
+    """
+    from farna.core.crypto import generate_keypair
+    from farna.core.evidence_pack import build_evidence_pack
+
+    organisation_id = "00000000-0000-0000-0000-0000000000aa"
+    private_pem, public_pem = generate_keypair()
+    event = {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "event_type": "event.0",
+        "actor_user_id": None,
+        "resource_type": "run",
+        "resource_id": None,
+        "payload_json": {"n": 0},
+        "request_id": None,
+        "previous_hash": None,
+        "created_at": "2026-01-01T00:00:00+00:00",
+    }
+    pack = build_evidence_pack(
+        organisation_id=organisation_id,
+        events=[event],
+        run_ids=["run-1"],
+        exporter_identity="test-suite",
+        created_at="2026-12-12T12:00:00+00:00",
+        private_key_pem=private_pem,
+        scope="org",
+    )
+    pack_path = tmp_path / "pack.json"
+    key_path = tmp_path / "key.pem"
+    pack_path.write_text(json.dumps(pack), encoding="utf-8")
+    key_path.write_text(public_pem, encoding="utf-8")
+    return pack_path, key_path
+
+
+def test_pack_mode_rejects_self_check_only_flags(tmp_path: Path) -> None:
+    # The same real pack and key verify (exit 0) without the flag, and the flag is
+    # rejected (exit 2) with it. A missing pack would also exit 2, so the accepted
+    # run is what proves the rejection is the flag check and not a read failure.
+    pack_path, key_path = _build_minimal_pack(tmp_path)
+
+    accepted = _run(str(pack_path), "--public-key", str(key_path))
+    rejected = _run(str(pack_path), "--public-key", str(key_path), "--expect-digest", "0" * 64)
+
+    assert accepted.returncode == 0
+    assert rejected.returncode == 2
 
 
 # ---------------------------------------------------------------------------
@@ -374,8 +516,8 @@ def test_help_documents_by_hand_commands_and_the_limit() -> None:
     assert completed.returncode == 0
     assert "sha256sum" in completed.stdout
     assert "shasum -a 256" in completed.stdout
-    assert "Get-FileHash -Algorithm SHA256" in completed.stdout
-    assert "certutil -hashfile" in completed.stdout
+    assert "Get-FileHash -LiteralPath" in completed.stdout
+    assert "certutil" not in completed.stdout
     assert "does NOT prove an uncompromised build" in completed.stdout
     assert "signed release manifest" in completed.stdout
     assert "build provenance" in completed.stdout

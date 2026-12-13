@@ -410,15 +410,15 @@ can be checked without running this code at all:
 python verify_evidence_pack.py --self-check
 ```
 
-The by-hand equivalents it prints are, with the path quoted so a directory name
-containing a space still works:
+The by-hand equivalents it prints are, with the path single-quoted for each shell
+so a legal path containing shell metacharacters (`$`, a backtick, `%`, `[`, a
+space) is passed through literally and still names the real file:
 
 | Platform | Command |
 |---|---|
-| Linux | `sha256sum "<path>"` |
-| macOS | `shasum -a 256 "<path>"` |
-| Windows | `Get-FileHash -Algorithm SHA256 "<path>"` |
-| Windows | `certutil -hashfile "<path>" SHA256` |
+| Linux | `sha256sum '<path>'` |
+| macOS | `shasum -a 256 '<path>'` |
+| Windows | `Get-FileHash -LiteralPath '<path>' -Algorithm SHA256` |
 
 The only pass or fail path is a comparison you supply:
 
