@@ -56,7 +56,7 @@ def client(scim_client: Callable[..., TestClient]) -> TestClient:
 
 _SCIM_ROUTES: list[tuple[str, str, str, str | None, object]] = [
     ("list_users", "GET", "/scim/v2/Users", "farna.api.routes.scim.scim_list_users", None),
-    ("create_user", "POST", "/scim/v2/Users", "farna.db.crud.account.get_account_by_email", USER_CREATE_BODY),
+    ("create_user", "POST", "/scim/v2/Users", "farna.api.routes.scim.get_account_by_email", USER_CREATE_BODY),
     ("get_user", "GET", "/scim/v2/Users/{id}", "farna.api.routes.scim.scim_get_user", None),
     ("replace_user", "PUT", "/scim/v2/Users/{id}", "farna.api.routes.scim.scim_get_user", USER_CREATE_BODY),
     ("patch_user", "PATCH", "/scim/v2/Users/{id}", "farna.api.routes.scim.scim_get_user", PATCH_USER_BODY),
