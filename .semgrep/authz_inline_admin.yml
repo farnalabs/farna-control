@@ -1,18 +1,18 @@
-# Authz ratchet: no NEW hand-rolled inline admin gate.
+# Authz ratchet: no hand-rolled inline admin gate, anywhere.
 #
 # Axis-1 authorisation (who may call an operation) has ONE chokepoint:
 # `require_permission(...)` in api/dependencies.py, which resolves the
 # permission key against the registry in auth/permissions.py and applies the
-# central admin floor. One route module still carries a local
-# `_require_admin(...)` helper that duplicates that floor. That site is
-# documented residual and is retired incrementally; this rule exists so no NEW
-# one is written in the meantime.
+# central admin floor. A local `_require_admin(...)` helper that duplicates
+# that floor is forbidden in every route module. The FAR-3177 retirement
+# migrated the last grandfathered module (service_accounts.py) onto the central
+# comparator, so there are NO grandfathered modules left: this ratchet now
+# covers every api route.
 #
-# This is a RATCHET, not a sweep: it deliberately does not flag the
-# grandfathered file below. Do not add a new exclusion to silence a finding -
-# either route the new surface through require_permission / the permission
-# registry, or (for the grandfathered module) migrate the inline helper onto
-# the central dependency and then remove its exclusion here.
+# This is a RATCHET with no exclusion: do not add one to silence a finding -
+# route the new surface through require_permission / the permission registry,
+# or (for a floor that is genuinely not a registry permission key) use the
+# central `assert_org_role` comparator as the FAR-3177 wrappers do.
 #
 # Why only the `_require_admin` name, and not raw `org_role == "admin"`
 # comparisons: a `principal.org_role == "admin"` compare is ALSO used, widely
@@ -37,10 +37,9 @@ rules:
       central admin floor. Use `require_permission(...)` / the permission
       dependency in api/dependencies.py, or add the operation's permission to
       the registry in auth/permissions.py - authorisation intent is declared
-      once, by the registry, never re-implemented per route module. The
-      grandfathered route file (service_accounts.py)
-      is excluded and is being retired incrementally; any other module
-      defining this helper is a new, unratified gate.
+      once, by the registry, never re-implemented per route module. There are
+      no grandfathered modules: every api route is covered by this ratchet, so
+      any module defining this helper is a new, unratified admin gate.
     languages: [python]
     severity: ERROR
     metadata:
@@ -51,9 +50,3 @@ rules:
     paths:
       include:
         - "**/backend/src/farna/api/**"
-      exclude:
-        # Grandfathered: the one route module whose inline admin helper
-        # predates the require_permission chokepoint. Removing a module from
-        # this list is the "retired" signal - it may only happen when that
-        # module's inline helper is gone.
-        - "**/backend/src/farna/api/routes/service_accounts.py"

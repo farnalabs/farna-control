@@ -53,7 +53,7 @@ lock each claim takes is bounded (``set_mutation_row_lock_timeout``) so a
 contended row fails fast instead of hanging a tick.
 
 Bounded re-drive
----------------
+---------------------------
 The production caller (``dispatcher_reconcile``) passes only THIS tick's
 terminalized run ids, so a run is not handed to
 :func:`record_review_expiry_outcomes` again once it has left that set; a transient
