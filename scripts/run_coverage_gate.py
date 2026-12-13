@@ -229,6 +229,16 @@ _EXCLUDE_PATTERNS: list[str] = [
     # every changed line would otherwise register as "0% unmeasured".
     ".github/scripts/**",
     "docs/api/examples/**",
+    # Docs example scripts outside ``docs/api/examples/**`` (e.g. the synthetic
+    # evidence-pack generator under ``docs/examples/**``) are the same class of
+    # illustration: they are never imported by the test run and the coverage
+    # scan is scoped to ``pytest --cov=src/farna``, so no line-coverage data for
+    # them ever reaches coverage.xml. Without this exclusion every executable
+    # line in a docs example is charged at "0% unmeasured", which failed the
+    # merge train on PR #4282 (120 unmeasured lines in
+    # ``docs/examples/evidence-pack/generate_sample.py``). Same measurement
+    # boundary as ``docs/api/examples/**`` above.
+    "docs/examples/**",
     # Auto-generated code: ``frontend/src/lib/api/schema.ts`` is emitted by
     # openapi-typescript (scripts/run_generate_api_types.py) and carries no
     # executable logic, so it never appears in the frontend LCOV report. It is
