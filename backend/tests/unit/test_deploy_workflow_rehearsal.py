@@ -6450,6 +6450,15 @@ def _write_bundle_release_fixtures(tmp_path: Path, version: str = "0.4.7") -> tu
         "generated_at": "c" * 40,
         "components": {"python": "3.12"},
         "artifacts": [{"name": tarball_name, "sha256": digest, "version": version}],
+        # FAR-3137: schema v2 carries the upgrade-facing metadata the version
+        # notification reads. The CLI verification path this fixture exercises
+        # parses the manifest, so the v2 manifest must be well-formed.
+        "latest_version": version,
+        "channel": "stable",
+        "minimum_upgrade_from": "",
+        "release_date": "2026-12-10",
+        "notes_url": f"https://github.com/farnalabs/farna-control/releases/tag/bundle-v{version}",
+        "advisories": [],
     }
     manifest_payload = json.dumps(manifest_body, indent=2, sort_keys=True).encode("utf-8")
     signature = manifest_module.sign_release_bytes(

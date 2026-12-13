@@ -1070,6 +1070,11 @@ jobs:
           # field. Capture it in the repo root before any cd.
           SOURCE_COMMIT="$(git rev-parse HEAD)"
           export SOURCE_COMMIT
+          # FAR-3137: schema-v2 manifest upgrade metadata. The release date and
+          # notes URL are required non-empty; minimum_upgrade_from defaults to an
+          # empty string ("no declared floor") until a release raises it.
+          RELEASE_DATE="$(date -u +%Y-%m-%d)"
+          export RELEASE_DATE
           if [ -z "${MANIFEST_SIGNING_KEY}" ]; then
             echo "::error::BUNDLE_MANIFEST_SIGNING_KEY is NOT set - refusing to publish an UNSIGNED release manifest."
             echo "::error::Provisioning is the ONE-TIME owner task (Duncan): generate an ed25519 keypair; add the private key's hex as the repo secret BUNDLE_MANIFEST_SIGNING_KEY; paste the public half into backend/src/farna/launcher/manifest.py (_TRUST_ROWS) and scripts/install.sh (TRUST_KEY_CURRENT_B64/NEXT_B64). Rotation per ADR 031 Decision 3."
@@ -1105,6 +1110,14 @@ jobs:
               generated_at=os.environ["SOURCE_COMMIT"],
               components={"postgres": pg_version, "redis": redis_version, "python": "3.12"},
               artifacts=artifacts,
+              # FAR-3137: schema-v2 upgrade-facing fields, so an operator can
+              # learn what a release needs of them without a self-upgrade.
+              latest_version=version,
+              channel=os.environ.get("RELEASE_CHANNEL") or "stable",
+              minimum_upgrade_from=os.environ.get("MINIMUM_UPGRADE_FROM", ""),
+              release_date=os.environ["RELEASE_DATE"],
+              notes_url=f"https://github.com/farnalabs/farna-control/releases/tag/bundle-v{version}",
+              advisories=[],
           )
           payload = json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8")
           signing_key = os.environ["MANIFEST_SIGNING_KEY"]

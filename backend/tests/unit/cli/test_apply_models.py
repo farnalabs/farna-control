@@ -887,7 +887,26 @@ class TestSensitiveKeyTwin:
         from farna.api.middleware.sensitive_mask import is_sensitive_key as middleware_is_sensitive_key
         from farna.cli.apply.models import is_sensitive_key
 
-        for key in ("signing_secret", "API-KEY", "db password", "TokenValue", "hmac_secret", "note", "scan_interval"):
+        # FAR-3207: the exact credential-field names are the second tier of the
+        # canonical classifier; the twin must mirror them or a masked graph env
+        # key would classify differently on the two sides and swing the hash.
+        for key in (
+            "signing_secret",
+            "API-KEY",
+            "db password",
+            "TokenValue",
+            "hmac_secret",
+            "note",
+            "scan_interval",
+            "docker_config",
+            "KUBECONFIG_DATA",
+            "gcp_service_account_json",
+            "client_certificate_data",
+            "username",
+            "email",
+            "header_name",
+            "in",
+        ):
             assert is_sensitive_key(key) == middleware_is_sensitive_key(key), key
 
     def test_local_is_sensitive_env_key_matches_middleware(self) -> None:

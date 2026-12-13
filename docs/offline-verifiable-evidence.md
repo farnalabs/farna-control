@@ -259,11 +259,29 @@ key, verification fails - so a pack cannot be silently re-keyed.
 
 ## Verifying a pack offline
 
-Given the pack and the public key, verification needs nothing else:
+Given the pack and the public key, verification needs nothing else. The CLI is
+the `farna-control` distribution on PyPI, which requires **Python 3.12 to 3.14**
+(the distribution declares `>=3.12,<3.15`; pip on an older or newer Python
+reports `No matching distribution found`). Install a pinned release that ships
+`evidence` (0.4.9 as of 2026-12-12) and verify:
 
 ```
+pip install 'farna-control==0.4.9'
 farna-control evidence verify <pack.json> --public-key <verification-key.pem>
 ```
+
+To verify without installing into the current environment, run the same command
+under `uv`, pinning the version:
+
+```
+uv tool run --python 3.12 --from farna-control==0.4.9 farna-control evidence verify <pack.json> --public-key <verification-key.pem>
+```
+
+The full CLI install pulls the platform's whole dependency set (about 189
+packages). When that is unnecessary, the
+[single-file verifier](#verifying-a-pack-with-a-single-file-python--cryptography-only)
+in the next section needs only Python and `cryptography`. Confirm the installed
+release ships the command (`farna-control evidence verify --help`).
 
 The exit code follows the verification outcome: `0` verified, `1` tampered (a
 value contradicts the signed pack), `2` unchecked (verification could not be
@@ -271,6 +289,11 @@ completed on this input), `3` unsigned (the pack carries no signature), and `4`
 not verified (integrity is intact, but the pack's signed audit chain does not
 declare the evidence verified). Click also exits `2` for a usage error, which is
 raised before verification runs, so read stderr to tell the two apart.
+
+The `0`-`4` mapping above is implemented by the current source (0.4.10 and
+later). The published 0.4.9 predates the finer mapping and exits `0`/`1` for a
+non-verified pack; confirm the installed release with
+`farna-control evidence verify --help`.
 
 The output names the outcome. After the `VALID`/`INVALID` first line, an
 `outcome:` line states the result in plain words with a one-line reason, for
@@ -294,6 +317,66 @@ capture below shows a tampered record rejected with
 
 The same check is available programmatically via `verify_evidence_pack`, which
 returns an `OfflineVerificationResult` broken out by check.
+
+## Verifying a pack with a single file (Python + cryptography only)
+
+When installing the full CLI is unnecessary, verification is also available as
+one self-contained file, `scripts/verify_evidence_pack.py`, which requires only
+**Python 3.12 or newer** (no upper bound) and the `cryptography` package. It does
+not import any Farna Control module; it needs only the standard library and
+`cryptography`, so it runs anywhere those two are present.
+
+Download it (it tracks `main` until the signed release asset lands, tracked as
+FAR-3216):
+
+```bash
+curl -fsSL -o verify_evidence_pack.py https://raw.githubusercontent.com/farnalabs/farna-control/main/scripts/verify_evidence_pack.py
+```
+
+The command shape matches the CLI command:
+
+```bash
+python verify_evidence_pack.py pack.json --public-key verification-key.pem
+```
+
+It makes the same checks and uses the same `VALID`/`INVALID` output and the same
+exit codes as `farna-control evidence verify`: `0` verified, `1` tampered, `2`
+unchecked (also an argument-usage error), `3` unsigned, and `4` outcome not
+verified. `--json` emits the same per-check breakdown as the CLI. The honest
+boundary is unchanged: it proves authorship, per-file integrity and
+re-derivation of the embedded chain against the signed summary; it does **not**
+prove that the chain shows no events were omitted, nor that the recorded facts
+are true.
+
+### Captured transcript (2026-12-12)
+
+This is the captured transcript from a real run on a Linux host. The pack was
+built with the platform's `build_evidence_pack` and a fresh Ed25519 keypair; the
+tampered copy had one bundle file's bytes changed after signing.
+
+```
+$ python verify_evidence_pack.py pack.json --public-key verification-key.pem
+VALID
+  outcome:     verified - the pack is intact and its evidence is verified
+  authorship:  ok
+  files:       ok
+  audit chain: ok
+  manifest:    ok
+
+$ python verify_evidence_pack.py tampered-pack.json --public-key verification-key.pem
+INVALID
+  outcome:     tampered - a value contradicts the signed manifest
+  authorship:  ok
+  files:       FAILED
+  audit chain: FAILED
+  manifest:    ok
+  error: file 'audit-events.ndjson' digest does not match the signed manifest
+  error: re-derived audit chain disagrees with the signed manifest on: head_hash, valid, first_gap_index, first_tampered_id
+```
+
+Authorship still verified (the manifest was untouched), but the events file's
+SHA-256 no longer matched the signed file list, the re-derived chain disagreed
+with the signed summary, and the verifier exited `1`.
 
 ## Proving it offline
 
@@ -400,8 +483,11 @@ CLI's own result formatter.
 - On the air-gapped host: Linux, bash, coreutils (for `sha256sum`), and one
   working isolation mechanism (see [the air-gap mechanism](#the-air-gap-mechanism)).
 - The `farna-control` CLI installed on the air-gapped host; the native bundle
-  provides one. Do **not** use `uv run` here: uv may resolve packages over the
-  network, which would make the offline claim meaningless.
+  provides one. The distribution requires **Python 3.12 to 3.14** (it declares
+  `>=3.12,<3.15`); install a pinned release while you still have network access
+  (`pip install 'farna-control==0.4.9'`). Do **not** use `uv run` here: uv may
+  resolve packages over the network, which would make the offline claim
+  meaningless.
 
 ### Step 1 - export one run's pack (network available)
 
