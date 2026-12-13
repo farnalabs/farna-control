@@ -583,6 +583,19 @@ jobs:
         # ~13-minute `tests/architecture/` suite; the train still runs the whole
         # suite on the composed tree as the final proof.
         run: uv run --no-build --no-sync python -m pytest tests/architecture/test_brand_consistency.py -q --tb=short --timeout=120 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
+      - name: Ticket-id comment ratchet (no new bracketed ticket ids)
+        # BLOCKING, and in the unconditional `backend-lint` job for the same
+        # reason as the whole-tree brand scan above. This checker used to run
+        # ONLY as a local pre-commit hook, and the merge queue squash-merges
+        # through the GitHub API, which runs no hooks - so an unblessed
+        # bracketed ticket id landed on `main` with nothing left to re-check it,
+        # and the shrink-only baseline drifted until the hook failed on
+        # pristine `main` and blocked every commit touching a bracketed id
+        # (FAR-3254). The scan reads comments/docstrings under `backend/src` and
+        # `frontend/src` only (no app imports, seconds), so every PR pays for
+        # it here; the pre-commit hook stays as the fast local loop.
+        working-directory: .
+        run: uv run --no-build --project backend --no-sync python scripts/run_check_ticket_id_comments.py
       - name: Trivy filesystem scan (dependency CVEs + misconfigs)
         uses: aquasecurity/trivy-action@d2a0b60797ff03db6132bd4e2b293f9b37081297
         # Pin the vulnerability DB to the canonical GHCR repository instead of

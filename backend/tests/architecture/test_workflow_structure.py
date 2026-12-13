@@ -3948,3 +3948,196 @@ def test_generic_triage_is_skipped_when_the_coverage_culprit_path_handles_it() -
     if "!= 'true'" not in condition:
         violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: `if:` does not skip when handled == 'true'")
     assert not violations, "merge-queue.yml runs the whole-batch triage on a handled coverage failure (FAR-2949):\n" + "\n".join(violations)
+
+
+# --- FAR-3254: the ticket-id comment ratchet must run on EVERY PR -----------
+#
+# `scripts/run_check_ticket_id_comments.py` shipped ONLY as a local pre-commit
+# hook. The merge queue squash-merges through the GitHub API, which runs no
+# hooks, so an unblessed bracketed ticket id landed on `main` with nothing left
+# to re-check it and the shrink-only baseline drifted until the hook failed on
+# pristine `main` and blocked every commit touching a bracketed id. The checker
+# is a dependency-free source scan (comments and docstrings under
+# `backend/src` and `frontend/src`, no app imports, seconds), so it runs in the
+# unconditional `backend-lint` job on every PR - the same fast-tier home as the
+# whole-tree brand scan - as a single-file invocation. This pin keeps it wired,
+# keeps it in that job, keeps it narrow, and keeps it BLOCKING: a step that can
+# be made advisory, whose exit is swallowed, or that carries an `if:` is not a
+# gate.
+#
+# The rejection arms are pinned with synthetic fixtures as well as against the
+# real workflow. Asserting only that the real step has no violations passes even
+# when the detector returns nothing, so every arm needs a fixture that must
+# fail.
+
+TICKET_ID_CHECKER = "scripts/run_check_ticket_id_comments.py"
+
+#: A `||` arm that discards the checker's exit status: `|| echo ...`,
+#: `|| true`, `|| /bin/true`, `|| (true)`, `|| exit 0`, `|| :`. Matched against
+#: the unquoted statement view, so a quoted string that merely mentions the
+#: phrase cannot trigger it. Deliberately local to this pin rather than shared
+#: with the notification guard's matcher: this gate's rejection arms must not be
+#: weakened by an unrelated edit to another guard's pattern.
+_TICKET_GATE_NOOP_FALLBACK = re.compile(r"\|\|\s*(?:/bin/true\b|\(?\s*true\b|\(?\s*exit\s+0\b|\(?\s*:(?![\w:])|echo\b)")
+
+
+def _ticket_gate_is_advisory(value: object) -> bool:
+    """True when a ``continue-on-error`` value can make a step or job non-blocking.
+
+    GitHub accepts a boolean or an expression. Python ``True``, the string
+    ``"true"``, and any non-literal expression can all evaluate truthy, so a
+    blocking gate must reject them; only an explicit ``false`` / ``None`` (or
+    the string ``"false"``) is safe. Checking ``is True`` alone would let a
+    ``"true"``/expression value slip past the pin.
+    """
+    if value is None or value is False:
+        return False
+    if isinstance(value, str):
+        return value.strip().lower() not in ("", "false")
+    return True
+
+
+def _ticket_id_gate_violations(workflow: dict) -> list[str]:
+    """Every way the ticket-id ratchet can be missing, skipped or neutered.
+
+    The step is a gate only while four things hold: the job cannot be skipped,
+    the step cannot be skipped, a failing scan cannot be swallowed, and the step
+    runs that ONE checker. Each is checked here so a future edit that downgrades
+    the gate fails loudly instead of leaving a pin that still passes.
+    """
+    violations: list[str] = []
+    job = (workflow.get("jobs") or {}).get("backend-lint")
+    if not isinstance(job, dict):
+        return ["  ci.yml has no `backend-lint` job - the ticket-id ratchet has no unconditional home"]
+    if "if" in job:
+        violations.append(f"  the `backend-lint` job carries an `if:` ({job.get('if')!r}) - a job-level condition stops the ratchet running on some PRs")
+    if "needs" in job:
+        violations.append("  the `backend-lint` job carries a `needs:` - a skipped dependency would skip the ratchet")
+    if _ticket_gate_is_advisory(job.get("continue-on-error")):
+        violations.append(f"  the `backend-lint` job is advisory (`continue-on-error: {job.get('continue-on-error')!r}`) - a failing ratchet would no longer fail the job")
+
+    steps = [step for step in (job.get("steps") or []) if isinstance(step, dict)]
+    gate_steps = [step for step in steps if TICKET_ID_CHECKER in str(step.get("run") or "")]
+    if len(gate_steps) != 1:
+        violations.append(f"  expected exactly one step running {TICKET_ID_CHECKER}, found {len(gate_steps)}")
+        return violations
+
+    step = gate_steps[0]
+    if "if" in step:
+        violations.append(f"  the ratchet step carries an `if:` ({step.get('if')!r}) - any condition (including `if: false`) can skip the scan on some PR")
+    if _ticket_gate_is_advisory(step.get("continue-on-error")):
+        violations.append(f"  the ratchet step is advisory (`continue-on-error: {step.get('continue-on-error')!r}`) - a failing scan would no longer fail the job")
+    run = str(step.get("run") or "")
+    tokens = run.split()
+    if "uv run --no-build" not in run or "--no-sync" not in run:
+        violations.append("  the ratchet step does not run against the synced venv via `uv run --no-build ... --no-sync`")
+    if TICKET_ID_CHECKER not in tokens:
+        violations.append(f"  the ratchet step does not name {TICKET_ID_CHECKER} explicitly")
+    other_scripts = {token for token in tokens if token.startswith("scripts/") and token != TICKET_ID_CHECKER}
+    if other_scripts:
+        violations.append(f"  the ratchet step names another script ({', '.join(sorted(other_scripts))}) - it must run only {TICKET_ID_CHECKER}")
+    if "pytest" in tokens:
+        violations.append("  the ratchet step runs pytest - it must invoke only the checker, never a suite")
+    for _raw, code in _shell_statements(run):
+        fallback = _TICKET_GATE_NOOP_FALLBACK.search(code)
+        if fallback is not None:
+            violations.append(f"  the ratchet step can swallow a failure with a no-op fallback ({fallback.group(0)!r})")
+    return violations
+
+
+def test_ticket_id_comment_ratchet_runs_on_every_pr_from_the_fast_lint_job() -> None:
+    """The ticket-id comment ratchet must run on every PR, not only locally.
+
+    The merge queue squash-merges through the GitHub API, which runs no hooks,
+    so a pre-commit-only gate cannot stop an unblessed bracketed ticket id
+    reaching ``main`` (FAR-3254). It runs in the unconditional ``backend-lint``
+    job as a single-file invocation of the dependency-free checker.
+    """
+    violations = _ticket_id_gate_violations(_load_yaml(CI_YML))
+    assert not violations, "ci.yml no longer runs the ticket-id comment ratchet on every PR:\n" + "\n".join(violations)
+
+
+#: A blocking ticket-id ratchet step - passes every arm of
+#: ``_ticket_id_gate_violations``. Each synthetic test overrides exactly one
+#: field so the arm it targets is the only thing that can fire.
+_TICKET_GATE_RUN = "uv run --no-build --project backend --no-sync python scripts/run_check_ticket_id_comments.py"
+
+
+def _synthetic_ticket_gate_workflow(step_overrides: dict | None = None, job_overrides: dict | None = None) -> dict:
+    """A minimal ``backend-lint``-shaped workflow carrying one ratchet step.
+
+    The base step is a valid blocking gate; ``step_overrides`` /
+    ``job_overrides`` replace or add fields to simulate the specific
+    non-blocking shapes this pin guards against.
+    """
+    step: dict = {"name": "Ticket-id comment ratchet", "working-directory": ".", "run": _TICKET_GATE_RUN}
+    step.update(step_overrides or {})
+    job: dict = {"name": "Lint (Backend)", "steps": [step]}
+    job.update(job_overrides or {})
+    return {"jobs": {"backend-lint": job}}
+
+
+def test_ticket_gate_guard_accepts_a_clean_blocking_step() -> None:
+    """The blocking form passes: unconditional, non-advisory, no swallowed exit."""
+    violations = _ticket_id_gate_violations(_synthetic_ticket_gate_workflow())
+    assert not violations, "guard must pass on a clean blocking ratchet step:\n" + "\n".join(violations)
+
+
+def test_ticket_gate_guard_flags_continue_on_error() -> None:
+    """A ratchet step whose failure cannot fail the job is not a gate."""
+    violations = _ticket_id_gate_violations(_synthetic_ticket_gate_workflow({"continue-on-error": True}))
+    assert any("ratchet step is advisory" in violation for violation in violations), "guard did not flag an advisory (continue-on-error: true) ratchet step:\n" + "\n".join(violations)
+
+
+def test_ticket_gate_guard_flags_string_continue_on_error() -> None:
+    """A string/expression `continue-on-error` can evaluate truthy and must not slip past `is True`."""
+    violations = _ticket_id_gate_violations(_synthetic_ticket_gate_workflow({"continue-on-error": "true"}))
+    assert any("ratchet step is advisory" in violation for violation in violations), "guard did not flag a string continue-on-error value:\n" + "\n".join(violations)
+
+
+def test_ticket_gate_guard_flags_a_step_condition() -> None:
+    """A step-level `if:` can skip the ratchet on some PRs."""
+    violations = _ticket_id_gate_violations(_synthetic_ticket_gate_workflow({"if": "false"}))
+    assert any("ratchet step carries an `if:`" in violation for violation in violations), "guard did not flag a step-level `if:`:\n" + "\n".join(violations)
+
+
+def test_ticket_gate_guard_flags_a_job_condition() -> None:
+    """A job-level `if:` stops the ratchet running on some PRs."""
+    violations = _ticket_id_gate_violations(_synthetic_ticket_gate_workflow(job_overrides={"if": "github.event_name == 'push'"}))
+    assert any("`backend-lint` job carries an `if:`" in violation for violation in violations), "guard did not flag a job-level `if:`:\n" + "\n".join(violations)
+
+
+def test_ticket_gate_guard_flags_a_job_needs() -> None:
+    """A `needs:` dependency that is skipped would skip the ratchet."""
+    violations = _ticket_id_gate_violations(_synthetic_ticket_gate_workflow(job_overrides={"needs": ["changes"]}))
+    assert any("carries a `needs:`" in violation for violation in violations), "guard did not flag a job-level `needs:`:\n" + "\n".join(violations)
+
+
+def test_ticket_gate_guard_flags_swallowed_exit_via_true() -> None:
+    """A `|| true` suffix discards the checker's non-zero exit."""
+    violations = _ticket_id_gate_violations(_synthetic_ticket_gate_workflow({"run": _TICKET_GATE_RUN + " || true"}))
+    assert any("no-op fallback" in violation and "'|| true'" in violation for violation in violations), "guard did not flag a `|| true` no-op fallback:\n" + "\n".join(violations)
+
+
+def test_ticket_gate_guard_flags_swallowed_exit_via_exit_zero() -> None:
+    """A `|| exit 0` suffix turns a failing scan into a green step."""
+    violations = _ticket_id_gate_violations(_synthetic_ticket_gate_workflow({"run": _TICKET_GATE_RUN + " || exit 0"}))
+    assert any("no-op fallback" in violation and "'|| exit 0'" in violation for violation in violations), "guard did not flag a `|| exit 0` no-op fallback:\n" + "\n".join(violations)
+
+
+def test_ticket_gate_guard_flags_a_missing_step() -> None:
+    """A job that no longer runs the checker leaves the ratchet unenforced."""
+    violations = _ticket_id_gate_violations(_synthetic_ticket_gate_workflow({"run": "echo skipped"}))
+    assert any("expected exactly one step running" in violation for violation in violations), "guard did not flag a missing ratchet step:\n" + "\n".join(violations)
+
+
+def test_ticket_gate_guard_flags_a_widened_step() -> None:
+    """The step must run only this checker, not a second script alongside it."""
+    violations = _ticket_id_gate_violations(_synthetic_ticket_gate_workflow({"run": _TICKET_GATE_RUN + " && uv run --no-build --no-sync python scripts/run_vulture.py"}))
+    assert any("names another script" in violation for violation in violations), "guard did not flag a second script in the ratchet step:\n" + "\n".join(violations)
+
+
+def test_ticket_gate_guard_flags_a_pytest_suite() -> None:
+    """The step must invoke only the checker, never widen into a pytest suite."""
+    violations = _ticket_id_gate_violations(_synthetic_ticket_gate_workflow({"run": _TICKET_GATE_RUN + " && uv run --no-build --no-sync python -m pytest tests/architecture/"}))
+    assert any("runs pytest" in violation for violation in violations), "guard did not flag a pytest invocation in the ratchet step:\n" + "\n".join(violations)
