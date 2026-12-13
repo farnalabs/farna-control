@@ -299,10 +299,14 @@ def test_gate_is_inert_without_baked_declarations() -> None:
     assert rendered == "v=42"
 
 
-def test_gate_is_inert_when_declarations_or_values_are_the_wrong_shape() -> None:
+def test_gate_is_inert_when_declarations_or_values_are_the_wrong_shape(caplog: pytest.LogCaptureFixture) -> None:
     """Defensive: a non-list declaration or non-dict resolved value is skipped."""
-    guard_resolved_parameters({"id": "n1", "_resolved_parameters": {"p": "42"}, PARAMETER_DECLARATIONS_KEY: "not-a-list"})
-    guard_resolved_parameters({"id": "n1", "_resolved_parameters": ["not", "a", "dict"], PARAMETER_DECLARATIONS_KEY: [{"name": "p", "type": "number"}]})
+    with caplog.at_level(logging.WARNING, logger="farna.core.parameter_validation"):
+        guard_resolved_parameters({"id": "n1", "_resolved_parameters": {"p": "42"}, PARAMETER_DECLARATIONS_KEY: "not-a-list"})
+        guard_resolved_parameters({"id": "n1", "_resolved_parameters": ["not", "a", "dict"], PARAMETER_DECLARATIONS_KEY: [{"name": "p", "type": "number"}]})
+    # Neither call raises, and neither announces undeclared keys: the malformed
+    # shape bails out before the undeclared-key warning or the type check runs.
+    assert not [record for record in caplog.records if record.message == "parameter_undeclared_keys"]
 
 
 # ---------------------------------------------------------------------------
