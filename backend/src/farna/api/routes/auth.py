@@ -23,7 +23,7 @@ from farna.api.db_error_handling import (
 )
 from farna.api.dependencies import get_db_session, require_permission
 from farna.api.middleware.csrf import CsrfMiddleware
-from farna.api.middleware.rate_limiter import get_auth_rate_limiter
+from farna.api.middleware.rate_limiter import _request_client_ip, get_auth_rate_limiter
 from farna.auth.dependencies import (
     OrganisationMembershipNotFound,
     get_current_tenant_user,
@@ -1929,9 +1929,5 @@ def _clear_auth_cookies(response: Response, settings: Settings) -> None:
 
 
 def _client_ip(request: Request) -> str:
-    if request.client:
-        return request.client.host
-    forwarded = request.headers.get("X-Forwarded-For", "")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return "unknown"
+    """The request's source IP, via the one shared helper (peer over proxy header)."""
+    return _request_client_ip(request)
