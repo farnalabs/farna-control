@@ -15,12 +15,17 @@ the container build and boot are deferred to CI).
 
 from __future__ import annotations
 
+import base64
+import errno
 import logging
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from cryptography.hazmat.primitives import serialization
 
+from farna.core.evidence_pack.signing import public_key_pem_from_private
 from farna.launcher import evidence_key
 from farna.launcher.evidence_key import (
     EVIDENCE_SIGNING_KEY_FILE_ENV,
@@ -320,3 +325,81 @@ class TestOwnerOnlyModeArms:
         # the fake 0644 mode above; the partially written key must be gone.
         monkeypatch.setattr(Path, "stat", real_stat)
         assert not key_path.exists()
+
+
+class TestReadOnlySecretMount:
+    """FAR-3133: a Secret-mounted evidence key is mounted read-only.
+
+    The Helm chart delivers the key as a Kubernetes Secret volume, which is
+    read-only, so ``_tighten_mode`` cannot chmod it. A mode that already denies
+    'other' access must be accepted (and logged, never silently changed); a
+    world-readable key on a mount that cannot be tightened must still fail
+    closed. A writable key is still tightened to 0600 as before.
+    """
+
+    @staticmethod
+    def _mint_file(tmp_path: Path) -> Path:
+        key_path = tmp_path / EVIDENCE_SIGNING_KEY_FILENAME
+        private_pem, _ = evidence_key.generate_keypair()
+        key_path.write_text(private_pem, encoding="utf-8")
+        return key_path
+
+    @staticmethod
+    def _simulate_read_only(monkeypatch: pytest.MonkeyPatch, mode: int) -> None:
+        # Simulate a read-only mount without a POSIX-only real chmod: fake the
+        # stat mode and make chmod raise EROFS. Runs on every OS (CI is Linux).
+        monkeypatch.setattr(evidence_key, "supports_posix_security_bits", lambda: True)
+        monkeypatch.setattr(evidence_key, "is_windows", lambda: False)
+        monkeypatch.setattr(Path, "stat", lambda _self: SimpleNamespace(st_mode=0o100000 | mode))
+
+        def _read_only_chmod(_self: Path, _mode: int, *_args: object, **_kwargs: object) -> None:
+            raise OSError(errno.EROFS, "Read-only file system")
+
+        monkeypatch.setattr(Path, "chmod", _read_only_chmod)
+
+    def test_a_read_only_key_without_world_access_is_accepted(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+        caplog.set_level(logging.WARNING, logger="farna.launcher.evidence_key")
+        key_path = self._mint_file(tmp_path)
+        self._simulate_read_only(monkeypatch, 0o440)
+
+        # A read-only 0440 Secret mount must validate, not fail, and say so.
+        assert evidence_key._validate_existing(key_path) is None
+        assert "evidence_signing_key_mode_read_only" in caplog.text
+
+    def test_a_read_only_world_readable_key_is_refused(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        key_path = self._mint_file(tmp_path)
+        self._simulate_read_only(monkeypatch, 0o644)
+
+        with pytest.raises(EvidenceKeyError, match="accessible to other users"):
+            evidence_key._validate_existing(key_path)
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX mode semantics are POSIX-only")
+    def test_a_writable_group_readable_key_is_tightened_to_0600(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+        caplog.set_level(logging.WARNING, logger="farna.launcher.evidence_key")
+        key_path = self._mint_file(tmp_path)
+        key_path.chmod(0o640)
+
+        assert evidence_key._validate_existing(key_path) is None
+        assert key_path.stat().st_mode & 0o777 == 0o600
+        assert "evidence_signing_key_mode_tightened" in caplog.text
+
+
+def test_a_signature_made_before_the_secret_migration_still_verifies() -> None:
+    """FAR-3133: a Kubernetes Secret stores the PEM base64-encoded.
+
+    A pack signed with the PVC-resident key must still verify after the same key
+    bytes are carried through a Secret's base64 field: encoding and decoding the
+    private key does not change a byte, so the derived public key (and therefore
+    the signature) is unchanged.
+    """
+    private_pem, public_pem = evidence_key.generate_keypair()
+    stored_in_secret = base64.b64encode(private_pem.encode("utf-8")).decode("ascii")
+    restored_pem = base64.b64decode(stored_in_secret).decode("utf-8")
+    assert restored_pem == private_pem
+    assert public_key_pem_from_private(restored_pem) == public_pem
+
+    message = b"evidence-manifest-signed-before-the-change"
+    private_key = serialization.load_pem_private_key(private_pem.encode("utf-8"), password=None)
+    signature = private_key.sign(message)
+    restored_public = serialization.load_pem_private_key(restored_pem.encode("utf-8"), password=None).public_key()
+    restored_public.verify(signature, message)  # raises InvalidSignature if the key changed

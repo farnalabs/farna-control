@@ -33,10 +33,14 @@ second copy of the key logic. The Compose and Helm entrypoints run
 ``python -m farna.launcher.evidence_key --key-dir <persistent-dir>`` at boot,
 which calls :func:`mint_for_container`; the entrypoint then exports the resolved
 path as ``FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE``. Persistence is the caller's
-job: the directory must be a mounted volume (Compose named volume / Helm PVC), so
-the key survives a restart and is shared by every process that signs. The
+job: the directory must be a mounted volume (a Compose named volume, or the Helm
+chart's shared Secret volume), so the key survives a restart and is
+shared by every process that signs. A Secret volume is mounted READ-ONLY, so an
+existing key there is validated but never rewritten or chmod'ed; a mode that
+already denies 'other' access is accepted (see :func:`_tighten_mode`). The
 precedence is unchanged: an operator inline key, then an operator file path,
 then the minted file. A mint that cannot write fails the boot.
+
 """
 
 from __future__ import annotations
@@ -89,15 +93,42 @@ class EvidenceKeyError(RuntimeError):
 
 
 def _tighten_mode(path: Path) -> None:
-    """Best-effort owner-only mode on an existing key (POSIX only)."""
+    """Enforce owner-only mode on an existing key (POSIX only).
+
+    A key can arrive on a READ-ONLY mount: the Helm chart delivers it as a
+    Kubernetes Secret volume, which is mounted read-only and cannot be
+    chmod'ed. A writable file with a widened mode is still tightened to 0600, as
+    before. When the mode cannot be tightened, the key is accepted only if it
+    already denies every 'other' permission (no world read/write/execute) - a
+    Secret volume's ``0440``/``0640`` is safe to read and cannot be widened by
+    this process, so refusing it would only break the boot. A widened mode on a
+    mount that cannot be tightened (e.g. a world-readable file) still fails
+    closed rather than being used.
+    """
     if not supports_posix_security_bits():
         return
     try:
-        if (path.stat().st_mode & 0o777) != _PRIVATE_MODE:
-            _log.warning("launcher.evidence_signing_key_mode_tightened path=%s", path)
-            path.chmod(_PRIVATE_MODE)
-    except OSError as exc:  # pragma: no cover - defensive: chmod on an odd fs
-        raise EvidenceKeyError(f"could not enforce 0600 on the evidence signing key {path}: {exc}") from exc
+        mode = path.stat().st_mode & 0o777
+    except OSError as exc:  # pragma: no cover - defensive: stat on an odd fs
+        raise EvidenceKeyError(f"could not read the mode of the evidence signing key {path}: {exc}") from exc
+    if mode == _PRIVATE_MODE:
+        return
+    tightened = False
+    try:
+        path.chmod(_PRIVATE_MODE)
+        tightened = (path.stat().st_mode & 0o777) == _PRIVATE_MODE
+    except OSError:
+        # A read-only mount refuses chmod; fall through to the safety check.
+        tightened = False
+    if tightened:
+        _log.warning("launcher.evidence_signing_key_mode_tightened path=%s", path)
+        return
+    if mode & 0o007:
+        # Any access for 'other' is unsafe, and it cannot be removed here.
+        raise EvidenceKeyError(f"the evidence signing key {path} is accessible to other users (mode {oct(mode)}) and its mode cannot be tightened; refusing to use it")
+    # Read-only mount: the mode already denies 'other' access, so it is safe to
+    # read even though it is not 0600. Say so; never silently accept a widened mode.
+    _log.warning("launcher.evidence_signing_key_mode_read_only path=%s mode=%s", path, oct(mode))
 
 
 def _verify_windows_acl(path: Path) -> None:

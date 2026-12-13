@@ -517,14 +517,16 @@ move it.
 A default install **mints its own signing key on first boot with no manual
 step** (FAR-2903). The native launcher generates an Ed25519 keypair, writes the
 private key to `<data-dir>/evidence-signing-key.pem` with owner-only (`0600`)
-permissions, and points the app at it through the 0600 `config.env`. A container
-install mints through the same function on first boot (FAR-2911): the Compose and
-Helm entrypoints write the key to the mounted evidence directory
-(`/var/lib/farna/evidence`, a named volume or a PVC) and export
-`FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE` to the app. The key is reused on every
-later boot; it is never logged and never rotated automatically. On a container
-install the publish command reads the minted key from the mounted evidence
-directory. Images built with the container CLI fix set
+permissions, and points the app at it through the 0600 `config.env`. A Compose
+install mints through the same function on first boot (FAR-2911): the entrypoint
+writes the key to the mounted evidence directory (`/var/lib/farna/evidence`, a
+named volume) and exports `FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE` to the app. A
+Helm install delivers the same key as a shared Kubernetes Secret mounted
+read-only at the same path (FAR-3133): the chart generates it once (or an
+operator supplies `existingSecret`), and the entrypoint reuses the mounted file.
+The key is reused on every later boot; it is never logged and never rotated
+automatically. On a container install the publish command reads the key from the
+mounted evidence directory. Images built with the container CLI fix set
 `FARNA_CONTROL_EVIDENCE_CLI_KEY_DIR`, so it works directly from a
 `docker compose exec backend` shell:
 
@@ -557,7 +559,13 @@ silently unable to sign.
 - `FARNA_CONTROL_EVIDENCE_EXPORTER_IDENTITY` - an optional human-readable identity
   stamped into the signed manifest (defaults to `farna-control`).
 
-Key rotation is out of scope for this capability.
+Key rotation is a deliberate operator action, never automatic. On the Helm chart
+the procedure (archive the current public key, install the new key in the Secret
+or `existingSecret`, roll the backend pods, verify a new pack against the new key
+and an old pack against the archived one) is in the chart README, "Evidence
+signing key". It keeps verification working across the overlap because each pack
+embeds the public key that signed it: keep both public keys until every pack
+signed under the old one is outside your retention window.
 
 ## Out of scope (explicitly)
 
