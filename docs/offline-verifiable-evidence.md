@@ -826,3 +826,80 @@ and expiry, and a release sign-off recording whether the signer authored a
 change in the window. It is signed with the same Ed25519 key and verified
 offline with only the manifest and the published key; a tampered manifest fails.
 See [release-evidence.md](release-evidence.md).
+
+## Release artefact verification ladder
+
+A published release is a set of file artefacts (the Linux tarball, the macOS DMGs, the
+`.deb`, the self-hosted compose bundle, and `openapi.json`) plus their `SHA256SUMS`, a
+signed `RELEASE_MANIFEST.json`, and a detached `SHA256SUMS.minisig`. Three anchors bind
+those files, and they are not equally strong. Use the strongest one your trust
+assumptions allow.
+
+### 1. The readable script (integrity plus our signature, offline)
+
+For anyone who will not run the opaque provenance tooling, the shortest path is the
+checked-in shell script, which you can read in full before running it:
+
+    bash scripts/verify_release_checksums.sh <release-dir>
+
+`<release-dir>` must contain `SHA256SUMS`, `SHA256SUMS.minisig`, the published
+`minisign.pub` (committed at `release/minisign.pub`) and the artefacts the checksums
+name. The script runs `sha256sum --check` over every listed file and then verifies the
+detached signature under the published key; it exits `0` only when both pass.
+
+**Requires minisign 0.13 or later.** The published key is a minisign2 key, and minisign
+0.12 and earlier cannot verify its signatures.
+
+**Limit.** This proves the files match the checksum list and that the checksum list was
+signed by the holder of the Farna Labs minisign key. It does not prove who built the
+files or from which commit, and it trusts that the `minisign.pub` you used is genuine -
+so cross-check the `untrusted comment` fingerprint against the value published on the
+website and in this repository.
+
+### 2. Build provenance (which run and commit built each file)
+
+The release file artefacts carry GitHub build-provenance attestations (`openapi.json`,
+generated during publication, is the one exception). Verify one with:
+
+    gh attestation verify <file> --repo farnalabs/farna-control
+
+This reports the workflow, the commit and the run that produced the file.
+
+**Limit.** It proves GitHub Actions built this exact file in a specific run at a specific
+commit; it does not prove the commit's source is correct, and it puts GitHub's
+attestation service in the trust path (a third party), unlike the offline anchors. It
+also needs network access and the `gh` CLI. Use it to answer "did Farna Labs really build
+this, and from where", not "is the code good".
+
+### 3. Checksum plus signature, by hand (the primitives the script wraps)
+
+Anchors 1 and 2 reduce to two commands you can run yourself:
+
+    sha256sum --check SHA256SUMS
+    minisign -V -p minisign.pub -m SHA256SUMS -x SHA256SUMS.minisig
+
+`sha256sum` confirms every listed file matches; `minisign` confirms the checksum list
+carries a valid signature under the published key. The same minisign 0.13-or-later
+requirement applies.
+
+**Limit.** Same as anchor 1: integrity of the files and authorship of the checksum list
+by our key - not build provenance.
+
+### What reproducible builds would add, and whether we can reach it
+
+Even the anchors above ask you to trust that *we* (or CI acting for us) produced the
+stated bytes from the stated source. Reproducible builds remove that last step of trust:
+you rebuild from the published source and get a byte-identical artefact, so you verify
+the binary by construction rather than by the builder's word.
+
+We do **not** currently produce bit-for-bit reproducible release artefacts, and we do not
+claim to. The macOS installers are notarized by Apple (notarization changes the shipped
+bytes) and so cannot be reproducible as published; the Linux tarball, `.deb` and compose
+bundle embed build timestamps and are built on ephemeral runners with a moving toolchain,
+with no pinned build image, no `SOURCE_DATE_EPOCH` discipline and no rebuild-and-compare
+step. Reaching reproducibility for the non-notarized artefacts would need a pinned
+toolchain image, per-format determinism flags, deterministic archive ordering and a CI
+job that rebuilds and asserts the hash. Until that exists, the honest claim for release
+artefacts is **provenance, integrity and authorship** - not reproducibility. (The evidence
+*pack* documented above uses "reproducibility" for re-deriving its audit chain, not for
+rebuilding a binary; do not read one as the other.)

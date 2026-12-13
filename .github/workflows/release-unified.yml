@@ -4643,6 +4643,61 @@ jobs:
 
           PY
           (cd release-artefacts && sha256sum --check SHA256SUMS)
+      # FAR-3268: a detached minisign signature over SHA256SUMS, so an auditor can
+      # verify the checksum list offline under the key committed at
+      # release/minisign.pub. The published key is a minisign2 key, so signing and
+      # verifying need minisign 0.13 or later.
+      - name: Install minisign 2.x (minisign2-capable signer/verifier)
+        shell: bash
+        env:
+          MINISIGN_VERSION: "2.0.1"
+          MINISIGN_SHA256: "a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d"
+        run: |
+          set -euo pipefail
+          # The distro minisign on the runner image is too old to sign or verify a
+          # minisign2 key, so install a pinned upstream release binary and prove
+          # its checksum before use.
+          archive="minisign-${MINISIGN_VERSION}-linux.tar.gz"
+          url="https://github.com/jedisct1/minisign/releases/download/${MINISIGN_VERSION}/${archive}"
+          tmpdir="$(mktemp -d)"
+          trap 'rm -rf "$tmpdir"' EXIT
+          curl -fsSL --proto '=https' --tlsv1.2 -o "${tmpdir}/${archive}" "$url"
+          printf '%s  %s\n' "${MINISIGN_SHA256}" "${tmpdir}/${archive}" | sha256sum --check --strict -
+          tar -xzf "${tmpdir}/${archive}" -C "$tmpdir"
+          case "$(uname -m)" in
+            x86_64|amd64) minisign_arch="x86_64" ;;
+            aarch64|arm64) minisign_arch="aarch64" ;;
+            *) echo "::error::unsupported runner architecture '$(uname -m)' for minisign"; exit 1 ;;
+          esac
+          mkdir -p "$HOME/.local/bin"
+          install -m 0755 "${tmpdir}/minisign-linux/${minisign_arch}/minisign" "$HOME/.local/bin/minisign"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/minisign" -v
+      - name: Sign SHA256SUMS with minisign and verify the signature
+        shell: bash
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          # Fail LOUDLY when the secret is absent: a release must never publish an
+          # unsigned SHA256SUMS, so this step never silently skips.
+          if [ -z "${MINISIGN_SECRET_KEY:-}" ]; then
+            echo "::error::the MINISIGN_SECRET_KEY repository secret is not set; refusing to publish an unsigned SHA256SUMS."
+            exit 1
+          fi
+          keyfile="$(mktemp)"
+          # Remove the private key material even if signing or verification fails.
+          trap 'rm -f "$keyfile"' EXIT
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$keyfile"
+          chmod 600 "$keyfile"
+          # SHA256SUMS lists only the release artefacts (never the signature), so
+          # signing it here is correct. -x pins the published name
+          # SHA256SUMS.minisig (minisign 2.x would otherwise write .minisig2); the
+          # < /dev/null keeps a passphrase prompt from ever blocking the run.
+          minisign -S -s "$keyfile" -m release-artefacts/SHA256SUMS -x release-artefacts/SHA256SUMS.minisig < /dev/null
+          # Prove the signature immediately against the committed public key, so a
+          # wrong key or a broken signature fails the release instead of shipping.
+          minisign -V -p release/minisign.pub -m release-artefacts/SHA256SUMS -x release-artefacts/SHA256SUMS.minisig < /dev/null
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: final-release-artefacts-${{ inputs.version }}
@@ -4890,6 +4945,7 @@ jobs:
             "release-artefacts/farna-control-${VERSION}-compose.tar.gz" \
             "release-artefacts/farna-control_${VERSION}_amd64.deb" \
             release-artefacts/SHA256SUMS \
+            release-artefacts/SHA256SUMS.minisig \
             release-artefacts/RELEASE_MANIFEST.json \
             release-artefacts/RELEASE_MANIFEST.json.sig; do
             test -s "$artifact"
@@ -5131,6 +5187,7 @@ jobs:
           fi
           MANIFEST_ASSETS=(
             "release-artefacts/SHA256SUMS"
+            "release-artefacts/SHA256SUMS.minisig"
             "release-artefacts/RELEASE_MANIFEST.json"
             "release-artefacts/RELEASE_MANIFEST.json.sig"
           )
@@ -5809,6 +5866,9 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: write
+      # FAR-3268: attest the GA compose file artefacts and sign SHA256SUMS.
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -5906,6 +5966,66 @@ jobs:
           PY
           (cd release-artefacts && sha256sum --check SHA256SUMS)
 
+      - name: Install minisign 2.x (minisign2-capable signer/verifier)
+        shell: bash
+        env:
+          MINISIGN_VERSION: "2.0.1"
+          MINISIGN_SHA256: "a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d"
+        run: |
+          set -euo pipefail
+          # The distro minisign on the runner image is too old to sign or verify a
+          # minisign2 key, so install a pinned upstream release binary and prove
+          # its checksum before use.
+          archive="minisign-${MINISIGN_VERSION}-linux.tar.gz"
+          url="https://github.com/jedisct1/minisign/releases/download/${MINISIGN_VERSION}/${archive}"
+          tmpdir="$(mktemp -d)"
+          trap 'rm -rf "$tmpdir"' EXIT
+          curl -fsSL --proto '=https' --tlsv1.2 -o "${tmpdir}/${archive}" "$url"
+          printf '%s  %s\n' "${MINISIGN_SHA256}" "${tmpdir}/${archive}" | sha256sum --check --strict -
+          tar -xzf "${tmpdir}/${archive}" -C "$tmpdir"
+          case "$(uname -m)" in
+            x86_64|amd64) minisign_arch="x86_64" ;;
+            aarch64|arm64) minisign_arch="aarch64" ;;
+            *) echo "::error::unsupported runner architecture '$(uname -m)' for minisign"; exit 1 ;;
+          esac
+          mkdir -p "$HOME/.local/bin"
+          install -m 0755 "${tmpdir}/minisign-linux/${minisign_arch}/minisign" "$HOME/.local/bin/minisign"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/minisign" -v
+      - name: Sign SHA256SUMS with minisign and verify the signature
+        shell: bash
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          # Fail LOUDLY when the secret is absent: a release must never publish an
+          # unsigned SHA256SUMS, so this step never silently skips.
+          if [ -z "${MINISIGN_SECRET_KEY:-}" ]; then
+            echo "::error::the MINISIGN_SECRET_KEY repository secret is not set; refusing to publish an unsigned SHA256SUMS."
+            exit 1
+          fi
+          keyfile="$(mktemp)"
+          # Remove the private key material even if signing or verification fails.
+          trap 'rm -f "$keyfile"' EXIT
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$keyfile"
+          chmod 600 "$keyfile"
+          # SHA256SUMS lists only the release artefacts (never the signature), so
+          # signing it here is correct. -x pins the published name
+          # SHA256SUMS.minisig (minisign 2.x would otherwise write .minisig2); the
+          # < /dev/null keeps a passphrase prompt from ever blocking the run.
+          minisign -S -s "$keyfile" -m release-artefacts/SHA256SUMS -x release-artefacts/SHA256SUMS.minisig < /dev/null
+          # Prove the signature immediately against the committed public key, so a
+          # wrong key or a broken signature fails the release instead of shipping.
+          minisign -V -p release/minisign.pub -m release-artefacts/SHA256SUMS -x release-artefacts/SHA256SUMS.minisig < /dev/null
+      - name: Attest the GA file artefacts
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          # The GA compose bundle, its checksum list, the checksum signature and the
+          # signed manifest - every file artefact this promote publishes. These are
+          # packaged fresh at the GA tag, so they are attested here; the bundle-v set
+          # was attested separately by attest-artefacts.
+          subject-path: release-artefacts/*
+
       # The behaviour is idempotent: a job-level retry of this promote run
       # converges instead of failing on an existing asset.
       - name: Publish the GA compose assets (idempotent, verified)
@@ -5923,6 +6043,7 @@ jobs:
           ASSETS=(
             "release-artefacts/farna-control-${VERSION}-compose.tar.gz"
             "release-artefacts/SHA256SUMS"
+            "release-artefacts/SHA256SUMS.minisig"
             "release-artefacts/RELEASE_MANIFEST.json"
             "release-artefacts/RELEASE_MANIFEST.json.sig"
           )
@@ -5989,6 +6110,8 @@ jobs:
           mkdir -p "$dest"
           gh release download "$TAG" --clobber --dir "$dest" \
             --pattern "farna-control-${VERSION}-compose.tar.gz" \
+            --pattern SHA256SUMS \
+            --pattern SHA256SUMS.minisig \
             --pattern RELEASE_MANIFEST.json \
             --pattern RELEASE_MANIFEST.json.sig
           uv run --no-project --no-sync --no-build python - <<'PY'
@@ -6020,6 +6143,10 @@ jobs:
               sys.exit(f"::error::published GA manifest failed verification: {exc}")
           print(f"published GA manifest on v{os.environ['VERSION']} verifies under {expected_key_id}")
           PY
+          # The published SHA256SUMS must carry a valid signature under the
+          # committed minisign key: this proves the bytes ON the release, not just
+          # the local copy signed before upload.
+          minisign -V -p release/minisign.pub -m "$dest/SHA256SUMS" -x "$dest/SHA256SUMS.minisig" < /dev/null
 
   # ---------------------------------------------------------------------------
   # PyPI package publish (promote only). This is the repository's sole live
