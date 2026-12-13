@@ -37,6 +37,7 @@ interface FieldsProps {
   summary?: string | null
   collapsed?: boolean
   nameTestid?: string
+  displayNameTestid?: string
   providerTestid?: string
   modelIdTestid?: string
   baseUrlTestid?: string
@@ -53,6 +54,7 @@ function mountFields(over: Partial<FieldsProps> = {}) {
       providerOptions,
       showBaseUrl: false,
       nameTestid: 'fields-name',
+      displayNameTestid: 'fields-display-name',
       providerTestid: 'fields-provider',
       modelIdTestid: 'fields-model-id',
       baseUrlTestid: 'fields-base-url',
@@ -144,5 +146,27 @@ describe('ModelBackendFormFields', () => {
     expect(wrapper.find('[data-testid="fields-name"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="fields-visibility"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="fields-params"]').exists()).toBe(true)
+  })
+
+  it('gives every field control an explicit accessible name so assistive tech announces it', () => {
+    const wrapper = mountFields({ showBaseUrl: true })
+    const labelled: Array<[testid: string, name: string]> = [
+      ['fields-name', 'Name'],
+      ['fields-display-name', 'Display Name'],
+      ['fields-model-id', 'Model ID'],
+      ['fields-base-url', 'Base URL'],
+      ['fields-api-key', 'API Key'],
+      ['fields-params', 'Default Params (JSON)'],
+    ]
+    for (const [testid, name] of labelled) {
+      expect(wrapper.find(`[data-testid="${testid}"]`).attributes('aria-label')).toBe(name)
+    }
+  })
+
+  it('gives the edit-mode api key control the leave-blank accessible name', () => {
+    const wrapper = mountFields({ mode: 'edit' })
+    expect(wrapper.find('[data-testid="fields-api-key"]').attributes('aria-label')).toBe(
+      'API Key (leave blank to keep existing)',
+    )
   })
 })

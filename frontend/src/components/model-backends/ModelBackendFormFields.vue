@@ -29,6 +29,7 @@
       <Input
         :model-value="formData.name"
         type="text"
+        :aria-label="$t('views.AdminModelBackendsView.name')"
         class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
         :placeholder="$t('views.AdminModelBackendsView.name_placeholder')"
         :data-testid="nameTestid"
@@ -39,6 +40,7 @@
       <Input
         :model-value="formData.display_name"
         type="text"
+        :aria-label="$t('views.AdminModelBackendsView.display_name')"
         class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
         :placeholder="$t('views.AdminModelBackendsView.my_llm_backend')"
         :data-testid="displayNameTestid"
@@ -70,6 +72,7 @@
       <Input
         :model-value="formData.model_id"
         type="text"
+        :aria-label="$t('views.AdminModelBackendsView.model_id')"
         class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
         :placeholder="$t('views.AdminModelBackendsView.model_id_placeholder')"
         :data-testid="modelIdTestid"
@@ -85,6 +88,7 @@
         <Input
           :model-value="formData.base_url"
           type="url"
+          :aria-label="$t('views.AdminModelBackendsView.base_url')"
           class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
           :placeholder="$t('views.AdminModelBackendsView.base_url_placeholder')"
           :data-testid="baseUrlTestid"
@@ -113,6 +117,9 @@
           :model-value="formData.api_key"
           :type="apiKeyRevealed ? 'text' : 'password'"
           autocomplete="off"
+          :aria-label="mode === 'edit'
+            ? $t('views.AdminModelBackendsView.api_key_leave_blank_to_keep_existing')
+            : $t('views.AdminModelBackendsView.api_key')"
           class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
           :placeholder="mode === 'edit'
             ? $t('views.AdminModelBackendsView.enter_new_key_to_replace')
@@ -139,6 +146,7 @@
       <Textarea
         :model-value="formData.default_params"
         rows="4"
+        :aria-label="$t('views.AdminModelBackendsView.default_params_json')"
         class="w-full rounded-lg border border-input bg-background px-3 py-2 font-mono text-sm"
         :placeholder="mode === 'create'
           ? $t('views.AdminModelBackendsView.default_params_placeholder')
