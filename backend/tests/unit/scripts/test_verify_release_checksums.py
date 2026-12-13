@@ -3,13 +3,13 @@
 The by-hand verification an auditor runs on a release is the shipped shell
 script ``scripts/verify_release_checksums.sh``: it verifies the detached
 ``SHA256SUMS.minisig`` under the published ``minisign.pub`` FIRST and only then
-runs ``sha256sum --check`` over the release ``SHA256SUMS``. This module RUNS that
-shipped script under a real POSIX shell, so a regression in the script - a
-dropped check, a reordered trust decision, an unquoted path, a wrong exit code -
-fails here instead of on an auditor's machine. Asserting the script's text would
-catch none of those (the same reasoning as ``test_compose_rollback_sh.py``).
+runs ``sha256sum --check --strict`` over the release ``SHA256SUMS``. This module
+RUNS that shipped script under a real POSIX shell, so a regression in the script
+- a dropped check, a reordered trust decision, an unquoted path, a wrong exit
+code - fails here instead of on an auditor's machine. Asserting the script's text
+would catch none of those (the same reasoning as ``test_compose_rollback_sh.py``).
 
-Three things are deliberately NOT mocked:
+Two things are deliberately NOT mocked:
 
 * the script itself, invoked as documented (``bash scripts/... <release-dir>``),
   never as ``sh`` - ``sh`` is dash on Debian/Ubuntu, which rejects the script's
@@ -25,13 +25,24 @@ Three things are deliberately NOT mocked:
 The fixture's key is a throwaway, never the release key; see the fixture's
 README. No test here reads or needs the release private key.
 
+Platform gate. The whole module is ``pytest.mark.posix_only``: the single
+platform gate in ``tests/conftest.py`` skips it on Windows and runs it for real on
+Linux. There is no private bash resolver - the documented invocation is simply
+``bash`` on a POSIX host.
+
 Every case is chosen so deleting the corresponding check in the script fails it:
 a valid pair must exit 0, a corrupted artefact must exit 1, an edited
 ``SHA256SUMS`` whose listed checksums still match must still exit 1 (the
 signature is the only thing that can catch it), a missing signature must exit 2,
 a minisign older than 2.0.0 must exit 3 rather than misreport a good release as
-tampered, a directory whose name contains a space must still verify, and a case
-where both checks would fail must report the SIGNATURE - proving the trust order.
+tampered, a directory whose name contains a space must still verify, a case where
+both checks would fail must report the SIGNATURE (proving the trust order), and a
+checksum list with a malformed line must fail (pinning ``--strict``).
+
+Two tests pin the key-id contract the documentation depends on: the printed key
+id is derived from the KEY BYTES (editing only the ``untrusted comment`` line
+leaves it unchanged), and both committed keys are minisign2 keys (their decoded
+first two bytes are ``SL``), so a legacy Ed25519 fixture would fail.
 
 A missing ``minisign`` FAILS the module when ``CI`` is set. A skip there would
 leave the shipped auditor script unproven in the only place it is guaranteed to
@@ -41,7 +52,7 @@ instead.
 
 from __future__ import annotations
 
-import functools
+import base64
 import hashlib
 import os
 import re
@@ -51,7 +62,8 @@ from pathlib import Path
 
 import pytest
 
-_KEY_ID_RE = re.compile(r"^untrusted comment:.* ([0-9A-Fa-f]{16})\s*$", re.MULTILINE)
+pytestmark = pytest.mark.posix_only
+
 _MINISIGN_MAJOR_RE = re.compile(r"^minisign (\d+)\.")
 
 
@@ -67,14 +79,6 @@ HELPER = REPO_ROOT / "scripts" / "verify_release_checksums.sh"
 FIXTURE = REPO_ROOT / "backend" / "tests" / "fixtures" / "release_checksums"
 DOCS = REPO_ROOT / "docs" / "offline-verifiable-evidence.md"
 RELEASE_PUB = REPO_ROOT / "release" / "minisign.pub"
-
-#: Bash is a real dependency of this module, so it is resolved once per session.
-_BASH_CANDIDATES = (
-    r"C:\Program Files\Git\bin\bash.exe",
-    r"C:\Program Files\Git\usr\bin\bash.exe",
-    "/bin/bash",
-    "/usr/bin/bash",
-)
 
 
 def _in_ci() -> bool:
@@ -98,61 +102,25 @@ def _run(argv: list[str], *, cwd: Path | None = None) -> subprocess.CompletedPro
     )
 
 
-def _probe(candidate: str) -> bool:
-    """True when ``candidate`` is a working POSIX shell.
-
-    A Windows ``bash.exe`` on PATH is often the WSL launcher, which fails on a
-    machine with no distribution installed, so an interpreter is only accepted
-    once it has actually run something.
-    """
-    if not candidate:
-        return False
-    resolved = shutil.which(candidate)
-    if resolved is None and not Path(candidate).is_file():
-        return False
-    try:
-        proc = _run([resolved or candidate, "-c", "printf ok"])
-    except OSError:
-        return False
-    return proc.returncode == 0 and proc.stdout == "ok"
-
-
-@functools.lru_cache(maxsize=1)
-def _bash() -> str:
-    """The first usable POSIX shell, or an empty string when there is none."""
-    override = os.environ.get("RELEASE_VERIFY_BASH", "")
-    for candidate in (override, "bash", *_BASH_CANDIDATES):
-        if _probe(candidate):
-            return shutil.which(candidate) or candidate
-    return ""
-
-
-def _require_bash() -> str:
-    bash = _bash()
-    if bash:
-        return bash
-    if _in_ci():
-        pytest.fail("no usable POSIX bash found (RELEASE_VERIFY_BASH, bash on PATH, or Git Bash). CI must provide one: the release checksum verifier is a bash script and running it under anything else would not test the shipped invocation.")
-    pytest.skip("no usable POSIX bash found (set RELEASE_VERIFY_BASH or install Git Bash); the release checksum verifier cannot run without one")
-
-
-def _minisign_version(bash: str) -> str:
-    """The version minisign reports inside the shell that will run the script."""
-    proc = _run([bash, "-c", "command -v minisign >/dev/null 2>&1 && minisign -v"])
+def _minisign_version() -> str:
+    """The first line of ``minisign -v``, or empty when it is not usable."""
+    if shutil.which("minisign") is None:
+        return ""
+    proc = _run(["minisign", "-v"])
     if proc.returncode != 0:
         return ""
-    first_line = proc.stdout.strip().splitlines()[0] if proc.stdout.strip() else ""
-    return first_line.strip()
+    combined = proc.stdout.strip() or proc.stderr.strip()
+    return combined.splitlines()[0].strip() if combined else ""
 
 
-def _require_minisign(bash: str) -> None:
+def _require_minisign() -> None:
     """Require a minisign 2.x the script can actually use.
 
     Skipping on a developer machine is honest (the verification genuinely cannot
     run without the tool). Skipping in CI is not: it would leave the auditor
     script unproven everywhere, which is the defect this module exists to catch.
     """
-    version = _minisign_version(bash)
+    version = _minisign_version()
     if not version:
         if _in_ci():
             pytest.fail("minisign is not on PATH. CI installs the pinned binary via .github/actions/sign-release-checksums before running the backend unit suite; a skip here would leave scripts/verify_release_checksums.sh unproven.")
@@ -165,10 +133,23 @@ def _require_minisign(bash: str) -> None:
         pytest.skip(message)
 
 
-def _key_id(pub: Path) -> str:
-    match = _KEY_ID_RE.search(pub.read_text(encoding="utf-8"))
-    assert match is not None, f"no 16-hex-digit key id on the comment line of {pub}"
-    return match.group(1)
+def _decode_key_line(pub: Path) -> bytes:
+    """The decoded minisign public-key bytes: the base64 line, never the comment."""
+    text = pub.read_text(encoding="utf-8")
+    key_line = next(line.strip() for line in text.splitlines() if line.strip() and not line.startswith("untrusted comment:"))
+    return base64.b64decode(key_line)
+
+
+def _key_id_from_bytes(pub: Path) -> str:
+    """The 16-hex-digit key id, derived from the key bytes exactly as the script does.
+
+    A minisign public key's decoded layout is: 2 bytes of algorithm id, then an
+    8-byte little-endian key id, then the public key. The id is bytes 2..10,
+    reversed, as uppercase hex. Reading it from the bytes (not the comment) is the
+    point: the comment is attacker-copyable.
+    """
+    raw = _decode_key_line(pub)
+    return raw[2:10][::-1].hex().upper()
 
 
 def _sha256(path: Path) -> str:
@@ -178,8 +159,7 @@ def _sha256(path: Path) -> str:
 @pytest.fixture(scope="session")
 def throwaway_keypair(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
     """A disposable minisign2 keypair, minted once for the generated cases."""
-    bash = _require_bash()
-    _require_minisign(bash)
+    _require_minisign()
     directory = tmp_path_factory.mktemp("far-3268-minisign")
     public = directory / "minisign.pub"
     secret = directory / "minisign.key"
@@ -200,7 +180,7 @@ def throwaway_keypair(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, P
     return public, secret
 
 
-def _make_release(directory: Path, keypair: tuple[Path, Path]) -> Path:
+def _make_release(directory: Path, keypair: tuple[Path, Path], *, extra_sums_lines: tuple[str, ...] = ()) -> Path:
     """A throwaway-signed release directory: artefact, SHA256SUMS, signature, key."""
     public, secret = keypair
     directory.mkdir(parents=True, exist_ok=True)
@@ -209,7 +189,8 @@ def _make_release(directory: Path, keypair: tuple[Path, Path]) -> Path:
     # newline="\n": Path.write_text translates \n to the platform separator, and a
     # CRLF checksum list makes sha256sum look for "artefact.bin\r". The release
     # list is LF everywhere, so the fixture must be too.
-    (directory / "SHA256SUMS").write_text(f"{_sha256(artefact)}  artefact.bin\n", encoding="utf-8", newline="\n")
+    sums_body = f"{_sha256(artefact)}  artefact.bin\n" + "".join(extra_sums_lines)
+    (directory / "SHA256SUMS").write_text(sums_body, encoding="utf-8", newline="\n")
     (directory / "minisign.pub").write_bytes(public.read_bytes())
 
     # minisign 2.x writes <file>.minisig2 by default; -x pins the name the release
@@ -233,9 +214,8 @@ def _make_release(directory: Path, keypair: tuple[Path, Path]) -> Path:
 
 def _verify(directory: Path) -> subprocess.CompletedProcess[str]:
     """Run the shipped script exactly as its documentation does."""
-    bash = _require_bash()
-    _require_minisign(bash)
-    return _run([bash, _posix(HELPER), _posix(directory)])
+    _require_minisign()
+    return _run(["bash", _posix(HELPER), _posix(directory)])
 
 
 def test_the_committed_fixture_verifies_through_the_script() -> None:
@@ -246,7 +226,7 @@ def test_the_committed_fixture_verifies_through_the_script() -> None:
     assert "OK: signature and checksums verified." in proc.stdout
     # The script prints the key id it verified under so an auditor has a value to
     # compare with the published one; the comment line itself proves nothing.
-    assert f"key id: {_key_id(FIXTURE / 'minisign.pub')}" in proc.stdout
+    assert f"key id: {_key_id_from_bytes(FIXTURE / 'minisign.pub')}" in proc.stdout
 
 
 def test_a_valid_signature_and_matching_checksums_exit_zero(tmp_path: Path, throwaway_keypair: tuple[Path, Path]) -> None:
@@ -280,8 +260,7 @@ def test_an_edited_checksum_file_exits_one(tmp_path: Path, throwaway_keypair: tu
 
     # Prove the checksums alone still pass, so the script's non-zero exit can only
     # come from the detached signature rejecting the edited checksum file.
-    bash = _require_bash()
-    checks = _run([bash, "-c", "sha256sum --check --strict SHA256SUMS"], cwd=release)
+    checks = _run(["bash", "-c", "sha256sum --check --strict SHA256SUMS"], cwd=release)
     assert checks.returncode == 0, checks.stderr
 
     proc = _verify(release)
@@ -303,8 +282,7 @@ def test_a_missing_signature_exits_two(tmp_path: Path, throwaway_keypair: tuple[
 def test_a_minisign_older_than_2_exits_three(tmp_path: Path, throwaway_keypair: tuple[Path, Path]) -> None:
     """0.11/0.12 reject a minisign2 signature, which would read as "tampered"."""
     release = _make_release(tmp_path / "release", throwaway_keypair)
-    bash = _require_bash()
-    _require_minisign(bash)
+    _require_minisign()
 
     # A stub that reports the version distros ship. The script must reject it
     # BEFORE any verification, so a good release is never reported as tampered.
@@ -315,7 +293,7 @@ def test_a_minisign_older_than_2_exits_three(tmp_path: Path, throwaway_keypair: 
     stub.chmod(0o755)
 
     proc = _run(
-        [bash, "-c", 'PATH="$PWD:$PATH"; exec bash "$@"', "shim", _posix(HELPER), _posix(release)],
+        ["bash", "-c", 'PATH="$PWD:$PATH"; exec bash "$@"', "shim", _posix(HELPER), _posix(release)],
         cwd=stub_dir,
     )
 
@@ -350,19 +328,88 @@ def test_the_signature_is_verified_before_the_checksums(tmp_path: Path, throwawa
     assert "does not match its SHA256SUMS entry" not in proc.stderr
 
 
+def test_a_malformed_checksum_line_fails_so_the_strict_flag_is_required(tmp_path: Path, throwaway_keypair: tuple[Path, Path]) -> None:
+    """``sha256sum --check`` without ``--strict`` ignores an improperly formatted line.
+
+    The shipped script passes ``--strict``, so a malformed line is a failure. This
+    test also runs a copy of the script with ``--strict`` removed and asserts that
+    SAME input passes, proving the flag is load-bearing (deleting it from the
+    script would silently accept a malformed checksum list).
+    """
+    release = _make_release(
+        tmp_path / "release",
+        throwaway_keypair,
+        extra_sums_lines=("this line is not a valid checksum entry\n",),
+    )
+
+    proc = _verify(release)
+    assert proc.returncode == 1
+
+    # A copy of the SAME script with --strict removed must accept the malformed
+    # line: that isolates --strict as the thing that caught it.
+    permissive = tmp_path / "verify_no_strict.sh"
+    original = HELPER.read_text(encoding="utf-8")
+    assert "--check --strict" in original
+    permissive.write_text(original.replace("--check --strict", "--check"), encoding="utf-8", newline="\n")
+
+    relaxed = _run(["bash", _posix(permissive), _posix(release)])
+    assert relaxed.returncode == 0, relaxed.stderr
+
+
+def test_the_printed_key_id_comes_from_the_key_bytes_not_the_comment(tmp_path: Path, throwaway_keypair: tuple[Path, Path]) -> None:
+    """A forged ``untrusted comment`` must not change the printed key id.
+
+    minisign ignores the comment line, so an attacker who replaces a release's key
+    can copy the genuine comment onto their own key. The id must therefore be read
+    from the key bytes. Here only the comment is rewritten, and the printed id has
+    to stay the id of the key actually being validated.
+    """
+    release = _make_release(tmp_path / "release", throwaway_keypair)
+    pub = release / "minisign.pub"
+    forged_id = "0000DEADBEEF0000"
+
+    lines = pub.read_text(encoding="utf-8").splitlines()
+    lines[0] = f"untrusted comment: forged comment claiming id {forged_id}"
+    pub.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+
+    expected = _key_id_from_bytes(pub)
+    proc = _verify(release)
+
+    # The signature still verifies (minisign ignores the comment), and the printed
+    # id is the byte-derived id, not the forged comment id.
+    assert proc.returncode == 0, proc.stderr
+    assert f"key id: {expected}" in proc.stdout
+    assert forged_id not in proc.stdout
+
+
+def test_the_committed_keys_are_minisign2_keys() -> None:
+    """Both committed public keys decode to a minisign2 signature algorithm (``SL``).
+
+    The fixture README and the compatibility boundary in the docs both depend on
+    the fixture being a minisign2 key: minisign 0.11/0.12 reject such a key, which
+    is the whole reason the script enforces a 2.0.0 floor. A legacy Ed25519 fixture
+    would decode to ``Ed`` and silently stop exercising that boundary, so this
+    fails if the fixture (or the release key) is ever swapped for a legacy key.
+    """
+    for pub in (FIXTURE / "minisign.pub", RELEASE_PUB):
+        raw = _decode_key_line(pub)
+        assert raw[0:2] == b"SL", f"{pub} is not a minisign2 key (decoded prefix {raw[0:2]!r})"
+
+
 def test_the_docs_publish_the_key_the_script_verifies_under() -> None:
     """The key id and the key itself must be comparable out of band.
 
     A reader cannot detect a swapped key by reading the key file they are
     validating, and the ``untrusted comment`` line is ignored by minisign, so the
-    documentation is the anchor. If the release key is rotated, this fails until
-    the docs carry the new one.
+    documentation is the anchor. The id here is derived from the key bytes, exactly
+    as the script derives it. If the release key is rotated, this fails until the
+    docs carry the new one.
     """
     pub = RELEASE_PUB.read_text(encoding="utf-8")
     docs = DOCS.read_text(encoding="utf-8")
     key_line = next(line.strip() for line in pub.splitlines() if line and not line.startswith("untrusted"))
 
-    assert _key_id(RELEASE_PUB) in docs
+    assert _key_id_from_bytes(RELEASE_PUB) in docs
     assert key_line in docs
 
 

@@ -37,9 +37,11 @@
 #   that line, so an attacker can copy the genuine comment onto their own key
 #   and it reads as authentic.
 #   What does work: compare the KEY ITSELF - the base64 key line, or the
-#   16-hex-digit key id this script prints on success - against the value
-#   published out of band in docs/offline-verifiable-evidence.md and on the
-#   website. Do not compare the comment line.
+#   16-hex-digit key id this script DERIVES FROM THE KEY BYTES and prints on
+#   success - against the value published somewhere OTHER than the key file being
+#   validated (for example in docs/offline-verifiable-evidence.md and on the
+#   website). Do not compare the comment line: it is attacker-copyable, and the
+#   key id is deliberately not read from it.
 #
 # Exit codes:
 #   0  the signature verified and every checksum matched
@@ -98,10 +100,25 @@ if [ "$minisign_major" -lt "$MINISIGN_MIN_MAJOR" ]; then
   exit 3
 fi
 
-# The key id is the trailing 16 hex digits of the key file's comment line. It is
-# printed on success so the caller has a value to compare against the published
-# one - the comment text itself is attacker-copyable and proves nothing.
-key_id="$(sed -n 's/^untrusted comment:.* \([0-9A-Fa-f]\{16\}\)[[:space:]]*$/\1/p' "$pub" | head -n 1)"
+# The key id is derived from the KEY BYTES, never from the `untrusted comment`
+# line. A minisign public key's base64 line decodes to: a 2-byte signature
+# algorithm identifier ("SL" for a minisign2/SLH-DSA key), then an 8-byte
+# little-endian key id, then the public key. Decode the line, take bytes 2..10,
+# reverse them (little-endian to the big-endian form minisign prints) and render
+# as uppercase hex. Deriving it from the bytes means an attacker cannot change
+# the printed id by rewriting the attacker-copyable comment: the id printed is
+# always the id of the key actually being validated, which you then compare
+# against a value published elsewhere.
+key_line="$(awk '!/^untrusted comment:/ && NF {print; exit}' "$pub")"
+# GNU coreutils (and modern BSD) base64 decode with -d; older macOS base64 wants
+# -D. The script already requires GNU coreutils for sha256sum, so -d is the norm;
+# pick whichever this system accepts so an unusual PATH still decodes.
+if printf 'AAAA' | base64 -d >/dev/null 2>&1; then
+  b64_decode="-d"
+else
+  b64_decode="-D"
+fi
+key_id="$(printf '%s' "$key_line" | base64 "$b64_decode" | od -An -tx1 -j2 -N8 | awk '{ for (i = NF; i >= 1; i--) printf "%s", toupper($i) }')"
 
 # 1. Prove the checksum list is ours BEFORE using it.
 if ! minisign -V -p "$pub" -m "$sums" -x "$sig" < /dev/null; then
@@ -118,7 +135,7 @@ fi
 
 printf 'OK: signature and checksums verified.\n'
 if [ -n "$key_id" ]; then
-  printf 'key id: %s\n' "$key_id"
-  printf 'compare that key id (or the key line in %s) with the value published in\n' "$pub"
-  printf 'docs/offline-verifiable-evidence.md - the comment line proves nothing.\n'
+  printf 'key id: %s (derived from the key bytes)\n' "$key_id"
+  printf 'compare it with the value published somewhere OTHER than this key file\n'
+  printf '(e.g. docs/offline-verifiable-evidence.md); the comment line proves nothing.\n'
 fi
