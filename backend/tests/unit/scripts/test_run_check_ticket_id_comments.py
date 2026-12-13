@@ -246,3 +246,18 @@ def test_graph_validator_comment_ids_are_all_baselined():
     baselined = {ticket for relpath, ticket in mod._load_baseline(mod.BASELINE_PATH) if relpath == rel}
     found = {occurrence.ticket for occurrence in mod.scan_file(path)}
     assert found <= baselined, f"bracketed ticket id(s) outside the baseline in {rel}: {sorted(found - baselined)}"
+
+
+def test_launcher_entry_comment_ids_are_all_baselined():
+    """launcher/entry.py carries no bracketed ticket id outside the baseline.
+
+    Regression proof for de-bracketing the drifted ticket ids in this module: the
+    file is scanned through the checker's own file scanner and every id it finds
+    must already be frozen in the shrink-only baseline. Reintroducing a bracketed
+    id there becomes a pair the baseline does not hold, so this fails.
+    """
+    rel = "backend/src/farna/launcher/entry.py"
+    path = Path(mod.REPO_ROOT) / rel
+    baselined = {ticket for relpath, ticket in mod._load_baseline(mod.BASELINE_PATH) if relpath == rel}
+    found = {occurrence.ticket for occurrence in mod.scan_file(path)}
+    assert found <= baselined, f"bracketed ticket id(s) outside the baseline in {rel}: {sorted(found - baselined)}"
