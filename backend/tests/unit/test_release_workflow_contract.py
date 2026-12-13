@@ -2551,12 +2551,100 @@ def test_release_schema_gate_cleanup_reclaims_this_runs_tags(tmp_path: Path, mon
     assert sorted(deleted) == ["ci-verify-aaaaaaaaaaaa-4242", "ci-verify-bbbbbbbbbbbb-4242"]
 
 
-def test_changelog_base_resolution_ignores_helper_tags() -> None:
-    # A leaked ci-verify-* helper tag must never become the changelog base.
-    describes = [line for line in _release_workflow_text().splitlines() if "git describe --tags" in line and not line.lstrip().startswith("#")]
-    assert len(describes) >= 3
-    for line in describes:
-        assert "--match 'v*'" in line, line
+def test_changelog_base_resolution_uses_previous_ga_release() -> None:
+    # The changelog base must be the highest published GA release below the
+    # version being released, resolved by version order. Ancestry-based
+    # `git describe` skipped the side-line v0.4.8 / v0.4.9 GA tags and returned
+    # an older tag, re-listing already-shipped entries in the generated section
+    # and the published Release notes. Every changelog base site (promote
+    # reuse/create, GA publish, RC publish) must use the version-ordered
+    # selection, and it must only accept bare vX.Y.Z tags - so a leaked
+    # ci-verify-* helper tag or a v*-rc* tag can never become the base.
+    text = _release_workflow_text()
+    selectors = [line for line in text.splitlines() if "git tag --list 'v[0-9]*'" in line and not line.lstrip().startswith("#")]
+    assert len(selectors) >= 3, selectors
+    # No changelog-base site may still derive the base from ancestry.
+    describes = [line for line in text.splitlines() if "git describe --tags" in line and not line.lstrip().startswith("#")]
+    assert describes == [], describes
+
+
+def _changelog_base_selector_script() -> str:
+    """Extract the inline PREV-resolution loop from the release workflow."""
+    lines = _release_workflow_text().splitlines()
+    start = next(i for i, line in enumerate(lines) if line.strip() == "while IFS= read -r cand; do")
+    end = next(i for i, line in enumerate(lines) if i > start and "done < <(git tag --list 'v[0-9]*'" in line)
+    block = lines[start : end + 1]
+    indent = len(block[0]) - len(block[0].lstrip())
+    return "\n".join(line[indent:] for line in block)
+
+
+def _git_executable() -> str:
+    found = shutil.which("git")
+    if found is None:
+        pytest.skip("git is required to exercise the changelog base selector")
+    return found
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(  # noqa: S603 - fixed interpreter running repository-owned workflow text
+        [_git_executable(), *args],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={
+            **os.environ,
+            "GIT_AUTHOR_NAME": "t",
+            "GIT_AUTHOR_EMAIL": "t@example.com",
+            "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@example.com",
+        },
+    ).stdout.strip()
+
+
+def _tag(repo: Path, tag: str) -> None:
+    _git(repo, "tag", tag)
+
+
+def test_changelog_base_selects_previous_ga_tag_across_side_line_tags(tmp_path: Path) -> None:
+    # Reproduce the observed topology: v0.4.7 is an ancestor of the release
+    # lineage, but v0.4.8 / v0.4.9 sit on a side branch and are NOT ancestors,
+    # so `git describe` returned v0.4.7. The selector must instead return
+    # v0.4.9 for a 0.4.10 release.
+    repo = tmp_path
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "root")
+    _tag(repo, "v0.4.7")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "main work")
+    # A side release-metadata line carrying v0.4.8 / v0.4.9, never merged back.
+    _git(repo, "checkout", "-q", "-b", "release-meta")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "metadata 0.4.8")
+    _tag(repo, "v0.4.8")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "metadata 0.4.9")
+    _tag(repo, "v0.4.9")
+    _git(repo, "checkout", "-q", "main")
+    # Sanity: describe cannot see the side-line tags.
+    described = subprocess.run(  # noqa: S603 - fixed interpreter running repository-owned workflow text
+        [_git_executable(), "describe", "--tags", "--match", "v*", "--exclude", "v*-rc*", "--abbrev=0"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    ).stdout.strip()
+    assert described == "v0.4.7"
+
+    script = "set -u\nVERSION='0.4.10'\nPREV=''\n" + _changelog_base_selector_script() + "\nprintf '%s' \"$PREV\"\n"
+    result = subprocess.run(  # noqa: S603 - fixed interpreter running repository-owned workflow text
+        [_bash_executable(), "-c", script],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    )
+    assert result.stdout.strip() == "v0.4.9"
 
 
 # ---------------------------------------------------------------------------

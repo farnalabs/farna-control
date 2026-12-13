@@ -2873,13 +2873,27 @@ jobs:
           marker_git push "$MARKER_REMOTE" --delete refs/heads/release-freeze
           echo "Swapped release-freeze for release-publication-hold while the promote PR merges."
           git fetch origin --tags
-          PREV_FILE="$(mktemp)"
           PREV=""
-          # --match 'v*' pins the changelog base to release tags only: a leaked
-          # ci-verify-* helper tag (FAR-2484) must never become PREV.
-          if git describe --tags --match 'v*' --exclude 'v*-rc*' --abbrev=0 "${RC_SHA}^" > "$PREV_FILE" 2>/dev/null; then
-            PREV="$(cat "$PREV_FILE")"
-          fi
+          # Resolve the changelog base by version order, not ancestry: the
+          # v0.4.8 / v0.4.9 GA tags sit on the release-metadata line and are
+          # NOT ancestors of main, so `git describe` skipped them and returned
+          # an older tag, re-including already-shipped entries in the generated
+          # section. Pick the highest published GA tag (vX.Y.Z) strictly below
+          # the version being released; -rc, bundle-v* and ci-verify-* helper
+          # tags (FAR-2484) can never match.
+          while IFS= read -r cand; do
+            case "$cand" in
+              v*-rc*) continue ;;
+            esac
+            candver="${cand#v}"
+            if [ "$candver" = "$VERSION" ]; then
+              continue
+            fi
+            if [ "$(printf '%s\n%s\n' "$candver" "$VERSION" | sort -V | tail -n1)" = "$VERSION" ]; then
+              PREV="$cand"
+              break
+            fi
+          done < <(git tag --list 'v[0-9]*' --sort=-v:refname)
           if [ -z "$PREV" ]; then
             PREV="$(git rev-list --max-parents=0 "$RC_SHA" | tail -n1)"
           fi
@@ -3755,13 +3769,26 @@ jobs:
             exit 1
           fi
 
-          PREV_FILE="$(mktemp)"
           PREV=""
-          # --match 'v*' pins the changelog base to release tags only: a leaked
-          # ci-verify-* helper tag (FAR-2484) must never become PREV.
-          if git describe --tags --match 'v*' --exclude 'v*-rc*' --abbrev=0 "${GA_TAG}^" > "$PREV_FILE" 2>/dev/null; then
-            PREV="$(cat "$PREV_FILE")"
-          fi
+          # Resolve the changelog base by version order, not ancestry: the GA
+          # tags v0.4.8 / v0.4.9 sit on the release-metadata line and are NOT
+          # ancestors of main, so `git describe` skipped them and the GA
+          # Release notes re-listed already-shipped entries. Pick the highest
+          # published GA tag (vX.Y.Z) strictly below the version being
+          # released; -rc, bundle-v* and ci-verify-* helper tags never match.
+          while IFS= read -r cand; do
+            case "$cand" in
+              v*-rc*) continue ;;
+            esac
+            candver="${cand#v}"
+            if [ "$candver" = "$VERSION" ]; then
+              continue
+            fi
+            if [ "$(printf '%s\n%s\n' "$candver" "$VERSION" | sort -V | tail -n1)" = "$VERSION" ]; then
+              PREV="$cand"
+              break
+            fi
+          done < <(git tag --list 'v[0-9]*' --sort=-v:refname)
           if [ -z "$PREV" ]; then
             PREV="$(git rev-list --max-parents=0 "$GA_TAG" | tail -n1)"
           fi
@@ -5033,9 +5060,25 @@ jobs:
 
           # Generate changelog and release notes
           NOTES_FILE="$(mktemp)"
-          # --match 'v*' pins the changelog base to release tags only: a leaked
-          # ci-verify-* helper tag (FAR-2484) must never become PREV.
-          PREV="$(git describe --tags --match 'v*' --abbrev=0 "${RC_TAG}^" 2>/dev/null || true)"
+          # Resolve the changelog base by version order, not ancestry: prior GA
+          # tags sit on the release-metadata line and are not always ancestors
+          # of the RC, so `git describe` can skip them and re-list shipped
+          # entries. Pick the highest published GA tag (vX.Y.Z) strictly below
+          # the version being released; -rc, bundle-v* and ci-verify-* helper
+          # tags never match.
+          while IFS= read -r cand; do
+            case "$cand" in
+              v*-rc*) continue ;;
+            esac
+            candver="${cand#v}"
+            if [ "$candver" = "$VERSION" ]; then
+              continue
+            fi
+            if [ "$(printf '%s\n%s\n' "$candver" "$VERSION" | sort -V | tail -n1)" = "$VERSION" ]; then
+              PREV="$cand"
+              break
+            fi
+          done < <(git tag --list 'v[0-9]*' --sort=-v:refname)
           if [ -z "$PREV" ]; then
             PREV="$(git rev-list --max-parents=0 "$RC_TAG" | tail -n1)"
           fi
