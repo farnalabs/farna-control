@@ -394,7 +394,7 @@ import { formatApiError } from '../lib/api/formatError'
 import { useProductAnalytics } from '../composables/useProductAnalytics'
 import { ANALYTICS_EVENTS } from '../composables/productAnalyticsEvents'
 import { useModelBackendForm } from '../composables/useModelBackendForm'
-import type { ModelBackendItem } from '../composables/useModelBackendForm'
+import type { ModelBackendItem, ProviderOption } from '../composables/useModelBackendForm'
 import Button from '../components/ui/Button.vue'
 import TableActions from '../components/shared/TableActions.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
@@ -403,6 +403,31 @@ type PipelineRefItem = components['schemas']['PipelineReference']
 
 const { t } = useI18n()
 const { track } = useProductAnalytics()
+
+// The admin page's own provider vocabulary, unchanged by the shared-form
+// extraction: the same 13 providers in the same order, each with the label key
+// it has always used. The form is provider-agnostic and renders whatever list
+// its owner hands it; the first-run wizard supplies the curated presets
+// instead.
+const ADMIN_PROVIDER_CHOICES: { value: string; labelKey: string }[] = [
+  { value: 'anthropic', labelKey: 'views.AdminModelBackendsView.provider_anthropic' },
+  { value: 'openai', labelKey: 'views.AdminModelBackendsView.provider_openai' },
+  { value: 'opencode', labelKey: 'views.AdminModelBackendsView.provider_opencode' },
+  { value: 'azure_openai', labelKey: 'views.AdminModelBackendsView.azure_openai' },
+  { value: 'ollama', labelKey: 'views.AdminModelBackendsView.provider_ollama' },
+  { value: 'groq', labelKey: 'views.AdminModelBackendsView.provider_groq' },
+  { value: 'deepseek', labelKey: 'views.AdminModelBackendsView.provider_deepseek' },
+  { value: 'gemini', labelKey: 'views.AdminModelBackendsView.provider_gemini' },
+  { value: 'mistral', labelKey: 'views.AdminModelBackendsView.provider_mistral' },
+  { value: 'cohere', labelKey: 'views.AdminModelBackendsView.provider_cohere' },
+  { value: 'togetherai', labelKey: 'views.AdminModelBackendsView.provider_togetherai' },
+  { value: 'fireworks', labelKey: 'views.AdminModelBackendsView.provider_fireworks' },
+  { value: 'openrouter', labelKey: 'views.AdminModelBackendsView.provider_openrouter' },
+]
+
+const providerChoices = computed<ProviderOption[]>(() =>
+  ADMIN_PROVIDER_CHOICES.map(({ value, labelKey }) => ({ value, label: t(labelKey) })),
+)
 
 const {
   formData,
@@ -431,7 +456,7 @@ const {
   patchForm,
   createBackend: postCreateBackend,
   updateBackend: patchUpdateBackend,
-} = useModelBackendForm()
+} = useModelBackendForm(providerChoices)
 
 const { data: backendsResp, loading, error, load: loadBackends } = useDataFetch(
   () => api.GET('/api/v1/model-backends'),

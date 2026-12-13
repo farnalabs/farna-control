@@ -23,6 +23,8 @@ vi.mock('../lib/api/client', () => ({
 }))
 
 import AdminModelBackendsView from '../views/AdminModelBackendsView.vue'
+import AppSelect from '../components/shared/AppSelect.vue'
+import type { ProviderOption } from '../composables/useModelBackendForm'
 
 const backend = (id: string, over: Record<string, unknown> = {}) => ({
   id,
@@ -180,6 +182,52 @@ describe('AdminModelBackendsView — create', () => {
     await wrapper.find('[data-testid="admin-model-backends-add"]').trigger('click')
     await nextTick()
   }
+
+  it('offers the same 13 providers the page has always offered, in order', async () => {
+    const wrapper = mountView()
+    await nextTick()
+    await openAddForm(wrapper)
+
+    // AppSelect keeps fallthrough attrs (the testid) on the inner control, so
+    // locate the provider select by the control it renders.
+    const providerSelect = wrapper
+      .findAllComponents(AppSelect)
+      .find((select) => select.find('[data-testid="admin-model-backends-provider-select"]').exists())
+    expect(providerSelect).toBeDefined()
+    const options = providerSelect!.props('options') as ProviderOption[]
+
+    expect(options.map((option) => option.value)).toEqual([
+      'anthropic',
+      'openai',
+      'opencode',
+      'azure_openai',
+      'ollama',
+      'groq',
+      'deepseek',
+      'gemini',
+      'mistral',
+      'cohere',
+      'togetherai',
+      'fireworks',
+      'openrouter',
+    ])
+    // The same label keys as before the extraction (far more than the 5 presets).
+    expect(options.map((option) => option.label)).toEqual([
+      'Anthropic',
+      'OpenAI',
+      'OpenCode',
+      'Azure OpenAI',
+      'Ollama',
+      'Groq',
+      'DeepSeek',
+      'Gemini',
+      'Mistral',
+      'Cohere',
+      'Together AI',
+      'Fireworks',
+      'OpenRouter',
+    ])
+  })
 
   it('opens the add form and disables submit until the required fields are filled', async () => {
     const wrapper = mountView()

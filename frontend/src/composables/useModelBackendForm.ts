@@ -9,13 +9,14 @@
  * - `allow_insecure_http` is sent only alongside a base URL, and a plain-http
  *   URL is refused client-side unless that opt-in is set.
  *
- * The provider vocabulary is the air-gap-filtered presets catalogue, never a
- * literal list, so an air-gap instance is not offered a provider whose saves
- * would later be refused at execution. The API key lives only in this form
- * state: it never enters a URL, a query string, a store or an analytics payload,
- * and it is cleared whenever the form closes.
+ * The provider vocabulary is owned by the caller and handed in, never fetched
+ * or hardcoded here: each owner supplies the options it offers (the admin page
+ * its established list, the onboarding wizard the curated presets), so any
+ * air-gap filtering stays with whoever chose the list. The API key lives only in
+ * this form state: it never enters a URL, a query string, a store or an
+ * analytics payload, and it is cleared whenever the form closes.
  */
-import { computed, reactive, ref, type ComputedRef, type Ref } from 'vue'
+import { computed, reactive, ref, toValue, type ComputedRef, type MaybeRefOrGetter, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../lib/api/client'
 import type { components } from '../lib/api/client'
@@ -154,7 +155,14 @@ function emptyForm(): ModelBackendFormState {
   }
 }
 
-export function useModelBackendForm(): ModelBackendForm {
+/**
+ * @param providerChoices the provider options THIS owner offers, in the order it
+ *   wants them rendered. The caller owns the vocabulary; the form never derives
+ *   or fetches one.
+ */
+export function useModelBackendForm(
+  providerChoices: MaybeRefOrGetter<ProviderOption[]>,
+): ModelBackendForm {
   const { t, te } = useI18n()
 
   const { data: presetsResp, error: presetsError, load: loadPresetsData } = useDataFetch(
@@ -183,10 +191,15 @@ export function useModelBackendForm(): ModelBackendForm {
     return te(key) ? t(key) : provider
   }
 
+  // The caller's list, in the caller's order. A provider the form already holds
+  // but the list omits (editing a backend configured before the list changed)
+  // stays selectable, appended with its translated label or the raw value.
   const providerOptions = computed<ProviderOption[]>(() => {
-    const providers = new Set(presets.value.map((preset) => preset.provider))
-    if (formData.provider) providers.add(formData.provider)
-    return [...providers].sort().map((value) => ({ value, label: providerLabel(value) }))
+    const supplied = [...toValue(providerChoices)]
+    if (formData.provider && !supplied.some((option) => option.value === formData.provider)) {
+      supplied.push({ value: formData.provider, label: providerLabel(formData.provider) })
+    }
+    return supplied
   })
 
   const selectedPreset = computed(() => {

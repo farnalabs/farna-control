@@ -5,8 +5,10 @@
  * (base_url top-level, credential required on an endpoint change, conditional
  * allow_insecure_http) live once in `useModelBackendForm`, which the owner calls.
  *
- * The provider list is handed in (from the air-gap-filtered presets catalogue),
- * never hardcoded here. The API key renders as a password with an explicit
+ * The provider list is handed in by the owner (`provider-options`), never
+ * fetched or hardcoded here, so the same fields serve the admin page's
+ * established list and the onboarding wizard's curated presets. The API key
+ * renders as a password with an explicit
  * reveal, carries `autocomplete="off"`, and is only ever held in the owner's
  * form state.
  *

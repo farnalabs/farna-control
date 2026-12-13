@@ -17,6 +17,7 @@ import type {
   ModelBackendForm,
   ModelBackendItem,
   ModelBackendPresetListResponse,
+  ProviderOption,
 } from '../../composables/useModelBackendForm'
 
 const presetsResponse: ModelBackendPresetListResponse = {
@@ -62,11 +63,16 @@ function backend(over: Partial<ModelBackendItem> = {}): ModelBackendItem {
   }
 }
 
-async function mountForm(): Promise<ModelBackendForm> {
+const suppliedChoices: ProviderOption[] = [
+  { value: 'anthropic', label: 'Anthropic' },
+  { value: 'openai', label: 'OpenAI' },
+]
+
+async function mountForm(choices: ProviderOption[] = suppliedChoices): Promise<ModelBackendForm> {
   let form: ModelBackendForm | undefined
   const Host = defineComponent({
     setup() {
-      form = useModelBackendForm()
+      form = useModelBackendForm(choices)
       return () => h('div')
     },
   })
@@ -83,16 +89,52 @@ describe('useModelBackendForm', () => {
     mockPatch.mockResolvedValue({ data: backend(), error: undefined })
   })
 
-  it('derives the provider vocabulary from the air-gap-filtered presets catalogue', async () => {
-    const form = await mountForm()
-    expect(form.providerOptions.value.map((option) => option.value)).toEqual(['anthropic', 'openai'])
-    expect(form.providerOptions.value.map((option) => option.label)).toEqual(['Anthropic', 'OpenAI'])
+  it('renders the caller-supplied provider list in the caller-supplied order', async () => {
+    const form = await mountForm([
+      { value: 'openai', label: 'OpenAI' },
+      { value: 'anthropic', label: 'Anthropic' },
+    ])
+    form.openAddForm()
+
+    expect(form.providerOptions.value.map((option) => option.value)).toEqual(['openai', 'anthropic'])
+    expect(form.providerOptions.value.map((option) => option.label)).toEqual(['OpenAI', 'Anthropic'])
   })
 
-  it('keeps an existing backend provider selectable when it is outside the catalogue', async () => {
+  it('never derives the provider list from the presets catalogue it fetches', async () => {
+    mockGet.mockResolvedValue({
+      data: {
+        ...presetsResponse,
+        items: [
+          ...presetsResponse.items,
+          {
+            id: 'mistral',
+            provider: 'mistral',
+            display_name: 'Mistral',
+            default_model_id: 'mistral-large',
+            description: 'Mistral preset',
+            api_key_docs_url: 'https://example.com/mistral',
+            default_params: {},
+          },
+        ],
+      },
+      error: undefined,
+    })
+    const form = await mountForm([{ value: 'groq', label: 'Groq' }])
+    form.openAddForm()
+
+    // Only the supplied list (plus the held default provider), never a preset.
+    expect(form.providerOptions.value.map((option) => option.value)).toEqual(['groq', 'anthropic'])
+  })
+
+  it('keeps an existing backend provider selectable when the supplied list omits it', async () => {
     const form = await mountForm()
     form.openEditForm(backend({ provider: 'ollama' }))
-    expect(form.providerOptions.value.map((option) => option.value)).toContain('ollama')
+
+    expect(form.providerOptions.value.map((option) => option.value)).toEqual([
+      'anthropic',
+      'openai',
+      'ollama',
+    ])
   })
 
   it('sends base_url top-level and strips it out of default_params on create', async () => {
