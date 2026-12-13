@@ -272,7 +272,7 @@ def _require_org_admin(current_user: TenantPrincipal, action: str) -> None:
     primitive ``require_permission`` uses internally) instead of a hand-rolled
     ``org_role != "admin"`` compare, so the admin floor is declared once by the
     auth comparator and never re-implemented per route module. This mirrors the
-    earlier api_keys retirement. The 403 detail is preserved verbatim. The
+    api_keys retirement. The 403 detail is preserved verbatim. The
     check is a HARD gate (``kill_switch_eligible=False``): the retired inline
     compare was never lifted by the org authz kill switch, so neither is this.
     """

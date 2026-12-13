@@ -1033,8 +1033,7 @@ def _msys_path(path: str) -> str:
     directive - as a POSIX path under the MSYS root. A native Windows path such
     as ``C:\\Users\\x\\data`` is therefore re-read relative to that root and
     cannot be opened; the CI PING gate hit exactly this with
-    ``can't open config file '/D:\\...\\valkey.conf'`` on the Windows bundle.
-    ``cygpath``
+    ``can't open config file '/D:\\...\\valkey.conf'``. ``cygpath``
     maps a drive path to ``/c/Users/x/data``; do the same here so the native
     launcher never relies on the MSYS2 runtime's argument conversion. A POSIX
     path, or one without a drive letter, is returned unchanged.
