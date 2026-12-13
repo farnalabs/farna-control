@@ -198,7 +198,6 @@
             </div>
             <Field id="update-check-feed-url" :label="$t('views.AdminUpdateCheckView.feed_url_input_label')">
               <Input
-                id="update-check-feed-url"
                 v-model="form.feedUrl"
                 type="url"
                 :placeholder="$t('views.AdminUpdateCheckView.feed_url_placeholder')"
@@ -208,7 +207,6 @@
             </Field>
             <Field id="update-check-interval" :label="$t('views.AdminUpdateCheckView.interval_input_label')">
               <Input
-                id="update-check-interval"
                 v-model="form.intervalSeconds"
                 type="number"
                 min="3600"
