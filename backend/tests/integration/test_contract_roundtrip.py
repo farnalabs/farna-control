@@ -969,14 +969,15 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "post",
         "operation_id": "create_service_account_key_endpoint_api_v1_service_accounts__service_account_id__keys_post",
     },
-    # FAR-3311/FAR-3312 routed the org feature-flag governance surface and the
-    # ``/api/v1/plan`` bootstrap through the ONE shared flag resolver, so the
-    # effective state (and its ``source``) is composed once instead of per
-    # caller. Those changes touch four handlers. A live call needs a seeded
-    # admin principal plus a persisted org ``feature_overrides`` map (and, for
-    # ``/plan``, the caller's resolved plan context), which a fixed-sample
-    # harness cannot seed without a per-route fixture, so each success wire
-    # shape is pinned deterministically here against its named model.
+    # FAR-3311/FAR-3312 routed the org feature-flag governance surface, the
+    # system-admin feature-flag readers and the ``/api/v1/plan`` bootstrap
+    # through the ONE shared flag resolver, so the effective state (and its
+    # ``source``) is composed once instead of per caller. A live call needs a
+    # seeded admin principal plus a persisted org ``feature_overrides`` map (and
+    # an instance system override to prove the composition, plus the caller's
+    # resolved plan context for ``/plan``), which a fixed-sample harness cannot
+    # seed without a per-route fixture, so each success wire shape is pinned
+    # deterministically here against its named model.
     {
         "path": "/api/v1/admin/org/feature-flags",
         "method": "get",
@@ -991,6 +992,16 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/admin/org/feature-flags/{flag_name}",
         "method": "delete",
         "operation_id": "clear_org_feature_flag_api_v1_admin_org_feature_flags__flag_name__delete",
+    },
+    {
+        "path": "/api/v1/admin/feature-flags",
+        "method": "get",
+        "operation_id": "list_feature_flags_api_v1_admin_feature_flags_get",
+    },
+    {
+        "path": "/api/v1/admin/feature-flags/{flag_name}",
+        "method": "get",
+        "operation_id": "get_feature_flag_api_v1_admin_feature_flags__flag_name__get",
     },
     {
         "path": "/api/v1/plan",
@@ -2108,6 +2119,33 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "enabled": True,
         "overridden": True,
         "default": True,
+    },
+    # The system-admin flag readers. Both serve an inline ``dict[str, Any]``
+    # body (no named schema), so the contract-only sample pins the shape the
+    # handler builds. Only the GET is sampled on the ``{flag_name}`` path, so
+    # the bare path key carries the single-flag body the GET serves.
+    "/api/v1/admin/feature-flags": {
+        "license": {"tier": "community", "has_license_key": False, "is_valid": False},
+        "dev_mode": False,
+        "flags": [
+            {
+                "name": "sso",
+                "description": "Single sign-on",
+                "tier": "team",
+                "currently_active": False,
+                "depends_on": None,
+            }
+        ],
+        "would_activate": [
+            {"name": "sso", "description": "Single sign-on", "tier": "team", "depends_on": None},
+        ],
+    },
+    "/api/v1/admin/feature-flags/{flag_name}": {
+        "name": "sso",
+        "description": "Single sign-on",
+        "tier": "team",
+        "currently_active": False,
+        "depends_on": None,
     },
     "/api/v1/plan": {
         "license": {"tier": "community"},

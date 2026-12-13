@@ -853,17 +853,27 @@ def system_override_for(flag_name: str) -> bool | None:
     return FeatureFlagRegistry._overrides.get(flag_name)
 
 
-def _resolution_for(
-    flag: FeatureFlag,
+def resolve_flag_state(
+    flag_name: str,
+    instance_active: bool,
     org_override: bool | None,
 ) -> FlagResolution:
-    """Compose one flag's instance state with an org position via the resolver."""
+    """Compose ONE named flag's instance state with an org position.
+
+    The shared entry point for every reader that holds only a flag name plus an
+    already-resolved instance value — the system-admin list, the MCP gate and the
+    MCP list — so they compose the two layers EXACTLY as the plan payload and
+    ``resolve_flag`` do (FAR-3312). ``instance_active`` is the registry's folded
+    value (a system override already applied); the layer is re-applied here so a
+    system kill switch still wins over an organisation position, closing the
+    silent divergence where an org override re-enabled a system-killed flag.
+    """
     return resolve_flag_layers(
-        instance_active=flag.currently_active,
-        system_override=system_override_for(flag.name),
+        instance_active=instance_active,
+        system_override=system_override_for(flag_name),
         org_override=org_override,
-        hard_disabled=flag.name in HARD_DISABLED_FLAGS,
-        org_overridable=flag.name not in NON_ORG_OVERRIDABLE_FLAGS,
+        hard_disabled=flag_name in HARD_DISABLED_FLAGS,
+        org_overridable=flag_name not in NON_ORG_OVERRIDABLE_FLAGS,
     )
 
 
@@ -886,7 +896,7 @@ def effective_flag_resolutions(
         if flag.name in internal_and_retired:
             continue
         org_override = org_overrides.get(flag.name) if org_overrides and flag.name in org_overrides else None
-        resolution = _resolution_for(flag, org_override)
+        resolution = resolve_flag_state(flag.name, flag.currently_active, org_override)
         # Keep the original flag object when the resolver leaves its state
         # unchanged (the pre-FAR-3312 no-override path did), and copy only when
         # the effective value differs so the plan context's registry state is
