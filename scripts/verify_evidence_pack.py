@@ -38,26 +38,63 @@ Exit codes match the CLI:
 * ``2`` - unchecked (verification could not be completed on this input)
 * ``3`` - unsigned (the artefact carries no signature)
 * ``4`` - outcome not verified (intact, but its signed outcome is not verified)
+* ``5`` - self-check failed: a supplied comparison did not match, the
+  ``--checksums`` file could not be read (or exceeds the read ceiling), that
+  file has no entry for this verifier, or the verifier's own file could not be
+  read (so no digest could be computed)
+* ``6`` - self-check reported its facts and compared nothing (neither
+  ``--expect-digest`` nor ``--checksums`` was supplied)
+* ``7`` - self-check could not complete: an unexpected error stopped it finishing
+  (for example a broken output pipe or an out-of-memory failure)
 
 ``argparse`` also exits ``2`` for a usage error, which is raised before any
-verification runs.
+verification runs. A self-check run never exits ``1`` (that code means a tampered
+pack, which a self-check never inspects), and it exits ``0`` only when a supplied
+comparison matched. The self-check dispatch catches any unexpected exception at
+the ``main`` boundary and reports it as ``7``, so it can never escape as a
+traceback (which would surface as ``1``).
 
 Honest boundary: this proves authorship, per-file integrity and re-derivation of
 the embedded chain against the signed summary. It does **not** prove that the
 chain shows no events were omitted, nor that the recorded facts are true.
+
+The verifier also carries a **self-check** surface (``--self-check``) that
+reports, as facts only, its own version, the evidence-pack format this build is
+written against, the path of the file it is running from, and that file's
+SHA-256, plus the exact by-hand command to reproduce the digest. The reported
+path and commands are written as exact UTF-8 bytes straight to the output
+stream's buffer, so a path containing a non-ASCII character is reproduced
+exactly whatever codec the console uses; a stream with no buffer is written only
+when its own codec can represent the text, and a failure there surfaces as exit
+``7`` rather than a substituted character. That version is
+the verifier's own independent semantic version (``TOOL_VERSION``): it is bumped
+when this file's behaviour changes and is deliberately **not** coupled to the
+product release, because ``scripts/bump-version.py`` never rewrites this
+standalone script - a product version bump must never fail this file's tests or
+block a release. It never claims its own integrity is good: a replaced binary
+would print its own reassurance, so the command states facts and instructions
+only. A supplied digest comparison (``--expect-digest`` or ``--checksums``) is
+the only pass/fail path, and the value it is checked against must be obtained
+independently of the artefact. A bare ``--self-check`` compares nothing and exits
+``6``, so "facts printed" can never be read as "verified". The self-check catches
+corruption and a swapped file; it does **not** prove an uncompromised build - the
+stronger anchors are the signed release manifest, build provenance, and reading
+this script itself.
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import hashlib
 import json
+import os
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
@@ -77,6 +114,55 @@ EXIT_TAMPERED = 1
 EXIT_UNCHECKED = 2
 EXIT_UNSIGNED = 3
 EXIT_NOT_VERIFIED = 4
+
+#: Exit code for a self-check that failed (a ``--expect-digest`` or
+#: ``--checksums`` mismatch, an unreadable or oversized checksum file, a checksum
+#: file with no entry for this verifier, or the verifier's own file being
+#: unreadable so no digest could be computed). Deliberately distinct from the
+#: pack-verdict codes 0-4 so it can never be read as ``VALID`` or as a tampered
+#: pack, and it is never ``0`` so a pipeline that pins the tool cannot pass on a
+#: mismatch.
+EXIT_SELF_CHECK_FAILED = 5
+
+#: Exit code for a ``--self-check`` run that reported its facts and compared
+#: nothing (neither ``--expect-digest`` nor ``--checksums`` was supplied).
+#: Distinct from ``0`` because ``0`` means "a supplied comparison matched", and a
+#: pipeline must never read "facts printed" as "verified".
+EXIT_SELF_CHECK_NO_COMPARISON = 6
+
+#: Exit code for a ``--self-check`` run that could not complete because an
+#: unexpected error stopped it finishing (a broken output pipe, an out-of-memory
+#: failure, and so on). Distinct from the pack-verdict codes 0-4 - in particular
+#: never ``1``, which means a tampered pack - so a boundary failure can never be
+#: misread as a verdict about a pack the self-check never inspects.
+EXIT_SELF_CHECK_INCOMPLETE = 7
+
+#: This verifier's own semantic version (``MAJOR.MINOR.PATCH``). It is independent
+#: of the product release on purpose: the verifier ships as a standalone file an
+#: auditor copies next to a pack, so its version tracks changes to *this
+#: verifier's own behaviour* - not the platform's release cadence. Bump it here
+#: whenever the checks or the printed facts change. It is deliberately NOT written
+#: by ``scripts/bump-version.py`` and NOT tied to ``backend/pyproject.toml``: a
+#: product version bump must never turn this file's tests red and block a release.
+TOOL_VERSION = "1.1.1"
+
+#: The evidence-pack format this verifier's checks are written against
+#: (``manifest.pack_version``). ``--self-check`` reports it as a fact about this
+#: build, NOT as a set of versions the verifier enforces: nothing compares a
+#: pack's ``pack_version`` against it yet (enforcement is tracked as FAR-3277). A
+#: parity test pins it to ``farna.core.evidence_pack.manifest.EVIDENCE_PACK_VERSION``
+#: so the two can never drift apart silently.
+PACK_FORMAT = "1"
+
+#: Ceiling on the checksum file the self-check will read, so a pathologically
+#: large ``--checksums`` input fails fast as ``5`` rather than exhausting memory.
+_MAX_CHECKSUMS_BYTES = 4 * 1024 * 1024
+
+#: The optional algorithm prefix on a supplied digest (as printed by ``sha256sum``
+#: in certain modes and by some checksum manifests). It is normalised away before
+#: comparison, case-insensitively. One definition so the printed label, the
+#: accepted-prefix check and the prefix length can never drift apart.
+_SHA256_PREFIX = "sha256:"
 
 #: Defensive ceiling on a single bundle file, and the equivalent base64 length.
 _MAX_FILE_BYTES = 512 * 1024 * 1024
@@ -835,6 +921,231 @@ def _has_oversize_file(manifest: Mapping[str, Any], files: Mapping[str, Any]) ->
 
 
 # ---------------------------------------------------------------------------
+# Self-check (facts and instructions only - never a verdict about this file)
+# ---------------------------------------------------------------------------
+
+
+def _write_out(out: TextIO, text: str) -> None:
+    """Write *text* to *out* exactly, never substituting a character.
+
+    The self-check prints the verifier's own absolute path and the by-hand
+    commands that name it. On a stream whose codec cannot represent that path (a
+    cp1252 console, a legacy redirect) the default strict handler would raise
+    :class:`UnicodeEncodeError` mid-print and escape as a traceback. Writing the
+    exact UTF-8 bytes straight to ``out.buffer`` - the normal case for
+    ``sys.stdout`` and ``sys.stderr`` - makes the path and the commands exact
+    whatever codec the text stream itself carries, and ``errors="surrogateescape"``
+    means a path byte Python could only represent as a surrogate round-trips to its
+    real byte instead of being substituted.
+
+    A stream with no ``buffer`` (an in-memory test double, a bare wrapper) is
+    written only when its own codec can represent the text strictly: the text is
+    strict-encoded first, so a character it cannot represent raises here and
+    reaches the ``main`` boundary as exit ``7`` - there is no silent substitution
+    on any path. A write that still fails (a broken pipe, a closed stream) is left
+    to propagate to the boundary, which reports the reason and returns exit ``7``.
+    This is only used by the self-check output; the pack path writes directly,
+    exactly as it always has, so machine-readable output is never altered.
+    """
+    buffer = getattr(out, "buffer", None)
+    if buffer is not None:
+        buffer.write(text.encode("utf-8", errors="surrogateescape"))
+        return
+    encoding = getattr(out, "encoding", None)
+    if isinstance(encoding, str):
+        # A stream with a lossy codec would silently substitute a character; check
+        # strict encodability first so the failure reaches the boundary as exit 7.
+        text.encode(encoding, errors="strict")
+    out.write(text)
+
+
+def running_file_path() -> Path:
+    """The path of the file this verifier is running from, as an absolute path.
+
+    A frozen (bundled) executable is ``sys.executable``; a plain script run is
+    its own ``__file__``. The path is resolved so the printed by-hand command can
+    be pasted into a shell from any working directory.
+    """
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve()
+    return Path(__file__).resolve()
+
+
+def sha256_file(path: Path) -> str:
+    """Return the lowercase hex SHA-256 of *path*'s bytes."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def normalize_expected_digest(value: str) -> str:
+    """Normalise a supplied digest: drop an optional ``sha256:`` prefix, lowercase.
+
+    The prefix and the hex are compared case-insensitively, so
+    ``SHA256:ABCDEF`` and ``abcdef`` denote the same digest.
+    """
+    text = value.strip()
+    if text[: len(_SHA256_PREFIX)].lower() == _SHA256_PREFIX:
+        text = text[len(_SHA256_PREFIX) :]
+    return text.strip().lower()
+
+
+def _parse_checksum_entries(text: str) -> list[tuple[str, str]]:
+    """Parse a ``SHA256SUMS``-style file into ``(digest, filename)`` pairs.
+
+    Accepts the coreutils shape (``<hex>  <name>`` or ``<hex> *<name>``). Blank
+    and ``#``-comment lines are ignored, as is any line that is not a digest plus
+    a name.
+    """
+    entries: list[tuple[str, str]] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(None, 1)
+        if len(parts) != 2:
+            continue
+        digest, name = parts
+        name = name.removeprefix("*")
+        entries.append((normalize_expected_digest(digest), name.strip()))
+    return entries
+
+
+def _posix_single_quote(text: str) -> str:
+    """Quote *text* as a POSIX shell single-quoted string.
+
+    Inside single quotes every character is literal, so a path containing ``$``,
+    a backtick or a space is passed through unchanged. The one character a single
+    quote cannot hold is the single quote itself, which the standard
+    ``'\\''`` sequence closes, escapes and reopens.
+    """
+    return "'" + text.replace("'", "'\\''") + "'"
+
+
+def _powershell_single_quote(text: str) -> str:
+    """Quote *text* as a PowerShell single-quoted string.
+
+    Inside a PowerShell single-quoted string every character is literal - ``$``
+    is not expanded, a backtick is not an escape, and ``[`` is not a wildcard
+    (``Get-FileHash -LiteralPath`` does not glob it anyway). The only escape is a
+    single quote, written as two single quotes.
+    """
+    return "'" + text.replace("'", "''") + "'"
+
+
+def self_check_facts(path: Path, digest: str) -> str:
+    """Render the self-check facts and the by-hand reproduction command.
+
+    Facts only: no ``OK``, no ``valid``, no tick. The by-hand commands reproduce
+    the digest without running this code at all. The path is single-quoted for
+    each shell so a legal path containing shell metacharacters (``$``, a backtick,
+    ``%``, ``[``) is passed through literally and the command still names the real
+    file.
+    """
+    path_text = str(path)
+    lines = [
+        "verify_evidence_pack.py self-check",
+        "",
+        f"tool version:          {TOOL_VERSION}",
+        f"pack format:           {PACK_FORMAT} (targeted, not enforced)",
+        f"file:                  {path_text}",
+        f"{_SHA256_PREFIX}                {digest}",
+        "",
+        "Reproduce the digest by hand (compare it to the sha256 line above):",
+        f"  Linux:   sha256sum {_posix_single_quote(path_text)}",
+        f"  macOS:   shasum -a 256 {_posix_single_quote(path_text)}",
+        f"  Windows: (Get-FileHash -LiteralPath {_powershell_single_quote(path_text)} -Algorithm SHA256).Hash",
+        "",
+        "This catches corruption and a swapped file. It does NOT prove an",
+        "uncompromised build. The stronger anchors are the signed release manifest,",
+        "build provenance, and reading this script itself.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _report_digest_comparison(out: TextIO, digest: str, expected: str) -> int:
+    """Compare *digest* against *expected*, stating the comparison as a fact."""
+    _write_out(out, f"expected digest:       {expected}\n")
+    if digest == expected:
+        _write_out(out, "comparison:            the file digest equals the expected digest\n")
+        return EXIT_VERIFIED
+    _write_out(out, "comparison:            the file digest does NOT equal the expected digest\n")
+    return EXIT_SELF_CHECK_FAILED
+
+
+def _compare_against_checksums(out: TextIO, path: Path, digest: str, checksums_path: Path) -> int:
+    """Compare *digest* against the entry for *path*'s name in *checksums_path*."""
+    try:
+        size = checksums_path.stat().st_size
+    except OSError as exc:
+        _write_out(out, f"could not read the checksum file {checksums_path}: {exc}\n")
+        return EXIT_SELF_CHECK_FAILED
+    if size > _MAX_CHECKSUMS_BYTES:
+        _write_out(
+            out,
+            f"the checksum file {checksums_path} is larger than {_MAX_CHECKSUMS_BYTES} bytes; refusing to read it\n",
+        )
+        return EXIT_SELF_CHECK_FAILED
+    try:
+        # ``utf-8-sig`` drops a byte-order mark, so a BOM-prefixed SHA256SUMS does
+        # not turn the first digest token into "\ufeff<hex>" and fail the match.
+        text = checksums_path.read_text(encoding="utf-8-sig")  # NOSONAR pythonsecurity:S8707: operator-supplied --checksums CLI path in a local offline verifier, not untrusted input - reading the file the operator chose to compare against is the tool's purpose
+    except (OSError, UnicodeDecodeError) as exc:
+        _write_out(out, f"could not read the checksum file {checksums_path}: {exc}\n")
+        return EXIT_SELF_CHECK_FAILED
+    basename = path.name
+    listed = sorted({entry for entry, name in _parse_checksum_entries(text) if Path(name).name == basename})
+    if not listed:
+        _write_out(out, f"checksum file:         {checksums_path} (no entry names {basename})\n")
+        return EXIT_SELF_CHECK_FAILED
+    _write_out(out, f"checksum file:         {checksums_path}\n")
+    for value in listed:
+        _write_out(out, f"  listed digest:       {value}\n")
+    if digest in listed:
+        _write_out(out, "comparison:            the file digest equals the listed digest\n")
+        return EXIT_VERIFIED
+    _write_out(out, "comparison:            the file digest does NOT equal the listed digest\n")
+    return EXIT_SELF_CHECK_FAILED
+
+
+def run_self_check(
+    *,
+    expect_digest: str | None,
+    checksums_path: Path | None,
+    out: TextIO,
+) -> int:
+    """Report this verifier's own facts, then apply the one pass/fail comparison.
+
+    Prints facts and the by-hand reproduction command only - never a verdict about
+    the file's integrity. ``0`` is returned only when a supplied comparison
+    matched. A bare run compares nothing and returns ``6``, so "facts printed" can
+    never be read as "verified". A failed comparison - a mismatch, an unreadable or
+    oversized checksum file, a checksum file with no entry for this file, or this
+    file being unreadable - returns ``5``. This function never returns ``1``; an
+    unexpected error it raises is caught at the ``main`` boundary and reported as
+    ``7``.
+    """
+    path = running_file_path()
+    try:
+        digest = sha256_file(path)
+    except OSError as exc:
+        _write_out(out, f"could not read the verifier file {path}: {exc}\n")
+        return EXIT_SELF_CHECK_FAILED
+    _write_out(out, self_check_facts(path, digest))
+    if expect_digest is not None:
+        return _report_digest_comparison(out, digest, normalize_expected_digest(expect_digest))
+    if checksums_path is not None:
+        return _compare_against_checksums(out, path, digest, checksums_path)
+    _write_out(
+        out,
+        "comparison:            none - supply --expect-digest or --checksums to compare\n",
+    )
+    return EXIT_SELF_CHECK_NO_COMPARISON
+
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -949,22 +1260,51 @@ def _build_parser() -> argparse.ArgumentParser:
             "is validated and cross-checked against the events file; (5) the "
             "embedded verification key matches the supplied key. "
             "Exit codes: 0 verified, 1 tampered, 2 unchecked (also a usage "
-            "error), 3 unsigned, 4 outcome not verified. Requires only Python "
-            "3.12 or newer and the 'cryptography' package. "
+            "error), 3 unsigned, 4 outcome not verified, 5 self-check failed (a "
+            "mismatch, an unreadable or oversized checksum file, no entry for "
+            "this file, or the verifier's own file could not be read), 6 self-check "
+            "reported facts and compared nothing, 7 "
+            "self-check could not complete. "
+            "Requires only Python 3.12 or newer and the 'cryptography' package. "
             "Honest boundary: this proves authorship, per-file integrity and "
             "re-derivation of the embedded chain against the signed summary; it "
             "does not prove that the chain shows no events were omitted, nor "
-            "that the recorded facts are true."
+            "that the recorded facts are true. "
+            "Self-check: --self-check reports this verifier's own version, the "
+            "evidence-pack format this build is written against, the path of the "
+            "file it is running from, and that file's SHA-256, plus the exact "
+            "by-hand command to reproduce the digest. It never renders a verdict "
+            "about its own integrity, and a bare --self-check compares nothing and "
+            "exits 6. A supplied digest comparison (--expect-digest or "
+            "--checksums) is the only pass/fail path: a mismatch exits 5, so a "
+            "pipeline can pin the tool as well as the pack. "
+            "--checksums <path> compares the same digest against a checksum file "
+            "that must be obtained independently of the artefact (the signed "
+            "release manifest or SHA256SUMS); a checksum file that travelled with "
+            "the artefact proves nothing. The self-check catches corruption and a "
+            "swapped file; it does NOT prove an uncompromised build. The stronger "
+            "anchors are the signed release manifest, build provenance, and "
+            "reading this script itself. Reproduce the digest by hand: "
+            "sha256sum '<file>' or shasum -a 256 '<file>' on Linux and macOS; "
+            "(Get-FileHash -LiteralPath '<file>' -Algorithm SHA256).Hash on Windows. "
+            "The path is single-quoted for each shell so a legal path containing "
+            "shell metacharacters is passed through literally."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("pack", type=Path, help="Path to the evidence pack JSON artefact.")
+    parser.add_argument(
+        "pack",
+        type=Path,
+        nargs="?",
+        default=None,
+        help="Path to the evidence pack JSON artefact (omit when using --self-check).",
+    )
     parser.add_argument(
         "--public-key",
         dest="public_key",
-        required=True,
         type=Path,
-        help="PEM file with the pre-published Ed25519 public key.",
+        default=None,
+        help="PEM file with the pre-published Ed25519 public key (required unless using --self-check).",
     )
     parser.add_argument(
         "--json",
@@ -972,12 +1312,79 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Emit the full per-check result as JSON instead of the human formatter.",
     )
+    parser.add_argument(
+        "--self-check",
+        dest="self_check",
+        action="store_true",
+        help=(
+            "Report this verifier's own version, the pack format this build is written against, "
+            "file path and SHA-256, plus the by-hand command to reproduce the digest. Prints facts "
+            "and instructions only; it never claims its own integrity is good. Without --expect-digest "
+            "or --checksums it compares nothing and exits 6. Exits 7 if it could not complete. "
+            "Mutually exclusive with a pack."
+        ),
+    )
+    comparison = parser.add_mutually_exclusive_group()
+    comparison.add_argument(
+        "--expect-digest",
+        dest="expect_digest",
+        default=None,
+        metavar="SHA256",
+        help=(
+            "With --self-check: exit 0 only if this file's SHA-256 equals the given digest, and 5 "
+            "otherwise. Accepts an optional 'sha256:' prefix and is case-insensitive. The digest must "
+            "come from an independent source (the signed release manifest). A supplied comparison "
+            "(this flag or --checksums) is the only pass/fail path."
+        ),
+    )
+    comparison.add_argument(
+        "--checksums",
+        dest="checksums",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help=(
+            "With --self-check: compare this file's SHA-256 against a checksum file (SHA256SUMS), "
+            "exiting 0 only on a match and 5 if the file cannot be read, is larger than 4 MiB, carries "
+            "no entry for this file, or lists a different digest. The file must be obtained "
+            "independently of the artefact (the signed release manifest or SHA256SUMS); a checksum file "
+            "that travelled with the artefact proves nothing."
+        ),
+    )
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """Run the verifier and return its outcome exit code."""
-    args = _build_parser().parse_args(argv)
+def _run_self_check_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    """Run the self-check surface (never the pack path)."""
+    if args.pack is not None:
+        parser.error("a pack path cannot be combined with --self-check")
+    if args.public_key is not None:
+        parser.error("--public-key is not used with --self-check")
+    if args.as_json:
+        parser.error("--json is not used with --self-check")
+    return run_self_check(
+        expect_digest=args.expect_digest,
+        checksums_path=args.checksums,
+        out=sys.stdout,
+    )
+
+
+def _run_pack_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    """Run the pack verification path (the original invocation)."""
+    if args.expect_digest is not None or args.checksums is not None:
+        parser.error("--expect-digest and --checksums are only valid with --self-check")
+    missing = []
+    if args.pack is None:
+        missing.append("pack")
+    if args.public_key is None:
+        missing.append("--public-key")
+    if missing:
+        parser.error("the following arguments are required: " + ", ".join(missing))
+    return _verify_pack_and_print(args)
+
+
+def _verify_pack_and_print(args: argparse.Namespace) -> int:
+    """Read the pack and key, verify, print the result, and return its exit code."""
     pack_path: Path = args.pack
     public_key_path: Path = args.public_key
     try:
@@ -997,6 +1404,112 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         sys.stdout.write(format_result(result) + "\n")
     return exit_code_for_result(result)
+
+
+def _try_write_out(stream: TextIO, text: str) -> bool:
+    """Write *text* to *stream*, returning whether it succeeded (never raising)."""
+    try:
+        _write_out(stream, text)
+    except Exception:
+        return False
+    return True
+
+
+def _report_self_check_failure(exc: BaseException) -> None:
+    """Report why the self-check could not complete, on stderr, never raising.
+
+    The reason is printed to ``stderr`` so a broken ``stdout`` - the common reason
+    the self-check could not finish - cannot swallow the report. The message is
+    reconstructed defensively: a pathological exception whose ``__str__`` (or a
+    non-ASCII message on a cp1252 console) fails while the report is being built or
+    written must not raise, because this runs while the run is already failing. If
+    even that fails, the caller still returns exit ``7`` rather than a traceback.
+    """
+    try:
+        message = f"self-check could not complete: {type(exc).__name__}: {exc}\n"
+    except Exception:
+        message = "self-check could not complete\n"
+    _try_write_out(sys.stderr, message)
+
+
+def _flush_self_check_streams() -> None:
+    """Flush the self-check output before returning, so a broken pipe surfaces now.
+
+    The interpreter also flushes ``sys.stdout`` at shutdown, but that flush runs
+    outside the ``main`` guard. A broken pipe there replaces the intended exit
+    ``7`` with the interpreter's ``120``, so the flush must happen where the
+    failure can be caught.
+    """
+    sys.stdout.flush()
+    sys.stderr.flush()
+
+
+def _flush_streams_quietly() -> None:
+    """Flush stdout and stderr, ignoring any failure (used on the failure path).
+
+    The failure report is written before this runs; flushing here gives a valid
+    stderr its chance to reach the reader before both descriptors are redirected.
+    A broken stream cannot raise out of the failure path.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(Exception):
+            stream.flush()
+
+
+def _neutralise_output_streams() -> None:
+    """Point stdout AND stderr's descriptors at the null device (best effort).
+
+    After a failed flush the interpreter still flushes ``sys.stdout`` and
+    ``sys.stderr`` at shutdown. If either hits the same broken pipe it replaces the
+    exit code with ``120``. Redirecting BOTH descriptors to the null device makes
+    every shutdown flush a no-op, so the caller's exit ``7`` survives whichever
+    stream broke. The null device is opened once; a descriptor already equal to it
+    is left alone, and only a distinct spare descriptor is closed. Wrapped because a
+    stream without a real file descriptor (an in-memory test double) has nothing to
+    redirect.
+    """
+    try:
+        devnull_fd = os.open(os.devnull, os.O_WRONLY)
+    except OSError:
+        return
+    try:
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                fileno = stream.fileno()
+            except (AttributeError, ValueError, OSError):
+                continue
+            if fileno == devnull_fd:
+                continue
+            with contextlib.suppress(OSError):
+                os.dup2(devnull_fd, fileno)
+    finally:
+        if devnull_fd > 2:
+            with contextlib.suppress(OSError):
+                os.close(devnull_fd)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Dispatch to the self-check or the pack verifier and return its exit code."""
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    if args.self_check:
+        try:
+            code = _run_self_check_mode(parser, args)
+            _flush_self_check_streams()
+            return code
+        except Exception as exc:
+            # ``SystemExit`` (a usage error from ``parser.error``) is a BaseException
+            # and is deliberately not caught, so usage errors keep exiting 2. Any
+            # other unexpected error - including a broken output pipe that only
+            # fails at the flush - is reported as exit 7: never a traceback, and
+            # never the tampered-pack code 1. Flushing then neutralising BOTH
+            # descriptors keeps the interpreter's shutdown flush from replacing 7
+            # with 120 on either stream.
+            _report_self_check_failure(exc)
+            _flush_streams_quietly()
+            _neutralise_output_streams()
+            return EXIT_SELF_CHECK_INCOMPLETE
+    return _run_pack_mode(parser, args)
 
 
 if __name__ == "__main__":
