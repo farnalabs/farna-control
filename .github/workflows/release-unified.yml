@@ -4495,10 +4495,15 @@ jobs:
       # from THIS workflow's commit, never from the RC tag. A resume reuses an
       # existing RC, which may predate the action and the verifier, so resolving
       # the action from the RC tree would fail at the action step.
+      #
+      # job.workflow_sha is the commit of the workflow FILE THAT DEFINES this job.
+      # For a top-level job it is identical to github.workflow_sha; inside a
+      # reusable workflow (workflow_call), github.workflow_sha is the CALLER's
+      # commit, not this file's, so only job.workflow_sha resolves this tree.
       - name: Check out the release-signing action from the workflow commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.workflow_sha }}
+          ref: ${{ job.workflow_sha }}
           path: .actions-src
           persist-credentials: false
 
@@ -4895,10 +4900,15 @@ jobs:
       # FAR-3268: the release-signing action comes from THIS workflow's commit,
       # never from the RC tag: a resumed publication's RC may predate the action,
       # so resolving it from the RC tree would fail at the action step.
+      #
+      # job.workflow_sha is the commit of the workflow FILE THAT DEFINES this job
+      # (identical to github.workflow_sha for a top-level job, and the correct
+      # commit inside a reusable workflow, where github.workflow_sha is the
+      # caller's).
       - name: Check out the release-signing action from the workflow commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.workflow_sha }}
+          ref: ${{ job.workflow_sha }}
           path: .actions-src
           persist-credentials: false
 
@@ -5889,10 +5899,15 @@ jobs:
       # from THIS workflow's commit, never from the GA tag. A re-run of this job
       # for an older release checks out a tag that predates both, so resolving the
       # action from that tree would fail at the action step.
+      #
+      # job.workflow_sha is the commit of the workflow FILE THAT DEFINES this job
+      # (identical to github.workflow_sha for a top-level job, and the correct
+      # commit inside a reusable workflow, where github.workflow_sha is the
+      # caller's).
       - name: Check out the release-signing action from the workflow commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.workflow_sha }}
+          ref: ${{ job.workflow_sha }}
           path: .actions-src
           persist-credentials: false
 

@@ -678,10 +678,15 @@ jobs:
       # out above. A tag cut before the action existed carries no
       # .github/actions/sign-release-checksums at all, so every existing release's
       # staple repair would fail at the action step.
+      #
+      # job.workflow_sha is the commit of the workflow FILE THAT DEFINES this job
+      # (identical to github.workflow_sha for a top-level job, and the correct
+      # commit inside a reusable workflow, where github.workflow_sha is the
+      # caller's).
       - name: Check out the release-signing action from the workflow commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.workflow_sha }}
+          ref: ${{ job.workflow_sha }}
           path: .actions-src
           persist-credentials: false
 

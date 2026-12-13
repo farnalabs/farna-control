@@ -1401,10 +1401,15 @@ jobs:
       # republishes a tag that may predate the action (and the committed key), so
       # resolving the action from inputs.ref would fail at the action step for
       # exactly the releases this route exists to recover.
+      #
+      # job.workflow_sha is the commit of the workflow FILE THAT DEFINES this job.
+      # This workflow is a workflow_call target, so github.workflow_sha would be
+      # the CALLER's commit and resolve the wrong tree; job.workflow_sha is this
+      # file's own commit.
       - name: Check out the release-signing action from the workflow commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.workflow_sha }}
+          ref: ${{ job.workflow_sha }}
           path: .actions-src
           persist-credentials: false
 
