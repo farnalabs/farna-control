@@ -1002,6 +1002,26 @@ class TestCreateGroup:
         data = resp.json()
         assert data["displayName"] == "Engineering"
 
+    def test_two_members_iterates_the_member_loop(self, client: TestClient) -> None:
+        """A skippable member followed by a valid one exercises both loop arcs.
+
+        The first member is undisclosable (``scim_get_user`` returns ``None``)
+        so the create-group loop takes its skip branch and iterates again; the
+        second member is added.
+        """
+        second = "00000000-0000-0000-0000-0000000000ab"
+        body = {**GROUP_CREATE_BODY, "members": [{"value": second}, {"value": str(USER_ID)}]}
+        with (
+            patch("farna.api.routes.scim.scim_create_group", return_value=_MOCK_TEAM),
+            patch("farna.db.crud.team.get_team_by_name", return_value=None),
+            patch("farna.db.crud.org_membership.list_memberships_for_org", return_value=[]),
+            patch("farna.api.routes.scim.scim_get_user", side_effect=only_org_owns(USER_ID)),
+            patch("farna.api.routes.scim.scim_add_group_member", return_value=None),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.post("/scim/v2/Groups", json=body, headers=AUTH_HEADERS)
+        assert resp.status_code == 201
+
 
 class TestGetGroup:
     def test_returns_200(self, client: TestClient) -> None:
@@ -1036,6 +1056,27 @@ class TestReplaceGroup:
             )
         assert resp.status_code == 200
         assert resp.json()["displayName"] == "Engineering"
+
+    def test_two_members_iterates_the_member_loop(self, client: TestClient) -> None:
+        """A skippable member followed by a valid one exercises both loop arcs.
+
+        The first member is undisclosable (``scim_get_user`` returns ``None``)
+        so the replace-group loop takes its skip branch and iterates again; the
+        second member is added.
+        """
+        second = "00000000-0000-0000-0000-0000000000ac"
+        body = {**GROUP_CREATE_BODY, "members": [{"value": second}, {"value": str(USER_ID)}]}
+        with (
+            patch("farna.api.routes.scim.scim_get_group", return_value=_MOCK_TEAM),
+            patch("farna.api.routes.scim.scim_update_group", return_value=_MOCK_TEAM),
+            patch("farna.api.routes.scim.scim_list_group_members", return_value=[]),
+            patch("farna.api.routes.scim.scim_get_user", side_effect=only_org_owns(USER_ID)),
+            patch("farna.api.routes.scim.scim_add_group_member", return_value=None),
+            patch("farna.api.routes.scim.scim_remove_group_member", return_value=True),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.put(f"/scim/v2/Groups/{TEAM_ID}", json=body, headers=AUTH_HEADERS)
+        assert resp.status_code == 200
 
 
 class TestPatchGroup:
