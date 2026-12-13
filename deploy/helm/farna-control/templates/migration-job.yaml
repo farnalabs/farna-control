@@ -22,12 +22,14 @@
   and rendered directly from the chart's values/helpers on a fresh install,
   because a pre-install hook runs before the release's Secret resource is
   created. The default hook-delete-policy (`migration.hookDeletePolicy`) adds
-  `hook-succeeded`, so the Job is deleted as soon as it completes and a
-  fresh-install plaintext Job spec never lingers in the namespace for a reader
-  who can `get jobs` but not `get secrets`; on every upgrade the URLs come from
-  `secretKeyRef` and never appear in the Job spec at all. The chart's kind
-  lifecycle test overrides the policy (before-hook-creation only) so it can read
-  the completed Job's completionTime and prove the hook ran before the workloads.
+  both `hook-succeeded` and `hook-failed`, so the Job is deleted on both outcomes
+  and a fresh-install plaintext Job spec never lingers in the namespace for a
+  reader who can `get jobs` but not `get secrets` - on failure the failed Job
+  would otherwise keep the DB owner password in its pod spec. On every upgrade
+  the URLs come from `secretKeyRef` and never appear in the Job spec at all. The
+  chart's kind lifecycle test overrides the policy (before-hook-creation only) so
+  it can read the completed Job's completionTime and prove the hook ran before
+  the workloads.
 
   The command mirrors the pod entrypoint's FAR-3132 guarantee: with a database
   AHEAD of this image (rolling back to an older release), it SKIPS `alembic

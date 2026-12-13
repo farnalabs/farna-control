@@ -233,8 +233,10 @@ def _evaluate(database_url: str | None) -> tuple[str, str | None]:
     """Return ``(state, reason)`` for a database URL.
 
     ``reason`` is the loud human explanation when the verdict needs one (ahead,
-    or unreadable), else ``None``.  Never raises: a missing URL or an unreadable
-    database is :data:`STATE_OK` (fail open, ADR 072 Decision 6).
+    or unreadable), else ``None``.  A missing URL or an unreadable database is
+    :data:`STATE_OK` (fail open, ADR 072 Decision 6): :class:`AlignmentCheckError`
+    is caught and turned into that verdict. Other exceptions are NOT caught here,
+    so a programming error still surfaces instead of being masked as "ok".
     """
     if database_url is None:
         return STATE_OK, None

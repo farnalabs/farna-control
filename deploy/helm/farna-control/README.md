@@ -388,7 +388,7 @@ ordering a guarantee rather than a hope. A fresh install migrates through the
 | `migration.lockTimeoutSeconds` | `60` | Per-statement lock wait bound (`-c lock_timeout`). |
 | `migration.statementTimeoutSeconds` | `1500` | Per-statement bound (`-c statement_timeout`). Must stay below `migration.activeDeadlineSeconds` (`1800`) so Postgres fails a runaway statement with a legible timeout before Kubernetes kills the Job. |
 | `migration.backoffLimit` | `2` | Job retries for a transient connection failure at start. |
-| `migration.hookDeletePolicy` | `before-hook-creation,hook-succeeded` | Helm hook delete policy for the Job. The default also deletes it on success (`hook-succeeded`) so a fresh-install plaintext Job spec never lingers; the kind lifecycle test overrides it to keep the completed Job for its ordering check. |
+| `migration.hookDeletePolicy` | `before-hook-creation,hook-succeeded,hook-failed` | Helm hook delete policy for the Job. The default deletes it on success (`hook-succeeded`) and on failure (`hook-failed`) so a fresh-install plaintext Job spec — which carries the DB URL because the release Secret does not exist yet at pre-install — never lingers for a reader who can `get jobs` but not `get secrets`; the kind lifecycle test overrides it to keep the completed Job for its ordering check. |
 
 Costs and limits: a failed migration fails the hook, so the release aborts
 before any pod is rolled — the safe failure. The chart still takes **no
@@ -581,7 +581,10 @@ kubectl delete namespace farna-control  # If namespace.create=true
   drain 8 s (no one-replica PDB blocked it) and the workloads recovered.
   `saq-system` used `Recreate`. The Job uses stub images/command in this test
   (hermetic); the real `alembic upgrade heads` runner + timeouts are asserted by
-  `helm template` in the same script. Note this moves migration OFF the backend
+  `helm template` in the same script. The test overlay sets
+  `migration.hookDeletePolicy` to `before-hook-creation` only so the completed
+  Job survives for these ordering assertions (the production default additionally
+  deletes it on success and on failure). Note this moves migration OFF the backend
   boot entrypoint onto the Job, so the "backend container ran the migration"
   description in the 2026-11-26 run below is now historical.
 - [ ] Live kind validation (FAR-1053)

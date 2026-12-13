@@ -473,15 +473,18 @@ frontend:
 # you migrate externally; the backend then migrates on boot as before.
 migration:
   enabled: true
-  # Hook delete policy for the pre-install/pre-upgrade Job. The default adds
-  # hook-succeeded, so the Job is deleted as soon as it succeeds: a fresh-install
-  # Job spec carries the DB URL in plaintext (the release Secret does not exist
-  # yet at pre-install time) and must not linger for a reader who can `get jobs`
-  # but not `get secrets`. before-hook-creation still removes the previous run
-  # before a new one starts. The chart's kind lifecycle test overrides this to
-  # before-hook-creation alone so it can read the completed Job's completionTime
-  # and prove the hook ran before the workloads.
-  hookDeletePolicy: "before-hook-creation,hook-succeeded"
+  # Hook delete policy for the pre-install/pre-upgrade Job. A fresh-install Job
+  # spec carries the DB URL in plaintext (the release Secret does not exist yet
+  # at pre-install time), so it must not linger for a reader who can `get jobs`
+  # but not `get secrets`. The default deletes the Job on BOTH outcomes -
+  # `hook-succeeded` when the migration completes and `hook-failed` when it
+  # fails - so neither a successful nor a failed fresh-install Job is left behind
+  # with the plaintext DB owner password in its pod spec. before-hook-creation
+  # still removes the previous run before a new one starts. The chart's kind
+  # lifecycle test overrides this to before-hook-creation alone so it can read
+  # the completed Job's completionTime and prove the hook ran before the
+  # workloads.
+  hookDeletePolicy: "before-hook-creation,hook-succeeded,hook-failed"
   # Image for the Job. An empty tag resolves to the chart appVersion (the same
   # backend image the pods run - it ships alembic and the migration tree).
   image:

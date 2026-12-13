@@ -119,6 +119,11 @@ grep -q 'statement_timeout=' <<<"$REAL_RENDER" \
 # only so this script can read its completionTime (asserted below).
 grep -q 'helm.sh/hook-delete-policy".*hook-succeeded' <<<"$REAL_RENDER" \
   || fail "production must delete the migration Job on success (hook-succeeded); the lifecycle overlay keeps it only for the ordering check"
+# ...and on FAILURE (hook-failed): otherwise a failed fresh-install Job keeps the
+# plaintext DB owner URL in its pod spec for a subject who can read jobs/pods but
+# not secrets.
+grep -q 'helm.sh/hook-delete-policy".*hook-failed' <<<"$REAL_RENDER" \
+  || fail "production must delete the migration Job on failure (hook-failed) so a failed fresh-install plaintext Job spec does not linger"
 
 # 1c. The workloads explicitly skip the boot migration.
 SKIP_COUNT="$(grep -c 'FARNA_CONTROL_SKIP_BOOT_MIGRATION' <<<"$OVERLAY_RENDER")"
