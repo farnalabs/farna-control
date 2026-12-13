@@ -1,0 +1,27 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "farna-verifier"
+# Mirrors the product release version (backend/pyproject.toml [project].version).
+# backend/tests/unit/scripts/test_farna_verifier_package_parity.py fails when the
+# two drift, so a release bump must update this line too.
+version = "0.4.10"
+description = "Offline verifier for Farna Control evidence packs - one dependency, one command"
+readme = "README.md"
+license = "BUSL-1.1"
+# The canonical verifier (shipped verbatim as farna_verifier/_verify.py) states it
+# requires Python 3.12 or newer. No upper bound is declared because the verifier
+# itself uses nothing newer than 3.12 syntax; the product's own <3.15 pin reflects
+# the platform's dependency tree, not this single-file tool.
+requires-python = ">=3.12"
+dependencies = [
+    "cryptography>=50.0.0",
+]
+
+[project.scripts]
+farna-verifier = "farna_verifier.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/farna_verifier"]
