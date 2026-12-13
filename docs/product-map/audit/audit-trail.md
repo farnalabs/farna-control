@@ -117,8 +117,9 @@ guarded against tampering at both the ORM and the database layer.
       (`{"event_ids": [...]}`) into full records
       <!-- behaviour: audit-trail-08 | tests: backend/tests/unit/api/test_audit.py::test_batch_detail_returns_events, backend/tests/unit/api/test_audit.py::test_batch_detail_empty_ids -->
 - [x] An audit export can be emitted as offline-verifiable evidence
-      (FAR-1697): `GET /api/v1/admin/audit/evidence-pack` (`audit_viewer` +
-      `audit.manage`) returns a self-contained pack - the audit events as
+      (FAR-1697): `GET /api/v1/admin/audit/evidence-pack` (`audit.manage` only;
+      Community tier - it does NOT require the `audit_viewer` entitlement) for
+      one run returns a self-contained pack - the run's audit events as
       `audit-events.ndjson`, a canonical manifest (organization id, exporter
       identity, `created_at`, run ids, per-file SHA-256 + size, and the
       re-derived chain summary
@@ -126,7 +127,8 @@ guarded against tampering at both the ORM and the database layer.
       an Ed25519 signature over the canonical manifest, and the PEM
       verification key as an artifact - while
       `GET /api/v1/admin/audit/verification-key` publishes the org's public
-      key + `key_id` fingerprint. A party holding ONLY the artifact + the
+      key + `key_id` fingerprint (also Community tier, `audit.manage` only). A
+      party holding ONLY the artifact + the
       pre-published key verifies authorship, re-derives every file digest and
       re-derives the embedded audit chain with no Farna Control service and no login
       (the `farna-control evidence verify` CLI); any tampered file, mutated event,
@@ -141,11 +143,15 @@ guarded against tampering at both the ORM and the database layer.
       `test_evidence_pack.py`, `test_audit_evidence_pack_route.py`)
       <!-- behaviour: audit-trail-09 | tests: backend/tests/unit/core/evidence_pack/test_evidence_pack.py, backend/tests/unit/api/test_audit_evidence_pack_route.py -->
 - [x] Recording is not license-gated: every tier appends to the hash-chained,
-      append-only trail. The READ surface (browse, verify, export, scan, evidence
-      pack and verification key) is admin-only and gated by the Team-tier
-      `audit_viewer` feature key plus `audit.manage` – 402 on an unlicensed
-      Community install, 403 for non-admin, 401 unauthenticated
-      (`test_audit_gating`, audit_export.feature)
+      append-only trail. The multi-run READ estate (browse/list, batch-detail,
+      export and scan) is admin-only and gated by the Team-tier `audit_viewer`
+      feature key plus `audit.manage` – 402 on an unlicensed Community install,
+      403 for non-admin, 401 unauthenticated. The chain integrity check
+      (`GET /api/v1/admin/audit/verify`) is FREE on every tier (FAR-2665): it is a
+      safety control, so anyone can prove the chain is intact, and it never returns
+      402. The single-run evidence pack and its verification key are run-level
+      truth and stay on the Community tier: `audit.manage` only, no `audit_viewer`
+      entitlement, no 402 (`test_audit_gating`, audit_export.feature)
       <!-- behaviour: audit-trail-10 | tests: backend/tests/bdd/features/admin/audit_export.feature -->
 - [x] Cross-domain product events are recorded: HITL output delivery, HITL
       claim expiry, org deletion cancellation, fernet key rotation, and run

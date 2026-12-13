@@ -181,6 +181,48 @@ Verification always uses the **caller-supplied, pre-published key**, never the
 one embedded in the artifact. If a pack's embedded key differs from the supplied
 key, verification fails - so a pack cannot be silently re-keyed.
 
+## Three routes to a pack
+
+There are three ways to obtain the same single-run pack, all keeping the same
+`audit.manage` gate (an org admin) and all on the Community tier. **None of them
+applies evidence redaction:** the pack is produced from the run's recorded
+events as-is. This is separate from the evidence dashboard's server-side
+field-redaction boundary.
+
+### From the run detail page (UI)
+
+On a run's detail page an admin sees two controls:
+
+- **Export evidence pack** downloads `pack.json` - the signed manifest, the
+  Ed25519 signature, the publishing public key and the bundled file bytes, the
+  same body the API returns.
+- **Download verification key** downloads `verification-key.pem` - the PEM
+  public key on its own, ready to pass to `farna-control evidence verify`.
+
+A failure never blanks the page: a missing signing key shows its own message
+(the export answers 503, the key download 404), and a run outside the
+organisation shows a run-not-found message (404).
+
+### From MCP
+
+The farna-control MCP server exposes the same two operations:
+
+- `export_evidence_pack(run_id)` returns the pack object (mirrors
+  `GET /api/v1/admin/audit/evidence-pack`). Write the returned JSON to
+  `pack.json`.
+- `get_verification_key()` returns `{algorithm, public_key_pem, key_id}`
+  (mirrors `GET /api/v1/admin/audit/verification-key`). Write
+  `public_key_pem` to `verification-key.pem`.
+
+Both require `audit.manage`. They are the run-level export only; the multi-run
+estate tools stay behind the `audit_evidence` entitlement.
+
+### From the API
+
+The curl route in [Step 1](#step-1---export-one-runs-pack-network-available)
+below fetches the same pack, and [Step 2](#step-2---publish-the-verification-key-network-available)
+fetches the same key.
+
 ## Verifying a pack offline
 
 Given the pack and the public key, verification needs nothing else. The CLI is
