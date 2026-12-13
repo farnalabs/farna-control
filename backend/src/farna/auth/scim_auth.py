@@ -6,8 +6,8 @@ there is deliberately no runtime-config override, because an in-memory override
 would be lost on restart and the boot-time (possibly leaked) value would
 return — rotation is the environment plus a restart. The value read here has
 already cleared the minimum strength bar in the boot guard
-(``farna.settings.validate_scim_boot_config``, called at import of
-``farna.api.main`` before the application is constructed), so an enabled
+(``farna.settings.validate_scim_boot_config``, called from the
+``farna.api.main`` lifespan before the application serves requests), so an enabled
 surface never serves a weak token.
 SCIM operates on the organisation named explicitly by
 FARNA_CONTROL_SCIM_DEFAULT_ORG_ID and on no other: when SCIM is enabled without

@@ -673,7 +673,14 @@ class _ScimFailureTracker:
         self._global_failures: list[float] = []
 
     async def check(self, key: str) -> tuple[bool, int]:  # NOSONAR S7503 - async interface seam
-        """Return ``(allowed, retry_after)`` for *key* without recording anything."""
+        """Return ``(allowed, retry_after)`` for *key*.
+
+        Reads the current combination of failures and lockout state. When the
+        failure window is already at the threshold this method DOES record state
+        before refusing: it takes one more strike (escalating the backoff) and
+        arms the lockout, then returns ``(False, backoff)``. Every other path
+        records nothing.
+        """
         now = self._clock()
         locked_until = self._lockouts.get(key)
         if locked_until is not None:

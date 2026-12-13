@@ -1,4 +1,4 @@
-"""Read-only database access for the upgrade preflight.
+"""Read-only database access for the upgrade preflight (FAR-3138).
 
 The preflight never migrates and never writes. It reads the database's recorded
 schema revision from ``alembic_version`` and, where present, a stored running

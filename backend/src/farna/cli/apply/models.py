@@ -1207,7 +1207,7 @@ class TriggerEntity(BaseModel):
 # mirrored LOCALLY and pinned byte-identical to the canonical set in
 # ``farna.core.secret_patterns`` by tests/unit/cli/test_apply_models.py — the
 # drift alarm. The classifier below delegates to that canonical helper, so the
-# exact credential-field tier and the substring tier cannot drift;
+# exact credential-field tier (FAR-3207) and the substring tier cannot drift;
 # this frozen set stays local only to keep the alarm's byte-identical pin.
 _SENSITIVE_KEY_PATTERNS: frozenset[str] = frozenset(
     {

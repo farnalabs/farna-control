@@ -1,4 +1,4 @@
-"""Expand-only migration gate: shipped classifier core.
+"""Expand-only migration gate: shipped classifier core (FAR-3138).
 
 One implementation of the permit/forbid rules, the operation capture, the
 upgrade-stop classification and the git release-pair resolution. The

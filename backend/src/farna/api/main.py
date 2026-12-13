@@ -909,6 +909,13 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # the validator raises and the process exits before accepting requests.
     settings = get_settings()
 
+    # FAR-3233: an enabled SCIM surface refuses a weak shared bearer at startup —
+    # a loud failure before the app serves requests, not a silently guessable
+    # credential. Validated in the lifespan (not at module level) so importing
+    # the module can never raise; no-op while SCIM is disabled (the token is
+    # then dormant).
+    validate_scim_boot_config(settings)
+
     # FAR-1771: event-loop stall attribution on THIS process's loop (the
     # readiness probe that logs "event-loop stall detected" runs here).
     # Opt-in via FARNA_CONTROL_SLOW_CALLBACK_WARN_MS; unset/0 is a pure no-op.
@@ -1340,10 +1347,6 @@ app = FastAPI(
 )
 
 _settings = get_settings()
-# FAR-3233: an enabled SCIM surface refuses a weak shared bearer at startup —
-# a loud failure before the app is constructed, not a silently guessable
-# credential. No-op while SCIM is disabled (the token is then dormant).
-validate_scim_boot_config(_settings)
 _cors_origins = [o.strip() for o in _settings.cors_origins.split(",") if o.strip()]
 app.add_middleware(
     CorsLoggingMiddleware,  # type: ignore[arg-type]

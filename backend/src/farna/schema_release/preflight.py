@@ -1,4 +1,4 @@
-"""Read-only upgrade preflight report.
+"""Read-only upgrade preflight report (FAR-3138).
 
 This is the pure core of ``farna-control upgrade preflight``: given the database's
 recorded revision, this release's version, the migrations that would run, and
@@ -6,7 +6,7 @@ what backup exists on disk, it produces a stable report and an exit code. It has
 no database, filesystem or Alembic dependency itself - the CLI wires those in - so
 it is straightforward to test against the real release-stop record.
 
-The design: the preflight ships in the TARGET release and is run from
+The design (FAR-3138): the preflight ships in the TARGET release and is run from
 that release against the OLD database, before the new release starts. That is
 the only ordering in which the target's migration files are on disk. It is
 read-only: it never migrates and never writes.

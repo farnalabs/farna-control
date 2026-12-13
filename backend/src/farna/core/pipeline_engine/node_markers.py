@@ -1,8 +1,8 @@
-"""Delivery-sentinel / raw-output-marker / idempotency-gate-read cluster.
+"""Delivery-sentinel / raw-output-marker / idempotency-gate-read cluster (FAR-3163).
 
 Extracted verbatim from :mod:`node_runner` (slice 4). The functions here build,
-persist and read the ``run_node_outputs`` raw-output retention markers,
-derive the delivery-done sentinel and read the fenced marker gate
+persist and read the ``run_node_outputs`` raw-output retention markers (FAR-188),
+derive the delivery-done sentinel (FAR-228) and read the fenced marker gate
 (guard A).
 
 Dependency direction: this module imports shared internals from
@@ -32,8 +32,8 @@ from farna.core.pipeline_engine.node_runner_common import (
 )
 from farna.db.rls import set_rls_execution_context, set_rls_org
 
-# GitHub PR URL in raw sandbox output: the FIRST match becomes the
-# marker's canonical ``pr_url``. Case-SENSITIVE on purpose — the
+# GitHub PR URL in raw sandbox output (FAR-188): the FIRST match becomes the
+# marker's canonical ``pr_url``. Case-SENSITIVE on purpose (FAR-1402) — the
 # flag-relevant literals (https/github/pull) are always lowercase in gh's own
 # echo, while a case-variant agent-prose mention must not win the first match
 # and be persisted as THE delivery URL. The FAR-1274 detector sweep in
@@ -48,7 +48,7 @@ def _extract_pr_url(raw_text: str) -> str:
 
     FAR-188: when ``output.json`` fails to parse, the run record retains the RAW
     content so a ``pr_url`` the agent created inside the sandbox is never lost.
-    Classification reads the marker directly instead of re-parsing.
+    Classification (FAR-189) reads the marker directly instead of re-parsing.
     """
     if not raw_text:
         return ""
@@ -81,7 +81,7 @@ def _compile_delivery_sentinel_pattern(sentinel: str | None) -> _re.Pattern[str]
 
 
 def _source_contains_delivery_sentinel(text: Any, sentinel: str | None) -> bool:
-    """True when *text* contains *sentinel* as a FULL LINE.
+    """True when *text* contains *sentinel* as a FULL LINE (FAR-228).
 
     Full-line match only — ``re.search(r'^<sentinel>\r?$', text, re.M)``. A
     mid-line occurrence (e.g. the sentinel embedded inside a JSON summary or a
@@ -96,8 +96,8 @@ def _source_contains_delivery_sentinel(text: Any, sentinel: str | None) -> bool:
 
 def _marker_delivery_done_for_node(markers: Any, run_id: Any, node_id: str) -> bool:
     """True when any raw-output marker for ``(run_id, node_id)`` carries
-    ``delivery_done is True`` — shared by guard A in the node body and
-    guard B in the executor.
+    ``delivery_done is True`` (FAR-228 — shared by guard A in the node body and
+    guard B in the executor).
 
     The attempt_key is ``run:{run_id}:node:{node_id}:{claim_count}``. Matching
     uses the delimited fragments ``run:{run_id}:`` (the key PREFIX) and
@@ -150,7 +150,7 @@ async def _retain_raw_output_marker(
     session_factory: Callable[..., Any] | None,
     request: _RawOutputMarkerRequest,
 ) -> None:
-    """Single builder + persist for a raw-output retention marker.
+    """Single builder + persist for a raw-output retention marker (FAR-188).
 
     Both failure branches (no-parseable output.json and stall/timeout) funnel
     through this ONE helper so the marker shape cannot drift between them.
@@ -178,7 +178,7 @@ async def _retain_raw_output_marker(
     retry marker without the sentinel never unsets an existing
     ``delivery_done``.
 
-    ``index`` / ``payload`` are threaded through to the persisted
+    ``index`` / ``payload`` (FAR-438) are threaded through to the persisted
     marker's ``idempotency_key`` derivation so a fan-out cardinality position
     and a content-version payload are folded into the key — the SAME arguments
     the executor's suppression read passes, so both sides compute the identical
@@ -316,7 +316,7 @@ async def _persist_raw_output_marker(
     return True
 
 
-# B2c: a marker-savepoint transaction-aborting failure loses the
+# B2c (FAR-583): a marker-savepoint transaction-aborting failure loses the
 # persist for the attempt and is claimed loudly as
 # sandbox_agent.raw_output_marker_persist_uncommitted - there is no legacy
 # fallback leg any more (B2c readers are new-table-only; the columns died
@@ -366,8 +366,7 @@ async def _write_raw_output_marker(
             # the whole session body in ``asyncio.wait_for(...,
             # _RAW_OUTPUT_MARKER_PERSIST_TIMEOUT)`` (5 s), so a contended run
             # row can stall this persist for at most 5 s — never silently past
-            # the Fly HAProxy 30-minute session window (a delivery-sentinel
-            # review item). A
+            # the Fly HAProxy 30-minute session window (FAR-1524 O11). A
             # server-side ``SET LOCAL lock_timeout`` was deliberately NOT
             # added: ``mutation_row_lock_timeout_ms`` (5000 ms) EQUALS that
             # client bound and its timer starts later (after pool checkout and
@@ -388,7 +387,7 @@ async def _write_raw_output_marker(
                     },
                 )
                 return
-            # B2c: the writers no longer touch the runs blob
+            # B2c (FAR-583): the writers no longer touch the runs blob
             # columns (dropped by migration 0215) - the markers
             # merge reads the CURRENT new-table state
             # (the run row is still locked FOR UPDATE, so the read-merge-write
@@ -472,13 +471,13 @@ def _stamp_marker_idempotency_key(
     payload: str | bytes | None,
     promote_newest_key: bool,
 ) -> None:
-    """Stamp the derived per-node idempotency key onto *marker*.
+    """Stamp the derived per-node idempotency key onto *marker* (FAR-438).
 
     Fail-open: a missing persisted ``run_ref`` stamps nothing, and a malformed
     ref is swallowed. Monotone: ``setdefault`` never downgrades an applied key.
     The CONNECTOR path (``promote_newest_key``) promotes the newest derived
     key so a content-edit re-run's latest delivery is independently
-    suppressible while a superseded content-version is not.
+    suppressible while a superseded content-version is not (FAR-458).
     """
     if not run_ref:
         return
@@ -520,7 +519,7 @@ def _merge_existing_raw_output_marker(marker: dict[str, Any], existing: Any, *, 
     (pr_url is preserved as-is so a retry's empty pr_url never wipes
     attempt-1's evidence).
 
-    ``promote_newest_key`` (connector path) inverts the
+    ``promote_newest_key`` (FAR-458 connector path) inverts the
     ``idempotency_key`` handling: instead of pinning the marker to the first /
     existing derived key, the NEWEST delivered content-version's key wins. This
     is what lets a content-edit re-run promote a fresh key (so the edited
@@ -528,7 +527,7 @@ def _merge_existing_raw_output_marker(marker: dict[str, Any], existing: Any, *, 
     superseded content-version's key (which would re-fire the edited payload as
     an un-deduped double-submit).
 
-    ``preserve_delivery_done`` — ``False`` for the connector INTENT
+    ``preserve_delivery_done`` (FAR-531) — ``False`` for the connector INTENT
     and definite-NO-DELIVERY writes: those markers describe a write that has
     NOT (yet) been confirmed delivered, so inherited delivery evidence from a
     SUPERSEDED key's marker must not bleed in. Without this, an intent marker
@@ -540,7 +539,7 @@ def _merge_existing_raw_output_marker(marker: dict[str, Any], existing: Any, *, 
     (it only fires after a genuine delivery, where the new marker already
     carries ``delivery_done: True`` itself).
 
-    QA Fix 2: the drop is keyed on IDENTITY — delivery evidence is
+    QA Fix 2 (FAR-531): the drop is keyed on IDENTITY — delivery evidence is
     dropped ONLY when the incoming marker carries a DIFFERENT derived key than
     the existing marker (the superseded content-version case above). When the
     keys MATCH, ``delivery_done`` is still OR'd even under
@@ -581,14 +580,14 @@ def _idempotency_gate_skipped_envelope(node_id: str, *, gate_tag: str = "email_s
     what suppresses agent_signal re-firing (NEVER ``status == "skipped"`` —
     template-error skips fire today).
 
-    ``gate_tag`` is the driver-readable reason recorded under
+    ``gate_tag`` (FAR-458) is the driver-readable reason recorded under
     ``idempotency_gate`` — the sandbox path defaults to ``"email_sent"`` (the
     FAR-228 delivery sentinel); a connector node that suppressed a duplicate
     write passes ``"connector_write_suppressed"`` so observability shows the
     real cause rather than a misleading email tag. Any non-empty tag works:
     ``_node_output_has_idempotency_gate`` only checks truthiness.
 
-    ``delivered`` (AC4 — envelope honesty): ``True`` only when the
+    ``delivered`` (FAR-531 AC4 — envelope honesty): ``True`` only when the
     suppression reason is a CONFIRMED prior delivery (the sandbox sentinel and
     the ``connector_write_suppressed`` dedup tag). The fail-closed AMBIGUOUS
     suppression (``"connector_write_fail_closed"``) suppressed a write whose
@@ -658,7 +657,7 @@ async def _read_run_raw_output_markers_for_gate(
         async with session_factory() as session, session.begin():
             await set_rls_org(session, org_uuid)
             await set_rls_execution_context(session)
-            # Storage re-point: ONE fenced statement — the
+            # Storage re-point (FAR-583 qa M4/M5): ONE fenced statement — the
             # run-row predicate SELECT above is gone; the fence lives inside
             # the repo reader.
             return await read_run_markers_fenced(

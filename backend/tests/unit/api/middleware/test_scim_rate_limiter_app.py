@@ -11,11 +11,12 @@ These tests close both gaps:
 * the real ``farna.api.main.app`` carries ``ScimRateLimitMiddleware``;
 * a real ``/scim/v2/Users`` request driven through the real app reaches a 429
   once the failed-auth lockout trips;
-* a weak configured token makes importing the real app fail, while a strong
-  token imports cleanly (the control).
+* importing the real app is always safe, but starting it with a weak configured
+  token fails in the lifespan, while a strong token starts cleanly (the control).
 
-The app reads its settings at import, so the real-app request and boot-guard
-tests run in a clean interpreter. The registration check runs in-process.
+The boot guard runs in the app lifespan (not at import, so importing the module
+can never raise), so the boot-guard tests import the app and then drive its
+startup in a clean interpreter. The registration check runs in-process.
 """
 
 from __future__ import annotations
@@ -47,7 +48,7 @@ from farna.api.middleware.rate_limiter import ScimRateLimitMiddleware
 destination = sys.argv[1]
 registered = any(entry.cls is ScimRateLimitMiddleware for entry in app.user_middleware)
 # No ``with`` block: the request path does not need the startup lifespan, and
-# the boot guard already ran at import.
+# the shared request ceiling / failed-auth lockout both live in middleware.
 client = TestClient(app)
 statuses = [client.get("/scim/v2/Users", headers={"Authorization": "Bearer definitely-wrong"}).status_code for _ in range(3)]
 with open(destination, "w", encoding="utf-8") as handle:
@@ -57,6 +58,23 @@ with open(destination, "w", encoding="utf-8") as handle:
 _IMPORT_SCRIPT = """
 import farna.api.main  # noqa: F401
 print("IMPORTED_OK")
+"""
+
+#: Importing the app is always safe; driving the lifespan is what the boot guard
+#: gates. The weak-token case must fail HERE, not at import.
+_STARTUP_SCRIPT = """
+import asyncio
+
+from farna.api.main import app
+
+
+async def _start() -> None:
+    async with app.router.lifespan_context(app):
+        pass
+
+
+asyncio.run(_start())
+print("STARTED_OK")
 """
 
 
@@ -115,12 +133,16 @@ def test_real_scim_request_reaches_a_429_once_the_lockout_trips() -> None:
     assert dumped["statuses"] == [401, 401, 429]
 
 
-def test_a_weak_configured_token_makes_the_real_app_import_fail() -> None:
-    """An enabled SCIM surface behind a weak bearer refuses to boot (control below)."""
-    completed = _run(_IMPORT_SCRIPT, None, scim_token="z" * 40)
-    assert completed.returncode != 0
-    assert "SCIM boot config assertion FAILED" in completed.stderr
-    assert "too weak" in completed.stderr
+def test_a_weak_configured_token_fails_app_startup_not_import() -> None:
+    """Importing is safe; an enabled SCIM surface behind a weak bearer refuses to start."""
+    imported = _run(_IMPORT_SCRIPT, None, scim_token="z" * 40)
+    assert imported.returncode == 0, f"importing the real app must never raise:\nstderr:\n{imported.stderr}"
+    assert "IMPORTED_OK" in imported.stdout
+
+    started = _run(_STARTUP_SCRIPT, None, scim_token="z" * 40)
+    assert started.returncode != 0
+    assert "SCIM boot config assertion FAILED" in started.stderr
+    assert "too weak" in started.stderr
 
 
 def test_a_strong_configured_token_imports_the_real_app() -> None:

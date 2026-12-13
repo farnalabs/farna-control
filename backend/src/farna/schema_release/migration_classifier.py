@@ -1,4 +1,4 @@
-"""Reuse the shipped migration-gate core to label migrations.
+"""Reuse the shipped migration-gate core to label migrations (FAR-3138).
 
 The upgrade preflight must say, for every migration a release would run, whether
 it is additive or non-additive, and why. It does not re-implement that judgement

@@ -87,7 +87,7 @@ if TYPE_CHECKING:
 MANIFEST_NAME = "RELEASE_MANIFEST.json"
 SIGNATURE_SUFFIX = ".sig"
 SIGNATURE_NAME = "RELEASE_MANIFEST.json.sig"
-# Schema v2 adds the upgrade-facing fields (latest_version, channel,
+# Schema v2 (FAR-3137) adds the upgrade-facing fields (latest_version, channel,
 # minimum_upgrade_from, release_date, notes_url, advisories) on top of the v1
 # artifact manifest. This is the version newly built manifests carry; the parser
 # still accepts ``LEGACY_MANIFEST_SCHEMA_VERSION`` (v1) so an N-1 published

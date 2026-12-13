@@ -478,8 +478,8 @@ def _evidence_pack_http_error_payload(exc: StarletteHTTPException) -> dict[str, 
     """Render the evidence-pack route's refusal as the MCP tool-error envelope.
 
     The REST handler raises ``HTTPException`` for every knowable failure; the
-    MCP caller branches on a specific ``error`` code, never a raw 500 and never
-    a generic code where one is knowable.
+    MCP caller branches on a specific ``error`` code (FAR-3213), never a raw
+    500 and never a generic code where one is knowable.
     """
     detail = exc.detail
     if exc.status_code == 503:

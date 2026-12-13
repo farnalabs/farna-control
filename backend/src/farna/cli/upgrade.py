@@ -1,4 +1,4 @@
-"""``farna-control upgrade preflight`` - report an upgrade before committing.
+"""``farna-control upgrade preflight`` - report an upgrade before committing (FAR-3138).
 
 This module owns only the ``preflight`` subcommand; the ``upgrade`` group itself
 lives in :mod:`farna.cli.main` (it also carries the native bundle upgrade). It is

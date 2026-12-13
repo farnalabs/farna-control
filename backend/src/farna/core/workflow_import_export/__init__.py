@@ -1666,7 +1666,7 @@ async def _materialize_pipeline_and_edges(
     # pre-existing Agent is evaluated against that live row — which is exactly
     # what the run snapshot materialises. The helper is the SHARED
     # ``validate_sandbox_command_overlay`` (never a copy of the rule); this is
-    # deliberately not the full ``validate_definition``.
+    # deliberately not the full ``validate_definition`` (FAR-688).
     #
     # Behaviour when the source Agent rows changed since export: REFUSE with
     # the shared clear message rather than reconcile. Rewriting a shared,

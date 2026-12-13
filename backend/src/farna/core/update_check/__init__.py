@@ -1,4 +1,4 @@
-"""Opt-in version-notification update check."""
+"""Opt-in version-notification update check (FAR-3137)."""
 
 from farna.core.update_check.models import (
     AdvisoryView,
