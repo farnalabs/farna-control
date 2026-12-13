@@ -28,6 +28,43 @@ and this project adheres to
      file did not exist before then, and no historical entries are
      backfilled. -->
 
+## [0.4.10] — 2026-12-13
+
+### Features
+- [#4238](https://github.com/farnalabs/farna-control/pull/4238) — feat(FAR-3213): export a run's evidence pack from run detail and MCP
+- [#4239](https://github.com/farnalabs/farna-control/pull/4239) — feat(FAR-3215): pre-signing redaction for the signed single-run evidence pack
+- [#4231](https://github.com/farnalabs/farna-control/pull/4231) — feat(FAR-3214): standalone evidence pack verifier and install docs
+- [#4230](https://github.com/farnalabs/farna-control/pull/4230) — feat(FAR-3122): Windows Job Object supervision, console handler and orphan-free teardown
+- [#4225](https://github.com/farnalabs/farna-control/pull/4225) — feat(FAR-3138): read-only upgrade preflight command
+- [#4222](https://github.com/farnalabs/farna-control/pull/4222) — feat(FAR-3137) [partial]: signed-manifest update check with opt-in egress and admin contract
+- [#4210](https://github.com/farnalabs/farna-control/pull/4210) — feat(FAR-2346) [partial]: implement the Windows data-dir lock and PostgreSQL initdb bootstrap
+
+### Fixes
+- [#4237](https://github.com/farnalabs/farna-control/pull/4237) — fix(FAR-2556): stage the full PostgreSQL tree and Redis into the Windows bundle with a resolver contract gate
+- [#4233](https://github.com/farnalabs/farna-control/pull/4233) — fix(FAR-3208): honour the earned autonomy level at publish review
+- [#4232](https://github.com/farnalabs/farna-control/pull/4232) — fix(FAR-3207): classify every credential field the registry declares
+- [#4221](https://github.com/farnalabs/farna-control/pull/4221) — fix(FAR-3190): re-drive missing HITL expiry evidence
+- [#4219](https://github.com/farnalabs/farna-control/pull/4219) — fix(FAR-3193): run the sandbox overlay in template apply, library install and workflow import
+- [#4207](https://github.com/farnalabs/farna-control/pull/4207) — fix(FAR-3180): close MCP write parity for overlaid agent commands
+- [#4206](https://github.com/farnalabs/farna-control/pull/4206) — fix(FAR-3149): nudge dispatch reconcile on takeover and bound run takeover latency
+- [#4220](https://github.com/farnalabs/farna-control/pull/4220) — feat(FAR-3123): enforce owner-only DACLs for secrets, config, evidence key and redis config on Windows
+- [#4205](https://github.com/farnalabs/farna-control/pull/4205) — fix(FAR-3162): make HITL expiry evidence idempotent
+- [#4197](https://github.com/farnalabs/farna-control/pull/4197) — fix(FAR-3176): gate MCP team-boundary gaps (eval create/list, integration status)
+- [#4196](https://github.com/farnalabs/farna-control/pull/4196) — fix(e2e): keep HITL section mounted during a decision so the FAR-631 toast survives a poll
+- [#4195](https://github.com/farnalabs/farna-control/pull/4195) — feat(FAR-3121): convert the Windows install to per-user (lowest, localappdata)
+- [#4193](https://github.com/farnalabs/farna-control/pull/4193) — fix(FAR-3179): run the old upgrade helper inside its own bundle environment
+- [#4183](https://github.com/farnalabs/farna-control/pull/4183) — fix(FAR-3161): keep the newest decisions when the evidence pack is truncated
+- [#4182](https://github.com/farnalabs/farna-control/pull/4182) — fix(FAR-3120): stage python3.dll and the VC runtime into runtime/bin and gate the Windows bundle on real imports
+- [#4177](https://github.com/farnalabs/farna-control/pull/4177) — fix(FAR-3166): let the bundled Compose proxy resolve the first-run client
+- [#4163](https://github.com/farnalabs/farna-control/pull/4163) — feat(FAR-3134) [partial]: live run-event WebSocket stream with REST fallback (frontend)
+- [#4167](https://github.com/farnalabs/farna-control/pull/4167) — fix(FAR-3152): record HITL gate decisions in the run's signed evidence pack
+- [#4166](https://github.com/farnalabs/farna-control/pull/4166) — fix(FAR-3146): evidence verify states the outcome and maps distinct exit codes
+- [#4165](https://github.com/farnalabs/farna-control/pull/4165) — fix(FAR-3144): reject MCP graph writes the run snapshot would fail
+- [#4159](https://github.com/farnalabs/farna-control/pull/4159) — fix(FAR-3142): restore the ORM tenant filter UPDATE/DELETE arm
+- [#4157](https://github.com/farnalabs/farna-control/pull/4157) — feat(FAR-3134) [partial]: durable run-event replay across processes and instances
+
+_Plus 58 internal changes and fixes._
+
 ## [0.4.9] — 2026-12-11
 
 ### Breaking Changes
