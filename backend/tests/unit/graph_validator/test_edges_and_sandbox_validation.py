@@ -330,6 +330,215 @@ async def test_load_bound_sandbox_agent_commands_skips_the_query_without_bound_s
     session.execute.assert_not_awaited()
 
 
+def test_bound_agent_label_prefers_the_name_and_falls_back_to_the_id():
+    """FAR-3203: an Agent is named by its non-empty name, else by its id —
+    never an invented label."""
+    from types import SimpleNamespace
+
+    from farna.core.graph_validator import _bound_agent_label
+
+    agent_id = uuid.uuid4()
+    assert _bound_agent_label(SimpleNamespace(id=agent_id, name="Script Agent")) == "Script Agent"
+    assert _bound_agent_label(SimpleNamespace(id=agent_id, name="   ")) == str(agent_id)
+    assert _bound_agent_label(SimpleNamespace(id=agent_id, name=None)) == str(agent_id)
+    assert _bound_agent_label(SimpleNamespace(id=agent_id)) == str(agent_id)
+    assert _bound_agent_label(SimpleNamespace(id=agent_id, name=123)) == str(agent_id)
+
+
+async def test_load_bound_sandbox_agent_commands_carries_agent_labels():
+    """FAR-3203: the loader keeps the ``{id: commands}`` shape every caller
+    reads, and additionally carries each Agent's label for the refusal."""
+    from types import SimpleNamespace
+
+    from farna.core.graph_validator import _load_bound_sandbox_agent_commands
+    from tests.unit.graph_validator._helpers import session_returning
+
+    commanded, cleared, none_commands = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    rows = [
+        SimpleNamespace(id=commanded, agent_commands=["opencode run"], name="Agent A"),
+        SimpleNamespace(id=cleared, agent_commands=[], name=""),
+        SimpleNamespace(id=none_commands, agent_commands=None, name="No Commands"),
+    ]
+    graph = {
+        "nodes": [
+            {"id": "a", "node_type": "sandbox_agent", "agent_id": str(commanded)},
+            {"id": "b", "node_type": "sandbox_agent", "agent_id": str(cleared)},
+            {"id": "c", "node_type": "sandbox_agent", "agent_id": str(none_commands)},
+        ],
+        "edges": [],
+    }
+
+    loaded = await _load_bound_sandbox_agent_commands(graph, session_returning(rows))
+
+    assert loaded == {commanded: ["opencode run"], cleared: []}
+    assert loaded.labels == {commanded: "Agent A", cleared: str(cleared), none_commands: "No Commands"}
+
+
+def test_overlay_tags_the_supplying_agent_only_when_it_supplied_the_commands():
+    """FAR-3203: the overlaid node carries the Agent label ONLY when the node
+    did not declare its own ``agent_commands``; a replaced declaration is not a
+    supply, and a plain map or the REST opt-out carries no label at all."""
+    from farna.core.graph_validator import (
+        _OVERLAY_AGENT_LABEL_KEY,
+        _BoundAgentCommands,
+        _overlay_bound_agent_commands,
+    )
+
+    agent_id = uuid.uuid4()
+    commands = _BoundAgentCommands({agent_id: ["opencode run"]}, {agent_id: "Agent A"})
+    bare = {"id": "n", "node_type": "sandbox_agent", "agent_id": str(agent_id), "script_command": "bash run.sh"}
+
+    node = _overlay_bound_agent_commands(bare, commands)
+    assert node["agent_commands"] == ["opencode run"]
+    assert node[_OVERLAY_AGENT_LABEL_KEY] == "Agent A"
+
+    own = {**bare, "agent_commands": ["own cmd"]}
+    replaced = _overlay_bound_agent_commands(own, commands)
+    assert replaced["agent_commands"] == ["opencode run"]
+    assert _OVERLAY_AGENT_LABEL_KEY not in replaced
+
+    plain_map = {agent_id: ["opencode run"]}
+    untagged = _overlay_bound_agent_commands(bare, plain_map)
+    assert untagged["agent_commands"] == ["opencode run"]
+    assert _OVERLAY_AGENT_LABEL_KEY not in untagged
+
+    # A labelled map that lacks this Agent's label still falls back to the id,
+    # never to None / the string "None".
+    no_label_map = _BoundAgentCommands({agent_id: ["opencode run"]}, {uuid.uuid4(): "Another Agent"})
+    fallback = _overlay_bound_agent_commands(bare, no_label_map)
+    assert fallback[_OVERLAY_AGENT_LABEL_KEY] == str(agent_id)
+
+    unbound = {"id": "n", "node_type": "sandbox_agent", "agent_id": str(uuid.uuid4())}
+    assert _overlay_bound_agent_commands(unbound, commands) is unbound
+    assert _overlay_bound_agent_commands(bare, {}) is bare
+
+
+async def test_sandbox_command_overlay_names_the_agent_that_supplied_the_conflict():
+    """FAR-3203: the install/import refusal names the bound Agent whose
+    ``agent_commands`` the overlay injected — the author's node carried only
+    ``script_command``, so the conflict is invisible in their input. Only the
+    writers that opt in (``name_bound_agent=True``) name the Agent."""
+    from types import SimpleNamespace
+
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+    from tests.unit.graph_validator._helpers import session_returning
+
+    agent_id = uuid.uuid4()
+    row = SimpleNamespace(id=agent_id, agent_commands=["opencode run"], name="Script Agent")
+    node = _sandbox_node(agent_id=str(agent_id), mode="script", script_command="bash run.sh")
+    node.pop("agent_commands")
+
+    result = await validate_sandbox_command_overlay({"nodes": [node], "edges": []}, session_returning([row]), name_bound_agent=True)
+
+    message = next(i.message for i in result.issues if i.code == "SANDBOX_MISSING_COMMAND")
+    assert "has BOTH agent_commands and script_command" in message
+    assert "supplied by Agent 'Script Agent'" in message
+
+
+async def test_sandbox_command_overlay_default_keeps_the_base_message_for_an_overlaid_conflict():
+    """FAR-3203/FAR-3144: the default (``name_bound_agent=False``) keeps the
+    base refusal byte-for-byte — the extended callers (REST save, MCP full-graph
+    write, connector bind) pin that the MCP refusal is the SAME message REST's
+    save validation produces. The conflict is still detected; only the naming
+    clause is withheld."""
+    from types import SimpleNamespace
+
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+    from farna.core.pipeline_engine.sandbox_mode import _validate_sandbox_mode_config
+    from tests.unit.graph_validator._helpers import session_returning
+
+    agent_id = uuid.uuid4()
+    row = SimpleNamespace(id=agent_id, agent_commands=["opencode run"], name="Script Agent")
+    node = _sandbox_node(agent_id=str(agent_id), mode="script", script_command="bash run.sh")
+    node.pop("agent_commands")
+
+    result = await validate_sandbox_command_overlay({"nodes": [node], "edges": []}, session_returning([row]))
+
+    message = next(i.message for i in result.issues if i.code == "SANDBOX_MISSING_COMMAND")
+    with pytest.raises(ValueError, match="mutually exclusive") as exc_info:
+        _validate_sandbox_mode_config({**node, "agent_commands": ["opencode run"]})
+    assert message == str(exc_info.value)
+    assert "supplied by Agent" not in message
+
+
+async def test_sandbox_command_overlay_falls_back_to_the_agent_id_when_unnamed():
+    """FAR-3203: an unnamed Agent is identified by its id, not a placeholder."""
+    from types import SimpleNamespace
+
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+    from tests.unit.graph_validator._helpers import session_returning
+
+    agent_id = uuid.uuid4()
+    row = SimpleNamespace(id=agent_id, agent_commands=["opencode run"], name="")
+    node = _sandbox_node(agent_id=str(agent_id), mode="script", script_command="bash run.sh")
+    node.pop("agent_commands")
+
+    result = await validate_sandbox_command_overlay({"nodes": [node], "edges": []}, session_returning([row]), name_bound_agent=True)
+
+    message = next(i.message for i in result.issues if i.code == "SANDBOX_MISSING_COMMAND")
+    assert f"supplied by Agent '{agent_id}'" in message
+
+
+async def test_sandbox_command_overlay_does_not_name_an_agent_for_a_node_own_conflict():
+    """FAR-3203: when the node itself declares ``agent_commands``, the conflict
+    is visible in the author's input, so no Agent is blamed as the supplier."""
+    from types import SimpleNamespace
+
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+    from tests.unit.graph_validator._helpers import session_returning
+
+    agent_id = uuid.uuid4()
+    row = SimpleNamespace(id=agent_id, agent_commands=["opencode run"], name="Script Agent")
+    node = _sandbox_node(agent_id=str(agent_id), mode="script", script_command="bash run.sh")
+
+    result = await validate_sandbox_command_overlay({"nodes": [node], "edges": []}, session_returning([row]), name_bound_agent=True)
+
+    message = next(i.message for i in result.issues if i.code == "SANDBOX_MISSING_COMMAND")
+    assert "has BOTH agent_commands and script_command" in message
+    assert "supplied by Agent" not in message
+
+
+async def test_sandbox_command_overlay_does_not_name_the_agent_on_an_unrelated_error():
+    """FAR-3203: the Agent clause is reserved for the both-commands conflict —
+    a script node missing ``script_command`` must not gain a misleading name."""
+    from types import SimpleNamespace
+
+    from farna.core.graph_validator import validate_sandbox_command_overlay
+    from tests.unit.graph_validator._helpers import session_returning
+
+    agent_id = uuid.uuid4()
+    row = SimpleNamespace(id=agent_id, agent_commands=["opencode run"], name="Script Agent")
+    node = _sandbox_node(agent_id=str(agent_id), mode="script")
+    node.pop("agent_commands")
+
+    result = await validate_sandbox_command_overlay({"nodes": [node], "edges": []}, session_returning([row]))
+
+    message = next(i.message for i in result.issues if i.code == "SANDBOX_MISSING_COMMAND")
+    assert "requires a non-empty 'script_command'" in message
+    assert "supplied by Agent" not in message
+
+
+def test_sandbox_rest_save_message_is_unchanged_for_an_overlaid_conflict():
+    """FAR-3203: the REST save path (``_check_sandbox_agent_config``) keeps the
+    original base message byte-for-byte — it opts out of the supplying-Agent
+    label even though the real loader attaches one."""
+    from farna.core.graph_validator import _BoundAgentCommands
+
+    agent_id = uuid.uuid4()
+    node = _sandbox_node(agent_id=str(agent_id), mode="script", script_command="bash run.sh")
+    node.pop("agent_commands")
+    result = ValidationResult()
+
+    GraphValidator._check_sandbox_agent_config(
+        {"nodes": [node], "edges": []},
+        result,
+        bound_agent_commands=_BoundAgentCommands({agent_id: ["opencode run"]}, {agent_id: "Script Agent"}),
+    )
+
+    message = next(i.message for i in result.issues if i.code == "SANDBOX_MISSING_COMMAND")
+    assert message == (f"sandbox_agent node '{node['id']}' has BOTH agent_commands and script_command — the two modes are mutually exclusive")
+
+
 def test_sandbox_llm_mode_own_commands_overlaid_with_empty_agent_list_errors():
     """FAR-3144: an llm-mode node declaring its own commands, bound to an Agent
     whose commands were cleared to ``[]``, is rejected on SAVE. The snapshot
