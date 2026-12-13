@@ -262,7 +262,7 @@ describe('PipelineListView create action (FAR-3223)', () => {
 
   const conflict = () => ({
     data: undefined,
-    error: { status: 409, title: 'Conflict', detail: 'Pipeline name already exists', type: 'urn:problem:modulo:conflict' },
+    error: { status: 409, title: 'Conflict', detail: 'Pipeline name already exists' },
     response: new Response(null, { status: 409 }),
   })
 
@@ -270,7 +270,7 @@ describe('PipelineListView create action (FAR-3223)', () => {
   // then recognised from the problem detail's status alone.
   const conflictWithoutResponse = () => ({
     data: undefined,
-    error: { status: 409, title: 'Conflict', detail: 'Pipeline name already exists', type: 'urn:problem:modulo:conflict' },
+    error: { status: 409, title: 'Conflict', detail: 'Pipeline name already exists' },
     response: undefined,
   })
 
@@ -396,7 +396,7 @@ describe('PipelineListView create action (FAR-3223)', () => {
     }
     postMock.mockResolvedValueOnce({
       data: undefined,
-      error: { status: 500, title: 'Internal Server Error', detail: 'Boom', type: 'urn:problem:modulo:internal_error' },
+      error: { status: 500, title: 'Internal Server Error', detail: 'Boom' },
       response: new Response(null, { status: 500 }),
     })
     const wrapper = await mountList()
