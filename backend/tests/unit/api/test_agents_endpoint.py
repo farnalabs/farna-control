@@ -21,6 +21,7 @@ _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _AGENT_ID = uuid.uuid4()
 _SCHEMA_ID = uuid.uuid4()
 _BACKEND_ID = uuid.uuid4()
+_PARAM_SCHEMA_ID = uuid.uuid4()
 _NOW = datetime(2025, 1, 1, tzinfo=UTC)
 
 
@@ -263,6 +264,80 @@ def test_crud(client: TestClient, case: dict[str, object]) -> None:
 def test_list_agents_unauthenticated_returns_4xx(unauth_client: TestClient) -> None:
     resp = unauth_client.get("/api/v1/agents")
     assert resp.status_code in (401, 403)
+
+
+def _agent_with_parameter_schema(parameter_schema_id: uuid.UUID | None) -> Any:
+    """A real ``Agent`` row so the response field's SOURCE is explicit.
+
+    ``Agent.parameter_schema_id`` is an Agent-authoritative column that no REST
+    create/update path writes (``create_agent``/``CreateAgentOptions`` and
+    ``AgentCreate``/``AgentUpdate`` omit it; it is populated outside the generic
+    CRUD helpers). The response can therefore only echo the persisted column, so
+    the fixture seeds the actual ORM model with the value under test. Delete
+    ``parameter_schema_id`` from ``AgentResponse`` and the assertions below fail.
+    """
+    from farna.db.models.agent import Agent
+
+    return Agent(
+        id=_AGENT_ID,
+        organisation_id=_ORG_ID,
+        name="Param Agent",
+        account_id=uuid.UUID("00000000-0000-0000-0000-000000000002"),
+        is_executable=True,
+        input_schema_id=_SCHEMA_ID,
+        input_schema_version="1.0",
+        output_schema_id=_SCHEMA_ID,
+        output_schema_version="1.0",
+        prompt_template="Hello",
+        model_backend_id=_BACKEND_ID,
+        description="Agent bound to a parameter schema",
+        connector_type_refs=[],
+        evals=[],
+        retry_policy={},
+        token_budget=None,
+        max_input_length=None,
+        library_id=None,
+        prompt_always_visible=False,
+        required_environment_capabilities=[],
+        template_id=None,
+        agent_commands=None,
+        schema_profile=None,
+        parameter_schema_id=parameter_schema_id,
+        prompt_version_history=[],
+        created_at=_NOW,
+        updated_at=_NOW,
+    )
+
+
+@pytest.mark.parametrize(
+    ("parameter_schema_id", "expected"),
+    [
+        (_PARAM_SCHEMA_ID, str(_PARAM_SCHEMA_ID)),
+        (None, None),
+    ],
+    ids=["bound", "unbound"],
+)
+def test_list_agents_returns_parameter_schema_id(
+    client: TestClient,
+    parameter_schema_id: uuid.UUID | None,
+    expected: str | None,
+) -> None:
+    """GET /api/v1/agents echoes the Agent row's ``parameter_schema_id``.
+
+    The pipeline editor resolves an agent's parameter schema from this field
+    (``agentParamSchema()``); before it was added the response omitted it and
+    the frontend read ``undefined``. Covers both a bound agent (non-null id) and
+    an unbound one (``null`` serialised as JSON ``null``).
+    """
+    agent = _agent_with_parameter_schema(parameter_schema_id)
+    page_result = MagicMock(items=[agent], total=1, page=1, page_size=20)
+    with (
+        patch(f"{_AGENT_PATCH_PREFIX}list_agents", return_value=page_result),
+        patch(f"{_AGENT_PATCH_PREFIX}set_rls_org"),
+    ):
+        resp = client.get("/api/v1/agents")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["items"][0]["parameter_schema_id"] == expected
 
 
 def test_create_agent_with_max_input_length(client: TestClient) -> None:
