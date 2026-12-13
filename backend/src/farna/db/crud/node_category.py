@@ -20,10 +20,13 @@ from farna.db.soft_delete import include_soft_deleted
 class NodeCategoryInUseError(ValueError):
     """Raised when deleting a node category that is still referenced by nodes.
 
-    ``node_category_id`` references live inside each pipeline's
-    ``graph_nodes_json`` (a JSON node list), not in a relational column, so
-    there is no DB-level foreign key to enforce referential integrity — this
-    exception is the app-layer backstop that the delete route maps to 409.
+    The per-node ``node_category_id`` reference is retired (see FAR-3274): no
+    REST/MCP write and no workflow import persists it any more, so a newly
+    written graph can never carry it. A pipeline stored *before* the retirement
+    can still hold it inside its ``graph_nodes_json`` (a JSON node list, not a
+    relational column), so this exception remains the app-layer backstop that
+    keeps a legacy reference from being left dangling. The delete route maps it
+    to 409.
     """
 
     def __init__(
@@ -126,6 +129,9 @@ async def node_category_in_use(
     Category references are stored per-node as ``node_category_id`` inside
     each pipeline's ``graph_nodes_json`` JSON column (not a relational FK), so
     a scan of the org's active pipelines is the referential-integrity backstop.
+    The field is retired (see FAR-3274) and no write or import path persists it any
+    more, so this only ever matches pipelines persisted before that retirement;
+    it is a legacy-data guard, not an assertion that the field is writable.
     Soft-deleted pipelines and non-dict JSON entries are ignored.
     """
     result = await session.execute(
