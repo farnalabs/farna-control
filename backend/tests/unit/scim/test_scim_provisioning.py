@@ -727,6 +727,7 @@ class TestListUsers:
     def test_returns_200(self, client: TestClient) -> None:
         with (
             patch("farna.api.routes.scim.scim_list_users", return_value=_MOCK_USER_LIST),
+            patch("farna.api.routes.scim.scim_user_active_map", new=AsyncMock(return_value={USER_ID: True})),
             patch("farna.api.routes.scim.set_rls_org"),
         ):
             resp = client.get(
@@ -738,6 +739,31 @@ class TestListUsers:
         assert data["totalResults"] == 1
         assert len(data["Resources"]) == 1
         assert data["Resources"][0]["userName"] == "jane@example.com"
+
+    def test_reports_membership_scoped_active(self, client: TestClient) -> None:
+        """FAR-3228: the list reports the membership-scoped active, not the global flag.
+
+        The account row is globally active but the membership is tombstoned, so
+        the list row must report ``active=false``. On the pre-fix code the list
+        path fell back to ``account.active`` and returned ``true``.
+        """
+        with (
+            patch(
+                "farna.api.routes.scim.scim_list_users",
+                return_value=([make_user(active=True)], 1),
+            ),
+            patch(
+                "farna.api.routes.scim.scim_user_active_map",
+                new=AsyncMock(return_value={USER_ID: False}),
+            ),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.get(
+                "/scim/v2/Users",
+                headers=AUTH_HEADERS,
+            )
+        assert resp.status_code == 200
+        assert resp.json()["Resources"][0]["active"] is False
 
 
 class TestCreateUser:
@@ -787,6 +813,7 @@ class TestGetUser:
     def test_returns_200(self, client: TestClient) -> None:
         with (
             patch("farna.api.routes.scim.scim_get_user", return_value=_MOCK_USER),
+            patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
             patch("farna.api.routes.scim.set_rls_org"),
         ):
             resp = client.get(
@@ -795,6 +822,26 @@ class TestGetUser:
             )
         assert resp.status_code == 200
         assert resp.json()["id"] == str(USER_ID)
+
+    def test_reports_membership_scoped_active(self, client: TestClient) -> None:
+        """FAR-3228: GET must report the membership-scoped active, not the global flag.
+
+        The account row is globally active (SCIM never writes ``accounts.active``)
+        but the membership is tombstoned, so GET must return ``active=false`` to
+        agree with a preceding PATCH/PUT deactivation. On the pre-fix code the
+        read path fell back to ``account.active`` and returned ``true``.
+        """
+        with (
+            patch("farna.api.routes.scim.scim_get_user", return_value=make_user(active=True)),
+            patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=False)),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.get(
+                f"/scim/v2/Users/{USER_ID}",
+                headers=AUTH_HEADERS,
+            )
+        assert resp.status_code == 200
+        assert resp.json()["active"] is False
 
 
 class TestReplaceUser:

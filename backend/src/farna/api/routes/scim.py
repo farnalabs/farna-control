@@ -59,6 +59,7 @@ from farna.db.crud.scim import (
     scim_update_group,
     scim_update_user,
     scim_user_active,
+    scim_user_active_map,
 )
 from farna.db.models.account import Account
 from farna.db.models.team import Team
@@ -245,12 +246,13 @@ async def _deactivate_scim_user(
 def _user_to_scim(account: Account, base_url: str, *, active: bool | None = None) -> dict[str, object]:
     """Render a SCIM User resource.
 
-    ``active`` is the EFFECTIVE membership state. Mutation responses pass it
-    explicitly so a create/replace/patch that deactivates the account echoes
-    ``active=false`` and never the account-global ``accounts.active`` operator
-    ban (which SCIM does not write). Calls that do not have the membership state
-    to hand (the list/read paths — see FAR-3228) fall back to ``account.active``
-    when ``active`` is ``None``.
+    ``active`` is the EFFECTIVE membership state. Every read and mutation path
+    passes it explicitly (GET/LIST resolve it from the org membership;
+    create/replace/patch echo the just-written membership state) so the SCIM
+    ``active`` value is always membership-scoped and never the account-global
+    ``accounts.active`` operator ban, which SCIM does not write.
+    ``account.active`` remains only as a defensive fallback for a future call
+    site that omits the membership state.
     """
     given_name = (account.display_name or "").split(" ")[0] if account.display_name else ""
     parts = (account.display_name or "").split(" ")
@@ -408,6 +410,25 @@ async def list_users(
                 start_index=start_index,
                 count=count,
             )
+            # FAR-1385 / FAR-3231: service principals and break-glass accounts
+            # are excluded from the SCIM user list. Neither is provisionable: a
+            # service principal has no human identity, and addressing a
+            # break-glass account would reach the destructive
+            # deactivate_break_glass branch. Both are dropped from the page and
+            # from the count. A server-side filter is a separate change; the
+            # page-level exclusion is authoritative here.
+            human_accounts = [a for a in accounts if not is_service_account(a) and not _is_break_glass(a)]
+            # FAR-3228: resolve the membership-scoped ``active`` for the whole
+            # page in one query (never one lookup per row) so the list projects
+            # the same state as a single GET or a mutation. The list-filtering
+            # and GET-after-delete policy is out of scope here; this
+            # only makes the active projection consistent. An account absent
+            # from the map (no membership) is inactive.
+            active_by_account = await scim_user_active_map(
+                session,
+                principal.organisation_id,
+                [a.id for a in human_accounts],
+            )
     except HTTPException:
         _log.warning("SCIM list_users: re-raising HTTPException")
         raise
@@ -439,20 +460,13 @@ async def list_users(
         ) from None
 
     base_url = _get_base_url(settings)
-    # FAR-1385 / FAR-3231: service principals and break-glass accounts are
-    # excluded from the SCIM user list. Neither is provisionable: a service
-    # principal has no human identity, and addressing a break-glass account
-    # would reach the destructive deactivate_break_glass branch. Both are
-    # dropped from the page and from the count. A server-side filter is a
-    # separate change; the page-level exclusion is authoritative here.
-    human_accounts = [a for a in accounts if not is_service_account(a) and not _is_break_glass(a)]
     excluded = len(accounts) - len(human_accounts)
     return ScimListResponse(
         schemas=[_SCIM_LIST_SCHEMA],
         totalResults=max(0, total - excluded),
         itemsPerPage=count,
         startIndex=start_index,
-        Resources=[_user_to_scim(a, base_url) for a in human_accounts],
+        Resources=[_user_to_scim(a, base_url, active=active_by_account.get(a.id, False)) for a in human_accounts],
     )
 
 
@@ -585,6 +599,11 @@ async def get_user(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             account = await scim_get_user(session, principal.organisation_id, user_id)
+            # FAR-3228: a GET must report the same membership-scoped ``active``
+            # as a mutation, never the account-global ``accounts.active``
+            # operator ban. Resolve it here, inside the same transaction; a
+            # missing account is 404 below, so its active value is irrelevant.
+            active = await scim_user_active(session, principal.organisation_id, user_id) if account is not None else False
     except HTTPException:
         _log.warning("SCIM get_user: re-raising HTTPException")
         raise
@@ -617,7 +636,7 @@ async def get_user(
 
     account = _require_human_scim_user(account, user_id, request)
 
-    return _user_to_scim(account, _get_base_url(settings))
+    return _user_to_scim(account, _get_base_url(settings), active=active)
 
 
 @router.put(

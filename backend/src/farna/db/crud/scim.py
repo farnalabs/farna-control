@@ -172,6 +172,32 @@ async def scim_user_active(session: AsyncSession, org_id: uuid.UUID, account_id:
     return membership is not None and membership.deactivated_at is None
 
 
+async def scim_user_active_map(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    account_ids: list[uuid.UUID],
+) -> dict[uuid.UUID, bool]:
+    """Bulk form of :func:`scim_user_active` for a page of users.
+
+    FAR-3228: the SCIM list response must project the same membership-scoped
+    ``active`` state as a single GET or a mutation, but a per-row membership
+    lookup would run one query per account. This resolves the whole page in a
+    single query and returns ``account_id -> active``.
+
+    Only accounts with a membership in this org appear in the map; a missing
+    membership (the account is not provisioned here) is absent, and the caller
+    treats an absent id as inactive, matching :func:`scim_user_active`.
+    """
+    if not account_ids:
+        return {}
+    stmt = select(OrgMembership.account_id, OrgMembership.deactivated_at).where(
+        OrgMembership.organisation_id == org_id,
+        OrgMembership.account_id.in_(account_ids),
+    )
+    rows = (await session.execute(stmt)).all()
+    return {account_id: deactivated_at is None for account_id, deactivated_at in rows}
+
+
 async def scim_update_user(
     session: AsyncSession,
     account: Account,

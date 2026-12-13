@@ -656,3 +656,41 @@ class TestScimAgainstARealSession:
         await real_session.refresh(banned)
         assert banned.active is False
         assert banned.display_name == "Renamed"
+
+    async def test_active_map_reports_membership_state_in_one_query(self, real_session: AsyncSession) -> None:
+        """FAR-3228: the bulk active map reflects membership tombstones, not the global flag.
+
+        Exercises ``scim_user_active_map`` against a real session: a live
+        membership maps to ``True``, a tombstoned one to ``False``, and an
+        account with no membership is absent (treated as inactive). The
+        account-global ``accounts.active`` flag stays ``True`` for the
+        tombstoned account, so the map's ``False`` can only come from the
+        membership state — which is exactly what the list must report.
+        """
+        from datetime import UTC, datetime
+
+        from farna.db.crud.org_membership import create_membership
+        from farna.db.crud.scim import scim_user_active_map
+        from farna.db.models.account import Account
+        from farna.db.models.organisation import Organisation
+
+        org_id = uuid.uuid4()
+        live_id = uuid.uuid4()
+        suspended_id = uuid.uuid4()
+        unprovisioned_id = uuid.uuid4()
+        org = Organisation(id=org_id, name="SCIM Map Org", slug="scim-map-org")
+        live = Account(id=live_id, email="live@example.com", display_name="Live", active=True, is_break_glass=False)
+        suspended = Account(id=suspended_id, email="suspended@example.com", display_name="Suspended", active=True, is_break_glass=False)
+        real_session.add_all([org, live, suspended])
+        await real_session.flush()
+        await create_membership(real_session, account_id=live_id, org_id=org_id)
+        suspended_membership = await create_membership(real_session, account_id=suspended_id, org_id=org_id)
+        suspended_membership.deactivated_at = datetime(2025, 1, 1, tzinfo=UTC)
+        await real_session.flush()
+
+        active_map = await scim_user_active_map(real_session, org_id, [live_id, suspended_id, unprovisioned_id])
+
+        assert active_map[live_id] is True
+        assert active_map[suspended_id] is False
+        assert unprovisioned_id not in active_map
+        assert not await scim_user_active_map(real_session, org_id, [])
