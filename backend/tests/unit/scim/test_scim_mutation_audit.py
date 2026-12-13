@@ -42,7 +42,7 @@ class TestSuccessfulMutationWritesOneMachineEvent:
         with (
             patch(_EVENT_TARGET, new=AsyncMock()) as emit,
             patch("farna.api.routes.scim.scim_create_user", new=AsyncMock(return_value=_MOCK_USER)),
-            patch("farna.db.crud.account.get_account_by_email", new=AsyncMock(return_value=None)),
+            patch("farna.api.routes.scim.get_account_by_email", new=AsyncMock(return_value=None)),
             patch("farna.api.routes.scim.set_rls_org"),
         ):
             resp = client.post("/scim/v2/Users", json=USER_CREATE_BODY, headers=AUTH_HEADERS)
@@ -115,7 +115,7 @@ class TestAuditFailureRollsBackTheMutation:
         with (
             patch(_EVENT_TARGET, new=AsyncMock(side_effect=SQLAlchemyError("audit store down", None, Exception("boom")))),
             patch("farna.api.routes.scim.scim_create_user", new=AsyncMock(return_value=_MOCK_USER)),
-            patch("farna.db.crud.account.get_account_by_email", new=AsyncMock(return_value=None)),
+            patch("farna.api.routes.scim.get_account_by_email", new=AsyncMock(return_value=None)),
             patch("farna.api.routes.scim.set_rls_org"),
         ):
             resp = client.post("/scim/v2/Users", json=USER_CREATE_BODY, headers=AUTH_HEADERS)

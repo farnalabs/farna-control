@@ -347,7 +347,7 @@ def _when_post_user(email: str, scim_client: Any, request: Any, ctx: dict[str, A
     mock_user.password_hash = None
 
     with (
-        patch("farna.db.crud.account.get_account_by_email", return_value=None),
+        patch("farna.api.routes.scim.get_account_by_email", new_callable=AsyncMock, return_value=None),
         patch("farna.api.routes.scim.scim_create_user", return_value=mock_user) as mock_create,
         patch("farna.api.routes.scim.set_rls_org"),
     ):
