@@ -1,0 +1,17 @@
+{
+  "outcome_not_verified": {
+    "exit_code": 4,
+    "generated_from_commit": "c418fa823557c60b8e49a477bb61d77ec594990d",
+    "outcome": "outcome_not_verified"
+  },
+  "tampered": {
+    "exit_code": 1,
+    "generated_from_commit": "c418fa823557c60b8e49a477bb61d77ec594990d",
+    "outcome": "tampered"
+  },
+  "valid": {
+    "exit_code": 0,
+    "generated_from_commit": "c418fa823557c60b8e49a477bb61d77ec594990d",
+    "outcome": "verified"
+  }
+}

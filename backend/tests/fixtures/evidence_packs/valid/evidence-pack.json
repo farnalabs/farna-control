@@ -1,0 +1,54 @@
+{
+  "files": {
+    "audit-events.ndjson": {
+      "content_b64": "eyJhY3Rvcl91c2VyX2lkIjpudWxsLCJjcmVhdGVkX2F0IjoiMjAyNi0wMS0wMVQwMDowMDowMCswMDowMCIsImV2ZW50X3R5cGUiOiJldmVudC4wIiwiaWQiOiIwMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDAiLCJwYXlsb2FkX2pzb24iOnsibiI6MH0sInByZXZpb3VzX2hhc2giOm51bGwsInJlcXVlc3RfaWQiOm51bGwsInJlc291cmNlX2lkIjpudWxsLCJyZXNvdXJjZV90eXBlIjoicnVuIn0KeyJhY3Rvcl91c2VyX2lkIjpudWxsLCJjcmVhdGVkX2F0IjoiMjAyNi0wMS0wMVQwMDowMDowMSswMDowMCIsImV2ZW50X3R5cGUiOiJldmVudC4xIiwiaWQiOiIwMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDEiLCJwYXlsb2FkX2pzb24iOnsibiI6MX0sInByZXZpb3VzX2hhc2giOiJmOGNmZTk2ZjE2OTlhNjAzMWFhN2I4NGRkMzIzNDI1NWZlNzI2MjZiM2Y1NGEyMDg4YjA5MGIyODc4MWU2NTE3IiwicmVxdWVzdF9pZCI6bnVsbCwicmVzb3VyY2VfaWQiOm51bGwsInJlc291cmNlX3R5cGUiOiJydW4ifQo="
+    },
+    "run-record.json": {
+      "content_b64": "eyJydW5faWQiOiAicnVuLTEiLCAicnVuX251bWJlciI6IDEsICJzdGF0dXMiOiAiY29tcGxldGUifQo="
+    }
+  },
+  "manifest": {
+    "audit_chain": {
+      "event_count": 2,
+      "first_gap_index": null,
+      "first_tampered_id": null,
+      "gaps": 0,
+      "head_hash": "3b09f7f72300136f329f936fd93f68161fcc2018298548ecb102211548c92432",
+      "organisation_id": "00000000-0000-0000-0000-0000000000aa",
+      "scope": "org",
+      "truncated": false,
+      "valid": true
+    },
+    "audit_events_file": "audit-events.ndjson",
+    "created_at": "2026-12-12T12:00:00+00:00",
+    "exporter_identity": "golden-fixture",
+    "files": [
+      {
+        "path": "audit-events.ndjson",
+        "sha256": "bd973a4223bd06b17dc66144aac133861f2d9cba532f228a229b7abddc62b961",
+        "size": 530
+      },
+      {
+        "path": "run-record.json",
+        "sha256": "6353a50a774e0a9a588dee633c91b5bb3c4b52f03eb33dfa4ce20daf7a0977fe",
+        "size": 59
+      }
+    ],
+    "organisation_id": "00000000-0000-0000-0000-0000000000aa",
+    "pack_version": "1",
+    "run_ids": [
+      "run-1"
+    ],
+    "run_record_file": "run-record.json"
+  },
+  "pack_version": "1",
+  "signature": {
+    "algorithm": "ed25519",
+    "key_id": "83af0f1c1d667f0b",
+    "value": "f8Z6Lpv4G7s8IFZ0HI+bIU798ND6FXIY6S3hUTFvkew9TZ1S+41R83C8b9XeY3qoub7GEbk9ImbNXiJcZTqAAQ=="
+  },
+  "verification_key": {
+    "algorithm": "ed25519",
+    "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAIvdKxPQ4zIqataTW7cD6CMQZJq/w3eVOhOlpuxZv9+c=\n-----END PUBLIC KEY-----\n"
+  }
+}

@@ -932,6 +932,43 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "post",
         "operation_id": "set_deployment_drain_api_v1_deployment_drain_post",
     },
+    # FAR-3177 retired the last grandfathered inline admin gate
+    # (service_accounts.py) onto the central ``assert_org_role`` comparator. That
+    # changed every service-account lifecycle handler, so the ratchet requires a
+    # round-trip case for each. These routes are admin-only and need a seeded
+    # service principal (and its revoked keys for decommission), which a
+    # fixed-sample harness cannot seed without a per-route fixture, so each
+    # success wire shape is pinned deterministically against its named model.
+    {
+        "path": "/api/v1/service-accounts",
+        "method": "get",
+        "operation_id": "list_service_accounts_endpoint_api_v1_service_accounts_get",
+    },
+    {
+        "path": "/api/v1/service-accounts/{service_account_id}",
+        "method": "get",
+        "operation_id": "get_service_account_endpoint_api_v1_service_accounts__service_account_id__get",
+    },
+    {
+        "path": "/api/v1/service-accounts/{service_account_id}",
+        "method": "patch",
+        "operation_id": "update_service_account_endpoint_api_v1_service_accounts__service_account_id__patch",
+    },
+    {
+        "path": "/api/v1/service-accounts",
+        "method": "post",
+        "operation_id": "create_service_account_endpoint_api_v1_service_accounts_post",
+    },
+    {
+        "path": "/api/v1/service-accounts/{service_account_id}/decommission",
+        "method": "post",
+        "operation_id": "decommission_service_account_endpoint_api_v1_service_accounts__service_account_id__decommission_post",
+    },
+    {
+        "path": "/api/v1/service-accounts/{service_account_id}/keys",
+        "method": "post",
+        "operation_id": "create_service_account_key_endpoint_api_v1_service_accounts__service_account_id__keys_post",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -1982,6 +2019,47 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/admin/publishers/{publisher_id}": {"id": "", "name": "", "contact_email": "", "public_key_hex": "", "trust_tier": "", "verified_since": "", "website_url": "", "created_at": "", "updated_at": ""},  # FAR-3177 admin round-trip
     "/api/v1/admin/teams/{team_id}": {"id": "", "name": "", "account_id": "", "created_at": "", "member_count": 0, "owned_resource_count": 0, "updated_at": ""},  # FAR-3177 admin round-trip
     "/api/v1/admin/users/{user_id}": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
+    # FAR-3177 service-account lifecycle round-trip payloads (required keys +
+    # types, validated against both the OpenAPI schema and the generated
+    # frontend type). The list read shares its path with the create POST, so
+    # each also gets a qualified "<method> <path>" key.
+    "/api/v1/service-accounts": {"items": [], "total": 0, "page": 1, "page_size": 20},
+    "get /api/v1/service-accounts": {"items": [], "total": 0, "page": 1, "page_size": 20},
+    "post /api/v1/service-accounts": {
+        "id": "00000000-0000-0000-0000-0000000000c1",
+        "name": "contract-roundtrip-service-account",
+        "kind": "service",
+        "role": "operator",
+        "active": True,
+        "decommissioned_at": None,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/service-accounts/{service_account_id}": {
+        "id": "00000000-0000-0000-0000-0000000000c1",
+        "name": "contract-roundtrip-service-account",
+        "kind": "service",
+        "role": "operator",
+        "active": True,
+        "decommissioned_at": None,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/service-accounts/{service_account_id}/decommission": {
+        "id": "00000000-0000-0000-0000-0000000000c1",
+        "decommissioned_at": "2026-01-02T03:04:05Z",
+        "revoked_keys": 0,
+        "team_memberships_removed": 0,
+    },
+    "/api/v1/service-accounts/{service_account_id}/keys": {
+        "id": "00000000-0000-0000-0000-0000000000c2",
+        "name": "contract-roundtrip-service-key",
+        "role": "operator",
+        "key_value": "mk_contract_roundtrip_key_value",
+        "lookup_prefix": "mk_abc123",
+        "created_at": "2026-01-02T03:04:05Z",
+        "owner_account_id": "00000000-0000-0000-0000-0000000000c1",
+        "scope": "org",
+        "grants": None,
+    },
 }
 
 
@@ -2536,9 +2614,38 @@ def api_inventory() -> list[ApiRoute]:
     return sorted(routes)
 
 
+#: Routes that are machine-only and gated OUT of the generated frontend client.
+#: SCIM 2.0 is mounted only when ``FARNA_CONTROL_SCIM_ENABLED`` is set, so it is
+#: absent from ``schema.ts`` (the generator leaves the feature off). It has no
+#: frontend type, so it cannot have a SAMPLED / CONTRACT / SHAPED round-trip
+#: case - every one of those requires a generated frontend response type. These
+#: routes are therefore a documented, structurally-guarded exemption rather than
+#: a silent gap: ``test_machine_only_routes_are_absent_from_the_frontend_schema``
+#: fails if any of them ever appears in ``schema.ts`` (forcing a real case) or
+#: if a non-SCIM route is added here.
+MACHINE_ONLY_ROUTES: frozenset[str] = frozenset(
+    {
+        "delete /scim/v2/Groups/{group_id}",
+        "delete /scim/v2/Users/{user_id}",
+        "get /scim/v2/Groups",
+        "get /scim/v2/Groups/{group_id}",
+        "get /scim/v2/ServiceProviderConfig",
+        "get /scim/v2/Users",
+        "get /scim/v2/Users/{user_id}",
+        "patch /scim/v2/Groups/{group_id}",
+        "patch /scim/v2/Users/{user_id}",
+        "post /scim/v2/Groups",
+        "post /scim/v2/Users",
+        "put /scim/v2/Groups/{group_id}",
+        "put /scim/v2/Users/{user_id}",
+    }
+)
+
+
 def _covered_route_ids() -> set[str]:
-    """Route ids the ratchet treats as covered (live, contract-only, refusal, shaped)."""
-    return {f"{sample['method'].lower()} {sample['path']}" for sample in (*ALL_SAMPLED_ROUTES, *REFUSAL_SAMPLED_ROUTES, *SHAPED_SAMPLED_ROUTES)}
+    """Route ids the ratchet treats as covered (live, contract-only, refusal, shaped, machine-only)."""
+    declared = {f"{sample['method'].lower()} {sample['path']}" for sample in (*ALL_SAMPLED_ROUTES, *REFUSAL_SAMPLED_ROUTES, *SHAPED_SAMPLED_ROUTES)}
+    return declared | set(MACHINE_ONLY_ROUTES)
 
 
 def _load_roundtrip_baseline() -> set[str]:
@@ -3293,6 +3400,36 @@ def test_changed_api_routes_are_covered_or_baselined() -> None:
     message = "A route whose handler changed or was added has no contract round-trip case:\n  " + "\n  ".join(findings)
     message += "\nAdd it to SAMPLED_ROUTES (a live case with a real payload), CONTRACT_SAMPLED_ROUTES (deterministic-only), or REFUSAL_SAMPLED_ROUTES (a route that always refuses and serves no success body). The baseline only covers routes that predate the mechanism and were not changed in this PR."
     assert not findings, message
+
+
+def test_machine_only_routes_are_absent_from_the_frontend_schema() -> None:
+    """The machine-only exemption must stay honest and narrow.
+
+    Every exempted route must be a real SCIM route (so the exemption cannot
+    silently absorb an unrelated route) and must be ABSENT from the generated
+    frontend schema ``schema.ts`` (the generator leaves SCIM off). If SCIM is
+    ever advertised to the frontend client, its operation appears in
+    ``schema.ts`` and this test fails - forcing a real round-trip case instead
+    of leaving a stale exemption.
+    """
+    from farna.api.main import app
+
+    app_schema = app.openapi()
+    ts_text = _frontend_schema_text()
+    inventory = {route.route_id for route in api_inventory()}
+    problems: list[str] = []
+    for route_id in sorted(MACHINE_ONLY_ROUTES):
+        if " /scim/v2/" not in route_id:
+            problems.append(f"{route_id}: machine-only exemption is only for SCIM routes")
+            continue
+        if route_id not in inventory:
+            problems.append(f"{route_id}: machine-only route is not in the live inventory")
+            continue
+        method, path = route_id.split(" ", 1)
+        operation_id = app_schema["paths"][path][method]["operationId"]
+        if _ts_operation_response_type(ts_text, operation_id) is not None:
+            problems.append(f"{route_id}: now has a generated frontend type; give it a real round-trip case and drop the exemption")
+    assert not problems, "\n".join(problems)
 
 
 # ---------------------------------------------------------------------------

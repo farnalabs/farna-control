@@ -3,9 +3,9 @@
 
 The native bundles are built from a Git tag/ref. That checkout does not carry
 the ``release-unified.yml`` in-checkout rewrite of ``BUNDLED_RUNNER_IMAGE_REF``,
-so the committed all-zero placeholder would otherwise ship inside the macOS app
-and the Linux bundle. This helper rewrites a COPY of
-``bundled_runner_template.py`` inside the bundle before packaging (or verifies
+so the committed all-zero placeholder would otherwise ship inside the macOS app,
+the Linux bundle and the Windows bundle (FAR-3047). This helper rewrites a COPY
+of ``bundled_runner_template.py`` inside the bundle before packaging (or verifies
 the packaged copy), reusing the release gate's validation so the injected value
 and the gate can never diverge.
 

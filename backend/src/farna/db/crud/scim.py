@@ -51,8 +51,10 @@ class ScimBreakGlassRefusedError(Exception):
     as 404 before any CRUD call. This exception fires if a path is missed or a
     caller reaches the CRUD layer directly, so the destructive
     ``deactivate_break_glass`` break-glass branch can never be reached through
-    SCIM. The routes map it to the same 404 / generic conflict they answer for
-    an undisclosable id.
+    SCIM. No route catches it: a missed guard therefore surfaces as an
+    unhandled 500 (fail-loud, and it never discloses the account), which is the
+    intended outcome for a guard that should be unreachable - not a mapped
+    404.
     """
 
     def __init__(self, account_id: uuid.UUID, operation: str) -> None:
