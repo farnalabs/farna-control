@@ -13,9 +13,10 @@ publish it.
 weekly schedule, or `workflow_dispatch`) builds and stages the payload on a
 Windows runner:
 
-1. Downloads and sha256-verifies the third-party archives pinned in
-   `scripts/bundle-versions-windows.env` (Valkey, python-build-standalone
-   CPython, PostgreSQL).
+1. Builds Valkey from a pinned upstream commit under MSYS2, and downloads and
+   sha256-verifies the remaining third-party archives pinned in
+   `scripts/bundle-versions-windows.env` (python-build-standalone CPython,
+   PostgreSQL). See [Valkey: built from pinned upstream source](#valkey-built-from-pinned-upstream-source-far-2323).
 2. Builds the frontend (`frontend/dist`) and compiles the native launcher from
    `scripts/windows/modulo-launcher.c` with `scripts/windows/build-launcher.ps1`
    (MSVC by default, `-Compiler clang-cl` also supported).
@@ -24,14 +25,81 @@ Windows runner:
    `backend/src`, `frontend-dist` and `bin/modulo.exe`, writes the root
    `modulo-runtime.json` marker, then stages the runtime payload from
    `-PostgresSource` (a PostgreSQL install prefix: `bin`, `share`, `lib`) and
-   `-RedisSource` (the Valkey `bin` directory, renamed to the canonical
-   `redis-server.exe` / `redis-cli.exe`). The PostgreSQL executables join
-   `bin/`, and `share/` and `lib/` sit beside it, because PostgreSQL finds them
-   by trimming its own executable's `bin/` directory - see the payload contract
-   below.
+   `-RedisSource` (the Valkey build output `bin` directory, renamed to the
+   canonical `redis-server.exe` / `redis-cli.exe`). The PostgreSQL executables
+   join `bin/`, and `share/` and `lib/` sit beside it, because PostgreSQL finds
+   them by trimming its own executable's `bin/` directory - see the payload
+   contract below.
 4. Runs `scripts/windows/check_windows_bundle_payload.py` against the produced
-   tree, verifies the staged binaries, writes `manifest.json`, and uploads the
-   payload archive as the `windows-native-artifacts` artifact.
+   tree, boots the staged Valkey and proves it answers PING, verifies the other
+   staged binaries, writes `manifest.json`, and uploads the payload archive as
+   the `windows-native-artifacts` artifact.
+
+## Valkey: built from pinned upstream source (FAR-2323)
+
+The Windows bundle ships Valkey **compiled from pinned upstream source**, not a
+third-party prebuilt ZIP. The previous pin was a
+`SamuelMarks/valkey-windows` release whose build provenance could not be
+verified (no builder or source commit), and whose binary crash-looped on the
+first real Windows boot with `Can't create the pipe for module threads: No such
+process`. That binary is gone; a source build with our own recorded commit,
+toolchain and binary hashes replaces it.
+
+**Why the MSYS2 POSIX toolchain, not mingw-w64.** Upstream Valkey
+(`valkey-io/valkey`) is POSIX-only: it has no native Windows support and the
+maintainers reject it (PR #3427). The `mingw-w64` target has no POSIX layer (no
+`fork`, `pthread`, `pipe`, `unix` sockets), so it cannot build the server. The
+build therefore uses the **MSYS2 `MSYS` environment's POSIX toolchain**
+(`msystem: MSYS`, `gcc`/`make`), which produces binaries that link
+`msys-2.0.dll`. The pins live in `scripts/bundle-versions-windows.env`:
+
+| Pin | Value |
+|---|---|
+| `VALKEY_VERSION` | `9.1.3` (declared by `src/version.h` at the commit) |
+| `VALKEY_SOURCE_REPO` | `https://github.com/valkey-io/valkey.git` |
+| `VALKEY_SOURCE_COMMIT` | `29173b67508b2de4c0f0ed551f3b47cf19fc3ca8` (tag `9.1.3`) |
+| `VALKEY_PROVENANCE_POLICY` | `source-built` |
+
+`scripts/windows/build-valkey.sh` does the work and fails closed:
+
+1. Fetches the release tag and asserts it resolves to the pinned commit, then
+   checks out that commit. A moved tag cannot change what is built.
+2. Asserts the checked-out `src/version.h` declares `VALKEY_VERSION` for the
+   pinned version, so the binary reports the version the bundle claims.
+3. Builds with `make MALLOC=libc BUILD_TLS=no` - `libc` skips jemalloc, which
+   does not build under MSYS2, and TLS is off so no OpenSSL headers are needed.
+4. Verifies `valkey-server.exe --version` reports `v=9.1.3`.
+5. Starts the server and proves `PING` returns `PONG` and `SET`/`GET` round-trip
+   (a real boot, not just `--version`).
+6. Copies `valkey-server.exe`, `valkey-cli.exe`, and every runtime DLL that
+   `ldd` reports (including `msys-2.0.dll`) into the output `bin` directory,
+   and fails if `msys-2.0.dll` is missing.
+
+The workflow then stages that `bin` directory through `-RedisSource` (renaming
+to the canonical `redis-server.exe` / `redis-cli.exe`), runs a second PING/SET/GET
+gate against the **staged** binaries, and only then packages the bundle. A
+binary that cannot run fails the build, not the operator's first boot.
+
+**Runtime DLLs.** `msys-2.0.dll` and the gcc/MSYS support DLLs are staged beside
+`redis-server.exe` in `bin/`. Windows resolves a dependent DLL from the
+executable's own directory first, so they load without a PATH entry; the
+launcher also puts `bin/` on each supervised child's PATH. The
+`scripts/test-windows-installer.ps1` fixture asserts that a `msys-2.0.dll` in the
+Valkey payload survives staging into `bin/`.
+
+**Licence.** Valkey is BSD-3-Clause (`COPYING` in the source tree). No
+third-party redistribution terms beyond that apply, because we build the binary
+ourselves from upstream source.
+
+**Provenance record.** `manifest.json` records the Valkey version, the
+`provenance: source-built` marker, the source repo and commit, the SHA-256 of
+the `valkey-server.exe` / `valkey-cli.exe` we built, and the compiler version
+string. This is the audit trail that replaces "trust a stranger's ZIP".
+
+**CI only.** The MSYS2 build and both PING smokes run on `windows-latest`; they
+are not exercised on a Linux host. A local run cannot prove them - a green
+Linux check proves only that the workflow and script parse.
+
 
 `scripts/create-windows-launcher.ps1` never fabricates a launcher. It only
 validates an existing native `modulo.exe` (`-RequireBinary` makes an absent

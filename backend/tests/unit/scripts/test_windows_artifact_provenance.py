@@ -101,6 +101,15 @@ def workflow_step_run(workflow_source: str, step_name: str) -> str:
     raise AssertionError(f"workflow step not found: {step_name}")
 
 
+def workflow_step(workflow_source: str, step_name: str) -> dict:
+    """Return the whole definition of a named step (to inspect its ``env`` etc.)."""
+    document = yaml.safe_load(workflow_source)
+    for step in document["jobs"]["download-and-verify"]["steps"]:
+        if isinstance(step, dict) and step.get("name") == step_name:
+            return step
+    raise AssertionError(f"workflow step not found: {step_name}")
+
+
 def stage_bundle(
     script: Path,
     stage: Path,
@@ -153,9 +162,8 @@ def test_pins_are_strict_and_consistent(windows_pins: dict[str, str], linux_pins
     expected = {
         "VALKEY_VERSION",
         "VALKEY_PROVENANCE_POLICY",
-        "VALKEY_ZIP_URL",
-        "VALKEY_ZIP_SHA256",
-        "VALKEY_ARCHIVE_ROOT",
+        "VALKEY_SOURCE_REPO",
+        "VALKEY_SOURCE_COMMIT",
         "VALKEY_SERVER_EXE",
         "VALKEY_CLI_EXE",
         "PBS_RELEASE",
@@ -177,7 +185,14 @@ def test_pins_are_strict_and_consistent(windows_pins: dict[str, str], linux_pins
         "PG_PSQL_EXE",
     }
     assert set(windows_pins) == expected
-    assert windows_pins["VALKEY_PROVENANCE_POLICY"] == "external-release-pinned"
+    assert windows_pins["VALKEY_PROVENANCE_POLICY"] == "source-built"
+    # FAR-2323: the third-party prebuilt ZIP is retired. Valkey is built from a
+    # pinned upstream commit, so the source pin is a full commit SHA and the
+    # community release URL/digest must never come back.
+    assert windows_pins["VALKEY_SOURCE_REPO"].startswith("https://")
+    assert re.fullmatch(r"[a-f0-9]{40}", windows_pins["VALKEY_SOURCE_COMMIT"])
+    for retired in ("VALKEY_ZIP_URL", "VALKEY_ZIP_SHA256", "VALKEY_ARCHIVE_ROOT"):
+        assert retired not in windows_pins, retired
     for key, value in windows_pins.items():
         if key.endswith("_SHA256"):
             assert re.fullmatch(r"[a-f0-9]{64}", value)
@@ -203,24 +218,31 @@ def test_hash_verification_uses_actual_fixture_bytes(tmp_path: Path, workflow_so
     assert hashlib.sha256(artifact.read_bytes()).hexdigest() != expected
 
     # The digest check above is only meaningful if the workflow verifies each
-    # pinned archive against the matching ``*_SHA256`` pin.
+    # pinned archive against the matching ``*_SHA256`` pin. Valkey is no longer a
+    # downloaded archive: FAR-2323 builds it from a pinned source commit.
     download_step = workflow_step_run(workflow_source, "Download and verify pinned archives")
     assert "Get-FileHash -Algorithm SHA256" in download_step
     assert "if ($actual -ne $Expected.ToLowerInvariant()) { throw" in download_step
-    for pin in ("VALKEY_ZIP_SHA256", "PBS_WIN_X64_SHA256", "PG_WIN_X64_ZIP_SHA256"):
+    for pin in ("PBS_WIN_X64_SHA256", "PG_WIN_X64_ZIP_SHA256"):
         assert f"steps.pins.outputs.{pin}" in download_step, pin
+    assert "VALKEY_ZIP" not in download_step
+    # The source build is the only producer of Valkey binaries, and it consumes
+    # the pinned commit (wired through the step's env) rather than a release asset.
+    build_step = workflow_step(workflow_source, "Build Valkey from pinned source and prove PING on the build output")
+    build_env = build_step.get("env", {})
+    assert build_env["VALKEY_SOURCE_COMMIT"] == "${{ steps.pins.outputs.VALKEY_SOURCE_COMMIT }}"
+    assert "build-valkey.sh" in build_step["run"]
+    assert "server_sha256" in build_step["run"]
 
 
 def test_offline_archive_layout_fixture(tmp_path: Path, windows_pins: dict[str, str], workflow_source: str) -> None:
-    zip_path = tmp_path / "valkey.zip"
+    # PostgreSQL and python-build-standalone remain downloaded, pinned archives.
+    # Valkey is built from source (see test_valkey_is_built_from_pinned_source).
+    zip_path = tmp_path / "postgres.zip"
     with zipfile.ZipFile(zip_path, "w") as archive:
-        archive.writestr(f"{windows_pins['VALKEY_ARCHIVE_ROOT']}/bin/{windows_pins['VALKEY_SERVER_EXE']}", b"server")
-        archive.writestr(f"{windows_pins['VALKEY_ARCHIVE_ROOT']}/bin/{windows_pins['VALKEY_CLI_EXE']}", b"cli")
         archive.writestr(f"{windows_pins['PG_ARCHIVE_ROOT']}/bin/{windows_pins['PG_SERVER_EXE']}", b"postgres")
     with zipfile.ZipFile(zip_path) as archive:
         names = set(archive.namelist())
-    assert f"{windows_pins['VALKEY_ARCHIVE_ROOT']}/bin/{windows_pins['VALKEY_SERVER_EXE']}" in names
-    assert f"{windows_pins['VALKEY_ARCHIVE_ROOT']}/bin/{windows_pins['VALKEY_CLI_EXE']}" in names
     assert f"{windows_pins['PG_ARCHIVE_ROOT']}/bin/{windows_pins['PG_SERVER_EXE']}" in names
 
     tar_path = tmp_path / "python.tar.gz"
@@ -235,7 +257,6 @@ def test_offline_archive_layout_fixture(tmp_path: Path, windows_pins: dict[str, 
     # verifies exactly the pinned archive roots and executable filenames.
     stage_step = workflow_step_run(workflow_source, "Stage exact bundle layout")
     for pin in (
-        "VALKEY_ARCHIVE_ROOT",
         "VALKEY_SERVER_EXE",
         "VALKEY_CLI_EXE",
         "PBS_ARCHIVE_ROOT",
@@ -248,6 +269,10 @@ def test_offline_archive_layout_fixture(tmp_path: Path, windows_pins: dict[str, 
         "PG_PSQL_EXE",
     ):
         assert f"steps.pins.outputs.{pin}" in stage_step, pin
+    # FAR-2323: Valkey is no longer expanded from an archive; staging consumes the
+    # source-build output directory the MSYS2 build produced.
+    assert "steps.valkey.outputs.valkey_dir" in stage_step
+    assert "VALKEY_ARCHIVE_ROOT" not in stage_step
     # FAR-2556: the runtime payload is handed to the staging function as a whole
     # PostgreSQL install prefix (bin + share + lib) plus the Valkey bin directory
     # under an explicit rename map. The workflow must not assemble that layout
@@ -262,6 +287,49 @@ def test_offline_archive_layout_fixture(tmp_path: Path, windows_pins: dict[str, 
     assert "bin/postgres.exe" in verify_step
     assert "redis/valkey-server.exe" not in verify_step
     assert "pg/bin/postgres.exe" not in verify_step
+
+
+def test_valkey_is_built_from_pinned_source(repo_root: Path, windows_pins: dict[str, str], workflow_source: str) -> None:
+    """FAR-2323: Valkey is compiled from a pinned commit, then PING-gated."""
+    commit = windows_pins["VALKEY_SOURCE_COMMIT"]
+    assert re.fullmatch(r"[a-f0-9]{40}", commit)
+    # The build script exists and pins the source commit through the environment
+    # the workflow supplies - never a moving branch or an unpinned download.
+    build_script = (repo_root / "scripts" / "windows" / "build-valkey.sh").read_text(encoding="utf-8")
+    assert "VALKEY_SOURCE_REPO" in build_script
+    assert "VALKEY_SOURCE_COMMIT" in build_script
+    assert "git" in build_script
+    assert "checkout" in build_script
+    # The commit must equal the tag's commit, so a moved tag cannot silently
+    # change what is built.
+    assert "refs/tags/" in build_script
+    assert "rev-parse" in build_script
+    # A portable build: no jemalloc (which does not build under MSYS2), no TLS.
+    assert "MALLOC=libc" in build_script
+    assert "BUILD_TLS=no" in build_script
+    # The script runs a real PING/SET/GET smoke and collects the runtime DLLs
+    # (msys-2.0.dll) beside the executables.
+    assert "ping" in build_script.lower()
+    assert "msys-2.0.dll" in build_script
+    assert "ldd" in build_script
+
+    # The workflow sets up the MSYS2 POSIX toolchain, runs the build, and boots
+    # the staged, renamed server to prove PING on the artefact.
+    assert "msys2/setup-msys2@" in workflow_source
+    assert "msystem: MSYS" in workflow_source
+    build_step = workflow_step(workflow_source, "Build Valkey from pinned source and prove PING on the build output")
+    assert "build-valkey.sh" in build_step["run"]
+    build_env = build_step.get("env", {})
+    for pin in ("VALKEY_SOURCE_REPO", "VALKEY_SOURCE_COMMIT", "VALKEY_VERSION"):
+        assert build_env[pin] == f"${{{{ steps.pins.outputs.{pin} }}}}", pin
+    ping_step = workflow_step_run(workflow_source, "Valkey source build PING smoke gate: bundled server starts and answers PING")
+    assert "bin/redis-server.exe" in ping_step
+    assert "bin/redis-cli.exe" in ping_step
+    assert "PING" in ping_step.upper()
+    assert "PONG" in ping_step
+    # Fail-closed provenance: the community binary and its policy are gone.
+    assert "SamuelMarks" not in workflow_source
+    assert "external-release-pinned" not in workflow_source
 
 
 @requires_powershell
@@ -587,6 +655,9 @@ def test_workflow_contract(workflow_source: str, build_script_source: str) -> No
     assert "-PostgresSource $pgRoot" in workflow_source
     assert "-RedisSource $valkeyBin" in workflow_source
     assert "check_windows_bundle_payload.py" in workflow_source
+    # FAR-2323: the MSYS2 source build and its PING-before-staging gate.
+    assert "msys2/setup-msys2@" in workflow_source
+    assert "Valkey source build PING smoke gate" in workflow_source
     gate_step = workflow_step_run(workflow_source, "Bundle payload contract gate (resolver vs staged tree)")
     assert "--bundle $stage" in gate_step
     assert "runtime/bin/python3.exe" in gate_step
@@ -597,11 +668,17 @@ def test_workflow_contract(workflow_source: str, build_script_source: str) -> No
 
 def test_manifest_round_trip(tmp_path: Path, workflow_source: str) -> None:
     manifest_step = workflow_step_run(workflow_source, "Create manifest and payload archive")
-    # Every manifest field must be sourced from a pin or a verified download,
-    # never from a literal, or the provenance record could drift from the payload.
+    # Every manifest field must be sourced from a pin, a verified download or the
+    # produced binary, never from a literal, or the provenance record could drift
+    # from the payload. FAR-2323: Valkey's provenance is its pinned source commit
+    # and the hashes of OUR built binaries, not a downloaded archive digest.
     sources = (
         "steps.pins.outputs.VALKEY_VERSION",
-        "steps.downloads.outputs.valkey_sha256",
+        "steps.pins.outputs.VALKEY_SOURCE_REPO",
+        "steps.pins.outputs.VALKEY_SOURCE_COMMIT",
+        "steps.valkey.outputs.server_sha256",
+        "steps.valkey.outputs.cli_sha256",
+        "steps.valkey.outputs.toolchain",
         "steps.pins.outputs.PBS_CPYTHON_VERSION",
         "steps.pins.outputs.PBS_RELEASE",
         "steps.downloads.outputs.python_sha256",
@@ -612,15 +689,25 @@ def test_manifest_round_trip(tmp_path: Path, workflow_source: str) -> None:
         assert "${{ " + source + " }}" in manifest_step, source
     for section in ("valkey", "python", "postgres", "generated_at", "generated_by"):
         assert f"{section} =" in manifest_step, section
+    assert "provenance='source-built'" in manifest_step
+    assert "external-release-pinned" not in manifest_step
     assert 'generated_by = "github-actions-${{ github.run_id }}"' in manifest_step
     assert "ConvertTo-Json -Depth 5" in manifest_step
 
     # The emitted manifest shape survives the JSON round trip the workflow relies on.
     payload = {
-        "valkey": {"version": "9.1.3", "archive_sha256": "a" * 64, "provenance": "external-release-pinned"},
-        "python": {"version": "3.12.14", "release": "20260901", "archive_sha256": "b" * 64},
-        "postgres": {"version": "16.15", "archive_sha256": "c" * 64},
-        "generated_at": "2026-11-02T00:00:00Z",
+        "valkey": {
+            "version": "9.1.3",
+            "provenance": "source-built",
+            "source_repo": "https://github.com/valkey-io/valkey.git",
+            "source_commit": "29173b67508b2de4c0f0ed551f3b47cf19fc3ca8",
+            "server_sha256": "a" * 64,
+            "cli_sha256": "b" * 64,
+            "toolchain": "gcc (GCC) 14.2.0",
+        },
+        "python": {"version": "3.12.14", "release": "20260901", "archive_sha256": "c" * 64},
+        "postgres": {"version": "16.15", "archive_sha256": "d" * 64},
+        "generated_at": "2026-12-13T00:00:00Z",
         "generated_by": "github-actions-1",
     }
     manifest = tmp_path / "manifest.json"

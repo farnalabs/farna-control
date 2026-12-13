@@ -391,6 +391,12 @@ try {
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxPgLib, 'plpgsql.dll'), 'dll')
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxRedis, 'valkey-server.exe'), 'server')
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxRedis, 'valkey-cli.exe'), 'cli')
+    # FAR-2323: the bundled Valkey is built from pinned source under MSYS2, so it
+    # links msys-2.0.dll. The payload directory carries that DLL beside the
+    # executables and staging must copy it into bin\, where Windows resolves it
+    # from the application directory. A bin-only copy of the two entry points
+    # would stage cleanly and fail to load on the operator's host.
+    [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxRedis, 'msys-2.0.dll'), 'dll')
     # Dot-sourced inside a child scope: the script sets Set-StrictMode, which
     # must not leak into the rest of this test.
     $stagingScript = [System.IO.Path]::Combine($repoRoot, 'scripts', 'windows', 'build-launcher.ps1')
@@ -406,7 +412,7 @@ try {
     # FAR-2556: the bundled payload must land in the one directory the launcher
     # resolves, with PostgreSQL's share\lib beside it and the Redis executables
     # under their canonical names.
-    foreach ($payloadPath in @('bin\initdb.exe', 'bin\postgres.exe', 'bin\redis-server.exe', 'bin\redis-cli.exe', 'share\postgres.bki', 'lib\plpgsql.dll')) {
+    foreach ($payloadPath in @('bin\initdb.exe', 'bin\postgres.exe', 'bin\redis-server.exe', 'bin\redis-cli.exe', 'bin\msys-2.0.dll', 'share\postgres.bki', 'lib\plpgsql.dll')) {
         if (-not (Test-Path -LiteralPath ([System.IO.Path]::Combine($stagedContractBundle, $payloadPath)) -PathType Leaf)) {
             throw "Staging did not produce the launcher's runtime payload layout: missing $payloadPath"
         }
