@@ -323,9 +323,10 @@ async def _sandbox_store_dispatch_marker_sandbox(
     the heartbeat-lost kill path reads (``pipeline_execution.
     _kill_sandbox_best_effort`` -> ``SELECT sandbox_id FROM runs``): the
     in-process teardown handles the normal path, but when the worker is culled
-    the heartbeat-lost kill is the sole reaper, and there is no Modulo-side
-    sweep that re-creates a lost ``sandbox_id`` (the sandbox lingers until the
-    provider's own timeout). A bounded wait expiring here would therefore
+    the heartbeat-lost kill is the sole reaper, and there is no Farna
+    Control-side sweep that re-creates a lost ``sandbox_id`` (the sandbox
+    lingers until the provider's own timeout). A bounded wait expiring here
+    would therefore
     permanently drop that record on a transient row-lock contention — state
     loss with no recovery — while the caller has NO dedicated 55P03 contract:
     the exception surfaces in the dispatch's generic ``except Exception`` as
