@@ -377,6 +377,89 @@ CORS_MAX_AGE=3600
 
 ---
 
+## Scaling the executors
+
+This section states the executor scaling model exactly as it stands, separating
+what is proved from what is not. It applies to every deployment mode; the
+worker split is the same whether the two `saq` programs run under one
+container's `supervisord` (Compose) or as separate `saq-runner` / `saq-system`
+Deployments (Helm / Compose `saq-runner` service).
+
+**Two queues, two roles.**
+
+- `saq-runs` (`runs_settings`, queue `runs`) executes pipeline runs. A worker
+  claims a `pending` run atomically (`claim_run_async`), executes the LangGraph
+  pipeline, and any `sandbox_agent` node provisions a workspace through the
+  runtime provider bound by the pipeline's Environment Profile.
+- `saq-system` (`system_settings`, queue `system`) owns the system cron
+  schedule: `fire_due_triggers` (every cron and polling trigger),
+  `dispatcher_reconcile`, retention, and the other cross-org crons.
+
+**What a second runner worker does.** A second `saq-runs` process is an
+independent consumer of the same `runs` Redis queue. SAQ's atomic dequeue hands
+each job to exactly one worker, and the run claim is at-most-once regardless of
+how many workers are polling, so two runner workers add concurrent run capacity
+without double-executing a run. The per-org ceiling on concurrent sandbox
+dispatches is enforced by the atomic capacity gate
+(`farna.core.runner_capacity.acquire_runner_dispatch_slot`), which is scoped
+per organisation (`sandbox_concurrency_limit`) and counts live dispatch markers
+rather than containers.
+
+**What is proved today.**
+
+- The capacity gate admits at most `sandbox_concurrency_limit` concurrent
+  sandbox dispatches even when independent database sessions race it, with
+  per-org isolation (`backend/tests/integration/test_runner_capacity_gate.py`).
+- A Docker-marked suite proves one workspace container provisions, is isolated
+  from the socket proxy, and round-trips through it.
+- The Helm chart renders `saqRunner.replicaCount` into the `saq-runner`
+  Deployment and defines no HorizontalPodAutoscaler for `saq-runner` (the HPA
+  template targets only the backend and frontend), so a fixed runner replica
+  count is the supported Helm shape.
+
+**What is not yet proved (deferred, FAR-3278).** The multi-runner claim behind
+Helm and native multi-machine installs currently rests on design arithmetic
+rather than an end-to-end execution proof:
+
+- Two real `saq-runs` worker processes consuming one `runs` queue against one
+  Docker endpoint, end to end.
+- That the capacity gate still holds under two-process contention (no
+  over-admission, no leaked dispatch markers, no run executed twice).
+- Any Helm configuration with `saqRunner.replicaCount > 1` proven by a live
+  install. The `kind` conformance workflow runs `helm lint` and the
+  runtime-provider conformance suite, not a `replicaCount=2` execution proof:
+  `kind` nodes run containerd, so a runner pod has no Docker daemon to
+  provision workspaces without a new engine topology (a socket proxy or
+  Docker-in-Docker sidecar), which is out of scope for this ticket.
+
+Until that proof lands, treat a `saqRunner.replicaCount > 1` as *expected to be
+correct by construction* (atomic dequeue plus the atomic capacity gate) rather
+than *observed correct end to end*.
+
+**Why `saq-system` stays single.** `saq-system` is the single owner of the
+system cron schedule. Running a second system worker would put two schedulers
+on the same cron cadence. Scale the runner (`saq-runs`) to add execution
+capacity; keep exactly one `saq-system`.
+
+**One Docker endpoint per deployment.** A deployment provisions workspaces
+against a single Docker endpoint (the local socket, or `FARNA_CONTROL_DOCKER_HOST`
+/ `DOCKER_HOST`). Workspace capacity and the reconciler's orphan sweep are
+scoped to that endpoint by the deployment-identity label, so two deployments
+sharing one engine never destroy each other's workspaces. Running two independent
+Docker engines behind one deployment is **not** a supported model: it would split
+the capacity count and the orphan reconciler across engines that cannot see each
+other. Do not attempt to scale the runner by adding engines.
+
+**Capacity denial is retried, not terminal, while budget remains.** A fresh
+`execute_run` that is denied at dispatch because the org is at capacity raises
+the retryable `SandboxCapacityExceededError` (`capacity.org`). The executor
+fenced-resets the run to `pending` and re-raises so the SAQ job retry re-claims
+it; it terminal-fails as `capacity.org` only when the transport/retry budget is
+spent (or the graph is non-idempotent, where a re-dispatch could double-execute
+a node). A queued run therefore waits for capacity rather than failing.
+
+---
+
 ## Related Documentation
 
 For the full environment variable reference, see [`docs/configuration-reference.md`](./configuration-reference.md).
