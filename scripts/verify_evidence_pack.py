@@ -38,24 +38,31 @@ Exit codes match the CLI:
 * ``2`` - unchecked (verification could not be completed on this input)
 * ``3`` - unsigned (the artefact carries no signature)
 * ``4`` - outcome not verified (intact, but its signed outcome is not verified)
-* ``5`` - self-check mismatch (a ``--self-check`` run whose own file digest did
-  not match ``--expect-digest`` or the supplied ``--checksums`` file)
+* ``5`` - self-check failed: a supplied comparison did not match, the
+  ``--checksums`` file could not be read, or that file has no entry for this
+  verifier
+* ``6`` - self-check reported its facts and compared nothing (neither
+  ``--expect-digest`` nor ``--checksums`` was supplied)
 
 ``argparse`` also exits ``2`` for a usage error, which is raised before any
-verification runs. A self-check *failure* is code ``5`` and is never ``0``.
+verification runs. A self-check run never exits ``1`` (that code means a tampered
+pack, which a self-check never inspects), and it exits ``0`` only when a supplied
+comparison matched.
 
 Honest boundary: this proves authorship, per-file integrity and re-derivation of
 the embedded chain against the signed summary. It does **not** prove that the
 chain shows no events were omitted, nor that the recorded facts are true.
 
 The verifier also carries a **self-check** surface (``--self-check``) that
-reports, as facts only, its own version, the evidence-pack format versions it can
-verify, the path of the file it is running from, and that file's SHA-256, plus the
-exact by-hand command to reproduce the digest. It never claims its own integrity
-is good: a replaced binary would print its own reassurance, so the command states
-facts and instructions only. The only pass/fail path is ``--expect-digest`` (or
-``--checksums``), and the value it is checked against must be obtained
-independently of the artefact. The self-check catches corruption and a swapped
+reports, as facts only, its own version, the evidence-pack format this build is
+written against, the path of the file it is running from, and that file's
+SHA-256, plus the exact by-hand command to reproduce the digest. It never claims
+its own integrity is good: a replaced binary would print its own reassurance, so
+the command states facts and instructions only. A supplied digest comparison
+(``--expect-digest`` or ``--checksums``) is the only pass/fail path, and the
+value it is checked against must be obtained independently of the artefact. A
+bare ``--self-check`` compares nothing and exits ``6``, so "facts printed" can
+never be read as "verified". The self-check catches corruption and a swapped
 file; it does **not** prove an uncompromised build - the stronger anchors are the
 signed release manifest, build provenance, and reading this script itself.
 """
@@ -92,19 +99,27 @@ EXIT_UNSIGNED = 3
 EXIT_NOT_VERIFIED = 4
 
 #: Exit code for a self-check that failed (a ``--expect-digest`` or
-#: ``--checksums`` mismatch). Deliberately distinct from the pack-verdict codes
+#: ``--checksums`` mismatch, an unreadable checksum file, or a checksum file with
+#: no entry for this verifier). Deliberately distinct from the pack-verdict codes
 #: 0-4 so it can never be read as ``VALID`` or as a tampered pack, and it is
 #: never ``0`` so a pipeline that pins the tool cannot pass on a mismatch.
 EXIT_SELF_CHECK_FAILED = 5
+
+#: Exit code for a ``--self-check`` run that reported its facts and compared
+#: nothing (neither ``--expect-digest`` nor ``--checksums`` was supplied).
+#: Distinct from ``0`` because ``0`` means "a supplied comparison matched", and a
+#: pipeline must never read "facts printed" as "verified".
+EXIT_SELF_CHECK_NO_COMPARISON = 6
 
 #: This verifier's own version string. It is independent of the platform package
 #: version because the script never imports ``farna``; it carries its own.
 TOOL_VERSION = "1.0.0"
 
-#: The evidence-pack format versions (``manifest.pack_version``) this verifier
-#: can check. Kept as a tuple so a future format adds a member rather than
-#: editing prose.
-SUPPORTED_PACK_VERSIONS = ("1",)
+#: The evidence-pack format this verifier's checks are written against
+#: (``manifest.pack_version``). ``--self-check`` reports it as a fact about this
+#: build, NOT as a set of versions the verifier enforces: nothing compares a
+#: pack's ``pack_version`` against it yet (enforcement is tracked as FAR-3277).
+PACK_FORMAT = "1"
 
 #: Defensive ceiling on a single bundle file, and the equivalent base64 length.
 _MAX_FILE_BYTES = 512 * 1024 * 1024
@@ -867,6 +882,36 @@ def _has_oversize_file(manifest: Mapping[str, Any], files: Mapping[str, Any]) ->
 # ---------------------------------------------------------------------------
 
 
+def _write_degraded(out: TextIO, text: str) -> None:
+    """Write *text* with every character the stream's codec cannot encode replaced.
+
+    ``errors="replace"`` on ENCODE substitutes ``?`` - a character every codec can
+    represent - unlike decode-side replace, which yields U+FFFD and would fail
+    again on the way out. An encoding failure here must not escape and replace the
+    caller's real output with a traceback, so the ASCII backslash-escaped form is
+    the last resort.
+    """
+    try:
+        encoding = getattr(out, "encoding", None) or "ascii"
+        out.write(text.encode(encoding, errors="replace").decode(encoding, errors="replace"))
+    except (LookupError, UnicodeError):
+        out.write(text.encode("ascii", errors="backslashreplace").decode("ascii"))
+
+
+def _write_out(out: TextIO, text: str) -> None:
+    """Write *text* to *out*, degrading unencodable characters instead of raising.
+
+    A path (or a BOM) that the output stream's codec cannot represent would
+    otherwise raise :class:`UnicodeEncodeError`, escape ``main`` and exit ``1`` -
+    the tampered-pack code - which is exactly the wrong answer for a verifier
+    that must never raise on hostile input.
+    """
+    try:
+        out.write(text)
+    except UnicodeEncodeError:
+        _write_degraded(out, text)
+
+
 def running_file_path() -> Path:
     """The path of the file this verifier is running from, as an absolute path.
 
@@ -931,15 +976,15 @@ def self_check_facts(path: Path, digest: str) -> str:
         "verify_evidence_pack.py self-check",
         "",
         f"tool version:          {TOOL_VERSION}",
-        f"pack format versions:  {', '.join(SUPPORTED_PACK_VERSIONS)}",
+        f"pack format:           {PACK_FORMAT}",
         f"file:                  {path}",
         f"sha256:                {digest}",
         "",
         "Reproduce the digest by hand (compare it to the sha256 line above):",
-        f"  Linux:   sha256sum {path}",
-        f"  macOS:   shasum -a 256 {path}",
-        f"  Windows: Get-FileHash -Algorithm SHA256 {path}",
-        f"  Windows: certutil -hashfile {path} SHA256",
+        f'  Linux:   sha256sum "{path}"',
+        f'  macOS:   shasum -a 256 "{path}"',
+        f'  Windows: Get-FileHash -Algorithm SHA256 "{path}"',
+        f'  Windows: certutil -hashfile "{path}" SHA256',
         "",
         "This catches corruption and a swapped file. It does NOT prove an",
         "uncompromised build. The stronger anchors are the signed release manifest,",
@@ -950,32 +995,35 @@ def self_check_facts(path: Path, digest: str) -> str:
 
 def _report_digest_comparison(out: TextIO, digest: str, expected: str) -> int:
     """Compare *digest* against *expected*, stating the comparison as a fact."""
-    out.write(f"expected digest:       {expected}\n")
+    _write_out(out, f"expected digest:       {expected}\n")
     if digest == expected:
-        out.write("comparison:            the file digest equals the expected digest\n")
+        _write_out(out, "comparison:            the file digest equals the expected digest\n")
         return EXIT_VERIFIED
-    out.write("comparison:            the file digest does NOT equal the expected digest\n")
+    _write_out(out, "comparison:            the file digest does NOT equal the expected digest\n")
     return EXIT_SELF_CHECK_FAILED
 
 
 def _compare_against_checksums(out: TextIO, path: Path, digest: str, checksums_path: Path) -> int:
     """Compare *digest* against the entry for *path*'s name in *checksums_path*."""
     try:
-        text = checksums_path.read_text(encoding="utf-8")
+        # ``utf-8-sig`` drops a byte-order mark, so a BOM-prefixed SHA256SUMS does
+        # not turn the first digest token into "\ufeff<hex>" and fail the match.
+        text = checksums_path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as exc:
-        out.write(f"could not read the checksum file {checksums_path}: {exc}\n")
+        _write_out(out, f"could not read the checksum file {checksums_path}: {exc}\n")
         return EXIT_SELF_CHECK_FAILED
     basename = path.name
     listed = sorted({entry for entry, name in _parse_checksum_entries(text) if Path(name).name == basename})
     if not listed:
-        out.write(f"checksum file:         {checksums_path} (no entry names {basename})\n")
+        _write_out(out, f"checksum file:         {checksums_path} (no entry names {basename})\n")
         return EXIT_SELF_CHECK_FAILED
-    out.write(f"checksum file:         {checksums_path}\n")
-    out.writelines(f"  listed digest:       {value}\n" for value in listed)
+    _write_out(out, f"checksum file:         {checksums_path}\n")
+    for value in listed:
+        _write_out(out, f"  listed digest:       {value}\n")
     if digest in listed:
-        out.write("comparison:            the file digest equals the listed digest\n")
+        _write_out(out, "comparison:            the file digest equals the listed digest\n")
         return EXIT_VERIFIED
-    out.write("comparison:            the file digest does NOT equal the listed digest\n")
+    _write_out(out, "comparison:            the file digest does NOT equal the listed digest\n")
     return EXIT_SELF_CHECK_FAILED
 
 
@@ -988,21 +1036,25 @@ def run_self_check(
     """Report this verifier's own facts, then apply the one pass/fail comparison.
 
     Prints facts and the by-hand reproduction command only - never a verdict about
-    the file's integrity. The comparison against ``expect_digest`` or
-    ``checksums_path`` (at most one is supplied) is the sole exit-non-zero path.
+    the file's integrity. ``0`` is returned only when a supplied comparison
+    matched. A bare run compares nothing and returns ``6``, so "facts printed" can
+    never be read as "verified". A failed comparison - a mismatch, an unreadable
+    checksum file, or a checksum file with no entry for this file - returns
+    ``5``. This function never returns ``1``.
     """
     path = running_file_path()
     try:
         digest = sha256_file(path)
     except OSError as exc:
-        out.write(f"could not read the verifier file {path}: {exc}\n")
+        _write_out(out, f"could not read the verifier file {path}: {exc}\n")
         return EXIT_SELF_CHECK_FAILED
-    out.write(self_check_facts(path, digest))
+    _write_out(out, self_check_facts(path, digest))
     if expect_digest is not None:
         return _report_digest_comparison(out, digest, normalize_expected_digest(expect_digest))
     if checksums_path is not None:
         return _compare_against_checksums(out, path, digest, checksums_path)
-    return EXIT_VERIFIED
+    _write_out(out, "comparison:            none - supply --expect-digest or --checksums to compare\n")
+    return EXIT_SELF_CHECK_NO_COMPARISON
 
 
 # ---------------------------------------------------------------------------
@@ -1120,18 +1172,22 @@ def _build_parser() -> argparse.ArgumentParser:
             "is validated and cross-checked against the events file; (5) the "
             "embedded verification key matches the supplied key. "
             "Exit codes: 0 verified, 1 tampered, 2 unchecked (also a usage "
-            "error), 3 unsigned, 4 outcome not verified, 5 self-check mismatch. "
+            "error), 3 unsigned, 4 outcome not verified, 5 self-check failed (a "
+            "mismatch, an unreadable checksum file, or no entry for this file), "
+            "6 self-check reported facts and compared nothing. "
             "Requires only Python 3.12 or newer and the 'cryptography' package. "
             "Honest boundary: this proves authorship, per-file integrity and "
             "re-derivation of the embedded chain against the signed summary; it "
             "does not prove that the chain shows no events were omitted, nor "
             "that the recorded facts are true. "
             "Self-check: --self-check reports this verifier's own version, the "
-            "evidence-pack format versions it can verify, the path of the file it "
-            "is running from, and that file's SHA-256, plus the exact by-hand "
-            "command to reproduce the digest. It never renders a verdict about its "
-            "own integrity. --expect-digest <sha256> is the only pass/fail path: a "
-            "mismatch exits 5, so a pipeline can pin the tool as well as the pack. "
+            "evidence-pack format this build is written against, the path of the "
+            "file it is running from, and that file's SHA-256, plus the exact "
+            "by-hand command to reproduce the digest. It never renders a verdict "
+            "about its own integrity, and a bare --self-check compares nothing and "
+            "exits 6. A supplied digest comparison (--expect-digest or "
+            "--checksums) is the only pass/fail path: a mismatch exits 5, so a "
+            "pipeline can pin the tool as well as the pack. "
             "--checksums <path> compares the same digest against a checksum file "
             "that must be obtained independently of the artefact (the signed "
             "release manifest or SHA256SUMS); a checksum file that travelled with "
@@ -1139,8 +1195,8 @@ def _build_parser() -> argparse.ArgumentParser:
             "swapped file; it does NOT prove an uncompromised build. The stronger "
             "anchors are the signed release manifest, build provenance, and "
             "reading this script itself. Reproduce the digest by hand: "
-            "sha256sum <file> or shasum -a 256 <file> on Linux and macOS; "
-            "Get-FileHash -Algorithm SHA256 <file> or certutil -hashfile <file> "
+            'sha256sum "<file>" or shasum -a 256 "<file>" on Linux and macOS; '
+            'Get-FileHash -Algorithm SHA256 "<file>" or certutil -hashfile "<file>" '
             "SHA256 on Windows."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1169,7 +1225,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "--self-check",
         dest="self_check",
         action="store_true",
-        help=("Report this verifier's own version, pack format versions, file path and SHA-256, plus the by-hand command to reproduce the digest. Prints facts and instructions only; it never claims its own integrity is good. Mutually exclusive with a pack."),
+        help=(
+            "Report this verifier's own version, the pack format this build is written against, file path and SHA-256, plus the by-hand command to reproduce the digest. Prints facts and instructions only; it never claims its own integrity is good. Without --expect-digest or --checksums it compares nothing and exits 6. Mutually exclusive with a pack."
+        ),
     )
     comparison = parser.add_mutually_exclusive_group()
     comparison.add_argument(
@@ -1177,7 +1235,9 @@ def _build_parser() -> argparse.ArgumentParser:
         dest="expect_digest",
         default=None,
         metavar="SHA256",
-        help=("With --self-check: exit non-zero (5) unless this file's SHA-256 equals the given digest. Accepts an optional 'sha256:' prefix and is case-insensitive. The digest must come from an independent source (the signed release manifest)."),
+        help=(
+            "With --self-check: exit 0 only if this file's SHA-256 equals the given digest, and 5 otherwise. Accepts an optional 'sha256:' prefix and is case-insensitive. The digest must come from an independent source (the signed release manifest). A supplied comparison (this flag or --checksums) is the only pass/fail path."
+        ),
     )
     comparison.add_argument(
         "--checksums",
@@ -1185,7 +1245,9 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         metavar="PATH",
-        help=("With --self-check: compare this file's SHA-256 against a checksum file (SHA256SUMS). The file must be obtained independently of the artefact (the signed release manifest or SHA256SUMS); a checksum file that travelled with the artefact proves nothing."),
+        help=(
+            "With --self-check: compare this file's SHA-256 against a checksum file (SHA256SUMS), exiting 0 only on a match and 5 if the file cannot be read, carries no entry for this file, or lists a different digest. The file must be obtained independently of the artefact (the signed release manifest or SHA256SUMS); a checksum file that travelled with the artefact proves nothing."
+        ),
     )
     return parser
 
@@ -1236,9 +1298,9 @@ def _verify_pack_and_print(args: argparse.Namespace) -> int:
             result = verify_evidence_pack(document, public_key_pem=public_key_pem)
 
     if args.as_json:
-        sys.stdout.write(json.dumps(result.to_dict(), indent=2, sort_keys=True) + "\n")
+        _write_out(sys.stdout, json.dumps(result.to_dict(), indent=2, sort_keys=True) + "\n")
     else:
-        sys.stdout.write(format_result(result) + "\n")
+        _write_out(sys.stdout, format_result(result) + "\n")
     return exit_code_for_result(result)
 
 
