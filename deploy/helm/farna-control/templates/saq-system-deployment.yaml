@@ -8,6 +8,16 @@ metadata:
     app.kubernetes.io/component: saq-system
 spec:
   replicas: {{ .Values.saqSystem.replicaCount }}
+  # FAR-3132: single-writer guarantee. The system worker owns the scheduler and
+  # every system cron, so a rollout must never run two at once - `Recreate`
+  # terminates the old pod before starting the new one.
+  {{- with .Values.saqSystem.strategy }}
+  strategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.saqSystem.minReadySeconds }}
+  minReadySeconds: {{ . }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "farna-control.selectorLabels" . | nindent 6 }}
@@ -44,6 +54,10 @@ spec:
         fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
+      {{- with .Values.saqSystem.terminationGracePeriodSeconds }}
+      # FAR-3132: pod-level drain window (outlasts this workload's shutdown).
+      terminationGracePeriodSeconds: {{ . }}
+      {{- end }}
       containers:
         - name: saq-system
           image: {{ include "farna-control.image" (dict "image" .Values.saqSystem.image "appVersion" .Chart.AppVersion) | quote }}
@@ -80,6 +94,10 @@ spec:
                 secretKeyRef:
                   name: {{ include "farna-control.fullname" . }}-secrets
                   key: FERNET_KEY
+            # FAR-3132: the migration Job owns the schema; the system worker
+            # never migrates (see the runner's note).
+            - name: FARNA_CONTROL_SKIP_BOOT_MIGRATION
+              value: {{ ternary "1" "0" .Values.migration.enabled | quote }}
             - name: SAQ_AUTH_USERNAME
               valueFrom:
                 secretKeyRef:

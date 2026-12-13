@@ -1,0 +1,152 @@
+{{- if .Values.migration.enabled }}
+{{- /*
+  FAR-3132 / ADR 072 Decision 3: the single migration owner on the Helm shape.
+
+  A Helm pre-install/pre-upgrade hook Job runs the SAME migration runner the
+  product already uses (`python -m farna.db.bootstrap_role` then `alembic
+  upgrade heads`) BEFORE any workload rolls. `alembic upgrade heads` takes the
+  product's existing migration advisory lock (migrations/env.py:
+  pg_try_advisory_lock(72001, 1)), so two runs can never overlap. Postgres
+  session timeouts are applied through PGOPTIONS (libpq `-c lock_timeout` /
+  `-c statement_timeout`), so a migration statement that waits too long for a
+  competing lock fails fast instead of hanging the rollout.
+
+  Why pre-install AND pre-upgrade: Helm does not run pre-upgrade on a fresh
+  install, so a pre-upgrade-only Job would never migrate a brand-new database.
+  `hook-delete-policy: before-hook-creation` removes the previous run before
+  starting a new one. Helm waits for the hook Job to complete before it touches
+  the release's workloads - that ordering is what makes the Job the single
+  owner.
+
+  The Job's DB URLs are read from the Secret when it exists (the upgrade path)
+  and rendered directly from the chart's values/helpers on a fresh install,
+  because a pre-install hook runs before the release's Secret resource is
+  created. This is the only way the pre-install Job can reach the database
+  without deleting and recreating the Secret on every upgrade.
+*/}}
+{{- $fullname := include "farna-control.fullname" . }}
+{{- $namespace := include "farna-control.namespace" . }}
+{{- $secretName := printf "%s-secrets" $fullname }}
+{{- $secretExists := lookup "v1" "Secret" $namespace $secretName }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $fullname }}-migrate
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "farna-control.labels" . | nindent 4 }}
+    app.kubernetes.io/component: migrate
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-10"
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  backoffLimit: {{ .Values.migration.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.migration.activeDeadlineSeconds }}
+  # The migration must never run twice at once; the advisory lock inside
+  # `alembic upgrade heads` is the last line of defence, but a fixed single Job
+  # is the first.
+  parallelism: 1
+  completions: 1
+  template:
+    metadata:
+      labels:
+        {{- include "farna-control.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: migrate
+      {{- with .Values.backend.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      restartPolicy: Never
+      # Deliberately the namespace's `default` ServiceAccount, NOT the chart's:
+      # a pre-install hook runs BEFORE the chart's ServiceAccount resource is
+      # created, so referencing it would fail the Job on a fresh install. The
+      # migration never calls the Kubernetes API, so no token is mounted.
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: {{ include "farna-control.image" (dict "image" .Values.migration.image "appVersion" .Chart.AppVersion) | quote }}
+          imagePullPolicy: {{ .Values.migration.image.pullPolicy }}
+          {{- with .Values.migration.command }}
+          command:
+            {{- toYaml . | nindent 12 }}
+          {{- else }}
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              if [ -z "${DATABASE_ADMIN_URL:-}" ] && [ -z "${DATABASE_URL:-}" ]; then
+                echo "FATAL: no DATABASE_ADMIN_URL/DATABASE_URL set for the migration Job" >&2
+                exit 1
+              fi
+              echo "=== Migration Job: bootstrap roles (idempotent) ==="
+              python -m farna.db.bootstrap_role
+              echo "=== Migration Job: alembic upgrade heads ==="
+              alembic upgrade heads
+              echo "=== Migration Job: complete ==="
+          {{- end }}
+          env:
+            - name: FARNA_CONTROL_DB
+              value: "postgres"
+            # Postgres session bounds for the migration's libpq connections.
+            - name: PGOPTIONS
+              value: {{ printf "-c lock_timeout=%d -c statement_timeout=%d" (mul (int .Values.migration.lockTimeoutSeconds) 1000) (mul (int .Values.migration.statementTimeoutSeconds) 1000) | quote }}
+            - name: DATABASE_ADMIN_URL
+              {{- if $secretExists }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: DATABASE_ADMIN_URL
+              {{- else }}
+              value: {{ include "farna-control.databaseAdminUrl" . | quote }}
+              {{- end }}
+            - name: DATABASE_URL
+              {{- if $secretExists }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: DATABASE_URL
+              {{- else }}
+              value: {{ include "farna-control.databaseUrl" . | quote }}
+              {{- end }}
+            - name: FARNA_CONTROL_SYSTEM_DATABASE_URL
+              {{- if $secretExists }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: FARNA_CONTROL_SYSTEM_DATABASE_URL
+              {{- else }}
+              value: {{ include "farna-control.systemDatabaseUrl" . | quote }}
+              {{- end }}
+          resources:
+            limits:
+              cpu: {{ .Values.migration.resources.limits.cpu | quote }}
+              memory: {{ .Values.migration.resources.limits.memory | quote }}
+            requests:
+              cpu: {{ .Values.migration.resources.requests.cpu | quote }}
+              memory: {{ .Values.migration.resources.requests.memory | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+{{- end }}

@@ -294,3 +294,97 @@ def test_unreadable_release_tree_is_a_check_error(tmp_path: Path, monkeypatch: p
 
     with pytest.raises(alignment.AlignmentCheckError, match="could not read the release migration tree"):
         alignment.ensure_release_aligned(url)
+
+
+# ---------------------------------------------------------------------------
+# FAR-3132 / ADR 072 Decision 3: the report mode an entrypoint branches on.
+#
+# The default mode keeps the refusal (``EXIT_DATABASE_AHEAD``) for every caller
+# that does not own the migration decision. ``--report`` is the mode a container
+# entrypoint uses: it prints ONE verdict token on stdout, the loud human reason
+# on stderr, and ALWAYS returns 0 so the entrypoint - not the guard - decides
+# whether to skip the migration.
+# ---------------------------------------------------------------------------
+
+
+def test_alignment_state_reports_ahead_for_an_unknown_revision(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    url = _sqlite_url_with_versions(tmp_path, (_AHEAD_REVISION,))
+    monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline"}))
+
+    assert alignment.alignment_state(url) == alignment.STATE_AHEAD
+
+
+def test_alignment_state_reports_ok_when_at_or_behind_head(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    url = _sqlite_url_with_versions(tmp_path, ("0001_baseline",))
+    monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline", "0002_head"}))
+
+    assert alignment.alignment_state(url) == alignment.STATE_OK
+
+
+def test_alignment_state_fails_open_on_an_unreadable_database(tmp_path: Path) -> None:
+    """Fail open (ADR 072 Decision 6): an unreadable DB is "ok", never "ahead"."""
+    assert alignment.alignment_state(f"sqlite:///{tmp_path.as_posix()}/missing-dir/nope.db") == alignment.STATE_OK
+
+
+def test_alignment_state_without_a_url_is_ok(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DATABASE_ADMIN_URL", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    assert alignment.alignment_state(None) == alignment.STATE_OK
+
+
+def test_report_mode_ahead_prints_ahead_and_returns_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """Ahead in report mode: verdict on stdout, reason on stderr, exit 0 (never 78)."""
+    url = _sqlite_url_with_versions(tmp_path, (_AHEAD_REVISION,))
+    monkeypatch.setenv("DATABASE_ADMIN_URL", url)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline"}))
+    monkeypatch.setattr(alignment, "app_version", lambda: "9.9.9")
+
+    status = alignment.main(["--report"])
+
+    assert status == 0
+    captured = capsys.readouterr()
+    assert captured.out == f"{alignment.STATE_AHEAD}\n"
+    # The loud human reason is preserved on stderr for the entrypoint's log.
+    assert _AHEAD_REVISION in captured.err
+    assert "9.9.9" in captured.err
+
+
+def test_report_mode_at_head_prints_ok(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    url = _sqlite_url_with_versions(tmp_path, ("0002_head",))
+    monkeypatch.setenv("DATABASE_ADMIN_URL", url)
+    monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline", "0002_head"}))
+
+    assert alignment.main(["--report"]) == 0
+    assert capsys.readouterr().out == f"{alignment.STATE_OK}\n"
+
+
+def test_report_mode_unreadable_prints_ok_with_warning(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """An unreadable DB is fail-open in report mode too, with a loud warning."""
+    monkeypatch.setenv("DATABASE_ADMIN_URL", f"sqlite:///{tmp_path.as_posix()}/missing-dir/nope.db")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    assert alignment.main(["--report"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == f"{alignment.STATE_OK}\n"
+    assert "skipped" in captured.err
+
+
+def test_report_mode_without_a_url_prints_ok_with_warning(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.delenv("DATABASE_ADMIN_URL", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    assert alignment.main(["--report"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == f"{alignment.STATE_OK}\n"
+    assert "could not run" in captured.err
+
+
+def test_default_mode_still_refuses_ahead(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression: the non-report refusal is untouched (the Fly release + launcher use it)."""
+    url = _sqlite_url_with_versions(tmp_path, (_AHEAD_REVISION,))
+    monkeypatch.setenv("DATABASE_ADMIN_URL", url)
+    monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline"}))
+
+    assert alignment.main([]) == alignment.EXIT_DATABASE_AHEAD

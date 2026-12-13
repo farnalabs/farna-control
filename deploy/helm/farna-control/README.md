@@ -360,6 +360,70 @@ helm upgrade farna-control ./deploy/helm/farna-control \
   -f deploy/helm/farna-control/values.yaml
 ```
 
+## Migrations (single owner)
+
+Migrations run **once**, from a Helm **pre-install / pre-upgrade hook Job**
+(`<release>-migrate`), before any workload rolls. The Job runs the same runner
+the product uses — `python -m farna.db.bootstrap_role` then `alembic upgrade
+heads` — with `SET lock_timeout` and `SET statement_timeout` applied to its
+libpq connections (via `PGOPTIONS`). `alembic upgrade heads` takes the product's
+existing migration advisory lock (`pg_try_advisory_lock(72001, 1)`), so two runs
+can never overlap.
+
+When `migration.enabled` is true (the default), every workload is given
+`FARNA_CONTROL_SKIP_BOOT_MIGRATION=1`, so the Job is the **only** Alembic
+migrator — a pod never migrates on boot. Helm runs the hook Job and waits for it
+to complete before it touches the release's workloads, which is what makes the
+ordering a guarantee rather than a hope. A fresh install migrates through the
+**pre-install** hook (Helm does not run pre-upgrade on install).
+
+| Value | Default | Meaning |
+|---|---|---|
+| `migration.enabled` | `true` | Render the Job and set the workloads' skip env. `false` = migrate on boot as before (e.g. an external migrator owns the schema). |
+| `migration.image.*` | backend image | The image the Job runs; empty `tag` resolves to the chart `appVersion`. |
+| `migration.lockTimeoutSeconds` | `60` | Per-statement lock wait bound (`-c lock_timeout`). |
+| `migration.statementTimeoutSeconds` | `3600` | Per-statement bound (`-c statement_timeout`). |
+| `migration.backoffLimit` | `2` | Job retries for a transient connection failure at start. |
+
+Costs and limits: a failed migration fails the hook, so the release aborts
+before any pod is rolled — the safe failure. The chart still takes **no
+pre-upgrade data snapshot** (FAR-2675); a failed migration on the Helm path has
+no built-in restore point.
+
+### Rollout and drain
+
+Each workload is sized to its own shutdown:
+
+| Workload | `terminationGracePeriodSeconds` | `minReadySeconds` | `preStop` | Strategy |
+|---|---|---|---|---|
+| backend | 60 | 10 | sleep 10 | RollingUpdate |
+| frontend | 30 | 5 | sleep 5 | RollingUpdate |
+| saq-runner | 180 | 0 | — | RollingUpdate |
+| saq-system | 180 | 0 | — | **Recreate** |
+
+The SAQ grace (180 s) sits above SAQ's own shutdown ceiling (30 s job-drain
+grace + 60 s cancellation hard deadline) plus the FAR-1627 handback, mirroring
+the Fly shape (140 s drain against a 180 s `kill_timeout`). `saq-system` uses
+`Recreate` because it owns the scheduler and every system cron; two of them at
+once would mean two schedulers, so a rollout must never overlap old and new pods.
+
+A `PodDisruptionBudget` (`pdb.minAvailable`, default 1) is rendered **only for a
+workload running at least two replicas**. A one-replica PDB would protect nothing
+real and would block every node drain (the only pod could never be evicted), so
+it is deliberately absent at one replica.
+
+### Chart lifecycle test
+
+`scripts/helm-lifecycle-test.sh` (wired into
+`.github/workflows/helm-lifecycle.yml`) installs, upgrades, rolls back and drains
+the chart in a throwaway 2-node kind cluster, using tiny stub images and a
+stub migration command so it is fast and hermetic. Run it locally with:
+
+```bash
+bash scripts/helm-lifecycle-test.sh          # build images, test, delete cluster
+bash scripts/helm-lifecycle-test.sh --keep   # leave the cluster for debugging
+```
+
 ## Uninstall
 
 ```bash
@@ -496,12 +560,25 @@ kubectl delete namespace farna-control  # If namespace.create=true
   pod became Ready and readiness, sign-in, model backends, runs, upgrade and
   rollback were unproven. Fixed by FAR-2777; re-validated by the 2026-11-26 run
   above.
-- [ ] **Kubernetes recovery is NOT validated (FAR-2675).** The chart sets no
-  `FARNA_CONTROL_SNAPSHOT_DIR` and ships no pre-upgrade hook, so `helm upgrade` on
-  this chart takes **no** database snapshot. After a failed migration on the Helm
-  path there is nothing to restore, and `helm rollback` reverts Kubernetes objects
-  only; it does not restore data. Recovery on Kubernetes has not been proven by
-  the 2026-09-23 run or by the 2026-11-26 run. FAR-2675 is open.
+- [ ] **Kubernetes recovery is NOT validated (FAR-2675).** The chart takes **no**
+  pre-upgrade database snapshot (`FARNA_CONTROL_SNAPSHOT_DIR` is unset and no
+  snapshot step exists on the Helm path), so after a failed migration there is
+  nothing to restore and `helm rollback` reverts Kubernetes objects only; it does
+  not restore data. (The chart DOES ship a pre-upgrade **migration** hook — the
+  FAR-3132 Job — but that migrates, it does not snapshot.) Recovery on Kubernetes
+  has not been proven by the 2026-09-23 run or by the 2026-11-26 run. FAR-2675 is
+  open.
+- [x] **Chart lifecycle in kind (FAR-3132):** `scripts/helm-lifecycle-test.sh`
+  installs, upgrades, rolls back and drains a 2-node kind cluster. Observed
+  sequence: fresh install 20 s (pre-install migration Job completed before the
+  backend pod was created), upgrade 11 s (pre-upgrade Job completed before the
+  replacement pod), rollback 3 s (image returned `:v1`, workloads Ready), node
+  drain 8 s (no one-replica PDB blocked it) and the workloads recovered.
+  `saq-system` used `Recreate`. The Job uses stub images/command in this test
+  (hermetic); the real `alembic upgrade heads` runner + timeouts are asserted by
+  `helm template` in the same script. Note this moves migration OFF the backend
+  boot entrypoint onto the Job, so the "backend container ran the migration"
+  description in the 2026-11-26 run below is now historical.
 - [ ] Live kind validation (FAR-1053)
 
 ## Follow-ups

@@ -153,3 +153,165 @@ def test_fresh_boot_runs_exactly_one_alembic_upgrade_heads(tmp_path: Path) -> No
     )
     assert not [call for call in calls if call.startswith("psql ")], f"backend/entrypoint.sh must not run the retired psql alembic_version widening: migrations/env.py widens version_num itself and the removed step targeted the retired owner role and database. Observed: {calls!r}"
     assert any(call.startswith("uvicorn ") for call in calls), f"backend/entrypoint.sh must reach `exec uvicorn` after migrating; observed {calls!r}"
+
+
+# ---------------------------------------------------------------------------
+# FAR-3132 / ADR 072 Decision 3: the entrypoint SKIP path.
+#
+# We EXECUTE the shipped entrypoints with stub binaries, so the assertion is
+# about what the script actually runs, not what its text looks like. The stub
+# `python` answers the alignment report with a canned verdict; the alembic and
+# uvicorn stubs record that they ran.
+# ---------------------------------------------------------------------------
+
+_BACKEND_ENTRYPOINT = _REPO_ROOT / "backend" / "entrypoint.sh"
+_SUPERVISOR_ENTRYPOINT = _REPO_ROOT / "deploy" / "supervisor" / "entrypoint.sh"
+
+#: Stub python: echo the canned alignment verdict for `-m farna.db.alignment
+#: --report`, and succeed silently for every other invocation (bootstrap_role,
+#: evidence_key). The `${STUB_ALIGN:-}` default keeps the fail-open case empty.
+_PYTHON_STUB = """#!/bin/sh
+case "$*" in
+  *farna.db.alignment*--report*) printf '%s\\n' "${STUB_ALIGN:-}" ;;
+esac
+exit 0
+"""
+_LOG_STUB = '#!/bin/sh\nprintf \'%s %s\\n\' "{name}" "$*" >> "${{STUB_LOG:?}}"\nexit 0\n'
+
+
+def _write_stub(directory: Path, name: str, body: str) -> None:
+    path = directory / name
+    path.write_text(body, encoding="utf-8", newline="\n")
+    path.chmod(0o755)
+
+
+def _run_entrypoint(entrypoint: Path, tmp_path: Path, *, align_state: str, extra_env: dict[str, str] | None = None) -> tuple[list[str], str, str]:
+    stub_bin = tmp_path / "bin"
+    stub_bin.mkdir()
+    log_path = tmp_path / "calls.log"
+    _write_stub(stub_bin, "python", _PYTHON_STUB)
+    for name in ("alembic", "uvicorn", "supervisord"):
+        _write_stub(stub_bin, name, _LOG_STUB.format(name=name))
+
+    env = {
+        "PATH": os.pathsep.join((str(stub_bin), "/usr/bin", "/bin")),
+        "STUB_LOG": str(log_path),
+        "STUB_ALIGN": align_state,
+        "HOME": str(tmp_path / "home"),
+        **(extra_env or {}),
+    }
+    result = subprocess.run(  # noqa: S603 - fixed argv, the shipped entrypoint under test
+        ["/bin/sh", str(entrypoint)],
+        check=False,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, f"{entrypoint.name} must boot; rc={result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    calls = log_path.read_text(encoding="utf-8").splitlines() if log_path.exists() else []
+    return calls, result.stdout, result.stderr
+
+
+def _alembic_calls(calls: list[str]) -> list[str]:
+    return [call for call in calls if call.startswith("alembic upgrade")]
+
+
+@pytest.mark.posix_only
+def test_backend_entrypoint_skips_migration_when_database_is_ahead(tmp_path: Path) -> None:
+    """An image behind the database must SKIP alembic and start the app."""
+    calls, _stdout, stderr = _run_entrypoint(_BACKEND_ENTRYPOINT, tmp_path, align_state="ahead")
+
+    assert not _alembic_calls(calls), f"backend/entrypoint.sh must NOT migrate when the database is ahead; observed {calls!r}"
+    assert any(call.startswith("uvicorn ") for call in calls), f"backend/entrypoint.sh must still start uvicorn when it skips the migration; observed {calls!r}"
+    assert "SKIP MIGRATION" in stderr
+    assert "AHEAD" in stderr
+
+
+@pytest.mark.posix_only
+def test_backend_entrypoint_migrates_when_database_is_not_ahead(tmp_path: Path) -> None:
+    calls, _stdout, stderr = _run_entrypoint(_BACKEND_ENTRYPOINT, tmp_path, align_state="ok")
+
+    assert _alembic_calls(calls) == ["alembic upgrade heads"], f"backend/entrypoint.sh must migrate exactly once when not ahead; observed {calls!r}"
+    assert any(call.startswith("uvicorn ") for call in calls), f"backend/entrypoint.sh must start uvicorn after migrating; observed {calls!r}"
+    assert "SKIP MIGRATION" not in stderr
+
+
+@pytest.mark.posix_only
+def test_backend_entrypoint_fails_open_when_the_report_is_unreadable(tmp_path: Path) -> None:
+    """An unreadable database (empty verdict) still attempts the migration.
+
+    This is the ADR 072 Decision 6 fail-open contract: a transient DB blip must
+    never be read as "ahead", so the migration runner reports the real fault.
+    """
+    calls, _stdout, _stderr = _run_entrypoint(_BACKEND_ENTRYPOINT, tmp_path, align_state="")
+
+    assert _alembic_calls(calls) == ["alembic upgrade heads"], f"an empty verdict must fall through to the migration; observed {calls!r}"
+
+
+@pytest.mark.posix_only
+def test_backend_entrypoint_skips_migration_when_the_job_owns_it(tmp_path: Path) -> None:
+    """The Helm chart sets FARNA_CONTROL_SKIP_BOOT_MIGRATION; the pod must honour it."""
+    calls, _stdout, stderr = _run_entrypoint(_BACKEND_ENTRYPOINT, tmp_path, align_state="ok", extra_env={"FARNA_CONTROL_SKIP_BOOT_MIGRATION": "1"})
+
+    assert not _alembic_calls(calls), f"backend/entrypoint.sh must NOT migrate when a Job owns the schema; observed {calls!r}"
+    assert any(call.startswith("uvicorn ") for call in calls), f"backend/entrypoint.sh must start uvicorn when the Job owns the schema; observed {calls!r}"
+    assert "SKIP MIGRATION" in stderr
+    assert "FARNA_CONTROL_SKIP_BOOT_MIGRATION" in stderr
+
+
+@pytest.mark.posix_only
+def test_supervisor_entrypoint_skips_migration_when_database_is_ahead(tmp_path: Path) -> None:
+    calls, _stdout, stderr = _run_entrypoint(_SUPERVISOR_ENTRYPOINT, tmp_path, align_state="ahead")
+
+    assert not _alembic_calls(calls), f"deploy/supervisor/entrypoint.sh must NOT migrate when the database is ahead; observed {calls!r}"
+    assert any(call.startswith("supervisord ") for call in calls), f"deploy/supervisor/entrypoint.sh must still start supervisord; observed {calls!r}"
+    assert "SKIP MIGRATION" in stderr
+
+
+@pytest.mark.posix_only
+def test_supervisor_entrypoint_migrates_when_database_is_not_ahead(tmp_path: Path) -> None:
+    calls, _stdout, _stderr = _run_entrypoint(_SUPERVISOR_ENTRYPOINT, tmp_path, align_state="ok")
+
+    assert _alembic_calls(calls) == ["alembic upgrade heads"], f"deploy/supervisor/entrypoint.sh must migrate exactly once when not ahead; observed {calls!r}"
+    assert any(call.startswith("supervisord ") for call in calls), f"deploy/supervisor/entrypoint.sh must start supervisord; observed {calls!r}"
+
+
+# ---------------------------------------------------------------------------
+# FAR-3132 item 2: the Fly [release] command owns the migration, and the
+# per-machine entrypoint must not race it.
+# ---------------------------------------------------------------------------
+
+_FLY_TOMLS = (
+    _REPO_ROOT / "fly.toml",
+    _REPO_ROOT / "deploy" / "fly" / "fly.staging.toml",
+)
+_FLY_RELEASE = _REPO_ROOT / "deploy" / "fly" / "release.sh"
+_FLY_ENTRYPOINT = _REPO_ROOT / "deploy" / "fly" / "entrypoint.sh"
+
+
+@pytest.mark.parametrize("toml_path", _FLY_TOMLS, ids=[p.name for p in _FLY_TOMLS])
+def test_fly_release_command_is_the_single_migrator(toml_path: Path) -> None:
+    """Fly runs `release.sh` ONCE, before any machine boots (ADR 072 Decision 3)."""
+    import tomllib
+
+    config = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+    assert config.get("release", {}).get("command") == "/release.sh", f"{toml_path.name}: the [release] command must be /release.sh (the single migrator)"
+
+    release_lines = _executable_lines(_FLY_RELEASE.read_text(encoding="utf-8"))
+    assert any("alembic upgrade heads" in line for line in release_lines), "deploy/fly/release.sh must run the migration (it is the single owner on Fly)"
+
+
+def test_fly_machine_entrypoint_skips_when_the_release_command_already_migrated() -> None:
+    """The machine boot must NOT re-run the migration the release command owns.
+
+    `deploy/fly/entrypoint.sh` fast-paths to a skip when the database is already
+    at head (the release command just migrated it), so a deploy never races two
+    migrators. This is the at-head fast path, distinct from the FAR-3132
+    ahead-of-image skip in the compose/supervisor entrypoints.
+    """
+    text = _FLY_ENTRYPOINT.read_text(encoding="utf-8")
+    assert "Migrations already at head" in text
+    assert "release command handled" in text
+    executable = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    assert "alembic upgrade heads" in executable, "the Fly entrypoint keeps a FALLBACK migration loop for the case the release command did not migrate"

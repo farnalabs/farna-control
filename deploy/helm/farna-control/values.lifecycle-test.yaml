@@ -1,0 +1,133 @@
+# ============================================================================
+# Test-values overlay for scripts/helm-lifecycle-test.sh (kind lifecycle test).
+# ============================================================================
+# This is NOT a production values file. It exists only so the chart's own
+# lifecycle (pre-install migration Job -> workloads, upgrade, rollback, node
+# drain, disruption-budget behaviour) can be exercised in a throwaway kind
+# cluster without the real application images or a live database.
+#
+# The chart ships neither Postgres nor Redis as a production dependency. For the
+# lifecycle test the workloads are replaced by tiny static-image stubs
+# (hashicorp/http-echo, nginx:alpine) whose only job is to bind the right port
+# and answer the readiness probes; the migration Job runs a stub command. This
+# makes the test fast, hermetic and independent of GHCR image availability. It
+# proves Helm's install/upgrade/rollback/drain mechanics and the Job/workload
+# ordering - it does NOT prove a real Alembic migration against Postgres (that
+# is covered by helm template assertions in the same script plus the product's
+# own migration tests).
+#
+# Two image tags are used so "upgrade" is a real image change: the script
+# retags the tiny stub image v1 -> v2 locally and loads both into the node,
+# because no pair of published farna-control image tags is reachable in this
+# hermetic test. See the script's own comment.
+
+namespace:
+  # The test creates its own namespace with `helm ... --create-namespace`, so
+  # the chart must not also manage a Namespace resource.
+  create: false
+
+resourceQuota:
+  enabled: false
+limitRange:
+  enabled: false
+# Scoped to a throwaway kind cluster only.
+podSecurity:
+  enforce: privileged
+  audit: privileged
+  warn: privileged
+
+# No default StorageClass is assumed in kind; a minted evidence key would need
+# a bound PVC, so disable the mint (the stub backend never signs anything).
+evidenceSigningKey:
+  mint: false
+
+redis:
+  embedded: false
+
+postgres:
+  host: "postgres"
+  port: 5432
+  database: modulo
+  username: farna_control_app
+  adminUsername: modulo
+  systemUsername: farna_control_system
+  password: "lifecycle-test-not-a-real-password"
+
+backend:
+  # Stub server: answers 200 to /healthz, /healthz/ready and / so every probe
+  # passes. Production keeps the real image entrypoint (empty command).
+  image:
+    repository: farna-lifecycle/stub
+    tag: "v1"
+    pullPolicy: IfNotPresent
+  command: ["python", "/stub/serve.py", "8000"]
+  # Shorten the cold-start/readiness windows for a fast stub.
+  startupProbe:
+    httpGet:
+      path: /healthz
+      port: http-backend
+    periodSeconds: 2
+    timeoutSeconds: 2
+    failureThreshold: 30
+  readinessProbe:
+    httpGet:
+      path: /healthz/ready
+      port: http-backend
+    initialDelaySeconds: 1
+    periodSeconds: 2
+    timeoutSeconds: 2
+    failureThreshold: 3
+  livenessProbe:
+    httpGet:
+      path: /healthz
+      port: http-backend
+    initialDelaySeconds: 1
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 3
+  env:
+    SECRET_KEY: "lifecycle-test-secret-key-0123456789abcdef"
+    FERNET_KEY: "lifecycle-test-fernet-key-0123456789ab"
+    SAQ_AUTH_USERNAME: "admin"
+    SAQ_AUTH_PASSWORD: "lifecycle-test-saq-password"
+  admin:
+    users: "admin@example.com:lifecycle-test-password"
+
+frontend:
+  image:
+    repository: farna-lifecycle/stub
+    tag: "v1"
+    pullPolicy: IfNotPresent
+  command: ["python", "/stub/serve.py", "8080"]
+
+saqRunner:
+  image:
+    repository: farna-lifecycle/stub
+    tag: "v1"
+    pullPolicy: IfNotPresent
+  command: ["python", "/stub/serve.py", "9000"]
+
+saqSystem:
+  image:
+    repository: farna-lifecycle/stub
+    tag: "v1"
+    pullPolicy: IfNotPresent
+  command: ["python", "/stub/serve.py", "8081"]
+
+migration:
+  enabled: true
+  image:
+    repository: farna-lifecycle/stub
+    tag: "v1"
+    pullPolicy: IfNotPresent
+  # Stub the runner: prove the hook runs and completes (and its ordering versus
+  # the workloads) without the real backend image. The real default command is
+  # `alembic upgrade heads` and is asserted by the helm template checks.
+  command:
+    - /bin/sh
+    - -c
+    - "echo 'lifecycle migration stub: begin'; sleep 2; echo 'lifecycle migration stub: done'"
+
+pdb:
+  enabled: true
+  minAvailable: 1
