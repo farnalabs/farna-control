@@ -388,7 +388,54 @@ verified. `--json` emits the same per-check breakdown as the CLI. The honest
 boundary is unchanged: it proves authorship, per-file integrity and
 re-derivation of the embedded chain against the signed summary; it does **not**
 prove that the chain shows no events were omitted, nor that the recorded facts
-are true.
+are true. A `--self-check` mismatch exits `5` (never `0`); see
+[Checking the verifier itself](#checking-the-verifier-itself---self-check) below.
+
+### Checking the verifier itself (`--self-check`)
+
+A verifier cannot prove its own integrity: a replaced binary would print its own
+reassurance. So it does not claim one. `--self-check` reports **facts only** — the
+tool version, the evidence-pack format versions it can verify, the path of the
+file it is running from, and the SHA-256 of that file's bytes (the script file, or
+`sys.executable` for a bundled executable) — plus the exact by-hand command to
+reproduce the digest, so the file can be checked without running this code at all:
+
+```
+python verify_evidence_pack.py --self-check
+```
+
+The by-hand equivalents it prints are:
+
+| Platform | Command |
+|---|---|
+| Linux | `sha256sum <path>` |
+| macOS | `shasum -a 256 <path>` |
+| Windows | `Get-FileHash -Algorithm SHA256 <path>` |
+| Windows | `certutil -hashfile <path> SHA256` |
+
+The only pass or fail path is a comparison you supply:
+
+- `--expect-digest <sha256>` pins the tool: the command exits non-zero (**5**) if
+  the file's digest does not equal the given value. The value is compared with or
+  without a `sha256:` prefix, case-insensitively. This is how a pipeline pins the
+  verifier as well as the pack.
+- `--checksums <path>` compares the same digest against a checksum file (a
+  `SHA256SUMS` entry naming this file). That file **must be obtained independently
+  of the artefact** — from the signed release manifest or the published
+  `SHA256SUMS`. A checksum file that travelled with the artefact proves nothing,
+  because the file and the checksum that vouches for it could have been swapped
+  together.
+
+The self-check never prints `OK`, `valid` or any other verdict word about its own
+integrity; the exit code is the answer. Exit `5` is the self-check-mismatch code
+and is distinct from the pack-verdict codes `0`–`4`, so it can never be read as
+`VALID` or as a tampered pack. `--self-check` is mutually exclusive with the pack
+invocation.
+
+**What this does and does not prove.** The self-check catches corruption, a
+truncated download, the wrong architecture, and a mirror that swapped the file.
+It does **not** prove an uncompromised build. The stronger anchors are the signed
+release manifest, build provenance, and reading this script itself.
 
 ### Captured transcript (2026-12-12)
 
