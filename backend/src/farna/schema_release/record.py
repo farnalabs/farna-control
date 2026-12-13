@@ -27,9 +27,46 @@ RELEASE_VERSIONS: tuple[str, ...] = (
     "0.4.4",
     "0.4.5",
     "0.4.6",
+    "0.4.7",
     "0.4.8",
     "0.4.9",
     "0.4.10",
+)
+
+#: Every revision on the tagged chain mapped to the release that first
+#: carried it. Total for the published chain, so a database
+#: revision maps to a release even when it is not an upgrade stop. A
+#: revision that exists only on an untagged branch is deliberately
+#: absent: a reader reports unknown rather than guessing.
+REVISION_RELEASES: tuple[tuple[str, str], ...] = (
+    ("0350_baseline_schema", "0.3.328"),
+    ("0351_baseline_rls", "0.3.328"),
+    ("0352_baseline_privileges", "0.3.328"),
+    ("0353_baseline_seed_data", "0.3.328"),
+    ("0354_policy_gate_reason", "0.3.328"),
+    ("0355_drop_library_sync_state", "0.3.328"),
+    ("0356_soft_delete_community_library_primitives", "0.3.329"),
+    ("0357_rebrand_library_seed_copy", "0.3.329"),
+    ("0358_community_flag_tiers", "0.3.329"),
+    ("0359_registry_sourced_drop_index", "0.3.329"),
+    ("0360_free_schema_history_retire_pipeline_delete", "0.3.330"),
+    ("0362_rename_legacy_db_objects", "0.3.330"),
+    ("0363_lower_operational_flag_tiers", "0.3.330"),
+    ("0364_rewrite_legacy_persisted_values", "0.3.330"),
+    ("0365_runs_family_owner_team", "0.3.330"),
+    ("0366_onboarding_progress_rls_setting", "0.3.330"),
+    ("0367_scoped_bootstrap_pre_auth_policies", "0.3.330"),
+    ("0368_invitations_quarantine_rls", "0.3.331"),
+    ("0369_pipeline_family_owner_team", "0.3.332"),
+    ("0370_redact_error_detail_tracebacks", "0.3.332"),
+    ("0371_hitl_claims_revision", "0.3.333"),
+    ("0372_collection_install_owner_team", "0.3.335"),
+    ("0373_licence_gate", "0.4.0"),
+    ("0374_continuous_improvement", "0.4.0"),
+    ("0375_eval_collection_pins", "0.4.0"),
+    ("0376_run_events", "0.4.10"),
+    ("0377_hitl_claims_expiry_evidence_recorded", "0.4.10"),
+    ("0378_hitl_claims_pending_expiry_redrive", "0.4.10"),
 )
 
 KIND_BLOCKING_INDEX_BLOCKING_CONSTRAINT: str = "blocking-index, blocking-constraint"

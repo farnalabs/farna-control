@@ -51,7 +51,7 @@ from pathlib import Path
 
 from .migration_classifier import MigrationImpact
 from .model import ReleaseStop, UpgradeAnswer
-from .query import check_upgrade, normalise_version
+from .query import check_upgrade, normalise_version, release_for_revision
 from .record import RELEASE_STOPS, RELEASE_VERSIONS
 
 EXIT_SUPPORTED = 0
@@ -79,6 +79,7 @@ DEFAULT_FRESH_BACKUP_SECONDS = 24 * 60 * 60
 SOURCE_OVERRIDE = "override"
 SOURCE_RECORD = "record"
 SOURCE_HEAD = "this release's head"
+SOURCE_DATABASE = "database"
 SOURCE_UNRECORDED = "not recorded"
 
 
@@ -86,9 +87,10 @@ SOURCE_UNRECORDED = "not recorded"
 class SkewStatus:
     """The direction and release distance between the database and the target.
 
-    ``releases_apart`` is ``None`` when the database's revision cannot be mapped
-    to a release (ADR 072 Open 2, the release-identity stamp FAR-3204 adds), so
-    the distance is genuinely unknown rather than guessed.
+    ``releases_apart`` is ``None`` when neither the database's stamped release
+    identity nor its revision maps to a recorded release (ADR 072 Open 2,
+    resolved by FAR-3204), so the distance is genuinely unknown rather than
+    guessed.
     """
 
     direction: str  # aligned | ahead | behind | unknown
@@ -236,17 +238,20 @@ class PreflightReport:
 def derive_current_release(revision: str | None, target_release: str, release_head: str | None) -> tuple[str | None, str]:
     """Map the database's recorded revision to the release it corresponds to.
 
-    The record maps every upgrade-stop migration to its released version; a
-    revision that is not a stop is only identifiable when it IS this release's
-    head. Anything else is "not recorded" and the operator must pass
-    ``--current-release`` - the command will not invent a mapping (ADR 072 Open 2
-    tracks the release-identity stamp that will make this computable).
+    The generated record maps EVERY revision on the tagged chain to the release
+    that first shipped it, so a revision that is not an upgrade stop
+    still resolves. A revision that is not in the tagged map but IS this
+    release's head is an untagged forward migration on this image, so it
+    identifies ``target_release``. Anything else - a revision from a release the
+    record does not cover, or a deleted/orphaned revision - is "not recorded" and
+    the caller must pass ``--current-release``; the command will not invent a
+    mapping.
     """
     if not revision:
         return None, SOURCE_UNRECORDED
-    for stop in RELEASE_STOPS:
-        if stop.migration == revision:
-            return stop.version, SOURCE_RECORD
+    release = release_for_revision(revision)
+    if release is not None:
+        return release, SOURCE_RECORD
     if release_head is not None and revision == release_head:
         return target_release, SOURCE_HEAD
     return None, SOURCE_UNRECORDED
@@ -279,7 +284,7 @@ def skew_status(current_release: str, target_release: str) -> SkewStatus:
 def _unknown_distance(revision: str | None) -> SkewStatus:
     """The skew when the database's revision cannot be mapped to a release."""
     if revision:
-        detail = f"the database revision {revision} is not mapped to a release (ADR 072 Open 2: the database release-identity stamp is not present yet; FAR-3204 adds it), so the distance in releases is unknown; pass --current-release to identify it"
+        detail = f"the database revision {revision} is not mapped to a recorded release and the database carries no readable release identity, so the distance in releases is unknown; pass --current-release to identify it"
     else:
         detail = "the database records no schema revision, so the distance in releases is unknown; pass --current-release to identify the release"
     return SkewStatus("unknown", None, False, detail)

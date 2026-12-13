@@ -190,7 +190,7 @@ def test_unidentified_current_release_is_unknown_with_distance_unknown() -> None
     assert report.skew.releases_apart is None
     text = report.render()
     assert "distance in releases is unknown" in text
-    assert "FAR-3204" in text
+    assert "carries no readable release identity" in text
 
 
 def test_already_at_target_is_supported() -> None:
@@ -240,10 +240,18 @@ def test_stop_revision_derives_its_release_from_the_record() -> None:
     assert source == SOURCE_RECORD
 
 
-def test_head_revision_derives_this_release() -> None:
-    release, source = derive_current_release("0377_hitl_claims_expiry_evidence_recorded", "0.4.0", "0377_hitl_claims_expiry_evidence_recorded")
-    assert release == "0.4.0"
+def test_unmapped_head_revision_derives_this_release() -> None:
+    """A forward revision only on this image (not yet tagged) is this release."""
+    release, source = derive_current_release("0379_schema_release_identity", "0.4.11", "0379_schema_release_identity")
+    assert release == "0.4.11"
     assert source == SOURCE_HEAD
+
+
+def test_non_stop_revision_derives_its_release_from_the_total_map() -> None:
+    """A revision that is not an upgrade stop still maps to a release (FAR-3204)."""
+    release, source = derive_current_release("0376_run_events", "0.4.11", "0379_schema_release_identity")
+    assert release == "0.4.10"
+    assert source == SOURCE_RECORD
 
 
 def test_unrecorded_revision_is_not_invented() -> None:
@@ -412,3 +420,77 @@ def test_unclassified_migrations_are_listed_and_make_rolling_undetermined() -> N
 def test_classifier_note_without_unclassified_is_still_undetermined() -> None:
     report = _unclassified_report(classifier_note="classifier unavailable")
     assert "Rolling upgrade:   undetermined - classifier unavailable" in report.render()
+
+
+# ---------------------------------------------------------------------------
+# Release floor and the total revision→release map (FAR-3204)
+# ---------------------------------------------------------------------------
+
+
+def test_a_stop_release_publishes_its_oldest_supported_starting_point() -> None:
+    floor = query.release_floor("0.4.0")
+    stops = [stop for stop in RELEASE_STOPS if stop.version == "0.4.0"]
+    assert stops
+    assert floor == "0.3.335"
+    assert floor == stops[0].minimum_upgrade_from
+    # The manifest floor and the preflight agree on this historical case.
+    assert check_upgrade(floor, "0.4.0").supported is True
+
+
+def test_a_stop_release_with_several_stops_uses_the_latest_floor() -> None:
+    assert query.release_floor("0.3.330") == "0.3.329"
+
+
+def test_a_release_without_a_stop_publishes_its_own_version() -> None:
+    assert not [stop for stop in RELEASE_STOPS if stop.version == "0.4.3"]
+    assert query.release_floor("0.4.3") == "0.4.3"
+    assert query.release_floor("0.4.10") == "0.4.10"
+
+
+def test_release_floor_normalises_a_prefixed_version() -> None:
+    assert query.release_floor("bundle-v0.4.0") == "0.3.335"
+
+
+def test_the_revision_map_is_total_over_the_shipped_chain() -> None:
+    for stop in RELEASE_STOPS:
+        assert query.release_for_revision(stop.migration) == stop.version
+
+
+@pytest.mark.parametrize(
+    ("revision", "release"),
+    [
+        ("0350_baseline_schema", "0.3.328"),
+        ("0376_run_events", "0.4.10"),
+        ("0378_hitl_claims_pending_expiry_redrive", "0.4.10"),
+    ],
+    ids=["baseline", "run-events", "current-head"],
+)
+def test_non_stop_revisions_map_to_a_release(revision: str, release: str) -> None:
+    assert query.release_for_revision(revision) == release
+
+
+def test_an_untagged_revision_does_not_map() -> None:
+    assert query.release_for_revision("0379_schema_release_identity") is None
+
+
+def test_distance_from_the_revision_map_for_zero_one_and_several() -> None:
+    zero = query.release_for_revision("0378_hitl_claims_pending_expiry_redrive")
+    assert zero == "0.4.10"
+    assert skew_status(zero, "0.4.10").releases_apart == 0
+    one = query.release_for_revision("0372_collection_install_owner_team")
+    assert one == "0.3.335"
+    assert skew_status(one, "0.4.0").releases_apart == 1
+    several = query.release_for_revision("0350_baseline_schema")
+    assert several == "0.3.328"
+    apart = skew_status(several, "0.4.10").releases_apart
+    assert apart is not None
+    assert apart > 1
+
+
+def test_an_unmapped_revision_reports_unknown_distance_not_a_guess() -> None:
+    release, source = derive_current_release("9999_unknown_revision", "0.4.10", "0379_schema_release_identity")
+    assert release is None
+    assert source == SOURCE_UNRECORDED
+    report = _report(current=None, target="0.4.10", source=SOURCE_UNRECORDED, current_revision="9999_unknown_revision")
+    assert report.verdict == VERDICT_UNKNOWN
+    assert report.skew.releases_apart is None

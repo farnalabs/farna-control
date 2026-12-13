@@ -303,6 +303,26 @@ if config is not None:
     resolve_migration_url(config)
 
 
+def _stamp_schema_release(connection: Connection) -> None:
+    """Record this image's release as the database's schema identity.
+
+    Runs inside the migration transaction, immediately after a successful online
+    upgrade, so the identity and the schema commit together. A database that
+    predates the carrier (migration 0379) legitimately has no identity yet: the
+    helper reports that and the run proceeds (fail-open, with a log). Any real
+    write fault propagates - the identity is part of the upgrade, not a
+    best-effort afterthought.
+    """
+    from farna.schema_release.stamp import stamp_release_identity
+    from farna.version import get_version
+
+    release = get_version()
+    if stamp_release_identity(connection, release):
+        _log.info("schema_release.identity_stamped release=%s", release)
+    else:
+        _log.debug("schema_release.identity_table_absent -- identity not stamped (migration 0379 not applied)")
+
+
 def _detect_backend(url: str) -> str:
     """Classify a migration URL: ``postgresql``, ``sqlite`` (test-only) or ``unknown``.
 
@@ -757,8 +777,9 @@ def run_migrations_online() -> None:
     sync_url = _to_sync_url(url)
 
     engine = create_engine(sync_url, poolclass=NullPool)
+    is_upgrade = _invocation_is_upgrade()
     try:
-        if _invocation_is_upgrade() and _db_is_at_head(engine):
+        if is_upgrade and _db_is_at_head(engine):
             _log.info("startup.migrations_already_at_head -- skipping migration run")
             if _rehearsal_requested():
                 _rehearsal_print("=== MIGRATION REHEARSAL (ALEMBIC_REHEARSAL=1): DB already at head - nothing to rehearse ===")
@@ -768,6 +789,11 @@ def run_migrations_online() -> None:
             return
         with _migration_advisory_lock(engine, url), engine.begin() as connection:
             do_run_migrations(connection)
+            # The migration owner records the schema identity only on a forward
+            # upgrade: a downgrade must never claim the newer image produced the
+            # (older) schema, and rehearsal rolled the whole run back above.
+            if is_upgrade:
+                _stamp_schema_release(connection)
     finally:
         engine.dispose()
 

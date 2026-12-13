@@ -9,14 +9,17 @@ has no database dependency.
 from __future__ import annotations
 
 from .model import ReleaseStop, UpgradeAnswer
-from .query import check_upgrade, normalise_version
-from .record import RELEASE_STOPS, RELEASE_VERSIONS
+from .query import check_upgrade, normalise_version, release_floor, release_for_revision
+from .record import RELEASE_STOPS, RELEASE_VERSIONS, REVISION_RELEASES
 
 __all__ = [
     "RELEASE_STOPS",
     "RELEASE_VERSIONS",
+    "REVISION_RELEASES",
     "ReleaseStop",
     "UpgradeAnswer",
     "check_upgrade",
     "normalise_version",
+    "release_floor",
+    "release_for_revision",
 ]

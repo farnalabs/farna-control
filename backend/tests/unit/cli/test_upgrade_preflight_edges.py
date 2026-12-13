@@ -95,10 +95,40 @@ def test_current_release_override_is_honoured(tmp_path: Path) -> None:
 
 
 def test_stored_running_version_is_a_fallback_for_an_unrecorded_revision(tmp_path: Path) -> None:
-    db = _db(tmp_path / "stored.db", ["0376_run_events"], system_config='{"running_version": "0.4.0"}')
+    # A revision that is in neither the tagged revision map nor this release's
+    # head is "unrecorded", so the update-check echo is the only identity left.
+    db = _db(tmp_path / "stored.db", ["0000_unknown_revision"], system_config='{"running_version": "0.4.0"}')
     result = _invoke(db, "--target-release", "0.4.0")
     assert result.exit_code == 0
     assert "release 0.4.0 (system_config)" in result.output
+
+
+def _db_with_identity(path: Path, revision: str, release: str) -> Path:
+    connection = sqlite3.connect(path)
+    connection.execute("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)")
+    connection.execute("INSERT INTO alembic_version VALUES (?)", (revision,))
+    connection.execute("CREATE TABLE schema_release (id SMALLINT PRIMARY KEY, release VARCHAR(32) NOT NULL, stamped_at TEXT NOT NULL)")
+    connection.execute("INSERT INTO schema_release VALUES (1, ?, '2026-12-13T00:00:00Z')", (release,))
+    connection.commit()
+    connection.close()
+    return path
+
+
+def test_the_stamped_identity_overrides_the_revision_map(tmp_path: Path) -> None:
+    # The revision map says 0376_run_events shipped in 0.4.10, but the database
+    # was stamped 0.4.9 by the image that migrated it (a release with no
+    # migrations keeps the predecessor's revision). The identity wins.
+    db = _db_with_identity(tmp_path / "identity.db", "0376_run_events", "0.4.9")
+    result = _invoke(db, "--target-release", "0.4.10")
+    assert result.exit_code == 0
+    assert "release 0.4.9 (database)" in result.output
+
+
+def test_the_revision_map_is_used_when_no_identity_is_stamped(tmp_path: Path) -> None:
+    db = _db(tmp_path / "mapped.db", ["0376_run_events"])
+    result = _invoke(db, "--target-release", "0.4.10")
+    assert result.exit_code == 0
+    assert "release 0.4.10 (record)" in result.output
 
 
 def test_an_unreadable_tree_on_a_fresh_database_is_reported(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -168,3 +198,12 @@ def test_duplicate_preflight_registration_is_refused(monkeypatch: pytest.MonkeyP
     monkeypatch.setitem(upgrade_group.commands, "preflight", click.Command("other"))
     with pytest.raises(RuntimeError):
         _init_once_register_upgrade_preflight()
+
+
+def test_an_unknown_stamped_identity_falls_back_to_the_revision_map(tmp_path: Path) -> None:
+    # An identity the record does not cover (a dev/release-and-ahead stamp) is
+    # not trusted; the total revision map still resolves the release.
+    db = _db_with_identity(tmp_path / "unknown-identity.db", "0376_run_events", "9.9.9")
+    result = _invoke(db, "--target-release", "0.4.10")
+    assert result.exit_code == 0
+    assert "release 0.4.10 (record)" in result.output

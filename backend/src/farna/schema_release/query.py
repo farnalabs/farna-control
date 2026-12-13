@@ -8,9 +8,12 @@ order? It reads only the committed record, so it needs no database.
 from __future__ import annotations
 
 from .model import ReleaseStop, UpgradeAnswer
-from .record import RELEASE_STOPS, RELEASE_VERSIONS
+from .record import RELEASE_STOPS, RELEASE_VERSIONS, REVISION_RELEASES
 
 _PREFIXES = ("bundle-v", "v")
+
+#: Total revision→release map for the tagged chain, built once.
+_REVISION_RELEASES: dict[str, str] = dict(REVISION_RELEASES)
 
 
 def normalise_version(raw: str) -> str:
@@ -56,6 +59,39 @@ def _step_through(stops: tuple[ReleaseStop, ...], target: str, current_index: in
     if target not in steps:
         steps.append(target)
     return tuple(steps)
+
+
+def release_for_revision(revision: str) -> str | None:
+    """The release that first shipped *revision*, or ``None`` when it is unmapped.
+
+    The map is total for the published chain, so a revision that is
+    not an upgrade stop still resolves. ``None`` is deliberate for a revision
+    that exists only on an untagged branch: the caller reports unknown rather
+    than inventing a release.
+    """
+    return _REVISION_RELEASES.get(revision)
+
+
+def release_floor(target: str) -> str:
+    """The oldest release from which a direct upgrade into *target* is supported.
+
+    This is the release fact published as ``minimum_upgrade_from`` in the signed
+    manifest (ADR 072 Decision 5). Direction matters and the data defines it:
+    each :class:`~farna.schema_release.model.ReleaseStop` carries the *minimum*
+    release an operator may upgrade **from** directly into its version, so a
+    release with a stop publishes that oldest starting point. The binding floor
+    is the latest of a release's stop floors: a direct jump must be able to
+    enter every stop in the target release. In the generated record every stop
+    of a release shares its immediate predecessor, so that is the value.
+
+    A release with no stop publishes its own version: it imposes no narrower
+    starting point than itself.
+    """
+    target_version = normalise_version(target)
+    floors = [stop.minimum_upgrade_from for stop in RELEASE_STOPS if stop.version == target_version]
+    if not floors:
+        return target_version
+    return max(floors, key=RELEASE_VERSIONS.index)
 
 
 def check_upgrade(current: str, target: str) -> UpgradeAnswer:
