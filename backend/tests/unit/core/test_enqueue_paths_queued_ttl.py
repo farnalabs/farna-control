@@ -220,13 +220,17 @@ def test_repairable_interval_requires_both_hash_and_marker_to_expire_in_window()
     assert marker_ttl == 4500
 
     # The floor is the marker-reachability edge (M/2), which is tighter than the
-    # hash-lifetime edge (Q/2); the ceiling is the 48h-bound edge (B - Q).
+    # hash-lifetime edge (Q/2). Because the marker now outlives the queue TTL
+    # (M > Q), the marker is also the binding ceiling: the latest repairable
+    # cadence is the one whose marker still expires inside the 48h bound, i.e.
+    # B - M. Both edges are therefore derived from max(Q, M) so the close-out is
+    # symmetric.
     assert marker_ttl // 2 == 2250
     assert floor == marker_ttl // 2
     assert floor == 2250  # 37.5 min
     assert floor > queued_ttl // 2
-    assert ceiling == bound - queued_ttl
-    assert ceiling == 169200  # 47 h
+    assert ceiling == bound - marker_ttl
+    assert ceiling == 168300  # 46.75 h
 
     # At the floor the marker expires exactly at the eligibility edge, so the
     # closed edge is repairable; one second lower and the marker outlives the
@@ -236,10 +240,14 @@ def test_repairable_interval_requires_both_hash_and_marker_to_expire_in_window()
     # The hash is still shed while the epoch is eligible at the floor too.
     assert floor + queued_ttl <= window(floor)
 
-    # At the ceiling the hash is shed exactly at the 48h edge; one second above
-    # the miss falls outside the bound.
-    assert ceiling + queued_ttl == window(ceiling)
-    assert (ceiling + 1) + queued_ttl > window(ceiling + 1)
+    # At the ceiling the marker (the last lifetime to expire) is shed exactly at
+    # the 48h edge; one second above the marker outlives the bound, so a shed
+    # fire could never be repaired. This is the symmetric upper assertion to the
+    # floor's ``floor + M == W(floor)``.
+    assert ceiling + marker_ttl == window(ceiling)
+    assert (ceiling + 1) + marker_ttl > window(ceiling + 1)
+    # The hash is still shed while the epoch is eligible at the ceiling too.
+    assert ceiling + queued_ttl <= window(ceiling)
 
     # Repair reachability: an hourly cron's shed fire is still reached inside
     # its window; below the 2250s marker floor it would be lost, not duplicated.
@@ -313,8 +321,8 @@ def test_uncomputable_cadence_is_not_repairable(monkeypatch: pytest.MonkeyPatch)
         (1800, False),  # the OLD hash-lifetime floor — now below the marker floor
         (2249, False),  # just below the derived floor
         (2250, True),  # the floor itself (closed interval)
-        (169200, True),  # the ceiling itself (closed interval)
-        (169201, False),  # just above the derived ceiling
+        (168300, True),  # the ceiling itself (closed interval)
+        (168301, False),  # just above the derived ceiling
     ],
 )
 def test_repairable_boundaries_exact_seconds(monkeypatch: pytest.MonkeyPatch, cadence: int, expected: bool) -> None:
@@ -328,7 +336,7 @@ async def test_short_cadence_cron_fire_passes_repairable_false(monkeypatch: pyte
     """Pin the call site: a */5 fire must NOT take the queued TTL.
 
     This is the FAR-2002 regression — the helper used to return True for every
-    cadence <= 47h, so */5 (and * * * * *) took a 3600s TTL they had no repair
+    cadence <= 46.75h, so */5 (and * * * * *) took a 3600s TTL they had no repair
     path for.
     """
     enqueue = AsyncMock(return_value="job-1")
