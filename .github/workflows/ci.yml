@@ -924,6 +924,28 @@ jobs:
       - name: Customer copy
         run: python scripts/copy_consistency.py --customer-copy README.md CONTRIBUTING.md SECURITY.md
 
+  scim-frontdoor-parity:
+    # FAR-3235: every shipped reverse proxy must route /scim/ to the API, so an
+    # IdP SCIM request can never fall through to the SPA and be answered
+    # 200 text/html (FAR-2956). The check DISCOVERS nginx front doors under
+    # deploy/ (and frontend/Dockerfile*) and fails on an unregistered one, so a
+    # new proxy cannot ship without the route. It is stdlib-only and ~1s, so it
+    # runs on every PR (like copy-consistency) rather than behind a path filter:
+    # a new front door under a path nobody gated is exactly the drift it must
+    # catch, and an always-on job has no fail-open detector to get wrong.
+    name: SCIM front door parity
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Check SCIM front-door parity
+        run: python scripts/check_scim_frontdoor_parity.py
+
   migration-heads-check:
     name: Check migration heads
     runs-on: ubicloud-standard-2
@@ -1612,7 +1634,7 @@ jobs:
     # with no `if:`, so it runs - and can fail - on every pull_request and must
     # stay listed here. `sonarcloud` (FAR-2949) is PR-only and CAN fail on a
     # pull_request, so its failure must reach the Branch Fixer and it is listed.
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, sonarcloud, renovate-config, workflow-contract]
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, sonarcloud, renovate-config, workflow-contract]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write
@@ -2044,7 +2066,7 @@ jobs:
     # (`github.event_name == 'pull_request' && ...`) never runs on a push or
     # dispatch to main, so it cannot fail there.
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && always()
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, renovate-config, workflow-contract]
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, renovate-config, workflow-contract]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write

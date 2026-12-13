@@ -326,7 +326,7 @@ class Settings(BaseSettings):
     # Empty (default) falls back to "modulo". Never a credential.
     evidence_exporter_identity: str = Field("", validation_alias="FARNA_CONTROL_EVIDENCE_EXPORTER_IDENTITY")
 
-    # Version-notification update check (FAR-3137). DEFAULT OFF: when disabled
+    # Version-notification update check. DEFAULT OFF: when disabled
     # the instance makes zero outbound requests. When enabled it is a plain GET
     # of ``update_check_feed_url`` with no instance identifier, version or
     # payload. A private/internal (RFC1918) mirror is reachable only when the

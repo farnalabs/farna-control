@@ -1,4 +1,4 @@
-"""Read-only upgrade preflight report (FAR-3138).
+"""Read-only upgrade preflight report.
 
 This is the pure core of ``farna-control upgrade preflight``: given the database's
 recorded revision, this release's version, the migrations that would run, and

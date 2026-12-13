@@ -10134,7 +10134,7 @@ async def _redrive_pending_expiry_evidence(
     *,
     budget_seconds: float,
 ) -> None:
-    """Re-drive expiry evidence whose marker(s) are still NULL, for every org (FAR-3190).
+    """Re-drive expiry evidence whose marker(s) are still NULL, for every org.
 
     ``record_review_expiry_outcomes`` above is handed only THIS tick's
     terminalized run ids, so a transient append failure loses an expiry event

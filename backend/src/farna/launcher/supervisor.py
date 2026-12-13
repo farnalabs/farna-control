@@ -73,7 +73,7 @@ Contracts locked by tests (``tests/unit/launcher/test_supervisor.py``):
   (fast shutdown via SIGINT to the process group, then smart SIGTERM, then
   SIGKILL) → Redis. Ctrl-C exits 0 with all children reaped. On Windows the
   per-child signal is ``CTRL_BREAK_EVENT`` to the child's group and the
-  kill-on-close Job Object is the orphan-free backstop (FAR-3122).
+  kill-on-close Job Object is the orphan-free backstop.
 * **Teardown reaps the SERVICE, not only its shim (FAR-3069)**: the shim
   process is the supervisor's direct child, but it is not the process that
   serves anything. A service that outlives the shim's grace clock (a long SAQ
@@ -1348,7 +1348,7 @@ def request_stop(
     signalling — a recycled PID is never signalled. Completion is detected
     by probing the kernel lock (``flock`` on POSIX, the named mutex on
     Windows — see :func:`_lock_is_free`) rather than the holder JSON; the
-    Windows arm signals with ``CTRL_BREAK_EVENT`` (FAR-3122). Returns 0 when
+    Windows arm signals with ``CTRL_BREAK_EVENT``. Returns 0 when
     the launcher stopped (or no live holder exists), 1 when it could not be
     confirmed stopped.
 
@@ -1743,10 +1743,10 @@ def _process_backend() -> _ProcessBackend | None:
     identity in :mod:`farna.launcher.win_lock`; see FAR-2346.
 
     The Windows arm answers through the Windows supervision seam instead: the
-    creation-time identity comes from :mod:`farna.launcher.win_lock`
-    (FAR-2346), and children/parent/start-epoch/postgres identity come from
+    creation-time identity comes from :mod:`farna.launcher.win_lock`, and
+    children/parent/start-epoch/postgres identity come from
     :func:`_windows_process_table`, :func:`_windows_start_epoch` and
-    :func:`_windows_is_postgres` (FAR-3122). The shim decision deliberately
+    :func:`_windows_is_postgres`. The shim decision deliberately
     still reads only this backend, so Windows passes its children through
     UNWRAPPED (the Job Object owns their death).
     """
@@ -2274,7 +2274,7 @@ def child_shim_argv(argv: list[str], *, parent_pid: int | None = None) -> list[s
     no way to tell a live launcher from a recycled PID, so the argv passes
     through UNWRAPPED rather than wrapping a shim that would kill the service
     it just spawned. Windows owns child death with a kill-on-close Job Object
-    instead (FAR-3122), so it too passes through unwrapped.
+    instead, so it too passes through unwrapped.
     """
     backend = _process_backend()
     if backend is None:
@@ -2735,7 +2735,7 @@ class Supervisor:
             # Register a console handler for Ctrl-C / Ctrl-Break. It requests a
             # graceful monitor stop and returns False so Python's own console
             # handler (the SIGBREAK/SIGINT handler ``entry`` installs) still
-            # drives the serve loop's ordered teardown (FAR-3122).
+            # drives the serve loop's ordered teardown.
             _install_console_ctrl_handler(self._console_ctrl_event)
         self._installed_bundle_pg_version = _resolve_bundled_postgres_version()
         self.tick()
@@ -3371,7 +3371,7 @@ def _pid_starttime_epoch(pid: int) -> float | None:
         return backend.start_epoch(pid)
     if sys.platform == "win32":
         # Windows has no /proc/libproc backend; its creation FILETIME gives the
-        # same "when did this process start" fact (FAR-3122).
+        # same "when did this process start" fact.
         return _windows_start_epoch(pid)
     return None
 
@@ -3718,7 +3718,7 @@ def _is_postgres_process(pid: int) -> bool | None:
 
     Linux reads ``/proc/<pid>/cmdline``; macOS resolves the executable path
     with libproc's ``proc_pidpath``; Windows resolves it with
-    ``QueryFullProcessImageNameW`` (FAR-3122). When the identity is UNKNOWABLE
+    ``QueryFullProcessImageNameW``. When the identity is UNKNOWABLE
     (permission denied, no backend, a raced-away process) the only safe
     answer is None: returning False would let reconciliation delete a live
     foreign postgres's pidfile.

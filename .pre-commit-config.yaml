@@ -211,6 +211,18 @@ repos:
         files: ^(frontend/tests/e2e/.*|backend/src/farna/api/.*|scripts/run_check_e2e_route_methods\.py)$
         pass_filenames: false
 
+      # FAR-3235: every shipped front door (nginx variants, Caddy, Helm, the
+      # production frontend image) must route /scim/ to the API so an IdP SCIM
+      # request cannot fall through to the SPA and be answered 200 text/html
+      # (FAR-2956). The script discovers nginx front doors under deploy/ and
+      # fails on an unregistered one, so a new proxy cannot slip past the gate.
+      - id: check-scim-frontdoor-parity
+        name: check SCIM front-door parity (every shipped proxy routes /scim/)
+        entry: uv run --project backend --no-sync --frozen python scripts/check_scim_frontdoor_parity.py
+        language: system
+        files: ^(deploy/.*|frontend/Dockerfile\.prod|scripts/check_scim_frontdoor_parity\.py|backend/tests/unit/scripts/test_check_scim_frontdoor_parity\.py)$
+        pass_filenames: false
+
       - id: check-utf8
         name: check UTF-8 encoding (no corrupted files)
         entry: uv run --project backend --no-sync --frozen python scripts/run_check_utf8_encoding.py
