@@ -2533,10 +2533,10 @@ import DispatchNode from '../components/pipeline/nodes/DispatchNode.vue'
 import ConnectorNode from '../components/pipeline/nodes/ConnectorNode.vue'
 import PipelineEdge from '../components/pipeline/edges/PipelineEdge.vue'
 import { NODE_REGISTRY, PIPELINE_CONNECTORS_KEY, PIPELINE_TEAM_NAMES_KEY } from '../components/pipeline/nodes/NodeRegistry'
-import { projectCanvasEdge, projectGraphNode, type CanvasFlowEdge, type CanvasNodeProjection, type PipelineGraphEdgeInput } from '../types/pipeline-graph-projection'
+import type { CanvasFlowEdge, CanvasNodeProjection } from '../types/pipeline-graph-projection'
 import { shortId } from '../utils/format'
 import { AGENT_REQUIRED_MESSAGE, defaultEdgeForm } from './pipelineEditorConstants'
-import { doesNodeHaveCapabilityScope, type CapabilityScopeLike } from '../utils/pipeline-graph'
+import { doesNodeHaveCapabilityScope } from '../utils/pipeline-graph'
 import { isBlockingSeverity, type SnapshotDiffPayload } from '../lib/pipelineSnapshotDiff'
 import { formatDateShort } from '../lib/formatDate'
 import { formatCompactDuration, worstCaseForEvent, type WorstCase } from '../lib/worstCase'
@@ -2569,26 +2569,13 @@ import CheckboxGroup from '../components/ui/CheckboxGroup.vue'
 import Input from '../components/ui/Input.vue'
 import { Pencil as PencilIcon, LoaderCircle as LoaderCircleIcon, Download as DownloadIcon, Play as PlayIcon, Plus as PlusIcon, Maximize2 as Maximize2Icon, X as XIcon } from '@lucide/vue'
 import PipelineGovernanceVisibility from '../components/pipeline/PipelineGovernanceVisibility.vue'
-
-// Generated OpenAPI types, plus the editor-local shapes derived from them.
-type PipelineGraphNodeWire = components['schemas']['PipelineGraphNode']
-type ConnectorBindingWire = components['schemas']['ConnectorBinding']
-type HitlReviewConfigWire = components['schemas']['HitlReviewConfig']
-type PipelineRecord = components['schemas']['PipelineResponse'] & { trigger_type?: string | null }
-type ConnectorRecord = components['schemas']['ConnectorResponse']
-type ModelBackendRecord = components['schemas']['ModelBackendResponse']
-type SchemaRecord = components['schemas']['farna__api__routes__schemas__SchemaResponse']
-type ParameterSchemaRecord = components['schemas']['farna__api__routes__parameter_schemas__SchemaResponse']
-type ParameterSetRecord = components['schemas']['SetResponse']
-type SnapshotRecord = components['schemas']['SnapshotResponse']
-type AgentRecord = components['schemas']['AgentResponse'] & { parameter_schema_id?: string | null }
-type ParameterDefinition = components['schemas']['ParameterDef']
-interface EditableConnectorBinding { type: string; instance_id: string; operation: ConnectorBindingWire['operation']; dispatch_action?: ConnectorBindingWire['dispatch_action']; resource?: string | null; filters?: Record<string, unknown>; data?: Record<string, unknown> }
-type EditorNode = Omit<Partial<PipelineGraphNodeWire>, 'id' | 'connector_binding' | 'capability_scope'> & { id: string; connector_binding?: EditableConnectorBinding | null; capability_scope?: CapabilityScopeLike | null; width?: number; height?: number }
-type EditorEdge = PipelineGraphEdgeInput & { source?: string; target?: string; type?: string; data?: unknown }
-interface CanvasNodeClickEvent { node?: { id: string } | null }
-interface CanvasEdgeClickEvent { edge?: { id: string } | null }
-function isPlainRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value) }
+import {
+  isPlainRecord, type AgentRecord, type CanvasEdgeClickEvent, type CanvasNodeClickEvent, type ConnectorRecord,
+  type EditableConnectorBinding, type EditorEdge, type EditorNode, type HitlReviewConfigWire, type ModelBackendRecord, type ParameterDefinition,
+  type ParameterSchemaRecord, type ParameterSetRecord, type PipelineRecord, type SchemaRecord, type SnapshotRecord,
+} from './pipelineEditorTypes'
+import { convertBackendEdge, convertBackendNode } from './pipelineEditorGraph'
+defineExpose({ convertBackendNode, convertBackendEdge })
 
 // `AppSelect` and the PrimeVue-shaped `Select` are the SAME component. It is
 // imported once, then aliased, rather than imported twice: the template keeps
@@ -4048,35 +4035,6 @@ async function loadParamSets() {
 }
 
 const canConvert = computed(() => pickerAgentId.value !== '__all__' && pickerConnectorId.value !== '__all__')
-
-/** The model defaults the generated node contract requires and a raw node (a
- *  palette node, a recorded entry) may not carry; the projection reads only the
- *  fields set alongside them, so filling them cannot change its output. */
-const WIRE_NODE_DEFAULTS = { idempotent: true, mode: 'llm', commands_concatenation_string: ' && ', read_only: false, single_pr_per_run: false, enable_heartbeat: true, join_partial_policy: 'collect_and_proceed', await_completion: false } as const satisfies Omit<PipelineGraphNodeWire, 'id' | 'node_type' | 'position'>
-
-/** A raw binding as the wire binding; `trigger_run` is a draft's default action. */
-function projectionBinding(binding: EditableConnectorBinding | null | undefined): ConnectorBindingWire | null {
-  return binding ? { type: binding.type, instance_id: binding.instance_id, operation: binding.operation, dispatch_action: binding.dispatch_action ?? 'trigger_run', resource: binding.resource ?? null, filters: binding.filters, data: binding.data } : null
-}
-
-// Backend node types map onto their canvas card through the shared projection
-// adapter (FAR-2475/FAR-2481) - the adapter delegates to the editor's node
-// registry, where dispatch (FAR-1141) and connector (FAR-2089) are first-class
-// card types that must never collapse into a generic agent node. Every canvas
-// node originates here - both loadGraph() and loadViewedSnapshot() map through
-// convertBackendNode.
-function convertBackendNode(n: EditorNode): CanvasNodeProjection {
-  return projectGraphNode({ ...WIRE_NODE_DEFAULTS, id: n.id, node_type: n.node_type ?? 'agent', position: n.position ?? { x: 0, y: 0 }, label: n.label || undefined, description: n.description || undefined, hitl_config: n.hitl_config ?? null, policy_gate: n.policy_gate ?? null, parameter_set_id: n.parameter_set_id ?? null, parameter_overrides: n.parameter_overrides ?? null, capability_scope: n.capability_scope ?? null, connector_binding: projectionBinding(n.connector_binding), router_config: n.router_config ?? null })
-}
-
-// Backend edges map onto their Vue Flow edge entirely through the shared
-// projection adapter (FAR-2482): projectCanvasEdge owns the variant stroke
-// table and the `data` wrapper the canvas edge (PipelineEdge) consumes. Every canvas
-// edge originates here - both loadGraph() and loadViewedSnapshot() map through
-// convertBackendEdge.
-function convertBackendEdge(e: EditorEdge, i: number): CanvasFlowEdge {
-  return projectCanvasEdge(e, i)
-}
 
 function cacheLayoutOwnership(ownership: LayoutOwnership | undefined): void {
   if (ownership) {
