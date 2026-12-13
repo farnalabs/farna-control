@@ -8,7 +8,7 @@ a 404 exactly like an unknown id so a provisioning client cannot enumerate it.
 """
 
 from collections.abc import Callable, Generator
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
@@ -117,17 +117,45 @@ class TestBreakGlassMutationsAreRefused:
         delete.assert_not_awaited()
 
     def test_create_email_collision_returns_a_generic_conflict(self, scim_client: Callable[..., TestClient]) -> None:
+        """FAR-3231: a break-glass collision is indistinguishable from an ordinary one.
+
+        The break-glass 409 detail must be byte-for-byte identical to the 409 an
+        ordinary live-membership collision returns. A distinguishable detail is
+        an enumeration oracle: a provisioning client could tell a break-glass
+        account apart from an ordinary one.
+        """
         client = scim_client()
+
+        # Break-glass collision: refused before the membership lookup.
         with (
             patch("farna.api.routes.scim.scim_create_user", new=AsyncMock()) as create,
             patch("farna.api.routes.scim.get_account_by_email", new=AsyncMock(return_value=_BREAK_GLASS)),
             patch("farna.api.routes.scim.set_rls_org"),
         ):
-            resp = client.post("/scim/v2/Users", json=USER_CREATE_BODY, headers=AUTH_HEADERS)
-        assert resp.status_code == 409
-        # The response must not disclose that the collision was break-glass.
-        assert "break" not in resp.text.lower()
+            break_glass_resp = client.post("/scim/v2/Users", json=USER_CREATE_BODY, headers=AUTH_HEADERS)
         create.assert_not_awaited()
+
+        # Ordinary collision: an existing human with a live membership in this org.
+        live_membership = MagicMock()
+        live_membership.deactivated_at = None
+        with (
+            patch("farna.api.routes.scim.scim_create_user", new=AsyncMock()) as create,
+            patch("farna.api.routes.scim.get_account_by_email", new=AsyncMock(return_value=make_user())),
+            patch(
+                "farna.api.routes.scim.get_membership_by_account_and_org",
+                new=AsyncMock(return_value=live_membership),
+            ),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            ordinary_resp = client.post("/scim/v2/Users", json=USER_CREATE_BODY, headers=AUTH_HEADERS)
+        create.assert_not_awaited()
+
+        assert break_glass_resp.status_code == 409
+        assert ordinary_resp.status_code == 409
+        # The two details must be identical: no enumeration oracle.
+        assert break_glass_resp.json()["detail"] == ordinary_resp.json()["detail"]
+        # And neither discloses that the collision was break-glass.
+        assert "break" not in break_glass_resp.text.lower()
 
 
 class TestBreakGlassRefusalIsAudited:

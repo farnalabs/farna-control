@@ -184,13 +184,17 @@ async def _assert_user_create_allowed(
     existing = await get_account_by_email(session, user_name)
     if existing is None:
         return
+    # One identical 409 detail for every collision branch: a break-glass account
+    # must be indistinguishable from an ordinary existing account, so this exact
+    # string is reused verbatim below and must never diverge (enumeration oracle).
+    collision_detail = f"User with userName {user_name} already exists"
     if _is_break_glass(existing):
         bind_audit_resource(request, existing.id)
         bind_audit_reason(request, _REASON_BREAK_GLASS_PROTECTED)
-        raise _scim_error(status.HTTP_409_CONFLICT, f"User with userName {user_name} already exists")
+        raise _scim_error(status.HTTP_409_CONFLICT, collision_detail)
     membership = await get_membership_by_account_and_org(session, existing.id, org_id)
     if membership is not None and membership.deactivated_at is None:
-        raise _scim_error(status.HTTP_409_CONFLICT, f"User with userName {user_name} already exists in this org")
+        raise _scim_error(status.HTTP_409_CONFLICT, collision_detail)
 
 
 _SCIM_ADMIN_CALLER_SQL = text("SELECT a.id FROM org_memberships om JOIN accounts a ON a.id = om.account_id WHERE om.organisation_id = :org AND om.role = 'admin' AND om.deactivated_at IS NULL AND a.active IS TRUE AND a.is_break_glass IS FALSE ORDER BY om.joined_at, a.id LIMIT 1")
