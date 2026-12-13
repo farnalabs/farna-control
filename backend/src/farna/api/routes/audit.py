@@ -47,9 +47,17 @@ from farna.core.evidence_pack import (
     configured_public_key_pem,
     key_fingerprint,
 )
+from farna.core.evidence_pack.canonical import canonical_json_bytes
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
-from farna.core.evidence_pack.run_record import encode_run_record
+from farna.core.evidence_pack.redaction import (
+    PACK_REDACTION_CLASSES,
+    build_redaction_descriptor,
+    redact_event_payloads,
+    redact_run_record,
+)
+from farna.core.evidence_pack.run_record import build_run_record, encode_run_record
 from farna.core.evidence_pack.truncation import EventRetainer
+from farna.core.evidence_redaction import REDACTED_SENTINEL
 from farna.db.background import apply_background_grant
 from farna.db.models.run import Run
 from farna.db.rls import set_rls_org
@@ -458,17 +466,16 @@ async def _collect_pack_events(settings: Settings, org_id: _UUID, run_id: _UUID)
     return retainer.finish()
 
 
-async def _build_run_record_extra_files(settings: Settings, org_id: _UUID, run_id: _UUID) -> dict[str, bytes]:
-    """Load the run's delivery record as a signed ``extra_files`` entry (FAR-2814).
+async def _load_run_row(settings: Settings, org_id: _UUID, run_id: _UUID) -> Run:
+    """Load one run row under the ADR 070 background grant (org + contexts).
 
-    The pack is scoped to one run, so the run's own status/timing/cost/error and
-    delivery determination travel with the audit chain: an offline auditor sees
-    the outcome the events describe, covered by the same manifest signature. The
-    record is read from the run row under the ADR 070 background grant (org scope,
-    then the execution-context arm): the dedicated audit session carries no
-    end-user identity, so an org-only grant would read the team-scoped run row
-    team-blind and return zero rows. A run that does not exist in this
-    organisation is a 404, never a pack with a silent gap.
+    Shared by the complete and the redacted run-record builders so the DB read
+    and the 404-for-a-missing-run rule live in ONE place. The record is read
+    under the background grant (org scope, then the execution-context arm): the
+    dedicated audit session carries no end-user identity, so an org-only grant
+    would read the team-scoped run row team-blind and return zero rows. A run
+    that does not exist in this organisation is a 404, never a pack with a silent
+    gap.
     """
     factory = _audit_session_factory(settings)
     async with factory() as session, session.begin():
@@ -479,7 +486,32 @@ async def _build_run_record_extra_files(settings: Settings, org_id: _UUID, run_i
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Run {run_id} was not found in this organisation.",
             )
-        return {RUN_RECORD_FILE: encode_run_record(run)}
+        return run
+
+
+async def _build_run_record_extra_files(settings: Settings, org_id: _UUID, run_id: _UUID) -> dict[str, bytes]:
+    """Load the run's delivery record as a signed ``extra_files`` entry (FAR-2814).
+
+    The pack is scoped to one run, so the run's own status/timing/cost/error and
+    delivery determination travel with the audit chain: an offline auditor sees
+    the outcome the events describe, covered by the same manifest signature.
+    """
+    run = await _load_run_row(settings, org_id, run_id)
+    return {RUN_RECORD_FILE: encode_run_record(run)}
+
+
+async def _build_redacted_run_record_extra_files(settings: Settings, org_id: _UUID, run_id: _UUID, classes: frozenset[str]) -> tuple[dict[str, bytes], set[str]]:
+    """Load the run record, redact it under the pack rule set, and encode it.
+
+    Returns the redacted record as the ``run-record.json`` extra file plus the
+    set of field names replaced, so the caller can fold it into the signed
+    ``redaction`` descriptor. Uses the SAME any-depth walk as the event-payload
+    redaction.
+    """
+    run = await _load_run_row(settings, org_id, run_id)
+    record = build_run_record(run)
+    redacted, redacted_fields = redact_run_record(record, classes)
+    return {RUN_RECORD_FILE: canonical_json_bytes(redacted)}, redacted_fields
 
 
 # FAR-2903: a single run's signed, offline-verifiable pack is run-level truth and
@@ -493,9 +525,13 @@ async def _build_run_record_extra_files(settings: Settings, org_id: _UUID, run_i
 # The pack is scoped to exactly one run's events. ``run_id`` is therefore
 # required: without it the route would export the whole org chain, which is the
 # multi-run estate the entitlement still gates.
+_EVIDENCE_PACK_REDACT_DESCRIPTION = "Redact the evidence redaction key vocabulary (sensitive_output and internal_metadata classes) plus actor_display_name, error_detail, delivered_pr_urls and exporter_identity, before signing; the pack still verifies offline and its manifest records the redaction."
+
+
 @router.get("/evidence-pack", response_model=EvidencePackResponse)
 async def evidence_pack_endpoint(
     run_id: str = Query(..., max_length=128, description="Run id whose signed evidence pack to export"),
+    redact: bool = Query(False, description=_EVIDENCE_PACK_REDACT_DESCRIPTION),
     settings: Settings = Depends(get_settings),
     principal: TenantPrincipal = require_permission(_CODE_AUDIT_MANAGE),
 ) -> dict[str, object]:
@@ -507,20 +543,50 @@ async def evidence_pack_endpoint(
     contains only the named run's audit events plus that run's own delivery
     record (``run-record.json``); the wider org chain stays behind the
     ``audit_evidence`` entitlement on the list/export/scan routes.
+
+    ``redact=true`` is an explicit opt-in: the event payloads and the
+    run record are redacted BEFORE signing, the chain is recomputed over the
+    redacted events, and the signed manifest carries a ``redaction`` descriptor.
+    The pack still verifies VALID offline; it proves the integrity of the
+    redacted set, not linkage to the unredacted source. The default
+    (``redact=false``) is the complete pack, unchanged.
     """
     run_uuid = _parse_run_id(run_id)
     try:
-        extra_files = await _build_run_record_extra_files(settings, principal.organisation_id, run_uuid)
-        events, truncation = await _collect_pack_events(settings, principal.organisation_id, run_uuid)
-        pack = build_evidence_pack(
-            organisation_id=str(principal.organisation_id),
-            events=events,
-            extra_files=extra_files,
-            run_ids=[str(run_uuid)],
-            truncated=truncation is not None,
-            truncation=truncation,
-            scope="run",
-        )
+        # ``redact is True`` rather than plain truthiness: when the handler is
+        # called directly (unit tests) an omitted argument keeps the ``Query``
+        # marker object as its default, which is truthy — that must read as the
+        # documented default (False, complete pack). FastAPI resolves a real bool
+        # on the routed path.
+        if redact is True:
+            extra_files, record_fields = await _build_redacted_run_record_extra_files(settings, principal.organisation_id, run_uuid, frozenset(PACK_REDACTION_CLASSES))
+            raw_events, truncation = await _collect_pack_events(settings, principal.organisation_id, run_uuid)
+            events, redacted_event_count, event_fields = redact_event_payloads(raw_events, frozenset(PACK_REDACTION_CLASSES))
+            redacted_fields = event_fields | record_fields | {"exporter_identity"}
+            descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, redacted_fields, redacted_event_count)
+            pack = build_evidence_pack(
+                organisation_id=str(principal.organisation_id),
+                events=events,
+                extra_files=extra_files,
+                run_ids=[str(run_uuid)],
+                exporter_identity=REDACTED_SENTINEL,
+                truncated=truncation is not None,
+                truncation=truncation,
+                redaction=descriptor,
+                scope="run",
+            )
+        else:
+            extra_files = await _build_run_record_extra_files(settings, principal.organisation_id, run_uuid)
+            events, truncation = await _collect_pack_events(settings, principal.organisation_id, run_uuid)
+            pack = build_evidence_pack(
+                organisation_id=str(principal.organisation_id),
+                events=events,
+                extra_files=extra_files,
+                run_ids=[str(run_uuid)],
+                truncated=truncation is not None,
+                truncation=truncation,
+                scope="run",
+            )
     except EvidenceSigningError as exc:
         _log.warning("audit.evidence_pack_endpoint.signing_unavailable")
         raise HTTPException(

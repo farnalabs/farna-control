@@ -159,6 +159,82 @@ Because truncation can now drop interior events while keeping an older pinned
 decision, a run-scoped chain's `gaps` count can reflect exporter truncation as
 well as genuinely interleaved events: dropping events that sat between two
 retained ones leaves a predecessor discontinuity the chain walk records as a gap.
+A third cause is redaction: a redacted event's re-derived hash no longer matches
+its successor's recorded predecessor hash, so the run-scoped walk records a
+re-anchor gap. The verifier re-derives the chain over the same redacted bytes, so
+it computes the same gap and the pack still verifies — the inflated `gaps` value
+is expected for a redacted pack and is not a sign of tampering.
+
+## Redacted packs
+
+A run's pack is complete by default. An operator who wants to hand a pack to a
+wider audience — rather than to an auditor cleared for the raw model output —
+can request a REDACTED pack with the explicit opt-in query parameter:
+
+    GET /api/v1/admin/audit/evidence-pack?run_id=<run>&redact=true
+
+`redact=false` (the default) is the complete pack, unchanged. Redaction happens
+BEFORE signing, and the audit chain is re-derived over the REDACTED events — the
+builder and the offline verifier both run the same `recompute_chain` over the
+same redacted bytes, so a redacted pack still verifies `VALID`.
+
+### What is redacted
+
+- **Event payloads only.** Inside each audit event's `payload_json`, at any
+  depth, the keys covered by the two evidence-redaction classes are replaced
+  with the `[REDACTED]` sentinel (`sensitive_output`: `raw_output`, `prompt`,
+  `tool_args`, `reasoning`, …; `internal_metadata`: `config`, `node_id`,
+  `snapshot_id`, … — see `farna.core.evidence_redaction`). The `hitl.gate_decided`
+  payload's `actor_display_name` (a personal name) and the run record's
+  `error_detail` and nested `run_classification.delivered_pr_urls` are not in a
+  class and are named explicitly, so they are redacted too.
+- **The exporter identity.** The manifest's `exporter_identity` (an operator
+  identity string) is replaced with the same sentinel. Authorship is still
+  proven by the Ed25519 signature, not by this display string.
+
+### What is never redacted
+
+The top-level event fields are structural and feed the chain hash, so they stay
+verbatim: the event `id`, `created_at`, `previous_hash`, `event_type`,
+`actor_user_id` (a stable UUID the chain needs), `resource_type`, `resource_id`
+and `request_id`. Without these the chain could not be re-derived, so they are
+never rewritten. Run outcome fields such as status, timestamps and cost are also
+kept.
+
+### The `redaction` descriptor
+
+A redacted pack's signed manifest carries a `redaction` object:
+
+    {
+      "applied": true,
+      "rule_set": ["internal_metadata", "sensitive_output"],
+      "redacted_fields": ["actor_display_name", "config", "delivered_pr_urls",
+                           "error_detail", "raw_output", ...],
+      "redacted_event_count": 3,
+      "chain_recomputed_over_redacted": true
+    }
+
+The offline verifier reads it onto `OfflineVerificationResult.redaction`, and
+`farna-control evidence verify` prints one `redaction:` line (human output) and
+includes the object in `--json` output. Its presence does not change the
+verification outcome.
+
+### The honest boundary
+
+A redacted pack proves **authorship** (the Ed25519 signature), **per-file
+integrity** (the signed SHA-256 + size of every file), and the **integrity and
+consistency of the REDACTED event set** (the chain re-derived over those exact
+bytes). It does **not** prove linkage to the unredacted source chain — the
+chain is recomputed over the redacted events, so a redacted pack cannot be tied
+back to the original chain hashes without storing the secrets (which would
+defeat the point) or changing the global audit hash format (out of scope). It
+does **not** prove completeness either. Two things still hold: the values at the
+redacted keys do not appear in the pack, including the base64 files (redaction is
+key-name based, so an identical string stored under a non-vocabulary key is not
+covered), and tampering
+with a redacted pack — a mutated event, a changed file, a swapped key — still
+fails verification, because the signed per-file digests and the signature cover
+the redacted bytes.
 
 ## Publishing the verification key
 
