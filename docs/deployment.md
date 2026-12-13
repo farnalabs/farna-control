@@ -407,6 +407,32 @@ rather than containers.
 
 **What is proved today.**
 
+- **Two real runner workers, one queue, one engine, one cap**, end to end
+  (`backend/tests/docker/test_two_runners_capacity_e2e.py`). The proof boots
+  Postgres and Redis, runs the real migration chain, starts two
+  `python -m saq farna.core.saq_worker.runs_settings` worker processes (each with
+  its own log file) on the one `runs` queue, and queues four runs behind an
+  organisation runner cap of 2. It asserts from observable evidence, not from
+  code reading:
+  - the live dispatch-marker population (`runs.sandbox_dispatch_state` on
+    `running` rows, tombstone-excluded - exactly the gate's own population)
+    reaches the cap and never exceeds it;
+  - all four runs reach `complete`;
+  - the Docker engine records exactly ONE workspace-container create per run
+    id (`farna-control.run.id`) and never more than the cap of them alive at
+    once, so no run gets a second workspace;
+  - at least one attempt is durably recorded as a capacity refusal
+    (`run_attempts.terminal_reason = 'reset'`, `error_code = 'capacity.org'`),
+    which is what proves the cap was binding rather than merely idle;
+  - no live dispatch marker survives the terminal transition or the shipped
+    `reconcile_runner_dispatch_markers` sweep;
+  - two DISTINCT worker identities consumed the jobs (both registered in
+    `saq:runs:stats` and both stamped on job payloads).
+
+  It runs in the reusable Runner CI harness workflow as the opt-in
+  `two-worker-capacity` job: on the weekly backstop schedule, and on a change to
+  the runner surface that harness already watches. It is not part of the per-PR
+  merge train, because it is minutes of real Docker work.
 - The capacity gate admits at most `sandbox_concurrency_limit` concurrent
   sandbox dispatches even when independent database sessions race it, with
   per-org isolation (`backend/tests/integration/test_runner_capacity_gate.py`).
@@ -417,24 +443,21 @@ rather than containers.
   template targets only the backend and frontend), so a fixed runner replica
   count is the supported Helm shape.
 
-**What is not yet proved (deferred, FAR-3278).** The multi-runner claim behind
-Helm and native multi-machine installs currently rests on design arithmetic
-rather than an end-to-end execution proof:
+**What is not yet proved (deferred).**
 
-- Two real `saq-runs` worker processes consuming one `runs` queue against one
-  Docker endpoint, end to end.
-- That the capacity gate still holds under two-process contention (no
-  over-admission, no leaked dispatch markers, no run executed twice).
 - Any Helm configuration with `saqRunner.replicaCount > 1` proven by a live
   install. The `kind` conformance workflow runs `helm lint` and the
   runtime-provider conformance suite, not a `replicaCount=2` execution proof:
   `kind` nodes run containerd, so a runner pod has no Docker daemon to
   provision workspaces without a new engine topology (a socket proxy or
   Docker-in-Docker sidecar), which is out of scope for this ticket.
+- Runner workers on **separate machines**. The proof above is two worker
+  processes sharing one Docker endpoint, which is the supported model. One
+  queue consumed from two hosts is not exercised.
 
-Until that proof lands, treat a `saqRunner.replicaCount > 1` as *expected to be
-correct by construction* (atomic dequeue plus the atomic capacity gate) rather
-than *observed correct end to end*.
+Two runner processes against one Docker endpoint are therefore *observed correct
+end to end*, not merely correct by construction. A replica count spanning
+machines or engines is not - see "One Docker endpoint per deployment" below.
 
 **Why `saq-system` stays single.** `saq-system` is the single owner of the
 system cron schedule. Running a second system worker would put two schedulers
@@ -450,13 +473,23 @@ Docker engines behind one deployment is **not** a supported model: it would spli
 the capacity count and the orphan reconciler across engines that cannot see each
 other. Do not attempt to scale the runner by adding engines.
 
-**Capacity denial is retried, not terminal, while budget remains.** A fresh
+**A capacity denial is not terminal while budget remains.** A fresh
 `execute_run` that is denied at dispatch because the org is at capacity raises
 the retryable `SandboxCapacityExceededError` (`capacity.org`). The executor
-fenced-resets the run to `pending` and re-raises so the SAQ job retry re-claims
-it; it terminal-fails as `capacity.org` only when the transport/retry budget is
-spent (or the graph is non-idempotent, where a re-dispatch could double-execute
-a node). A queued run therefore waits for capacity rather than failing.
+fenced-resets the run to `pending`, and the run is then recovered - not failed -
+by `dispatcher_reconcile`, whose `pending` + `dispatcher='saq'` leg re-enqueues
+it once `dispatched_at` is older than `SAQ_REENQUEUE_WINDOW`. Note the recovery
+is owned by that cron, not by an SAQ job retry: the executor's re-raise is
+caught by the executor wrapper's token-guarded failure path (the row has already
+left `running`, so its terminal write is a no-op) and the job ends. Because the
+reconcile leg skips a row whose finished job record still exists in Redis, the
+observed re-dispatch happens on the first reconcile tick after that record
+expires - the shipped `dispatch_run` sets the job `ttl` to 300s, which bounds
+exactly how long a completed job record is retained - or immediately when the
+job record is discarded (`ttl=-1`). The run terminal-fails as `capacity.org`
+only when its execution budget (`SAQ_RUN_RETRIES`) is spent, or when the graph
+is non-idempotent (a re-dispatch could double-execute a node). A queued run
+therefore waits for capacity rather than failing.
 
 ---
 
