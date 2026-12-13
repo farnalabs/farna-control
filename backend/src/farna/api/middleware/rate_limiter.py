@@ -835,15 +835,9 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
         # presents the configured token skips it: behind a shared proxy IP,
         # another token's failures (or guesses) must not lock the valid IdP out.
         if not valid_token:
-            for key in failure_keys:
-                allowed, retry_after = await self._failures.check(key)
-                if not allowed:
-                    _log.warning("scim_ratelimit.locked_out", extra={"identity": key})
-                    return self._too_many(retry_after, "Too many failed SCIM authentication attempts. Try again later.")
-            allowed, retry_after = await self._failures.check_global()
-            if not allowed:
-                _log.warning("scim_ratelimit.globally_locked_out", extra={"retry_after": retry_after})
-                return self._too_many(retry_after, "Too many failed SCIM authentication attempts. Try again later.")
+            blocked = await self._lockout_response(failure_keys)
+            if blocked is not None:
+                return blocked
 
         exhausted_retry_after = await self._consume_requests(ip_key, token_key)
         if exhausted_retry_after is not None:
@@ -860,6 +854,23 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
             for key in failure_keys:
                 await self._failures.record_success(key)
         return response
+
+    async def _lockout_response(self, failure_keys: list[str]) -> Response | None:
+        """Return a 429 when a failed-auth lockout is active, else ``None``.
+
+        Checks each of the request's failure identities and then the global
+        ceiling, so a locked identity is refused before the route runs.
+        """
+        for key in failure_keys:
+            allowed, retry_after = await self._failures.check(key)
+            if not allowed:
+                _log.warning("scim_ratelimit.locked_out", extra={"identity": key})
+                return self._too_many(retry_after, "Too many failed SCIM authentication attempts. Try again later.")
+        allowed, retry_after = await self._failures.check_global()
+        if not allowed:
+            _log.warning("scim_ratelimit.globally_locked_out", extra={"retry_after": retry_after})
+            return self._too_many(retry_after, "Too many failed SCIM authentication attempts. Try again later.")
+        return None
 
     def _presented_token_is_valid(self, presented_token: str | None) -> bool:
         """Whether *presented_token* is the configured SCIM bearer, in constant time."""
