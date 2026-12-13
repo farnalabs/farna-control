@@ -1,0 +1,198 @@
+# Bombadil property-based UI fuzzing (FAR-3256 trial)
+
+A one-week, time-boxed trial of [Bombadil](https://antithesishq.github.io/bombadil/)
+— a property-based UI fuzzer — run nightly against the read-only demo at
+<https://control.farna.dev/demo>.
+
+**This is not a PR gate.** It runs on a nightly cron and by manual dispatch only. It
+has no `pull_request` trigger and is not a required status check, so it can never
+block a merge. At the end of the week the trial is decided on evidence: keep, extend
+with custom actions, or drop.
+
+## What it is for
+
+Our browser coverage is Playwright/BDD code written against scenarios we thought of,
+plus agentic explorers that read the page and decide what to do. Bombadil is
+neither: it presses buttons and types text at random and checks properties on every
+state it captures. The question the trial answers is whether that cheap, non-LLM,
+repeatable chaos finds defects the other three miss.
+
+## Running it locally
+
+Bombadil ships prebuilt binaries for **Linux x64/arm64 and macOS arm64 only**. There
+is no Windows binary — `pnpm exec bombadil` on Windows fails with
+`bombadil: unsupported platform win32-x64`. Run it on Linux or macOS (a VM, WSL, or
+the `antithesishq/bombadil` Docker image). The npm package still has to be
+installed, because the specification imports it:
+
+```bash
+cd frontend
+pnpm install --frozen-lockfile
+```
+
+### Against the demo (the nightly target)
+
+```bash
+cd frontend
+mkdir -p ../bombadil-trace
+CHROME=/usr/bin/google-chrome pnpm exec bombadil browser test \
+  --headless \
+  --time-limit 12m \
+  --exit-on-violation \
+  --allow-url '*://control.farna.dev/*' \
+  --output-path ../bombadil-trace/trace.bin \
+  https://control.farna.dev/demo \
+  tests/bombadil/specification.ts
+```
+
+`--output-path` names a trace **file**, not a directory, and its parent must already
+exist.
+
+Exit codes come from Bombadil: `0` the time limit expired with no violation, `2` a
+property violation was found, `1` the run itself failed (for example
+`no actions available`, or a launch problem).
+
+### Inspecting and reproducing a violation
+
+```bash
+pnpm exec bombadil browser inspect ../bombadil-trace/trace.bin   # interactive viewer
+pnpm exec bombadil browser test --reproduce ../bombadil-trace/trace.bin \
+  --allow-url '*://control.farna.dev/*' --headless \
+  https://control.farna.dev/demo tests/bombadil/specification.ts
+```
+
+Reuse the **same options** as the original run, or a reproduction will diverge.
+
+### Against any other page
+
+The origin is a command-line argument, so the same specification works against a
+local dev server (`http://localhost:5173`) or staging. Swap the origin and the
+`--allow-url` pattern to match.
+
+## The properties
+
+The specification exports Bombadil's stock browser defaults plus one property of our
+own.
+
+| Property | Source | What it asserts |
+|---|---|---|
+| `noHttpErrorCodes` | Bombadil default | The **top-level document navigation** did not answer 4xx/5xx. A document navigation is always a GET. |
+| `noUncaughtExceptions` | Bombadil default | No `Uncaught …` exception reached the page (promise rejections are excluded — they have their own property). |
+| `noUnhandledPromiseRejections` | Bombadil default | No `Uncaught (in promise)` rejection. |
+| `noConsoleErrors` | Bombadil default | No `console.error` on any captured state. |
+| `noServerErrorResponses` | **ours** | No resource request (fetch/XHR/script/stylesheet/image) answered **5xx**. |
+
+Actions are Bombadil's defaults: clicks on semantic elements, text entry, scrolling,
+back/forward, reload and wait. Deliberately **no custom actions**: a generator for
+the pipeline drag-and-drop editor is a follow-up decision that only makes sense if
+the trial earns it.
+
+There is one extra **action generator**, `waitWhileBooting`, and it exists because of
+an observed failure rather than a preference. Bombadil's stock `waitOnce` generator
+allows a single `Wait`, and the demo route spends its first moments on a session
+check before it mounts anything. A run started against `/demo` therefore burned
+`Reload` and `Wait` on the empty shell and aborted with
+`Error: no actions available` before the app ever rendered. `waitWhileBooting` keeps
+offering `Wait` **only while the page has no interactive element at all**, so the
+fuzzer waits for the app and then fuzzes it with real actions only. It is a
+generator over the built-in `Wait` action, not a `registerCustomAction`.
+
+## The demo 403s, and why there is no allowlist
+
+The demo auto-logs-in a viewer-scoped user. Every mutation it attempts is *meant* to
+be refused with 403, so a naive "no 4xx" property would fire constantly and tell us
+nothing.
+
+We chose the ticket's second option — restrict the response check to 5xx anywhere
+plus 4xx on non-mutating GET — rather than an allowlist of expected 403 paths,
+because an allowlist is a list of endpoints that a future change silently
+invalidates, whereas the restriction needs no enumeration:
+
+- A document navigation is a GET, so the stock `noHttpErrorCodes` already means
+  "4xx or 5xx on a non-mutating GET". It never sees a mutation's 403, because an
+  XHR/fetch mutation is not a navigation.
+- `noServerErrorResponses` covers the other half: a 5xx is never an expected answer
+  for the read-only demo, so any request returning one is a violation, mutation or
+  not.
+
+A 4xx from an API request the fuzzer chose to mutate is therefore **not** a
+violation, by design. The specification's own comment states this as well.
+
+Known limitation: the browser keeps roughly 250 resource-timing entries per
+document (Chrome's default `resource_timing_buffer_size`), so a long run can drop
+early entries. That can only reduce detection; it cannot produce a false positive.
+A cross-origin entry may report status `0` when the response is not
+timing-allow-origin readable, and an unpopulated field is `undefined`; both are
+ignored.
+
+### Proving the properties are live
+
+A property that can never fire is worse than no property, so both halves were proven
+against a local fixture server rather than assumed (`--exit-on-violation`, 20s each):
+
+| Fixture page | What it does | Result |
+|---|---|---|
+| `/quiet` | POSTs to an endpoint that answers **403**, on load and on every button click | exit `0`, no violation — the demo's expected 403 produces no noise |
+| `/loud` | loads a script the server answers with **503** | exit `2`, `noServerErrorResponses was violated … serverErrorResponses = - 503 http://127.0.0.1:8099/boom.js` |
+
+The `/loud` result also proves Chrome actually populates
+`PerformanceResourceTiming.responseStatus` for this Bombadil build; without that the
+property would silently never fire.
+
+## The demo is rate limited — read this before debugging a quiet run
+
+`/api/v1/auth/demo` allows **10 requests per hour per IP**
+(`RateLimitMiddleware` in the backend). When the bucket is empty it answers `429`
+with a `Retry-After`, and the SPA then renders the **login screen** (`/login`)
+instead of the demo app. The same happens if the demo route is disabled on the
+instance.
+
+A run in that state is not a clean run — it fuzzed a login form and proved nothing
+about the product. Observed on 2026-12-13 while building the trial: with the
+endpoint answering `429` (`retry-after` ≈ 3000s), `/demo` redirected to
+`/login`, and Bombadil happily fuzzed the login form for the whole time limit and
+exited `0`. That is a false green, which is exactly why the nightly workflow POSTs to
+the endpoint first and fails the job loudly when it does not get `200`.
+
+Check it by hand the same way:
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' -X POST \
+  -H 'Content-Type: application/json' -d '{}' \
+  https://control.farna.dev/api/v1/auth/demo
+```
+
+How much of that budget a run needs: `/demo` mints **once per browser session**. The
+entry decision (`resolveDemoEntry` in `frontend/src/lib/api/demo.ts`) keeps a stored
+session that is still live and only runs the hand-off when there is none, explicitly
+so that Back/Forward does not burn the budget; a demo access token is valid for
+`demo_token_minutes` (120 minutes by default). So a quiet 12-minute run against a
+fresh browser profile costs **one** mint.
+
+But the demo's own **Sign out** control is a reachable button in the sidebar, and
+after a sign-out the next `/demo` load mints again. A fuzzer that signs out and
+reloads can therefore burn the hourly budget mid-run, and it does so silently: the
+SPA falls back to `/login` and Bombadil keeps fuzzing the login form and exits `0`.
+
+Worse for coverage than for the budget: from `/login` there is no route back to the
+demo, so a sign-out is a one-way door for the rest of the run. Observed on
+2026-12-13 on a 2-minute run against the shipped specification — 623 captured
+states, of which 9 were `/demo`, 2 the dashboard and 5 `/library`, and **423 were
+`/login`** after the fuzzer signed out. A 3-minute run whose preflight had returned
+`200` reached no app page at all (774 of 1123 states on `/login`). Filtering the
+Sign out control out of the `clicks` generator is the single highest-value extension
+if the trial is kept; it is deliberately not done in this ticket.
+
+That is also a false green, and it is the reason the preflight exists: it catches a
+budget that is already gone at start-up, not one that runs out mid-flight.
+
+If you are iterating locally, remember every short run spends a mint; that is what
+exhausts the budget, not the nightly job.
+
+## Files
+
+| Path | Purpose |
+|---|---|
+| `frontend/tests/bombadil/specification.ts` | The properties and the action set. |
+| `frontend/tests/bombadil/README.md` | This file. |
+| `.github/workflows/bombadil-nightly.yml` | Nightly cron + manual dispatch. |
