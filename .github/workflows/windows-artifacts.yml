@@ -31,6 +31,7 @@ on:
       - scripts/bundle-versions-windows.env
       - scripts/windows/modulo-launcher.c
       - scripts/windows/build-launcher.ps1
+      - scripts/windows/build-valkey.sh
       - scripts/windows/check_windows_bundle_payload.py
       - scripts/test-windows-installer.ps1
       - .github/workflows/windows-artifacts.yml
@@ -81,7 +82,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $allowed = @(
-            'VALKEY_VERSION','VALKEY_PROVENANCE_POLICY','VALKEY_ZIP_URL','VALKEY_ZIP_SHA256','VALKEY_ARCHIVE_ROOT','VALKEY_SERVER_EXE','VALKEY_CLI_EXE',
+            'VALKEY_VERSION','VALKEY_PROVENANCE_POLICY','VALKEY_SOURCE_REPO','VALKEY_SOURCE_COMMIT','VALKEY_SERVER_EXE','VALKEY_CLI_EXE',
             'PBS_RELEASE','PBS_CPYTHON_VERSION','PBS_WIN_X64_TARBALL','PBS_WIN_X64_URL','PBS_WIN_X64_SHA256','PBS_ARCHIVE_ROOT','PBS_PYTHON_EXE',
             'PG_MAJOR','PG_VERSION','PG_WIN_X64_ZIP_URL','PG_WIN_X64_ZIP_SHA256','PG_ARCHIVE_ROOT','PG_SERVER_EXE','PG_CTL_EXE','PG_DUMP_EXE','PG_ISREADY_EXE','PG_PSQL_EXE'
           )
@@ -100,7 +101,9 @@ jobs:
           }
           if ($pins.Keys.Count -ne $allowed.Count) { throw "Pin key set mismatch" }
           if ($pins.VALKEY_VERSION -ne $env:VALKEY_VERSION -or $pins.PBS_RELEASE -ne $env:PBS_RELEASE -or $pins.PBS_CPYTHON_VERSION -ne $env:PBS_CPYTHON_VERSION -or $pins.PG_VERSION -ne $env:PG_VERSION) { throw 'Workflow version pins drift from bundle-versions-windows.env' }
-          if ($pins.VALKEY_PROVENANCE_POLICY -ne 'external-release-pinned') { throw 'Unsupported Valkey provenance policy' }
+          if ($pins.VALKEY_PROVENANCE_POLICY -ne 'source-built') { throw 'Unsupported Valkey provenance policy' }
+          if ($pins.VALKEY_SOURCE_COMMIT -notmatch '^[a-f0-9]{40}$') { throw 'Valkey source commit must be a full 40-character commit SHA' }
+          if (-not $pins.VALKEY_SOURCE_REPO.StartsWith('https://')) { throw 'Valkey source repository must be an https URL' }
           foreach ($name in $pins.Keys) { "$name=$($pins[$name])" >> $env:GITHUB_OUTPUT }
 
       - name: Download and verify pinned archives
@@ -114,15 +117,59 @@ jobs:
             if ($actual -ne $Expected.ToLowerInvariant()) { throw "SHA256 mismatch for $Output" }
             return $actual
           }
-          $valkey = Download-Verified '${{ steps.pins.outputs.VALKEY_ZIP_URL }}' '${{ steps.pins.outputs.VALKEY_ZIP_SHA256 }}' "valkey-${{ steps.pins.outputs.VALKEY_VERSION }}.zip"
           $python = Download-Verified '${{ steps.pins.outputs.PBS_WIN_X64_URL }}' '${{ steps.pins.outputs.PBS_WIN_X64_SHA256 }}' '${{ steps.pins.outputs.PBS_WIN_X64_TARBALL }}'
           $postgres = Download-Verified '${{ steps.pins.outputs.PG_WIN_X64_ZIP_URL }}' '${{ steps.pins.outputs.PG_WIN_X64_ZIP_SHA256 }}' "postgresql-${{ steps.pins.outputs.PG_VERSION }}.zip"
-          "valkey_file=valkey-${{ steps.pins.outputs.VALKEY_VERSION }}.zip" >> $env:GITHUB_OUTPUT
           "python_file=${{ steps.pins.outputs.PBS_WIN_X64_TARBALL }}" >> $env:GITHUB_OUTPUT
           "postgres_file=postgresql-${{ steps.pins.outputs.PG_VERSION }}.zip" >> $env:GITHUB_OUTPUT
-          "valkey_sha256=$valkey" >> $env:GITHUB_OUTPUT
           "python_sha256=$python" >> $env:GITHUB_OUTPUT
           "postgres_sha256=$postgres" >> $env:GITHUB_OUTPUT
+
+      # FAR-2323: build Valkey from pinned upstream source instead of trusting a
+      # third-party prebuilt ZIP. Upstream Valkey is POSIX-only (it has no native
+      # Windows support, and the maintainers reject it - valkey-io/valkey PR
+      # #3427), so this uses the MSYS2 POSIX toolchain. The script fails closed on
+      # a source-pin mismatch and proves the produced binary answers PING before
+      # it is staged, so a binary that does not run fails the build, not boot.
+      - name: Set up MSYS2 for the Valkey source build
+        # v2.9.0 restores a pacman package cache through a legacy @actions/cache
+        # client that the current cache service now rejects with HTTP 400
+        # ("Cache service responded with 400"), which aborts this whole step and
+        # fails the build. Pin the current release and disable the package cache:
+        # the source build does not rely on a cross-run cache, and a release build
+        # must never fail on a cache-service hiccup.
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        with:
+          msystem: MSYS
+          cache: false
+          install: >-
+            git
+            make
+            gcc
+            binutils
+            diffutils
+            gawk
+            coreutils
+            pkg-config
+      - name: Build Valkey from pinned source and prove PING on the build output
+        id: valkey
+        shell: msys2 {0}
+        env:
+          VALKEY_SOURCE_REPO: ${{ steps.pins.outputs.VALKEY_SOURCE_REPO }}
+          VALKEY_SOURCE_COMMIT: ${{ steps.pins.outputs.VALKEY_SOURCE_COMMIT }}
+          VALKEY_VERSION: ${{ steps.pins.outputs.VALKEY_VERSION }}
+        run: |
+          set -euo pipefail
+          output_dir="$(cygpath -u "$RUNNER_TEMP")/valkey-build"
+          bash scripts/windows/build-valkey.sh "$output_dir"
+          # Publish the build to later pwsh steps as a Windows path, plus the
+          # produced binary hashes and toolchain version for the manifest.
+          outputs_file="$(cygpath -u "$GITHUB_OUTPUT")"
+          {
+            echo "valkey_dir=$(cygpath -w "$output_dir")"
+            echo "server_sha256=$(sha256sum "$output_dir/bin/valkey-server.exe" | awk '{print $1}')"
+            echo "cli_sha256=$(sha256sum "$output_dir/bin/valkey-cli.exe" | awk '{print $1}')"
+            echo "toolchain=$(gcc --version | head -n 1)"
+          } >> "$outputs_file"
 
       - name: Set up reproducible backend environment
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
@@ -200,8 +247,9 @@ jobs:
           . $stageScript
           # Extract every third-party archive before staging; the staging function
           # then creates the stage from scratch and owns the bundled payload copies.
-          $valkeyExtract = Join-Path $PWD 'valkey-extracted'
-          Expand-Archive '${{ steps.downloads.outputs.valkey_file }}' $valkeyExtract -Force
+          # Valkey is not an archive: it was built from pinned source above.
+          $valkeyExtract = '${{ steps.valkey.outputs.valkey_dir }}'
+          if (-not (Test-Path -LiteralPath $valkeyExtract -PathType Container)) { throw "Valkey source build output is missing: $valkeyExtract" }
           $pythonExtract = Join-Path $PWD 'python-extracted'
           New-Item -ItemType Directory -Force $pythonExtract | Out-Null
           tar -xzf '${{ steps.downloads.outputs.python_file }}' -C $pythonExtract
@@ -218,8 +266,8 @@ jobs:
           # cleanly and then dies on the operator's first boot. Fail here, where
           # the archive is, rather than at boot on a host we cannot inspect.
           foreach ($subtree in @('bin','share','lib')) { if (-not (Test-Path -LiteralPath (Join-Path $pgRoot $subtree) -PathType Container)) { throw "PostgreSQL archive layout changed: $subtree is missing from $pgRoot" } }
-          $valkeyBin = Join-Path $valkeyExtract '${{ steps.pins.outputs.VALKEY_ARCHIVE_ROOT }}/bin'
-          if (-not (Test-Path -LiteralPath $valkeyBin -PathType Container)) { throw "Valkey archive layout changed: $valkeyBin is missing" }
+          $valkeyBin = Join-Path $valkeyExtract 'bin'
+          if (-not (Test-Path -LiteralPath $valkeyBin -PathType Container)) { throw "Valkey source build output has no bin directory: $valkeyBin" }
           # Single canonical staging invocation: every bundled payload is copied here.
           # The Redis rename map is the only place the release's own filenames
           # (valkey-*.exe) meet the canonical names the launcher resolves
@@ -338,6 +386,67 @@ jobs:
           # as warnings; the staged-runtime proof requires no compiler.
           ./scripts/test-windows-installer.ps1 -StagedBundle $stage
 
+      # FAR-2323: the built Valkey must actually START and answer PING, not merely
+      # print --version. The community binary that this replaced passed every
+      # file-existence check and then crash-looped on the operator's first boot
+      # (Can't create the pipe for module threads). This gate boots the STAGED,
+      # renamed, source-built server and drives it with the staged CLI, so a
+      # binary - or a runtime DLL missing from the bundle - that does not run
+      # fails the build here instead of at boot on a host we cannot inspect.
+      - name: "Valkey source build PING smoke gate: bundled server starts and answers PING"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = '${{ steps.stage.outputs.stage }}'
+          $server = Join-Path $stage 'bin/redis-server.exe'
+          $cli = Join-Path $stage 'bin/redis-cli.exe'
+          foreach ($exe in @($server, $cli)) {
+            if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Valkey PING gate cannot run: $exe is missing" }
+          }
+          $smokeDir = Join-Path $env:RUNNER_TEMP ('valkey-ping-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
+          $port = 5000 + (Get-Random -Minimum 0 -Maximum 900)
+          $conf = Join-Path $smokeDir 'valkey.conf'
+          @(
+            'bind 127.0.0.1',
+            "port $port",
+            'daemonize no',
+            'save ""',
+            'appendonly no',
+            'logfile ""'
+          ) | Set-Content -LiteralPath $conf -Encoding ascii
+          $stdout = Join-Path $smokeDir 'server.out'
+          $stderr = Join-Path $smokeDir 'server.err'
+          # FAR-2323: the staged server is an MSYS2 POSIX binary (it links
+          # msys-2.0.dll). Its runtime resolves argv paths against its own
+          # virtual root, so an absolute Windows path - 'D:\...\valkey.conf' -
+          # is re-read as the unopenable '/D:\...\valkey.conf' and the server
+          # dies with "Fatal error, can't open config file". Hand it the form a
+          # native boot uses instead: run with the smoke directory as the working
+          # directory and pass the bare relative filename, which resolves
+          # against the real process CWD regardless of the runtime root.
+          $proc = Start-Process -FilePath $server -WorkingDirectory $smokeDir -ArgumentList 'valkey.conf' -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr -WindowStyle Hidden
+          try {
+            $pong = ''
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep -Milliseconds 500
+              if ($proc.HasExited) { break }
+              $reply = (& $cli -h 127.0.0.1 -p $port ping 2>$null)
+              if ($LASTEXITCODE -eq 0 -and "$reply" -match 'PONG') { $pong = "$reply"; break }
+            }
+            if (-not $pong) {
+              $log = @()
+              foreach ($file in @($stdout, $stderr)) { if (Test-Path -LiteralPath $file) { $log += Get-Content -LiteralPath $file } }
+              throw "Valkey PING smoke failed: the bundled server did not answer PING on port $port. Server output:`n$($log -join [Environment]::NewLine)"
+            }
+            $set = (& $cli -h 127.0.0.1 -p $port set farna-smoke ok 2>$null)
+            $get = (& $cli -h 127.0.0.1 -p $port get farna-smoke 2>$null)
+            if ("$set" -ne 'OK' -or "$get" -ne 'ok') { throw "Valkey SET/GET smoke failed: SET='$set' GET='$get'" }
+            Write-Output "PASS: bundled source-built Valkey answered PING ($pong) and SET/GET on port $port."
+          } finally {
+            if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+          }
+
       # FAR-3120: the real Windows check. The launcher --help step above only proves
       # the launcher binary runs; it never loads a compiled extension. The
       # bundle was red for 20 runs because cryptography ships the abi3 wheel and
@@ -417,7 +526,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $stage = '${{ steps.stage.outputs.stage }}'
           $manifest = [ordered]@{
-            valkey = @{ version='${{ steps.pins.outputs.VALKEY_VERSION }}'; archive_sha256='${{ steps.downloads.outputs.valkey_sha256 }}'; provenance='external-release-pinned' }
+            valkey = @{ version='${{ steps.pins.outputs.VALKEY_VERSION }}'; provenance='source-built'; source_repo='${{ steps.pins.outputs.VALKEY_SOURCE_REPO }}'; source_commit='${{ steps.pins.outputs.VALKEY_SOURCE_COMMIT }}'; server_sha256='${{ steps.valkey.outputs.server_sha256 }}'; cli_sha256='${{ steps.valkey.outputs.cli_sha256 }}'; toolchain='${{ steps.valkey.outputs.toolchain }}' }
             python = @{ version='${{ steps.pins.outputs.PBS_CPYTHON_VERSION }}'; release='${{ steps.pins.outputs.PBS_RELEASE }}'; archive_sha256='${{ steps.downloads.outputs.python_sha256 }}' }
             postgres = @{ version='${{ steps.pins.outputs.PG_VERSION }}'; archive_sha256='${{ steps.downloads.outputs.postgres_sha256 }}' }
             generated_at = (Get-Date -AsUTC -Format 'yyyy-MM-ddTHH:mm:ssZ')

@@ -85,6 +85,11 @@ function Import-RedisPayload {
     # Copy the WHOLE payload, not only the two entry points: a Windows build
     # may ship adjacent runtime DLLs, and an executable whose dependent DLLs
     # were left behind fails on the operator's host rather than here.
+    # FAR-2323: the Valkey binaries are built from pinned upstream source under
+    # MSYS2, so this directory also carries msys-2.0.dll and the gcc/MSYS support
+    # DLLs they link. Copying the whole directory is what puts those beside the
+    # executables, which is where Windows resolves them from (the application
+    # directory), so no PATH entry is needed for them.
     Copy-DirectoryContents -Source $RedisSource -Destination (Join-Path $StagePath 'bin')
     $stagedBin = Join-Path $StagePath 'bin'
     foreach ($canonicalName in $script:BundledRedisExecutables) {
