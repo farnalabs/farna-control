@@ -678,6 +678,7 @@ export default {
       "create_failed": "Failed to create pipeline: {error}",
       "untitled_pipeline": "Untitled pipeline",
       "untitled_pipeline_numbered": "Untitled pipeline ({n})",
+      "open_failed": "Pipeline created, but the editor could not be opened: {error}",
       "open_in_editor": "Open in Editor",
         "run": "Run",
         "run_as_variant": "Run as variant",

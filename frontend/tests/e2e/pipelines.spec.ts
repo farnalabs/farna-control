@@ -1,5 +1,6 @@
 import { test, expect, loginAsAdmin } from './setup/fixtures'
 import { getTestEnv } from './setup/env'
+import { apiBaseFor, apiLogin, deletePipelineBestEffort } from './setup/realstack-api'
 
 test.describe('Pipelines Page', { tag: "@regression" }, () => {
   test('displays page title and search input', { tag: "@regression" }, async ({ page, env }) => {
@@ -33,22 +34,33 @@ test.describe('Pipelines Page', { tag: "@regression" }, () => {
     await expect(newPipelineBtn).toContainText('New Pipeline')
   })
 
-  test('New Pipeline creates a blank pipeline and opens its editor', { tag: "@regression" }, async ({ page }) => {
+  test('New Pipeline creates a blank pipeline and opens its editor', { tag: "@regression" }, async ({ page, env }) => {
+    // The local target's mock API answers POST with {}, so a blank-pipeline
+    // create can only be exercised against a real backend.
+    test.skip(env.name === 'local', 'Requires a real backend (blank-pipeline create + editor)')
     await loginAsAdmin(page, getTestEnv())
     await page.goto('/pipelines')
-    const listUrl = page.url()
-    expect(listUrl).toContain('/pipelines')
 
     // Against a real deployment this creates a real blank pipeline. The one
     // `pipeline-list-new-pipeline` element is the header action (rows exist) or
     // the empty-state action (no rows), so the locator auto-waits either way.
-    await page.getByTestId('pipeline-list-new-pipeline').click()
+    let createdId: string | null = null
+    try {
+      await page.getByTestId('pipeline-list-new-pipeline').click()
 
-    await expect(page).toHaveURL(/\/pipelines\/[^/]+\/editor/)
-    await expect(page.getByTestId('pipeline-editor-canvas')).toBeVisible()
-    await expect(page.getByTestId('pipeline-editor-empty-add-node')).toBeVisible()
-    await expect(page.getByTestId('pipeline-editor-empty-show-me')).toBeVisible()
-    await expect(page.getByTestId('pipeline-editor-empty-template')).toBeVisible()
+      await expect(page).toHaveURL(/\/pipelines\/[^/]+\/editor/)
+      createdId = page.url().match(/\/pipelines\/([^/]+)\/editor/)?.[1] ?? null
+      await expect(page.getByTestId('pipeline-editor-canvas')).toBeVisible()
+      await expect(page.getByTestId('pipeline-editor-empty-add-node')).toBeVisible()
+      await expect(page.getByTestId('pipeline-editor-empty-show-me')).toBeVisible()
+      await expect(page.getByTestId('pipeline-editor-empty-template')).toBeVisible()
+    } finally {
+      // Delete what this run created so staging does not accumulate
+      // "Untitled pipeline (n)" rows and exhaust the numbered-name space.
+      if (createdId) {
+        await deletePipelineBestEffort(apiBaseFor(env), await apiLogin(env), createdId)
+      }
+    }
   })
 
   test('search input filters pipelines', { tag: "@regression" }, async ({ page, env }) => {

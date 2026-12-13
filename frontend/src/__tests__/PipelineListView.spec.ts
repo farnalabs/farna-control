@@ -1928,7 +1928,7 @@ describe('PipelineListView create action (FAR-3223)', () => {
 
   it('surfaces the collision once every generated name is taken', async () => {
     postMock.mockResolvedValueOnce(conflictWithoutResponse())
-    for (let attempt = 2; attempt <= 20; attempt += 1) {
+    for (let attempt = 2; attempt <= 5; attempt += 1) {
       postMock.mockResolvedValueOnce(conflict())
     }
     const wrapper = await mountList()
@@ -1937,11 +1937,78 @@ describe('PipelineListView create action (FAR-3223)', () => {
     await flushPromises()
     await nextTick()
 
-    expect(postMock).toHaveBeenCalledTimes(20)
+    expect(postMock).toHaveBeenCalledTimes(5)
     const names = postMock.mock.calls.map((call) => (call[1] as { body: { name: string } }).body.name)
-    expect(names[names.length - 1]).toBe('Untitled pipeline (20)')
+    expect(names[names.length - 1]).toBe('Untitled pipeline (5)')
     expect(editorNavigations()).toHaveLength(0)
     expect(wrapper.find('[data-testid="pipeline-list-create-error"]').exists()).toBe(true)
+    // Retrying the same five names cannot succeed, so no retry is offered.
+    expect(wrapper.find('[data-testid="pipeline-list-create-error"] [data-testid="error-alert-retry"]').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('passes the active folder to the create', async () => {
+    mockResponses['/api/v1/pipeline-folders'] = [
+      { id: 'f1', organisation_id: 'org1', name: 'Folder One', parent_id: null, sort_order: 0 },
+    ]
+    try {
+      postMock.mockResolvedValueOnce(created())
+      const wrapper = await mountList()
+
+      wrapper.findComponent({ name: 'FolderTree' }).vm.$emit('select-folder', 'f1')
+      await flushPromises()
+      await nextTick()
+
+      await wrapper.find(createTestId).trigger('click')
+      await flushPromises()
+      await nextTick()
+
+      expect(postMock).toHaveBeenCalledWith('/api/v1/pipelines', expect.objectContaining({
+        body: expect.objectContaining({ folder_id: 'f1' }),
+      }))
+
+      wrapper.unmount()
+    } finally {
+      delete mockResponses['/api/v1/pipeline-folders']
+    }
+  })
+
+  it('reports a created pipeline that could not be opened without re-creating it', async () => {
+    postMock.mockResolvedValueOnce(created())
+    const wrapper = await mountList()
+
+    // The create succeeds; the navigation afterwards fails.
+    pushMock.mockRejectedValueOnce(new Error('navigation blocked'))
+    await wrapper.find(createTestId).trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    expect(postMock).toHaveBeenCalledTimes(1)
+    const errorAlert = wrapper.find('[data-testid="pipeline-list-create-error"]')
+    expect(errorAlert.exists()).toBe(true)
+    expect(errorAlert.text()).toContain('could not be opened')
+    // Retrying would create a duplicate pipeline, so the control is hidden.
+    expect(wrapper.find('[data-testid="pipeline-list-create-error"] [data-testid="error-alert-retry"]').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('renders exactly one create action when a search matches nothing', async () => {
+    mockResponses['/api/v1/pipelines?page_size=100'] = {
+      items: [{ id: 'p1', organisation_id: 'org1', name: 'Existing', description: null, visibility: 'org', created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z', archived_at: null }],
+      total: 1,
+      page: 1,
+      page_size: 100,
+    }
+    const wrapper = await mountList()
+
+    await wrapper.find('[data-testid="filter-bar-search"]').setValue('no-such-pipeline')
+    await nextTick()
+
+    expect(wrapper.findAll(createTestId)).toHaveLength(1)
+    expect(wrapper.find(`header ${createTestId}`).exists()).toBe(true)
+    expect(wrapper.text()).toContain('No pipelines match your search')
 
     wrapper.unmount()
   })
