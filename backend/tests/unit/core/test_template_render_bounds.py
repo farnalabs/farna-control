@@ -18,7 +18,9 @@ the typed boundary provably preserves them.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
+from typing import Any, cast
 
 import pytest
 
@@ -232,6 +234,68 @@ def test_rest_render_expression_type_error_is_the_typed_error() -> None:
     with pytest.raises(TemplateRenderError) as raised:
         _render_rest("{{ 1 + 'a' }}")
     assert isinstance(raised.value.cause, TypeError)
+
+
+def test_runtime_error_in_a_template_is_the_typed_error_with_cause() -> None:
+    """A runtime error (``ZeroDivisionError``) is wrapped with its cause preserved."""
+    with pytest.raises(TemplateRenderError) as raised:
+        render_template(sandbox_environment(), "{{ 1/0 }}", context={}, label="test template")
+    assert isinstance(raised.value.cause, ZeroDivisionError)
+
+
+def test_rest_render_runtime_error_keeps_the_connector_valueerror_contract() -> None:
+    """A runtime error at the connector surfaces as TemplateRenderError (a ValueError).
+
+    The old broad ``except Exception`` converted every render failure - including
+    ``{{ 1/0 }}``'s ``ZeroDivisionError`` - into a ``ValueError``. The typed
+    boundary must preserve that, so ``health_check``'s
+    ``except (ValueError, httpx.HTTPError)`` still degrades to a not-ok result
+    rather than crashing.
+    """
+    with pytest.raises(TemplateRenderError) as raised:
+        _render_rest("{{ 1/0 }}")
+    assert isinstance(raised.value, ValueError)
+    assert isinstance(raised.value.cause, ZeroDivisionError)
+
+
+@pytest.mark.parametrize("entry_point", _ENTRY_POINTS, ids=lambda point: point.__name__)
+def test_runtime_error_raises_the_same_typed_error_at_every_entry_point(entry_point: Callable[[str], object]) -> None:
+    """A runtime error is one typed failure at every production render entry point."""
+    with pytest.raises(TemplateRenderError) as raised:
+        entry_point("{{ 1/0 }}")
+    assert isinstance(raised.value.cause, ZeroDivisionError)
+
+
+class _ExplodingTemplate:
+    """A template stand-in whose ``render`` raises a caller-supplied BaseException."""
+
+    def __init__(self, exc: BaseException) -> None:
+        self._exc = exc
+
+    def render(self, **_kwargs: Any) -> str:
+        raise self._exc
+
+
+class _ExplodingEnvironment:
+    """A render-environment stand-in that always yields :class:`_ExplodingTemplate`."""
+
+    def __init__(self, exc: BaseException) -> None:
+        self._exc = exc
+
+    def from_string(self, _source: str) -> _ExplodingTemplate:
+        return _ExplodingTemplate(self._exc)
+
+
+def test_base_exception_is_not_swallowed_by_the_render_boundary() -> None:
+    """A ``BaseException`` that is not an ``Exception`` propagates unwrapped.
+
+    ``asyncio.CancelledError`` (and ``KeyboardInterrupt``/``SystemExit``) must
+    never be converted to a render error, so cancellation and process control
+    are not masked by the typed boundary.
+    """
+    env = cast(Any, _ExplodingEnvironment(asyncio.CancelledError()))
+    with pytest.raises(asyncio.CancelledError):
+        render_template(env, "{{ x }}", context={"x": "y"}, label="test template")
 
 
 # ---------------------------------------------------------------------------

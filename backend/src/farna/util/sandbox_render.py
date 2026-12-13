@@ -23,10 +23,11 @@ This module makes the render itself the only failure boundary:
   limit, naming the byte limit that was exceeded.
 
 It lives in ``farna.util`` because it is shared across the layer boundary: the
-REST connector may not import ``farna.core`` (the
-``connectors-do-not-import-core`` import-linter contract), so the shared leaf is
-the only place a render guard can live that BOTH ``farna.core`` and
-``farna.connectors`` enforce through one implementation.
+``connectors-do-not-import-core`` import-linter contract (declared in
+``backend/.importlinter``) forbids ``farna.connectors`` from reaching into
+``farna.core`` except for narrow documented exceptions (such as the shared SSRF
+primitive), so the shared leaf is the only place a render guard can live that BOTH
+``farna.core`` and ``farna.connectors`` enforce through one implementation.
 """
 
 from __future__ import annotations
@@ -58,11 +59,21 @@ MAX_RENDERED_OUTPUT_BYTES: Final[int] = 512_000
 #: subclass) for deeply nested blocks. ``TypeError`` is an expression error the
 #: pipeline render paths already treat as a missing/invalid input reference (they
 #: degrade it to an explicit skip), so it is part of the same one boundary.
+#:
+#: The trailing ``Exception`` is the broad fallback that keeps the boundary
+#: total: ANY other ``Exception`` a template triggers while rendering (a
+#: ``ZeroDivisionError`` from ``{{ 1/0 }}``, an ``AttributeError`` on an
+#: unexpected leaf, ...) is wrapped as the one typed error with its cause
+#: preserved, so no runtime failure class escapes untyped. ``BaseException``
+#: subclasses that are NOT ``Exception`` (``asyncio.CancelledError``,
+#: ``KeyboardInterrupt``, ``SystemExit``) deliberately stay unwrapped so
+#: cancellation and process control are never masked by a render error.
 _RENDER_FAILURES: Final[tuple[type[BaseException], ...]] = (
     jinja2.TemplateError,
     RecursionError,
     SyntaxError,
     TypeError,
+    Exception,
 )
 
 
