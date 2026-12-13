@@ -94,7 +94,7 @@ class RateLimitConflictError(RuntimeError):
 
 
 # Skip ``reason`` every BACKGROUND fire origin returns when the pipeline-state
-# gate refuses a run (FAR-1528 follow-up): the SAQ cron/polling/ongoing fire
+# gate refuses a run: the SAQ cron/polling/ongoing fire
 # jobs and the agent_signal child-run path translate the refusal into a quiet
 # typed skip instead of letting it escape as a job error. Deliberately a
 # DIFFERENT value from ``PAUSE_SKIP_REASON`` (``"triggers_paused"``, in
@@ -106,7 +106,7 @@ PIPELINE_NOT_RUNNABLE_SKIP_REASON = "pipeline_not_runnable"
 
 
 class PipelineNotRunnableError(RuntimeError):
-    """Raised by ``create_run`` when the pipeline's lifecycle state refuses a run (FAR-1528).
+    """Raised by ``create_run`` when the pipeline's lifecycle state refuses a run.
 
     The pipeline-state gate sits in ``create_run`` — the SINGLE choke point
     every run origin converges on (REST manual trigger + rerun, MCP
@@ -116,7 +116,7 @@ class PipelineNotRunnableError(RuntimeError):
 
     * ``"archived"`` — ``pipelines.archived_at IS NOT NULL``
     * ``"deleted"``  — ``pipelines.deleted_at IS NOT NULL`` (soft delete)
-    * ``"paused"``   — ``pipelines.run_enabled = FALSE`` (FAR-1530: present
+    * ``"paused"``   — ``pipelines.run_enabled = FALSE`` (present
       and visible but non-executing; the cause rides in ``run_disabled_reason``
       / ``run_disabled_at``, but the gate refuses on the STATE alone)
 

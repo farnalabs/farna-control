@@ -51,7 +51,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from farna.core.crypto import generate_keypair
-from farna.launcher.platform import supports_posix_security_bits
+from farna.launcher.platform import is_windows, supports_posix_security_bits
 
 _log = logging.getLogger(__name__)
 
@@ -100,6 +100,31 @@ def _tighten_mode(path: Path) -> None:
         raise EvidenceKeyError(f"could not enforce 0600 on the evidence signing key {path}: {exc}") from exc
 
 
+def _verify_windows_acl(path: Path) -> None:
+    """Fail closed when an existing key's Windows DACL is not owner-only.
+
+    0600 bits are a no-op on Windows, so an inherited DACL would let any local
+    principal that can read the data dir read the private key and forge evidence
+    packs. A widened DACL is refused rather than silently re-tightened.
+    """
+    from farna.launcher import win_acl
+
+    try:
+        win_acl.verify_owner_only(path)
+    except win_acl.WindowsAclError as exc:
+        raise EvidenceKeyError(f"the evidence signing key {path} has an unsafe Windows ACL: {exc}") from exc
+
+
+def _apply_windows_acl(path: Path) -> None:
+    """Apply (and verify) an owner-only, non-inherited DACL to a freshly minted key."""
+    from farna.launcher import win_acl
+
+    try:
+        win_acl.harden_owner_only(path)
+    except win_acl.WindowsAclError as exc:
+        raise EvidenceKeyError(f"could not enforce an owner-only Windows ACL on the evidence signing key {path}: {exc}") from exc
+
+
 # S8707 taint note: every path below derives from the operator-chosen local key
 # directory (``--key-dir`` on the boot CLI, or the launcher data dir) - never from
 # HTTP input or a model. The process runs as the same operator that chose the path,
@@ -118,7 +143,10 @@ def _validate_existing(path: Path) -> None:
         public_key_pem_from_private(pem)
     except Exception as exc:  # any parse failure is a hard refusal
         raise EvidenceKeyError(f"the evidence signing key {path} is not a usable Ed25519 private key: {exc}") from exc
-    _tighten_mode(path)
+    if is_windows():
+        _verify_windows_acl(path)
+    else:
+        _tighten_mode(path)
 
 
 def _adopt_existing(path: Path) -> None:
@@ -163,6 +191,10 @@ def _write_new_key(path: Path, private_pem: bytes) -> None:
             mode = path.stat().st_mode & 0o777
             if mode != _PRIVATE_MODE:
                 raise EvidenceKeyError(f"evidence signing key mode could not be pinned to 0600 (got {oct(mode)})")
+        elif is_windows():
+            # 0600 is a no-op on Windows: replace the inherited DACL with a real
+            # owner-only, inheritance-disabled one and verify it.
+            _apply_windows_acl(path)
     except (OSError, EvidenceKeyError):
         with contextlib.suppress(OSError):
             path.unlink(missing_ok=True)  # NOSONAR pythonsecurity:S8707 - operator-chosen local key dir, not HTTP/model input

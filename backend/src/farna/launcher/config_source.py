@@ -31,6 +31,7 @@ also refuses a symlink squatting on the contract path.
 """
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import logging
@@ -48,6 +49,7 @@ from farna.launcher.evidence_key import (
     EVIDENCE_SIGNING_KEY_FILENAME,
     load_or_create_evidence_signing_key,
 )
+from farna.launcher.platform import is_windows
 from farna.launcher.secrets_file import LauncherSecrets
 from farna.launcher.state import STATE_FILENAME, LauncherState, load_state
 
@@ -406,7 +408,32 @@ def write_pinned_env_file(
     except OSError:
         pass  # unreadable existing file: the overwrite proceeds and is logged by the writer
     _write_env_file(str(path), rendered)
+    if is_windows():
+        try:
+            _harden_windows_config_acl(path)
+        except LauncherConfigError:
+            # Fail closed: a hardening failure must never leave the freshly
+            # written credential-bearing config on disk with its inherited
+            # DACL. Mirror secrets_file/evidence_key and unlink the file.
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+            raise
     return path
+
+
+def _harden_windows_config_acl(path: Path) -> None:
+    """Replace config.env's inherited Windows DACL with an owner-only one.
+
+    0600 mode bits are a no-op on Windows; config.env embeds the bundled
+    Postgres/Redis credentials in its URLs, so an inherited DACL would expose
+    them to any local principal that can read the data dir. Fails closed.
+    """
+    from farna.launcher import win_acl
+
+    try:
+        win_acl.harden_owner_only(path)
+    except win_acl.WindowsAclError as exc:
+        raise LauncherConfigError(f"could not enforce an owner-only Windows ACL on {path}: {exc}") from exc
 
 
 def export_analytics_env(composed: dict[str, str]) -> None:

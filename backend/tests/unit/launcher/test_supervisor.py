@@ -54,7 +54,7 @@ from farna.launcher.supervisor import (
     request_stop,
     write_runtime_manifest,
 )
-from tests.unit.launcher.test_launcher_shared import bypass_platform_seams
+from tests.unit.launcher.test_launcher_shared import bypass_platform_seams, install_fake_win_kernel32
 
 POSIX = sys.platform != "win32"
 requires_posix = pytest.mark.skipif(not POSIX, reason="POSIX-only supervision mechanics")
@@ -944,12 +944,20 @@ def test_lock_is_kernel_released_when_holder_dies(tmp_path: Path) -> None:
     second.release()
 
 
-def test_lock_refuses_on_windows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_lock_acquires_on_windows_through_the_named_mutex(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """FAR-2346: the Windows arm takes the named mutex instead of refusing."""
+    install_fake_win_kernel32(monkeypatch)
     monkeypatch.setattr(sys, "platform", "win32")
     data_dir = tmp_path / "data"
     data_dir.mkdir()
-    with pytest.raises(DataDirLockError, match=r"TODO\(P3\)"):
-        DataDirLock(data_dir, mode="serve").acquire()
+    lock = DataDirLock(data_dir, mode="serve")
+    lock.acquire()
+    try:
+        holder = lock.holder
+        assert holder is not None
+        assert holder.pid == os.getpid()
+    finally:
+        lock.release()
 
 
 @requires_posix

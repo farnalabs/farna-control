@@ -1,4 +1,4 @@
-"""Stable idempotency-key derivation for connector writes (FAR-410).
+"""Stable idempotency-key derivation for connector writes.
 
 An operator re-run of an UNKNOWN-terminated connector node must reuse the SAME
 persisted idempotency key so a write that may (or may not) have reached the
@@ -10,9 +10,9 @@ recompute (typically ``<pipeline_id>:<run_number>`` plus the node id and a
 cardinality/fanout index). It is never a fresh random per run, and an in-run
 retry reuses the identical key.
 
-NOTE (persistence): the derived key is meant to be stored on the run record so
+NOTE (persistence): the derived key is stored on the run record so
 an operator re-run can READ it back. The run-record column
-(``runs.idempotency_key``, migration 0156, FAR-438) now lands it: the run stores
+(``runs.idempotency_key``, migration 0156) holds it: the run stores
 its stable logical identity ``<pipeline_id>:<run_number>`` (built + validated in
 ``farna.db.crud.run`` — the DB layer owns the run-record storage contract, per
 the import-linter layering that forbids ``farna.db`` importing ``farna.core``),
@@ -22,26 +22,24 @@ primitive (:func:`stable_idempotency_key`) is the delivered contract;
 :func:`read_before_write_suppression` is the read-before-write dedupe that
 consumes it.
 
-SCOPE (connector-write dedupe, FAR-458): the read-before-write dedupe
+SCOPE (connector-write dedupe): the read-before-write dedupe
 (:func:`read_before_write_suppression`) is wired at TWO distinct decision
 points:
 
-1. **Sandbox single-node transient recovery** (FAR-438) — the executor's
+1. **Sandbox single-node transient recovery** — the executor's
    ``_idempotency_gate_ok`` reads the run's ALREADY-LOADED reassembled
-   raw-output markers (``run_node_outputs`` marker rows — the store leg; the
-   legacy runs blob columns died with migration 0215) and applies
-   suppression for a ``single_sandbox_node`` graph on the sandbox transient
-   retry.
-2. **Connector-write UNKNOWN recovery** (FAR-458) — the connector node's write
-   boundary (``make_connector_fn`` → ``_connector_node``) is now the
+   raw-output markers (``run_node_outputs`` marker rows — the store leg) and
+   applies suppression for a ``single_sandbox_node`` graph on the sandbox
+   transient retry.
+2. **Connector-write UNKNOWN recovery** — the connector node's write
+   boundary (``make_connector_fn`` → ``_connector_node``) is the
    connector-specific decision point: it consults
    :func:`read_before_write_suppression` BEFORE re-sending a write that was
    previously delivered (the persisted ``delivery_done`` marker on the same
    derived key), and stamps a ``delivery_done`` marker when a connector write
-   genuinely succeeds. This is the actual FAR-410 scenario this module was
-   framed around.
+   genuinely succeeds.
 
-REMAINING GAP (honest, FAR-458): the connector node gate runs at the node level,
+REMAINING GAP (honest): the connector node gate runs at the node level,
 one logical write per node invocation, so it threads ``index=None`` and the
 write-content ``payload``. A multi-item REST fan-out runs INSIDE the connector
 (``write()`` iterates items internally); the node cannot see per-item
@@ -71,7 +69,7 @@ _IDEMPOTENCY_NAMESPACE = "modulo"
 # the same samples so the mirror cannot drift from this definition.
 _RUN_REF_RE = re.compile(r"^[A-Za-z0-9_-]+:\d+$")
 
-# Design record (FAR-438/FAR-458): :func:`read_before_write_suppression` is
+# Design record: :func:`read_before_write_suppression` is
 # wired into the connector-write UNKNOWN-recovery path at the connector
 # node's write boundary (see the SCOPE note in the module docstring). The
 # sandbox single-node transient-recovery surface remains wired via the
@@ -80,7 +78,7 @@ _RUN_REF_RE = re.compile(r"^[A-Za-z0-9_-]+:\d+$")
 # ``delivery_done is True`` + same-``idempotency_key`` contract — never suppress
 # a first-time write or a changed-payload re-run.
 #
-# FAR-458 refinement (per-connector ``on_unknown``): the CONFIRMED-delivered
+# Per-connector ``on_unknown`` refinement: the CONFIRMED-delivered
 # suppression (``delivery_done is True`` + matching key) is mode-independent —
 # dedup's whole point. The AMBIGUOUS case — a prior attempt that touched the
 # SAME derived key but whose delivery could not be confirmed (``delivery_done``
@@ -133,7 +131,7 @@ def stable_idempotency_key(
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-# FAR-438: the run-record persistence boundary. ``stable_idempotency_key`` is the
+# The run-record persistence boundary. ``stable_idempotency_key`` is the
 # derivation primitive; the run-storage helpers (run-ref building + validation)
 # live in the DB layer (``farna.db.crud.run``) because import-linter forbids
 # ``farna.db`` importing ``farna.core`` and the run record is a DB concern. The
@@ -167,14 +165,14 @@ def read_before_write_suppression(
     index: int | str | None = None,
     payload: str | bytes | None = None,
 ) -> bool:
-    """READ-BEFORE-WRITE dedupe (FAR-438): should this write be suppressed?
+    """READ-BEFORE-WRITE dedupe: should this write be suppressed?
 
     True ONLY when a re-run reused the run's PERSISTED idempotency key AND the
     recorded markers already carry BOTH:
       - ``marker["idempotency_key"] == node_idempotency_key(run_ref, node_ref, ...)``
         (the same derived per-node key, computed with the SAME ``index`` /
         ``payload`` as the marker write), AND
-      - ``marker["delivery_done"] is True`` — the FAR-228 sentinel that the
+      - ``marker["delivery_done"] is True`` — the sentinel that the
         side-effecting delivery actually happened.
 
     ``delivery_done is True`` is REQUIRED for suppression. A marker that carries
@@ -216,7 +214,7 @@ def read_before_write_ambiguous(
     index: int | str | None = None,
     payload: str | bytes | None = None,
 ) -> bool:
-    """READ-BEFORE-WRITE UNKNOWN detection (FAR-458): was there a prior attempt
+    """READ-BEFORE-WRITE UNKNOWN detection: was there a prior attempt
     for this exact write whose delivery is UNCONFIRMED?
 
     True ONLY when a marker carries the SAME derived ``idempotency_key`` as this
@@ -224,7 +222,7 @@ def read_before_write_ambiguous(
     ``payload`` as the marker write) but WITHOUT ``delivery_done is True`` AND
     WITHOUT ``no_delivery_confirmed is True``. That is the AMBIGUOUS state: a
     prior attempt touched this exact write but its side-effecting delivery could
-    not be confirmed. With the FAR-531 intent markers, the ambiguous state is
+    not be confirmed. With the intent markers, the ambiguous state is
     carried by an IN-FLIGHT ``connector_write_intent`` marker (persisted after
     the gate proceeds and before the upstream write fires; it is resolved to
     ``delivery_done`` on success or ``no_delivery_confirmed`` on a definite
@@ -232,12 +230,12 @@ def read_before_write_ambiguous(
     exactly the ambiguity fail_closed guards against).
 
     ``no_delivery_confirmed: True`` marks a DEFINITE no-delivery (the
-    connector's result explicitly reported failure — post-FAR-531, a connector
+    connector's result explicitly reported failure — a connector
     that RAISED is AMBIGUOUS, not definite: the write may have landed despite
     the error, so its intent marker stays in-flight and no-delivery is never
     persisted for it): the write did NOT reach upstream, so the later attempt's
     gate must treat it as NOT ambiguous and re-fire under
-    BOTH modes (FAR-458: never suppress a definite failure — suppression would
+    BOTH modes (never suppress a definite failure — suppression would
     strand the operator's recover-by-re-run).
 
     The connector-write idempotency gate (:func:`_connector_write_gate`) uses

@@ -24,6 +24,7 @@ from farna.db.url_utils import (
     derive_system_database_url,
     fix_database_url,
     normalise_libpq_url,
+    pg_child_env,
     psycopg_connect_args,
     split_engine_sslmode,
     split_postgres_credentials,
@@ -368,3 +369,26 @@ def test_psycopg_connect_args_moves_the_password_out_of_the_dsn() -> None:
     assert dsn == "postgresql://owner@db:5432/x"
     assert password == "sup3rs3cret"
     assert "sup3rs3cret" not in dsn
+
+
+def test_pg_child_env_drops_inherited_pgpassword_before_setting_the_intended_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """pg_dump/psql child env carries ONLY the intended password as PGPASSWORD.
+
+    ``pg_child_env`` is the single place every dump/restore producer builds the
+    child environment. The security invariant is that an unrelated ``PGPASSWORD``
+    already present in the parent's environment is dropped first, so it can never
+    leak into the child, and that the intended password (when one is supplied) is
+    the only value the child sees. Every other inherited variable is preserved.
+    """
+    monkeypatch.setenv("PGPASSWORD", "inherited-must-not-leak")
+    monkeypatch.setenv("PGCONNECT_TIMEOUT", "7")
+
+    with_password = pg_child_env("intended-secret")
+    assert with_password["PGPASSWORD"] == "intended-secret"
+    assert with_password["PGCONNECT_TIMEOUT"] == "7"
+
+    without_password = pg_child_env(None)
+    assert "PGPASSWORD" not in without_password
+    assert without_password["PGCONNECT_TIMEOUT"] == "7"

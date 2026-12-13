@@ -694,7 +694,7 @@ exclude_lines = [
 # package stays importable) and only mutates what passes only_mutate. Narrowing
 # `source_paths` itself to the three modules broke imports (mutants/src/farna
 # lost every other module), so it stays the whole package while generation is
-# scoped here: ~250 s for these three paths on 4 vCPU, paid on every pull
+# scoped here: ~250 s for the original three paths on 4 vCPU, paid on every pull
 # request by the diff-scoped gate. Widen only_mutate deliberately: measure the
 # added generation time, keep the diff budget within its 15-minute ceiling, and
 # record the decision on the ticket.
@@ -706,6 +706,7 @@ only_mutate = [
     "src/farna/core/license.py",
     "src/farna/core/graph_validator/*",
     "src/farna/core/runtime_config/key_bridge.py",
+    "src/farna/auth/jwt.py",
 ]
 runner = "pytest -q --timeout=60 -m 'not integration and not e2e'"
 backup = false
@@ -726,6 +727,8 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/core/test_license_signing.py",
     "tests/unit/core/test_license_starts_at.py",
     "tests/unit/core/runtime_config/test_key_bridge.py",
+    "tests/unit/auth/test_jwt.py",
+    "tests/unit/core/hitl_manager/test_hitl_jwt.py",
 ]
 
 [tool.importlinter]
