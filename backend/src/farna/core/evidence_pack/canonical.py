@@ -43,8 +43,10 @@ def decode_ndjson(data: bytes) -> list[dict[str, Any]]:
     """Decode newline-delimited JSON into a list of objects.
 
     Blank lines are ignored. Raises :class:`ValueError` if a line is not a JSON
-    object, so a malformed events file fails the chain re-derivation loudly
-    rather than silently shortening the chain.
+    object or cannot be decoded at all (a too-large integer exceeds Python's
+    int-string limit; a deeply nested value exhausts the recursion limit), so a
+    malformed events file fails the chain re-derivation loudly rather than
+    silently shortening the chain or crashing.
     """
     text = data.decode("utf-8")
     records: list[dict[str, Any]] = []
@@ -53,7 +55,7 @@ def decode_ndjson(data: bytes) -> list[dict[str, Any]]:
             continue
         try:
             parsed = json.loads(line)
-        except json.JSONDecodeError as exc:
+        except (ValueError, RecursionError) as exc:
             raise ValueError(f"audit-events file contains a non-JSON line: {exc}") from exc
         if not isinstance(parsed, dict):
             raise ValueError("audit-events file contains a non-object record")

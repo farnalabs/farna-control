@@ -24,6 +24,7 @@ __all__ = [
     "supports_posix_file_locking",
     "supports_posix_process_groups",
     "supports_posix_security_bits",
+    "windows_last_error",
 ]
 
 #: The pre-rename Linux data-dir root, retained for backward compatibility
@@ -119,3 +120,18 @@ def supports_posix_process_groups() -> bool:
 def supports_posix_security_bits() -> bool:
     """Whether chmod-style owner-only permission bits are meaningful."""
     return os.name == "posix" and not is_windows()
+
+
+def windows_last_error() -> int:
+    """The calling thread's last Windows error code (0 off Windows).
+
+    ``ctypes.get_last_error`` only exists on Windows; off Windows the attribute
+    is absent and this returns 0, so the Win32 callers in :mod:`win_lock` and
+    the launcher supervisor format a failure uniformly on either host.
+    """
+    import ctypes
+
+    getter = getattr(ctypes, "get_last_error", None)
+    if getter is None:
+        return 0
+    return int(getter())

@@ -698,6 +698,16 @@ exclude_lines = [
 # request by the diff-scoped gate. Widen only_mutate deliberately: measure the
 # added generation time, keep the diff budget within its 15-minute ceiling, and
 # record the decision on the ticket.
+#
+# FAR-3201 measured the templates.py + library.py + workflow_import_export/
+# __init__.py candidates and DECLINED to widen (4 workers, ~4-vCPU parity):
+# mutant population 5,790 -> 11,135 (+5,345, +92%); create_mutants generation
+# 64.6 s -> 74.7 s (+10.1 s); mutant-to-test stats 85.3 s -> 105.7 s (+20.4 s).
+# Widening also requires the route/library/workflow-import-export test suites in
+# pytest_add_cli_args_test_selection (they are not there now), or every mutant in
+# these modules is "no tests" (exit 33) and the diff gate FAILS CLOSED on any PR
+# that touches them - strictly worse than the visible NOT-APPLICABLE this ticket
+# installs. Do not widen without re-measuring and adding the covering tests.
 source_paths = [
     "src/farna/",
 ]
