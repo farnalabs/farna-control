@@ -90,22 +90,34 @@ def test_the_verifier_is_an_executable_regular_file() -> None:
 
 
 def test_the_manifest_job_stages_the_verifier_before_building_the_manifest() -> None:
-    """The verifier is staged (when the RC tag has it) before SHA256SUMS is written.
+    """The verifier is staged only when the SHIPPED bundle actually carries it.
 
     FAR-3214: a recut/resume of an RC tag cut before the verifier existed must
-    still build a release, so the stage warns instead of hard-failing.
+    still build a release, so the stage warns instead of hard-failing. The
+    harder case is a resumed PRE-BRANCH cache: the checked-out tag has the
+    script while the restored tarball has no member, so declaring the asset
+    would break an older binary's upgrade.
     """
     job = _workflow(RELEASE_WORKFLOW)["jobs"]["final-release-manifest"]
     names = [str(step.get("name")) for step in _steps(job)]
     assert STAGE_STEP in names, "final-release-manifest no longer stages the standalone evidence verifier"
     assert MANIFEST_STEP in names, "final-release-manifest no longer builds the signed manifest"
     assert names.index(STAGE_STEP) < names.index(MANIFEST_STEP), "the verifier must be staged before the manifest hashes it"
+
     run = _run(_step_named(job, STAGE_STEP))
-    guard = f"if [ -f scripts/{ASSET} ]; then"
-    assert guard in run, "the stage must be guarded so a pre-change RC tag does not hard-fail"
-    assert run.index(guard) < run.index(STAGE_COMMAND), "the install must run only inside the presence guard"
-    assert "this RC predates the standalone evidence verifier (FAR-3214); the release will not carry it" in run, "an absent verifier must warn loudly"
+    assert 'TARBALL="release-artefacts/farna-control-${VERSION}-linux-amd64.tar.gz"' in run, "the stage must target the shipped bundle tarball"
+    script_guard = f"[ -f scripts/{ASSET} ]"
+    tarball_guard = '[ -f "$TARBALL" ]'
+    assert script_guard in run, "the stage must be guarded on the tag script"
+    assert tarball_guard in run, "the stage must be guarded on the shipped tarball"
+    assert 'tar -tzf "$TARBALL" > "$MEMBERS"' in run, "the stage must list the shipped tarball's members"
+    member_check = r"grep -qE '(^|/)verify_evidence_pack\.py$'"
+    assert member_check in run, "the stage must check for the verifier MEMBER, not just the tag script"
+    assert run.index(member_check) < run.index(STAGE_COMMAND), "the install must run only after the member check"
+    assert run.index(script_guard) < run.index(STAGE_COMMAND), "the install must run only inside the presence guards"
     assert f"test -s {STAGED_ASSET}" in run, "the staged verifier must be proved non-empty before it is hashed"
+    assert "the shipped bundle does not carry the standalone evidence verifier (pre-change RC or restored cache); the release will not declare it" in run, "a tarball without the member must warn, never declare the asset"
+    assert "this RC predates the standalone evidence verifier (FAR-3214); the release will not carry it" in run, "an absent tag script must warn loudly"
 
 
 def test_both_sha256sum_lists_cover_the_verifier_when_it_is_staged() -> None:

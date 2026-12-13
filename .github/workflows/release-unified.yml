@@ -4584,15 +4584,27 @@ jobs:
       # provably the tagged ones. `install -m 0755` FORCES mode 0755 (it does
       # not preserve a downloaded mode), so the published copy is executable.
       #
-      # FAR-3214: an RC tag cut before the verifier existed has no such file. A
-      # recut/resume of that tag must still build a release, just without the
-      # asset, so the stage warns and every later consumer is conditional.
+      # FAR-3214 / pre-branch cache: the tag CAN carry the script while the
+      # SHIPPED tarball does not. A resume restores the bundle tarball from the
+      # immutable cache, so an RC cut after FAR-3214 but before the bundle
+      # started carrying the member yields a tarball without it. Declaring the
+      # asset then would make an older binary's upgrade expect the member and
+      # fail with "missing from the bundle", so the stage requires BOTH the tag
+      # script AND the member inside the shipped tarball.
       - name: Stage the standalone evidence verifier
         run: |
           set -euo pipefail
-          if [ -f scripts/verify_evidence_pack.py ]; then
-            install -m 0755 scripts/verify_evidence_pack.py release-artefacts/verify_evidence_pack.py
-            test -s release-artefacts/verify_evidence_pack.py
+          TARBALL="release-artefacts/farna-control-${VERSION}-linux-amd64.tar.gz"
+          if [ -f scripts/verify_evidence_pack.py ] && [ -f "$TARBALL" ]; then
+            MEMBERS="$(mktemp)"
+            tar -tzf "$TARBALL" > "$MEMBERS"
+            if grep -qE '(^|/)verify_evidence_pack\.py$' "$MEMBERS"; then
+              install -m 0755 scripts/verify_evidence_pack.py release-artefacts/verify_evidence_pack.py
+              test -s release-artefacts/verify_evidence_pack.py
+            else
+              echo "::warning::the shipped bundle does not carry the standalone evidence verifier (pre-change RC or restored cache); the release will not declare it"
+            fi
+            rm -f "$MEMBERS"
           else
             echo "::warning::this RC predates the standalone evidence verifier (FAR-3214); the release will not carry it"
           fi
