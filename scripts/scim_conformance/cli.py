@@ -184,8 +184,12 @@ def _replay(args: argparse.Namespace) -> int:
                 for result in results
             ],
         }
-        Path(args.report).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.report).write_text(dumps_fixture(report, secrets=[token]), encoding="utf-8")
+        report_path = Path(args.report)
+        try:
+            report_path.parent.mkdir(parents=True, exist_ok=True)
+            report_path.write_text(dumps_fixture(report, secrets=[token]), encoding="utf-8")
+        except OSError as exc:
+            raise FixtureError(f"cannot write replay report {report_path}: {exc}") from exc
         print(f"replay report written to {args.report}")
     if args.assert_status and mismatches:
         return EXIT_MISMATCH

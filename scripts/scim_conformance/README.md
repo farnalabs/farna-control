@@ -72,15 +72,21 @@ environment form so it never lands in shell history.
 python3 scripts/scim_conformance replay \
   --base-url "$BASE_URL" \
   --token-env FARNA_CONTROL_SCIM_TOKEN \
-  --fixture docs/scim/evidence/2026-12-12-okta/okta-full-cycle.json \
+  --fixture docs/scim/evidence/2026-12-12-entra/discovery.json \
   --assert-status \
-  --report docs/scim/evidence/2026-12-12-okta/replay-report.json
+  --report docs/scim/evidence/2026-12-12-entra/replay-report.json
 ```
 
 Replay re-issues the recorded method, path, query and body, with the current
 token. It compares the replayed status against the recorded status. Without
 `--assert-status` it reports differences and exits 0; with it, any difference
 exits 1.
+
+Replay for status agreement is only meaningful for read-only fixtures such as
+`discovery`. The write-cycle fixtures (`okta-full-cycle`, `entra-full-cycle`)
+create server-assigned resource ids and mutate then delete state, so a replay
+cannot reproduce their captured id-scoped requests; judge those from the
+captured transactions instead.
 
 ## Fixture format (`scim-conformance/fixture/v1`)
 

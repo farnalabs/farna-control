@@ -134,6 +134,32 @@ def test_replay_sends_the_current_token_not_the_recorded_one(tmp_path: Path) -> 
     assert calls[0].headers["Authorization"] == "Bearer current-token"
 
 
+def test_replay_report_write_failure_returns_the_fixture_error_exit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    fixture_path = _captured_fixture(tmp_path)
+    monkeypatch.setattr(
+        "scim_conformance.cli.urllib_transport",
+        lambda request, timeout=30.0: HttpResponse(status=200, headers={}, body="{}"),
+    )
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a directory", encoding="utf-8")
+    report = blocker / "replay-report.json"
+    code = main(
+        [
+            "replay",
+            "--base-url",
+            "https://install.example.test",
+            "--token",
+            TOKEN,
+            "--fixture",
+            str(fixture_path),
+            "--report",
+            str(report),
+        ]
+    )
+    assert code == 3
+    assert "cannot write replay report" in capsys.readouterr().err
+
+
 def test_skipped_step_is_preserved_as_evidence(tmp_path: Path) -> None:
     transport, _ = _transport()
     session = CaptureSession(base_url="https://install.example.test", token=TOKEN, transport=transport)

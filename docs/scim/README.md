@@ -54,7 +54,7 @@ The harness is a standalone CLI, not a pytest module. From the repository root:
 ```bash
 python3 scripts/scim_conformance capture \
   --base-url https://control.example.test \
-  --token "$FARNA_CONTROL_SCIM_TOKEN" \
+  --token-env FARNA_CONTROL_SCIM_TOKEN \
   --scenario discovery \
   --tenant entra-dev \
   --build-sha "$(git rev-parse HEAD)" \
@@ -71,12 +71,17 @@ python3 scripts/scim_conformance capture --base-url "$BASE_URL" --scenario entra
   --tenant entra-dev --build-sha "$SHA" --out docs/scim/evidence/2026-12-12-entra/entra-full-cycle.json
 ```
 
-Replay the recorded requests against the same (or a fresh) install:
+Replay the read-only discovery fixture against the same (or a fresh) install.
+The write-cycle fixtures are not replayed for status agreement: they create
+server-assigned resource ids and mutate then delete state, so a replay cannot
+reproduce the captured id-scoped GET/PATCH/DELETE requests. Their conformance is
+judged from the captured transactions (AC1 to AC5), not from replay.
 
 ```bash
-python3 scripts/scim_conformance replay --base-url "$BASE_URL" --token "$TOKEN" \
-  --fixture docs/scim/evidence/2026-12-12-okta/okta-full-cycle.json \
-  --assert-status --report docs/scim/evidence/2026-12-12-okta/replay-report.json
+python3 scripts/scim_conformance replay --base-url "$BASE_URL" \
+  --token-env FARNA_CONTROL_SCIM_TOKEN \
+  --fixture docs/scim/evidence/2026-12-12-entra/discovery.json \
+  --assert-status --report docs/scim/evidence/2026-12-12-entra/replay-report.json
 ```
 
 The token may come from `--token` or from the environment variable named by

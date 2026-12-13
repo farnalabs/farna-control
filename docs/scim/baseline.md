@@ -69,7 +69,9 @@ When both tenants and an install exist:
 3. Capture the discovery scenario first (`scim-conformance capture --scenario
    discovery`) and verify AC7/AC12 before touching user data.
 4. Capture `okta-full-cycle` and `entra-full-cycle` against the same install.
-5. Run each fixture through `scim-conformance replay --assert-status`.
+5. Run the read-only `discovery` fixture through `scim-conformance replay
+   --assert-status` (the write-cycle fixtures are judged from their captured
+   transactions, not replayed for status agreement).
 6. Fill in `evidence-manifest.md` and replace the rows above with the observed
    outcome.
 

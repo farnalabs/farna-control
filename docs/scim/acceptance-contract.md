@@ -49,9 +49,10 @@ Conformance is judged only on a **real self-hosted install** reached through
 - An organisation that contains at least one active admin and one break-glass
   account, so the safety criteria (AC8, AC9) are meaningful.
 
-Each fixture records `provenance.base_url` (host only), `provenance.recorded_at`,
-`provenance.build_sha`, `provenance.idp_tenant` (the IdP tenant label, never a
-tenant id or secret) and the harness tool version.
+Each fixture records `provenance.base_url` (the install base URL: scheme and
+host, with any trailing slash trimmed), `provenance.recorded_at`,
+`provenance.build_sha`, `provenance.tenant` (the IdP tenant label supplied with
+`--tenant`, never a tenant id or secret) and the harness tool version.
 
 ## Recording and replay
 
@@ -457,9 +458,15 @@ artefact, and the evidence is complete, redacted and replayable.
    criterion AC1 to AC13, the artefact(s) that prove it and their provenance
    class (`observed`, `derived` or `self-reported`). A criterion with no
    observed artefact is marked `blocked`, not `passed`.
-2. Each fixture passes `scim_conformance replay --assert-status` against the
-   same install (or a fresh one), and the replay report is stored as
-   `replay-report.json`.
+2. The read-only `discovery.json` fixture passes `scim_conformance replay
+   --assert-status` against the same install (or a fresh one), and the replay
+   report is stored as `replay-report.json`. The write-cycle fixtures
+   (`okta-full-cycle.json`, `entra-full-cycle.json`) are not replayed for status
+   agreement: they create server-assigned resource ids and mutate then delete
+   state, so a replay cannot reproduce the captured id-scoped GET/PATCH/DELETE
+   requests without remapping server ids, and on the capture install the
+   resources are already cleaned up. Their conformance is judged from the
+   captured transactions directly (AC1 to AC5), not from replay.
 3. No fixture contains the bearer token, a cookie, or any other secret. The
    request headers show `[REDACTED]` where a secret was supplied.
 4. Failures are recorded, not suppressed: a capture that observed a `500` or a
