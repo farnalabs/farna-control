@@ -40,7 +40,7 @@ smoke_dir="$(mktemp -d "${TMPDIR:-/tmp}/valkey-smoke.XXXXXX")"
 server_pid=''
 
 cleanup() {
-    if [ -n "$server_pid" ] && kill -0 "$server_pid" 2>/dev/null; then
+    if [[ -n "$server_pid" ]] && kill -0 "$server_pid" 2>/dev/null; then
         kill -9 "$server_pid" 2>/dev/null || true
         wait "$server_pid" 2>/dev/null || true
     fi
@@ -55,7 +55,7 @@ git -C "$source_dir/repo" remote add origin "$REPO_URL"
 # build from the pinned COMMIT - tag objects are mutable, the commit is not.
 if git -C "$source_dir/repo" fetch --quiet --depth 1 origin "refs/tags/${VERSION}:refs/tags/${VERSION}" 2>/dev/null; then
     tag_commit="$(git -C "$source_dir/repo" rev-parse "refs/tags/${VERSION}^{commit}")"
-    if [ "$tag_commit" != "$COMMIT" ]; then
+    if [[ "$tag_commit" != "$COMMIT" ]]; then
         echo "build-valkey: tag ${VERSION} resolves to ${tag_commit}, which is not the pinned commit ${COMMIT}" >&2
         exit 1
     fi
@@ -65,7 +65,7 @@ else
 fi
 git -C "$source_dir/repo" checkout --quiet --detach "$COMMIT"
 checked_out="$(git -C "$source_dir/repo" rev-parse HEAD)"
-if [ "$checked_out" != "$COMMIT" ]; then
+if [[ "$checked_out" != "$COMMIT" ]]; then
     echo "build-valkey: checked-out commit ${checked_out} does not equal the pinned commit ${COMMIT}" >&2
     exit 1
 fi
@@ -86,7 +86,7 @@ make -C "$source_dir/repo" -j"$(nproc)" MALLOC=libc BUILD_TLS=no
 server_exe="$source_dir/repo/src/valkey-server.exe"
 cli_exe="$source_dir/repo/src/valkey-cli.exe"
 for exe in "$server_exe" "$cli_exe"; do
-    if [ ! -f "$exe" ]; then
+    if [[ ! -f "$exe" ]]; then
         echo "build-valkey: expected build output is missing: $exe" >&2
         exit 1
     fi
@@ -124,19 +124,19 @@ for _ in $(seq 1 60); do
         cat "$smoke_dir/server.log" >&2 || true
         exit 1
     fi
-    if pong="$("$cli_exe" -h 127.0.0.1 -p "$port" ping 2>/dev/null)" && [ "$pong" = 'PONG' ]; then
+    if pong="$("$cli_exe" -h 127.0.0.1 -p "$port" ping 2>/dev/null)" && [[ "$pong" = 'PONG' ]]; then
         break
     fi
     sleep 0.5
 done
-if [ "$pong" != 'PONG' ]; then
+if [[ "$pong" != 'PONG' ]]; then
     echo "build-valkey: server did not answer PING (last response: '${pong}'); log follows:" >&2
     cat "$smoke_dir/server.log" >&2 || true
     exit 1
 fi
 set_reply="$("$cli_exe" -h 127.0.0.1 -p "$port" set build-valkey-smoke ok)"
 get_reply="$("$cli_exe" -h 127.0.0.1 -p "$port" get build-valkey-smoke)"
-if [ "$set_reply" != 'OK' ] || [ "$get_reply" != 'ok' ]; then
+if [[ "$set_reply" != 'OK' ]] || [[ "$get_reply" != 'ok' ]]; then
     echo "build-valkey: SET/GET smoke failed (SET='${set_reply}' GET='${get_reply}')" >&2
     exit 1
 fi
@@ -159,14 +159,14 @@ for exe in "$OUTPUT_DIR/bin/valkey-server.exe" "$OUTPUT_DIR/bin/valkey-cli.exe";
     ldd "$exe" | awk '/=>/ {print $3}' | grep -E '^/usr/bin/.*\.dll$' || true
 done | sort -u >"$runtime_dlls"
 while IFS= read -r dll; do
-    [ -n "$dll" ] || continue
-    if [ -f "$dll" ]; then
+    [[ -n "$dll" ]] || continue
+    if [[ -f "$dll" ]]; then
         cp "$dll" "$OUTPUT_DIR/bin/$(basename "$dll")"
     fi
 done <"$runtime_dlls"
 rm -f "$runtime_dlls"
 
-if [ ! -f "$OUTPUT_DIR/bin/msys-2.0.dll" ]; then
+if [[ ! -f "$OUTPUT_DIR/bin/msys-2.0.dll" ]]; then
     echo "build-valkey: msys-2.0.dll was not collected beside the executables; the produced binaries would not load on the operator's host" >&2
     exit 1
 fi
