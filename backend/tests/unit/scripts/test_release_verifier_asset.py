@@ -27,6 +27,7 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 VERIFIER = REPO_ROOT / "scripts" / "verify_evidence_pack.py"
 RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release-unified.yml"
 SMOKE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "native-release-smoke.yml"
+STAPLE_RETRY_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "macos-staple-retry.yml"
 
 #: The bare asset name, as it appears in SHA256SUMS and the signed manifest.
 ASSET = "verify_evidence_pack.py"
@@ -38,6 +39,9 @@ PUBLISH_STEP = "Create GitHub Release with assets"
 ATTEST_STAGE_STEP = "Stage the immutable final artefact set for the resume cache"
 STAGE_COMMAND = f"install -m 0755 scripts/{ASSET} {STAGED_ASSET}"
 FETCH_STEP = "Fetch the artifact to smoke + enforce the integrity gates"
+CONSISTENCY_STEP = "Detect whether the release metadata matches its artefacts"
+REGENERATE_STEP = "Regenerate SHA256SUMS and the signed release manifest"
+STAPLE_PUBLISH_STEP = "Publish the stapled DMG(s) and refreshed manifest"
 
 
 def _workflow(path: Path) -> dict:
@@ -143,3 +147,34 @@ def test_both_smoke_legs_verify_the_verifier_asset() -> None:
         assert f"{ASSET} does not match SHA256SUMS" in run, "a present-but-tampered verifier must fail the leg"
     assert f'--pattern "{ASSET}"' in release_smoke, "the tag leg must download the verifier asset"
     assert f"releases/download/${{tag}}/{ASSET}" in canary, "the canary leg must download the verifier from the release URL it already uses"
+
+
+def test_the_staple_retry_republish_keeps_the_verifier_covered() -> None:
+    """A held-notarization republish must not drop the verifier from the metadata.
+
+    ``macos-staple-retry.yml`` publishes a release whose first publication was
+    HELD for notarization, and repairs SHA256SUMS/the signed manifest whenever
+    they disagree with the assets. Left alone it would see a post-change
+    release's verifier as an unknown extra, regenerate metadata without it, and
+    silently publish an uncovered asset.
+    """
+    job = _workflow(STAPLE_RETRY_WORKFLOW)["jobs"]["publish-stapled"]
+    conditional = f'if (root / "{ASSET}").is_file():'
+
+    consistency = _run(_step_named(job, CONSISTENCY_STEP))
+    assert conditional in consistency, "the consistency check must accept the verifier a post-change release carries"
+    assert f'required.append("{ASSET}")' in consistency, "the verifier must be a required asset once it is present"
+
+    regenerate = _run(_step_named(job, REGENERATE_STEP))
+    assert "verifier_asset=()" in regenerate, "the regenerate step must build a conditional verifier array"
+    assert f'verifier_asset=("{ASSET}")' in regenerate
+    sums_lines = [line for line in regenerate.splitlines() if line.rstrip().endswith("> SHA256SUMS")]
+    assert len(sums_lines) == 2, f"expected the two windows/non-windows SHA256SUMS lines, found {len(sums_lines)}"
+    for line in sums_lines:
+        assert '"${verifier_asset[@]}"' in line, f"SHA256SUMS variant does not cover the verifier: {line.strip()}"
+    assert conditional in regenerate, "the regenerated manifest must cover the verifier only when the release carries it"
+    assert f'names.append("{ASSET}")' in regenerate, "the regenerated signed manifest must cover the verifier"
+
+    publish = _run(_step_named(job, STAPLE_PUBLISH_STEP))
+    assert f'if [[ -f "release-assets/{ASSET}" ]]; then' in publish, "the held publication must include the verifier only when present"
+    assert f'ASSETS+=("release-assets/{ASSET}")' in publish, "the held publication must upload the verifier asset"
