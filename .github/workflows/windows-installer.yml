@@ -217,11 +217,17 @@ jobs:
           $stageScript = Join-Path $env:GITHUB_WORKSPACE 'scripts/windows/build-launcher.ps1'
           . $stageScript
           $staged = Join-Path $env:RUNNER_TEMP 'windows-bundle-staged'
-          Invoke-WindowsBundleStaging -StagePath $staged -PythonRoot (Join-Path $payload 'runtime/python') -BackendSource (Join-Path $payload 'backend/src') -SitePackagesSource (Join-Path $payload 'runtime/python/Lib/site-packages') -FrontendDistSource (Join-Path $payload 'frontend-dist') -LauncherPath (Join-Path $payload 'bin/modulo.exe') -Version $env:VERSION_NUM
-          Copy-Item -LiteralPath (Join-Path $payload 'pg') -Destination $staged -Recurse -Force
-          Copy-Item -LiteralPath (Join-Path $payload 'redis') -Destination $staged -Recurse -Force
+          # FAR-2556: the payload IS a bundle-shaped tree, so its runtime payload
+          # is re-staged through the same parameter the artifact workflow uses
+          # (-PostgresSource takes a directory with bin, share and lib). This
+          # replaces the old pg\ and redis\ copies: the bundled executables now
+          # live in bin\ next to the launcher, where farna.launcher.entry resolves
+          # them, and PostgreSQL finds share\ and lib\ beside bin\.
+          Invoke-WindowsBundleStaging -StagePath $staged -PythonRoot (Join-Path $payload 'runtime/python') -BackendSource (Join-Path $payload 'backend/src') -SitePackagesSource (Join-Path $payload 'runtime/python/Lib/site-packages') -FrontendDistSource (Join-Path $payload 'frontend-dist') -LauncherPath (Join-Path $payload 'bin/modulo.exe') -Version $env:VERSION_NUM -PostgresSource $payload
           if (-not (Test-Path -LiteralPath (Join-Path $staged 'modulo-runtime.json') -PathType Leaf)) { throw 'staged runtime marker is missing' }
           if (-not (Test-Path -LiteralPath (Join-Path $staged 'bin/modulo.exe') -PathType Leaf)) { throw 'staged native launcher is missing' }
+          if (-not (Test-Path -LiteralPath (Join-Path $staged 'bin/initdb.exe') -PathType Leaf)) { throw 'staged bundled PostgreSQL payload is missing: bin/initdb.exe' }
+          if (-not (Test-Path -LiteralPath (Join-Path $staged 'share/postgres.bki') -PathType Leaf)) { throw 'staged bundled PostgreSQL payload is missing: share/postgres.bki' }
           "BUNDLE_DIR=$staged" | Add-Content -Path $env:GITHUB_ENV
       - name: Compile Windows installer
         if: ${{ inputs.mode != 'dry-run' }}

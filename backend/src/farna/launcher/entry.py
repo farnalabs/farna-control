@@ -90,6 +90,13 @@ BUNDLED_BIN_DIR_ENV = "FARNA_CONTROL_BUNDLED_BIN_DIR"
 # Every bundled binary the launcher resolves out of *bin_dir* at boot. The boot
 # gate, the macOS bundle build and the doctor probe share this tuple so the
 # layout, the verification and the diagnostics cannot drift apart.
+# The Windows bundle stages all five into ``<bundle>\\bin`` - the single bin
+# directory its compiled launcher exports - and the PostgreSQL support trees they
+# need into ``<bundle>\\share`` and ``<bundle>\\lib``, because PostgreSQL derives
+# share/lib by trimming its OWN executable's bin directory. A bin-only payload
+# therefore resolves here and still fails at initdb. The build-time gate that
+# asserts the staged Windows tree against this tuple is
+# scripts/windows/check_windows_bundle_payload.py.
 REQUIRED_BUNDLED_BINARIES: tuple[str, ...] = ("initdb", "postgres", "pg_isready", "redis-server", "redis-cli")
 POSTGRES_HOST = "127.0.0.1"
 # THE single definition of the app database name (FAR-2561). This module CREATES
