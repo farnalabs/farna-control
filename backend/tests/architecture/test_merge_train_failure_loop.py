@@ -14,7 +14,10 @@ statically (``yaml.safe_load``):
 
 1. The ``Triage build/validation failure`` step exists and its ``run`` block
    references ``dispatch_with_retry.sh`` exactly once.
-2. The ``Chain the next merge-train run while an approved PR is waiting`` step
+2. It cannot be made non-blocking: a ``continue-on-error`` or a ``||`` no-op
+   fallback on the dispatch statement would leave the repair pass unable to fail
+   the run (FAR-3257, sharing the gate-step guard with the other CI pins).
+3. The ``Chain the next merge-train run while an approved PR is waiting`` step
    exists and its ``if`` expression contains ``success()``.
 
 Pure static test: no network, no live calls, no shell.
@@ -27,6 +30,8 @@ from typing import Any
 
 import pytest
 import yaml
+
+from tests.architecture._ci_gate_pins import gate_step_violations
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 MERGE_QUEUE_YML = REPO_ROOT / ".github" / "workflows" / "merge-queue.yml"
@@ -49,6 +54,37 @@ def _all_steps() -> list[dict[str, Any]]:
     return steps
 
 
+def _job_owning_step(name: str) -> dict[str, Any]:
+    """The single job that carries the unique step named ``name``."""
+    assert MERGE_QUEUE_YML.exists(), f"Workflow file missing: {MERGE_QUEUE_YML}"
+    workflow = yaml.safe_load(MERGE_QUEUE_YML.read_text(encoding="utf-8"))
+    assert isinstance(workflow, dict), "merge-queue.yml did not parse to a mapping"
+
+    owners = [job for job in workflow.get("jobs", {}).values() if any(isinstance(step, dict) and step.get("name") == name for step in (job.get("steps") or []))]
+    assert len(owners) == 1, f"merge-queue.yml must carry the step {name!r} in exactly one job, found {len(owners)}"
+    return owners[0]
+
+
+def _repair_pass_violations(job: dict[str, Any]) -> list[str]:
+    """Every way the single repair pass can be neutered.
+
+    The triage step is legitimately conditional - it only runs on a failed train -
+    so the job-level and step-level ``if:``/``needs:`` arms are opted out. What
+    must not happen is the dispatch being advisory or its exit being swallowed:
+    either would leave a failed train unrepaired with this pin still green.
+    """
+    return gate_step_violations(
+        job,
+        gate_label="merge-train repair",
+        token=DISPATCH_SCRIPT,
+        step_name=TRIAGE_STEP_NAME,
+        job_label="the merge-train `merge` job",
+        step_condition_consequence="can skip the repair pass on some trains",
+        require_job_unconditional=False,
+        require_step_unconditional=False,
+    )
+
+
 def _find_step(name: str) -> dict[str, Any]:
     """Return the unique step named ``name``, failing loud if it is gone."""
     matches = [step for step in _all_steps() if step.get("name") == name]
@@ -66,6 +102,79 @@ def test_triage_failure_dispatches_the_branch_fixer_exactly_once() -> None:
 
     count = run.count(DISPATCH_SCRIPT)
     assert count == 1, f"Step {TRIAGE_STEP_NAME!r} must reference {DISPATCH_SCRIPT!r} exactly once (a single cheap repair pass), but found {count} occurrence(s). More than one reintroduces a failure hot-loop; zero drops the repair entirely (FAR-3025)."
+
+
+def test_triage_failure_step_cannot_be_made_non_blocking() -> None:
+    """The repair dispatch must be able to fail the run: no advisory step, no swallowed exit."""
+    job = _job_owning_step(TRIAGE_STEP_NAME)
+    violations = _repair_pass_violations(job)
+    assert not violations, "merge-queue.yml's repair pass can be silently neutered:\n" + "\n".join(violations)
+
+
+#: A blocking repair step - passes every arm of ``_repair_pass_violations``.
+_TRIAGE_STEP_RUN = "if DISPATCH_URL; then\n  bash scripts/dispatch_with_retry.sh\nfi\n"
+
+
+def _synthetic_repair_job(step_overrides: dict | None = None) -> dict[str, Any]:
+    """A minimal ``merge``-job-shaped job carrying one triage step.
+
+    The base step is a valid repair pass; ``step_overrides`` replaces/adds fields
+    to simulate the specific non-blocking shapes this pin guards against.
+    """
+    step: dict[str, Any] = {"name": TRIAGE_STEP_NAME, "if": "always() && failure()", "run": _TRIAGE_STEP_RUN}
+    step.update(step_overrides or {})
+    return {"steps": [step]}
+
+
+def test_repair_guard_flags_a_missing_triage_step() -> None:
+    """A merge job with no triage step has dropped the repair pass."""
+    violations = _repair_pass_violations({"steps": [{"name": "Merge the train", "run": "gh pr merge --squash"}]})
+    assert any("has no step named" in violation for violation in violations), "guard did not flag a missing triage step:\n" + "\n".join(violations)
+
+
+def test_repair_guard_flags_an_ambiguous_triage_step() -> None:
+    """Two triage steps make the repair semantics ambiguous."""
+    job = _synthetic_repair_job()
+    job["steps"].append({"name": TRIAGE_STEP_NAME, "run": _TRIAGE_STEP_RUN})
+    violations = _repair_pass_violations(job)
+    assert any("has 2 steps named" in violation for violation in violations), "guard did not flag an ambiguous triage step:\n" + "\n".join(violations)
+
+
+def test_repair_guard_flags_an_advisory_step() -> None:
+    """A `continue-on-error` on the triage step leaves a failed train unrepaired."""
+    violations = _repair_pass_violations(_synthetic_repair_job({"continue-on-error": True}))
+    assert any("advisory" in violation and "continue-on-error" in violation for violation in violations), "guard did not flag an advisory repair step:\n" + "\n".join(violations)
+
+
+def test_repair_guard_flags_a_swallowed_dispatch_exit() -> None:
+    """A `|| true` on the dispatch statement discards a failed repair."""
+    violations = _repair_pass_violations(_synthetic_repair_job({"run": "bash scripts/dispatch_with_retry.sh || true\n"}))
+    assert any("no-op fallback" in violation and "'|| true'" in violation for violation in violations), "guard did not flag a swallowed dispatch exit:\n" + "\n".join(violations)
+
+
+def test_repair_guard_flags_a_removed_dispatch() -> None:
+    """A triage step that no longer runs the dispatch script has dropped the repair."""
+    violations = _repair_pass_violations(_synthetic_repair_job({"run": "echo 'nothing to repair'\n"}))
+    assert any("does not run" in violation and DISPATCH_SCRIPT in violation for violation in violations), "guard did not flag a triage step without the dispatch:\n" + "\n".join(violations)
+
+
+def test_repair_guard_allows_the_conditional_triage_step() -> None:
+    """The triage step is meant to run only on a failed train; the `if:` is not a neuter."""
+    violations = _repair_pass_violations(_synthetic_repair_job({"if": "always() && failure()"}))
+    assert not violations, "a legitimately conditional repair step must not be flagged:\n" + "\n".join(violations)
+
+
+def test_repair_guard_ignores_an_auxiliary_best_effort_fallback() -> None:
+    """A `|| true` on an unrelated best-effort read must not be read as a swallowed gate."""
+    run = "git log --oneline 2>/dev/null || true\nif DISPATCH_URL; then\n  bash scripts/dispatch_with_retry.sh\nfi\n"
+    violations = _repair_pass_violations(_synthetic_repair_job({"run": run}))
+    assert not violations, "an auxiliary best-effort fallback must not be flagged as a swallowed gate exit:\n" + "\n".join(violations)
+
+
+def test_repair_guard_accepts_a_clean_repair_step() -> None:
+    """The blocking form passes: non-advisory, dispatch present, no swallowed exit."""
+    violations = _repair_pass_violations(_synthetic_repair_job())
+    assert not violations, "guard must pass on a clean repair step:\n" + "\n".join(violations)
 
 
 def test_chain_step_is_gated_on_success_so_a_failed_run_cannot_redispatch() -> None:
