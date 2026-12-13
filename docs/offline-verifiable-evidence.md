@@ -412,7 +412,9 @@ python verify_evidence_pack.py --self-check
 
 The by-hand equivalents it prints are, with the path single-quoted for each shell
 so a legal path containing shell metacharacters (`$`, a backtick, `%`, `[`, a
-space) is passed through literally and still names the real file:
+space, a single quote) is passed through literally and still names the real file.
+A single quote in the path is escaped per shell - doubled for PowerShell, the
+`'\''` sequence for a POSIX shell:
 
 | Platform | Command |
 |---|---|

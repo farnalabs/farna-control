@@ -22,11 +22,13 @@ reproduce the digest. These tests pin the ratified constraints:
   UTF-8; the child is forced onto a cp1252 stdout so the exact-path assertion can
   only pass when the reconfigure works;
 * the printed by-hand commands single-quote the path, so a legal path containing
-  shell metacharacters (``[x[``, ``$var``) is passed through literally and the
-  printed Windows command reproduces the digest when run;
-* an unexpected error during the self-check (for example a broken output pipe)
-  exits ``7`` - "could not complete" - never ``1``, and never the interpreter's
-  ``120`` that a failed shutdown flush would produce;
+  shell metacharacters (``[x[``, ``$var``, an embedded single quote) is passed
+  through literally and the printed Windows command reproduces the digest when run;
+  the per-shell single-quote escaping is pinned both directly and end to end;
+* an unexpected error during the self-check (for example a broken output pipe on
+  BOTH stdout and stderr) exits ``7`` - "could not complete" - never ``1``, and
+  never the interpreter's ``120`` that a failed shutdown flush would produce; the
+  writer never substitutes a character when it cannot reconfigure a stream;
 * a checksum file larger than 4 MiB is refused with ``5`` rather than read into
   memory;
 * the existing pack invocation keeps working and the new surface is mutually
@@ -362,6 +364,58 @@ def test_printed_windows_command_reproduces_the_digest_for_a_metacharacter_path(
     assert match.group(0).lower() == expected_digest
 
 
+def test_posix_single_quote_escapes_an_embedded_single_quote() -> None:
+    # A single quote is the one character a POSIX single-quoted string cannot hold;
+    # the standard ``'\''`` sequence must be used, or the printed command is broken.
+    module = _load_script_module()
+
+    assert module._posix_single_quote("a'b") == "'a'\\''b'"
+    assert module._posix_single_quote("plain path") == "'plain path'"
+
+
+def test_powershell_single_quote_doubles_an_embedded_single_quote() -> None:
+    # PowerShell's only escape inside a single-quoted string is a doubled quote.
+    module = _load_script_module()
+
+    assert module._powershell_single_quote("a'b") == "'a''b'"
+    assert module._powershell_single_quote("plain path") == "'plain path'"
+
+
+def test_printed_windows_command_reproduces_the_digest_for_a_quote_bracket_space_path(tmp_path: Path) -> None:
+    # A directory name with a single quote, a bracket and a space exercises every
+    # part of the escaping at once: the quote is doubled inside the PowerShell
+    # single-quoted string, the bracket stays literal under -LiteralPath, and the
+    # space needs the surrounding quotes. Running the printed command and matching
+    # its digest to an independent hash proves the escaping is runnable.
+    powershell = _powershell_exe()
+    if powershell is None:
+        pytest.skip("PowerShell is not available to run the printed Windows command")
+
+    directory = tmp_path / "it's [x] dir"
+    directory.mkdir()
+    copied = directory / SCRIPT.name
+    copied.write_bytes(SCRIPT.read_bytes())
+    expected_digest = hashlib.sha256(copied.read_bytes()).hexdigest()
+
+    completed = _run_file(copied, "--self-check")
+    assert completed.returncode == 6
+
+    command = _printed_windows_command(completed.stdout)
+    assert "it''s [x] dir" in command
+
+    result = subprocess.run(  # noqa: S603 - fixed argv, no shell, trusted inputs
+        [powershell, "-NoProfile", "-Command", command],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+    match = re.search(r"\b[0-9A-Fa-f]{64}\b", result.stdout)
+    assert match is not None, result.stdout + result.stderr
+    assert match.group(0).lower() == expected_digest
+
+
 # ---------------------------------------------------------------------------
 # An unexpected error during the self-check exits 7, never 1
 # ---------------------------------------------------------------------------
@@ -379,6 +433,24 @@ def _load_script_module() -> ModuleType:
     return module
 
 
+class _RecordingStream:
+    """An in-memory stdout/stderr stand-in that records writes (no real fd)."""
+
+    def __init__(self) -> None:
+        self.chunks: list[str] = []
+
+    def write(self, text: str) -> int:
+        self.chunks.append(text)
+        return len(text)
+
+    def flush(self) -> None:
+        return None
+
+    @property
+    def text(self) -> str:
+        return "".join(self.chunks)
+
+
 class _BrokenWriteStream:
     """A stdout stand-in whose every write fails as a closed pipe does."""
 
@@ -391,12 +463,43 @@ class _BrokenWriteStream:
 
 def test_self_check_write_failure_exits_seven_not_one(monkeypatch: pytest.MonkeyPatch) -> None:
     module = _load_script_module()
+    stderr = _RecordingStream()
     monkeypatch.setattr(module.sys, "stdout", _BrokenWriteStream())
+    monkeypatch.setattr(module.sys, "stderr", stderr)
 
     code = module.main(["--self-check"])
 
     assert code == 7
     assert code != 1
+    assert "self-check could not complete" in stderr.text
+
+
+class _UnstringifiableError(Exception):
+    """An exception whose ``__str__`` raises, as a defensive-report path check."""
+
+    def __str__(self) -> str:
+        raise RuntimeError("boom in __str__")
+
+
+def test_self_check_failure_report_survives_an_exception_that_cannot_be_stringified(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = _load_script_module()
+    stdout = _RecordingStream()
+    stderr = _RecordingStream()
+    monkeypatch.setattr(module.sys, "stdout", stdout)
+    monkeypatch.setattr(module.sys, "stderr", stderr)
+
+    def _raise(**_kwargs: object) -> int:
+        raise _UnstringifiableError
+
+    monkeypatch.setattr(module, "run_self_check", _raise)
+
+    code = module.main(["--self-check"])
+
+    assert code == 7
+    assert code != 1
+    assert "self-check could not complete" in stderr.text
 
 
 def test_broken_output_pipe_exits_seven_not_120() -> None:
@@ -419,6 +522,90 @@ def test_broken_output_pipe_exits_seven_not_120() -> None:
 
     assert completed.returncode == 7
     assert completed.returncode != 120
+
+
+def test_both_output_pipes_closed_exits_seven_not_120() -> None:
+    # Both stdout AND stderr are connected to pipes whose read ends are closed
+    # before the child starts. Only neutralising fd 1 is not enough: the shutdown
+    # flush of the still-broken stderr would replace exit 7 with the interpreter's
+    # 120. BOTH descriptors must be redirected to the null device.
+    out_read, out_write = os.pipe()
+    err_read, err_write = os.pipe()
+    os.close(out_read)
+    os.close(err_read)
+    try:
+        completed = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            [sys.executable, str(SCRIPT), "--self-check"],
+            stdout=out_write,
+            stderr=err_write,
+            timeout=120,
+            check=False,
+        )
+    finally:
+        os.close(out_write)
+        os.close(err_write)
+
+    assert completed.returncode == 7
+    assert completed.returncode != 120
+
+
+class _ReconfigureRefusingStream:
+    """A text stream that exposes ``reconfigure`` but refuses it, with a buffer."""
+
+    def __init__(self) -> None:
+        self.encoding = "cp1252"
+        self.errors = "replace"
+        self.buffer = self
+        self.written_bytes: list[bytes] = []
+
+    def reconfigure(self, **_kwargs: object) -> None:
+        raise ValueError("cannot reconfigure")
+
+    def write(self, data: bytes) -> int:
+        # ``_write_out`` must reach this only through the exact-UTF-8 buffer path.
+        assert isinstance(data, bytes), "text was written to a stream that must use its buffer"
+        self.written_bytes.append(data)
+        return len(data)
+
+
+def test_write_out_uses_the_exact_utf8_buffer_when_reconfigure_fails() -> None:
+    # A stream whose ``reconfigure`` fails keeps its lossy codec. Writing text
+    # through it could silently substitute under errors="replace", so the writer
+    # must fall back to the exact-UTF-8 ``buffer`` path instead.
+    module = _load_script_module()
+    stream = _ReconfigureRefusingStream()
+
+    reconfigured = module._reconfigure_stream_for_self_check(stream)
+    assert reconfigured is False
+
+    module._write_out(stream, "path: \u03bb\n", reconfigured=reconfigured)
+
+    assert stream.written_bytes == ["path: \u03bb\n".encode()]
+
+
+class _RefusingNoBufferStream:
+    """A stream that refuses ``reconfigure`` and has no buffer to write bytes to."""
+
+    encoding = "cp1252"
+
+    def reconfigure(self, **_kwargs: object) -> None:
+        raise ValueError("cannot reconfigure")
+
+    def write(self, _text: str) -> int:
+        raise AssertionError("must not write text through a substituting codec")
+
+
+def test_write_out_never_substitutes_when_there_is_no_buffer() -> None:
+    # With no reconfigure and no buffer, a character the stream's codec cannot
+    # represent must raise (so the boundary maps it to exit 7), never be written
+    # through a lossy handler.
+    module = _load_script_module()
+    stream = _RefusingNoBufferStream()
+
+    assert module._reconfigure_stream_for_self_check(stream) is False
+
+    with pytest.raises(UnicodeEncodeError):
+        module._write_out(stream, "\u03bb", reconfigured=False)
 
 
 def test_oversized_checksum_file_is_refused_with_five(tmp_path: Path) -> None:

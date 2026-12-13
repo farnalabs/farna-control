@@ -136,7 +136,7 @@ EXIT_SELF_CHECK_INCOMPLETE = 7
 #: whenever the checks or the printed facts change. It is deliberately NOT written
 #: by ``scripts/bump-version.py`` and NOT tied to ``backend/pyproject.toml``: a
 #: product version bump must never turn this file's tests red and block a release.
-TOOL_VERSION = "1.1.0"
+TOOL_VERSION = "1.1.1"
 
 #: The evidence-pack format this verifier's checks are written against
 #: (``manifest.pack_version``). ``--self-check`` reports it as a fact about this
@@ -911,7 +911,7 @@ def _has_oversize_file(manifest: Mapping[str, Any], files: Mapping[str, Any]) ->
 # ---------------------------------------------------------------------------
 
 
-def _reconfigure_stdout_for_self_check(out: TextIO) -> bool:
+def _reconfigure_stream_for_self_check(out: TextIO) -> bool:
     """Reconfigure *out* to UTF-8 with ``errors="surrogateescape"`` when supported.
 
     The self-check prints the verifier's own absolute path and the by-hand
@@ -926,9 +926,10 @@ def _reconfigure_stdout_for_self_check(out: TextIO) -> bool:
     Returns whether the stream was reconfigured. A stream without ``reconfigure``
     (an in-memory test double, a bare pipe wrapper) is written as exact UTF-8
     bytes through its ``buffer`` instead - see ``_write_out``. A stream that
-    exposes ``reconfigure`` but refuses it keeps its own codec, and a write that
-    then fails reaches the ``main`` boundary as exit ``7``; there is no silent
-    substitution on any path.
+    exposes ``reconfigure`` but refuses it is NOT written to with its own codec:
+    the writer falls back to the exact-UTF-8 ``buffer`` path, and a stream with no
+    buffer raises on text it cannot represent, reaching the ``main`` boundary as
+    exit ``7``. There is no silent substitution on any path.
     """
     reconfigure = getattr(out, "reconfigure", None)
     if reconfigure is None:
@@ -942,26 +943,35 @@ def _reconfigure_stdout_for_self_check(out: TextIO) -> bool:
     return True
 
 
-def _write_out(out: TextIO, text: str) -> None:
+def _write_out(out: TextIO, text: str, *, reconfigured: bool = False) -> None:
     """Write *text* to *out* exactly, never substituting a character.
 
-    A stream that supports ``reconfigure`` has already been set to UTF-8 with
-    ``errors="surrogateescape"`` (see ``_reconfigure_stdout_for_self_check``), so
-    ``out.write`` emits the exact bytes - including a path byte Python could only
-    represent as a surrogate. A stream without ``reconfigure`` is written as exact
-    UTF-8 bytes through its ``buffer``. A write that still fails (a broken pipe, a
-    closed stream) is left to propagate to the ``main`` boundary, which reports the
-    reason and returns exit ``7``. This is only used by the self-check output; the
-    pack path writes directly, exactly as it always has, so machine-readable output
-    is never altered.
+    *reconfigured* records whether ``_reconfigure_stream_for_self_check`` set the
+    stream to UTF-8 with ``errors="surrogateescape"``. When it did, ``out.write``
+    emits the exact bytes - including a path byte Python could only represent as a
+    surrogate. When it did not, the writer uses the exact-UTF-8 ``buffer`` path so a
+    stream that kept a lossy codec (``errors="replace"``) can never silently
+    substitute a character. A stream with neither a successful reconfigure nor a
+    ``buffer`` is written only when its own codec can represent the text strictly;
+    text it cannot represent raises here and reaches the ``main`` boundary as exit
+    ``7`` - never a silent substitution. A write that still fails (a broken pipe, a
+    closed stream) is left to propagate to the boundary, which reports the reason
+    and returns exit ``7``. This is only used by the self-check output; the pack
+    path writes directly, exactly as it always has, so machine-readable output is
+    never altered.
     """
-    if getattr(out, "reconfigure", None) is not None:
+    if reconfigured:
         out.write(text)
         return
     buffer = getattr(out, "buffer", None)
     if buffer is not None:
         buffer.write(text.encode("utf-8", errors="surrogateescape"))
         return
+    encoding = getattr(out, "encoding", None)
+    if isinstance(encoding, str):
+        # A stream with a lossy codec would silently substitute a character; check
+        # strict encodability first so the failure reaches the boundary as exit 7.
+        text.encode(encoding, errors="strict")
     out.write(text)
 
 
@@ -1071,27 +1081,32 @@ def self_check_facts(path: Path, digest: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _report_digest_comparison(out: TextIO, digest: str, expected: str) -> int:
+def _report_digest_comparison(out: TextIO, digest: str, expected: str, *, reconfigured: bool) -> int:
     """Compare *digest* against *expected*, stating the comparison as a fact."""
-    _write_out(out, f"expected digest:       {expected}\n")
+    _write_out(out, f"expected digest:       {expected}\n", reconfigured=reconfigured)
     if digest == expected:
-        _write_out(out, "comparison:            the file digest equals the expected digest\n")
+        _write_out(out, "comparison:            the file digest equals the expected digest\n", reconfigured=reconfigured)
         return EXIT_VERIFIED
-    _write_out(out, "comparison:            the file digest does NOT equal the expected digest\n")
+    _write_out(
+        out,
+        "comparison:            the file digest does NOT equal the expected digest\n",
+        reconfigured=reconfigured,
+    )
     return EXIT_SELF_CHECK_FAILED
 
 
-def _compare_against_checksums(out: TextIO, path: Path, digest: str, checksums_path: Path) -> int:
+def _compare_against_checksums(out: TextIO, path: Path, digest: str, checksums_path: Path, *, reconfigured: bool) -> int:
     """Compare *digest* against the entry for *path*'s name in *checksums_path*."""
     try:
         size = checksums_path.stat().st_size
     except OSError as exc:
-        _write_out(out, f"could not read the checksum file {checksums_path}: {exc}\n")
+        _write_out(out, f"could not read the checksum file {checksums_path}: {exc}\n", reconfigured=reconfigured)
         return EXIT_SELF_CHECK_FAILED
     if size > _MAX_CHECKSUMS_BYTES:
         _write_out(
             out,
             f"the checksum file {checksums_path} is larger than {_MAX_CHECKSUMS_BYTES} bytes; refusing to read it\n",
+            reconfigured=reconfigured,
         )
         return EXIT_SELF_CHECK_FAILED
     try:
@@ -1099,20 +1114,32 @@ def _compare_against_checksums(out: TextIO, path: Path, digest: str, checksums_p
         # not turn the first digest token into "\ufeff<hex>" and fail the match.
         text = checksums_path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as exc:
-        _write_out(out, f"could not read the checksum file {checksums_path}: {exc}\n")
+        _write_out(out, f"could not read the checksum file {checksums_path}: {exc}\n", reconfigured=reconfigured)
         return EXIT_SELF_CHECK_FAILED
     basename = path.name
     listed = sorted({entry for entry, name in _parse_checksum_entries(text) if Path(name).name == basename})
     if not listed:
-        _write_out(out, f"checksum file:         {checksums_path} (no entry names {basename})\n")
+        _write_out(
+            out,
+            f"checksum file:         {checksums_path} (no entry names {basename})\n",
+            reconfigured=reconfigured,
+        )
         return EXIT_SELF_CHECK_FAILED
-    _write_out(out, f"checksum file:         {checksums_path}\n")
+    _write_out(out, f"checksum file:         {checksums_path}\n", reconfigured=reconfigured)
     for value in listed:
-        _write_out(out, f"  listed digest:       {value}\n")
+        _write_out(out, f"  listed digest:       {value}\n", reconfigured=reconfigured)
     if digest in listed:
-        _write_out(out, "comparison:            the file digest equals the listed digest\n")
+        _write_out(
+            out,
+            "comparison:            the file digest equals the listed digest\n",
+            reconfigured=reconfigured,
+        )
         return EXIT_VERIFIED
-    _write_out(out, "comparison:            the file digest does NOT equal the listed digest\n")
+    _write_out(
+        out,
+        "comparison:            the file digest does NOT equal the listed digest\n",
+        reconfigured=reconfigured,
+    )
     return EXIT_SELF_CHECK_FAILED
 
 
@@ -1121,6 +1148,7 @@ def run_self_check(
     expect_digest: str | None,
     checksums_path: Path | None,
     out: TextIO,
+    reconfigured: bool = False,
 ) -> int:
     """Report this verifier's own facts, then apply the one pass/fail comparison.
 
@@ -1131,19 +1159,26 @@ def run_self_check(
     checksum file, an oversized checksum file, or a checksum file with no entry for
     this file - returns ``5``. This function never returns ``1``; an unexpected
     error it raises is caught at the ``main`` boundary and reported as ``7``.
+
+    *reconfigured* is threaded through to the writer so a stream that could not be
+    set to UTF-8 is written as exact bytes (or fails as ``7``), never substituted.
     """
     path = running_file_path()
     try:
         digest = sha256_file(path)
     except OSError as exc:
-        _write_out(out, f"could not read the verifier file {path}: {exc}\n")
+        _write_out(out, f"could not read the verifier file {path}: {exc}\n", reconfigured=reconfigured)
         return EXIT_SELF_CHECK_FAILED
-    _write_out(out, self_check_facts(path, digest))
+    _write_out(out, self_check_facts(path, digest), reconfigured=reconfigured)
     if expect_digest is not None:
-        return _report_digest_comparison(out, digest, normalize_expected_digest(expect_digest))
+        return _report_digest_comparison(out, digest, normalize_expected_digest(expect_digest), reconfigured=reconfigured)
     if checksums_path is not None:
-        return _compare_against_checksums(out, path, digest, checksums_path)
-    _write_out(out, "comparison:            none - supply --expect-digest or --checksums to compare\n")
+        return _compare_against_checksums(out, path, digest, checksums_path, reconfigured=reconfigured)
+    _write_out(
+        out,
+        "comparison:            none - supply --expect-digest or --checksums to compare\n",
+        reconfigured=reconfigured,
+    )
     return EXIT_SELF_CHECK_NO_COMPARISON
 
 
@@ -1344,7 +1379,7 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _run_self_check_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+def _run_self_check_mode(parser: argparse.ArgumentParser, args: argparse.Namespace, *, reconfigured: bool) -> int:
     """Run the self-check surface (never the pack path)."""
     if args.pack is not None:
         parser.error("a pack path cannot be combined with --self-check")
@@ -1356,6 +1391,7 @@ def _run_self_check_mode(parser: argparse.ArgumentParser, args: argparse.Namespa
         expect_digest=args.expect_digest,
         checksums_path=args.checksums,
         out=sys.stdout,
+        reconfigured=reconfigured,
     )
 
 
@@ -1396,24 +1432,30 @@ def _verify_pack_and_print(args: argparse.Namespace) -> int:
     return exit_code_for_result(result)
 
 
-def _try_write_out(stream: TextIO, text: str) -> bool:
+def _try_write_out(stream: TextIO, text: str, *, reconfigured: bool = False) -> bool:
     """Write *text* to *stream*, returning whether it succeeded (never raising)."""
     try:
-        _write_out(stream, text)
+        _write_out(stream, text, reconfigured=reconfigured)
     except Exception:
         return False
     return True
 
 
-def _report_self_check_failure(exc: BaseException) -> None:
+def _report_self_check_failure(exc: BaseException, *, reconfigured: bool = False) -> None:
     """Report why the self-check could not complete, on stderr, never raising.
 
     The reason is printed to ``stderr`` so a broken ``stdout`` - the common reason
-    the self-check could not finish - cannot swallow the report. If even
-    ``stderr`` fails, the caller still returns exit ``7`` rather than a traceback.
+    the self-check could not finish - cannot swallow the report. The message is
+    reconstructed defensively: a pathological exception whose ``__str__`` (or a
+    non-ASCII message on a cp1252 console) fails while the report is being built or
+    written must not raise, because this runs while the run is already failing. If
+    even that fails, the caller still returns exit ``7`` rather than a traceback.
     """
-    message = f"self-check could not complete: {type(exc).__name__}: {exc}\n"
-    _try_write_out(sys.stderr, message)
+    try:
+        message = f"self-check could not complete: {type(exc).__name__}: {exc}\n"
+    except Exception:
+        message = "self-check could not complete\n"
+    _try_write_out(sys.stderr, message, reconfigured=reconfigured)
 
 
 def _flush_self_check_streams() -> None:
@@ -1428,27 +1470,48 @@ def _flush_self_check_streams() -> None:
     sys.stderr.flush()
 
 
-def _redirect_stdout_to_devnull() -> None:
-    """Point stdout's file descriptor at the null device (best effort).
+def _flush_streams_quietly() -> None:
+    """Flush stdout and stderr, ignoring any failure (used on the failure path).
 
-    After a failed flush the interpreter still flushes ``sys.stdout`` at shutdown.
-    If that flush hits the same broken pipe it replaces the exit code with ``120``.
-    Redirecting the descriptor to the null device makes the shutdown flush a no-op,
-    so the caller's exit ``7`` survives. Wrapped because a stream without a real
-    file descriptor (an in-memory test double) has nothing to redirect.
+    The failure report is written before this runs; flushing here gives a valid
+    stderr its chance to reach the reader before both descriptors are redirected.
+    A broken stream cannot raise out of the failure path.
     """
-    try:
-        fileno = sys.stdout.fileno()
-    except (AttributeError, ValueError, OSError):
-        return
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(Exception):
+            stream.flush()
+
+
+def _neutralise_output_streams() -> None:
+    """Point stdout AND stderr's descriptors at the null device (best effort).
+
+    After a failed flush the interpreter still flushes ``sys.stdout`` and
+    ``sys.stderr`` at shutdown. If either hits the same broken pipe it replaces the
+    exit code with ``120``. Redirecting BOTH descriptors to the null device makes
+    every shutdown flush a no-op, so the caller's exit ``7`` survives whichever
+    stream broke. The null device is opened once; a descriptor already equal to it
+    is left alone, and only a distinct spare descriptor is closed. Wrapped because a
+    stream without a real file descriptor (an in-memory test double) has nothing to
+    redirect.
+    """
     try:
         devnull_fd = os.open(os.devnull, os.O_WRONLY)
     except OSError:
         return
-    with contextlib.suppress(OSError):
-        os.dup2(devnull_fd, fileno)
-    with contextlib.suppress(OSError):
-        os.close(devnull_fd)
+    try:
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                fileno = stream.fileno()
+            except (AttributeError, ValueError, OSError):
+                continue
+            if fileno == devnull_fd:
+                continue
+            with contextlib.suppress(OSError):
+                os.dup2(devnull_fd, fileno)
+    finally:
+        if devnull_fd > 2:
+            with contextlib.suppress(OSError):
+                os.close(devnull_fd)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1456,9 +1519,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     if args.self_check:
-        _reconfigure_stdout_for_self_check(sys.stdout)
+        stdout_reconfigured = False
+        stderr_reconfigured = False
         try:
-            code = _run_self_check_mode(parser, args)
+            # Both reconfigures run inside the guard so a stream that refuses (or
+            # raises from) ``reconfigure`` can never escape as a traceback/exit 1.
+            # stdout is reconfigured so the printed path is exact; stderr is
+            # reconfigured best effort so the failure report itself cannot raise on
+            # a cp1252 console.
+            stdout_reconfigured = _reconfigure_stream_for_self_check(sys.stdout)
+            stderr_reconfigured = _reconfigure_stream_for_self_check(sys.stderr)
+            code = _run_self_check_mode(parser, args, reconfigured=stdout_reconfigured)
             _flush_self_check_streams()
             return code
         except Exception as exc:
@@ -1466,10 +1537,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             # and is deliberately not caught, so usage errors keep exiting 2. Any
             # other unexpected error - including a broken output pipe that only
             # fails at the flush - is reported as exit 7: never a traceback, and
-            # never the tampered-pack code 1. Redirecting the descriptor keeps the
-            # interpreter's shutdown flush from replacing 7 with 120.
-            _report_self_check_failure(exc)
-            _redirect_stdout_to_devnull()
+            # never the tampered-pack code 1. Flushing then neutralising BOTH
+            # descriptors keeps the interpreter's shutdown flush from replacing 7
+            # with 120 on either stream.
+            _report_self_check_failure(exc, reconfigured=stderr_reconfigured)
+            _flush_streams_quietly()
+            _neutralise_output_streams()
             return EXIT_SELF_CHECK_INCOMPLETE
     return _run_pack_mode(parser, args)
 
