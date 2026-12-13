@@ -1016,7 +1016,7 @@ Several underlying technical components remain sound and will be retained.
 1. A new migration creates `system_maps`, `system_map_revisions`, `system_map_nodes`, `system_map_relationships`, and `system_map_loop_configs`.
 2. Existing `lifecycle_maps` tables remain untouched during the first release of System Maps. The existing feature remains available according to its current product configuration.
 3. In Beta, an opt-in migration script transforms legacy `lifecycle_maps` content into initial `system_maps` draft revisions, converting legacy stages into `pipeline` or `manual_capability` nodes.
-4. The deprecated `lifecycle_maps` tables are formally dropped at GA.
+4. The deprecated `lifecycle_maps` tables are formally dropped at v1.
 
 ---
 

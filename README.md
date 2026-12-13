@@ -245,6 +245,7 @@ chart README's [Validation Status](deploy/helm/farna-control/README.md#validatio
 - [Troubleshooting](docs/troubleshooting.md)
 - [Get support](docs/support.md)
 - [Upgrade process](docs/upgrade-process.md)
+- [API versioning](docs/api-versioning.md)
 
 ## Architecture
 
