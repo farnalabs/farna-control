@@ -572,7 +572,7 @@ def _check_agent_capabilities(
 
 
 #: Node key the save overlay uses to carry the label of the Agent whose
-#: ``agent_commands`` it injected (FAR-3203). Validation-only: the overlaid node
+#: ``agent_commands`` it injected. Validation-only: the overlaid node
 #: is never persisted, and the key is set only by ``_overlay_bound_agent_commands``
 #: so the refusal can name the Agent row an author has to fix.
 _OVERLAY_AGENT_LABEL_KEY = "_sandbox_overlay_agent_label"
@@ -583,7 +583,7 @@ class _BoundAgentCommands(dict[uuid.UUID, list[str]]):
 
     The mapping keeps the exact ``{agent_id: agent_commands}`` shape every
     caller and test already relies on; ``labels`` is additive metadata used only
-    by the save-path refusal to name the Agent (FAR-3203). A plain ``dict`` (an
+    by the save-path refusal to name the Agent. A plain ``dict`` (an
     explicit test fixture) has no ``labels`` and simply produces no label.
     """
 
@@ -634,7 +634,7 @@ async def _load_bound_sandbox_agent_commands(
     the empty list here, let the save through, and disagree with the run — the
     very divergence this overlay exists to remove.
 
-    The returned mapping also carries each Agent's label (FAR-3203) so the
+    The returned mapping also carries each Agent's label so the
     save-path refusal can name the Agent that supplied a conflicting
     ``agent_commands``; the map itself is still keyed by id and read as a plain
     mapping everywhere else.
@@ -671,7 +671,7 @@ def _overlay_bound_agent_commands(
     When the mapping carries Agent labels (the save overlay's
     ``_BoundAgentCommands``), the returned node is tagged with the supplying
     Agent's label ONLY when the overlay actually SUPPLIED the commands — i.e.
-    the caller did not declare its own ``agent_commands`` (FAR-3203). A plain
+    the caller did not declare its own ``agent_commands``. A plain
     mapping carries no labels, so a caller that passes one (the REST save, after
     stripping the labels) gets no tag and keeps the base refusal message.
     """
@@ -760,7 +760,7 @@ async def validate_sandbox_command_overlay(
       so a git content ref cannot reach the graph through an Agent row and is
       not reachable through this overlay.
 
-    *name_bound_agent* (FAR-3203) opts a caller in to naming the bound Agent in
+    *name_bound_agent* opts a caller in to naming the bound Agent in
     the both-commands refusal. It is reserved for the graph-write surfaces where
     the conflicting commands are invisible in the author's input because the
     overlay SUPPLIED them: library install, workflow import and template apply.
@@ -769,8 +769,8 @@ async def validate_sandbox_command_overlay(
     ``False``, so its refusal is the byte-identical base message and the
     MCP/REST parity this helper exists to guarantee (FAR-3144 / FAR-3180) holds.
 
-    Template apply, library install and workflow import now DO run this overlay
-    (FAR-3193), so none of those three graph-write surfaces assigns
+    Template apply, library install and workflow import now DO run this overlay,
+    so none of those three graph-write surfaces assigns
     ``graph_nodes_json`` without the run-snapshot command check. Other writers
     (for example ``db/crud/pipeline.py`` and ``db/seed_demo.py``) are outside
     this helper's scope.
@@ -782,7 +782,7 @@ async def validate_sandbox_command_overlay(
     if not name_bound_agent and bound_agent_commands:
         # Drop the loader's Agent labels. A plain mapping carries no labels, so
         # ``_overlay_bound_agent_commands`` tags no supplying Agent and the
-        # refusal stays the base message every parity caller pins (FAR-3203).
+        # refusal stays the base message every parity caller pins.
         bound_agent_commands = dict(bound_agent_commands)
     for raw_node in graph_json.get("nodes", []):
         if not isinstance(raw_node, dict) or raw_node.get("node_type") != "sandbox_agent":
