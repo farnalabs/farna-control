@@ -305,3 +305,48 @@ def test_tag_step_verifies_the_expected_sha_for_the_branch_it_took() -> None:
     assert 'expected_tag_sha="$remote_tag_sha"' in script
     assert 'if [ "$verified_sha" != "$expected_tag_sha" ]; then' in script
     assert 'if [ "$verified_sha" != "$RELEASE_SHA" ]; then' not in script
+
+
+DOC = REPO_ROOT / "docs" / "offline-verifiable-evidence.md"
+
+# The three workflows that sign and publish the release file artefacts. Every one
+# of them must be named as a ``--signer-workflow`` value in the doc, or a reader
+# cannot pin an attestation to the run that produced it.
+SIGNING_WORKFLOWS = (
+    "release-unified.yml",
+    "macos-staple-retry.yml",
+    "bundle-release.yml",
+)
+
+
+def test_the_docs_name_every_signing_workflow_as_a_signer_workflow() -> None:
+    """The prose and the commands must not drift apart (FAR-3268).
+
+    Three workflows sign and publish the release file artefacts, and the doc says
+    so in prose. ``gh attestation verify`` only reaches one of them when the reader
+    passes its ``--signer-workflow``, so each of the three must appear as such a
+    value. Pinning the full value (repository and path, not only the filename)
+    also catches a typo that would silently verify nothing, and the exact-set
+    comparison refuses a fourth, undocumented signer.
+    """
+    doc = DOC.read_text(encoding="utf-8")
+    referenced = set(re.findall(r"--signer-workflow\s+(\S+)", doc))
+    expected = {f"farnalabs/farna-control/.github/workflows/{name}" for name in SIGNING_WORKFLOWS}
+
+    assert referenced == expected, f"the doc's --signer-workflow values must be exactly the signing workflows: missing={sorted(expected - referenced)}, unexpected={sorted(referenced - expected)}"
+
+
+def test_the_docs_describe_the_container_attestation_that_exists() -> None:
+    """Prove-the-fix: the pre-fix doc called cosign the container mechanism.
+
+    Container images are attested with ``actions/attest-build-provenance`` and
+    verified with ``gh attestation verify oci://...``, which
+    ``test_deploy_workflow_rehearsal.py`` pins. Cosign keyless signing is out of
+    scope, so the doc must name the mechanism that actually runs and must not
+    resurrect the cosign claim for the images.
+    """
+    doc = DOC.read_text(encoding="utf-8")
+
+    assert "gh attestation verify oci://" in doc
+    assert "attest-build-provenance" in doc
+    assert "cosign keyless signatures and attestations bound to the image digest" not in doc

@@ -844,7 +844,7 @@ regenerates `SHA256SUMS` and the manifest over the stapled DMGs and re-signs the
 One shared action (`.github/actions/sign-release-checksums`) does the install,
 sign, verify and attest for all three, so the signer and every verifier run the
 same pinned minisign. The signer named in a build attestation is therefore
-whichever workflow produced that exact file; the commands below name both cases.
+whichever workflow produced that exact file; the commands below name all three.
 
 ### What each anchor actually covers
 
@@ -862,7 +862,7 @@ Coverage is exact, and a green result on one file says nothing about another.
 | `RELEASE_MANIFEST.json` and `.sig` | **no** | it is the manifest | yes |
 | `SHA256SUMS` and `SHA256SUMS.minisig` | they are the anchor | **no** | yes |
 | `minisign.pub` | **no** | **no** | **no** |
-| container images | **no** | **no** | **no** |
+| container images | **no** | **no** | **yes**, on the image digest (see below) |
 
 The Windows installer is opt-in (Beta scope): it is in `SHA256SUMS` and the
 manifest when the release was cut with it, and absent from both when it was not.
@@ -884,12 +884,19 @@ Four consequences worth stating plainly:
 - **`minisign.pub` is not covered by anything.** It is the public key the
   signature is checked against, which is why you have to check the key itself
   (below) rather than trusting it because it arrived with the release.
-- **Container images are outside all three anchors.** The compose bundle
-  references the images by tag, and a tag is mutable, so a checksum of the compose
-  file cannot pin the image bytes it will pull. Container provenance is a separate
-  mechanism (cosign keyless signatures and attestations bound to the image digest)
-  and a separate ticket; this ladder does not cover it, and a green result here
-  must not be read as a statement about the images.
+- **Container images carry their own build-provenance attestation, not a file
+  anchor.** The compose bundle references the images by tag and a tag is mutable,
+  so a checksum of the compose file cannot pin the image bytes it will pull. The
+  images are attested separately: `release-unified.yml` attests all four images
+  (`farna-control`, `backend`, `frontend` and `runner-opencode`) with
+  `actions/attest-build-provenance`, then verifies every one of them with
+  `gh attestation verify oci://<image>@<digest>` in the same run. You can verify
+  one yourself with the image command in section 2 below. This is a build
+  provenance attestation bound to the image digest, not a signature by our release
+  key, and **cosign keyless signing is not in use** (see the "Attestation scope"
+  section of [release-process.md](release-process.md)). A green result on the file
+  artefacts says nothing about the images, and a green result on an image says
+  nothing about the files.
 
 ### 1. The readable script (integrity plus our signature, offline)
 
@@ -982,15 +989,40 @@ against the workflow that produced that exact file:
     # notarization tickets were stapled after publication:
     gh attestation verify <file> --repo farnalabs/farna-control --signer-workflow farnalabs/farna-control/.github/workflows/macos-staple-retry.yml
 
+    # a bundle published or repaired through the manual recovery route, which signs
+    # and uploads the checksum list, its signature and the signed manifest itself:
+    gh attestation verify <file> --repo farnalabs/farna-control --signer-workflow farnalabs/farna-control/.github/workflows/bundle-release.yml
+
+    # a container image, which is attested by digest rather than as a file:
+    gh attestation verify oci://ghcr.io/farnalabs/farna-control@<digest> --repo farnalabs/farna-control --signer-workflow farnalabs/farna-control/.github/workflows/release-unified.yml
+
 `--signer-workflow` is load-bearing: it requires the attestation to have been
 produced by that exact workflow. Without it, an attestation from any workflow in
 the repository that is allowed to write attestations would satisfy the check. The
-command reports the workflow, the commit and the run that produced the file. On a
-release whose DMGs were stapled after publication, `SHA256SUMS`,
-`SHA256SUMS.minisig`, `RELEASE_MANIFEST.json`, `RELEASE_MANIFEST.json.sig` and the
-re-stapled DMGs are attested by `macos-staple-retry.yml` because their bytes
-changed; the tarball, compose bundle, `.deb` and `.exe` are byte-identical to what
-the release run produced and keep its `release-unified.yml` attestation.
+command reports the workflow, the commit and the run that produced the file.
+
+Which workflow signed a given file is decided by the bytes, not by the release
+page:
+
+- On a release published by the normal `cut`/`recut` path, the Linux tarball, the
+  compose bundle, the `.deb`, the Windows `.exe` and (when nothing was re-stapled
+  after publication) the DMGs and the metadata carry `release-unified.yml`
+  attestations.
+- On a release whose DMGs were stapled after publication, `SHA256SUMS`,
+  `SHA256SUMS.minisig`, `RELEASE_MANIFEST.json`, `RELEASE_MANIFEST.json.sig` and
+  the re-stapled DMGs are attested by `macos-staple-retry.yml` because their bytes
+  changed; the tarball, compose bundle, `.deb` and `.exe` are byte-identical to
+  what the release run produced and keep its `release-unified.yml` attestation.
+- A bundle published or repaired by the manual recovery route carries
+  `bundle-release.yml` attestations for the bundle tarball, the checksum list, its
+  signature and the signed manifest that route uploads.
+
+A DMG that the staple helper found already notarized is not modified, but a
+repaired release re-attests the whole metadata-and-DMG set anyway. So one DMG can
+carry an attestation from **either** signer: the `release-unified.yml` one from
+publication and a `macos-staple-retry.yml` one from the repair. Either verifies the
+same bytes. Pass the `--signer-workflow` of the one you are checking, and do not
+read a missing attestation from the other as tampering.
 
 **Limit.** It proves GitHub Actions built this exact file in a specific run at a
 specific commit; it does not prove the commit's source is correct, and it puts
@@ -1000,7 +1032,7 @@ Farna Labs really build this, and from where", not "is the code good".
 
 ### 3. Checksum plus signature, by hand (the primitives the script wraps)
 
-Anchors 1 and 2 reduce to two commands you can run yourself. Run them in this
+Anchors 1 and 3 reduce to two commands you can run yourself. Run them in this
 order, which is exactly what the script does - prove the list, then use it:
 
     minisign -V -p minisign.pub -m SHA256SUMS -x SHA256SUMS.minisig
