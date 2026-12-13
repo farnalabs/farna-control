@@ -27,6 +27,9 @@ case "${FARNA_CONTROL_SKIP_BOOT_MIGRATION:-}" in
     echo "SKIP MIGRATION: FARNA_CONTROL_SKIP_BOOT_MIGRATION is set; a separate migration Job owns this schema (ADR 072 Decision 3)." >&2
     SKIP_MIGRATION=1
     ;;
+  *)
+    # Unset or any other value: this pod keeps the boot migration (the default).
+    ;;
 esac
 
 # FAR-2911: a container install must be able to sign one run's evidence pack

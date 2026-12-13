@@ -47,6 +47,9 @@ case "${FARNA_CONTROL_SKIP_BOOT_MIGRATION:-}" in
     echo "SKIP MIGRATION: FARNA_CONTROL_SKIP_BOOT_MIGRATION is set; a separate migration step owns this schema (ADR 072 Decision 3)." >&2
     SKIP_MIGRATION=1
     ;;
+  *)
+    # Unset or any other value: this container keeps the boot migration (the default).
+    ;;
 esac
 
 if [ "$SKIP_MIGRATION" -eq 0 ]; then
