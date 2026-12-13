@@ -4339,6 +4339,7 @@ jobs:
     uses: ./.github/workflows/windows-artifacts.yml
     with:
       ref: ${{ needs.release.outputs.rc_tag }}
+      runner_image_ref: ${{ needs.release.outputs.runner_image_ref }}
 
   # ---------------------------------------------------------------------------
   # Build Windows installer (cut and recut)
