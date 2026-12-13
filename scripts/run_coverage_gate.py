@@ -229,6 +229,17 @@ _EXCLUDE_PATTERNS: list[str] = [
     # every changed line would otherwise register as "0% unmeasured".
     ".github/scripts/**",
     "docs/api/examples/**",
+    # Documentation example scripts under ``docs/examples/**`` (e.g. the
+    # evidence-pack sample generator) are the same measurement-boundary class
+    # as ``docs/api/examples/**``: they are illustrative documentation, not
+    # product source, and nothing in pytest or vitest instruments them
+    # (the coverage scan runs ``pytest --cov=src/farna``), so no coverage data
+    # for them ever reaches coverage.xml. Without this exclusion every changed
+    # line in a docs example registers as "0% unmeasured" and fails the gate on
+    # a diff whose real production code is fully covered (observed on the
+    # FAR-3267 evidence-pack docs example: 120 unmeasured lines from
+    # ``docs/examples/evidence-pack/generate_sample.py``).
+    "docs/examples/**",
     # Auto-generated code: ``frontend/src/lib/api/schema.ts`` is emitted by
     # openapi-typescript (scripts/run_generate_api_types.py) and carries no
     # executable logic, so it never appears in the frontend LCOV report. It is

@@ -1232,6 +1232,22 @@ def test_excludes_repo_test_and_generated_paths():
     assert mod._is_excluded("frontend/src/components/variants/Foo.vue") is False
 
 
+def test_documentation_example_scripts_are_excluded_from_the_gate():
+    """Docs example scripts are never instrumented, so they must not be charged.
+
+    ``docs/examples/**`` scripts (e.g. the FAR-3267 evidence-pack sample
+    generator) are illustrative documentation, not product source. The coverage
+    scan runs ``pytest --cov=src/farna``, so no coverage data for them ever
+    reaches coverage.xml; without the exclusion their changed lines registered
+    as "0% unmeasured" and failed the gate on a fully-covered production diff.
+    ``docs/api/examples/**`` is the established precedent.
+    """
+    assert mod._is_excluded("docs/examples/evidence-pack/generate_sample.py") is True
+    assert mod._is_excluded("docs/api/examples/auth-login/python.py") is True
+
+    assert mod._is_excluded("backend/src/farna/api/main.py") is False
+
+
 # ---------------------------------------------------------------------------
 # Executable-line detection helpers (FAR-962)
 # ---------------------------------------------------------------------------
