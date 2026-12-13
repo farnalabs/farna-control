@@ -802,6 +802,30 @@ def test_signal_holder_win32_delegates_to_the_windows_arm(monkeypatch: pytest.Mo
     assert calls == [(holder, lock_path, 5.0)]
 
 
+def test_signal_holder_uses_sigterm_on_posix(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    killed: list[tuple[int, int]] = []
+
+    def _must_not_reach_windows(_holder: LockHolder, _path: Path, _timeout: float) -> int | None:
+        raise AssertionError("the win32 stop arm must not run on a POSIX host")
+
+    monkeypatch.setattr(supervisor_module.sys, "platform", "linux")
+    monkeypatch.setattr(supervisor_module, "_signal_windows_holder", _must_not_reach_windows)
+    monkeypatch.setattr(supervisor_module.os, "kill", lambda pid, signum: killed.append((pid, signum)))
+
+    assert _signal_holder(_holder(7004), tmp_path / "launcher.lock", 1.0) is None
+    assert killed == [(7004, signal.SIGTERM)]
+
+
+def test_signal_quietly_uses_os_kill_on_posix(monkeypatch: pytest.MonkeyPatch) -> None:
+    killed: list[tuple[int, int]] = []
+    monkeypatch.setattr(supervisor_module.sys, "platform", "linux")
+    monkeypatch.setattr(supervisor_module.os, "kill", lambda pid, signum: killed.append((pid, signum)))
+
+    _signal_quietly(7005, signal.SIGTERM)
+
+    assert killed == [(7005, signal.SIGTERM)]
+
+
 def test_await_lock_release_posix_treats_a_failed_probe_as_dead(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(supervisor_module.sys, "platform", "linux")
     monkeypatch.setattr(supervisor_module, "_lock_is_free", lambda _path: False)
@@ -863,6 +887,21 @@ def test_windows_supervision_builds_the_real_ctypes_binding(monkeypatch: pytest.
 
     assert isinstance(supervision, _WindowsSupervision)
     assert supervisor_module._WINDOWS_SUPERVISION is supervision
+
+
+def test_windows_supervision_seam_reuses_the_cached_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
+    cached = object()
+
+    def _must_not_construct() -> object:
+        raise AssertionError("must reuse the cached adapter, not build a new one")
+
+    # The cached-adapter arm: once built, the seam returns the existing adapter
+    # without reconstructing it (both arcs of the ``_WINDOWS_SUPERVISION is None``
+    # branch are exercised across this and the construction test above).
+    monkeypatch.setattr(supervisor_module, "_WINDOWS_SUPERVISION", cached)
+    monkeypatch.setattr(supervisor_module, "_WindowsSupervision", _must_not_construct)
+
+    assert supervisor_module._windows_supervision() is cached
 
 
 def test_supervisor_start_win32_installs_console_handler(monkeypatch: pytest.MonkeyPatch) -> None:
