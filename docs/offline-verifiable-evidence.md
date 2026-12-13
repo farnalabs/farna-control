@@ -421,7 +421,7 @@ A single quote in the path is escaped per shell - doubled for PowerShell, the
 |---|---|
 | Linux | `sha256sum '<path>'` |
 | macOS | `shasum -a 256 '<path>'` |
-| Windows | `Get-FileHash -LiteralPath '<path>' -Algorithm SHA256` |
+| Windows | `(Get-FileHash -LiteralPath '<path>' -Algorithm SHA256).Hash` |
 
 The only pass or fail path is a comparison you supply:
 

@@ -159,8 +159,9 @@ PACK_FORMAT = "1"
 _MAX_CHECKSUMS_BYTES = 4 * 1024 * 1024
 
 #: The optional algorithm prefix on a supplied digest (as printed by ``sha256sum``
-#: in certain modes and by some checksum manifests). One definition so the printed
-#: label, the accepted-prefix check and the prefix length can never drift apart.
+#: in certain modes and by some checksum manifests). It is normalised away before
+#: comparison, case-insensitively. One definition so the printed label, the
+#: accepted-prefix check and the prefix length can never drift apart.
 _SHA256_PREFIX = "sha256:"
 
 #: Defensive ceiling on a single bundle file, and the equivalent base64 length.
@@ -1055,7 +1056,7 @@ def self_check_facts(path: Path, digest: str) -> str:
         "Reproduce the digest by hand (compare it to the sha256 line above):",
         f"  Linux:   sha256sum {_posix_single_quote(path_text)}",
         f"  macOS:   shasum -a 256 {_posix_single_quote(path_text)}",
-        f"  Windows: Get-FileHash -LiteralPath {_powershell_single_quote(path_text)} -Algorithm SHA256",
+        f"  Windows: (Get-FileHash -LiteralPath {_powershell_single_quote(path_text)} -Algorithm SHA256).Hash",
         "",
         "This catches corruption and a swapped file. It does NOT prove an",
         "uncompromised build. The stronger anchors are the signed release manifest,",
@@ -1090,7 +1091,7 @@ def _compare_against_checksums(out: TextIO, path: Path, digest: str, checksums_p
     try:
         # ``utf-8-sig`` drops a byte-order mark, so a BOM-prefixed SHA256SUMS does
         # not turn the first digest token into "\ufeff<hex>" and fail the match.
-        text = checksums_path.read_text(encoding="utf-8-sig")  # NOSONAR pythonsecurity:S8707: operator-supplied --checksums CLI path in a local offline verifier: not untrusted input, and the CLI exists to read a path the operator names
+        text = checksums_path.read_text(encoding="utf-8-sig")  # NOSONAR pythonsecurity:S8707: operator-supplied --checksums CLI path in a local offline verifier, not untrusted input - reading the file the operator chose to compare against is the tool's purpose
     except (OSError, UnicodeDecodeError) as exc:
         _write_out(out, f"could not read the checksum file {checksums_path}: {exc}\n")
         return EXIT_SELF_CHECK_FAILED
@@ -1285,7 +1286,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "anchors are the signed release manifest, build provenance, and "
             "reading this script itself. Reproduce the digest by hand: "
             "sha256sum '<file>' or shasum -a 256 '<file>' on Linux and macOS; "
-            "Get-FileHash -LiteralPath '<file>' -Algorithm SHA256 on Windows. "
+            "(Get-FileHash -LiteralPath '<file>' -Algorithm SHA256).Hash on Windows. "
             "The path is single-quoted for each shell so a legal path containing "
             "shell metacharacters is passed through literally."
         ),
