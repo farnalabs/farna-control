@@ -4317,8 +4317,9 @@ describe('evidence-pack export (FAR-3213)', () => {
 
     it('mounts both live regions empty on first render (WCAG 4.1.3)', async () => {
       // Both regions must already be in the DOM before any action, otherwise a
-      // text change would never be announced. The polite region carries the
-      // status role; the error region is an assertive alert.
+      // text change would never be announced. The polite region is a native
+      // <output> (implicit status role, SonarCloud Web:S6819); the error
+      // region is an assertive alert.
       const wrapper = await mountForRole('admin')
 
       const status = wrapper.find('[data-testid="run-detail-evidence-export-message"]')
@@ -4328,7 +4329,9 @@ describe('evidence-pack export (FAR-3213)', () => {
       expect(status.text()).toBe('')
       expect(error.text()).toBe('')
 
-      expect(status.attributes('role')).toBe('status')
+      // <output> carries the status role implicitly, so no explicit role attr.
+      expect(status.element.tagName).toBe('OUTPUT')
+      expect(status.attributes('role')).toBeUndefined()
       expect(status.attributes('aria-live')).toBe('polite')
       expect(error.attributes('role')).toBe('alert')
       expect(error.attributes('aria-live')).toBe('assertive')

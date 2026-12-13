@@ -41,13 +41,17 @@
       would compile to display:none and drop it from the accessibility
       tree, reinstating the exact bug. Success/progress is polite; errors
       are assertive.
+
+      The polite region is a native <output>, which carries the status role
+      implicitly, so no explicit role="status" is set (FAR-1812 /
+      SonarCloud Web:S6819). `block` keeps the old <p> layout (output is
+      inline by default, which would drop the `mt-2` top margin).
     -->
-    <p
-      role="status"
+    <output
       aria-live="polite"
       data-testid="run-detail-evidence-export-message"
-      class="empty:sr-only mt-2 text-sm text-success-text"
-    >{{ evidenceExportStatus }}</p>
+      class="empty:sr-only mt-2 block text-sm text-success-text"
+    >{{ evidenceExportStatus }}</output>
     <p
       role="alert"
       aria-live="assertive"
