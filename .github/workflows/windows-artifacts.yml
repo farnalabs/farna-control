@@ -343,7 +343,15 @@ jobs:
           ) | Set-Content -LiteralPath $conf -Encoding ascii
           $stdout = Join-Path $smokeDir 'server.out'
           $stderr = Join-Path $smokeDir 'server.err'
-          $proc = Start-Process -FilePath $server -ArgumentList ('"' + $conf + '"') -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr -WindowStyle Hidden
+          # FAR-2323: the staged server is an MSYS2 POSIX binary (it links
+          # msys-2.0.dll). Its runtime resolves argv paths against its own
+          # virtual root, so an absolute Windows path - 'D:\...\valkey.conf' -
+          # is re-read as the unopenable '/D:\...\valkey.conf' and the server
+          # dies with "Fatal error, can't open config file". Hand it the form a
+          # native boot uses instead: run with the smoke directory as the working
+          # directory and pass the bare relative filename, which resolves
+          # against the real process CWD regardless of the runtime root.
+          $proc = Start-Process -FilePath $server -WorkingDirectory $smokeDir -ArgumentList 'valkey.conf' -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr -WindowStyle Hidden
           try {
             $pong = ''
             for ($i = 0; $i -lt 60; $i++) {
