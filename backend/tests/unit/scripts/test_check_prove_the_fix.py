@@ -22,6 +22,9 @@ run for real - no mocks of the thing under test.
 
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
 import sys
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
@@ -731,3 +734,216 @@ def test_main_reads_the_confined_inputs_it_is_given(tmp_path: Path):
 def test_main_refuses_a_traversing_input_path(tmp_path: Path):
     code = _module.main(["--pr-body", "../body.md", "--changed-files", str(tmp_path / "changed.txt"), "--repo-root", str(tmp_path)])
     assert code == 2
+
+
+# --- comment/docstring-only product diffs are not gated (FAR-3294) ----------
+#
+# The gate must let a comment-only or docstring-only product change pass WITHOUT
+# a marker (no test can fail without such a change), while a real executable
+# change still requires the marker exactly as before. The three required tests
+# below drive the whole checker through a REAL scratch git repo (the base side is
+# read with ``git show <base>:<path>``, the head side from the working tree), the
+# same technique the coverage-gate tests use. Each test also asserts the new
+# ``product_has_executable_change`` verdict, so it fails against the unmodified
+# checker (whose ``evaluate`` takes no ``base_ref`` and has no such function).
+
+_GIT = shutil.which("git") or "git"
+_GIT_TIMEOUT_SECS = 60
+
+_COMMENT_PRODUCT = "backend/src/farna/comment_only.py"
+_EXECUTABLE_PRODUCT = "backend/src/farna/executable.py"
+_VUE_PRODUCT = "frontend/src/components/CommentOnly.vue"
+_UNSUPPORTED_PRODUCT = "frontend/src/lib/unsupported.ts"
+_ADDED_PRODUCT = "backend/src/farna/added.py"
+
+_COMMENT_BASE = '''\
+"""Module summary."""
+
+
+def compute(value):
+    # old note
+    return value + 1
+'''
+_COMMENT_HEAD = '''\
+"""Module summary, reworded and longer than before."""
+
+
+def compute(value):
+    # new note with different wording
+    return value + 1
+'''
+_EXECUTABLE_BASE = "def compute(value):\n    return value + 1\n"
+_EXECUTABLE_HEAD = "def compute(value):\n    return value + 2\n"
+
+_VUE_BASE = """\
+<template>
+  <!-- old note -->
+  <div>{{ value }}</div>
+</template>
+<script setup lang="ts">
+const value = 1
+</script>
+"""
+_VUE_HEAD = """\
+<template>
+  <!-- new note, different wording -->
+  <div>{{ value }}</div>
+</template>
+<script setup lang="ts">
+const value = 1
+</script>
+"""
+
+_TS_BASE = "export const value = 1 // old note\n"
+_TS_HEAD = "export const value = 1 // new note\n"
+
+
+def _git_env() -> dict[str, str]:
+    """A scratch-repo git environment: no inherited hook context, fixed identity."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(
+        {
+            "GIT_AUTHOR_NAME": "Test",
+            "GIT_AUTHOR_EMAIL": "test@example.com",
+            "GIT_COMMITTER_NAME": "Test",
+            "GIT_COMMITTER_EMAIL": "test@example.com",
+        }
+    )
+    return env
+
+
+def _git(repo: Path, *args: str) -> str:
+    completed = subprocess.run(  # noqa: S603 - trusted fixed git args in a scratch repo
+        [_GIT, *args],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+        env=_git_env(),
+        timeout=_GIT_TIMEOUT_SECS,
+    )
+    return completed.stdout
+
+
+def _commit_base(repo: Path, files: dict[str, str]) -> str:
+    """Commit *files* as the base of a fresh repo; return the base commit SHA."""
+    for rel, content in files.items():
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    _git(repo, "init", "-b", "main")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "base")
+    return _git(repo, "rev-parse", "HEAD").strip()
+
+
+def test_a_comment_and_docstring_only_product_diff_passes_and_names_the_reason(tmp_path: Path, capsys):
+    """A comment/docstring-only change passes and prints the explicit reason."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    base_ref = _commit_base(repo, {_COMMENT_PRODUCT: _COMMENT_BASE})
+    (repo / _COMMENT_PRODUCT).write_text(_COMMENT_HEAD, encoding="utf-8")
+
+    code = _module.evaluate("Comment and docstring only.", [_COMMENT_PRODUCT], repo, base_ref=base_ref)
+
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "no executable change in product source" in out
+    assert "not gated" in out
+    assert _module.product_has_executable_change(repo, base_ref, [_COMMENT_PRODUCT]) is False
+
+
+def test_a_one_line_executable_change_still_requires_a_marker(tmp_path: Path):
+    """A one-line executable edit must still fail with no marker (fail-closed)."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    base_ref = _commit_base(repo, {_EXECUTABLE_PRODUCT: _EXECUTABLE_BASE})
+    (repo / _EXECUTABLE_PRODUCT).write_text(_EXECUTABLE_HEAD, encoding="utf-8")
+
+    code = _module.evaluate("No marker here.", [_EXECUTABLE_PRODUCT], repo, base_ref=base_ref)
+
+    assert code == 1
+    assert _module.product_has_executable_change(repo, base_ref, [_EXECUTABLE_PRODUCT]) is True
+
+
+def test_a_mixed_comment_and_executable_diff_still_requires_a_marker(tmp_path: Path):
+    """One comment-only file plus one executable file must still require the marker."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    base_ref = _commit_base(repo, {_COMMENT_PRODUCT: _COMMENT_BASE, _EXECUTABLE_PRODUCT: _EXECUTABLE_BASE})
+    (repo / _COMMENT_PRODUCT).write_text(_COMMENT_HEAD, encoding="utf-8")
+    (repo / _EXECUTABLE_PRODUCT).write_text(_EXECUTABLE_HEAD, encoding="utf-8")
+    changed = [_COMMENT_PRODUCT, _EXECUTABLE_PRODUCT]
+
+    code = _module.evaluate("No marker here.", changed, repo, base_ref=base_ref)
+
+    assert code == 1
+    assert _module.product_has_executable_change(repo, base_ref, changed) is True
+
+
+# --- non-Python product files: strip only what is safe, else fail closed ----
+
+
+def test_an_html_comment_only_vue_change_is_not_executable(tmp_path: Path):
+    """A change confined to an HTML comment in a ``.vue`` file is not executable."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    base_ref = _commit_base(repo, {_VUE_PRODUCT: _VUE_BASE})
+    (repo / _VUE_PRODUCT).write_text(_VUE_HEAD, encoding="utf-8")
+
+    code = _module.evaluate("HTML comment only.", [_VUE_PRODUCT], repo, base_ref=base_ref)
+
+    assert code == 0
+    assert _module.product_has_executable_change(repo, base_ref, [_VUE_PRODUCT]) is False
+
+
+def test_an_unsupported_product_file_type_is_treated_as_executable(tmp_path: Path):
+    """A file type with no safe comment strip stays executable (the marker stands)."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    base_ref = _commit_base(repo, {_UNSUPPORTED_PRODUCT: _TS_BASE})
+    (repo / _UNSUPPORTED_PRODUCT).write_text(_TS_HEAD, encoding="utf-8")
+
+    code = _module.evaluate("No marker here.", [_UNSUPPORTED_PRODUCT], repo, base_ref=base_ref)
+
+    assert code == 1
+    assert _module.product_has_executable_change(repo, base_ref, [_UNSUPPORTED_PRODUCT]) is True
+
+
+def test_a_product_file_absent_from_the_base_is_treated_as_executable(tmp_path: Path):
+    """A newly added product file has no base side, so it counts as executable."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    base_ref = _commit_base(repo, {"README.md": "base\n"})
+    (repo / _ADDED_PRODUCT).parent.mkdir(parents=True, exist_ok=True)
+    (repo / _ADDED_PRODUCT).write_text(_EXECUTABLE_HEAD, encoding="utf-8")
+
+    assert _module.product_has_executable_change(repo, base_ref, [_ADDED_PRODUCT]) is True
+
+
+# --- the exemption is fail-closed when the base side cannot be read ---------
+
+
+def test_an_unreadable_base_fails_closed(tmp_path: Path, monkeypatch):
+    """When git is unavailable the comparison fails closed (marker still required)."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    base_ref = _commit_base(repo, {_COMMENT_PRODUCT: _COMMENT_BASE})
+    (repo / _COMMENT_PRODUCT).write_text(_COMMENT_HEAD, encoding="utf-8")
+
+    def _boom(*_args, **_kwargs):
+        raise OSError("git is not available")
+
+    monkeypatch.setattr(_module.subprocess, "run", _boom)
+
+    assert _module.product_has_executable_change(repo, base_ref, [_COMMENT_PRODUCT]) is True
+
+
+def test_the_exemption_does_not_apply_without_a_base_ref(tmp_path: Path):
+    """No base ref means no comparison, so a product change is still gated."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / _COMMENT_PRODUCT).parent.mkdir(parents=True, exist_ok=True)
+    (repo / _COMMENT_PRODUCT).write_text(_COMMENT_HEAD, encoding="utf-8")
+
+    assert _module.product_has_executable_change(repo, None, [_COMMENT_PRODUCT]) is True

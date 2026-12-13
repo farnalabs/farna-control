@@ -21,6 +21,18 @@ checkable: the test must exist, must be touched by the same PR, and (by review
 convention) must fail without the change. ``docs/product-map/README.md``
 documents the convention.
 
+A comment-only or docstring-only edit to product source is the one case no test
+can prove: nothing a test asserts can fail without it, so naming a test would be
+a false claim. Rather than demand one, the gate compares each changed product
+file's executable structure at the diff's base and head - the AST with docstrings
+stripped for Python, comment-stripped text for the file types where that strip is
+safe (HTML/CSS comments), and fail-closed for anything it cannot fingerprint. When
+nothing executable changed the gate passes with an explicit
+``no executable change ... not gated`` message; any genuine executable change
+keeps the marker requirement exactly as before. The base side is read with ``git
+show $BASE_SHA:<path>`` from the checkout (the workflow already exports
+``BASE_SHA`` and fetches full history); ``--base-ref`` overrides it.
+
 Fenced code blocks and HTML comments are stripped before the ``Proves:`` lines
 are read, so *documenting* the convention inside a PR body (the README example is
 itself a fenced block) can never satisfy it.
@@ -54,8 +66,10 @@ from __future__ import annotations
 import argparse
 import ast
 import difflib
+import os
 import re
 import string
+import subprocess
 import sys
 import tempfile
 from collections.abc import Iterator
@@ -206,6 +220,137 @@ def product_changes(changed_files: list[str]) -> list[str]:
 
 def _normalised(changed_files: list[str]) -> list[str]:
     return [path.replace("\\", "/") for path in changed_files]
+
+
+#: Upper bound on a single ``git show`` call, so a wedged git cannot hang CI.
+_GIT_TIMEOUT_SECONDS = 60
+
+#: File types whose comment form can be stripped SAFELY before the two sides are
+#: compared. Anything not listed is treated as executable (fail closed): a comment
+#: form we cannot remove without risking a false "no change" verdict is not
+#: handled, and the marker is then still required.
+_HTML_COMMENT_SUFFIXES = frozenset({".vue", ".html", ".htm"})
+_CSS_COMMENT_SUFFIXES = frozenset({".css", ".scss", ".less"})
+_HTML_COMMENT_ONLY_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_CSS_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+
+
+def _strip_python_docstrings(tree: ast.AST) -> None:
+    """Remove the leading docstring from every module/class/function body in *tree*.
+
+    A docstring is a bare string-literal expression as the FIRST statement of a
+    body. Comments never enter the AST at all, so removing docstrings leaves a
+    structural fingerprint that is IDENTICAL for a comment-only and a
+    docstring-only edit, and DIFFERENT for any change to an executable statement.
+    """
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if not isinstance(body, list) or not body:
+            continue
+        first = body[0]
+        if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
+            del body[0]
+
+
+def _python_signature(source: str) -> str | None:
+    """The docstring-stripped AST dump of *source*, or ``None`` if it will not parse."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return None
+    _strip_python_docstrings(tree)
+    return ast.dump(tree, include_attributes=False)
+
+
+def _signature(source: str, suffix: str) -> str | None:
+    """A structural fingerprint of one side of a product file, or ``None``.
+
+    ``None`` means this file type has no comment form we can strip safely, so the
+    caller treats the file as executable (fail closed). Python compares the AST;
+    HTML/CSS compare the text with their own comment form removed.
+    """
+    if suffix == ".py":
+        return _python_signature(source)
+    if suffix in _HTML_COMMENT_SUFFIXES:
+        return _HTML_COMMENT_ONLY_RE.sub("", source)
+    if suffix in _CSS_COMMENT_SUFFIXES:
+        return _CSS_BLOCK_COMMENT_RE.sub("", source)
+    return None
+
+
+def executable_change(base_source: str, head_source: str, suffix: str) -> bool:
+    """True when the two sides differ in executable structure (fail closed).
+
+    Comment-only and docstring-only edits are the ONLY case that returns ``False``:
+    when either side cannot be fingerprinted (unparseable Python, an unsupported
+    file type) the file counts as an executable change so the marker is still
+    required. This is a fact about the diff, not a label exemption - there is no
+    path or label an author can set to skip the marker for a real code change.
+    """
+    base_signature = _signature(base_source, suffix)
+    head_signature = _signature(head_source, suffix)
+    if base_signature is None or head_signature is None:
+        return True
+    return base_signature != head_signature
+
+
+def _is_safe_repo_relative(rel: str) -> bool:
+    """True when *rel* is a plain repo-relative path with no traversal segment."""
+    if not rel or rel.startswith("/") or _WINDOWS_ABSOLUTE_RE.match(rel):
+        return False
+    return ".." not in Path(rel).parts
+
+
+def _read_base_source(repo_root: Path, base_ref: str, rel: str) -> str | None:
+    """The file's content at *base_ref* (``git show``), or ``None`` when unavailable."""
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(repo_root), "show", f"{base_ref}:{rel}"],
+            capture_output=True,
+            text=True,
+            timeout=_GIT_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode != 0:
+        return None
+    return completed.stdout
+
+
+def _read_head_source(repo_root: Path, rel: str) -> str | None:
+    """The working-tree content of *rel* (the diff's head side), or ``None``."""
+    try:
+        return (repo_root / rel).read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+def _file_has_executable_change(repo_root: Path, base_ref: str, rel: str) -> bool:
+    """Whether one product file changed executably; anything unknown is ``True``."""
+    if not _is_safe_repo_relative(rel):
+        return True
+    base_source = _read_base_source(repo_root, base_ref, rel)
+    if base_source is None:
+        return True
+    head_source = _read_head_source(repo_root, rel)
+    if head_source is None:
+        return True
+    return executable_change(base_source, head_source, Path(rel).suffix.lower())
+
+
+def product_has_executable_change(repo_root: Path, base_ref: str | None, product_files: list[str]) -> bool:
+    """Whether ANY changed product file changed executable structure.
+
+    ``False`` means every product file is provably a comment/docstring-only edit,
+    so no test could fail without the change. ``True`` - including when *base_ref*
+    is absent, so the two sides cannot be compared - means the marker is required:
+    the exemption is fail-closed by construction and can never swallow a real
+    change.
+    """
+    if base_ref is None:
+        return True
+    return any(_file_has_executable_change(repo_root, base_ref, rel) for rel in product_files)
 
 
 def marker_refs(pr_body: str) -> tuple[list[str], list[str]]:
@@ -771,8 +916,14 @@ def verify_ref(ref: str, repo_root: Path, changed_files: list[str]) -> str | Non
     return _verify_pytest_ref(ref, node_match, module)
 
 
-def evaluate(pr_body: str, changed_files: list[str], repo_root: Path) -> int:
-    """Apply the rule; returns the process exit code."""
+def evaluate(pr_body: str, changed_files: list[str], repo_root: Path, base_ref: str | None = None) -> int:
+    """Apply the rule; returns the process exit code.
+
+    ``base_ref`` is the diff's base commit; the comment/docstring-only exemption
+    compares each changed product file against it. When it is ``None`` the two
+    sides cannot be compared, so the exemption never applies (fail closed) and the
+    marker is required exactly as before.
+    """
     touched = product_changes(changed_files)
     if not touched:
         print("prove-the-fix: OK - the diff touches no product source, so no proving test is required.")
@@ -786,6 +937,9 @@ def evaluate(pr_body: str, changed_files: list[str], repo_root: Path) -> int:
         )
         return 1
     if not refs:
+        if not product_has_executable_change(repo_root, base_ref, touched):
+            print("prove-the-fix: no executable change in product source (comment and docstring only) - not gated")
+            return 0
         print(
             "prove-the-fix: FAILED - this PR changes product source but its body carries no proving test.\n"
             f"  product files changed ({len(touched)}), e.g. {', '.join(touched[:5])}\n"
@@ -819,6 +973,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pr-body", required=True, help="File holding the pull-request body (markdown).")
     parser.add_argument("--changed-files", required=True, help="File holding the changed paths, one per line.")
     parser.add_argument("--repo-root", default=None, help="Repository root (defaults to the parent of this script's directory).")
+    parser.add_argument("--base-ref", default=None, help="Git ref for the diff's base (defaults to $BASE_SHA).")
     args = parser.parse_args(argv)
 
     root = Path(args.repo_root).resolve() if args.repo_root else _repo_root()
@@ -832,7 +987,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"prove-the-fix: FAILED - {exc}", file=sys.stderr)
         return 2
     changed = _read_lines(Path(args.changed_files), root)
-    return evaluate(body, changed, root)
+    base_ref = args.base_ref or os.environ.get("BASE_SHA") or None
+    return evaluate(body, changed, root, base_ref)
 
 
 if __name__ == "__main__":
