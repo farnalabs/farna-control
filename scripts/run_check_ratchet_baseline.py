@@ -25,8 +25,9 @@ noop_bdd_then_baseline.txt                   added entry
 self_asserting_bdd_baseline.txt              added entry
 ticket_id_comment_baseline.txt               an added (file, ticket) entry whose
                                              bracketed id is ABSENT from that
-                                             file at the base (a pair already in
-                                             the base source is a drift reset)
+                                             file's comments/docstrings at the
+                                             base (a pair already there is a
+                                             drift reset)
 backend/pyproject.toml [coverage.report]     ``fail_under`` LOWERED
 .github/scripts/coverage-thresholds.sh       any floor LOWERED
 scripts/run_coverage_gate.py                 floor LOWERED, ``TINY_DIFF_THRESHOLD`` RAISED
@@ -86,8 +87,11 @@ guard reports it as a drift RESET and passes. The hole it must keep closed is a
 PR that adds a bracketed id to a source file AND to the baseline in the same
 change: that id is ABSENT from the base source, so the pair stays a loosening.
 Membership is read from the base revision (``git show <rev>:<path>``), never the
-working tree. Every unknowable case fails closed: a file absent at the base, a
-base read failure, a malformed entry, or a base source that does not carry the
+working tree, and parsed with the checker's own comment-only / docstring-only
+extraction, so an id that appears only inside a normal string literal is not a
+membership - exactly what the checker would ignore. Every unknowable case fails
+closed: a file absent at the base, a base read failure, an unparseable base
+source, a malformed entry, or base comments/docstrings that do not carry the
 bracketed id all remain loosenings.
 
 Excluded by nature: the frontend visual-regression baselines (PNG snapshots
@@ -232,6 +236,15 @@ from datetime import date
 from itertools import combinations
 from pathlib import Path
 from typing import Any
+
+# The scripts directory must be on sys.path so the sibling ticket-id checker
+# (run as a file) can be imported for its comment/docstring extraction.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from run_check_ticket_id_comments import (  # sibling script, imported after sys.path setup
+    UnparseableSourceError,
+    occurrences_in_text,
+)
 
 #: The shrink-only counted baseline the legacy ``--baseline`` mode inspects.
 DEFAULT_BASELINE = "backend/tests/architecture/brand_consistency_baseline.txt"
@@ -469,14 +482,18 @@ def _ticket_id_drift_resets(repo_root: Path, rev: str, added: frozenset[str]) ->
     loosening.
 
     Membership is read from the base revision only (``git show <rev>:<path>``),
-    never the working tree, and the match uses the bracketed form the checker
-    itself matches (``(FAR-<n>`` / ``[FAR-<n>``) so an id that appears only
-    inside a normal string literal is not mistaken for a comment occurrence.
+    never the working tree, and parsed with the checker's own
+    ``occurrences_in_text`` helper. That extraction reads only comments and
+    docstrings, so membership matches exactly what ``run_check_ticket_id_comments.py``
+    would flag: a bracketed id that appears only inside a normal string literal
+    is correctly NOT a membership, rather than being over-matched by a raw-text
+    regex.
 
     Fail closed: a pair whose file is absent at the base, whose base read fails,
-    whose entry cannot be parsed, or whose base copy lacks the bracketed id is
-    left in the ``added`` set (a loosening). The returned notes make every such
-    case visible instead of reporting a bare, unexplained add.
+    whose base source cannot be parsed, whose entry cannot be parsed, or whose
+    base comments/docstrings do not carry the bracketed id is left in the
+    ``added`` set (a loosening). The returned notes make every such case visible
+    instead of reporting a bare, unexplained add.
     """
     permitted: set[str] = set()
     notes: list[str] = []
@@ -495,10 +512,15 @@ def _ticket_id_drift_resets(repo_root: Path, rev: str, added: frozenset[str]) ->
         if base_source is None:
             notes.append(f"{entry!r}: {path!r} does not exist at {rev}; treated as a loosening")
             continue
-        if re.search(rf"[(\[]{re.escape(ticket)}\b", base_source):
+        try:
+            base_tickets = {occ.ticket for occ in occurrences_in_text(base_source, relpath=path, suffix=Path(path).suffix)}
+        except UnparseableSourceError as exc:
+            notes.append(f"{entry!r}: {path!r} at {rev} could not be parsed ({exc}); treated as a loosening")
+            continue
+        if ticket in base_tickets:
             permitted.add(entry)
             continue
-        notes.append(f"{entry!r}: {path!r} at {rev} does not carry the bracketed {ticket}; treated as a loosening")
+        notes.append(f"{entry!r}: {path!r} at {rev} does not carry {ticket} in a comment or docstring; treated as a loosening")
     return frozenset(permitted), notes
 
 

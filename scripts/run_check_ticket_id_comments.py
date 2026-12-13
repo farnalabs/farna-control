@@ -184,9 +184,8 @@ def _python_docstring_spans(text: str, *, source: str) -> list[tuple[int, int]]:
     return spans
 
 
-def _python_occurrences(path: Path, text: str) -> Iterator[Occurrence]:
-    """Bracketed ticket ids in Python comments and docstrings."""
-    rel = _relpath(path)
+def _python_occurrences(rel: str, text: str) -> Iterator[Occurrence]:
+    """Bracketed ticket ids in Python *text* comments and docstrings, keyed by *rel*."""
     for lineno, comment in _python_comment_texts(text, source=rel):
         for ticket in _match_tickets(comment):
             yield Occurrence(rel, lineno, ticket)
@@ -262,23 +261,36 @@ def _skip_string(text: str, index: int) -> int:
     return length
 
 
-def _js_occurrences(path: Path, text: str, *, html_comments: bool) -> Iterator[Occurrence]:
-    rel = _relpath(path)
+def _js_occurrences(rel: str, text: str, *, html_comments: bool) -> Iterator[Occurrence]:
+    """Bracketed ticket ids in JS/TS (and optionally HTML) *text* comments, keyed by *rel*."""
     for lineno, comment in _js_comment_texts(text, html_comments=html_comments):
         for ticket in _match_tickets(comment):
             yield Occurrence(rel, lineno, ticket)
 
 
+def occurrences_in_text(text: str, *, relpath: str, suffix: str) -> Iterator[Occurrence]:
+    """Yield every bracketed ticket id in *text*'s comments/docstrings.
+
+    Dispatches on *suffix* exactly as :func:`scan_file` does, using *relpath* as
+    the identity. Callers that hold a file's text but not a worktree path (e.g.
+    ``run_check_ratchet_baseline.py`` reading a ``git show`` blob at the base
+    revision) derive membership through the SAME comment-only / docstring-only
+    extraction the checker itself uses, so an id that appears only inside a
+    normal string literal is never mistaken for a comment occurrence.
+    """
+    normalized = suffix.lower()
+    if normalized == PYTHON_SUFFIX:
+        yield from _python_occurrences(relpath, text)
+    elif normalized == VUE_SUFFIX:
+        yield from _js_occurrences(relpath, text, html_comments=True)
+    elif normalized in JS_SUFFIXES:
+        yield from _js_occurrences(relpath, text, html_comments=False)
+
+
 def scan_file(path: Path) -> Iterator[Occurrence]:
     """Yield every bracketed ticket id in *path*'s comments/docstrings."""
     text = path.read_text(encoding="utf-8", errors="replace")
-    suffix = path.suffix.lower()
-    if suffix == PYTHON_SUFFIX:
-        yield from _python_occurrences(path, text)
-    elif suffix == VUE_SUFFIX:
-        yield from _js_occurrences(path, text, html_comments=True)
-    elif suffix in JS_SUFFIXES:
-        yield from _js_occurrences(path, text, html_comments=False)
+    yield from occurrences_in_text(text, relpath=_relpath(path), suffix=path.suffix)
 
 
 def collect_occurrences() -> list[Occurrence]:

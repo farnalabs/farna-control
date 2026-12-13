@@ -712,15 +712,15 @@ def _run_counted(repo: Path, *args: str, extra_env: dict[str, str] | None = None
 _TICKET_ID_BASELINE = f"{ARCH}/ticket_id_comment_baseline.txt"
 
 
-def _ticket_source_repo(tmp_path: Path) -> tuple[Path, str]:
-    """A throwaway repo whose base commit carries a bracketed id in a source file."""
+def _ticket_source_repo(tmp_path: Path, source: str = "# (FAR-1) a pre-existing bracketed id\n") -> tuple[Path, str]:
+    """A throwaway repo whose base commit carries *source* in a production file."""
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
     _git(repo, "config", "user.email", "ratchet-test@example.com")
     _git(repo, "config", "user.name", "Ratchet Test")
     _git(repo, "config", "commit.gpgsign", "false")
-    _write_file(repo, "backend/src/a.py", "# (FAR-1) a pre-existing bracketed id\n")
+    _write_file(repo, "backend/src/a.py", source)
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "base")
     return repo, _git(repo, "rev-parse", "HEAD").stdout.strip()
@@ -743,6 +743,33 @@ def test_ticket_id_pair_absent_from_base_source_is_not_permitted(tmp_path):
 
     assert not permitted
     assert any("does not carry" in note for note in notes)
+
+
+def test_ticket_id_pair_only_in_a_string_literal_at_base_is_not_permitted(tmp_path):
+    """A bracketed id inside a normal string literal is NOT a comment occurrence.
+
+    The checker (``run_check_ticket_id_comments.py``) only counts comments and
+    docstrings, so blessing a pair whose only occurrence at the base is in a
+    string literal would let a PR add a NEW bracketed comment id and hide it
+    behind that string literal. This is the regression the raw-text regex caused:
+    parity with the checker's own extraction must reject it.
+    """
+    repo, base = _ticket_source_repo(tmp_path, 'MESSAGE = "a bracketed (FAR-1) inside a string literal"\n')
+
+    permitted, notes = mod._ticket_id_drift_resets(repo, base, frozenset({"backend/src/a.py\tFAR-1"}))
+
+    assert not permitted
+    assert any("does not carry" in note for note in notes)
+
+
+def test_ticket_id_pair_in_a_base_docstring_is_a_drift_reset(tmp_path):
+    """A bracketed id in a docstring IS a comment occurrence, so it resets drift."""
+    repo, base = _ticket_source_repo(tmp_path, '"""Module docstring citing (FAR-1)."""\n')
+
+    permitted, notes = mod._ticket_id_drift_resets(repo, base, frozenset({"backend/src/a.py\tFAR-1"}))
+
+    assert permitted == frozenset({"backend/src/a.py\tFAR-1"})
+    assert not notes
 
 
 def test_ticket_id_pair_for_a_file_absent_at_base_is_not_permitted(tmp_path):
