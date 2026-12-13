@@ -3720,11 +3720,6 @@ def test_backend_architecture_suite_runs_on_every_backend_pr() -> None:
 # swallowed exit (`|| true` / `|| exit 0`), or that carries an `if:` that can be
 # false does not stop the regression it exists for (FAR-3202).
 
-#: The `||` no-op matcher is shared with the notification guard
-#: (`_NOOP_FALLBACK`) so the two cannot drift; it also catches `|| /bin/true`
-#: and `|| (true)`. Matched against the unquoted statement view, so a quoted
-#: string that merely mentions `|| true` cannot trigger it.
-
 
 def _brand_scan_violations(job: dict) -> list[str]:
     """Every way the brand scan can be made non-blocking or unreachable.
@@ -3826,6 +3821,53 @@ def test_brand_guard_flags_swallowed_exit_via_subshell_true() -> None:
     """A `|| (true)` suffix discards the scan's non-zero exit."""
     violations = _brand_scan_violations(_synthetic_brand_job({"run": _BRAND_STEP_RUN + " || (true)"}))
     assert any("no-op fallback" in violation for violation in violations), "guard did not flag a `|| (true)` no-op fallback:\n" + "\n".join(violations)
+
+
+def test_brand_guard_flags_a_commented_out_gate_command() -> None:
+    """Commenting out the gate is the most likely way it gets disabled (FAR-3257).
+
+    A comment is not a shell statement, so it must not satisfy the gate. The
+    reported violation must say the command is commented out/absent, not that
+    the step is missing (the step is still there).
+    """
+    violations = _brand_scan_violations(_synthetic_brand_job({"run": "# " + _BRAND_STEP_RUN}))
+    assert any("as a shell statement" in violation and "test_brand_consistency.py" in violation for violation in violations), "guard did not flag a commented-out brand gate:\n" + "\n".join(violations)
+
+
+def test_brand_guard_flags_swallowed_exit_on_a_brace_group_terminator() -> None:
+    """`{ gate; } || true` puts the no-op on the closing brace, not the gate."""
+    violations = _brand_scan_violations(_synthetic_brand_job({"run": f"{{ {_BRAND_STEP_RUN}; }} || true\n"}))
+    assert any("compound terminator" in violation and "'|| true'" in violation for violation in violations), "guard did not flag a `} || true` brace-group fallback:\n" + "\n".join(violations)
+
+
+def test_brand_guard_flags_swallowed_exit_on_a_for_loop_terminator() -> None:
+    """`for ...; do gate; done || true` puts the no-op on `done`."""
+    violations = _brand_scan_violations(_synthetic_brand_job({"run": f"for f in a b; do {_BRAND_STEP_RUN}; done || true\n"}))
+    assert any("compound terminator" in violation and "'|| true'" in violation for violation in violations), "guard did not flag a `done || true` for-loop fallback:\n" + "\n".join(violations)
+
+
+def test_brand_guard_flags_swallowed_exit_on_a_block_terminator() -> None:
+    """`if ...; then gate; fi || true` puts the no-op on `fi`."""
+    violations = _brand_scan_violations(_synthetic_brand_job({"run": f"if true; then\n  {_BRAND_STEP_RUN}\nfi || true\n"}))
+    assert any("compound terminator" in violation and "'|| true'" in violation for violation in violations), "guard did not flag a `fi || true` block fallback:\n" + "\n".join(violations)
+
+
+def test_brand_guard_flags_a_swallowing_group_fallback() -> None:
+    """`gate || { echo skipped; }` swallows the failure: the group exits 0."""
+    violations = _brand_scan_violations(_synthetic_brand_job({"run": "bash tests/architecture/test_brand_consistency.py || { echo skipped; }\n"}))
+    assert any("group fallback" in violation for violation in violations), "guard did not flag a swallowing `|| { echo; }` group fallback:\n" + "\n".join(violations)
+
+
+def test_brand_guard_allows_a_group_fallback_that_reraises() -> None:
+    """`gate || { echo failed; exit 1; }` propagates the failure and must not be flagged."""
+    violations = _brand_scan_violations(_synthetic_brand_job({"run": "bash tests/architecture/test_brand_consistency.py || { echo failed; exit 1; }\n"}))
+    assert not any("group fallback" in violation for violation in violations), "guard wrongly flagged a group fallback that re-raises:\n" + "\n".join(violations)
+
+
+def test_brand_guard_ignores_an_auxiliary_best_effort_fallback_before_the_gate() -> None:
+    """A `|| true` on an unrelated best-effort read BEFORE the gate must not be read as a swallowed gate."""
+    violations = _brand_scan_violations(_synthetic_brand_job({"run": f"git log --oneline 2>/dev/null || true\n{_BRAND_STEP_RUN}\n"}))
+    assert not violations, "an auxiliary best-effort fallback before the gate must not be flagged as a swallowed gate exit:\n" + "\n".join(violations)
 
 
 def test_brand_consistency_runs_on_every_pr_from_the_fast_lint_job() -> None:

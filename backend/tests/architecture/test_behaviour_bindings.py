@@ -847,6 +847,12 @@ def test_bindings_guard_flags_a_swallowed_exit() -> None:
     assert any("no-op fallback" in violation and "'|| true'" in violation for violation in violations), "guard did not flag a `|| true` no-op fallback on the bindings step:\n" + "\n".join(violations)
 
 
+def test_bindings_guard_flags_a_commented_out_gate_command() -> None:
+    """A commented-out gate command is not a shell statement (FAR-3257)."""
+    violations = _behaviour_bindings_violations(_synthetic_bindings_job({"run": "# " + _BINDINGS_STEP_RUN}))
+    assert any("as a shell statement" in violation and "test_behaviour_bindings.py" in violation for violation in violations), "guard did not flag a commented-out behaviour-bindings gate:\n" + "\n".join(violations)
+
+
 def test_bindings_guard_flags_a_job_condition() -> None:
     """A job-level `if:` stops the bindings gate running on some PRs."""
     job = _synthetic_bindings_job()

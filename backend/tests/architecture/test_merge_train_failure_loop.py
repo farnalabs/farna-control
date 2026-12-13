@@ -65,13 +65,16 @@ def _job_owning_step(name: str) -> dict[str, Any]:
     return owners[0]
 
 
-def _repair_pass_violations(job: dict[str, Any]) -> list[str]:
+def _repair_pass_violations(job: dict[str, Any], *, failure_signals: tuple[str, ...] = ("needs.build.result", "needs.validate.result")) -> list[str]:
     """Every way the single repair pass can be neutered.
 
     The triage step is legitimately conditional - it only runs on a failed train -
-    so the job-level and step-level ``if:``/``needs:`` arms are opted out. What
-    must not happen is the dispatch being advisory or its exit being swallowed:
-    either would leave a failed train unrepaired with this pin still green.
+    so the job-level and step-level ``if:``/``needs:`` arms are opted out. The
+    job-level ADVISORY arm is still checked (a ``continue-on-error: true`` on the
+    ``merge`` job would neuter the repair), and the step's ``if:`` must depend on
+    the upstream results it relies on rather than be a constant. A ``||`` no-op
+    fallback on the dispatch (or on a compound terminator that closes it) is
+    rejected: either would leave a failed train unrepaired with this pin green.
     """
     return gate_step_violations(
         job,
@@ -82,6 +85,7 @@ def _repair_pass_violations(job: dict[str, Any]) -> list[str]:
         step_condition_consequence="can skip the repair pass on some trains",
         require_job_unconditional=False,
         require_step_unconditional=False,
+        required_step_condition_tokens=failure_signals,
     )
 
 
@@ -114,6 +118,10 @@ def test_triage_failure_step_cannot_be_made_non_blocking() -> None:
 #: A blocking repair step - passes every arm of ``_repair_pass_violations``.
 _TRIAGE_STEP_RUN = "if DISPATCH_URL; then\n  bash scripts/dispatch_with_retry.sh\nfi\n"
 
+#: A legitimate conditional ``if:`` - depends on the upstream results (the
+#: failure signals the repair pass relies on) rather than being constant.
+_TRIAGE_STEP_IF = 'always() && (contains(fromJSON(\'["failure","cancelled","timed_out"]\'), needs.build.result) || contains(fromJSON(\'["failure","cancelled","timed_out"]\'), needs.validate.result))'
+
 
 def _synthetic_repair_job(step_overrides: dict | None = None) -> dict[str, Any]:
     """A minimal ``merge``-job-shaped job carrying one triage step.
@@ -121,7 +129,7 @@ def _synthetic_repair_job(step_overrides: dict | None = None) -> dict[str, Any]:
     The base step is a valid repair pass; ``step_overrides`` replaces/adds fields
     to simulate the specific non-blocking shapes this pin guards against.
     """
-    step: dict[str, Any] = {"name": TRIAGE_STEP_NAME, "if": "always() && failure()", "run": _TRIAGE_STEP_RUN}
+    step: dict[str, Any] = {"name": TRIAGE_STEP_NAME, "if": _TRIAGE_STEP_IF, "run": _TRIAGE_STEP_RUN}
     step.update(step_overrides or {})
     return {"steps": [step]}
 
@@ -158,10 +166,54 @@ def test_repair_guard_flags_a_removed_dispatch() -> None:
     assert any("does not run" in violation and DISPATCH_SCRIPT in violation for violation in violations), "guard did not flag a triage step without the dispatch:\n" + "\n".join(violations)
 
 
+def test_repair_guard_flags_a_commented_out_dispatch() -> None:
+    """A commented-out dispatch is not a shell statement (FAR-3257)."""
+    violations = _repair_pass_violations(_synthetic_repair_job({"run": "# bash scripts/dispatch_with_retry.sh\n"}))
+    assert any("as a shell statement" in violation and DISPATCH_SCRIPT in violation for violation in violations), "guard did not flag a commented-out dispatch:\n" + "\n".join(violations)
+
+
 def test_repair_guard_allows_the_conditional_triage_step() -> None:
-    """The triage step is meant to run only on a failed train; the `if:` is not a neuter."""
-    violations = _repair_pass_violations(_synthetic_repair_job({"if": "always() && failure()"}))
+    """The triage step is meant to run only on a failed train; a result-based `if:` is not a neuter."""
+    violations = _repair_pass_violations(_synthetic_repair_job({"if": "always() && (needs.build.result == 'failure' || needs.validate.result == 'failure')"}))
     assert not violations, "a legitimately conditional repair step must not be flagged:\n" + "\n".join(violations)
+
+
+def test_repair_guard_flags_a_job_level_continue_on_error_even_when_conditional() -> None:
+    """Opting the job out of the `if:`/`needs:` arms must NOT disable the advisory arm.
+
+    The merge job is legitimately conditional, so its job-level `if:`/`needs:` are
+    opted out. A job-level `continue-on-error: true` is a different downgrade -
+    it makes a failing gate non-blocking - and nothing else pins it (FAR-3257,
+    Major 2).
+    """
+    job = _synthetic_repair_job()
+    job["continue-on-error"] = True
+    violations = _repair_pass_violations(job)
+    assert any("job is advisory" in violation and "continue-on-error" in violation for violation in violations), "guard did not flag a job-level advisory merge job:\n" + "\n".join(violations)
+
+
+def test_repair_guard_flags_a_constant_false_condition() -> None:
+    """A step `if: false` can never run the repair pass, so a failed train is never repaired."""
+    violations = _repair_pass_violations(_synthetic_repair_job({"if": "false"}))
+    assert any("provably constant" in violation for violation in violations), "guard did not flag a constant-false step `if:`:\n" + "\n".join(violations)
+
+
+def test_repair_guard_flags_a_condition_ending_in_and_false() -> None:
+    """A trailing `&& false` makes the condition always false - the repair never fires."""
+    violations = _repair_pass_violations(_synthetic_repair_job({"if": "always() && failure() && false"}))
+    assert any("provably constant" in violation for violation in violations), "guard did not flag a trailing `&& false` condition:\n" + "\n".join(violations)
+
+
+def test_repair_guard_flags_a_condition_ending_in_or_true() -> None:
+    """A trailing `|| true` makes the condition always true - the repair runs on every train."""
+    violations = _repair_pass_violations(_synthetic_repair_job({"if": "failure() || true"}))
+    assert any("provably constant" in violation for violation in violations), "guard did not flag a trailing `|| true` condition:\n" + "\n".join(violations)
+
+
+def test_repair_guard_flags_a_condition_that_ignores_the_failure_signals() -> None:
+    """A conditional step whose `if:` omits the upstream results cannot depend on them."""
+    violations = _repair_pass_violations(_synthetic_repair_job({"if": "always() && failure()"}))
+    assert any("does not reference" in violation and "needs.build.result" in violation for violation in violations), "guard did not flag an `if:` that ignores the failure signals:\n" + "\n".join(violations)
 
 
 def test_repair_guard_ignores_an_auxiliary_best_effort_fallback() -> None:

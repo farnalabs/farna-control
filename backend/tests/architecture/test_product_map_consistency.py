@@ -1255,6 +1255,12 @@ def test_product_map_guard_flags_a_swallowed_exit() -> None:
     assert any("no-op fallback" in violation and "'|| exit 0'" in violation for violation in violations), "guard did not flag a `|| exit 0` no-op fallback on the product-map step:\n" + "\n".join(violations)
 
 
+def test_product_map_guard_flags_a_commented_out_gate_command() -> None:
+    """A commented-out gate command is not a shell statement (FAR-3257)."""
+    violations = _product_map_gate_violations(_synthetic_product_map_job({"run": "# " + _PRODUCT_MAP_STEP_RUN}))
+    assert any("as a shell statement" in violation and "test_product_map_consistency.py" in violation for violation in violations), "guard did not flag a commented-out product-map gate:\n" + "\n".join(violations)
+
+
 def test_product_map_guard_flags_a_job_condition() -> None:
     """A job-level `if:` stops the product-map scan running on some PRs."""
     job = _synthetic_product_map_job()
