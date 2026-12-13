@@ -2568,14 +2568,44 @@ def test_changelog_base_resolution_uses_previous_ga_release() -> None:
     assert describes == [], describes
 
 
-def _changelog_base_selector_script() -> str:
-    """Extract the inline PREV-resolution loop from the release workflow."""
+def _changelog_base_selector_sites() -> list[str]:
+    """Extract every inline PREV-resolution site from the release workflow.
+
+    Each changelog-base selector is a ``while ... done`` loop over
+    ``git tag --list 'v[0-9]*'``. The statement immediately preceding the loop
+    (ignoring blank lines and comments) must initialise ``PREV``: under
+    ``set -euo pipefail`` a selector that sets nothing leaves ``PREV`` unset,
+    so the ``[ -z "$PREV" ]`` fallback aborts with "PREV: unbound variable".
+    The extracted block starts at that preceding statement so each test
+    exercises the real initialiser at *every* site rather than injecting one.
+    """
     lines = _release_workflow_text().splitlines()
-    start = next(i for i, line in enumerate(lines) if line.strip() == "while IFS= read -r cand; do")
-    end = next(i for i, line in enumerate(lines) if i > start and "done < <(git tag --list 'v[0-9]*'" in line)
-    block = lines[start : end + 1]
-    indent = len(block[0]) - len(block[0].lstrip())
-    return "\n".join(line[indent:] for line in block)
+    sites: list[str] = []
+    for loop_idx, line in enumerate(lines):
+        if line.strip() != "while IFS= read -r cand; do":
+            continue
+        init_idx = loop_idx - 1
+        while init_idx >= 0 and (not lines[init_idx].strip() or lines[init_idx].lstrip().startswith("#")):
+            init_idx -= 1
+        assert init_idx >= 0, "selector loop has no preceding statement"
+        end_idx = next(i for i in range(loop_idx, len(lines)) if "done < <(git tag --list 'v[0-9]*'" in lines[i])
+        block = lines[init_idx : end_idx + 1]
+        indent = len(block[0]) - len(block[0].lstrip())
+        sites.append("\n".join(line[indent:] if line.strip() else "" for line in block))
+    return sites
+
+
+def test_every_changelog_base_site_initialises_prev() -> None:
+    # Regression: the "Create GitHub Release with assets" selector (RC publish)
+    # once omitted the ``PREV=""`` initialiser the other two sites carry, so its
+    # fallback path aborted with "PREV: unbound variable" whenever no published
+    # GA tag sat strictly below VERSION. Every site must initialise PREV before
+    # its loop.
+    sites = _changelog_base_selector_sites()
+    assert len(sites) >= 3, sites
+    for site in sites:
+        first_statement = site.splitlines()[0].strip()
+        assert first_statement == 'PREV=""', first_statement
 
 
 def _git_executable() -> str:
@@ -2635,16 +2665,45 @@ def test_changelog_base_selects_previous_ga_tag_across_side_line_tags(tmp_path: 
     ).stdout.strip()
     assert described == "v0.4.7"
 
-    script = "set -u\nVERSION='0.4.10'\nPREV=''\n" + _changelog_base_selector_script() + "\nprintf '%s' \"$PREV\"\n"
-    result = subprocess.run(  # noqa: S603 - fixed interpreter running repository-owned workflow text
-        [_bash_executable(), "-c", script],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=60,
-    )
-    assert result.stdout.strip() == "v0.4.9"
+    sites = _changelog_base_selector_sites()
+    assert len(sites) >= 3, sites
+    for site in sites:
+        # Exercise the site's own initialiser, not an injected one.
+        script = "set -u\nVERSION='0.4.10'\n" + site + "\nprintf '%s' \"$PREV\"\n"
+        result = subprocess.run(  # noqa: S603 - fixed interpreter running repository-owned workflow text
+            [_bash_executable(), "-c", script],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+        )
+        assert result.stdout.strip() == "v0.4.9", site
+
+
+def test_changelog_base_selector_without_qualifying_tag_keeps_prev_defined(tmp_path: Path) -> None:
+    # When no published GA tag sits strictly below VERSION the loop sets
+    # nothing, so under `set -u` an uninitialised PREV would abort with
+    # "PREV: unbound variable" before the fallback could run. Every site's
+    # initialiser must leave PREV defined (empty) in that case.
+    repo = tmp_path
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "root")
+    _tag(repo, "v0.4.10")
+    for site in _changelog_base_selector_sites():
+        script = "set -u\nVERSION='0.4.10'\n" + site + "\nprintf '%s' \"x${PREV}\"\n"
+        result = subprocess.run(  # noqa: S603 - fixed interpreter running repository-owned workflow text
+            [_bash_executable(), "-c", script],
+            cwd=repo,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        # A missing initialiser makes `${PREV}` abort with "PREV: unbound
+        # variable"; a present one leaves PREV empty, so the output is exactly "x".
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "x", site
 
 
 # ---------------------------------------------------------------------------

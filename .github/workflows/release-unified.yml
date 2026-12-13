@@ -5060,6 +5060,7 @@ jobs:
 
           # Generate changelog and release notes
           NOTES_FILE="$(mktemp)"
+          PREV=""
           # Resolve the changelog base by version order, not ancestry: prior GA
           # tags sit on the release-metadata line and are not always ancestors
           # of the RC, so `git describe` can skip them and re-list shipped
