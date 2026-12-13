@@ -1,4 +1,4 @@
-"""Connector node-run lifecycle seam extracted from :mod:`node_runner` (FAR-3163).
+"""Connector node-run lifecycle seam extracted from :mod:`node_runner` FAR-3163.
 
 Moved verbatim from :mod:`node_runner` (slice 5 of the decomposition campaign):
 the cluster that DISPATCHES and EXECUTES a connector node's call and INTERPRETS
@@ -50,7 +50,7 @@ from farna.core.provenance import (
 
 
 class DispatchWaitTimeoutError(Exception):
-    """A ``dispatch`` node's ``await_completion`` window expired (FAR-1141).
+    """A ``dispatch`` node's ``await_completion`` window expired FAR-1141.
 
     Raised when the node fired ``trigger_run`` ONCE and the customer's
     substrate never reported a TERMINAL run status (``success`` / ``failure`` /
@@ -237,7 +237,7 @@ def _dispatch_arg(
     key: str,
     default: Any = None,
 ) -> Any:
-    """Resolve a dispatch argument from the binding input (FAR-1141).
+    """Resolve a dispatch argument from the binding input FAR-1141.
 
     ``data`` wins over ``filters`` (the binding's explicit payload slots first,
     the run-input-merged filters second); an absent/None key yields *default*.
@@ -250,7 +250,7 @@ def _dispatch_arg(
 
 
 def _dispatch_result_to_state(value: Any) -> Any:
-    """Convert a CI dispatch result into plain, JSON-safe state values (FAR-1141).
+    """Convert a CI dispatch result into plain, JSON-safe state values FAR-1141.
 
     ``dataclasses.asdict`` recurses ``CIRun`` / ``CIRunLog`` into dicts but
     leaves the ``CIRunStatus`` StrEnum member in place (verified: asdict yields
@@ -319,7 +319,7 @@ _DISPATCH_WAIT_NODE_MARGIN_SECONDS = 1.0
 #: propagates immediately instead.
 #:
 #: It is a FLOOR, not the whole budget: :func:`_dispatch_poll_error_budget`
-#: scales the tolerance with the window still remaining (FAR-1141 FIX 4), so a
+#: scales the tolerance with the window still remaining FAR-1141 FIX 4, so a
 #: short window behaves exactly as before and a 1-hour wait survives a 60 s
 #: rate-limit window. The scaled cap keeps a genuinely dead / permanently-broken
 #: status endpoint from spinning for the whole window: past it the fault
@@ -484,7 +484,7 @@ def _resolve_dispatch_wait_timeout(
     node_timeout: float | None,
     node_id: str,
 ) -> float:
-    """Effective ``await_completion`` window for one dispatch node (FAR-1141).
+    """Effective ``await_completion`` window for one dispatch node FAR-1141.
 
     Validates the configured value (a number ``> 0`` and ``<=`` the documented
     3600 s maximum) — a hand-written graph that bypasses the API validator fails
@@ -607,7 +607,7 @@ def _await_dispatch_poll_error(
     loop: asyncio.AbstractEventLoop,
     timeout_error: Callable[[], DispatchWaitTimeoutError],
 ) -> float:
-    """Classify a poll fault (FAR-1141): raise, or return the bounded retry sleep.
+    """Classify a poll fault FAR-1141: raise, or return the bounded retry sleep.
 
     A PERMANENT fault (ACL denial, contract breach, 4xx) surfaces as itself
     immediately. A transient fault inside the window retries with a time-scaled
@@ -653,7 +653,7 @@ def _await_dispatch_poll_error(
 
 
 def _dispatch_status_outcome(state: Any, run_id: str) -> tuple[str, str]:
-    """Validate a polled status and map it to a poll/terminal outcome (FAR-1141).
+    """Validate a polled status and map it to a poll/terminal outcome FAR-1141.
 
     A non-dict result or an unknown substrate status fails loud — never read a
     status off a contract breach.
@@ -680,7 +680,7 @@ def _stamp_dispatch_provenance(result: Any, instance_id: str) -> Any:
     executed anything — so its output carries, all ENGINE-ASSIGNED:
 
     * ``provenance``             the unified taxonomy class ``reported`` — the
-      substrate's datum arrived from an external surface (FAR-1693). NEVER
+      substrate's datum arrived from an external surface FAR-1693. NEVER
       ``attested``: that would imply the substrate's data is true, which the
       contract forecloses.
     * ``witnessed_via``          the connector instance id it read through —
@@ -690,7 +690,7 @@ def _stamp_dispatch_provenance(result: Any, instance_id: str) -> Any:
       did not run
     * ``substrate_status``       the substrate's own status code, verbatim
 
-    EVERY result shape is stamped (FAR-1141 MAJOR 6): a dict is stamped in
+    EVERY result shape is stamped FAR-1141 MAJOR 6: a dict is stamped in
     place; anything else — ``list_runs`` returns a list — is wrapped in a typed
     ``{"result": ...}`` envelope carrying the same keys. A bare list used to
     pass through unstamped, so a witnessed run list read as an array Farna Control
