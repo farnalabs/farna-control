@@ -118,9 +118,11 @@ clicks it spends every remaining second on a login form. Measured on the action 
 before the filter, on a 2-minute run: **1040 captured states, of which 719 were
 `/login` and 289 more were `/login/<slug>`** — 1008 states (97%) on login paths, with
 only 13 on `/demo`, 13 on the dashboard and 3 on `/library`. Exactly one sign-out
-click caused it. With the filter, two further 2-minute runs: **781 and 860 states,
-0 on `/login` in either**, and product pages dominant (dashboard, `/admin`, `/runs`,
-`/settings`, `/pipelines`, `/schemas`).
+click caused it. With the filter, three further 2-minute runs (781, 715 and 860
+states) captured **0 `/login` states in every one**, with product pages dominant
+(dashboard, `/admin`, `/runs`, `/settings`, `/pipelines`, `/schemas`). Two of those
+runs also carried an inert probe property that fails on a sign-out click, and never
+fired.
 
 The filter keys off the click fingerprint's `text_content` / `accessible_name`
 (whitespace-normalised, matched against `Sign out`). Note that Bombadil 0.8.1
