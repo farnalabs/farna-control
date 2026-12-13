@@ -20,8 +20,19 @@
               @update:search="search = $event"
             />
           </div>
-          <Button :class="allPipelines.length > 0 && !loading ? '' : 'invisible'" as="router-link" to="/library" data-testid="pipeline-list-new-pipeline">
-            {{ $t('views.PipelineListView.new_pipeline') }}
+          <!-- FAR-3223: create a blank pipeline and open its editor. Rendered
+               only while the loaded list is non-empty (or still loading); the
+               zero-pipeline empty state renders the one create action instead,
+               so exactly one `pipeline-list-new-pipeline` exists whenever the
+               role may create. Never the old `invisible` class trick. -->
+          <Button
+            v-if="canCreatePipeline && !showEmptyStateCreate"
+            type="button"
+            :disabled="creating"
+            data-testid="pipeline-list-new-pipeline"
+            @click="createPipeline"
+          >
+            {{ creating ? $t('views.PipelineListView.creating') : $t('views.PipelineListView.new_pipeline') }}
           </Button>
         </div>
       </template>
@@ -51,6 +62,16 @@
           gated
           class="mb-4"
           :data-testid="'pipeline-list-folder-error'"
+        />
+        <!-- FAR-3223: a failed blank-pipeline create is an inline banner, never
+             the list-load `error` (which replaces the table) and never inside
+             the loading branch. The retry re-runs the create. -->
+        <ErrorAlert
+          v-if="createError"
+          :message="createError"
+          :on-retry="createPipeline"
+          data-testid="pipeline-list-create-error"
+          class="mb-4"
         />
         <!-- retry = re-drop / re-save the move; banner is dismissible, no separate loader -->
         <ErrorAlert
@@ -115,8 +136,14 @@
             <FileStack :size="48" class="mx-auto mb-4 text-muted-foreground/40" aria-hidden="true" />
           </template>
           <div class="flex items-center justify-center gap-3">
-            <Button as="router-link" to="/library" data-testid="pipeline-list-new-pipeline">
-              {{ $t('views.PipelineListView.new_pipeline') }}
+            <Button
+              v-if="canCreatePipeline"
+              type="button"
+              :disabled="creating"
+              data-testid="pipeline-list-new-pipeline"
+              @click="createPipeline"
+            >
+              {{ creating ? $t('views.PipelineListView.creating') : $t('views.PipelineListView.new_pipeline') }}
             </Button>
             <Button severity="secondary" outlined as="router-link" to="/library" data-testid="pipeline-list-browse-library">
               {{ $t('views.PipelineListView.browse_library') }}
@@ -427,6 +454,7 @@ import Select from '../components/shared/AppSelect.vue'
 import Menu from 'primevue/menu'
 import { api } from '../lib/api/client'
 import { useApi } from '../composables/useApi'
+import { usePipelineEditorPermissions } from '../composables/usePipelineEditorPermissions'
 import { withTimeout } from '../lib/asyncUtils'
 import { formatDateShort } from '../lib/formatDate'
 
@@ -468,6 +496,7 @@ interface PipelineListResponse {
 const router = useRouter()
 const { t } = useI18n()
 const { get, patch: patchUntyped } = useApi()
+const { canCreatePipeline } = usePipelineEditorPermissions()
 
 // The legacy useApi `post` helper aborted every request after 30s; the typed
 // client has no deadline of its own, so the archive/pause toggles keep the
@@ -691,6 +720,67 @@ function closeRename() { showRenameDialog.value = false }
 function closeDelete() { showDeleteConfirm.value = false }
 
 const search = ref('')
+
+// FAR-3223: "New Pipeline" creates a blank pipeline and opens its editor; the
+// empty state's separate "Browse Library" action stays the unfiltered /library
+// route. The header and empty-state create buttons are complements (see
+// `showEmptyStateCreate`), so exactly one `pipeline-list-new-pipeline` element
+// renders whenever the role may create — and none when it may not.
+const creating = ref(false)
+const createError = ref<string | null>(null)
+const CREATE_NAME_ATTEMPTS = 20
+
+const showEmptyStateCreate = computed(
+  () => !loading.value && foldersReady.value && allPipelines.value.length === 0 && !search.value,
+)
+
+function isConflict(err: unknown, response: Response | undefined): boolean {
+  if (response?.status === 409) return true
+  return (err as { status?: number } | undefined)?.status === 409
+}
+
+async function createPipeline() {
+  if (creating.value || !canCreatePipeline.value) return
+  creating.value = true
+  createError.value = null
+  try {
+    for (let attempt = 1; attempt <= CREATE_NAME_ATTEMPTS; attempt += 1) {
+      const name = attempt === 1
+        ? t('views.PipelineListView.untitled_pipeline')
+        : t('views.PipelineListView.untitled_pipeline_numbered', { n: attempt })
+      // Same blank-pipeline body shape as OnboardingWizard.createPipeline().
+      const { data, error: err, response } = await api.POST('/api/v1/pipelines', {
+        body: {
+          name,
+          description: null,
+          visibility: 'org',
+          max_concurrent_runs: 10,
+          lock_wait_timeout_seconds: 30,
+          node_timeout_seconds: 300,
+          default_autonomy_level: 'manual_approval',
+          max_duration_seconds: 3600,
+          stale_run_timeout_minutes: 30,
+        },
+      })
+      if (data?.id) {
+        await router.push(`/pipelines/${data.id}/editor`)
+        return
+      }
+      // A name collision is expected (another "Untitled pipeline" exists) —
+      // try the next numbered name; any other failure is surfaced, never
+      // navigated past. The final attempt cannot continue, so its conflict is
+      // surfaced too rather than silently doing nothing.
+      if (!isConflict(err, response) || attempt === CREATE_NAME_ATTEMPTS) {
+        createError.value = t('views.PipelineListView.create_failed', { error: formatApiError(err) })
+        return
+      }
+    }
+  } catch (e: unknown) {
+    createError.value = t('views.PipelineListView.create_failed', { error: formatApiError(e) })
+  } finally {
+    creating.value = false
+  }
+}
 
 const FOLDERS_STORAGE_KEY = 'modulo.pipelines.expandedFolders'
 

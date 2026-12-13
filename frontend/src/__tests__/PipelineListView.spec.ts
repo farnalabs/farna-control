@@ -4,6 +4,15 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 
+// FAR-3223: the create action is gated on the org role. The permissions
+// composable reads `useCurrentUser().orgRole.value`, so a mutable plain object
+// stands in for the computed and each test sets the role it needs.
+const { roleMock } = vi.hoisted(() => ({ roleMock: { value: 'operator' as string | null } }))
+
+vi.mock('../composables/useCurrentUser', () => ({
+  useCurrentUser: () => ({ orgRole: roleMock }),
+}))
+
 const mockResponses: Record<string, unknown> = {
   default: { items: [], total: 0, page: 1, page_size: 100 },
 }
@@ -100,6 +109,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   setActivePinia(createPinia())
   localStorage.clear()
+  roleMock.value = 'operator'
   mockResponses['/api/v1/pipelines?page_size=100'] = { items: [], total: 0, page: 1, page_size: 100 }
 })
 
@@ -1689,5 +1699,216 @@ describe('PipelineListView', () => {
       delete mockResponses['/api/v1/pipeline-folders']
       consoleError.mockRestore()
     }
+  })
+})
+
+describe('PipelineListView create action (FAR-3223)', () => {
+  const createTestId = '[data-testid="pipeline-list-new-pipeline"]'
+  // setup.ts mocks vue-router globally, so `currentRoute` never moves; the
+  // navigation is asserted on the router's own push spy instead.
+  const pushMock = router.push as unknown as ReturnType<typeof vi.fn>
+  const editorNavigations = () =>
+    pushMock.mock.calls.filter(([to]) => typeof to === 'string' && to.endsWith('/editor'))
+
+  async function mountList() {
+    await router.push('/pipelines')
+    await router.isReady()
+    const wrapper = mount(PipelineListView, {
+      global: { plugins: [router], stubs: { FolderTree: true } },
+    })
+    await flushPromises()
+    await nextTick()
+    return wrapper
+  }
+
+  const created = (id = 'created-1', name = 'Untitled pipeline') => ({
+    data: { id, name },
+    error: undefined,
+    response: new Response(null, { status: 201 }),
+  })
+
+  const conflict = () => ({
+    data: undefined,
+    error: { status: 409, title: 'Conflict', detail: 'Pipeline name already exists', type: 'urn:problem:modulo:conflict' },
+    response: new Response(null, { status: 409 }),
+  })
+
+  // A typed-client error can arrive without a `Response` object; the 409 is
+  // then recognised from the problem detail's status alone.
+  const conflictWithoutResponse = () => ({
+    data: undefined,
+    error: { status: 409, title: 'Conflict', detail: 'Pipeline name already exists', type: 'urn:problem:modulo:conflict' },
+    response: undefined,
+  })
+
+  it('renders exactly one create action in the empty state when the list is empty', async () => {
+    const wrapper = await mountList()
+
+    expect(wrapper.findAll(createTestId)).toHaveLength(1)
+    // The empty state renders the one create action; the header does not also
+    // render one while the loaded list is empty.
+    expect(wrapper.find(`header ${createTestId}`).exists()).toBe(false)
+    expect(wrapper.find('[data-testid="pipeline-list-browse-library"]').exists()).toBe(true)
+
+    wrapper.unmount()
+  })
+
+  it('renders exactly one create action in the header when pipelines exist', async () => {
+    mockResponses['/api/v1/pipelines?page_size=100'] = {
+      items: [{ id: 'p1', organisation_id: 'org1', name: 'Existing', description: null, visibility: 'org', created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z', archived_at: null }],
+      total: 1,
+      page: 1,
+      page_size: 100,
+    }
+    const wrapper = await mountList()
+
+    expect(wrapper.findAll(createTestId)).toHaveLength(1)
+    expect(wrapper.find(`header ${createTestId}`).exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('No pipelines yet')
+
+    wrapper.unmount()
+  })
+
+  it('renders no create action when the role may not create, keeping Browse Library', async () => {
+    roleMock.value = 'viewer'
+    const wrapper = await mountList()
+
+    expect(wrapper.findAll(createTestId)).toHaveLength(0)
+    const browse = wrapper.find('[data-testid="pipeline-list-browse-library"]')
+    expect(browse.exists()).toBe(true)
+    expect(browse.attributes('href')).toBe('/library')
+
+    // Even a direct call is a no-op for a role the backend would refuse.
+    const vm = wrapper.vm as unknown as { createPipeline: () => Promise<void> }
+    await vm.createPipeline()
+    await flushPromises()
+    expect(postMock).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
+
+  it('creates an untitled pipeline and opens its editor', async () => {
+    postMock.mockResolvedValueOnce(created())
+    const wrapper = await mountList()
+
+    await wrapper.find(createTestId).trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    expect(postMock).toHaveBeenCalledWith('/api/v1/pipelines', expect.objectContaining({
+      body: expect.objectContaining({ name: 'Untitled pipeline' }),
+    }))
+    expect(editorNavigations()).toHaveLength(1)
+    expect(pushMock).toHaveBeenCalledWith('/pipelines/created-1/editor')
+    expect(wrapper.find('[data-testid="pipeline-list-create-error"]').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('retries with a numbered name on a conflict and still opens the editor', async () => {
+    postMock.mockResolvedValueOnce(conflict()).mockResolvedValueOnce(created('created-2', 'Untitled pipeline (2)'))
+    const wrapper = await mountList()
+
+    await wrapper.find(createTestId).trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    expect(postMock).toHaveBeenCalledTimes(2)
+    const names = postMock.mock.calls.map((call) => (call[1] as { body: { name: string } }).body.name)
+    expect(names).toEqual(['Untitled pipeline', 'Untitled pipeline (2)'])
+    expect(pushMock).toHaveBeenCalledWith('/pipelines/created-2/editor')
+    expect(wrapper.find('[data-testid="pipeline-list-create-error"]').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('shows an inline error and keeps the list when the create fails', async () => {
+    mockResponses['/api/v1/pipelines?page_size=100'] = {
+      items: [{ id: 'p1', organisation_id: 'org1', name: 'Existing', description: null, visibility: 'org', created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z', archived_at: null }],
+      total: 1,
+      page: 1,
+      page_size: 100,
+    }
+    postMock.mockResolvedValueOnce({
+      data: undefined,
+      error: { status: 500, title: 'Internal Server Error', detail: 'Boom', type: 'urn:problem:modulo:internal_error' },
+      response: new Response(null, { status: 500 }),
+    })
+    const wrapper = await mountList()
+
+    await wrapper.find(createTestId).trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    const errorAlert = wrapper.find('[data-testid="pipeline-list-create-error"]')
+    expect(errorAlert.exists()).toBe(true)
+    expect(errorAlert.text()).toContain('Failed to create pipeline:')
+    // The list stays put: no editor navigation happened and the seeded row is
+    // still rendered.
+    expect(editorNavigations()).toHaveLength(0)
+    expect(wrapper.find('[data-testid="pipeline-tree-row-p1"]').exists()).toBe(true)
+
+    wrapper.unmount()
+  })
+
+  it('disables the create action while the request is in flight', async () => {
+    let resolvePost: ((value: unknown) => void) | undefined
+    postMock.mockImplementationOnce(() => new Promise((resolve) => { resolvePost = resolve }))
+    const wrapper = await mountList()
+
+    await wrapper.find(createTestId).trigger('click')
+    await nextTick()
+
+    const button = wrapper.find(createTestId)
+    expect(button.attributes('disabled')).toBeDefined()
+    expect(button.text()).toContain('Creating...')
+
+    // A second invocation while the first is in flight is a no-op.
+    const vm = wrapper.vm as unknown as { createPipeline: () => Promise<void> }
+    await vm.createPipeline()
+    expect(postMock).toHaveBeenCalledTimes(1)
+
+    resolvePost?.(created())
+    await flushPromises()
+    await nextTick()
+    expect(pushMock).toHaveBeenCalledWith('/pipelines/created-1/editor')
+
+    wrapper.unmount()
+  })
+
+  it('surfaces a thrown create failure without navigating', async () => {
+    postMock.mockRejectedValueOnce(new Error('network down'))
+    const wrapper = await mountList()
+
+    await wrapper.find(createTestId).trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    expect(editorNavigations()).toHaveLength(0)
+    const errorAlert = wrapper.find('[data-testid="pipeline-list-create-error"]')
+    expect(errorAlert.exists()).toBe(true)
+    expect(errorAlert.text()).toContain('Failed to create pipeline:')
+
+    wrapper.unmount()
+  })
+
+  it('surfaces the collision once every generated name is taken', async () => {
+    postMock.mockResolvedValueOnce(conflictWithoutResponse())
+    for (let attempt = 2; attempt <= 20; attempt += 1) {
+      postMock.mockResolvedValueOnce(conflict())
+    }
+    const wrapper = await mountList()
+
+    await wrapper.find(createTestId).trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    expect(postMock).toHaveBeenCalledTimes(20)
+    const names = postMock.mock.calls.map((call) => (call[1] as { body: { name: string } }).body.name)
+    expect(names[names.length - 1]).toBe('Untitled pipeline (20)')
+    expect(editorNavigations()).toHaveLength(0)
+    expect(wrapper.find('[data-testid="pipeline-list-create-error"]').exists()).toBe(true)
+
+    wrapper.unmount()
   })
 })

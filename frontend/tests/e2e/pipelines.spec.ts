@@ -13,10 +13,9 @@ test.describe('Pipelines Page', { tag: "@regression" }, () => {
 
   test('shows New Pipeline CTA button', { tag: "@regression" }, async ({ page }) => {
     await loginAsAdmin(page, getTestEnv())
-    // The header CTA stays `invisible` until the pipelines list resolves, and
-    // it was repeatedly flaky across staging @regression runs while the real
-    // GET /api/v1/pipelines was still in flight. Declare the list so the CTA's
-    // visibility depends on this spec's data, not on live DB latency.
+    // Declare the list so the header CTA's presence depends on this spec's
+    // data rather than on live DB latency (with no rows the empty-state action
+    // renders in its place, so the header button would not appear).
     await page.route('**/api/v1/pipelines*', (route) => {
       route.fulfill({
         status: 200,
@@ -32,6 +31,24 @@ test.describe('Pipelines Page', { tag: "@regression" }, () => {
     const newPipelineBtn = page.getByTestId('pipeline-list-new-pipeline')
     await expect(newPipelineBtn).toBeVisible({ timeout: 30_000 })
     await expect(newPipelineBtn).toContainText('New Pipeline')
+  })
+
+  test('New Pipeline creates a blank pipeline and opens its editor', { tag: "@regression" }, async ({ page }) => {
+    await loginAsAdmin(page, getTestEnv())
+    await page.goto('/pipelines')
+    const listUrl = page.url()
+    expect(listUrl).toContain('/pipelines')
+
+    // Against a real deployment this creates a real blank pipeline. The one
+    // `pipeline-list-new-pipeline` element is the header action (rows exist) or
+    // the empty-state action (no rows), so the locator auto-waits either way.
+    await page.getByTestId('pipeline-list-new-pipeline').click()
+
+    await expect(page).toHaveURL(/\/pipelines\/[^/]+\/editor/)
+    await expect(page.getByTestId('pipeline-editor-canvas')).toBeVisible()
+    await expect(page.getByTestId('pipeline-editor-empty-add-node')).toBeVisible()
+    await expect(page.getByTestId('pipeline-editor-empty-show-me')).toBeVisible()
+    await expect(page.getByTestId('pipeline-editor-empty-template')).toBeVisible()
   })
 
   test('search input filters pipelines', { tag: "@regression" }, async ({ page, env }) => {
