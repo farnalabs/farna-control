@@ -635,12 +635,24 @@ jobs:
           python-version: "3.12"
           enable-cache: true
 
+      # FAR-3268: this job checks out the deploy target, which on a manual RC
+      # deploy is an immutable tag whose tree may predate this action (or lack
+      # it entirely). Check the action out from THIS workflow's commit into
+      # .actions-src and use it from there, exactly as the release publishers do.
+      # job.workflow_sha is the commit of the workflow file that defines this job.
+      - name: Check out the release-signing action from the workflow commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ job.workflow_sha }}
+          path: .actions-src
+          persist-credentials: false
+
       # FAR-3268: the unit suite includes
       # tests/unit/scripts/test_verify_release_checksums.py, which runs the shipped
       # release-checksum verifier and FAILS (never skips) in CI when minisign is
       # absent. Install the pinned binary so the pre-deploy gate proves it too.
       - name: Install the pinned minisign verifier
-        uses: ./.github/actions/sign-release-checksums
+        uses: ./.actions-src/.github/actions/sign-release-checksums
         with:
           mode: install
 
