@@ -137,7 +137,12 @@ def _exemption_has_live_evidence(route: APIRoute, reason: str) -> bool:
     endpoint_name = route.endpoint.__name__
 
     if "inline _require_admin" in reason or "inline _require_org_admin" in reason or "inline admin check" in reason:
-        return "_require_admin" in calls or "_admin_journey_write" in calls or "_run_admin_rls_txn" in calls or _has_org_role_comparison(tree, {"admin"})
+        # ``_require_org_admin`` / ``_require_org_operator`` are the FAR-3177
+        # renamed helpers: the same inline admin/operator gate, now routed
+        # through the central ``assert_org_role`` comparator (so they are no
+        # longer the ratchet's ``_require_admin`` signal). They are accepted
+        # here as equivalent live evidence of the guard.
+        return "_require_admin" in calls or "_require_org_admin" in calls or "_require_org_operator" in calls or "_admin_journey_write" in calls or "_run_admin_rls_txn" in calls or _has_org_role_comparison(tree, {"admin"})
     if "loopback-only" in reason:
         # FAR-3080 folded the first-run client gate into a shared helper so the
         # advertised (GET /status) and enforced (POST /admin) policies cannot
@@ -147,7 +152,7 @@ def _exemption_has_live_evidence(route: APIRoute, reason: str) -> bool:
         # as a direct predicate call on the endpoint itself.
         return "is_loopback_host" in calls or "is_private_or_loopback_host" in calls or "_client_may_setup" in calls or "_is_direct_loopback_client" in calls
     if "org_role==admin" in reason:
-        return "_run_admin_rls_txn" in calls or "_require_admin" in calls or _has_org_role_comparison(tree, {"admin"})
+        return "_run_admin_rls_txn" in calls or "_require_admin" in calls or "_require_org_admin" in calls or _has_org_role_comparison(tree, {"admin"})
     if "admin/operator" in reason:
         return _has_org_role_comparison(tree, {"admin", "operator"})
     if "SCIM" in reason:
