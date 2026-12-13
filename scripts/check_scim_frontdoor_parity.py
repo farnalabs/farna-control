@@ -169,40 +169,33 @@ def find_nginx_scim_bare_location(text: str) -> tuple[int, int] | None:
     return None
 
 
-def check_nginx(text: str) -> list[str]:
-    """Return the problems with an nginx front door's ``/scim/`` route (empty=ok)."""
-    problems: list[str] = []
+def _check_nginx_bare_redirect(text: str) -> list[str]:
+    """Problems with the exact ``location = /scim`` bare-path redirect (none=ok).
 
-    located = find_nginx_scim_location(text)
-    if located is None:
-        return [f"no `location ^~ {SCIM_PREFIX}` block: a /scim/ request would fall through to the SPA"]
-    modifier, uri, span_start, span_end = located
-    block = text[span_start:span_end]
-
-    # Exactly one SCIM prefix location; a second one makes precedence ambiguous.
-    scim_locations = [m for m in _NGINX_LOCATION.finditer(text) if m.group(2).startswith(SCIM_PREFIX)]
-    if len(scim_locations) != 1:
-        problems.append(f"expected exactly one SCIM prefix location, found {len(scim_locations)}")
-
-    # The bare `/scim` path (no trailing slash) is not matched by `^~ /scim/`,
-    # so it needs its own exact location or it falls through to the SPA.
-    bare_locations = [m for m in _NGINX_LOCATION.finditer(text) if (m.group(1) or "") == "=" and m.group(2) == SCIM_PREFIX.rstrip("/")]
+    The bare ``/scim`` path (no trailing slash) is not matched by ``^~ /scim/``,
+    so it needs its own exact location or it falls through to the SPA.
+    """
+    bare = SCIM_PREFIX.rstrip("/")
+    bare_locations = [match for match in _NGINX_LOCATION.finditer(text) if (match.group(1) or "") == "=" and match.group(2) == bare]
     if not bare_locations:
-        problems.append(f"no exact `location = {SCIM_PREFIX.rstrip('/')}` redirect: the bare {SCIM_PREFIX.rstrip('/')} path (no trailing slash) would fall through to the SPA")
-    else:
-        if len(bare_locations) != 1:
-            problems.append(f"expected exactly one exact `location = {SCIM_PREFIX.rstrip('/')}` block, found {len(bare_locations)}")
-        bare = find_nginx_scim_bare_location(text)
-        assert bare is not None  # guarded by bare_locations above
-        bare_block = text[bare[0] : bare[1]]
-        if not re.search(rf"return\s+30[1278]\s+{re.escape(SCIM_PREFIX)}\s*;", bare_block) and not re.search(r"proxy_pass\s+http://", bare_block):
-            problems.append(f"`location = {SCIM_PREFIX.rstrip('/')}` must redirect to {SCIM_PREFIX} or proxy to the API")
+        return [f"no exact `location = {bare}` redirect: the bare {bare} path (no trailing slash) would fall through to the SPA"]
 
-    if modifier != "^~":
-        problems.append(f"SCIM location {uri!r} must use the `^~` prefix modifier (found {modifier!r}) so the SPA catch-all and the static-extension regex cannot capture it")
-    if not uri.rstrip().startswith(SCIM_PREFIX.rstrip("/")):
-        problems.append(f"SCIM location serves {uri!r}, expected a {SCIM_PREFIX} prefix")
+    problems: list[str] = []
+    if len(bare_locations) != 1:
+        problems.append(f"expected exactly one exact `location = {bare}` block, found {len(bare_locations)}")
+    location = find_nginx_scim_bare_location(text)
+    assert location is not None  # guarded by bare_locations above
+    bare_block = text[location[0] : location[1]]
+    redirects = re.search(rf"return\s+30[1278]\s+{re.escape(SCIM_PREFIX)}\s*;", bare_block)
+    proxies = re.search(r"proxy_pass\s+http://", bare_block)
+    if not redirects and not proxies:
+        problems.append(f"`location = {bare}` must redirect to {SCIM_PREFIX} or proxy to the API")
+    return problems
 
+
+def _check_nginx_scim_block(block: str) -> list[str]:
+    """Problems with the directives inside the ``location ^~ /scim/`` block (none=ok)."""
+    problems: list[str] = []
     if not re.search(r"proxy_pass\s+http://", block):
         problems.append("SCIM location does not `proxy_pass http://...` to the API upstream")
     if not re.search(r"client_max_body_size\s+\d+[kKmMgG]?\s*;", block):
@@ -217,13 +210,46 @@ def check_nginx(text: str) -> list[str]:
     if _NGINX_SPA_FALLBACK.search(block):
         problems.append("SCIM location contains a SPA `try_files ... index.html` fallback")
     problems.extend(f"SCIM location does not forward `{header}`" for header in FORWARDING_HEADERS if not re.search(rf"proxy_set_header\s+{re.escape(header)}\s+\S", block))
+    return problems
 
-    # The dedicated zone declaration must exist at file level, and no zone may be
-    # declared for the same name twice (nginx refuses a duplicate).
+
+def _check_nginx_zone_declaration(text: str) -> list[str]:
+    """Problems with the file-level ``zone=scim`` declaration (none=ok).
+
+    The dedicated zone declaration must exist at file level, and no zone may be
+    declared for the same name twice (nginx refuses a duplicate).
+    """
     if not _NGINX_SCIM_ZONE.search(text):
-        problems.append("no file-level `limit_req_zone ... zone=scim:` declaration")
-    elif len(_NGINX_SCIM_ZONE.findall(text)) != 1:
-        problems.append("`zone=scim` is declared more than once (nginx rejects a duplicate zone)")
+        return ["no file-level `limit_req_zone ... zone=scim:` declaration"]
+    if len(_NGINX_SCIM_ZONE.findall(text)) != 1:
+        return ["`zone=scim` is declared more than once (nginx rejects a duplicate zone)"]
+    return []
+
+
+def check_nginx(text: str) -> list[str]:
+    """Return the problems with an nginx front door's ``/scim/`` route (empty=ok)."""
+    located = find_nginx_scim_location(text)
+    if located is None:
+        return [f"no `location ^~ {SCIM_PREFIX}` block: a /scim/ request would fall through to the SPA"]
+    modifier, uri, span_start, span_end = located
+    block = text[span_start:span_end]
+
+    problems: list[str] = []
+
+    # Exactly one SCIM prefix location; a second one makes precedence ambiguous.
+    scim_locations = [m for m in _NGINX_LOCATION.finditer(text) if m.group(2).startswith(SCIM_PREFIX)]
+    if len(scim_locations) != 1:
+        problems.append(f"expected exactly one SCIM prefix location, found {len(scim_locations)}")
+
+    problems.extend(_check_nginx_bare_redirect(text))
+
+    if modifier != "^~":
+        problems.append(f"SCIM location {uri!r} must use the `^~` prefix modifier (found {modifier!r}) so the SPA catch-all and the static-extension regex cannot capture it")
+    if not uri.rstrip().startswith(SCIM_PREFIX.rstrip("/")):
+        problems.append(f"SCIM location serves {uri!r}, expected a {SCIM_PREFIX} prefix")
+
+    problems.extend(_check_nginx_scim_block(block))
+    problems.extend(_check_nginx_zone_declaration(text))
 
     return problems
 
