@@ -379,8 +379,7 @@ async def create_pipeline_from_template_endpoint(
             # against the node's own commands — exactly what the run
             # evaluates. It routes through the SHARED
             # ``validate_sandbox_command_overlay`` helper (never a copy of the
-            # rule) and is deliberately not the full ``validate_definition``
-            # (FAR-688).
+            # rule) and is deliberately not the full ``validate_definition``.
             from farna.core.graph_validator import validate_sandbox_command_overlay
 
             sandbox_overlay = await validate_sandbox_command_overlay({"nodes": resolved_nodes}, session, name_bound_agent=True)

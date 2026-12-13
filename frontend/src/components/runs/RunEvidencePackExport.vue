@@ -30,7 +30,7 @@
     </div>
     <p class="mt-2 text-xs text-muted-foreground">{{ $t('views.RunDetailView.export_evidence_hint') }}</p>
     <!--
-      FAR-3213: two PERSISTENT live regions. Each mounts with this block on
+      Two PERSISTENT live regions. Each mounts with this block on
       page load and stays empty; only its text changes after an action. A
       region that enters the DOM in the same mutation as its own text is
       silently missed by assistive tech (WCAG 4.1.3), so neither may be
@@ -43,8 +43,8 @@
       are assertive.
 
       The polite region is a native <output>, which carries the status role
-      implicitly, so no explicit role="status" is set (FAR-1812 /
-      SonarCloud Web:S6819). `block` keeps the old <p> layout (output is
+      implicitly, so no explicit role="status" is set (SonarCloud
+      Web:S6819). `block` keeps the old <p> layout (output is
       inline by default, which would drop the `mt-2` top margin).
     -->
     <output

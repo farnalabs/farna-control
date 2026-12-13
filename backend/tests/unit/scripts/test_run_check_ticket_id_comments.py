@@ -50,6 +50,18 @@ def _baseline(*entries: str) -> str:
     return "".join(f"{entry}\n" for entry in entries)
 
 
+def test_repository_tree_has_no_new_bracketed_ticket_ids(capsys):
+    """The real production tree carries no bracketed ticket id outside the baseline.
+
+    This is the pre-commit gate's own check run against the checked-out tree, so
+    a ``(FAR-nnnn)`` reintroduced into a production comment or docstring fails
+    here as well as in the hook. Pinning it in the suite stops the drifted ids
+    from silently re-accumulating.
+    """
+    assert mod.main([]) == 0
+    assert "no new bracketed ticket ids" in capsys.readouterr().err
+
+
 def test_clean_file_passes(tmp_path, monkeypatch, capsys):
     _point_at(tmp_path, monkeypatch)
     _write(tmp_path / "backend/src/pkg/mod.py", "# A plain comment with no ticket id.\n")

@@ -52,7 +52,7 @@ SYSTEM-actor provenance (no fabricated user, an honest ``actor_source``). The ro
 lock each claim takes is bounded (``set_mutation_row_lock_timeout``) so a
 contended row fails fast instead of hanging a tick.
 
-Bounded re-drive (FAR-3190)
+Bounded re-drive
 ---------------------------
 The production caller (``dispatcher_reconcile``) passes only THIS tick's
 terminalized run ids, so a run is not handed to
@@ -125,7 +125,7 @@ EXPIRY_AUDIT_LOG_KEY: Final[str] = "cron_helpers.review_expiry_audit_failed"
 
 _SUMMARY: Final[str] = "HITL review expired unanswered; no verdict was recorded"
 
-#: Default per-org batch bound for the pending-expiry re-drive (FAR-3190). Small
+#: Default per-org batch bound for the pending-expiry re-drive. Small
 #: so the every-tick query stays cheap and a large backlog drains gradually; the
 #: caller also wraps the whole re-drive in a hard time budget.
 DEFAULT_PENDING_EXPIRY_REDRIVE_LIMIT: Final[int] = 50

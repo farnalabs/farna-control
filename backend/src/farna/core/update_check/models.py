@@ -1,4 +1,4 @@
-"""Domain models for the opt-in version-notification update check (FAR-3137).
+"""Domain models for the opt-in version-notification update check.
 
 Two ideas live here, both deliberately free of I/O so they are unit-testable in
 isolation:
