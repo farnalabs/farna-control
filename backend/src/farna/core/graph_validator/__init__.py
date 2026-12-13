@@ -759,11 +759,6 @@ async def validate_sandbox_command_overlay(
     * ``_check_sandbox_git_content`` is already enforced at Agent create/update,
       so a git content ref cannot reach the graph through an Agent row and is
       not reachable through this overlay.
-    * Other graph writers still assign ``graph_nodes_json`` without this
-      overlay — template apply (``api/routes/templates.py``), library install
-      (``api/routes/library.py``) and workflow import
-      (``core/workflow_import_export/__init__.py``) — an explicit
-      out-of-scope residual.
 
     *name_bound_agent* (FAR-3203) opts a caller in to naming the bound Agent in
     the both-commands refusal. It is reserved for the graph-write surfaces where
@@ -775,8 +770,10 @@ async def validate_sandbox_command_overlay(
     MCP/REST parity this helper exists to guarantee (FAR-3144 / FAR-3180) holds.
 
     Template apply, library install and workflow import now DO run this overlay
-    (FAR-3193); there is no longer a graph writer that assigns
-    ``graph_nodes_json`` without the run-snapshot command check.
+    (FAR-3193), so none of those three graph-write surfaces assigns
+    ``graph_nodes_json`` without the run-snapshot command check. Other writers
+    (for example ``db/crud/pipeline.py`` and ``db/seed_demo.py``) are outside
+    this helper's scope.
 
     Returns a ``ValidationResult``; the caller decides how to surface the error.
     """
