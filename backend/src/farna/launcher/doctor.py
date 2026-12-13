@@ -1092,7 +1092,12 @@ def _runner_network_result(report: "WorkspaceNetworkReport") -> CheckResult:
         return CheckResult(
             "runner-network",
             True,
-            f"no Docker engine configured — the Bundled Runner tier is unavailable and there is no workspace network to verify ({report.detail})",
+            (
+                f"no Docker engine configured — the Bundled Runner tier is unavailable and there is no workspace network to verify ({report.detail}); "
+                "sandbox_agent nodes can still run on the always-available Local (unsandboxed) runner profile "
+                "(workstation/evaluation only: full host filesystem, network and environment access), "
+                "or on an E2B or Kubernetes profile if one is configured"
+            ),
             warning=True,
         )
     if report.state == "unreachable":

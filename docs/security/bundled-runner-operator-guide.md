@@ -527,6 +527,7 @@ org's machine rows:
 | ⚠ engine unreachable | The engine did not answer | Check `docker-socket-proxy` is running and `FARNA_CONTROL_DOCKER_HOST` resolves; the probe error text (scrubbed of any URL credentials) is shown inline |
 | ⚠ image not pulled | A non-placeholder pinned digest has no image on the engine | Pull the pinned image on this machine (`deploy/docker/runner-opencode.Dockerfile`) or advance the digest (/§3) |
 | stale | The cache is older than 2x the probe interval – the probe itself is suspended, the state is **never green** | Restart the SAQ system worker; the advisory `runner_health_probe` readiness check alerts too |
+| Local (unsandboxed) runner available | No Docker engine is configured, but a `local` (unsandboxed) environment profile exists – agents can still run on this host | Only for workstation/evaluation use – see §11. Docker/E2B remain the recommended defaults |
 
 A healthy→unreachable transition emits a `runner_unavailable`
 error-dashboard entry and an in-app notification (category `runner`)
@@ -542,3 +543,43 @@ engine's reported `/info` resources (1.0 CPU / 1 GiB per container, worst
 across machines): a cap whose `limit × 1 GiB` exceeds reported memory
 surfaces `exceeds_mem` (analogous for CPU). `uncapped` = no cap set;
 `unknown` = no recent probe result (no engine info cached yet).
+
+## 11. Running without a Docker engine: the Local (unsandboxed) profile (FAR-3279)
+
+A native/desktop install ships the Docker *client* (`aiodocker`) and the
+pinned runner image digest, but deliberately ships no Docker *engine*. On such
+an install the Bundled Runner (this guide's tier) is unavailable, and the only
+other in-product execution paths — E2B and Kubernetes — need an external
+account or cluster. To let an evaluation build still execute a `sandbox_agent`
+node, the environment-profile form offers a **Local (unsandboxed)** provider
+(`provider_type = local`).
+
+**What it is.** The `local` runtime provider runs the agent command as a
+subprocess on the host that runs the Farna Control backend, in a per-run temp
+directory workspace, with a process-wide concurrency cap
+(`FARNA_CONTROL_MAX_LOCAL_CONCURRENCY`, default 2). It provisions a workspace,
+executes the node, collects the structured result, and tears the workspace
+down — the same dispatch contract as the Docker and E2B tiers.
+
+**What it does NOT isolate.** This is not a sandbox. There is no container, no
+seccomp/AppArmor profile, no read-only rootfs, no dropped capabilities, no
+non-root uid, no egress allowlist and no workspace bridge network. An agent
+running under a `local` profile has the **full filesystem, network and
+environment access of the account that runs the backend process**, including
+any credentials in that process's environment. Any per-node read-only, git
+credential-scoping or egress-allowlist control the other tiers enforce is
+**refused, not silently dropped** — a `local` profile cannot honour them.
+
+**When to use it.** Workstation and evaluation use only — proving a pipeline
+end to end on a trusted single-user machine before you invest in a Docker
+engine, an E2B account or a cluster. Do **not** use it for production or shared
+multi-tenant deployments: the agents are as trusted as the operator's own
+login.
+
+**Docker and E2B remain the recommended defaults.** Creating a pipeline still
+defaults to the Bundled Runner/E2B route; the `local` option is listed last in
+the provider select and is opt-in per profile. Choosing it renders an explicit
+unsandboxed warning in the form. The Runners status strip and
+`farna-control doctor` distinguish "no Docker engine, but a Local (unsandboxed)
+runner is available" from "no engine, nothing can run", so an operator is never
+told a run is impossible when the local tier can serve it.

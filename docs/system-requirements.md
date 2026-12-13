@@ -260,6 +260,20 @@ grows with run history.
 | Docker | Docker Desktop 24+ | Docker Desktop 24+ |
 | Python | 3.12-3.14 | 3.12-3.14 |
 
+A native evaluation install ships the Docker client and the pinned runner
+image digest but deliberately ships no Docker engine, so the Bundled Runner
+tier is unavailable there. To run a `sandbox_agent` node on such an install
+without standing up Docker, an E2B account or a cluster, create an environment
+profile with the **Local (unsandboxed)** provider (offered in the profile form,
+clearly labelled, and off by default). It runs the agent as a subprocess on the
+host in a per-run temp workspace with a concurrency cap, but it **isolates
+nothing**: the agent has the full filesystem, network and environment access of
+the account running the backend, and node-level read-only, git-credential and
+egress-allowlist controls are refused rather than dropped. Use it for
+**workstation and evaluation use only** — Docker (the Bundled Runner) and E2B
+remain the recommended defaults for anything you would trust with real
+credentials or share with other users.
+
 ### Single-Server Production (Docker Compose)
 
 | Resource | Minimum | Recommended | Notes |

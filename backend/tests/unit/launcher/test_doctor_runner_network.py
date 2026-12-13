@@ -66,6 +66,18 @@ def test_not_applicable_warns_rather_than_passing_silently(tmp_path: Path) -> No
     assert "no Docker engine configured" in result.detail
 
 
+def test_not_applicable_distinguishes_local_runner_available(tmp_path: Path) -> None:
+    """FAR-3279: 'no engine, local runner available' must not read as 'nothing can run'."""
+    probes = _probes(runner_workspace_network=lambda: _report("not_applicable", "no Docker endpoint configured"))
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    # The Bundled Runner tier is unavailable, but the always-registered Local
+    # (unsandboxed) runner means a sandbox_agent node can still run.
+    assert "Local (unsandboxed)" in result.detail
+    assert "still run" in result.detail
+
+
 def test_unreachable_engine_warns_with_the_reason(tmp_path: Path) -> None:
     probes = _probes(runner_workspace_network=lambda: _report("unreachable", "could not inspect the Docker engine: DockerError"))
 

@@ -123,6 +123,37 @@ describe('RunnerStatusStrip', () => {
     expect(wrapper.find('[data-testid="runner-status-strip"]').classes()).toContain('text-destructive-text')
   })
 
+  it('distinguishes "no engine, Local (unsandboxed) runner available" from "no engine, nothing can run" (FAR-3279)', () => {
+    const status = makeStatus({
+      engine_configured: false,
+      profiles: [
+        {
+          id: 'p-local',
+          name: 'Local (unsandboxed)',
+          description: null,
+          provider_type: 'local',
+          image_ref: null,
+          config_json: {},
+          network_policy: 'outbound',
+          persistence_policy: 'ephemeral',
+          status: 'active',
+          health_state: null,
+          available: true,
+          placeholder_digest: false,
+          drift: { is_seeded: false, drifted: false, drifted_fields: [] },
+          active_workspaces: 0,
+        },
+      ],
+    })
+    const wrapper = mount(RunnerStatusStrip, { props: { status } })
+    const strip = wrapper.find('[data-testid="runner-status-strip"]')
+    expect(wrapper.find('[data-testid="runner-status-strip-state"]').text()).toBe(
+      'Docker engine not configured \u2014 Local (unsandboxed) runner available',
+    )
+    // Neutral, never the red failure tone: something CAN still run.
+    expect(strip.classes()).not.toContain('text-destructive-text')
+  })
+
   it('renders the engine-unreachable warning with the probe error detail', () => {
     const status = makeStatus({
       aggregate_state: 'engine_unreachable',

@@ -66,6 +66,18 @@
             data-testid="envprofile-form-tier-badge"
           >{{ formTierLabel }}</span>
         </output>
+        <!-- FAR-3279: the Local (unsandboxed) provider runs agents directly on
+             the host. This warning is a native <output> (implicit role=status)
+             so assistive tech announces it when the option is selected. -->
+        <output
+          v-if="form.provider_type === 'local'"
+          id="envprofile-form-local-warning"
+          class="mt-2 flex items-start gap-1.5 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-text"
+          data-testid="envprofile-form-local-warning"
+        >
+          <AlertTriangle :size="14" aria-hidden="true" class="mt-0.5 shrink-0" />
+          <span>{{ $t('views.EnvironmentProfileForm.local_unsandboxed_warning') }}</span>
+        </output>
       </div>
 
       <Field
@@ -318,12 +330,16 @@ const formTierLabel = computed(() => {
 })
 
 // Provider options offered by the form. The backend provider_type vocabulary
-// (FAR-1051) is local_docker / e2b / kubernetes; `local` and `runner_docker`
-// are system-seeded and not offered for manual creation.
+// (FAR-1051) is local_docker / e2b / local / runner_docker / kubernetes.
+// `runner_docker` stays system-seeded (the Bundled Runner profile) and is not
+// offered for manual creation. `local` IS offered so a native install with no
+// Docker engine can still create a runnable, clearly-labelled unsandboxed
+// profile; it is listed LAST so Docker and E2B remain the recommended defaults.
 const providerTypeOptions = computed(() => [
   { value: 'local_docker', label: t('views.EnvironmentProfileForm.local_docker') },
   { value: 'e2b', label: t('views.EnvironmentProfileForm.e2b_sandboxed_cloud') },
   { value: 'kubernetes', label: t('views.EnvironmentProfileForm.kubernetes_external') },
+  { value: 'local', label: t('views.EnvironmentProfileForm.local_unsandboxed') },
 ])
 
 // FAR-1779 / ADR 059 §4: digest pinning is docs-advised, never enforced. A

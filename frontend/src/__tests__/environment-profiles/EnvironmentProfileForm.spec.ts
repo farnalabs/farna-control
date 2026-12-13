@@ -195,7 +195,7 @@ describe('EnvironmentProfileForm — create mode', () => {
     expect(postMock.mock.calls[0][1].capabilities).toEqual(['git'])
   })
 
-  it('offers kubernetes as a third provider type alongside local_docker and e2b', async () => {
+  it('offers kubernetes and the Local (unsandboxed) option alongside local_docker and e2b', async () => {
     const wrapper = mountForm()
     await flush()
 
@@ -205,12 +205,55 @@ describe('EnvironmentProfileForm — create mode', () => {
     expect(providerSelect).toBeTruthy()
 
     const options = providerSelect!.props('options') as Array<{ value: string; label: string }>
-    expect(options.map((o) => o.value)).toEqual(['local_docker', 'e2b', 'kubernetes'])
+    // FAR-3279: `local` is offered LAST so Docker and E2B stay the recommended
+    // defaults; `runner_docker` remains system-seeded and is not offered.
+    expect(options.map((o) => o.value)).toEqual(['local_docker', 'e2b', 'kubernetes', 'local'])
     expect(options.map((o) => o.label)).toEqual([
       'Bundled Runner (Docker)',
       'External Runner (E2B)',
       'External Runner (Kubernetes)',
+      'Local (unsandboxed)',
     ])
+  })
+
+  it('shows the unsandboxed warning only when the Local (unsandboxed) provider is selected (FAR-3279)', async () => {
+    const wrapper = mountForm()
+    await flush()
+
+    // Hidden while a sandboxed provider is selected.
+    const vm = wrapper.vm as unknown as { form: { provider_type: string } }
+    vm.form.provider_type = 'e2b'
+    await nextTick()
+    expect(wrapper.find('[data-testid="envprofile-form-local-warning"]').exists()).toBe(false)
+
+    vm.form.provider_type = 'local'
+    await nextTick()
+
+    const warning = wrapper.find('[data-testid="envprofile-form-local-warning"]')
+    expect(warning.exists()).toBe(true)
+    // A native <output> carries the implicit status role, so it is announced.
+    expect(warning.element.tagName).toBe('OUTPUT')
+    expect(warning.text()).toContain('Unsandboxed')
+    expect(warning.text()).toContain('full filesystem, network and environment access')
+    expect(warning.text()).toContain('recommended defaults')
+  })
+
+  it('create: selecting the Local (unsandboxed) provider POSTs provider_type local', async () => {
+    postMock.mockResolvedValue(fullProfile({ provider_type: 'local' }))
+    const wrapper = mountForm()
+    await flush()
+
+    const vm = wrapper.vm as unknown as { form: { provider_type: string } }
+    vm.form.provider_type = 'local'
+    await nextTick()
+
+    await wrapper.find('[data-testid="envprofile-form-name"]').setValue('local-eval')
+    await wrapper.find('form').trigger('submit')
+    await flush()
+
+    expect(postMock).toHaveBeenCalledTimes(1)
+    expect(postMock.mock.calls[0][1].provider_type).toBe('local')
+    expect(routerPush).toHaveBeenCalledWith('/environment-profiles')
   })
 
   it('labels the provider select and links its dynamic tier hint via aria-describedby', async () => {

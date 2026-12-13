@@ -38,11 +38,22 @@ const runnerConfigured = computed(() =>
   (props.status?.profiles ?? []).some((p) => p.provider_type === 'runner_docker'),
 )
 
-type StripView = StripState | 'loading' | 'not_enabled' | 'not_available' | 'fetch_failed'
+// FAR-3279: a `local` (unsandboxed) profile can run sandbox_agent nodes on a
+// native install with no Docker engine. When no engine is configured but a
+// local profile exists, the strip distinguishes that ("something can still
+// run") from "no engine, nothing can run".
+const localRunnerAvailable = computed(() =>
+  (props.status?.profiles ?? []).some((p) => p.provider_type === 'local'),
+)
+
+type StripView = StripState | 'loading' | 'not_enabled' | 'not_available' | 'local_available' | 'fetch_failed'
 
 const state = computed<StripView>(() => {
   if (props.errored) return 'fetch_failed'
   if (!props.status) return 'loading'
+  // FAR-3279: no Docker engine but a Local (unsandboxed) profile exists — the
+  // Bundled Runner is unavailable yet agents can still run locally.
+  if (props.status.engine_configured === false && localRunnerAvailable.value) return 'local_available'
   if (!runnerConfigured.value) return 'not_enabled'
   // FAR-2239: no Docker engine endpoint on this deployment is a neutral
   // "not available", not a red failure. A configured-but-failing engine
@@ -59,6 +70,8 @@ const stateLabel = computed(() => {
       return t('views.RunnersStatusStrip.not_enabled')
     case 'not_available':
       return t('views.RunnersStatusStrip.not_available')
+    case 'local_available':
+      return t('views.RunnersStatusStrip.local_available')
     case 'engine_unreachable':
       return t('views.RunnersStatusStrip.engine_unreachable')
     case 'image_not_pulled':
@@ -97,6 +110,7 @@ const STATE_TONE: Record<StripView, { strip: string; dot: string }> = {
   healthy: { strip: 'border-success/40 bg-success/10 text-success-text', dot: 'bg-success' },
   not_enabled: { strip: 'border-border bg-muted/40 text-muted-foreground', dot: 'bg-muted-foreground' },
   not_available: { strip: 'border-border bg-muted/40 text-muted-foreground', dot: 'bg-muted-foreground' },
+  local_available: { strip: 'border-border bg-muted/40 text-muted-foreground', dot: 'bg-muted-foreground' },
   engine_unreachable: { strip: 'border-destructive/40 bg-destructive/10 text-destructive-text', dot: 'bg-destructive' },
   image_not_pulled: { strip: 'border-warning/40 bg-warning/10 text-warning-text', dot: 'bg-warning' },
   stale: { strip: 'border-border bg-muted/40 text-muted-foreground', dot: 'bg-muted-foreground' },
