@@ -1749,10 +1749,36 @@ _NOTIFICATION_COMMANDS = (
 #: them from the inferred repo, which needs a checkout or `--repo` / `GH_REPO`.
 _REPO_PLACEHOLDER = re.compile(r"\{owner\}|\{repo\}")
 
-#: A `||` arm that DISCARDS the notification's exit status: `|| echo ...`,
-#: `|| true`, `|| :`. Matched against the unquoted "code" view of a statement,
-#: so a `--body` that merely mentions `|| echo` cannot trigger it.
-_NOOP_FALLBACK = re.compile(r"\|\|\s*(?:echo\b|true\b|:(?![\w:]))")
+#: A `||` arm that DISCARDS a step's exit status: `|| echo ...`, `|| true`,
+#: `|| /bin/true`, `|| (true)`, `|| exit 0`, `|| :`. Matched against the
+#: unquoted "code" view of a statement, so a `--body` that merely mentions
+#: `|| echo` cannot trigger it. Shared by the notification guard and the brand
+#: gate guard so the two patterns cannot drift (FAR-3202).
+_NOOP_FALLBACK = re.compile(
+    r"\|\|\s*(?:"
+    r"/bin/true\b"
+    r"|\(?\s*true\b"
+    r"|\(?\s*exit\s+0\b"
+    r"|\(?\s*:(?![\w:])"
+    r"|echo\b"
+    r")"
+)
+
+
+def _continue_on_error_enabled(value: object) -> bool:
+    """True when a `continue-on-error` value can make a step or job non-blocking.
+
+    GitHub accepts a boolean or an expression. Python ``True``, the string
+    ``"true"``, and any non-literal expression all *can* evaluate truthy, so a
+    blocking gate must reject them; only an explicit ``false`` / ``None`` (or
+    the string ``"false"``) is safe. Checking ``is True`` alone lets a
+    ``"true"``/expression value slip past the guard (FAR-3202).
+    """
+    if value is None or value is False:
+        return False
+    if isinstance(value, str):
+        return value.strip().lower() not in ("", "false")
+    return True
 
 
 def _shell_statements(run: str) -> list[tuple[str, str]]:
@@ -1878,7 +1904,7 @@ def _notification_violations(name: str, workflow: dict) -> list[_NotificationVio
         steps = [step for step in (job.get("steps") or []) if isinstance(step, dict)]
         has_checkout = any(str(step.get("uses", "")).startswith("actions/checkout@") for step in steps)
         job_env = job.get("env") or {}
-        job_continue_on_error = job.get("continue-on-error") is True
+        job_continue_on_error = _continue_on_error_enabled(job.get("continue-on-error"))
         for step in steps:
             run = step.get("run") or ""
             if not run:
@@ -1913,7 +1939,7 @@ def _notification_violations(name: str, workflow: dict) -> list[_NotificationVio
                             f"{command!r} is wrapped in a no-op fallback {fallback.group(0)!r} — a failed notification becomes a log line instead of failing the step",
                         )
                     )
-            if step_notification and (job_continue_on_error or step.get("continue-on-error") is True):
+            if step_notification and (job_continue_on_error or _continue_on_error_enabled(step.get("continue-on-error"))):
                 violations.append(
                     _NotificationViolation(
                         name,
@@ -3790,10 +3816,10 @@ def test_backend_architecture_suite_runs_on_every_backend_pr() -> None:
 # swallowed exit (`|| true` / `|| exit 0`), or that carries an `if:` that can be
 # false does not stop the regression it exists for (FAR-3202).
 
-#: A `||` arm that DISCARDS a gate's exit status: `|| true`, `|| exit 0`,
-#: `|| :`, `|| echo ...`. Matched against the unquoted statement view, so a
-#: quoted string that merely mentions `|| true` cannot trigger it.
-_GATE_NOOP_FALLBACK = re.compile(r"\|\|\s*(?:true\b|exit\s+0\b|:(?![\w:])|echo\b)")
+#: The `||` no-op matcher is shared with the notification guard
+#: (`_NOOP_FALLBACK`) so the two cannot drift; it also catches `|| /bin/true`
+#: and `|| (true)`. Matched against the unquoted statement view, so a quoted
+#: string that merely mentions `|| true` cannot trigger it.
 
 
 def _brand_scan_step(job: dict) -> dict:
@@ -3817,12 +3843,14 @@ def _brand_scan_violations(job: dict) -> list[str]:
         violations.append(f"  the `backend-lint` job carries an `if:` ({job.get('if')!r}) - a job-level condition stops the brand scan running on some PRs")
     if "needs" in job:
         violations.append("  the `backend-lint` job carries a `needs:` - a skipped dependency would skip the brand scan")
+    if _continue_on_error_enabled(job.get("continue-on-error")):
+        violations.append(f"  the `backend-lint` job is advisory (`continue-on-error: {job.get('continue-on-error')!r}`) - a failing brand scan would no longer fail the job")
 
     step = _brand_scan_step(job)
     if "if" in step:
         violations.append(f"  the brand step carries an `if:` ({step.get('if')!r}) - any condition (including `if: false`) can skip the whole-tree scan on some PR; it must stay unconditional")
-    if step.get("continue-on-error") is True:
-        violations.append("  the brand step is advisory (`continue-on-error: true`) - a failing scan would no longer fail the job")
+    if _continue_on_error_enabled(step.get("continue-on-error")):
+        violations.append(f"  the brand step is advisory (`continue-on-error: {step.get('continue-on-error')!r}`) - a failing scan would no longer fail the job")
     run = str(step.get("run") or "")
     if "uv run --no-build --no-sync" not in run:
         violations.append("  the brand scan does not run against the synced venv via `uv run --no-build --no-sync`")
@@ -3832,7 +3860,7 @@ def _brand_scan_violations(job: dict) -> list[str]:
     if "tests/architecture/" in tokens:
         violations.append("  the brand step runs the whole `tests/architecture/` suite, not the single brand file")
     for _raw, code in _shell_statements(run):
-        fallback = _GATE_NOOP_FALLBACK.search(code)
+        fallback = _NOOP_FALLBACK.search(code)
         if fallback is not None:
             violations.append(f"  the brand step's run command can swallow a failure with a no-op fallback ({fallback.group(0)!r})")
     return violations
@@ -3883,6 +3911,40 @@ def test_brand_guard_accepts_a_clean_blocking_step() -> None:
     """The blocking form passes: unconditional, non-advisory, no swallowed exit."""
     violations = _brand_scan_violations(_synthetic_brand_job())
     assert not violations, "guard must pass on a clean blocking brand step:\n" + "\n".join(violations)
+
+
+def test_brand_guard_flags_job_level_continue_on_error() -> None:
+    """A job-level `continue-on-error: true` also makes a failing brand scan non-blocking."""
+    job = _synthetic_brand_job()
+    job["continue-on-error"] = True
+    violations = _brand_scan_violations(job)
+    assert any("job is advisory" in violation and "continue-on-error" in violation for violation in violations), "guard did not flag a job-level advisory brand job:\n" + "\n".join(violations)
+
+
+def test_brand_guard_flags_string_continue_on_error() -> None:
+    """A string/value `continue-on-error` can evaluate truthy and must not slip past `is True`."""
+    violations = _brand_scan_violations(_synthetic_brand_job({"continue-on-error": "true"}))
+    assert any("advisory" in violation and "continue-on-error" in violation for violation in violations), "guard did not flag a string continue-on-error value:\n" + "\n".join(violations)
+
+
+def test_brand_guard_ignores_explicit_false_continue_on_error() -> None:
+    """An explicit `continue-on-error: false` (job and step) stays a blocking gate."""
+    job = _synthetic_brand_job({"continue-on-error": False})
+    job["continue-on-error"] = False
+    violations = _brand_scan_violations(job)
+    assert not violations, "an explicit `continue-on-error: false` must not be flagged as advisory:\n" + "\n".join(violations)
+
+
+def test_brand_guard_flags_swallowed_exit_via_bin_true() -> None:
+    """A `|| /bin/true` suffix discards the scan's non-zero exit."""
+    violations = _brand_scan_violations(_synthetic_brand_job({"run": _BRAND_STEP_RUN + " || /bin/true"}))
+    assert any("no-op fallback" in violation for violation in violations), "guard did not flag a `|| /bin/true` no-op fallback:\n" + "\n".join(violations)
+
+
+def test_brand_guard_flags_swallowed_exit_via_subshell_true() -> None:
+    """A `|| (true)` suffix discards the scan's non-zero exit."""
+    violations = _brand_scan_violations(_synthetic_brand_job({"run": _BRAND_STEP_RUN + " || (true)"}))
+    assert any("no-op fallback" in violation for violation in violations), "guard did not flag a `|| (true)` no-op fallback:\n" + "\n".join(violations)
 
 
 def test_brand_consistency_runs_on_every_pr_from_the_fast_lint_job() -> None:
