@@ -39,15 +39,19 @@ Exit codes match the CLI:
 * ``3`` - unsigned (the artefact carries no signature)
 * ``4`` - outcome not verified (intact, but its signed outcome is not verified)
 * ``5`` - self-check failed: a supplied comparison did not match, the
-  ``--checksums`` file could not be read, or that file has no entry for this
-  verifier
+  ``--checksums`` file could not be read (or exceeds the read ceiling), or that
+  file has no entry for this verifier
 * ``6`` - self-check reported its facts and compared nothing (neither
   ``--expect-digest`` nor ``--checksums`` was supplied)
+* ``7`` - self-check could not complete: an unexpected error stopped it finishing
+  (for example a broken output pipe or an out-of-memory failure)
 
 ``argparse`` also exits ``2`` for a usage error, which is raised before any
 verification runs. A self-check run never exits ``1`` (that code means a tampered
 pack, which a self-check never inspects), and it exits ``0`` only when a supplied
-comparison matched.
+comparison matched. The self-check dispatch catches any unexpected exception at
+the ``main`` boundary and reports it as ``7``, so it can never escape as a
+traceback (which would surface as ``1``).
 
 Honest boundary: this proves authorship, per-file integrity and re-derivation of
 the embedded chain against the signed summary. It does **not** prove that the
@@ -111,15 +115,31 @@ EXIT_SELF_CHECK_FAILED = 5
 #: pipeline must never read "facts printed" as "verified".
 EXIT_SELF_CHECK_NO_COMPARISON = 6
 
-#: This verifier's own version string. It is independent of the platform package
-#: version because the script never imports ``farna``; it carries its own.
-TOOL_VERSION = "1.0.0"
+#: Exit code for a ``--self-check`` run that could not complete because an
+#: unexpected error stopped it finishing (a broken output pipe, an out-of-memory
+#: failure, and so on). Distinct from the pack-verdict codes 0-4 - in particular
+#: never ``1``, which means a tampered pack - so a boundary failure can never be
+#: misread as a verdict about a pack the self-check never inspects.
+EXIT_SELF_CHECK_INCOMPLETE = 7
+
+#: This verifier's own version string. The script never imports ``farna``, so it
+#: carries the value itself rather than reading it at runtime - but a parity test
+#: (``test_verify_evidence_pack_parity.py``) pins it to the product version in
+#: ``backend/pyproject.toml``, so a product version bump fails that test until this
+#: constant is bumped with it. That is the bump mechanism.
+TOOL_VERSION = "0.4.10"
 
 #: The evidence-pack format this verifier's checks are written against
 #: (``manifest.pack_version``). ``--self-check`` reports it as a fact about this
 #: build, NOT as a set of versions the verifier enforces: nothing compares a
-#: pack's ``pack_version`` against it yet (enforcement is tracked as FAR-3277).
+#: pack's ``pack_version`` against it yet (enforcement is tracked as FAR-3277). A
+#: parity test pins it to ``farna.core.evidence_pack.manifest.EVIDENCE_PACK_VERSION``
+#: so the two can never drift apart silently.
 PACK_FORMAT = "1"
+
+#: Ceiling on the checksum file the self-check will read, so a pathologically
+#: large ``--checksums`` input fails fast as ``5`` rather than exhausting memory.
+_MAX_CHECKSUMS_BYTES = 4 * 1024 * 1024
 
 #: Defensive ceiling on a single bundle file, and the equivalent base64 length.
 _MAX_FILE_BYTES = 512 * 1024 * 1024
@@ -882,34 +902,71 @@ def _has_oversize_file(manifest: Mapping[str, Any], files: Mapping[str, Any]) ->
 # ---------------------------------------------------------------------------
 
 
-def _write_degraded(out: TextIO, text: str) -> None:
-    """Write *text* with every character the stream's codec cannot encode replaced.
+def _reconfigure_stdout_for_self_check(out: TextIO) -> None:
+    """Reconfigure *out* to UTF-8 with a lossless error handler, when it supports it.
 
-    ``errors="replace"`` on ENCODE substitutes ``?`` - a character every codec can
-    represent - unlike decode-side replace, which yields U+FFFD and would fail
-    again on the way out. An encoding failure here must not escape and replace the
-    caller's real output with a traceback, so the ASCII backslash-escaped form is
-    the last resort.
+    The self-check prints the verifier's own absolute path and the by-hand
+    commands that name it. On a stream whose codec cannot represent that path (a
+    cp1252 console, a legacy redirect) the default strict handler would raise
+    :class:`UnicodeEncodeError` mid-print and escape as a traceback. Reconfiguring
+    to UTF-8 makes the path and the commands exact, and ``errors="backslashreplace"``
+    means even an unencodable code point is written as an unambiguous escape rather
+    than silently replaced with ``?`` - so a redirected file is always correct.
+
+    A stream without ``reconfigure`` (an in-memory test double) is left alone; the
+    writer then degrades visibly rather than raising. This is a best-effort step:
+    a stream that refuses reconfiguration keeps its own codec.
     """
+    if not hasattr(out, "reconfigure"):
+        return
     try:
-        encoding = getattr(out, "encoding", None) or "ascii"
-        out.write(text.encode(encoding, errors="replace").decode(encoding, errors="replace"))
+        out.reconfigure(encoding="utf-8", errors="backslashreplace")
+    except (ValueError, OSError, AttributeError):
+        # Already detached, or a wrapper that exposes the method without
+        # supporting it. The writer's last-resort path still prevents a traceback.
+        return
+
+
+#: Printed when the last-resort degrade path had to replace a character, so a
+#: reader is told the display may not match the real path byte-for-byte.
+_LOSSY_NOTICE = "[notice] the display may be lossy: some characters could not be encoded and were replaced\n"
+
+
+def _write_lossy(out: TextIO, text: str) -> None:
+    """Last-resort write for a stream that could not be reconfigured.
+
+    Only reached when a stream without ``reconfigure`` raised
+    :class:`UnicodeEncodeError`. Every character the stream's codec cannot encode
+    is replaced (encode-side ``errors="replace"`` yields ``?``, which every codec
+    can represent), and if anything was replaced a visible notice is printed so the
+    output is never silently corrupted. The fallback encoding is UTF-8 when the
+    stream exposes none. If even the ASCII backslash-escaped form cannot be
+    written, the failure propagates to the ``main`` boundary, which reports it as
+    exit ``7`` rather than a traceback.
+    """
+    encoding = getattr(out, "encoding", None) or "utf-8"
+    try:
+        degraded = text.encode(encoding, errors="replace").decode(encoding, errors="replace")
     except (LookupError, UnicodeError):
-        out.write(text.encode("ascii", errors="backslashreplace").decode("ascii"))
+        degraded = text.encode("ascii", errors="backslashreplace").decode("ascii")
+    out.write(degraded)
+    if degraded != text:
+        out.write(_LOSSY_NOTICE)
 
 
 def _write_out(out: TextIO, text: str) -> None:
     """Write *text* to *out*, degrading unencodable characters instead of raising.
 
     A path (or a BOM) that the output stream's codec cannot represent would
-    otherwise raise :class:`UnicodeEncodeError`, escape ``main`` and exit ``1`` -
-    the tampered-pack code - which is exactly the wrong answer for a verifier
-    that must never raise on hostile input.
+    otherwise raise :class:`UnicodeEncodeError` and, in the self-check, escape
+    ``main`` as a traceback. This is only used by the self-check output; the pack
+    path writes directly, exactly as it always has, so machine-readable output is
+    never altered.
     """
     try:
         out.write(text)
     except UnicodeEncodeError:
-        _write_degraded(out, text)
+        _write_lossy(out, text)
 
 
 def running_file_path() -> Path:
@@ -976,7 +1033,7 @@ def self_check_facts(path: Path, digest: str) -> str:
         "verify_evidence_pack.py self-check",
         "",
         f"tool version:          {TOOL_VERSION}",
-        f"pack format:           {PACK_FORMAT}",
+        f"pack format:           {PACK_FORMAT} (targeted, not enforced)",
         f"file:                  {path}",
         f"sha256:                {digest}",
         "",
@@ -1005,6 +1062,17 @@ def _report_digest_comparison(out: TextIO, digest: str, expected: str) -> int:
 
 def _compare_against_checksums(out: TextIO, path: Path, digest: str, checksums_path: Path) -> int:
     """Compare *digest* against the entry for *path*'s name in *checksums_path*."""
+    try:
+        size = checksums_path.stat().st_size
+    except OSError as exc:
+        _write_out(out, f"could not read the checksum file {checksums_path}: {exc}\n")
+        return EXIT_SELF_CHECK_FAILED
+    if size > _MAX_CHECKSUMS_BYTES:
+        _write_out(
+            out,
+            f"the checksum file {checksums_path} is larger than {_MAX_CHECKSUMS_BYTES} bytes; refusing to read it\n",
+        )
+        return EXIT_SELF_CHECK_FAILED
     try:
         # ``utf-8-sig`` drops a byte-order mark, so a BOM-prefixed SHA256SUMS does
         # not turn the first digest token into "\ufeff<hex>" and fail the match.
@@ -1039,8 +1107,9 @@ def run_self_check(
     the file's integrity. ``0`` is returned only when a supplied comparison
     matched. A bare run compares nothing and returns ``6``, so "facts printed" can
     never be read as "verified". A failed comparison - a mismatch, an unreadable
-    checksum file, or a checksum file with no entry for this file - returns
-    ``5``. This function never returns ``1``.
+    checksum file, an oversized checksum file, or a checksum file with no entry for
+    this file - returns ``5``. This function never returns ``1``; an unexpected
+    error it raises is caught at the ``main`` boundary and reported as ``7``.
     """
     path = running_file_path()
     try:
@@ -1173,8 +1242,9 @@ def _build_parser() -> argparse.ArgumentParser:
             "embedded verification key matches the supplied key. "
             "Exit codes: 0 verified, 1 tampered, 2 unchecked (also a usage "
             "error), 3 unsigned, 4 outcome not verified, 5 self-check failed (a "
-            "mismatch, an unreadable checksum file, or no entry for this file), "
-            "6 self-check reported facts and compared nothing. "
+            "mismatch, an unreadable or oversized checksum file, or no entry for "
+            "this file), 6 self-check reported facts and compared nothing, 7 "
+            "self-check could not complete. "
             "Requires only Python 3.12 or newer and the 'cryptography' package. "
             "Honest boundary: this proves authorship, per-file integrity and "
             "re-derivation of the embedded chain against the signed summary; it "
@@ -1226,7 +1296,7 @@ def _build_parser() -> argparse.ArgumentParser:
         dest="self_check",
         action="store_true",
         help=(
-            "Report this verifier's own version, the pack format this build is written against, file path and SHA-256, plus the by-hand command to reproduce the digest. Prints facts and instructions only; it never claims its own integrity is good. Without --expect-digest or --checksums it compares nothing and exits 6. Mutually exclusive with a pack."
+            "Report this verifier's own version, the pack format this build is written against, file path and SHA-256, plus the by-hand command to reproduce the digest. Prints facts and instructions only; it never claims its own integrity is good. Without --expect-digest or --checksums it compares nothing and exits 6. Exits 7 if it could not complete. Mutually exclusive with a pack."
         ),
     )
     comparison = parser.add_mutually_exclusive_group()
@@ -1246,7 +1316,7 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="PATH",
         help=(
-            "With --self-check: compare this file's SHA-256 against a checksum file (SHA256SUMS), exiting 0 only on a match and 5 if the file cannot be read, carries no entry for this file, or lists a different digest. The file must be obtained independently of the artefact (the signed release manifest or SHA256SUMS); a checksum file that travelled with the artefact proves nothing."
+            "With --self-check: compare this file's SHA-256 against a checksum file (SHA256SUMS), exiting 0 only on a match and 5 if the file cannot be read, is larger than 4 MiB, carries no entry for this file, or lists a different digest. The file must be obtained independently of the artefact (the signed release manifest or SHA256SUMS); a checksum file that travelled with the artefact proves nothing."
         ),
     )
     return parser
@@ -1298,10 +1368,33 @@ def _verify_pack_and_print(args: argparse.Namespace) -> int:
             result = verify_evidence_pack(document, public_key_pem=public_key_pem)
 
     if args.as_json:
-        _write_out(sys.stdout, json.dumps(result.to_dict(), indent=2, sort_keys=True) + "\n")
+        sys.stdout.write(json.dumps(result.to_dict(), indent=2, sort_keys=True) + "\n")
     else:
-        _write_out(sys.stdout, format_result(result) + "\n")
+        sys.stdout.write(format_result(result) + "\n")
     return exit_code_for_result(result)
+
+
+def _try_write_out(stream: TextIO, text: str) -> bool:
+    """Write *text* to *stream*, returning whether it succeeded (never raising)."""
+    try:
+        _write_out(stream, text)
+    except Exception:
+        return False
+    return True
+
+
+def _report_self_check_failure(exc: BaseException) -> None:
+    """Report why the self-check could not complete, without letting the report raise.
+
+    The reason is printed through the safe writer so a boundary failure is never
+    silent. If that write fails (the same broken pipe that stopped the
+    self-check), the report falls back to ``stderr``; if both fail, the caller still
+    returns exit ``7`` rather than a traceback.
+    """
+    message = f"self-check could not complete: {type(exc).__name__}: {exc}\n"
+    if _try_write_out(sys.stdout, message):
+        return
+    _try_write_out(sys.stderr, message)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1309,7 +1402,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     if args.self_check:
-        return _run_self_check_mode(parser, args)
+        _reconfigure_stdout_for_self_check(sys.stdout)
+        try:
+            return _run_self_check_mode(parser, args)
+        except Exception as exc:
+            # ``SystemExit`` (a usage error from ``parser.error``) is a BaseException
+            # and is deliberately not caught, so usage errors keep exiting 2. Any
+            # other unexpected error is reported as exit 7 - never a traceback, and
+            # never the tampered-pack code 1.
+            _report_self_check_failure(exc)
+            return EXIT_SELF_CHECK_INCOMPLETE
     return _run_pack_mode(parser, args)
 
 

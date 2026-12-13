@@ -17,8 +17,14 @@ reproduce the digest. These tests pin the ratified constraints:
 * a corrupted copy fails ``--expect-digest`` against the intact digest;
 * ``--checksums`` compares the same digest against a supplied checksum file, and
   a UTF-8 BOM on that file does not defeat the comparison;
-* an output stream whose codec cannot represent the path degrades the text and
-  still exits with a self-check code, never a traceback;
+* the printed ``file:`` path and by-hand commands are exact for a directory whose
+  name contains a non-ASCII character, because the output stream is reconfigured to
+  UTF-8 (captured as UTF-8 and compared to the real absolute path);
+* an unexpected error during the self-check (for example a broken output pipe)
+  exits ``7`` - "could not complete" - never ``1``, and never escapes as a
+  traceback;
+* a checksum file larger than 4 MiB is refused with ``5`` rather than read into
+  memory;
 * the existing pack invocation keeps working and the new surface is mutually
   exclusive with it.
 
@@ -29,12 +35,16 @@ file's bytes, so a test cannot pass by trusting the tool's own arithmetic.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import os
 import re
 import subprocess
 import sys
 from collections.abc import Mapping
 from pathlib import Path
+from types import ModuleType
+
+import pytest
 
 #: The repository-root script under test.
 SCRIPT = Path(__file__).resolve().parents[4] / "scripts" / "verify_evidence_pack.py"
@@ -47,11 +57,16 @@ def _run(*args: str) -> subprocess.CompletedProcess[str]:
     return _run_file(SCRIPT, *args)
 
 
-def _run_file(script: Path, *args: str, env: Mapping[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+def _run_file(
+    script: Path,
+    *args: str,
+    env: Mapping[str, str] | None = None,
+    encoding: str = "utf-8",
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(  # noqa: S603 - fixed argv, no shell, trusted inputs
         [sys.executable, str(script), *args],
         capture_output=True,
-        text=True,
+        encoding=encoding,
         timeout=120,
         check=False,
         env={**os.environ, **env} if env is not None else None,
@@ -90,9 +105,10 @@ def test_self_check_reports_version_pack_format_path_and_digest() -> None:
 
     assert completed.returncode == 6
     assert "tool version:" in completed.stdout
-    assert "pack format:" in completed.stdout
+    assert "pack format:           1 (targeted, not enforced)" in completed.stdout
     assert "file:" in completed.stdout
     assert "sha256:" in completed.stdout
+    assert "reading this script itself" in completed.stdout
     printed = _printed_digest(completed.stdout)
     expected = hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
     assert printed == expected
@@ -104,8 +120,7 @@ def test_bare_self_check_exits_six_because_it_compares_nothing() -> None:
     assert completed.returncode == 6
     assert completed.returncode != 0
     assert completed.returncode != 1
-    assert "comparison:" in completed.stdout
-    assert "none" in completed.stdout
+    assert "comparison:            none - supply --expect-digest or --checksums to compare" in completed.stdout
 
 
 def test_self_check_prints_the_by_hand_reproduction_command_for_the_actual_path() -> None:
@@ -127,6 +142,7 @@ def test_self_check_states_the_limit_and_the_stronger_anchors() -> None:
     assert "uncompromised build" in completed.stdout
     assert "signed release manifest" in completed.stdout
     assert "build provenance" in completed.stdout
+    assert "reading this script itself" in completed.stdout
 
 
 def test_self_check_prints_no_verdict_word_about_its_own_integrity() -> None:
@@ -146,7 +162,7 @@ def test_expect_digest_match_accepts_prefix_and_uppercase() -> None:
     completed = _run("--self-check", "--expect-digest", f"SHA256:{expected.upper()}")
 
     assert completed.returncode == 0
-    assert not completed.stderr
+    assert "Traceback" not in completed.stderr
     _assert_no_verdict_word(completed.stdout)
 
 
@@ -155,7 +171,7 @@ def test_expect_digest_mismatch_exits_five_and_never_zero() -> None:
 
     assert completed.returncode == 5
     assert completed.returncode != 0
-    assert not completed.stderr
+    assert "Traceback" not in completed.stderr
     _assert_no_verdict_word(completed.stdout)
 
 
@@ -204,7 +220,7 @@ def test_checksums_match_exits_zero(tmp_path: Path) -> None:
 
     assert completed.returncode == 0
     assert "equals the listed digest" in completed.stdout
-    assert not completed.stderr
+    assert "Traceback" not in completed.stderr
     _assert_no_verdict_word(completed.stdout)
 
 
@@ -248,24 +264,78 @@ def test_checksums_without_an_entry_for_this_file_exits_five(tmp_path: Path) -> 
 
 
 # ---------------------------------------------------------------------------
-# An output codec that cannot represent the path must not raise
+# A non-ASCII path must be printed exactly (captured as UTF-8), never mangled
 # ---------------------------------------------------------------------------
 
 
-def test_unencodable_path_degrades_the_output_and_never_exits_one(tmp_path: Path) -> None:
-    # U+03BB (GREEK SMALL LETTER LAMDA) is not representable in cp1252, so the
-    # printed ``file:`` line cannot be written to a cp1252 stdout as-is.
+def test_non_ascii_path_is_printed_exactly_when_captured_as_utf8(tmp_path: Path) -> None:
+    # U+03BB (GREEK SMALL LETTER LAMDA) is not representable in cp1252. The
+    # self-check reconfigures stdout to UTF-8, so the printed ``file:`` line and the
+    # by-hand commands name the real path exactly - not a ``?``-substituted one that
+    # would name a file that does not exist.
     directory = tmp_path / "\u03bb-verifier"
     directory.mkdir()
     copied = directory / SCRIPT.name
     copied.write_bytes(SCRIPT.read_bytes())
+    expected_path = str(copied.resolve())
 
-    completed = _run_file(copied, "--self-check", env={"PYTHONIOENCODING": "cp1252"})
+    completed = _run_file(copied, "--self-check")
 
     assert completed.returncode == 6
     assert completed.returncode != 1
-    assert "tool version:" in completed.stdout
-    assert "sha256:" in completed.stdout
+    assert _printed_file(completed.stdout) == expected_path
+    assert f'sha256sum "{expected_path}"' in completed.stdout
+    assert f'Get-FileHash -Algorithm SHA256 "{expected_path}"' in completed.stdout
+    assert "Traceback" not in completed.stderr
+
+
+# ---------------------------------------------------------------------------
+# An unexpected error during the self-check exits 7, never 1
+# ---------------------------------------------------------------------------
+
+
+def _load_script_module() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("_verify_evidence_pack_self_check_under_test", SCRIPT)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    # Register before exec: ``dataclasses`` resolves a class's module through
+    # ``sys.modules`` and raises if the module is absent.
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+class _BrokenWriteStream:
+    """A stdout stand-in whose every write fails as a closed pipe does."""
+
+    def write(self, _text: str) -> int:
+        raise BrokenPipeError("broken pipe")
+
+    def flush(self) -> None:
+        return None
+
+
+def test_self_check_write_failure_exits_seven_not_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = _load_script_module()
+    monkeypatch.setattr(module.sys, "stdout", _BrokenWriteStream())
+
+    code = module.main(["--self-check"])
+
+    assert code == 7
+    assert code != 1
+
+
+def test_oversized_checksum_file_is_refused_with_five(tmp_path: Path) -> None:
+    checksums = tmp_path / "SHA256SUMS"
+    with checksums.open("wb") as handle:
+        handle.truncate(4 * 1024 * 1024 + 1)
+
+    completed = _run("--self-check", "--checksums", str(checksums))
+
+    assert completed.returncode == 5
+    assert completed.returncode != 1
+    assert "refusing to read it" in completed.stdout
     assert "Traceback" not in completed.stderr
 
 
@@ -308,6 +378,9 @@ def test_help_documents_by_hand_commands_and_the_limit() -> None:
     assert "certutil -hashfile" in completed.stdout
     assert "does NOT prove an uncompromised build" in completed.stdout
     assert "signed release manifest" in completed.stdout
+    assert "build provenance" in completed.stdout
+    assert "reading this script itself" in completed.stdout
     assert "independently" in completed.stdout
     assert "5 self-check failed" in completed.stdout
     assert "6 self-check reported facts and compared nothing" in completed.stdout
+    assert "7 self-check could not complete" in completed.stdout

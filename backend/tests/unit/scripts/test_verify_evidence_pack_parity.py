@@ -34,11 +34,13 @@ from __future__ import annotations
 
 import ast
 import base64
+import importlib.util
 import json
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -475,3 +477,42 @@ def test_standalone_verifier_has_no_dynamic_imports_or_exec() -> None:
             dynamic_calls.append(name)
 
     assert not dynamic_calls, f"dynamic import/exec calls: {dynamic_calls}"
+
+
+# ---------------------------------------------------------------------------
+# Constants pinned to their single source of truth
+#
+# ``PACK_FORMAT`` duplicates ``EVIDENCE_PACK_VERSION`` and ``TOOL_VERSION`` is a
+# hand-maintained copy of the product version. Neither has a runtime link (the
+# script must not import ``farna``), so these tests are the link: each fails the
+# moment its constant drifts from the value it mirrors.
+# ---------------------------------------------------------------------------
+
+
+def _load_script_module() -> ModuleType:
+    """Import the standalone script as a module so its constants can be read."""
+    spec = importlib.util.spec_from_file_location("_verify_evidence_pack_parity_under_test", SCRIPT)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_pack_format_matches_the_platform_evidence_pack_version() -> None:
+    from farna.core.evidence_pack.manifest import EVIDENCE_PACK_VERSION
+
+    module = _load_script_module()
+
+    assert module.PACK_FORMAT == EVIDENCE_PACK_VERSION
+
+
+def test_tool_version_matches_the_product_version() -> None:
+    pyproject = Path(__file__).resolve().parents[3] / "pyproject.toml"
+    product_version = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
+
+    module = _load_script_module()
+    tool_version = module.TOOL_VERSION
+
+    assert tool_version == product_version
