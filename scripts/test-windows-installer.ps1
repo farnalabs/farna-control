@@ -451,10 +451,11 @@ try {
     # its extension modules cannot load: cryptography's abi3 _rust.pyd needs
     # python3.dll and VCRUNTIME140.dll beside the interpreter it runs under, not
     # only in runtime\python (FAR-3167). When a real staged bundle is present,
-    # execute it: import cryptography.fernet through runtime\bin\python3.exe and
-    # run the launcher's --help. This runs on the windows-artifacts runner, where
-    # the real bundle exists; the installer-only job has no staged runtime and
-    # says so loudly rather than reporting a silent pass.
+    # execute it: import cryptography.fernet and the optional Docker client
+    # (aiodocker, FAR-3047) through runtime\bin\python3.exe and run the
+    # launcher's --help. This runs on the windows-artifacts runner, where the
+    # real bundle exists; the installer-only job has no staged runtime and says
+    # so loudly rather than reporting a silent pass.
     $stagedRuntimeDir = $StagedBundle
     if (-not $stagedRuntimeDir) {
         $autoStagedBundle = [System.IO.Path]::Combine($repoRoot, 'windows-artifacts-staging')
@@ -478,11 +479,12 @@ try {
             Test-WindowsFirstRunSetupRoute -StagePath $stagedRuntimeDir | Out-Null
         }
         $proofsRun += 'staged runtime import'
+        $proofsRun += 'staged runtime Docker client import (aiodocker)'
         $proofsRun += 'staged first-run setup route'
-        Write-Output "PASS: the staged runtime imports cryptography.fernet and the launcher --help exits 0."
+        Write-Output "PASS: the staged runtime imports cryptography.fernet and aiodocker, and the launcher --help exits 0."
         Write-Output "PASS: the staged runtime advertises the first-run setup screen (requires_setup=true, setup_allowed=true)."
     } else {
-        Write-Warning "No staged bundle on this host (pass -StagedBundle or run where windows-artifacts-staging exists): the staged-runtime import and the first-run setup route were NOT verified here. The windows-artifacts CI job proves both against the real bundle."
+        Write-Warning "No staged bundle on this host (pass -StagedBundle or run where windows-artifacts-staging exists): the staged-runtime imports (cryptography.fernet, aiodocker), the launcher --help and the first-run setup route were NOT verified here. The windows-artifacts CI job proves all of them against the real bundle."
     }
 
     # --- Proof 2: Redact() compiles and actually removes credentials ---------
