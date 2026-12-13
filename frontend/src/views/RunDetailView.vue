@@ -319,10 +319,9 @@
         <span v-if="rerunConfirming" role="alert" class="ml-3 text-xs text-warning-text">{{ $t('views.RunDetailView.rerun_confirm_warning') }}</span>
         <span v-if="rerunError" role="alert" class="ml-3 text-xs text-destructive">{{ rerunError }}</span>
       </div>
-
+      <RunEvidencePackExport />
       <!-- Analyze with the Assistant: root-cause analysis handoff for failed runs (FAR-1235) -->
       <AnalyzeRunButton v-if="analyzeRunInfo && isAnalyzableFailure(analyzeRunInfo.status)" :run="analyzeRunInfo" />
-
       <!-- Trace ID -->
       <div v-if="run.trace_id" class="flex items-center gap-2">
         <span class="text-xs text-muted-foreground">{{ $t('views.RunDetailView.otel_trace_id') }}</span>
@@ -1082,6 +1081,7 @@ import FormDialog from '../components/shared/FormDialog.vue'
 import HitlReviewCard from '../components/hitl/HitlReviewCard.vue'
 import KnownFixesPanel from '../components/shared/KnownFixesPanel.vue'
 import AnalyzeRunButton from '../components/runs/AnalyzeRunButton.vue'
+import RunEvidencePackExport from '../components/runs/RunEvidencePackExport.vue'
 import RunPipelineVersionLink from '../components/runs/RunPipelineVersionLink.vue'
 import RunTraceLink from '../components/runs/RunTraceLink.vue'
 import RunAttemptHistory from '../components/runs/RunAttemptHistory.vue'

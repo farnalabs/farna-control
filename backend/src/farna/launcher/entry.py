@@ -90,6 +90,13 @@ BUNDLED_BIN_DIR_ENV = "FARNA_CONTROL_BUNDLED_BIN_DIR"
 # Every bundled binary the launcher resolves out of *bin_dir* at boot. The boot
 # gate, the macOS bundle build and the doctor probe share this tuple so the
 # layout, the verification and the diagnostics cannot drift apart.
+# The Windows bundle stages all five into ``<bundle>\\bin`` - the single bin
+# directory its compiled launcher exports - and the PostgreSQL support trees they
+# need into ``<bundle>\\share`` and ``<bundle>\\lib``, because PostgreSQL derives
+# share/lib by trimming its OWN executable's bin directory. A bin-only payload
+# therefore resolves here and still fails at initdb. The build-time gate that
+# asserts the staged Windows tree against this tuple is
+# scripts/windows/check_windows_bundle_payload.py.
 REQUIRED_BUNDLED_BINARIES: tuple[str, ...] = ("initdb", "postgres", "pg_isready", "redis-server", "redis-cli")
 POSTGRES_HOST = "127.0.0.1"
 # THE single definition of the app database name (FAR-2561). This module CREATES
@@ -218,10 +225,6 @@ class _RunState:
     monitor_stopper: Callable[[], None] | None = None
 
     def install_signal_handlers(self) -> None:
-        if sys.platform == "win32":
-            # Deferred P3: CTRL_BREAK_EVENT handling for the Windows seam.
-            return
-
         def _handle(_signum: int, _frame: object) -> None:
             self.signal_count += 1
             self.shutdown_requested.set()
@@ -233,6 +236,18 @@ class _RunState:
             self.stop_monitor()
 
         signal.signal(signal.SIGINT, _handle)
+        if sys.platform == "win32":
+            # The C launcher forwards Ctrl-C / Ctrl-Break to this process's
+            # group as a CTRL_BREAK_EVENT, which Python delivers as SIGBREAK.
+            # Without a handler the event falls through to the default
+            # terminator, which kills the process instead of letting the serve
+            # loop drain; wiring SIGBREAK (and SIGINT for a direct console
+            # Ctrl-C) to the same ordered-teardown handler is what makes a
+            # Windows stop exit 0 with every child reaped.
+            sigbreak = getattr(signal, "SIGBREAK", None)
+            if sigbreak is not None:
+                signal.signal(sigbreak, _handle)
+            return
         signal.signal(signal.SIGTERM, _handle)
 
     def stop_monitor(self) -> None:

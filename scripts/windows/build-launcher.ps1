@@ -9,6 +9,15 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+# The canonical Redis-compatible executables the bundled payload must expose.
+# farna.launcher.entry.REQUIRED_BUNDLED_BINARIES resolves ``redis-server`` and
+# ``redis-cli`` out of the bundle's single bin directory, and the pinned Valkey
+# release ships them as valkey-*.exe, so staging renames them. This literal is
+# the producer side; scripts/windows/check_windows_bundle_payload.py is the
+# build-time gate that reads the resolver's own tuple back off the staged tree,
+# so the two cannot drift apart silently.
+$script:BundledRedisExecutables = @('redis-server.exe', 'redis-cli.exe')
+
 function Copy-DirectoryContents {
     [CmdletBinding()]
     param(
@@ -34,6 +43,94 @@ function Copy-DirectoryContents {
     Get-ChildItem -LiteralPath $sourcePath -Force | Copy-Item -Destination $destinationPath -Recurse -Force
 }
 
+function Import-PostgresPayload {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$PostgresSource,
+        [Parameter(Mandatory)] [string]$StagePath
+    )
+
+    # FAR-2556: stage the bundled PostgreSQL runtime payload. The launcher
+    # resolves every bundled executable from ONE directory (<bundle>\bin, which the
+    # compiled launcher exports), and PostgreSQL finds share\ and lib\ by trimming
+    # its own bin directory - so a payload staged as <bundle>\pg\bin passes a
+    # file-existence checklist and still dies on the operator's first boot
+    # (initdb cannot read share\postgres.bki). A PostgreSQL install prefix is
+    # exactly bin + share + lib, so the three substrees land side by side at the
+    # bundle root: initdb at <bundle>\bin\initdb.exe then reads
+    # <bundle>\share\postgres.bki and the server loads <bundle>\lib\*.dll.
+    foreach ($subtree in @('bin', 'share', 'lib')) {
+        $sourceSubtree = Join-Path $PostgresSource $subtree
+        if (-not (Test-Path -LiteralPath $sourceSubtree -PathType Container)) {
+            throw "PostgreSQL payload source is incomplete: $sourceSubtree is missing (a bundlable PostgreSQL tree is an install prefix with bin, share and lib)"
+        }
+        Copy-DirectoryContents -Source $sourceSubtree -Destination (Join-Path $StagePath $subtree)
+    }
+    foreach ($subtree in @('share', 'lib')) {
+        $stagedSubtree = Join-Path $StagePath $subtree
+        if (-not (Test-Path -LiteralPath $stagedSubtree -PathType Container)) { throw "Bundle staging output missing: $stagedSubtree" }
+        if (@(Get-ChildItem -LiteralPath $stagedSubtree -Force).Count -eq 0) { throw "Bundle staging output is empty: $stagedSubtree" }
+    }
+}
+
+function Import-RedisPayload {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$RedisSource,
+        [hashtable]$RedisBinaryMap,
+        [Parameter(Mandatory)] [string]$StagePath
+    )
+
+    if (-not $RedisBinaryMap) { throw 'Redis payload staging requires -RedisBinaryMap (canonical name -> source filename); without it the launcher cannot resolve redis-server/redis-cli' }
+    # Copy the WHOLE payload, not only the two entry points: a Windows build
+    # may ship adjacent runtime DLLs, and an executable whose dependent DLLs
+    # were left behind fails on the operator's host rather than here.
+    Copy-DirectoryContents -Source $RedisSource -Destination (Join-Path $StagePath 'bin')
+    $stagedBin = Join-Path $StagePath 'bin'
+    foreach ($canonicalName in $script:BundledRedisExecutables) {
+        $sourceName = $RedisBinaryMap[$canonicalName]
+        if (-not $sourceName) { throw "Redis binary map has no entry for $canonicalName" }
+        $sourcePath = Join-Path $stagedBin $sourceName
+        if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) { throw "Redis payload source missing: $sourcePath (expected the file named by -RedisBinaryMap['$canonicalName'] under $RedisSource)" }
+        if ($sourceName -ne $canonicalName) { Move-Item -LiteralPath $sourcePath -Destination (Join-Path $stagedBin $canonicalName) -Force }
+        if (-not (Test-Path -LiteralPath (Join-Path $stagedBin $canonicalName) -PathType Leaf)) { throw "Bundle staging output missing: $(Join-Path $stagedBin $canonicalName)" }
+    }
+}
+
+function Copy-RuntimeDlls {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$PythonRoot,
+        [Parameter(Mandatory)] [string]$RuntimeBin
+    )
+
+    # FAR-3167: CPython loads an extension module (.pyd) with
+    # LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, so a
+    # .pyd's dependent DLLs resolve from the APPLICATION directory (the directory
+    # of the running interpreter) and the .pyd's own directory - never from
+    # PYTHONHOME or PATH. The launcher runs runtime\bin\python3.exe, so
+    # runtime\bin is the application directory. PBS ships python3.dll and the
+    # MSVC CRT (vcruntime140*.dll) at the Python root; an abi3 extension such as
+    # cryptography's _rust.pyd imports python3.dll, and other MSVC-built .pyds
+    # import VCRUNTIME140.dll. Previously only python312.dll was copied beside
+    # the interpreter, so those two were unreachable and the staged launcher
+    # failed with "DLL load failed while importing _rust". Mirror every
+    # root-level runtime DLL beside the interpreter (the Python root is
+    # validated above, so this cannot silently copy nothing).
+    foreach ($runtimeDll in @(Get-ChildItem -LiteralPath $PythonRoot -File -Filter '*.dll')) {
+        Copy-Item -LiteralPath $runtimeDll.FullName -Destination $RuntimeBin -Force
+    }
+    # Assert the mirroring itself: every root-level DLL the Python tree ships
+    # must now sit beside the interpreter. The real pinned PBS tree carries
+    # python3.dll and vcruntime140*.dll, so this fails loudly if a future layout
+    # stops them being copied; the staged-runtime import (Test-WindowsStagedRuntime)
+    # is the end-to-end proof that they are reachable.
+    foreach ($rootDll in @(Get-ChildItem -LiteralPath $PythonRoot -File -Filter '*.dll')) {
+        $mirrored = Join-Path $RuntimeBin $rootDll.Name
+        if (-not (Test-Path -LiteralPath $mirrored -PathType Leaf)) { throw "Bundle staging output missing mirrored runtime DLL: $mirrored" }
+    }
+}
+
 function Invoke-WindowsBundleStaging {
     [CmdletBinding()]
     param(
@@ -43,8 +140,26 @@ function Invoke-WindowsBundleStaging {
         [Parameter(Mandatory)] [string]$SitePackagesSource,
         [Parameter(Mandatory)] [string]$FrontendDistSource,
         [Parameter(Mandatory)] [string]$LauncherPath,
-        # Release version recorded in modulo-runtime.json; omitted when unknown.
+        # Release version recorded in the runtime marker; omitted when unknown.
         [string]$Version,
+        # FAR-2556: the bundled PostgreSQL runtime payload. The value is a
+        # directory shaped like a PostgreSQL install prefix - bin, share and lib -
+        # which is both the extracted official archive root (pgsql\) and an
+        # already-staged bundle root (windows-installer.yml re-stages a payload
+        # with exactly this shape). Omitted only for fixtures that do not need a
+        # database; the bundled-artifact workflow always supplies it, and
+        # scripts/windows/check_windows_bundle_payload.py fails the build when the
+        # produced tree cannot satisfy the launcher.
+        [string]$PostgresSource,
+        # FAR-2556: the bundled Redis (Valkey) payload directory. Its contents
+        # are merged into <bundle>\bin and the two entry points are renamed to the
+        # canonical names the launcher resolves, using -RedisBinaryMap.
+        [string]$RedisSource,
+        # Canonical bundle name -> filename in -RedisSource, e.g.
+        # @{ 'redis-server.exe' = 'valkey-server.exe' }. The canonical names are
+        # fixed by $script:BundledRedisExecutables; only the source names are
+        # caller-supplied (they come from the pinned release).
+        [hashtable]$RedisBinaryMap,
         [switch]$PreserveExisting
     )
 
@@ -70,35 +185,29 @@ function Invoke-WindowsBundleStaging {
     Copy-DirectoryContents -Source $BackendSource -Destination (Join-Path $StagePath 'backend/src')
     Copy-DirectoryContents -Source $SitePackagesSource -Destination (Join-Path $StagePath 'runtime/python/Lib/site-packages')
     Copy-DirectoryContents -Source $FrontendDistSource -Destination (Join-Path $StagePath 'frontend-dist')
+    # FAR-2556: stage the bundled PostgreSQL + Redis runtime payload. The launcher
+    # resolves every bundled executable from ONE directory (<bundle>\bin, which the
+    # compiled launcher exports), and PostgreSQL finds share\ and lib\ by trimming
+    # its own bin directory - so a payload staged as <bundle>\pg\bin passes a
+    # file-existence checklist and still dies on the operator's first boot
+    # (initdb cannot read share\postgres.bki). A PostgreSQL install prefix is
+    # exactly bin + share + lib, so the three substrees land side by side at the
+    # bundle root: initdb at <bundle>\bin\initdb.exe then reads
+    # <bundle>\share\postgres.bki and the server loads <bundle>\lib\*.dll.
+    # Payload staging happens BEFORE the launcher copy so the launcher in bin\ is always
+    # the launcher this invocation was given (a re-staged payload carries its own
+    # copy of the launcher in bin\).
+    if ($PostgresSource) {
+        Import-PostgresPayload -PostgresSource $PostgresSource -StagePath $StagePath
+    }
+    if ($RedisSource) {
+        Import-RedisPayload -RedisSource $RedisSource -RedisBinaryMap $RedisBinaryMap -StagePath $StagePath
+    }
     Copy-Item -LiteralPath $LauncherPath -Destination (Join-Path $StagePath 'bin/modulo.exe') -Force
     # The launcher invokes runtime\bin\python3.exe; provide both interpreter entry points.
     $runtimeBin = Join-Path $StagePath 'runtime/bin'
     Copy-Item -LiteralPath (Join-Path $StagePath 'runtime/python/python.exe') -Destination (Join-Path $runtimeBin 'python3.exe') -Force
-    # FAR-3167: CPython loads an extension module (.pyd) with
-    # LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, so a
-    # .pyd's dependent DLLs resolve from the APPLICATION directory (the directory
-    # of the running interpreter) and the .pyd's own directory - never from
-    # PYTHONHOME or PATH. The launcher runs runtime\bin\python3.exe, so
-    # runtime\bin is the application directory. PBS ships python3.dll and the
-    # MSVC CRT (vcruntime140*.dll) at the Python root; an abi3 extension such as
-    # cryptography's _rust.pyd imports python3.dll, and other MSVC-built .pyds
-    # import VCRUNTIME140.dll. Previously only python312.dll was copied beside
-    # the interpreter, so those two were unreachable and the staged launcher
-    # failed with "DLL load failed while importing _rust". Mirror every
-    # root-level runtime DLL beside the interpreter (the Python root is
-    # validated above, so this cannot silently copy nothing).
-    foreach ($runtimeDll in @(Get-ChildItem -LiteralPath $PythonRoot -File -Filter '*.dll')) {
-        Copy-Item -LiteralPath $runtimeDll.FullName -Destination $runtimeBin -Force
-    }
-    # Assert the mirroring itself: every root-level DLL the Python tree ships
-    # must now sit beside the interpreter. The real pinned PBS tree carries
-    # python3.dll and vcruntime140*.dll, so this fails loudly if a future layout
-    # stops them being copied; the staged-runtime import (Test-WindowsStagedRuntime)
-    # is the end-to-end proof that they are reachable.
-    foreach ($rootDll in @(Get-ChildItem -LiteralPath $PythonRoot -File -Filter '*.dll')) {
-        $mirrored = Join-Path $runtimeBin $rootDll.Name
-        if (-not (Test-Path -LiteralPath $mirrored -PathType Leaf)) { throw "Bundle staging output missing mirrored runtime DLL: $mirrored" }
-    }
+    Copy-RuntimeDlls -PythonRoot $PythonRoot -RuntimeBin $runtimeBin
     foreach ($required in @(
         (Join-Path $StagePath 'runtime/python/python.exe'),
         (Join-Path $StagePath 'runtime/python/python312.dll'),
@@ -112,7 +221,7 @@ function Invoke-WindowsBundleStaging {
     )) {
         if (-not (Test-Path -LiteralPath $required)) { throw "Bundle staging output missing: $required" }
     }
-    # deploy/windows/modulo.iss requires this marker at the bundle root and
+    # the installer requires this marker at the bundle root and
     # nothing else writes it. "contract" is the field scripts/test-windows-installer.ps1
     # pins; the .iss only checks that the file exists.
     $marker = [ordered]@{ contract = 'native-windows-v1'; arch = 'amd64' }
@@ -139,13 +248,15 @@ function Test-WindowsStagedRuntime {
     $ErrorActionPreference = 'Stop'
     $pythonExe = Join-Path $StagePath 'runtime/bin/python3.exe'
     $pythonHome = Join-Path $StagePath 'runtime/python'
-    # Discover the shipped launcher by extension rather than naming it, so this
-    # assertion tracks the artefact and does not hard-code a product string.
-    $launchers = @(Get-ChildItem -LiteralPath (Join-Path $StagePath 'bin') -File -Filter '*.exe')
-    if ($launchers.Count -ne 1) {
-        throw "Staged bin directory must hold exactly one launcher executable, found $($launchers.Count)."
+    # The staged launcher is the executable at the contract path the installer
+    # requires (the installer's BUNDLE_DIR\bin\ launcher contract) and that
+    # Invoke-WindowsBundleStaging writes. Do NOT discover it as "the only .exe in
+    # bin": since FAR-2556 bin\ also holds the bundled PostgreSQL and Redis
+    # executables, which is exactly the layout farna.launcher.entry resolves.
+    $launcher = Join-Path $StagePath 'bin/modulo.exe'
+    if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
+        throw "Staged bundle is missing the launcher at bin/modulo.exe"
     }
-    $launcher = $launchers[0].FullName
     foreach ($required in @($pythonExe, $launcher, (Join-Path $StagePath 'runtime/bin/python3.dll'))) {
         if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw "Staged runtime missing required file: $required" }
     }

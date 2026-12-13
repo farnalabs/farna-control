@@ -410,3 +410,14 @@ The deprecated `Release: Legacy Entry Point (Deprecated)` workflow still accepts
 The version is a plain `X.Y.Z`. A pre-release suffix (`-rc1`) lives in the git tag only and is never written into any file. See [upgrade-process.md](upgrade-process.md) for the version source of truth (`backend/pyproject.toml`) and how to bump it.
 
 **Legacy tags already on origin:** 42 `v*` tags predate this process (`v0.1.1`-`v0.1.41` and `v0.2.0`, committed June-August 2026, all predating `publish-images.yml`). The promote invariant that refuses to create a GA tag which already exists means none of those version numbers can be released through this process.
+
+## Breaking-change checklist
+
+Any change to the HTTP API follows the policy in [api-versioning.md](api-versioning.md). Before a change lands, work through this checklist:
+
+1. **Classify the change.** Decide whether it is a MAJOR (breaking), MINOR (additive) or PATCH (fix) change, using the definitions in [api-versioning.md](api-versioning.md).
+2. **If the change is breaking, announce the deprecation.** Name the replacement and the last compatible version in the release that announces it, at least one MINOR release and 90 days before the sunset. Register the deprecated path with `DeprecationHeaderMiddleware.deprecate(...)` in `backend/src/farna/api/main.py` so its responses carry the `Deprecation`, `Sunset` and `Link` headers.
+3. **Keep the old shape for the window.** Both the old and the new shape work until the sunset date. After sunset the path answers `410 Gone` for a 30-day grace period, then is removed. Never remove a breaking change in a PATCH or MINOR release.
+4. **Regenerate and commit the schema.** Regenerate `frontend/src/lib/api/schema.ts` and commit it in the same pull request, so the "Schema freshness" job stays green.
+5. **Add or update a test.** Where both the old and the new behaviour exist during the window, add or update a test that proves both work.
+6. **Add the migration note.** Add each breaking change, its replacement and how to adapt to the release notes of the MAJOR release that removes it.

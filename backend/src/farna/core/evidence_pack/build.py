@@ -52,6 +52,7 @@ def build_evidence_pack(
     private_key_pem: str | None = None,
     truncated: bool = False,
     truncation: Mapping[str, Any] | None = None,
+    redaction: Mapping[str, Any] | None = None,
     scope: str = "org",
 ) -> dict[str, Any]:
     """Build and sign an evidence pack over *events*.
@@ -74,6 +75,13 @@ def build_evidence_pack(
     the signed manifest only when supplied, and only a truncated pack may carry
     one: a descriptor without ``truncated=True`` (or the reverse) is a
     programming error and fails loud rather than signing an inconsistent claim.
+
+    ``redaction`` is the descriptor stating the pack was redacted before signing
+    and its chain recomputed over the redacted events. It is embedded
+    in the signed manifest only when supplied, so an unredacted pack keeps its
+    historical manifest bytes. The caller redacts ``events``/``extra_files``
+    BEFORE calling this function; the chain is derived from those redacted
+    events, which is why the offline verifier re-derives the same result.
     """
     if (truncation is not None) != truncated:
         raise ValueError("truncated and truncation must be set together: a descriptor without truncation (or truncation without a descriptor) is an inconsistent pack")
@@ -98,6 +106,7 @@ def build_evidence_pack(
         files=file_entries,
         audit_chain=audit_chain,
         truncation=truncation,
+        redaction=redaction,
     )
     signature = sign_manifest(manifest, resolved_key)
     return {
