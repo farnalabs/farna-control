@@ -282,6 +282,9 @@ importers:
         specifier: 6.2.3
         version: 6.2.3
     devDependencies:
+      '@antithesishq/bombadil':
+        specifier: 0.8.1
+        version: 0.8.1
       '@axe-core/playwright':
         specifier: ^4.12.1
         version: 4.14.1(playwright-core@1.66.0)
@@ -418,6 +421,10 @@ packages:
   '@alloc/quick-lru@5.3.0':
     resolution: {integrity: sha512-U4+70Pc5ZS9osnCBCE5Jha/ciHM+Yp+CNMNC/7HvYbNRk1Ldd+f7qO65W5qfhu/TCv+/ozljlXXe9Nj8419DMA==}
     engines: {node: '>=10'}
+
+  '@antithesishq/bombadil@0.8.1':
+    resolution: {integrity: sha512-Te7Xa2VfQiZI93yY7trWh76xOzUQZRjOGRGxY38c2lHax0Z0blaf+PQO/0yAEUApv9rGSG0SJKv7rtRxsUVXQg==}
+    hasBin: true
 
   '@axe-core/playwright@4.14.1':
     resolution: {integrity: sha512-cSN1ijrWLnlOof22sPN4RtWGSoPpt7GzOVyOKomyhnPsy1fPNoRdBiJAUziuCRs8KoK50kKufiMUFt7itAuwOg==}
@@ -3654,6 +3661,8 @@ packages:
 snapshots:
 
   '@alloc/quick-lru@5.3.0': {}
+
+  '@antithesishq/bombadil@0.8.1': {}
 
   '@axe-core/playwright@4.14.1(playwright-core@1.66.0)':
     dependencies:
