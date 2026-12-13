@@ -141,7 +141,7 @@ jobs:
             "$TARGET_ORIGIN" \
             tests/bombadil/specification.ts
           rc=$?
-          echo "bombadil exit code: $rc (0 = clean run completed, 2 = property violation, 1 = error)"
+          echo "bombadil exit code: $rc (0 = clean run completed, 2 = property violation, 1 = error)" >&2
           exit $rc
 
       # Evidence is uploaded on EVERY run, including a failing one, so a
