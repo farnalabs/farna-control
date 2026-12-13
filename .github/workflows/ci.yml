@@ -1248,6 +1248,16 @@ jobs:
           fi
           git rev-parse --verify --quiet "$BASE" >/dev/null || { echo "::error::cannot resolve the ratchet base ${BASE}; refusing to report a pass"; exit 1; }
           uv run --no-build --project backend --no-sync python scripts/run_check_ratchet_baseline.py --base "$BASE"
+      # The merge queue merges on GitHub, which never runs pre-commit, so a PR
+      # that introduces a new bracketed Linear ticket id in a production
+      # comment/docstring (e.g. `(FAR-1234)`) lands green and then fails the
+      # shrink-only `check-ticket-id-comments` ratchet for every local commit.
+      # This step is that gate's CI-side enforcement (same command as the hook,
+      # run from the repo root) so the ratchet cannot be reintroduced silently.
+      - name: No new bracketed ticket ids in production comments (shrink-only ratchet)
+        working-directory: .
+        shell: bash
+        run: uv run --no-build --project backend --no-sync python scripts/run_check_ticket_id_comments.py
       - name: Scheduled-workflow manifest declares every schedule
         if: needs.changes.outputs.workflow_contract == 'true'
         working-directory: backend
