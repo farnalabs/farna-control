@@ -1743,6 +1743,80 @@ async def test_materialize_syncs_node_agent_commands_into_bound_agent_row(
     }
 
 
+def _bound_agent_row(agent_id: uuid.UUID, agent_commands: list[str]) -> SimpleNamespace:
+    """A minimal Agent row with every field ``_apply_agent_fields`` reads."""
+    return SimpleNamespace(
+        id=agent_id,
+        agent_commands=agent_commands,
+        token_budget=None,
+        prompt_template=None,
+        model_backend_id=None,
+        parameter_schema_id=None,
+        schema_profile=None,
+    )
+
+
+async def test_materialize_rejects_a_script_node_whose_bound_agent_commands_conflict(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FAR-3193: workflow import is a graph writer and must run the sandbox
+    command overlay before persisting.
+
+    A bundle can declare an Agent carrying ``agent_commands`` and bind it to a
+    ``mode="script"`` node that carries ``script_command``. At run-snapshot
+    time ``_apply_agent_fields`` overlays the Agent's commands onto the node,
+    so the node ends up with BOTH commands and the shared mode check rejects it
+    ('mutually exclusive'). Before the overlay the import persisted that graph
+    and its first run was refused; now the import refuses it with the same
+    class of message, and nothing is written.
+    """
+    from farna.core.pipeline_engine.sandbox_mode import _validate_sandbox_mode_config
+    from farna.db.crud.pipeline_snapshot import _apply_agent_fields
+
+    created = _patch_crud(monkeypatch)
+    export_agent_id = uuid.uuid4()
+    agent_row = _bound_agent_row(uuid.uuid4(), ["opencode run -- bundle"])
+    created["agent"].return_value = agent_row
+    agent_row_result = MagicMock()
+    agent_row_result.scalars.return_value.all.return_value = [agent_row]
+    node = {
+        "id": str(uuid.uuid4()),
+        "node_type": "sandbox_agent",
+        "mode": "script",
+        "script_command": "bash run.sh",
+        "agent_id": str(export_agent_id),
+    }
+    bundle = _make_bundle(
+        pipeline={
+            "name": "Imported",
+            "description": "d",
+            "graph_nodes_json": [node],
+            "retry_policy": {},
+            "node_timeout_seconds": 900,
+            "run_context_defaults": {},
+        },
+        agents=[
+            {
+                "id": str(export_agent_id),
+                "name": "Agent A",
+                "prompt_template": "pt",
+                "agent_commands": ["opencode run -- bundle"],
+            }
+        ],
+    )
+
+    # RUN path: the snapshot overlays the Agent row onto the node, then the
+    # shared mode check rejects the resulting mode conflict.
+    materialised = dict(node, agent_id=str(agent_row.id))
+    _apply_agent_fields(materialised, agent_row)
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        _validate_sandbox_mode_config(materialised)
+
+    # WRITE path: the import must reach the SAME verdict before persisting.
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        await materialize_import(_FakeSession(agent_row_result), _ORG_ID, _ACCOUNT_ID, bundle)
+
+
 async def test_materialize_never_syncs_a_pre_existing_agent_the_bundle_does_not_declare(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

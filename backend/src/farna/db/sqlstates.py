@@ -1,16 +1,15 @@
-"""SQLSTATE extraction + FAR-583 dual-write vocabularies (qa iteration 2).
+"""SQLSTATE extraction + dual-write vocabularies.
 
 Shared LEAF module: ``db.crud.run`` (the dual-write chokepoint's retry
 decision), ``core.pipeline_engine.node_runner`` (the marker-savepoint
 failure classification) and ``api.db_error_handling`` (the ``55P03`` lock
 timeout -> 409 mapping) all consume :func:`sqlstate_of` and the vocabularies
-below — previously two forked copies existed (``crud.run._sqlstate_of`` and
-``node_runner._MARKER_TXN_ABORTING_SQLSTATES``). :func:`is_row_lock_timeout`
+below. :func:`is_row_lock_timeout`
 (``55P03``) is here for the same reason: ``core.dispatch`` and
 ``core.run_admission`` both gate the hot ``runs`` row's lock bound on it, and
 two byte-identical private copies is exactly the drift this module prevents.
-:func:`is_statement_timeout` (``57014``) is here for the same reason
-(FAR-1644): ``core.cron_helpers`` sets a ``statement_timeout`` bound and
+:func:`is_statement_timeout` (``57014``) is here for the same reason:
+``core.cron_helpers`` sets a ``statement_timeout`` bound and
 classified its own cancel with a private copy of both the SQLSTATE and the
 predicate. Deliberately leaf (imports
 nothing from modulo) so both consumers import it without a cycle; the model
@@ -18,7 +17,7 @@ module (:mod:`farna.db.models.run_node_outputs`) hosts other shared
 constants, but this is DB-layer, not schema — a sibling leaf keeps the
 vocabulary next to the extraction logic.
 
-PG-FIDELITY (qa iteration 2, Major 2): the extraction walks ``__context__``,
+PG-FIDELITY: the extraction walks ``__context__``,
 not just ``.orig``/``__cause__``. On Postgres, a transaction-aborting failure
 INSIDE a SQLAlchemy savepoint makes the savepoint's ``__aexit__`` raise the
 ROLLBACK-TO-SAVEPOINT failure (SQLSTATE 25P02 — "in_failed_sql_transaction")
@@ -50,8 +49,7 @@ __all__ = [
 # SQLSTATE ``deadlock_detected``: Postgres aborted the transaction because a
 # lock cycle was detected. Shared so the run-finalisation ownership layer's
 # bounded whole-transaction retry and the ledger block's lock-abort re-raise
-# agree on the one spelling of ``40P01`` (previously a forked
-# ``_FINALIZE_DEADLOCK_SQLSTATE`` literal in the executor).
+# agree on the one spelling of ``40P01``.
 DEADLOCK_DETECTED_SQLSTATE = "40P01"
 
 # SQLSTATE ``lock_not_available``: a statement's ``lock_timeout`` expired (the
@@ -65,7 +63,7 @@ LOCK_NOT_AVAILABLE_SQLSTATE = "55P03"
 # SQLSTATE ``query_canceled``: what Postgres raises when a ``statement_timeout``
 # bound expires. Lives here for the same single-spelling reason as
 # ``LOCK_NOT_AVAILABLE_SQLSTATE`` above — the periodic-sweep reconcile path
-# (``core.cron_helpers``, FAR-1621) and the dual-write retry vocabulary below
+# (``core.cron_helpers``) and the dual-write retry vocabulary below
 # both name it, and a private copy in each consumer is how a re-mapping would
 # silently diverge.
 STATEMENT_TIMEOUT_SQLSTATE = "57014"
@@ -147,9 +145,9 @@ def sqlstate_of(exc: BaseException) -> str | None:
     Per chain node the candidates are: the node ITSELF (a raw driver error
     carries ``sqlstate``/``pgcode`` directly), the SQLAlchemy ``.orig`` driver
     error, its ``__cause__``, and the node's own ``__cause__`` — a superset of
-    the pre-hoist ``crud.run._sqlstate_of`` walk (the ``analytics.service.
+    the ``crud.run._sqlstate_of`` walk (the ``analytics.service.
     _is_query_canceled`` precedent). The walk then CONTINUES through BOTH
-    ``__context__`` and ``__cause__`` (qa Major 2): a savepoint failure
+    ``__context__`` and ``__cause__``: a savepoint failure
     surfaces as the 25P02 rollback error with the ORIGINAL driver error as
     ``__context__``, and a caller-wrapped DBAPI error carries it as
     ``__cause__`` — the original state is the one that must be reported.
@@ -202,12 +200,11 @@ def is_row_lock_timeout(exc: BaseException) -> bool:
     ``runs`` row lock with a transaction-scoped ``lock_timeout`` set by
     ``db.crud.row_lock.set_mutation_row_lock_timeout`` (value
     ``Settings.mutation_row_lock_timeout_ms``): the dispatch path
-    (``core.dispatch``, FAR-1584), the slot + park reconciliation sweeps
-    (``core.run_admission``, FAR-1592) and the periodic-sweep reconcile path
-    (``core.cron_helpers``, FAR-1601). So a contended row lock can wait at most
+    (``core.dispatch``), the slot + park reconciliation sweeps
+    (``core.run_admission``) and the periodic-sweep reconcile path
+    (``core.cron_helpers``). So a contended row lock can wait at most
     that long — never silently past the Fly HAProxy 30-minute session window
-    (the unbounded wait that got prod connections culled mid-operation;
-    FAR-1524 O11). Deliberately one predicate: a forked copy in each sweep is
+    (the unbounded wait that got prod connections culled mid-operation). Deliberately one predicate: a forked copy in each sweep is
     how a future bound change would drift out of sync.
 
     When the bound fires, Postgres raises ``lock_not_available``, surfacing as
@@ -227,7 +224,7 @@ def is_statement_timeout(exc: BaseException) -> bool:
     The single definition shared by every path that bounds statement
     execution with a ``statement_timeout`` and then has to classify the
     cancel: the periodic-sweep reconcile path (``core.cron_helpers``
-    ``_set_org_statement_timeout``, FAR-1621) and any future bound of the same
+    ``_set_org_statement_timeout``) and any future bound of the same
     shape. Same split as :func:`is_row_lock_timeout` — one shared spelling of
     the SQLSTATE plus one shared predicate, so a re-mapping cannot diverge
     between the setter and the classifier.

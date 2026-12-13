@@ -28,17 +28,29 @@ the CLI would write – as a comment on the PR, and merging to `main` runs the
   pauses until the rules pass, so keep rules only where you want a hold.
 - **The apply config** – the YAML file `farna-control apply -f` consumes, committed to
   this repo (the example uses `farna-control.yaml`).
-- **CLI installation in CI** – `pip install farna-control` (or
-  `uv tool install farna-control`), the distribution this repo declares in
-  `backend/pyproject.toml` (`[project].name`), which installs the
-  `farna-control` command from `[project.scripts]`. **To be confirmed**:
-  a published release can lag this repo, so before relying on the
-  workflow's install step, check the installed release actually ships the
-  `apply` subcommand (`farna-control apply --help`) and pin that version
-  (`pip install farna-control==<version>`). Until that is confirmed,
-  install from a checkout of this repo (`uv sync` in `backend/`, then
-  `uv run farna-control apply ...`, as the self-hosted docs do) or from your own
-  package index.
+- **CLI installation in CI** – the `farna-control` distribution (declared in
+  `backend/pyproject.toml` as `[project].name`) installs the `farna-control`
+  command from `[project.scripts]`. It is published on PyPI and requires
+  **Python 3.12 to 3.14** (the distribution declares `>=3.12,<3.15`); pip on an
+  older or newer Python reports `No matching distribution found`. Install a
+  pinned release that ships the `apply` subcommand (0.4.9 as of 2026-12-12),
+  with either:
+
+  ```bash
+  pip install 'farna-control==0.4.9'
+  ```
+
+  or:
+
+  ```bash
+  uv tool install --python 3.12 --from farna-control==0.4.9 farna-control
+  ```
+
+  Pin the version rather than installing `farna-control` unpinned, and confirm
+  the installed release ships `apply` (`farna-control apply --help`) before
+  relying on it. If you need an unreleased change, install from a checkout of
+  this repo (`uv sync` in `backend/`, then `uv run farna-control apply ...`, as
+  the self-hosted docs do) or from your own package index.
 
 ## Workflow
 
@@ -83,8 +95,8 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install farna-control CLI
-        # To be confirmed: verify + pin a release that ships `apply` (see Prerequisites).
-        run: pip install farna-control
+        # Pin a release that ships `apply` (see Prerequisites).
+        run: pip install 'farna-control==0.4.9'
       - name: Plan
         run: |
           set -o pipefail
@@ -122,8 +134,8 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install farna-control CLI
-        # To be confirmed: verify + pin a release that ships `apply` (see Prerequisites).
-        run: pip install farna-control
+        # Pin a release that ships `apply` (see Prerequisites).
+        run: pip install 'farna-control==0.4.9'
       - name: Plan
         run: |
           set -o pipefail
@@ -156,8 +168,8 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install farna-control CLI
-        # To be confirmed: verify + pin a release that ships `apply` (see Prerequisites).
-        run: pip install farna-control
+        # Pin a release that ships `apply` (see Prerequisites).
+        run: pip install 'farna-control==0.4.9'
       - name: Apply
         run: farna-control apply -f farna-control.yaml
 
@@ -175,8 +187,8 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install farna-control CLI
-        # To be confirmed: verify + pin a release that ships `apply` (see Prerequisites).
-        run: pip install farna-control
+        # Pin a release that ships `apply` (see Prerequisites).
+        run: pip install 'farna-control==0.4.9'
       - name: Apply
         run: farna-control apply -f farna-control.yaml
 ```

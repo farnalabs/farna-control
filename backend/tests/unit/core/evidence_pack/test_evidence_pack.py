@@ -333,6 +333,15 @@ class TestCanonicalSerialisation:
         with pytest.raises(ValueError, match="non-JSON line"):
             decode_ndjson(b"not json\n")
 
+    def test_ndjson_rejects_a_deeply_nested_line_as_valueerror(self) -> None:
+        # A ~50000-level nested value exhausts the JSON decoder's recursion limit;
+        # decode_ndjson must wrap that as ValueError so the chain check reads
+        # "unavailable" (unchecked), not a crashing RecursionError.
+        deeply_nested = ("[" * 50_000 + "]" * 50_000).encode()
+
+        with pytest.raises(ValueError, match="non-JSON line"):
+            decode_ndjson(deeply_nested)
+
 
 class TestSigningFailsClosed:
     def test_build_without_a_configured_key_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
