@@ -178,6 +178,7 @@ backend/src/farna/core/pipeline_engine/failure_context.py	2
 backend/src/farna/core/pipeline_engine/git_content.py	3
 backend/src/farna/core/pipeline_engine/idempotency.py	1
 backend/src/farna/core/pipeline_engine/modulo_saver.py	12
+backend/src/farna/core/pipeline_engine/node_markers.py	1
 backend/src/farna/core/pipeline_engine/node_runner.py	50
 backend/src/farna/core/pipeline_engine/recovery.py	3
 backend/src/farna/core/pipeline_engine/retry_policy.py	2
@@ -1020,3 +1021,9 @@ scripts/validate_release_tag.py	3
 # an org admin on both the previous and next release images. That seed email is
 # an internal identifier, not brand copy.
 scripts/verify_compose_coexistence.py	1
+
+# Added by FAR-3191 (ticket-id comment lint): the baseline lists production
+# source paths that already carry a bracketed Linear ticket id. One listed module
+# is named modulo_saver.py, so its path contains the retired name - an internal
+# identifier, not brand copy. Count frozen at the two occurrences in that file.
+backend/tests/architecture/ticket_id_comment_baseline.txt	2

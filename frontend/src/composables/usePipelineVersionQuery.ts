@@ -65,7 +65,7 @@ export interface UsePipelineVersionQueryOptions {
   /** Pipeline id from the route params, as the view resolved it. */
   pipelineId: string
   /** The version-DESCENDING snapshot catalog the view loaded. */
-  snapshots: Ref<any[]>
+  snapshots: Ref<components['schemas']['SnapshotResponse'][]>
   /** The view's fatal page-error ref; a failed alias search lands here. */
   pageError: Ref<string | null>
 }

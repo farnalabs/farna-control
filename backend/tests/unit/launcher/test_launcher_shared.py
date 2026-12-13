@@ -304,3 +304,95 @@ def _upgrade_seed_data_dir(data_dir: Path) -> None:
     pgdata = data_dir / "pgdata"
     pgdata.mkdir()
     (pgdata / "PG_VERSION").write_text("16\n", encoding="utf-8")
+
+
+class FakeKernel32:
+    """Deterministic kernel32 stand-in for the Windows named-mutex tests.
+
+    Replaces ONLY the OS-call layer, so the real ``win_lock`` state machine
+    (the recursive-ownership registry, abandoned recovery, probe release and
+    the FILETIME conversion) runs on Linux. It is a test double for the
+    operating system, never a re-implementation of the logic under test.
+    """
+
+    def __init__(self) -> None:
+        self.created: list[str] = []
+        self.closed: list[int] = []
+        self.release_calls: list[int] = []
+        #: mutex name -> the WaitForSingleObject result the OS "returns".
+        self.wait_results: dict[str, int] = {}
+        #: pid -> the process creation time as one 64-bit FILETIME value.
+        self.process_times: dict[int, int] = {}
+        self.create_fails = False
+        self.release_fails = False
+        self.open_process_fails = False
+        self.get_process_times_fails = False
+        self._next_handle = 0x100
+        self._handles: dict[int, str] = {}
+        self._process_handles: dict[int, int] = {}
+
+    def CreateMutexW(  # noqa: N802 — the real Win32 API name
+        self, _attributes: object, _initial_owner: object, name: str
+    ) -> int:
+        if self.create_fails:
+            return 0
+        self.created.append(name)
+        handle = self._next_handle
+        self._next_handle += 1
+        self._handles[handle] = name
+        return handle
+
+    def WaitForSingleObject(  # noqa: N802 — the real Win32 API name
+        self, handle: int, _milliseconds: int
+    ) -> int:
+        from farna.launcher import win_lock
+
+        return self.wait_results.get(self._handles[handle], win_lock._WAIT_OBJECT_0)
+
+    def ReleaseMutex(  # noqa: N802 — the real Win32 API name
+        self, handle: int
+    ) -> int:
+        self.release_calls.append(handle)
+        return 0 if self.release_fails else 1
+
+    def CloseHandle(  # noqa: N802 — the real Win32 API name
+        self, handle: int
+    ) -> int:
+        self.closed.append(handle)
+        self._handles.pop(handle, None)
+        self._process_handles.pop(handle, None)
+        return 1
+
+    def OpenProcess(  # noqa: N802 — the real Win32 API name
+        self, _access: int, _inherit: object, pid: int
+    ) -> int:
+        if self.open_process_fails or pid not in self.process_times:
+            return 0
+        handle = self._next_handle
+        self._next_handle += 1
+        self._process_handles[handle] = pid
+        return handle
+
+    def GetProcessTimes(  # noqa: N802 — the real Win32 API name
+        self, handle: int, creation: Any, _exit: Any, _kernel: Any, _user: Any
+    ) -> int:
+        if self.get_process_times_fails:
+            return 0
+        # ``creation`` is a ctypes.byref over a c_uint64; ``_obj`` is the
+        # pointed-at instance the fake fills in, exactly as the Win32 call does.
+        creation._obj.value = self.process_times[self._process_handles[handle]]
+        return 1
+
+
+def install_fake_win_kernel32(monkeypatch: pytest.MonkeyPatch) -> FakeKernel32:
+    """Point ``win_lock``'s OS-call seam at a fresh :class:`FakeKernel32`.
+
+    Also resets the module's process-ownership registry so one test's held
+    mutex cannot leak into the next (the registry is process-global by design).
+    """
+    from farna.launcher import win_lock
+
+    fake = FakeKernel32()
+    monkeypatch.setattr(win_lock, "_kernel32", lambda: fake)
+    monkeypatch.setattr(win_lock, "_OWNED", {})
+    return fake

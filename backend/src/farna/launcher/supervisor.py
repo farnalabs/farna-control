@@ -153,9 +153,9 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, Any, Protocol, Self
+from typing import IO, Any, NoReturn, Protocol, Self
 
-from farna.launcher import env_contract, parent_liveness, policy
+from farna.launcher import env_contract, parent_liveness, policy, win_lock
 from farna.launcher.initdb import _sweep_stale_tmp_dirs
 from farna.launcher.platform import binary_name, supports_posix_file_locking, supports_posix_process_groups
 from farna.launcher.port_holder import PortHolder, describe_port_holder, find_port_holder, loopback_port_is_free
@@ -540,6 +540,18 @@ def _read_lock_holder(path: Path) -> LockHolder | None:
     )
 
 
+def _holder_payload(holder: LockHolder) -> bytes:
+    """Serialise a holder record (the one on-disk shape both lock arms write)."""
+    return json.dumps(
+        {
+            "pid": holder.pid,
+            "mode": holder.mode,
+            "acquired_at": holder.acquired_at,
+            "starttime": holder.starttime,
+        }
+    ).encode()
+
+
 #: ``(requested mode, recorded holder mode)`` pairs that may COEXIST on one
 #: data dir without the requester holding the flock.
 #:
@@ -693,6 +705,7 @@ class DataDirLock:
         self.mode = mode
         self._path = data_dir.parent / (data_dir.name + LOCK_SUFFIX)
         self._fd: int | None = None
+        self._mutex: win_lock.WindowsMutex | None = None
         self._shared_with: LockHolder | None = None
         self._reader_path: Path | None = None
 
@@ -711,16 +724,15 @@ class DataDirLock:
 
     def acquire(self) -> None:
         """Take the exclusive lock or refuse naming the current holder."""
-        if not supports_posix_file_locking():
-            # Windows requires a named mutex implementation; refuse rather than
-            # pretending a JSON holder record is an exclusive lock.
-            raise DataDirLockError("The data-dir lock is not implemented on Windows yet (TODO(P3)); the native launcher is Linux-first (ADR 031 P1a).")
-        import fcntl
-
         # A reused object must not carry sharing/presence state from a previous
         # acquisition into this one.
         self._shared_with = None
         self._reader_path = None
+        if not supports_posix_file_locking():
+            self._acquire_windows()
+            return
+        import fcntl
+
         self._path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(str(self._path), os.O_RDWR | os.O_CREAT, 0o644)
         try:
@@ -783,21 +795,79 @@ class DataDirLock:
         try:
             os.ftruncate(fd, 0)
             os.lseek(fd, 0, os.SEEK_SET)
-            os.write(
-                fd,
-                json.dumps(
-                    {
-                        "pid": holder.pid,
-                        "mode": holder.mode,
-                        "acquired_at": holder.acquired_at,
-                        "starttime": holder.starttime,
-                    }
-                ).encode(),
-            )
+            os.write(fd, _holder_payload(holder))
             os.fsync(fd)
         except OSError:
             self.release()
             raise
+
+    def _acquire_windows(self) -> None:
+        """Take the Windows named mutex, then write the holder record (FAR-2346).
+
+        The mutex is the exclusivity primitive; the kernel releases it when the
+        holder dies, so a crashed launcher leaves an ABANDONED mutex that the
+        next start recovers — the same semantics ``flock`` gives on POSIX. The
+        ``<datadir>.lock`` file stays the holder RECORD so ``_read_lock_holder``,
+        ``_lock_is_free`` and reconciliation keep working unchanged.
+
+        The coexisting-reader path (``backup`` alongside a serving launcher)
+        stays POSIX-only for now: licensing a lock-free reader requires a
+        VERIFIED start-time identity, and although Windows now records one
+        (:func:`win_lock.process_starttime`), the reader registry is written by
+        the POSIX acquire arm only. Windows therefore fails closed (a backup
+        refuses while a launcher serves) rather than guess.
+        """
+        try:
+            mutex = win_lock.acquire(self._path)
+        except win_lock.WindowsMutexHeldError as exc:
+            self._raise_windows_held(exc)
+        except win_lock.WindowsMutexError as exc:
+            raise DataDirLockError(f"Refusing to start: could not take the Windows data-dir mutex for {self.data_dir}: {exc}") from exc
+        self._mutex = mutex
+        holder = LockHolder(
+            pid=os.getpid(),
+            mode=self.mode,
+            acquired_at=time.time(),
+            starttime=read_proc_starttime(os.getpid()),
+        )
+        try:
+            self._write_holder_record(holder)
+        except OSError:
+            self.release()
+            raise
+
+    def _raise_windows_held(self, exc: win_lock.WindowsMutexHeldError) -> NoReturn:
+        """Refuse a Windows acquire, naming the recorded holder where one exists."""
+        holder = _read_lock_holder(self._path)
+        if exc.same_process:
+            held_mode = f" (mode {holder.mode!r})" if holder is not None else ""
+            raise DataDirLockError(f"Refusing to start: data dir {self.data_dir} is already locked by this process{held_mode}; the requested acquire (mode {self.mode!r}) is a same-process re-entry and is refused.") from exc
+        if holder is not None:
+            raise DataDirLockError(
+                f"Refusing to start: data dir {self.data_dir} is locked by another launcher (holder PID {holder.pid}, mode {holder.mode!r}); the requested acquire (mode {self.mode!r}) is refused. Stop that launcher first (or remove the stale lock file only if the holder process is confirmed dead)."
+            ) from exc
+        raise DataDirLockError(f"Refusing to start: data dir {self.data_dir} is locked by another process. Another launcher may be mid-boot.") from exc
+
+    def _write_holder_record(self, holder: LockHolder) -> None:
+        """Write the holder record for the Windows mutex arm (no locked fd).
+
+        The mutex is already held when this runs, so a launcher that lost the
+        mutex can never observe a record describing a holder that does not hold
+        it. The record is the same JSON the POSIX arm writes, so every reader
+        (``_read_lock_holder``, stop, reconciliation, doctor) is unchanged.
+        """
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(self._path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+        try:
+            os.write(fd, _holder_payload(holder))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def _truncate_holder_record(self) -> None:
+        """Clear the holder JSON without unlinking the lock file (Windows arm)."""
+        fd = os.open(str(self._path), os.O_WRONLY | os.O_TRUNC)
+        os.close(fd)
 
     def _release_flock_after_refusal(self, fd: int) -> None:
         """Drop a flock taken only to discover a mutating acquire must refuse.
@@ -816,18 +886,28 @@ class DataDirLock:
         self._fd = None
 
     def release(self) -> None:
-        """Release the flock AND clear the holder record (idempotent).
+        """Release the OS lock AND clear the holder record (idempotent).
 
         The file itself is never unlinked, but a clean release truncates the
         holder JSON: a stale identity (PID + starttime) must never outlive
         the lock it described, otherwise ``farna-control stop`` would compare
         against a recycled PID's history forever.
 
-        A coexisting reader holds no flock (``_fd`` is None): releasing it
-        removes its reader-presence record and drops the in-memory
-        :attr:`shared_with` reference, leaving the serving launcher's on-disk
-        holder record untouched.
+        A Windows holder owns a named mutex instead of a descriptor
+        (:attr:`_mutex`); releasing it releases the kernel object and then
+        clears the record. A coexisting reader holds no flock (``_fd`` is
+        None): releasing it removes its reader-presence record and drops the
+        in-memory :attr:`shared_with` reference, leaving the serving
+        launcher's on-disk holder record untouched.
         """
+        if self._mutex is not None:
+            # Windows arm: release the kernel mutex FIRST (so a waiting start
+            # can proceed) and only then clear the record it described.
+            self._mutex.release()
+            self._mutex = None
+            with contextlib.suppress(OSError):
+                self._truncate_holder_record()
+            return
         if self._fd is None:
             _deregister_reader(self._reader_path)
             self._reader_path = None
@@ -855,15 +935,24 @@ class DataDirLock:
 
 
 def _lock_is_free(lock_path: Path) -> bool:
-    """True when no process holds the flock on *lock_path* (probe fd only).
+    """True when no process holds the lock on *lock_path* (a probe only).
 
-    Opens a FRESH descriptor and tries ``flock(LOCK_EX | LOCK_NB)``: a held
-    lock fails the probe, a free lock succeeds and is immediately released.
-    This is the ground truth for "has the launcher stopped" — the holder
-    JSON can be stale or cleared independently of the kernel lock.
+    POSIX: opens a FRESH descriptor and tries ``flock(LOCK_EX | LOCK_NB)``: a
+    held lock fails the probe, a free lock succeeds and is immediately
+    released. Windows: probes the named mutex the same way (create + a
+    non-blocking wait, released immediately), because the mutex — not the
+    holder JSON — is the ground truth there too. This is the ground truth for
+    "has the launcher stopped" — the holder JSON can be stale or cleared
+    independently of the kernel lock.
     """
     if not supports_posix_file_locking():
-        return False
+        try:
+            return win_lock.is_free(lock_path)
+        except win_lock.WindowsMutexError as exc:
+            # A probe that cannot run is not evidence the lock is free: fail
+            # closed (stop will refuse rather than declare a live launcher gone).
+            _log.warning("supervisor.lock_probe_failed path=%s error=%s", lock_path, exc)
+            return False
     import fcntl
 
     try:
@@ -1601,8 +1690,10 @@ _PROCESS_BACKENDS: dict[str, _ProcessBackend] = {
 def _process_backend() -> _ProcessBackend | None:
     """The ONE place ``sys.platform`` selects a process-identity backend.
 
-    ``None`` means no backend exists for this platform (Windows, TODO(P3));
-    callers then keep their "unknown" contract.
+    ``None`` means no /proc/libproc backend exists for this platform (Windows).
+    Callers then keep their "unknown" contract; the one exception is
+    :func:`read_proc_starttime`, which falls back to the Windows creation-time
+    identity in :mod:`farna.launcher.win_lock` (FAR-2346).
     """
     return _PROCESS_BACKENDS.get(sys.platform)
 
@@ -1612,11 +1703,23 @@ def read_proc_starttime(pid: int) -> int | None:
 
     Linux reads ``/proc/<pid>/stat`` field 22 (clock ticks since boot); macOS
     reads ``pbi_start_tvsec``/``pbi_start_tvusec`` from
-    ``proc_pidinfo(PROC_PIDTBSDINFO)``. Both are stable for one process and
-    change when the PID is recycled, so equality is the "same process" test.
+    ``proc_pidinfo(PROC_PIDTBSDINFO)``; Windows reads the process creation time
+    via ``GetProcessTimes`` (FAR-2346). Each is stable for one process and
+    changes when the PID is recycled, so equality is the "same process" test.
     """
     backend = _process_backend()
     if backend is None:
+        # Windows has no /proc/libproc backend for children/parents yet, but it
+        # does have a creation-time identity, so the holder record and the
+        # PID-reuse guard are meaningful there (FAR-2346). An unreadable
+        # identity keeps the documented "unknown" contract: this is a
+        # best-effort read, so it degrades to None with a log, never a crash.
+        if sys.platform == "win32":
+            try:
+                return win_lock.process_starttime(pid)
+            except win_lock.WindowsMutexError as exc:
+                _log.debug("supervisor.process_identity_unavailable pid=%s error=%s", pid, exc)
+                return None
         return None
     return backend.starttime(pid)
 
