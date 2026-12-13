@@ -97,6 +97,33 @@ class TestScimCreateUser:
         get_membership.assert_not_awaited()
         assert result is new_account
 
+    async def test_new_account_active_false_tombstones_its_membership(self, mock_session: AsyncMock) -> None:
+        """FAR-3229: a brand-new inactive SCIM user is a tombstoned membership.
+
+        The account row is created globally active (operator-only ban is never
+        SCIM's to write); ``active=False`` on the request is the per-org
+        membership tombstone, set on the freshly created membership.
+        """
+        new_account = _make_account()
+        membership = _make_membership()
+        with (
+            patch("farna.db.crud.scim.get_account_by_email", AsyncMock(return_value=None)),
+            patch("farna.db.crud.scim.create_membership", AsyncMock(return_value=membership)),
+            patch("farna.db.crud.scim.Account", return_value=new_account),
+        ):
+            from farna.db.crud.scim import scim_create_user
+
+            result = await scim_create_user(
+                mock_session,
+                org_id=_ORG_ID,
+                email="new@example.com",
+                display_name="New User",
+                active=False,
+            )
+        assert membership.deactivated_at is not None
+        mock_session.flush.assert_awaited()
+        assert result is new_account
+
     async def test_existing_user_without_membership_gets_one(self, mock_session: AsyncMock) -> None:
         existing = _make_account()
         with (
@@ -201,6 +228,29 @@ class TestScimGetUser:
 
             result = await scim_get_user(mock_session, _ORG_ID, _ACCOUNT_ID)
         assert result is None
+
+
+class TestScimUserActive:
+    """FAR-3229: the effective ``active`` is the membership tombstone, not the ban."""
+
+    async def test_live_membership_is_active(self, mock_session: AsyncMock) -> None:
+        from farna.db.crud.scim import scim_user_active
+
+        with patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=_make_membership())):
+            assert await scim_user_active(mock_session, _ORG_ID, _ACCOUNT_ID) is True
+
+    async def test_tombstoned_membership_is_inactive(self, mock_session: AsyncMock) -> None:
+        from farna.db.crud.scim import scim_user_active
+
+        membership = _make_membership(deactivated_at=object())
+        with patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=membership)):
+            assert await scim_user_active(mock_session, _ORG_ID, _ACCOUNT_ID) is False
+
+    async def test_missing_membership_is_inactive(self, mock_session: AsyncMock) -> None:
+        from farna.db.crud.scim import scim_user_active
+
+        with patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=None)):
+            assert await scim_user_active(mock_session, _ORG_ID, _ACCOUNT_ID) is False
 
 
 class TestScimUpdateUser:

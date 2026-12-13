@@ -44,7 +44,6 @@ from farna.db.crud.last_admin_guard import (
     assert_not_last_admin,
 )
 from farna.db.crud.scim import (
-    ScimBreakGlassRefusedError,
     scim_add_group_member,
     scim_create_group,
     scim_create_user,
@@ -59,6 +58,7 @@ from farna.db.crud.scim import (
     scim_remove_group_member,
     scim_update_group,
     scim_update_user,
+    scim_user_active,
 )
 from farna.db.models.account import Account
 from farna.db.models.team import Team
@@ -242,7 +242,16 @@ async def _deactivate_scim_user(
     return account
 
 
-def _user_to_scim(account: Account, base_url: str) -> dict[str, object]:
+def _user_to_scim(account: Account, base_url: str, *, active: bool | None = None) -> dict[str, object]:
+    """Render a SCIM User resource.
+
+    ``active`` is the EFFECTIVE membership state. Mutation responses pass it
+    explicitly so a create/replace/patch that deactivates the account echoes
+    ``active=false`` and never the account-global ``accounts.active`` operator
+    ban (which SCIM does not write). Calls that do not have the membership state
+    to hand (the list/read paths — see FAR-3228) fall back to ``account.active``
+    when ``active`` is ``None``.
+    """
     given_name = (account.display_name or "").split(" ")[0] if account.display_name else ""
     parts = (account.display_name or "").split(" ")
     family_name = " ".join(parts[1:]) if len(parts) > 1 else ""
@@ -263,7 +272,7 @@ def _user_to_scim(account: Account, base_url: str) -> dict[str, object]:
             "familyName": family_name,
         },
         "emails": [{"value": account.email, "type": "work", "primary": True}],
-        "active": account.active,
+        "active": account.active if active is None else active,
     }
 
 
@@ -475,6 +484,7 @@ async def create_user(
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, object]:
+    active: bool | None = None
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -515,6 +525,9 @@ async def create_user(
                 display_name=display_name,
                 active=req.active,
             )
+            # FAR-3229: echo the membership-scoped active state, not the global
+            # account flag (an inactive create tombstones the membership).
+            active = await scim_user_active(session, principal.organisation_id, account.id)
             # FAR-3232: the success event is written INSIDE this transaction so a
             # forced append failure rolls the provisioning change back.
             await append_machine_audit_event(
@@ -526,14 +539,6 @@ async def create_user(
                 resource_id=account.id,
                 channel=_SCIM_AUDIT_CHANNEL,
             )
-    except ScimBreakGlassRefusedError:
-        # The data-layer second line of defence fired. Same generic conflict as
-        # an existing account; no mutation, and the row is never named.
-        bind_audit_reason(request, _REASON_BREAK_GLASS_PROTECTED)
-        raise _scim_error(
-            status.HTTP_409_CONFLICT,
-            f"User with userName {req.userName} already exists",
-        ) from None
     except HTTPException:
         _log.warning("SCIM create_user: re-raising HTTPException")
         raise
@@ -565,7 +570,7 @@ async def create_user(
             detail="SCIM create_user failed due to an unexpected error",
         ) from None
 
-    return _user_to_scim(account, _get_base_url(settings))
+    return _user_to_scim(account, _get_base_url(settings), active=active)
 
 
 @router.get("/Users/{user_id}", dependencies=[Depends(require_scim_feature)])
@@ -639,6 +644,7 @@ async def replace_user(
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, object]:
+    active: bool | None = None
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -658,6 +664,8 @@ async def replace_user(
                     display_name=display_name,
                     active=req.active,
                 )
+            # FAR-3229: echo the membership-scoped active state.
+            active = await scim_user_active(session, principal.organisation_id, account.id)
             await append_machine_audit_event(
                 session,
                 request=request,
@@ -667,10 +675,6 @@ async def replace_user(
                 resource_id=account.id,
                 channel=_SCIM_AUDIT_CHANNEL,
             )
-    except ScimBreakGlassRefusedError:
-        bind_audit_resource(request, user_id)
-        bind_audit_reason(request, _REASON_BREAK_GLASS_PROTECTED)
-        raise _scim_error(status.HTTP_404_NOT_FOUND, f"User {user_id} not found") from None
     except LastAdminLockoutError as exc:
         raise _scim_error(status.HTTP_409_CONFLICT, exc.reason) from None
     except LastAdminLockoutUnavailableError:
@@ -714,7 +718,7 @@ async def replace_user(
             detail="SCIM replace_user failed due to an unexpected error",
         ) from None
 
-    return _user_to_scim(account, _get_base_url(settings))
+    return _user_to_scim(account, _get_base_url(settings), active=active)
 
 
 def _apply_user_replace_op(account: Account, op: ScimPatchOperation) -> bool:
@@ -809,6 +813,7 @@ async def patch_user(
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, object]:
+    active: bool | None = None
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -821,6 +826,8 @@ async def patch_user(
                 account = await _deactivate_scim_user(session, principal.organisation_id, user_id)
             else:
                 await session.flush()
+            # FAR-3229: echo the membership-scoped active state.
+            active = await scim_user_active(session, principal.organisation_id, account.id)
             await append_machine_audit_event(
                 session,
                 request=request,
@@ -830,10 +837,6 @@ async def patch_user(
                 resource_id=account.id,
                 channel=_SCIM_AUDIT_CHANNEL,
             )
-    except ScimBreakGlassRefusedError:
-        bind_audit_resource(request, user_id)
-        bind_audit_reason(request, _REASON_BREAK_GLASS_PROTECTED)
-        raise _scim_error(status.HTTP_404_NOT_FOUND, f"User {user_id} not found") from None
     except LastAdminLockoutError as exc:
         raise _scim_error(status.HTTP_409_CONFLICT, exc.reason) from None
     except LastAdminLockoutUnavailableError:
@@ -878,7 +881,7 @@ async def patch_user(
             detail="SCIM patch_user failed due to an unexpected error",
         ) from None
 
-    return _user_to_scim(account, _get_base_url(settings))
+    return _user_to_scim(account, _get_base_url(settings), active=active)
 
 
 @router.delete(
@@ -940,10 +943,6 @@ async def delete_user(
                     resource_id=user_id,
                     channel=_SCIM_AUDIT_CHANNEL,
                 )
-    except ScimBreakGlassRefusedError:
-        bind_audit_resource(request, user_id)
-        bind_audit_reason(request, _REASON_BREAK_GLASS_PROTECTED)
-        raise _scim_error(status.HTTP_404_NOT_FOUND, f"User {user_id} not found") from None
     except LastAdminLockoutError as exc:
         raise _scim_error(status.HTTP_409_CONFLICT, exc.reason) from None
     except LastAdminLockoutUnavailableError:

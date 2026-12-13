@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from farna.api.main import app
-from farna.api.routes.scim import _parse_member_uuid, get_scim_audit_principal
+from farna.api.routes.scim import _MSG_NO_ACTIVE_ADMIN_EXISTS, _parse_member_uuid, get_scim_audit_principal
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.scim_auth import ScimPrincipal, get_scim_plan_context
 from farna.core.feature_flags import CommunityTier, DbPlanContext, FeatureFlagRegistry
@@ -744,6 +744,7 @@ class TestCreateUser:
     def test_returns_201(self, client: TestClient) -> None:
         with (
             patch("farna.api.routes.scim.scim_create_user", return_value=_MOCK_USER),
+            patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
             patch("farna.db.crud.account.get_account_by_email", return_value=None),
             patch("farna.api.routes.scim.set_rls_org"),
         ):
@@ -756,6 +757,30 @@ class TestCreateUser:
         data = resp.json()
         assert data["userName"] == "jane@example.com"
         assert data["active"] is True
+
+    def test_create_with_active_false_echoes_active_false(self, scim_client: Callable[..., TestClient]) -> None:
+        """FAR-3229: a create with active=false must NOT report the global flag.
+
+        The account row is globally active (SCIM never writes ``accounts.active``)
+        and the deactivation is the membership tombstone, so the response must
+        derive ``active`` from the membership state.
+        """
+        session = make_mock_session()
+        deactivated = make_membership()
+        deactivated.deactivated_at = "tombstoned"
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = deactivated
+        session.execute = AsyncMock(return_value=result)
+        client = scim_client(session=session)
+        body = {**USER_CREATE_BODY, "active": False}
+        with (
+            patch("farna.api.routes.scim.scim_create_user", return_value=make_user(active=True)),
+            patch("farna.db.crud.account.get_account_by_email", return_value=None),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.post("/scim/v2/Users", json=body, headers=AUTH_HEADERS)
+        assert resp.status_code == 201
+        assert resp.json()["active"] is False
 
 
 class TestGetUser:
@@ -814,6 +839,69 @@ class TestPatchUser:
         assert resp.status_code == 200
         # FAR-3229: the PATCH path never writes accounts.active.
         assert mock_user.active is True
+
+    def test_patch_active_false_echoes_active_false(self, scim_client: Callable[..., TestClient]) -> None:
+        """FAR-3229: a deactivating PATCH reports active=false, not the global flag.
+
+        ``accounts.active`` stays true (SCIM writes the membership tombstone);
+        the response must derive ``active`` from the membership state.
+        """
+        session = make_mock_session()
+        deactivated = make_membership()
+        deactivated.deactivated_at = "tombstoned"
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = deactivated
+        session.execute = AsyncMock(return_value=result)
+        client = scim_client(session=session)
+        with (
+            patch("farna.api.routes.scim.scim_get_user", return_value=make_user(active=True)),
+            patch("farna.api.routes.scim.scim_deactivate_user", new_callable=AsyncMock, return_value=make_user(active=True)),
+            patch("farna.api.routes.scim.assert_not_last_admin", new_callable=AsyncMock),
+            patch("farna.api.routes.scim._resolve_scim_admin_caller", new_callable=AsyncMock, return_value=USER_ID),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=PATCH_USER_BODY, headers=AUTH_HEADERS)
+        assert resp.status_code == 200
+        assert resp.json()["active"] is False
+
+
+class TestNoActiveAdminGuard:
+    """The inline deactivation guard: no active non-break-glass admin -> 409.
+
+    SCIM deactivation resolves a real caller for the SECURITY DEFINER. With no
+    eligible admin in the org the operation must fail closed (FAR-3231) rather
+    than reach ``deactivate_break_glass`` with an absent caller.
+    """
+
+    def test_delete_without_an_active_admin_returns_409(self, client: TestClient) -> None:
+        with (
+            patch("farna.api.routes.scim._resolve_scim_admin_caller", new=AsyncMock(return_value=None)),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.delete(f"/scim/v2/Users/{USER_ID}", headers=AUTH_HEADERS)
+        assert resp.status_code == 409
+        assert _MSG_NO_ACTIVE_ADMIN_EXISTS in resp.text
+
+    def test_replace_deactivate_without_an_active_admin_returns_409(self, client: TestClient) -> None:
+        with (
+            patch("farna.api.routes.scim.scim_get_user", return_value=make_user()),
+            patch("farna.api.routes.scim._resolve_scim_admin_caller", new=AsyncMock(return_value=None)),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            body = {**USER_CREATE_BODY, "active": False}
+            resp = client.put(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+        assert resp.status_code == 409
+        assert _MSG_NO_ACTIVE_ADMIN_EXISTS in resp.text
+
+    def test_patch_deactivate_without_an_active_admin_returns_409(self, client: TestClient) -> None:
+        with (
+            patch("farna.api.routes.scim.scim_get_user", return_value=make_user()),
+            patch("farna.api.routes.scim._resolve_scim_admin_caller", new=AsyncMock(return_value=None)),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=PATCH_USER_BODY, headers=AUTH_HEADERS)
+        assert resp.status_code == 409
+        assert _MSG_NO_ACTIVE_ADMIN_EXISTS in resp.text
 
 
 class TestNoScimRouteSetsOrgRole:

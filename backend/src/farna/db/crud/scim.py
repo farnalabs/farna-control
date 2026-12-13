@@ -158,6 +158,20 @@ async def scim_get_user(session: AsyncSession, org_id: uuid.UUID, user_id: uuid.
     return account
 
 
+async def scim_user_active(session: AsyncSession, org_id: uuid.UUID, account_id: uuid.UUID) -> bool:
+    """The EFFECTIVE SCIM ``active`` value for a user in this organisation.
+
+    FAR-3229: SCIM deactivation is MEMBERSHIP-scoped (``deactivated_at``), not
+    the global ``accounts.active`` operator ban, so a SCIM resource's ``active``
+    must report whether the account is provisioned-and-live IN THIS ORG. A
+    mutation response (create / replace / patch) echoes this rather than the
+    account-global flag, which the SCIM channel never writes. A missing
+    membership is treated as inactive (the account is not provisioned here).
+    """
+    membership = await get_membership_by_account_and_org(session, account_id, org_id)
+    return membership is not None and membership.deactivated_at is None
+
+
 async def scim_update_user(
     session: AsyncSession,
     account: Account,

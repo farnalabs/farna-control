@@ -164,6 +164,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Any, Literal
 
 from fastapi import Depends, Request
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from farna.auth.jwt import CLIENT_KIND_BROWSER, TenantPrincipal
@@ -552,15 +553,22 @@ async def append_machine_audit_event(
         "principal_kind": KIND_MACHINE,
         "channel": channel,
     }
-    await append_audit_event(
-        session,
-        org_id=organisation_id,
-        event_type=event_type,
-        actor_user_id=None,
-        resource_type=resource_type,
-        resource_id=resource_id,
-        payload_json=payload,
-    )
+    try:
+        await append_audit_event(
+            session,
+            org_id=organisation_id,
+            event_type=event_type,
+            actor_user_id=None,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            payload_json=payload,
+        )
+    except IntegrityError as exc:
+        # A constraint failure INSIDE the evidence append is a server fault, not
+        # the caller's duplicate-resource conflict. Re-raise it as the parent
+        # SQLAlchemyError so a route's ``except IntegrityError`` (which maps a
+        # duplicate resource to 409) does not mislabel a failed audit write.
+        raise SQLAlchemyError("SCIM audit evidence append failed") from exc
 
 
 def audited(
