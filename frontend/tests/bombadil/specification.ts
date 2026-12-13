@@ -30,30 +30,149 @@
  * Together: 5xx anywhere, 4xx on GET navigations only. A 4xx from an API
  * request this fuzzer chose to mutate is deliberately NOT a violation.
  *
+ * THE TWO DEMO-SPECIFIC GUARDS, AND WHY THEY EXIST
+ * ------------------------------------------------
+ * Both were added after measured runs, never speculatively:
+ *
+ *  1. The sign-out trap. The demo sidebar's Sign out control is a one-way
+ *     door: it clears the token, reloads, and lands on `/login`, which has no
+ *     route back to the demo. A run that clicks it spends the rest of its
+ *     time-limit on a login form. Measured on the unfiltered action set: 1008
+ *     of 1040 captured states on login paths (719 `/login` plus 289
+ *     `/login/<slug>`), across 55 URLs, in a 2-minute run - caused by exactly
+ *     one sign-out click. The exported action set is therefore Bombadil's
+ *     defaults with exactly that one click filtered out
+ *     (`actionsWithoutSignOut`), matched on the control's accessible name /
+ *     text so it is caught wherever it lives (expanded sidebar, collapsed
+ *     rail, forced-password-change view). Every other clickable element stays
+ *     in scope.
+ *  2. Mid-run demo exhaustion. `/api/v1/auth/demo` allows 10 logins per hour
+ *     per IP. When that budget runs out mid-run the SPA falls back to
+ *     `/login`; Bombadil would then fuzz the login form and exit 0, which is a
+ *     false green. `noReturnToLoginAfterAuthenticated` (below) turns that into
+ *     a loud violation. It is a *guarantee*, not a global ban on `/login`:
+ *     before an authenticated surface has rendered, a `/login` state is
+ *     legitimate (the auto-login handshake may pass through it), so the
+ *     property only constrains the run after authentication has been
+ *     observed.
+ *
  * KNOWN LIMITATION: the browser keeps at most ~250 resource-timing entries per
  * document (Chrome's default `resource_timing_buffer_size`), so a long run can
  * drop early entries from the buffer. That degrades detection, never produces
  * a false positive.
  *
- * No custom actions are defined in this ticket. A generator for the pipeline
- * drag-and-drop editor is explicitly a follow-up decision, only if the trial
- * shows the tool earns its place.
+ * No custom actions are defined. A generator for the pipeline drag-and-drop
+ * editor is explicitly a follow-up decision, only if the trial shows the tool
+ * earns its place. Filtering a stock generator is not a custom action.
  */
-import { always } from "@antithesishq/bombadil";
+import { always, now } from "@antithesishq/bombadil";
 import {
     actions,
     extract,
     type ActionTemplate,
     type State,
 } from "@antithesishq/bombadil/browser";
+import { isAction } from "@antithesishq/bombadil/actions";
+import {
+    defaultActions,
+    noConsoleErrors,
+    noHttpErrorCodes,
+    noUncaughtExceptions,
+    noUnhandledPromiseRejections,
+} from "@antithesishq/bombadil/browser/defaults";
 
-// Bombadil's stock browser defaults: `defaultActions` (clicks, text inputs,
-// scrolling, back/forward, reload, wait) plus its four default properties
-// (noHttpErrorCodes, noUncaughtExceptions, noUnhandledPromiseRejections,
-// noConsoleErrors). Re-exporting the module keeps the action set whole; only
-// `noHttpErrorCodes` is discussed above because it is the one whose meaning
-// changes against a read-only demo.
-export * from "@antithesishq/bombadil/browser/defaults";
+// Bombadil's stock browser properties: noHttpErrorCodes,
+// noUncaughtExceptions, noUnhandledPromiseRejections and noConsoleErrors.
+// Re-exported explicitly (rather than `export *`) because the stock action
+// generator below is NOT re-exported here: it is filtered first, and exporting
+// both would leave the unfiltered clicks in play (see the manual's
+// "Transforming action generators"). Only `noHttpErrorCodes` is discussed
+// above because it is the one whose meaning changes against a read-only demo.
+export {
+    noConsoleErrors,
+    noHttpErrorCodes,
+    noUncaughtExceptions,
+    noUnhandledPromiseRejections,
+};
+
+/**
+ * Normalise an accessible name / text content for comparison: collapse all
+ * whitespace (the expanded footer renders the label with layout whitespace)
+ * and lower-case it. Returns null for a blank value, matching Bombadil's own
+ * fingerprint convention that string fields are either non-blank or null.
+ */
+function normaliseLabel(value: string | null): string | null {
+    if (value === null) {
+        return null;
+    }
+    const collapsed = value.replace(/\s+/g, " ").trim().toLowerCase();
+    return collapsed === "" ? null : collapsed;
+}
+
+/**
+ * Whether a label names the demo's Sign out control.
+ *
+ * Deliberately narrow: exactly "Sign out" (or "Signout") after normalisation.
+ * The control renders its label as visible text when the sidebar is expanded
+ * (`SidebarFooter.vue`: "Sign out") and as `aria-label` when it is collapsed
+ * to the rail, so reading both the accessible-name and the text-content field
+ * (in either spelling; see `RuntimeClickFingerprint`) catches it in every
+ * layout without touching any other clickable element.
+ */
+function isSignOutLabel(value: string | null): boolean {
+    const label = normaliseLabel(value);
+    return label === "sign out" || label === "signout";
+}
+
+/**
+ * The click fingerprint as the runtime actually delivers it.
+ *
+ * The package's TypeScript declaration describes `accessibleName` and
+ * `textContent` (camelCase), but Bombadil 0.8.1 serialises the fingerprint
+ * with snake_case keys and omits null fields - a diagnostic property that
+ * printed the last click's fingerprint keys on the live demo returned
+ * `["tag","input_type","text_content"]` for a button, while `accessibleName`
+ * and `textContent` read null. Both spellings are read here so the filter
+ * cannot silently become a no-op on either shape.
+ */
+type RuntimeClickFingerprint = {
+    accessible_name?: string | null;
+    accessibleName?: string | null;
+    text_content?: string | null;
+    textContent?: string | null;
+};
+
+/**
+ * Whether a generated action would click the demo's Sign out control.
+ *
+ * Bombadil fingerprints every clickable element with (among other fields) its
+ * accessible name and text content, so the filter can identify the control
+ * from the action template itself - no DOM lookup at generation time.
+ */
+function isSignOutClick(action: ActionTemplate): boolean {
+    if (!isAction(action, "Click")) {
+        return false;
+    }
+    const fingerprint = action.Click.fingerprint as unknown as
+        RuntimeClickFingerprint;
+    return (
+        isSignOutLabel(fingerprint.accessible_name ?? null) ||
+        isSignOutLabel(fingerprint.accessibleName ?? null) ||
+        isSignOutLabel(fingerprint.text_content ?? null) ||
+        isSignOutLabel(fingerprint.textContent ?? null)
+    );
+}
+
+/**
+ * Bombadil's default action set (clicks, text input, scrolling, back/forward,
+ * reload, wait) with exactly one leaf removed: a click on the demo's Sign out
+ * control. Weights are preserved for every other action, so the fuzzer's
+ * behaviour is unchanged except that it can no longer walk through the
+ * one-way door into `/login`.
+ */
+export const actionsWithoutSignOut = defaultActions.filter(
+    (action) => !isSignOutClick(action),
+);
 
 /**
  * Whether the page still has no interactive element at all - i.e. the SPA has
@@ -82,6 +201,49 @@ const booting = extract(
 export const waitWhileBooting = actions((): ActionTemplate[] => [
     "Wait",
 ]).when(() => booting.current);
+
+/**
+ * Whether an authenticated surface is on screen.
+ *
+ * `AppLayout` (which owns this `<aside>`) mounts only once the app considers
+ * the visitor authenticated - `App.vue` renders `LoginView` instead while
+ * `isAuthenticated` is false. The aside is present in every authenticated
+ * layout (expanded sidebar, collapsed rail, mobile rail), so keying on its
+ * `aria-labelledby` id avoids depending on any one breakpoint or on
+ * translated chrome. `/login` renders no such element.
+ */
+const authenticatedSurfaceVisible = extract(
+    (state: State) =>
+        state.document.querySelector(
+            'aside[aria-labelledby$="navigation-heading"]',
+        ) !== null,
+);
+
+/**
+ * Whether the browser is on the login path. Covers `/login` and the
+ * multi-org `/login/:slug` form.
+ */
+const onLoginPath = extract((state: State) => {
+    const { pathname } = state.window.location;
+    return pathname === "/login" || pathname.startsWith("/login/");
+});
+
+/**
+ * Guarantee: once an authenticated surface has rendered, the run must never
+ * come back to `/login`.
+ *
+ * On the demo that can only happen when the session is gone - a mid-run
+ * rate-limit exhaustion, a dead token, or a sign-out that slipped past the
+ * click filter - and each of those makes the rest of the run worthless, so it
+ * must be loud instead of a green pass. Stated as an implication so the
+ * pre-authentication handshake is untouched: a `/login` state before any
+ * authenticated surface is legitimate and never fires this property.
+ */
+export const noReturnToLoginAfterAuthenticated = always(
+    now(() => authenticatedSurfaceVisible.current).implies(
+        always(() => !onLoginPath.current),
+    ),
+);
 
 /**
  * Every resource request (fetch/XHR/script/stylesheet/image) that answered

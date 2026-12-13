@@ -71,8 +71,8 @@ local dev server (`http://localhost:5173`) or staging. Swap the origin and the
 
 ## The properties
 
-The specification exports Bombadil's stock browser defaults plus one property of our
-own.
+The specification exports Bombadil's stock browser properties plus two properties of
+our own.
 
 | Property | Source | What it asserts |
 |---|---|---|
@@ -81,11 +81,24 @@ own.
 | `noUnhandledPromiseRejections` | Bombadil default | No `Uncaught (in promise)` rejection. |
 | `noConsoleErrors` | Bombadil default | No `console.error` on any captured state. |
 | `noServerErrorResponses` | **ours** | No resource request (fetch/XHR/script/stylesheet/image) answered **5xx**. |
+| `noReturnToLoginAfterAuthenticated` | **ours** | Once an authenticated surface has rendered, the run never returns to `/login`. |
 
-Actions are Bombadil's defaults: clicks on semantic elements, text entry, scrolling,
-back/forward, reload and wait. Deliberately **no custom actions**: a generator for
-the pipeline drag-and-drop editor is a follow-up decision that only makes sense if
-the trial earns it.
+`noReturnToLoginAfterAuthenticated` is a guarantee, not a ban on `/login`. It is
+stated as an implication so the auto-login handshake is untouched: a `/login` state
+before any authenticated surface renders is legitimate and never fires it. After the
+surface has been seen, any return to `/login` means the demo session is gone — a
+mid-run rate-limit exhaustion, a dead token, or a sign-out — and the rest of the run
+would prove nothing. Turning that into a violation is what stops a wasted night being
+reported green.
+
+Actions are Bombadil's defaults — clicks on semantic elements, text entry, scrolling,
+back/forward, reload and wait — **minus one click**: the demo's own **Sign out**
+control. The exported `actionsWithoutSignOut` filters exactly that action out of the
+stock `defaultActions` generator, matched on the control's accessible name or text
+content (see the next section for why). Every other clickable element stays in scope,
+and weights are unchanged for everything else. Deliberately **no custom actions**: a
+generator for the pipeline drag-and-drop editor is a follow-up decision that only
+makes sense if the trial earns it.
 
 There is one extra **action generator**, `waitWhileBooting`, and it exists because of
 an observed failure rather than a preference. Bombadil's stock `waitOnce` generator
@@ -96,6 +109,27 @@ check before it mounts anything. A run started against `/demo` therefore burned
 offering `Wait` **only while the page has no interactive element at all**, so the
 fuzzer waits for the app and then fuzzes it with real actions only. It is a
 generator over the built-in `Wait` action, not a `registerCustomAction`.
+
+### Why the Sign out control is filtered out
+
+The demo sidebar's **Sign out** button is a one-way door. It clears the token,
+reloads, and lands on `/login`, which has no route back into the demo, so a run that
+clicks it spends every remaining second on a login form. Measured on the action set
+before the filter, on a 2-minute run: **1040 captured states, of which 719 were
+`/login` and 289 more were `/login/<slug>`** — 1008 states (97%) on login paths, with
+only 13 on `/demo`, 13 on the dashboard and 3 on `/library`. Exactly one sign-out
+click caused it. With the filter, two further 2-minute runs: **781 and 860 states,
+0 on `/login` in either**, and product pages dominant (dashboard, `/admin`, `/runs`,
+`/settings`, `/pipelines`, `/schemas`).
+
+The filter keys off the click fingerprint's `text_content` / `accessible_name`
+(whitespace-normalised, matched against `Sign out`). Note that Bombadil 0.8.1
+delivers the fingerprint with **snake_case** keys (`text_content`) even though the
+package's TypeScript declaration says `textContent`; the filter reads both spellings
+so it cannot silently become a no-op. Verified live: a probe that fails when the last
+action is a sign-out click fires on the unfiltered action set
+(`lastActionLabels = - Sign out`) and stays silent for a full run with the filter in
+place.
 
 ## The demo 403s, and why there is no allowlist
 
@@ -127,17 +161,24 @@ ignored.
 
 ### Proving the properties are live
 
-A property that can never fire is worse than no property, so both halves were proven
+A property that can never fire is worse than no property, so each of ours was proven
 against a local fixture server rather than assumed (`--exit-on-violation`, 20s each):
 
 | Fixture page | What it does | Result |
 |---|---|---|
 | `/quiet` | POSTs to an endpoint that answers **403**, on load and on every button click | exit `0`, no violation — the demo's expected 403 produces no noise |
 | `/loud` | loads a script the server answers with **503** | exit `2`, `noServerErrorResponses was violated … serverErrorResponses = - 503 http://127.0.0.1:8099/boom.js` |
+| `/auth-then-login` | renders the same `<aside aria-labelledby="…navigation-heading">` the app shell owns, then sends the page to `/login` | exit `2`, `noReturnToLoginAfterAuthenticated was violated … authenticatedSurfaceVisible = true … onLoginPath = true` |
+| `/login` → `/app` | starts on a login-shaped page, then reaches a page with the authenticated surface (the normal handshake) | exit `0`, no violation — a `/login` state **before** authentication is legitimate |
 
 The `/loud` result also proves Chrome actually populates
 `PerformanceResourceTiming.responseStatus` for this Bombadil build; without that the
-property would silently never fire.
+property would silently never fire. The two login-return fixtures are throwaway local
+pages, not committed: the first proves the guarantee fires (it is not vacuous), the
+second proves it does not fire on the start-up handshake. Separately, an inverted
+probe (fails the moment an authenticated surface is on screen) was run against the
+real demo to confirm the extractor matches the shipped app shell, so a silent
+guarantee on the nightly run is not mistaken for a vacuous one.
 
 ## The demo is rate limited — read this before debugging a quiet run
 
@@ -169,22 +210,20 @@ so that Back/Forward does not burn the budget; a demo access token is valid for
 `demo_token_minutes` (120 minutes by default). So a quiet 12-minute run against a
 fresh browser profile costs **one** mint.
 
-But the demo's own **Sign out** control is a reachable button in the sidebar, and
-after a sign-out the next `/demo` load mints again. A fuzzer that signs out and
-reloads can therefore burn the hourly budget mid-run, and it does so silently: the
-SPA falls back to `/login` and Bombadil keeps fuzzing the login form and exits `0`.
+The demo's own **Sign out** control used to be the mid-run budget burner: after a
+sign-out the next `/demo` load mints again, and a fuzzer that signed out and reloaded
+could exhaust the hourly budget. It is now filtered out of the action set (see
+*Why the Sign out control is filtered out*), which closes that path.
 
-Worse for coverage than for the budget: from `/login` there is no route back to the
-demo, so a sign-out is a one-way door for the rest of the run. Observed on
-2026-12-13 on a 2-minute run against the shipped specification — 623 captured
-states, of which 9 were `/demo`, 2 the dashboard and 5 `/library`, and **423 were
-`/login`** after the fuzzer signed out. A 3-minute run whose preflight had returned
-`200` reached no app page at all (774 of 1123 states on `/login`). Filtering the
-Sign out control out of the `clicks` generator is the single highest-value extension
-if the trial is kept; it is deliberately not done in this ticket.
-
-That is also a false green, and it is the reason the preflight exists: it catches a
-budget that is already gone at start-up, not one that runs out mid-flight.
+What the filter cannot close is exhaustion from any other cause — a stale token, a
+shared IP that spent the budget, or a `/demo` load after the session died. In that
+state the SPA renders `/login` again and, without a guard, Bombadil would fuzz the
+login form and exit `0`. `noReturnToLoginAfterAuthenticated` exists to make that
+loud: once the run has seen the authenticated app shell, any later `/login` state is
+a property violation and the job exits `2` with a trace. The preflight still has a
+job too — it catches a budget that is already gone at start-up, before an
+authenticated surface has existed, which is the one case the guarantee deliberately
+does not cover.
 
 If you are iterating locally, remember every short run spends a mint; that is what
 exhausts the budget, not the nightly job.
