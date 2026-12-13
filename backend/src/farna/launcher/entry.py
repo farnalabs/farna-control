@@ -1033,7 +1033,7 @@ def _msys_path(path: str) -> str:
     directive - as a POSIX path under the MSYS root. A native Windows path such
     as ``C:\\Users\\x\\data`` is therefore re-read relative to that root and
     cannot be opened; the CI PING gate hit exactly this with
-    ``can't open config file '/D:\\...\\valkey.conf'`` (FAR-2323). ``cygpath``
+    ``can't open config file '/D:\\...\\valkey.conf'``. ``cygpath``
     maps a drive path to ``/c/Users/x/data``; do the same here so the native
     launcher never relies on the MSYS2 runtime's argument conversion. A POSIX
     path, or one without a drive letter, is returned unchanged.
@@ -1052,7 +1052,7 @@ def _redis_server_argv(bin_dir: Path, port: int, password: str, data_dir: Path) 
     ``argv[1]`` is rendered in its MSYS2 POSIX form because the bundled
     ``redis-server`` is an MSYS2 binary: a native Windows path in argv is
     re-read against the MSYS root and cannot be opened, so the shipped bundle
-    would fail to boot Redis (FAR-2323). ``argv[0]`` stays a native path - the
+    would fail to boot Redis. ``argv[0]`` stays a native path - the
     OS loader needs the executable as one.
     """
     from farna.launcher.initdb import _binary
