@@ -673,6 +673,18 @@ jobs:
           ref: ${{ needs.resolve-target.outputs.rc_tag || needs.resolve-target.outputs.release_tag }}
           persist-credentials: false
 
+      # FAR-3268: the release-signing action and the verifier script it runs must
+      # come from THIS workflow's own commit, never from the historical tag checked
+      # out above. A tag cut before the action existed carries no
+      # .github/actions/sign-release-checksums at all, so every existing release's
+      # staple repair would fail at the action step.
+      - name: Check out the release-signing action from the workflow commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .actions-src
+          persist-credentials: false
+
       - name: Set up Python 3.12
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
         with:
@@ -801,7 +813,7 @@ jobs:
       # used. The signing and re-attestation reuse the shared action's sign/attest
       # modes.
       - name: Install the pinned minisign signer/verifier
-        uses: ./.github/actions/sign-release-checksums
+        uses: ./.actions-src/.github/actions/sign-release-checksums
         with:
           mode: install
 
@@ -1023,7 +1035,7 @@ jobs:
       # by design.
       - name: Sign the regenerated SHA256SUMS with minisign and verify the signature
         if: success() && steps.consistency.outputs.needs_republish == 'true' && hashFiles('release/minisign.pub') != ''
-        uses: ./.github/actions/sign-release-checksums
+        uses: ./.actions-src/.github/actions/sign-release-checksums
         with:
           mode: sign
           checksums: release-assets/SHA256SUMS
@@ -1031,7 +1043,7 @@ jobs:
 
       - name: Re-attest the regenerated release metadata and stapled DMGs
         if: success() && steps.consistency.outputs.needs_republish == 'true'
-        uses: ./.github/actions/sign-release-checksums
+        uses: ./.actions-src/.github/actions/sign-release-checksums
         with:
           # Every file this repair publishes after regeneration: both metadata files
           # and their signature, and the (re)stapled DMGs. The unchanged assets
