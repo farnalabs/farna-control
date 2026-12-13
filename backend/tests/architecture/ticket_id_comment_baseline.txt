@@ -7,7 +7,7 @@
 # rather than adding an entry here; regenerate with --update-baseline only
 # to prune stale entries or to freeze a reviewed, justified exception.
 #
-# entries: 2371
+# entries: 2352
 backend/src/farna/api/connector_team_gate.py	FAR-1515
 backend/src/farna/api/connector_team_gate.py	FAR-1618
 backend/src/farna/api/db_error_handling.py	FAR-1408
@@ -73,7 +73,6 @@ backend/src/farna/api/mcp_tools/admin.py	FAR-1502
 backend/src/farna/api/mcp_tools/admin.py	FAR-2119
 backend/src/farna/api/mcp_tools/admin.py	FAR-2129
 backend/src/farna/api/mcp_tools/admin.py	FAR-2288
-backend/src/farna/api/mcp_tools/admin.py	FAR-3213
 backend/src/farna/api/mcp_tools/admin.py	FAR-696
 backend/src/farna/api/mcp_tools/evals.py	FAR-1101
 backend/src/farna/api/mcp_tools/evals.py	FAR-3176
@@ -133,7 +132,6 @@ backend/src/farna/api/routes/admin.py	FAR-1131
 backend/src/farna/api/routes/admin.py	FAR-1257
 backend/src/farna/api/routes/admin.py	FAR-1830
 backend/src/farna/api/routes/admin.py	FAR-1912
-backend/src/farna/api/routes/admin.py	FAR-3177
 backend/src/farna/api/routes/admin.py	FAR-461
 backend/src/farna/api/routes/admin.py	FAR-533
 backend/src/farna/api/routes/admin.py	FAR-537
@@ -166,8 +164,6 @@ backend/src/farna/api/routes/admin_system_audit.py	FAR-1517
 backend/src/farna/api/routes/admin_system_audit.py	FAR-1538
 backend/src/farna/api/routes/admin_triggers.py	FAR-1344
 backend/src/farna/api/routes/admin_triggers.py	FAR-2226
-backend/src/farna/api/routes/admin_update_check.py	FAR-2978
-backend/src/farna/api/routes/admin_update_check.py	FAR-3137
 backend/src/farna/api/routes/agents.py	FAR-220
 backend/src/farna/api/routes/agents.py	FAR-592
 backend/src/farna/api/routes/air_gap.py	FAR-1784
@@ -297,7 +293,6 @@ backend/src/farna/api/routes/library.py	FAR-2935
 backend/src/farna/api/routes/library.py	FAR-2958
 backend/src/farna/api/routes/library.py	FAR-2973
 backend/src/farna/api/routes/library.py	FAR-592
-backend/src/farna/api/routes/library.py	FAR-688
 backend/src/farna/api/routes/library.py	FAR-759
 backend/src/farna/api/routes/library.py	FAR-760
 backend/src/farna/api/routes/library.py	FAR-762
@@ -442,7 +437,6 @@ backend/src/farna/api/routes/system_maps.py	FAR-2288
 backend/src/farna/api/routes/system_maps.py	FAR-2363
 backend/src/farna/api/routes/system_maps.py	FAR-2748
 backend/src/farna/api/routes/system_maps.py	FAR-2800
-backend/src/farna/api/routes/templates.py	FAR-688
 backend/src/farna/api/routes/triggers.py	FAR-1513
 backend/src/farna/api/routes/triggers.py	FAR-1515
 backend/src/farna/api/routes/triggers.py	FAR-158
@@ -538,7 +532,6 @@ backend/src/farna/cli/apply/models.py	FAR-1599
 backend/src/farna/cli/apply/models.py	FAR-1640
 backend/src/farna/cli/apply/models.py	FAR-2046
 backend/src/farna/cli/apply/models.py	FAR-2288
-backend/src/farna/cli/apply/models.py	FAR-3207
 backend/src/farna/cli/apply/models.py	FAR-681
 backend/src/farna/cli/apply/pipeline_apply.py	FAR-1109
 backend/src/farna/cli/apply/pipeline_apply.py	FAR-1161
@@ -569,7 +562,6 @@ backend/src/farna/cli/main.py	FAR-671
 backend/src/farna/cli/main.py	FAR-674
 backend/src/farna/cli/main.py	FAR-675
 backend/src/farna/cli/release_evidence.py	FAR-2936
-backend/src/farna/cli/upgrade.py	FAR-3138
 backend/src/farna/cli/users.py	FAR-1574
 backend/src/farna/cli/users.py	FAR-2581
 backend/src/farna/cli/users.py	FAR-3079
@@ -654,6 +646,8 @@ backend/src/farna/connectors/ticket_tracker/trello.py	FAR-507
 backend/src/farna/connectors/ticket_tracker/trello.py	FAR-526
 backend/src/farna/connectors/trello/__init__.py	FAR-507
 backend/src/farna/connectors/youtrack/__init__.py	FAR-520
+backend/src/farna/core/agent_command_sync.py	FAR-2008
+backend/src/farna/core/agent_command_sync.py	FAR-488
 backend/src/farna/core/agent_event_evidence.py	FAR-1914
 backend/src/farna/core/agent_return_legacy.py	FAR-124
 backend/src/farna/core/agent_return_legacy.py	FAR-132
@@ -661,6 +655,7 @@ backend/src/farna/core/air_gap.py	FAR-1762
 backend/src/farna/core/air_gap.py	FAR-1767
 backend/src/farna/core/air_gap.py	FAR-2977
 backend/src/farna/core/air_gap.py	FAR-2978
+backend/src/farna/core/alert_context.py	FAR-1495
 backend/src/farna/core/alert_dispatch.py	FAR-2116
 backend/src/farna/core/analytics/__init__.py	FAR-1175
 backend/src/farna/core/analytics/__init__.py	FAR-134
@@ -820,7 +815,6 @@ backend/src/farna/core/cron_helpers.py	FAR-225
 backend/src/farna/core/cron_helpers.py	FAR-2704
 backend/src/farna/core/cron_helpers.py	FAR-2931
 backend/src/farna/core/cron_helpers.py	FAR-295
-backend/src/farna/core/cron_helpers.py	FAR-3190
 backend/src/farna/core/cron_helpers.py	FAR-377
 backend/src/farna/core/cron_helpers.py	FAR-402
 backend/src/farna/core/cron_helpers.py	FAR-442
@@ -913,6 +907,8 @@ backend/src/farna/core/evidence_pack/verify.py	FAR-2936
 backend/src/farna/core/evidence_pack/verify.py	FAR-3161
 backend/src/farna/core/evidence_redaction.py	FAR-944
 backend/src/farna/core/evidence_retention.py	FAR-961
+backend/src/farna/core/exceptions.py	FAR-1528
+backend/src/farna/core/exceptions.py	FAR-1530
 backend/src/farna/core/feature_flags.py	FAR-1175
 backend/src/farna/core/feature_flags.py	FAR-1957
 backend/src/farna/core/feature_flags.py	FAR-2060
@@ -1024,7 +1020,6 @@ backend/src/farna/core/hitl_manager/gate_coalescing.py	FAR-604
 backend/src/farna/core/hitl_manager/review_expiry.py	FAR-1854
 backend/src/farna/core/hitl_manager/review_expiry.py	FAR-3152
 backend/src/farna/core/hitl_manager/review_expiry.py	FAR-3162
-backend/src/farna/core/hitl_manager/review_expiry.py	FAR-3190
 backend/src/farna/core/hitl_manager/sweep_alarm.py	FAR-611
 backend/src/farna/core/hitl_manager/sweep_alarm.py	FAR-748
 backend/src/farna/core/housekeeping.py	FAR-1374
@@ -1243,6 +1238,9 @@ backend/src/farna/core/pipeline_engine/hitl_context.py	FAR-613
 backend/src/farna/core/pipeline_engine/hitl_context.py	FAR-688
 backend/src/farna/core/pipeline_engine/hitl_context.py	FAR-859
 backend/src/farna/core/pipeline_engine/hitl_context.py	FAR-862
+backend/src/farna/core/pipeline_engine/idempotency.py	FAR-410
+backend/src/farna/core/pipeline_engine/idempotency.py	FAR-438
+backend/src/farna/core/pipeline_engine/idempotency.py	FAR-458
 backend/src/farna/core/pipeline_engine/llm_judge.py	FAR-1100
 backend/src/farna/core/pipeline_engine/llm_judge.py	FAR-1652
 backend/src/farna/core/pipeline_engine/llm_judge.py	FAR-307
@@ -1250,24 +1248,11 @@ backend/src/farna/core/pipeline_engine/llm_judge.py	FAR-315
 backend/src/farna/core/pipeline_engine/model_backend_errors.py	FAR-2006
 backend/src/farna/core/pipeline_engine/modulo_saver.py	FAR-1442
 backend/src/farna/core/pipeline_engine/modulo_saver.py	FAR-432
-backend/src/farna/core/pipeline_engine/node_connector_seam.py	FAR-1141
-backend/src/farna/core/pipeline_engine/node_connector_seam.py	FAR-1693
-backend/src/farna/core/pipeline_engine/node_connector_seam.py	FAR-3163
 backend/src/farna/core/pipeline_engine/node_cost.py	FAR-1033
 backend/src/farna/core/pipeline_engine/node_cost.py	FAR-3163
 backend/src/farna/core/pipeline_engine/node_cost.py	FAR-491
 backend/src/farna/core/pipeline_engine/node_cost.py	FAR-532
 backend/src/farna/core/pipeline_engine/node_cost.py	FAR-653
-backend/src/farna/core/pipeline_engine/node_markers.py	FAR-1402
-backend/src/farna/core/pipeline_engine/node_markers.py	FAR-1524
-backend/src/farna/core/pipeline_engine/node_markers.py	FAR-188
-backend/src/farna/core/pipeline_engine/node_markers.py	FAR-189
-backend/src/farna/core/pipeline_engine/node_markers.py	FAR-228
-backend/src/farna/core/pipeline_engine/node_markers.py	FAR-3163
-backend/src/farna/core/pipeline_engine/node_markers.py	FAR-438
-backend/src/farna/core/pipeline_engine/node_markers.py	FAR-458
-backend/src/farna/core/pipeline_engine/node_markers.py	FAR-531
-backend/src/farna/core/pipeline_engine/node_markers.py	FAR-583
 backend/src/farna/core/pipeline_engine/node_provider_seams.py	FAR-1050
 backend/src/farna/core/pipeline_engine/node_provider_seams.py	FAR-1051
 backend/src/farna/core/pipeline_engine/node_provider_seams.py	FAR-2977
@@ -1277,19 +1262,23 @@ backend/src/farna/core/pipeline_engine/node_runner.py	FAR-1051
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-1088
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-1104
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-1115
+backend/src/farna/core/pipeline_engine/node_runner.py	FAR-1141
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-1159
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-1163
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-1175
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-1273
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-130
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-1315
+backend/src/farna/core/pipeline_engine/node_runner.py	FAR-1402
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-1524
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-1611
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-163
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-1690
+backend/src/farna/core/pipeline_engine/node_runner.py	FAR-1693
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-1694
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-1780
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-188
+backend/src/farna/core/pipeline_engine/node_runner.py	FAR-189
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-2090
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-211
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-215
@@ -1306,12 +1295,14 @@ backend/src/farna/core/pipeline_engine/node_runner.py	FAR-332
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-342
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-402
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-418
+backend/src/farna/core/pipeline_engine/node_runner.py	FAR-438
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-458
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-480
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-487
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-491
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-531
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-541
+backend/src/farna/core/pipeline_engine/node_runner.py	FAR-583
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-590
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-592
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-594
@@ -1333,12 +1324,10 @@ backend/src/farna/core/pipeline_engine/node_runner.py	FAR-97
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-98
 backend/src/farna/core/pipeline_engine/node_runner.py	FAR-995
 backend/src/farna/core/pipeline_engine/node_runner_common.py	FAR-1088
-backend/src/farna/core/pipeline_engine/node_runner_common.py	FAR-188
 backend/src/farna/core/pipeline_engine/node_runner_common.py	FAR-2939
 backend/src/farna/core/pipeline_engine/node_runner_common.py	FAR-2977
 backend/src/farna/core/pipeline_engine/node_runner_common.py	FAR-3163
 backend/src/farna/core/pipeline_engine/port_resolver.py	FAR-416
-backend/src/farna/core/pipeline_engine/publish_review_node.py	FAR-3208
 backend/src/farna/core/pipeline_engine/publish_review_node.py	FAR-541
 backend/src/farna/core/pipeline_engine/recovery.py	FAR-1141
 backend/src/farna/core/pipeline_engine/recovery.py	FAR-1422
@@ -1402,6 +1391,7 @@ backend/src/farna/core/pipeline_engine/workspace_input_credentials.py	FAR-1409
 backend/src/farna/core/pipeline_engine/workspace_input_credentials.py	FAR-797
 backend/src/farna/core/pipeline_engine/workspace_input_orchestration.py	FAR-800
 backend/src/farna/core/pipeline_engine/workspace_input_orchestration.py	FAR-801
+backend/src/farna/core/pipeline_engine/workspace_inputs.py	FAR-796
 backend/src/farna/core/pipeline_engine/workspace_ssh.py	FAR-799
 backend/src/farna/core/pipeline_execution.py	FAR-108
 backend/src/farna/core/pipeline_execution.py	FAR-1088
@@ -1639,10 +1629,6 @@ backend/src/farna/core/trigger_streak.py	FAR-189
 backend/src/farna/core/trigger_streak.py	FAR-190
 backend/src/farna/core/trigger_streak.py	FAR-191
 backend/src/farna/core/trigger_validation.py	FAR-158
-backend/src/farna/core/update_check/__init__.py	FAR-3137
-backend/src/farna/core/update_check/models.py	FAR-3137
-backend/src/farna/core/update_check/service.py	FAR-3137
-backend/src/farna/core/update_check/store.py	FAR-3137
 backend/src/farna/core/validation_level.py	FAR-935
 backend/src/farna/core/watchdog/worker_liveness.py	FAR-1495
 backend/src/farna/core/watchdog/worker_liveness.py	FAR-1499
@@ -1667,7 +1653,6 @@ backend/src/farna/core/workflow_import_export/__init__.py	FAR-2008
 backend/src/farna/core/workflow_import_export/__init__.py	FAR-488
 backend/src/farna/core/workflow_import_export/__init__.py	FAR-525
 backend/src/farna/core/workflow_import_export/__init__.py	FAR-592
-backend/src/farna/core/workflow_import_export/__init__.py	FAR-688
 backend/src/farna/core/workflow_import_export/__init__.py	FAR-874
 backend/src/farna/core/workspace_labels.py	FAR-1690
 backend/src/farna/core/workspace_labels.py	FAR-2693
@@ -1897,6 +1882,10 @@ backend/src/farna/db/models/run_attempt.py	FAR-2078
 backend/src/farna/db/models/run_daily_facts.py	FAR-143
 backend/src/farna/db/models/run_event.py	FAR-3134
 backend/src/farna/db/models/run_evidence.py	FAR-152
+backend/src/farna/db/models/run_node_outputs.py	FAR-1856
+backend/src/farna/db/models/run_node_outputs.py	FAR-188
+backend/src/farna/db/models/run_node_outputs.py	FAR-2083
+backend/src/farna/db/models/run_node_outputs.py	FAR-583
 backend/src/farna/db/models/runner_probe_cache.py	FAR-591
 backend/src/farna/db/models/system_audit_event.py	FAR-1517
 backend/src/farna/db/models/system_map.py	FAR-2236
@@ -1929,6 +1918,10 @@ backend/src/farna/db/seed_demo.py	FAR-590
 backend/src/farna/db/seed_demo.py	FAR-977
 backend/src/farna/db/session.py	FAR-1440
 backend/src/farna/db/settings_resolver.py	FAR-899
+backend/src/farna/db/sqlstates.py	FAR-1644
+backend/src/farna/db/url_utils.py	FAR-1440
+backend/src/farna/db/url_utils.py	FAR-3088
+backend/src/farna/db/url_utils.py	FAR-671
 backend/src/farna/launcher/app_launch.py	FAR-3021
 backend/src/farna/launcher/app_launch.py	FAR-3027
 backend/src/farna/launcher/config_source.py	FAR-2561
@@ -1964,7 +1957,6 @@ backend/src/farna/launcher/evidence_key.py	FAR-2903
 backend/src/farna/launcher/evidence_key.py	FAR-2911
 backend/src/farna/launcher/initdb.py	FAR-2581
 backend/src/farna/launcher/listener_table.py	FAR-3069
-backend/src/farna/launcher/manifest.py	FAR-3137
 backend/src/farna/launcher/manifest.py	FAR-3179
 backend/src/farna/launcher/manifest.py	FAR-675
 backend/src/farna/launcher/parent_liveness.py	FAR-3115
@@ -1981,13 +1973,11 @@ backend/src/farna/launcher/service.py	FAR-674
 backend/src/farna/launcher/splash.py	FAR-3044
 backend/src/farna/launcher/state.py	FAR-3027
 backend/src/farna/launcher/state.py	FAR-672
-backend/src/farna/launcher/supervisor.py	FAR-2346
 backend/src/farna/launcher/supervisor.py	FAR-2581
 backend/src/farna/launcher/supervisor.py	FAR-3046
 backend/src/farna/launcher/supervisor.py	FAR-3069
 backend/src/farna/launcher/supervisor.py	FAR-3095
 backend/src/farna/launcher/supervisor.py	FAR-3115
-backend/src/farna/launcher/supervisor.py	FAR-3122
 backend/src/farna/launcher/supervisor.py	FAR-674
 backend/src/farna/launcher/supervisor.py	FAR-675
 backend/src/farna/launcher/supervisor.py	FAR-676
@@ -2005,9 +1995,6 @@ backend/src/farna/launcher/upgrade.py	FAR-674
 backend/src/farna/launcher/upgrade.py	FAR-675
 backend/src/farna/lifecycle.py	FAR-612
 backend/src/farna/lifecycle.py	FAR-645
-backend/src/farna/migration_gate/__init__.py	FAR-3138
-backend/src/farna/migration_gate/classifier.py	FAR-3131
-backend/src/farna/migration_gate/gitrefs.py	FAR-3131
 backend/src/farna/model_backends/anthropic/__init__.py	FAR-898
 backend/src/farna/model_backends/base.py	FAR-512
 backend/src/farna/model_backends/base.py	FAR-898
@@ -2018,15 +2005,11 @@ backend/src/farna/otel_bridge/handler.py	FAR-198
 backend/src/farna/otel_bridge/handler.py	FAR-2704
 backend/src/farna/otel_bridge/trace_id.py	FAR-198
 backend/src/farna/schema_release/__init__.py	FAR-3154
-backend/src/farna/schema_release/db_reader.py	FAR-3138
-backend/src/farna/schema_release/migration_classifier.py	FAR-3138
 backend/src/farna/schema_release/model.py	FAR-3154
-backend/src/farna/schema_release/preflight.py	FAR-3138
 backend/src/farna/schema_release/query.py	FAR-3154
 backend/src/farna/schema_release/record.py	FAR-3154
 backend/src/farna/schema_release/report.py	FAR-3138
 backend/src/farna/schema_release/report.py	FAR-3154
-backend/src/farna/schema_release/schema_tree.py	FAR-3138
 backend/src/farna/settings.py	FAR-1088
 backend/src/farna/settings.py	FAR-1170
 backend/src/farna/settings.py	FAR-1257
@@ -2049,7 +2032,6 @@ backend/src/farna/settings.py	FAR-2650
 backend/src/farna/settings.py	FAR-2704
 backend/src/farna/settings.py	FAR-2903
 backend/src/farna/settings.py	FAR-2956
-backend/src/farna/settings.py	FAR-3137
 backend/src/farna/settings.py	FAR-425
 backend/src/farna/settings.py	FAR-450
 backend/src/farna/settings.py	FAR-461
@@ -2106,7 +2088,6 @@ frontend/src/components/pipeline/edges/PipelineEdge.vue	FAR-2810
 frontend/src/components/pipeline/edges/PipelineEdge.vue	FAR-2855
 frontend/src/components/pipeline/nodes/NodeRegistry.ts	FAR-2462
 frontend/src/components/pipeline/nodes/NodeRegistry.ts	FAR-2851
-frontend/src/components/runs/RunEvidencePackExport.vue	FAR-1812
 frontend/src/components/runs/analyzeRun.ts	FAR-1235
 frontend/src/components/runs/analyzeRun.ts	FAR-1487
 frontend/src/components/settings/ApiKeyGrantsSelector.vue	FAR-1477

@@ -346,7 +346,7 @@ _DISPATCH_WAIT_RETRY_AFTER_MAX_SECONDS = 300.0
 #: dispatch-node outcome.
 #:
 #: Keys are the substrate codes VERBATIM, exactly as published by
-#: ``modulo.connectors.base.CIRunStatus`` (``pending``, ``queued``,
+#: ``farna.connectors.base.CIRunStatus`` (``pending``, ``queued``,
 #: ``in_progress``, ``success``, ``failure``, ``cancelled``, ``timed_out``,
 #: ``unknown``). Values:
 #:
@@ -385,7 +385,7 @@ def _is_transient_dispatch_poll_error(exc: BaseException) -> bool:
       plausibly survive, and the external job is already fired, so abandoning
       the observation would misreport a run that is still going.
     * **Permanent** (propagate immediately, as itself): everything else — the
-      ACL's :class:`~modulo.connectors.base.ConnectorPermissionError`, a
+      ACL's :class:`~farna.connectors.base.ConnectorPermissionError`, a
       connector's fail-loud ``ValueError`` (including Jenkins' intentional
       queue-404), an HTTP **4xx**, and any error we cannot classify. Retrying
       these cannot succeed, and the old blanket ``except Exception`` not only
@@ -685,17 +685,17 @@ def _stamp_dispatch_provenance(result: Any, instance_id: str) -> Any:
       contract forecloses.
     * ``witnessed_via``          the connector instance id it read through —
       the CHANNEL STAMP of the ``reported`` class, not a class of its own.
-    * ``execution_identity``     ``"customer_substrate"`` (never ``modulo``)
-    * ``declared_external_cost`` ``None`` — Modulo declares NO cost for work it
+    * ``execution_identity``     ``"customer_substrate"`` (never ``farna``)
+    * ``declared_external_cost`` ``None`` — Farna Control declares NO cost for work it
       did not run
     * ``substrate_status``       the substrate's own status code, verbatim
 
     EVERY result shape is stamped (FAR-1141 MAJOR 6): a dict is stamped in
     place; anything else — ``list_runs`` returns a list — is wrapped in a typed
     ``{"result": ...}`` envelope carrying the same keys. A bare list used to
-    pass through unstamped, so a witnessed run list read as an array Modulo
+    pass through unstamped, so a witnessed run list read as an array Farna Control
     produced. The key set is the one
-    :data:`modulo.core.node_output_split.DISPATCH_PROVENANCE_FIELDS` lifts back
+    :data:`farna.core.node_output_split.DISPATCH_PROVENANCE_FIELDS` lifts back
     out on the failed-artifact path, so the two cannot drift.
 
     Each provenance key is OVERWRITTEN, never merged — a hostile or
@@ -727,7 +727,7 @@ def _dispatch_trigger_failure_envelope(node_id: str, result: dict[str, Any]) -> 
     artifact's ``error`` is the substrate's terminal code VERBATIM (e.g. the
     literal ``"failure"``) and the stamped output — which carries the witness
     provenance — is preserved as ``output``. Every
-    :data:`modulo.core.node_output_split.DISPATCH_PROVENANCE_FIELDS` key is ALSO
+    :data:`farna.core.node_output_split.DISPATCH_PROVENANCE_FIELDS` key is ALSO
     lifted to the envelope top level because the failed-connector branch of
     ``node_output_split._split_connector`` drops ``output``; without the lift the
     provenance would never reach run state from this path.
