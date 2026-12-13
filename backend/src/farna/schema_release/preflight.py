@@ -11,24 +11,36 @@ that release against the OLD database, before the new release starts. That is
 the only ordering in which the target's migration files are on disk. It is
 read-only: it never migrates and never writes.
 
-The skew window comes from ADR 072 and is owned by one number,
-``minimum_upgrade_from`` in :mod:`farna.schema_release.record`. This module does
-not derive a second window: it asks the record (``check_upgrade``) whether a
-direct jump is supported, and it treats "the database is more than one release
-ahead of the target" as the one hard skew refusal, because that is the only
-direction ADR 072 makes a refusal.
+ADR 072 (rewritten and accepted 2026-12-12) decides the skew policy this module
+follows. It has **direction only and no hard stop**: a release always runs against
+a database at or behind its schema, and against one ahead at any distance,
+because a boot refusal turns a failed upgrade or a rollback into an outage.
+Distance - how many released versions separate the database's release from this
+image's release - is reported, never enforced. The support claim stays bounded:
+the adjacent-release rollover is the only distance supported and rehearsed;
+beyond it is best effort, and an intervening contraction can cause a runtime
+query error. ``minimum_upgrade_from`` is a release fact read to describe a jump,
+not a boot gate.
+
+So this report informs; it does not block by default. A database beyond the
+supported rollover, and a jump that crosses a declared stop, are reported
+prominently as unsupported but exit 0. ``--strict`` makes those cases return a
+distinct non-zero code for scripted gating. The command only returns non-zero by
+default when it genuinely cannot answer: an unreadable or unreachable database,
+or an unknown release or revision.
 
 Exit codes (documented in ``docs/upgrade-process.md``):
 
-* ``0`` - the jump is supported (a direct upgrade, or the database is already at
-  or one release ahead of the target).
+* ``0`` - answered. A supported direct upgrade, or an unsupported case reported
+  as a warning (beyond the supported rollover, or a stop-crossing jump).
 * ``2`` - usage/environment error: no database URL, or the database could not be
   read.
-* ``3`` - outside the supported skew window: the database schema is from a
-  release more than one newer than the target.
-* ``4`` - the jump crosses an upgrade stop and must be installed in order.
-* ``5`` - the verdict is unknown (the revision or release is not in the record,
-  or the release could not be derived); the command refuses to guess.
+* ``3`` - (``--strict`` only) beyond the supported rollover: the database is more
+  than one released version ahead of, or behind, the target.
+* ``4`` - (``--strict`` only) the jump crosses an upgrade stop and must be
+  installed in order.
+* ``5`` - the verdict is unknown (the revision or release is not mapped), so the
+  distance and the path cannot be given; the command does not guess.
 """
 
 from __future__ import annotations
@@ -44,14 +56,21 @@ from .record import RELEASE_STOPS, RELEASE_VERSIONS
 
 EXIT_SUPPORTED = 0
 EXIT_USAGE = 2
-EXIT_OUTSIDE_WINDOW = 3
+#: Non-zero only under ``--strict``: the database is beyond the supported
+#: adjacent-release rollover (a warning by default, per ADR 072).
+EXIT_BEYOND_SUPPORTED = 3
+#: Non-zero only under ``--strict``: the jump crosses a declared upgrade stop.
 EXIT_NEEDS_STEP_THROUGH = 4
+#: Always non-zero: the release or revision is not mapped, so the answer is unknown.
 EXIT_UNKNOWN = 5
 
 VERDICT_SUPPORTED = "supported"
-VERDICT_OUTSIDE_WINDOW = "outside the window"
+VERDICT_BEYOND_SUPPORTED = "beyond supported"
 VERDICT_NEEDS_STEP_THROUGH = "needs step-through"
 VERDICT_UNKNOWN = "unknown"
+
+#: The only distance the support claim covers and rehearses (ADR 072 Decision 4).
+SUPPORTED_ROLLOVER_DISTANCE = 1
 
 #: Default freshness threshold for a pre-upgrade backup (advisory only).
 DEFAULT_FRESH_BACKUP_SECONDS = 24 * 60 * 60
@@ -64,12 +83,17 @@ SOURCE_UNRECORDED = "not recorded"
 
 
 @dataclass(frozen=True)
-class WindowStatus:
-    """The database/release skew against the one-release window (ADR 072)."""
+class SkewStatus:
+    """The direction and release distance between the database and the target.
 
-    inside: bool
-    direction: str  # aligned | ahead | behind
+    ``releases_apart`` is ``None`` when the database's revision cannot be mapped
+    to a release (ADR 072 Open 2, the release-identity stamp FAR-3204 adds), so
+    the distance is genuinely unknown rather than guessed.
+    """
+
+    direction: str  # aligned | ahead | behind | unknown
     releases_apart: int | None
+    supported: bool
     detail: str
 
 
@@ -91,7 +115,7 @@ class PreflightReport:
     current_revision: str | None
     current_release: str | None
     current_release_source: str
-    window: WindowStatus
+    skew: SkewStatus
     answer: UpgradeAnswer | None
     target_stops: tuple[ReleaseStop, ...]
     migrations: tuple[MigrationImpact, ...]
@@ -99,18 +123,29 @@ class PreflightReport:
     backup: BackupStatus
     verdict: str
     verdict_detail: str
+    strict: bool = False
     unclassified: tuple[str, ...] = ()
     classifier_note: str | None = None
 
     @property
+    def is_warning(self) -> bool:
+        """True when the verdict is unsupported but does not block by default."""
+        return self.verdict in {VERDICT_BEYOND_SUPPORTED, VERDICT_NEEDS_STEP_THROUGH}
+
+    @property
     def exit_code(self) -> int:
-        """The exit code for this verdict."""
-        return {
-            VERDICT_SUPPORTED: EXIT_SUPPORTED,
-            VERDICT_OUTSIDE_WINDOW: EXIT_OUTSIDE_WINDOW,
-            VERDICT_NEEDS_STEP_THROUGH: EXIT_NEEDS_STEP_THROUGH,
-            VERDICT_UNKNOWN: EXIT_UNKNOWN,
-        }[self.verdict]
+        """The exit code for this verdict, honouring ``--strict``.
+
+        A warning exits 0 unless ``--strict`` was given; an unknown verdict is
+        always non-zero because the command could not answer.
+        """
+        if self.verdict == VERDICT_UNKNOWN:
+            return EXIT_UNKNOWN
+        if self.verdict == VERDICT_BEYOND_SUPPORTED:
+            return EXIT_BEYOND_SUPPORTED if self.strict else EXIT_SUPPORTED
+        if self.verdict == VERDICT_NEEDS_STEP_THROUGH:
+            return EXIT_NEEDS_STEP_THROUGH if self.strict else EXIT_SUPPORTED
+        return EXIT_SUPPORTED
 
     @property
     def non_additive(self) -> tuple[MigrationImpact, ...]:
@@ -123,7 +158,7 @@ class PreflightReport:
             "",
             f"Target release:    {self.target_release}",
             self._render_schema_line(),
-            f"Skew window:       {self._render_window()}",
+            f"Skew:              {self._render_skew()}",
             self._render_stop_line(),
         ]
         lines.extend(self._render_rolling_lines())
@@ -134,9 +169,11 @@ class PreflightReport:
                 f"Pre-upgrade backup: {self.backup.detail}",
                 "  Recovery:        restore from that backup; never downgrade the schema. This command does not verify restorability.",
                 "Next step:         see docs/upgrade-process.md. Helm runs migrations through the single migration step (the migration Job per ADR 072), not each pod's boot; if this chart still migrates in the pod entrypoint, take an out-of-band backup first (the chart takes no snapshot).",
-                "",
             ]
         )
+        if self.is_warning and not self.strict:
+            lines.append("Gating:            advisory - this warning exits 0; pass --strict to return a non-zero exit for scripted gating.")
+        lines.append("")
         lines.append(f"Verdict:           {self.verdict.upper()} - {self.verdict_detail}")
         return "\n".join(lines)
 
@@ -145,9 +182,12 @@ class PreflightReport:
         release = f"release not identified ({self.current_release_source})" if self.current_release is None else f"release {self.current_release} ({self.current_release_source})"
         return f"Database schema:   {revision} ({release})"
 
-    def _render_window(self) -> str:
-        state = "inside" if self.window.inside else "OUTSIDE"
-        return f"{state} the one-release window - {self.window.detail}"
+    def _render_skew(self) -> str:
+        if self.skew.direction == "unknown" or self.skew.releases_apart is None:
+            return f"unknown - {self.skew.detail}"
+        distance = "distance 0 releases" if self.skew.releases_apart == 0 else f"{self.skew.direction} by {self.skew.releases_apart} release(s)"
+        support = "supported (adjacent release)" if self.skew.supported else "beyond the supported adjacent-release rollover (best effort)"
+        return f"{distance} - {support}; {self.skew.detail}"
 
     def _render_stop_line(self) -> str:
         if self.target_stops:
@@ -199,7 +239,8 @@ def derive_current_release(revision: str | None, target_release: str, release_he
     The record maps every upgrade-stop migration to its released version; a
     revision that is not a stop is only identifiable when it IS this release's
     head. Anything else is "not recorded" and the operator must pass
-    ``--current-release`` - the command will not invent a mapping.
+    ``--current-release`` - the command will not invent a mapping (ADR 072 Open 2
+    tracks the release-identity stamp that will make this computable).
     """
     if not revision:
         return None, SOURCE_UNRECORDED
@@ -211,31 +252,37 @@ def derive_current_release(revision: str | None, target_release: str, release_he
     return None, SOURCE_UNRECORDED
 
 
-def window_status(current_release: str, target_release: str) -> WindowStatus:
-    """The skew between the database's release and the target (ADR 072)."""
+def skew_status(current_release: str, target_release: str) -> SkewStatus:
+    """The direction and release distance between the database and the target.
+
+    There is no refusal here: ADR 072 makes distance a reported fact. Only the
+    adjacent-release rollover (distance one, either direction) is inside the
+    support claim and rehearsed; anything further is best effort.
+    """
     current_index = RELEASE_VERSIONS.index(current_release)
     target_index = RELEASE_VERSIONS.index(target_release)
-    apart = target_index - current_index
-    if apart == 0:
-        return WindowStatus(inside=True, direction="aligned", releases_apart=0, detail="the database is already at this release")
-    if apart > 0:
-        if apart == 1:
-            return WindowStatus(inside=True, direction="behind", releases_apart=1, detail="the database is one release behind (the normal upgrade direction)")
-        return WindowStatus(
-            inside=True,
-            direction="behind",
-            releases_apart=apart,
-            detail=f"the database is {apart} releases behind; a database behind code is migrated forward, so this is a support boundary, not a refusal",
-        )
-    ahead = -apart
-    if ahead == 1:
-        return WindowStatus(inside=True, direction="ahead", releases_apart=1, detail="the database is one release ahead (the rolling-upgrade window)")
-    return WindowStatus(
-        inside=False,
-        direction="ahead",
-        releases_apart=ahead,
-        detail=f"the database is {ahead} releases ahead; more than one release ahead is the only hard skew refusal",
-    )
+    delta = target_index - current_index
+    if delta == 0:
+        return SkewStatus("aligned", 0, True, "the database is at this release")
+    direction = "behind" if delta > 0 else "ahead"
+    distance = abs(delta)
+    supported = distance <= SUPPORTED_ROLLOVER_DISTANCE
+    if distance == 1:
+        detail = "the adjacent release - the only distance supported and rehearsed (an upgrade path behind, the rollover ahead)"
+    elif direction == "ahead":
+        detail = "this image boots and serves a database ahead of its schema, skipping the migration it does not own; beyond the adjacent release this is best effort, and an intervening contraction can cause a runtime query error"
+    else:
+        detail = "the migration chain runs forward; beyond the adjacent release this is best effort, and an intervening contraction can cause a runtime query error"
+    return SkewStatus(direction, distance, supported, detail)
+
+
+def _unknown_distance(revision: str | None) -> SkewStatus:
+    """The skew when the database's revision cannot be mapped to a release."""
+    if revision:
+        detail = f"the database revision {revision} is not mapped to a release (ADR 072 Open 2: the database release-identity stamp is not present yet; FAR-3204 adds it), so the distance in releases is unknown; pass --current-release to identify it"
+    else:
+        detail = "the database records no schema revision, so the distance in releases is unknown; pass --current-release to identify the release"
+    return SkewStatus("unknown", None, False, detail)
 
 
 def discover_pre_upgrade_backup(backup_dir: Path | None, *, now: datetime | None = None, fresh_seconds: int = DEFAULT_FRESH_BACKUP_SECONDS) -> BackupStatus:
@@ -286,6 +333,7 @@ def evaluate_preflight(
     migrations: tuple[MigrationImpact, ...],
     migrations_note: str,
     backup: BackupStatus,
+    strict: bool = False,
     unclassified: tuple[str, ...] = (),
     classifier_note: str | None = None,
 ) -> PreflightReport:
@@ -294,13 +342,13 @@ def evaluate_preflight(
     current = normalise_version(current_release) if current_release is not None else None
     target_stops = tuple(stop for stop in RELEASE_STOPS if stop.version == target)
 
-    def _report(verdict: str, detail: str, window: WindowStatus, answer: UpgradeAnswer | None) -> PreflightReport:
+    def _report(verdict: str, detail: str, skew: SkewStatus, answer: UpgradeAnswer | None) -> PreflightReport:
         return PreflightReport(
             target_release=target,
             current_revision=current_revision,
             current_release=current,
             current_release_source=current_release_source,
-            window=window,
+            skew=skew,
             answer=answer,
             target_stops=target_stops,
             migrations=migrations,
@@ -308,45 +356,55 @@ def evaluate_preflight(
             backup=backup,
             verdict=verdict,
             verdict_detail=detail,
+            strict=strict,
             unclassified=unclassified,
             classifier_note=classifier_note,
         )
 
     # Unknown: the record cannot judge this pair. Never guess.
     if target not in RELEASE_VERSIONS:
-        detail = f"target release {target} is not covered by the release-stop record (the record covers tagged releases up to {RELEASE_VERSIONS[-1]}); the verdict cannot be given"
-        return _report(VERDICT_UNKNOWN, detail, WindowStatus(False, "unknown", None, "the target release is not in the record"), None)
+        detail = f"target release {target} is not covered by the release-stop record (the record covers tagged releases up to {RELEASE_VERSIONS[-1]}); the distance and path cannot be given"
+        return _report(VERDICT_UNKNOWN, detail, SkewStatus("unknown", None, False, "the target release is not in the record"), None)
     if current is None:
-        detail = "the database's release could not be derived from its schema revision; pass --current-release to identify it"
-        return _report(VERDICT_UNKNOWN, detail, WindowStatus(False, "unknown", None, "the database release is unknown"), None)
+        detail = "the database's release could not be derived from its schema revision, so the distance in releases is unknown; pass --current-release to identify it"
+        return _report(VERDICT_UNKNOWN, detail, _unknown_distance(current_revision), None)
     if current not in RELEASE_VERSIONS:
-        detail = f"current release {current} is not covered by the release-stop record; the verdict cannot be given"
-        return _report(VERDICT_UNKNOWN, detail, WindowStatus(False, "unknown", None, "the current release is not in the record"), None)
+        detail = f"current release {current} is not covered by the release-stop record; the distance and path cannot be given"
+        return _report(VERDICT_UNKNOWN, detail, SkewStatus("unknown", None, False, "the current release is not in the record"), None)
 
-    window = window_status(current, target)
-
-    # The one hard skew refusal: the database is more than one release ahead.
-    if not window.inside:
-        detail = f"the database schema is from release {current}, more than one release ahead of target {target}. This target must not serve it: restore the pre-upgrade backup and run the release that owns the database, or install a newer release. Rolling the schema backwards is not supported."
-        return _report(VERDICT_OUTSIDE_WINDOW, detail, window, None)
+    skew = skew_status(current, target)
 
     if current == target:
-        return _report(VERDICT_SUPPORTED, f"the database is already at {target}; there is nothing to migrate", window, None)
+        return _report(VERDICT_SUPPORTED, f"the database is already at {target}; there is nothing to migrate", skew, None)
 
-    if window.direction == "ahead":  # exactly one release ahead
+    if skew.direction == "ahead":  # the database is ahead: this target serves it and does not migrate
+        if skew.supported:
+            return _report(
+                VERDICT_SUPPORTED,
+                f"the database is one release ahead ({current}); {target} serves it without migrating (the adjacent-release rollover, which is supported and rehearsed)",
+                skew,
+                None,
+            )
         return _report(
-            VERDICT_SUPPORTED,
-            f"the database is one release ahead ({current}); {target} serves it inside the one-release window and does not migrate",
-            window,
+            VERDICT_BEYOND_SUPPORTED,
+            f"the database is {skew.releases_apart} releases ahead of {target}. ADR 072 does not block this - the release boots and serves, skipping the migration it does not own - "
+            "but only the adjacent-release rollover is supported and rehearsed; beyond it this is best effort, and an intervening contraction can cause a runtime query error.",
+            skew,
             None,
         )
 
     answer = check_upgrade(current, target)
-    if answer.supported:
-        multi_release = window.releases_apart is not None and window.releases_apart > 1
-        detail = f"a direct additive upgrade from {current} to {target} is supported (more than one release behind, but no upgrade stop is crossed)" if multi_release else f"a direct upgrade from {current} to {target} is supported"
-        return _report(VERDICT_SUPPORTED, detail, window, answer)
+    if not answer.supported:
+        steps = " -> ".join(answer.steps) if answer.steps else "<no ordered path in the record>"
+        detail = f"the jump from {current} to {target} crosses an upgrade stop; install each release in order: {steps}. ADR 072 does not block the jump, but the direct path is not the supported one, and a rolling upgrade across the stop is not safe."
+        return _report(VERDICT_NEEDS_STEP_THROUGH, detail, skew, answer)
 
-    steps = " -> ".join(answer.steps) if answer.steps else "<no ordered path in the record>"
-    detail = f"a direct jump from {current} to {target} crosses an upgrade stop; install each release in order: {steps}. A rolling upgrade across the boundary is not safe, and a direct stop-start jump is not supported either."
-    return _report(VERDICT_NEEDS_STEP_THROUGH, detail, window, answer)
+    if skew.supported:
+        return _report(VERDICT_SUPPORTED, f"a direct upgrade from {current} to {target} is supported (the adjacent release)", skew, answer)
+
+    return _report(
+        VERDICT_BEYOND_SUPPORTED,
+        f"the database is {skew.releases_apart} releases behind {target}. ADR 072 does not block this - the migration chain runs forward - but only the adjacent release is supported and rehearsed; beyond it this is best effort, and an intervening contraction can cause a runtime query error.",
+        skew,
+        answer,
+    )

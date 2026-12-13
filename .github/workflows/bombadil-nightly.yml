@@ -1,0 +1,158 @@
+# FAR-3256 — one-week trial: Bombadil property-based UI fuzzing.
+#
+# What it does
+# ------------
+# Once a night, fuzz the PUBLIC READ-ONLY demo at https://control.farna.dev/demo
+# with Bombadil (https://antithesishq.github.io/bombadil/), a property-based UI
+# fuzzer. It drives a real Chrome at random, checking a small set of properties
+# on every captured state, and writes a replayable trace.
+#
+# Hard limits
+# -----------
+# * NOT A PR GATE. This workflow has `schedule` and `workflow_dispatch` only —
+#   no `pull_request` trigger — so it can never block a pull request, and it is
+#   deliberately not configured as a required status check. The trial decides at
+#   the end of the week whether to keep, extend or drop it.
+# * READ-ONLY TARGET, NO CREDENTIALS. It uses the demo's own auto-login (a
+#   viewer-scoped account the instance mints itself). No secrets are supplied,
+#   and no account is created. Every mutation the fuzzer attempts is expected to
+#   be refused with 403 by the demo's viewer scope — see the specification's
+#   comment for how the response-status property stays honest about that.
+# * BOUNDED. `--time-limit 12m`, `--exit-on-violation`, one job, one browser.
+# * Permissions are exactly `contents: read`.
+#
+# Why the CLI rather than antithesishq/bombadil-action@v2
+# -------------------------------------------------------
+# The action installs the Bombadil *binary* but not the `@antithesishq/bombadil`
+# npm package, and our specification imports that package (its types and its
+# `extract`/`always` runtime are resolved by Bombadil's bundler from
+# `frontend/node_modules`). The package is a `frontend` devDependency, so we
+# install it with the rest of the frontend deps and run the CLI directly. One
+# code path, identical to the documented local invocation.
+#
+# Prerequisites this workflow checks before fuzzing
+# -------------------------------------------------
+# `/api/v1/auth/demo` is rate limited to 10 requests per hour per IP. A rate
+# limited demo silently renders the login screen instead of the app, which would
+# make a "green" run prove nothing, so the preflight fails the job loudly when
+# the demo auto-login is unavailable.
+
+name: "Bombadil UI fuzz (nightly, read-only demo)"
+
+on:
+  schedule:
+    - cron: "30 4 * * *" # 04:30 UTC nightly
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bombadil-nightly
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    name: Property-based UI fuzz of control.farna.dev/demo
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 40
+    env:
+      TARGET_ORIGIN: https://control.farna.dev/demo
+      TRACE_DIR: bombadil-trace
+      TRACE_PATH: bombadil-trace/trace.bin
+      TIME_LIMIT: 12m
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+        with:
+          version: 12.29.0
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        run: pnpm --dir frontend install --frozen-lockfile --ignore-scripts
+
+      # Bombadil needs a Chrome/Chromium binary. GitHub-compatible runner images
+      # normally ship Google Chrome, so prefer that and only download Playwright's
+      # Chromium as a fallback. Exporting CHROME makes the choice explicit
+      # instead of depending on Bombadil's own discovery.
+      - name: Locate a Chrome binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          chrome=""
+          for candidate in google-chrome-stable google-chrome chromium chromium-browser; do
+            if command -v "$candidate" >/dev/null 2>&1; then
+              chrome="$(command -v "$candidate")"
+              break
+            fi
+          done
+          if [ -z "$chrome" ]; then
+            echo "No system Chrome found; installing Playwright's Chromium."
+            pnpm --dir frontend exec playwright install --with-deps chromium
+            chrome="$(node -e "console.log(require('./frontend/node_modules/playwright-core').chromium.executablePath())")"
+          fi
+          if [ ! -x "$chrome" ]; then
+            echo "::error::Could not locate a Chrome/Chromium binary to drive."
+            exit 1
+          fi
+          echo "Using Chrome at $chrome"
+          "$chrome" --version
+          echo "CHROME=$chrome" >> "$GITHUB_ENV"
+
+      # A rate limited demo renders the login screen instead of the app, so a
+      # run against it would fuzz a login form and prove nothing. Fail loudly
+      # rather than reporting a misleading green.
+      - name: Preflight - require the demo auto-login to be available
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=$(curl -sS -o /dev/null -w '%{http_code}' \
+            -X POST -H 'Content-Type: application/json' -d '{}' \
+            https://control.farna.dev/api/v1/auth/demo) || status=000
+          echo "POST /api/v1/auth/demo -> HTTP $status"
+          if [ "$status" != "200" ]; then
+            echo "::error::The demo auto-login endpoint answered HTTP $status. It is rate limited to 10 requests per hour per IP; a non-200 answer means the demo would render the login screen rather than the app, so this run would fuzz the wrong page. Refusing to report a green run."
+            exit 1
+          fi
+
+      - name: Fuzz the demo
+        working-directory: frontend
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p "../$TRACE_DIR"
+          pnpm exec bombadil browser test \
+            --headless \
+            --time-limit "$TIME_LIMIT" \
+            --exit-on-violation \
+            --allow-url '*://control.farna.dev/*' \
+            --output-path "../$TRACE_PATH" \
+            "$TARGET_ORIGIN" \
+            tests/bombadil/specification.ts
+          rc=$?
+          echo "bombadil exit code: $rc (0 = clean run completed, 2 = property violation, 1 = error)" >&2
+          exit $rc
+
+      # Evidence is uploaded on EVERY run, including a failing one, so a
+      # violation can be inspected and reproduced without re-running:
+      #   bombadil browser inspect <trace>            (interactive)
+      #   bombadil browser test --reproduce <trace>   (replay)
+      - name: Upload the trace
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bombadil-trace
+          path: bombadil-trace/**
+          if-no-files-found: warn
+          retention-days: 30
