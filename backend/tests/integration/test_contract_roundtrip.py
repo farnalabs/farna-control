@@ -969,6 +969,34 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "post",
         "operation_id": "create_service_account_key_endpoint_api_v1_service_accounts__service_account_id__keys_post",
     },
+    # FAR-3311/FAR-3312 routed the org feature-flag governance surface and the
+    # ``/api/v1/plan`` bootstrap through the ONE shared flag resolver, so the
+    # effective state (and its ``source``) is composed once instead of per
+    # caller. Those changes touch four handlers. A live call needs a seeded
+    # admin principal plus a persisted org ``feature_overrides`` map (and, for
+    # ``/plan``, the caller's resolved plan context), which a fixed-sample
+    # harness cannot seed without a per-route fixture, so each success wire
+    # shape is pinned deterministically here against its named model.
+    {
+        "path": "/api/v1/admin/org/feature-flags",
+        "method": "get",
+        "operation_id": "list_org_feature_flags_api_v1_admin_org_feature_flags_get",
+    },
+    {
+        "path": "/api/v1/admin/org/feature-flags/{flag_name}",
+        "method": "put",
+        "operation_id": "set_org_feature_flag_api_v1_admin_org_feature_flags__flag_name__put",
+    },
+    {
+        "path": "/api/v1/admin/org/feature-flags/{flag_name}",
+        "method": "delete",
+        "operation_id": "clear_org_feature_flag_api_v1_admin_org_feature_flags__flag_name__delete",
+    },
+    {
+        "path": "/api/v1/plan",
+        "method": "get",
+        "operation_id": "plan_bootstrap_api_v1_plan_get",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -2059,6 +2087,49 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "owner_account_id": "00000000-0000-0000-0000-0000000000c1",
         "scope": "org",
         "grants": None,
+    },
+    # FAR-3311/FAR-3312 org feature-flag governance + plan bootstrap. The list
+    # read wraps one ``OrgFeatureFlagItem``; the PUT and DELETE share the bare
+    # path key because both serve the same single-item body.
+    "/api/v1/admin/org/feature-flags": {
+        "flags": [
+            {
+                "name": "assistant",
+                "description": "The assistant surface",
+                "enabled": True,
+                "overridden": False,
+                "default": True,
+            }
+        ]
+    },
+    "/api/v1/admin/org/feature-flags/{flag_name}": {
+        "name": "assistant",
+        "description": "The assistant surface",
+        "enabled": True,
+        "overridden": True,
+        "default": True,
+    },
+    "/api/v1/plan": {
+        "license": {"tier": "community"},
+        "dev_mode": False,
+        "flags": [
+            {
+                "name": "assistant",
+                "description": "The assistant surface",
+                "tier": "community",
+                "currently_active": True,
+                "source": "default",
+            }
+        ],
+        "entitlements": [
+            {
+                "key": "identity",
+                "name": "Identity",
+                "description": "Single sign-on and user lifecycle",
+                "granted": True,
+                "flags": ["assistant"],
+            }
+        ],
     },
 }
 
