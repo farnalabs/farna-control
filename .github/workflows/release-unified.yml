@@ -4164,6 +4164,13 @@ jobs:
               --repo farnalabs/farna-control \
               --signer-workflow farnalabs/farna-control/.github/workflows/release-unified.yml
           done
+          # FAR-3214/FAR-3216: a post-change release's verifier is attested with
+          # the rest of the set; a pre-change RC tag has none.
+          if [ -f "release-final-artefacts/verify_evidence_pack.py" ]; then
+            gh attestation verify "release-final-artefacts/verify_evidence_pack.py" \
+              --repo farnalabs/farna-control \
+              --signer-workflow farnalabs/farna-control/.github/workflows/release-unified.yml
+          fi
 
       # The .deb is re-packaged beside its own checksum for linux-deb.yml's
       # consumers; the final set stores only the package itself. Re-derive the
@@ -4238,6 +4245,11 @@ jobs:
             RELEASE_MANIFEST.json.sig; do
             test -s "release-final-artefacts/${artefact}"
           done
+          # FAR-3214/FAR-3216: present only on a release cut since the verifier
+          # landed, so completeness must not demand it from an older cache.
+          if [ -f "release-final-artefacts/verify_evidence_pack.py" ]; then
+            test -s "release-final-artefacts/verify_evidence_pack.py"
+          fi
           echo "proven_hit=true" >> "$GITHUB_OUTPUT"
 
   # ---------------------------------------------------------------------------
@@ -4541,13 +4553,21 @@ jobs:
       # asset, so it joins SHA256SUMS and the signed manifest like every other
       # artefact. It is staged from the checked-out RC tag - the same source
       # every other release file comes from - so the published bytes are
-      # provably the tagged ones, and `install -m 0755` preserves the executable
-      # bit the script ships with.
+      # provably the tagged ones. `install -m 0755` FORCES mode 0755 (it does
+      # not preserve a downloaded mode), so the published copy is executable.
+      #
+      # FAR-3214: an RC tag cut before the verifier existed has no such file. A
+      # recut/resume of that tag must still build a release, just without the
+      # asset, so the stage warns and every later consumer is conditional.
       - name: Stage the standalone evidence verifier
         run: |
           set -euo pipefail
-          install -m 0755 scripts/verify_evidence_pack.py release-artefacts/verify_evidence_pack.py
-          test -s release-artefacts/verify_evidence_pack.py
+          if [ -f scripts/verify_evidence_pack.py ]; then
+            install -m 0755 scripts/verify_evidence_pack.py release-artefacts/verify_evidence_pack.py
+            test -s release-artefacts/verify_evidence_pack.py
+          else
+            echo "::warning::this RC predates the standalone evidence verifier (FAR-3214); the release will not carry it"
+          fi
       # Windows is Beta scope (FAR-2338) and included only via the Beta-only
       # opt-in: the signed installer is included in SHA256SUMS and the manifest
       # `names`/`components` only when include_windows is explicitly true. The
@@ -4567,14 +4587,20 @@ jobs:
           export SOURCE_COMMIT
           [[ -n "$MANIFEST_SIGNING_KEY" ]] || { echo '::error::manifest signing key is required'; exit 1; }
           cd release-artefacts
+          # FAR-3214/FAR-3216: the standalone verifier is covered whenever the
+          # staged set carries it; a pre-change RC tag has none.
+          verifier_asset=()
+          if [ -f "verify_evidence_pack.py" ]; then
+            verifier_asset=("verify_evidence_pack.py")
+          fi
           if [ "$INCLUDE_WINDOWS" = "true" ]; then
             if [ ! -f "farna-control-${VERSION}-windows-amd64.exe" ]; then
               echo "::error::include_windows=true but windows-installer-${VERSION} artifact is missing"
               exit 1
             fi
-            sha256sum "farna-control-${VERSION}-linux-amd64.tar.gz" "FarnaControl-${VERSION}-macos-arm64.dmg" "FarnaControl-${VERSION}-macos-x86_64.dmg" "farna-control-${VERSION}-windows-amd64.exe" "farna-control-${VERSION}-compose.tar.gz" "farna-control_${VERSION}_amd64.deb" "verify_evidence_pack.py" > SHA256SUMS
+            sha256sum "farna-control-${VERSION}-linux-amd64.tar.gz" "FarnaControl-${VERSION}-macos-arm64.dmg" "FarnaControl-${VERSION}-macos-x86_64.dmg" "farna-control-${VERSION}-windows-amd64.exe" "farna-control-${VERSION}-compose.tar.gz" "farna-control_${VERSION}_amd64.deb" "${verifier_asset[@]}" > SHA256SUMS
           else
-            sha256sum "farna-control-${VERSION}-linux-amd64.tar.gz" "FarnaControl-${VERSION}-macos-arm64.dmg" "FarnaControl-${VERSION}-macos-x86_64.dmg" "farna-control-${VERSION}-compose.tar.gz" "farna-control_${VERSION}_amd64.deb" "verify_evidence_pack.py" > SHA256SUMS
+            sha256sum "farna-control-${VERSION}-linux-amd64.tar.gz" "FarnaControl-${VERSION}-macos-arm64.dmg" "FarnaControl-${VERSION}-macos-x86_64.dmg" "farna-control-${VERSION}-compose.tar.gz" "farna-control_${VERSION}_amd64.deb" "${verifier_asset[@]}" > SHA256SUMS
           fi
           cd ..
           uv run --no-project --no-sync --no-build python - <<'PY'
@@ -4596,8 +4622,10 @@ jobs:
           # FAR-2579: the validated apt package is a mandatory release artefact.
           names.append(f"farna-control_{version}_amd64.deb")
           # FAR-3216: the standalone evidence verifier ships as a release asset,
-          # so the signed manifest must cover it like every other artefact.
-          names.append("verify_evidence_pack.py")
+          # so the signed manifest covers it whenever the staged set carries it
+          # (a pre-change RC tag has none).
+          if (root / "verify_evidence_pack.py").is_file():
+            names.append("verify_evidence_pack.py")
           def digest(path: Path) -> str:
               # Stream the hash instead of reading each ~400 MB DMG into memory:
               # hashing every artefact one at a time keeps peak memory bounded to
@@ -4883,6 +4911,11 @@ jobs:
           if [ "$INCLUDE_WINDOWS" = "true" ]; then
             test -s "release-artefacts/farna-control-${VERSION}-windows-amd64.exe"
           fi
+          # FAR-3214/FAR-3216: the standalone verifier is present only on a
+          # release cut since it landed; a pre-change RC tag carries none.
+          if [ -f "release-artefacts/verify_evidence_pack.py" ]; then
+            test -s "release-artefacts/verify_evidence_pack.py"
+          fi
           (cd release-artefacts && sha256sum --check SHA256SUMS)
           if [ "$INCLUDE_WINDOWS" = "true" ]; then
              echo "Final signed manifest and SHA256SUMS cover Linux amd64, macOS arm64 and x86_64, Windows amd64 artifacts and the self-hosted compose bundle."
@@ -5091,15 +5124,17 @@ jobs:
              "release-artefacts/FarnaControl-${VERSION}-macos-x86_64.dmg"
              "release-artefacts/farna-control-${VERSION}-compose.tar.gz"
             "release-artefacts/farna-control_${VERSION}_amd64.deb"
-            # FAR-3216: the standalone evidence verifier, covered by SHA256SUMS
-            # and the signed manifest and therefore uploaded with the rest.
-            "release-artefacts/verify_evidence_pack.py"
             "release-artefacts/openapi.json"
           )
           # RELEASE_MANIFEST.json + .sig are required by native-release-smoke.yml
           # (canary workflow) which verifies the signed manifest against the tarball.
           if [ "$INCLUDE_WINDOWS" = "true" ]; then
             ASSETS+=("release-artefacts/farna-control-${VERSION}-windows-amd64.exe")
+          fi
+          # FAR-3214/FAR-3216: the standalone verifier rides with a post-change
+          # release only; a pre-change RC tag stages none, so it is not required.
+          if [ -f "release-artefacts/verify_evidence_pack.py" ]; then
+            ASSETS+=("release-artefacts/verify_evidence_pack.py")
           fi
           MANIFEST_ASSETS=(
             "release-artefacts/SHA256SUMS"
@@ -6685,13 +6720,20 @@ jobs:
             "FarnaControl-${VERSION}-macos-x86_64.dmg" \
             "farna-control-${VERSION}-compose.tar.gz" \
             "farna-control_${VERSION}_amd64.deb" \
-            "verify_evidence_pack.py" \
             SHA256SUMS \
             RELEASE_MANIFEST.json \
             RELEASE_MANIFEST.json.sig; do
             test -s "release-artefacts/${artefact}"
             cp -- "release-artefacts/${artefact}" "release-final-artefacts/${artefact}"
           done
+          # FAR-3214/FAR-3216: a release cut since the standalone verifier
+          # landed carries it, so the cache set must hold every artefact the
+          # signed manifest covers (a resume proves the cache against it). A
+          # pre-change RC tag carries none, so this is conditional.
+          if [ -f "release-artefacts/verify_evidence_pack.py" ]; then
+            test -s "release-artefacts/verify_evidence_pack.py"
+            cp -- "release-artefacts/verify_evidence_pack.py" "release-final-artefacts/verify_evidence_pack.py"
+          fi
 
       - name: Probe for an existing immutable artefact cache entry
         id: cache-probe

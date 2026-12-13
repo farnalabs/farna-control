@@ -37,6 +37,9 @@ _SIBLING_ASSETS = (
     f"FarnaControl-{_VERSION}-macos-x86_64.dmg",
     f"farna-control-{_VERSION}-compose.tar.gz",
     f"farna-control_{_VERSION}_amd64.deb",
+    # FAR-3216: the standalone evidence verifier is a release asset with no
+    # version in its name, so it must not be expected inside the bundle.
+    "verify_evidence_pack.py",
 )
 _FAKE_PG_DUMP = b"#!/bin/sh\necho 'pg_dump (PostgreSQL) 16.15'\n"
 
@@ -93,6 +96,22 @@ def test_sibling_release_assets_are_not_expected_inside_the_bundle(tmp_path, pat
     bundle_dir = _run_artifact_gates(release, tmp_path)
 
     assert bundle_dir.name == f"farna-control-{_VERSION}-linux-amd64"
+
+
+def test_unversioned_verifier_asset_is_a_sibling_release_asset(tmp_path):
+    """FAR-3216: the unversioned verifier must not be read as a bundle member.
+
+    Its name embeds no version, so the version-delimited shape cannot recognise
+    it. Without the known-unversioned-asset exemption every upgrade to a release
+    whose manifest lists it fails with "missing from the bundle".
+    """
+    release = f"bundle-v{_VERSION}"
+
+    assert upgrade_module._is_sibling_release_asset("verify_evidence_pack.py", release, tmp_path) is True
+    # A same-named file inside the extracted bundle is a bundle member, so the
+    # exemption must not swallow it.
+    (tmp_path / "verify_evidence_pack.py").write_bytes(b"bundle member")
+    assert upgrade_module._is_sibling_release_asset("verify_evidence_pack.py", release, tmp_path) is False
 
 
 @pytest.mark.parametrize(

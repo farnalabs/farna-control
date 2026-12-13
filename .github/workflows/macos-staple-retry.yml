@@ -848,6 +848,7 @@ jobs:
 
           manifest_path = root / "RELEASE_MANIFEST.json"
           sig_path = root / "RELEASE_MANIFEST.json.sig"
+          artefacts: dict[str, str] = {}
           if not manifest_path.is_file():
               problems.append("RELEASE_MANIFEST.json is missing from the release")
           elif not sig_path.is_file():
@@ -869,6 +870,15 @@ jobs:
                   for name, digest in artefacts.items():
                       if name in actual and actual[name] != digest:
                           problems.append(f"manifest hash for {name} does not match the asset bytes")
+
+          # FAR-3216: the metadata is a published signed promise, so the repair
+          # path must never erase it. If either source declares the standalone
+          # verifier but the asset is gone, fail closed instead of regenerating
+          # metadata that silently drops it.
+          if ("verify_evidence_pack.py" in declared or "verify_evidence_pack.py" in artefacts) and not (root / "verify_evidence_pack.py").is_file():
+              raise SystemExit(
+                  "the release metadata declares verify_evidence_pack.py but the asset is missing; refusing to regenerate metadata that would drop it"
+              )
 
           republish = "true" if problems else "false"
           reason = "; ".join(problems)

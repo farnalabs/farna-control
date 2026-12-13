@@ -77,6 +77,7 @@ def test_the_verifier_is_an_executable_regular_file() -> None:
         check=True,
         timeout=60,
     )
+    assert tracked.stdout.strip(), f"git ls-files returned no entry for scripts/{ASSET}"
     assert tracked.stdout.split()[0] == "100755", f"git must track scripts/{ASSET} as an executable (100755)"
     if os.name != "nt":
         # Git does not apply the mode bit on a Windows checkout, where the index
@@ -85,66 +86,102 @@ def test_the_verifier_is_an_executable_regular_file() -> None:
 
 
 def test_the_manifest_job_stages_the_verifier_before_building_the_manifest() -> None:
-    """The verifier is staged into the release set before SHA256SUMS is written."""
+    """The verifier is staged (when the RC tag has it) before SHA256SUMS is written.
+
+    FAR-3214: a recut/resume of an RC tag cut before the verifier existed must
+    still build a release, so the stage warns instead of hard-failing.
+    """
     job = _workflow(RELEASE_WORKFLOW)["jobs"]["final-release-manifest"]
     names = [str(step.get("name")) for step in _steps(job)]
     assert STAGE_STEP in names, "final-release-manifest no longer stages the standalone evidence verifier"
     assert MANIFEST_STEP in names, "final-release-manifest no longer builds the signed manifest"
     assert names.index(STAGE_STEP) < names.index(MANIFEST_STEP), "the verifier must be staged before the manifest hashes it"
     run = _run(_step_named(job, STAGE_STEP))
-    assert STAGE_COMMAND in run, "the verifier must be staged from the checked-out RC tag with its exec bit preserved"
+    guard = f"if [ -f scripts/{ASSET} ]; then"
+    assert guard in run, "the stage must be guarded so a pre-change RC tag does not hard-fail"
+    assert run.index(guard) < run.index(STAGE_COMMAND), "the install must run only inside the presence guard"
+    assert "this RC predates the standalone evidence verifier (FAR-3214); the release will not carry it" in run, "an absent verifier must warn loudly"
     assert f"test -s {STAGED_ASSET}" in run, "the staged verifier must be proved non-empty before it is hashed"
 
 
-def test_both_sha256sum_lists_cover_the_verifier() -> None:
-    """Every SHA256SUMS variant (with and without Windows) hashes the verifier."""
+def test_both_sha256sum_lists_cover_the_verifier_when_it_is_staged() -> None:
+    """Every SHA256SUMS variant hashes the verifier through the conditional array."""
     job = _workflow(RELEASE_WORKFLOW)["jobs"]["final-release-manifest"]
-    sums_lines = [line for line in _run(_step_named(job, MANIFEST_STEP)).splitlines() if line.rstrip().endswith("> SHA256SUMS")]
+    run = _run(_step_named(job, MANIFEST_STEP))
+    assert "verifier_asset=()" in run, "the manifest step must build a conditional verifier array"
+    assert f'verifier_asset=("{ASSET}")' in run, "the array must carry the verifier when it is staged"
+    assert f'if [ -f "{ASSET}" ]; then' in run, "the array must be conditional on the staged file"
+    sums_lines = [line for line in run.splitlines() if line.rstrip().endswith("> SHA256SUMS")]
     assert len(sums_lines) == 2, f"expected the two include_windows/non-windows SHA256SUMS lines, found {len(sums_lines)}"
     for line in sums_lines:
-        assert f'"{ASSET}"' in line, f"SHA256SUMS variant does not hash the verifier: {line.strip()}"
+        assert '"${verifier_asset[@]}"' in line, f"SHA256SUMS variant does not hash the verifier: {line.strip()}"
 
 
-def test_the_signed_manifest_covers_the_verifier() -> None:
-    """The manifest builder appends the verifier after the .deb, so it is signed."""
+def test_the_signed_manifest_covers_the_verifier_when_it_is_staged() -> None:
+    """The manifest builder appends the verifier conditionally, after the .deb."""
     job = _workflow(RELEASE_WORKFLOW)["jobs"]["final-release-manifest"]
     run = _run(_step_named(job, MANIFEST_STEP))
     deb_append = 'names.append(f"farna-control_{version}_amd64.deb")'
     verifier_append = f'names.append("{ASSET}")'
+    guard = f'if (root / "{ASSET}").is_file():'
+    assert guard in run, "the manifest must cover the verifier only when the staged set carries it"
     assert verifier_append in run, "the signed manifest builder no longer covers the standalone evidence verifier"
+    assert run.index(guard) < run.index(verifier_append), "the append must sit inside its presence guard"
     assert run.index(deb_append) < run.index(verifier_append), "the verifier must be appended where the manifest names list is built"
 
 
-def test_the_publish_job_attaches_and_requires_the_verifier() -> None:
-    """The verifier is uploaded, and the post-upload check derives its expected set from ASSETS."""
+def test_the_publish_job_attaches_the_verifier_only_when_present() -> None:
+    """The verifier joins the upload inventory conditionally, and the expected set follows it."""
     job = _workflow(RELEASE_WORKFLOW)["jobs"]["publish-release"]
     run = _run(_step_named(job, PUBLISH_STEP))
     assets_start = run.index("ASSETS=(")
     assets_block = run[assets_start : run.index(")", assets_start)]
-    assert f'"{STAGED_ASSET}"' in assets_block, "the verifier is missing from the publish ASSETS inventory"
+    assert f'"{STAGED_ASSET}"' not in assets_block, "a pre-change release has no verifier, so it cannot be an unconditional asset"
+    conditional_guard = f'if [ -f "{STAGED_ASSET}" ]; then'
+    conditional_append = f'ASSETS+=("{STAGED_ASSET}")'
+    assert conditional_guard in run, "the verifier must be appended to ASSETS only when it was staged"
+    assert conditional_append in run, "the staged verifier must join the upload inventory"
+    assert run.index(conditional_guard) < run.index(conditional_append), "the append must sit inside its presence guard"
     # The post-upload verification reads the expected set this step records, so
-    # the asset above is required to be present on the published release.
+    # a conditional asset above is required exactly when it was uploaded.
     assert 'for asset in "${ASSETS[@]}" "${MANIFEST_ASSETS[@]}"; do' in run, "the upload inventory no longer feeds the expected asset set"
     assert 'basename "$asset" >> "$EXPECTED_ASSETS_FILE"' in run, "the expected asset set is no longer derived from the upload inventory"
 
 
-def test_the_resume_cache_carries_every_manifest_artefact_including_the_verifier() -> None:
-    """A resume proves the cached set against the manifest, so the cache must hold it."""
-    job = _workflow(RELEASE_WORKFLOW)["jobs"]["attest-artefacts"]
-    staging = _run(_step_named(job, ATTEST_STAGE_STEP))
-    assert f'"{ASSET}"' in staging, "the cached final artefact set must include the verifier the signed manifest covers"
+def test_the_resume_cache_and_attestation_cover_the_verifier_when_present() -> None:
+    """The cached/restored set carries the verifier only for a post-change release."""
+    workflow = _workflow(RELEASE_WORKFLOW)["jobs"]
+    staging = _run(_step_named(workflow["attest-artefacts"], ATTEST_STAGE_STEP))
+    fixed_loop = staging[staging.index("for artefact in \\") : staging.index("done", staging.index("for artefact in \\"))]
+    assert f'"{ASSET}"' not in fixed_loop, "a pre-change cache has no verifier, so the fixed loop cannot demand it"
+    assert f'if [ -f "release-artefacts/{ASSET}" ]; then' in staging, "the cache staging must copy the verifier only when present"
+    assert f'cp -- "release-artefacts/{ASSET}" "release-final-artefacts/{ASSET}"' in staging
+
+    attest = _run(_step_named(workflow["resume-artefacts"], "Verify a build provenance attestation for every restored artefact"))
+    assert f'if [ -f "release-final-artefacts/{ASSET}" ]; then' in attest, "the resumed verifier must be attested when present"
+    assert f'gh attestation verify "release-final-artefacts/{ASSET}"' in attest
+
+    complete = _run(_step_named(workflow["resume-artefacts"], "Prove the restored artefact set is complete"))
+    assert f'if [ -f "release-final-artefacts/{ASSET}" ]; then' in complete, "completeness must accept an older cache without the verifier"
+    assert f'test -s "release-final-artefacts/{ASSET}"' in complete
 
 
-def test_both_smoke_legs_verify_the_verifier_asset() -> None:
-    """Each release leg checks the asset against SHA256SUMS, and warns loudly when absent."""
+def test_both_smoke_legs_key_the_verifier_check_on_the_signed_manifest() -> None:
+    """Each leg decides from the SIGNED manifest, and fails closed when it declares the asset."""
     jobs = _workflow(SMOKE_WORKFLOW)["jobs"]
     release_smoke = _run(_step_named(jobs["release-smoke"], FETCH_STEP))
     canary = _run(_step_named(jobs["canary"], FETCH_STEP))
     for run in (release_smoke, canary):
-        assert ASSET in run, "a smoke leg no longer mentions the verifier asset"
-        assert f'grep -qF "{ASSET}"' in run, "the check must be conditional on SHA256SUMS listing the verifier"
-        assert "predates the standalone evidence verifier asset" in run, "an absent asset must warn loudly, never skip silently"
+        assert 'verifier_declared="$(python3 -c' in run, "the decision must be parsed from the signed manifest"
+        assert '"artifacts"' in run, "the decision must read the manifest's artifacts list"
+        assert 'grep -qF "verify_evidence_pack.py"' not in run, "the decision must not key on the unsigned SHA256SUMS"
+        assert "the signed manifest declares verify_evidence_pack.py but SHA256SUMS does not cover it" in run, "a declared-but-uncovered asset must fail closed"
         assert f"{ASSET} does not match SHA256SUMS" in run, "a present-but-tampered verifier must fail the leg"
+        assert "signed manifest does not declare verify_evidence_pack.py" in run, "an old release must warn loudly, never skip silently"
+        assert "awk '$2 == \"verify_evidence_pack.py\" {print $1}'" in run, "the SHA256SUMS field check must be exact"
+    assert "the signed manifest declares verify_evidence_pack.py but the asset is missing" in release_smoke, "the tag leg must fail closed when the asset is absent"
+    assert 'json.load(open("smoke/RELEASE_MANIFEST.json"))' in release_smoke, "the tag leg must read the downloaded signed manifest"
+    assert 'json.load(open("RELEASE_MANIFEST.json"))' in canary, "the canary leg must read the manifest it downloaded to the cwd"
     assert f'--pattern "{ASSET}"' in release_smoke, "the tag leg must download the verifier asset"
     assert f"releases/download/${{tag}}/{ASSET}" in canary, "the canary leg must download the verifier from the release URL it already uses"
 
@@ -164,6 +201,10 @@ def test_the_staple_retry_republish_keeps_the_verifier_covered() -> None:
     consistency = _run(_step_named(job, CONSISTENCY_STEP))
     assert conditional in consistency, "the consistency check must accept the verifier a post-change release carries"
     assert f'required.append("{ASSET}")' in consistency, "the verifier must be a required asset once it is present"
+    # FAR-3216: a published signed promise must never be erased by the repair path.
+    assert "the release metadata declares verify_evidence_pack.py but the asset is missing; refusing to regenerate metadata that would drop it" in consistency, "a declared-but-missing verifier must fail closed"
+    assert f'"{ASSET}" in declared' in consistency, "the fail-closed guard must consult SHA256SUMS"
+    assert f'"{ASSET}" in artefacts' in consistency, "the fail-closed guard must consult the signed manifest"
 
     regenerate = _run(_step_named(job, REGENERATE_STEP))
     assert "verifier_asset=()" in regenerate, "the regenerate step must build a conditional verifier array"

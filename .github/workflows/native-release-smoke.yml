@@ -188,18 +188,28 @@ jobs:
             if [ "${expected}" != "${actual}" ]; then
               echo "::error::tarball sha256 does not match SHA256SUMS"; exit 1
             fi
-            # FAR-3216: the standalone evidence verifier is a signed release
-            # asset. Verify it whenever the release's SHA256SUMS covers it; a
-            # release cut before the asset existed has no entry, which is a
-            # loud warning rather than a silent skip.
-            if grep -qF "verify_evidence_pack.py" smoke/SHA256SUMS; then
+            # FAR-3216: decide from the SIGNED manifest, never the unsigned
+            # SHA256SUMS: the manifest is the published promise. A release cut
+            # before the verifier landed does not name it, which is a loud
+            # warning rather than a silent skip. When it IS declared, the asset
+            # and its SHA256SUMS entry are both mandatory (fail closed).
+            if ! verifier_declared="$(python3 -c 'import json; print("yes" if any(a.get("name") == "verify_evidence_pack.py" for a in json.load(open("smoke/RELEASE_MANIFEST.json")).get("artifacts", [])) else "no")')"; then
+              echo "::error::cannot read the signed manifest to decide whether verify_evidence_pack.py must be present"; exit 1
+            fi
+            if [ "${verifier_declared}" = "yes" ]; then
               verifier_expected="$(awk '$2 == "verify_evidence_pack.py" {print $1}' smoke/SHA256SUMS)"
+              if [ -z "${verifier_expected}" ]; then
+                echo "::error::the signed manifest declares verify_evidence_pack.py but SHA256SUMS does not cover it"; exit 1
+              fi
+              if [ ! -f smoke/verify_evidence_pack.py ]; then
+                echo "::error::the signed manifest declares verify_evidence_pack.py but the asset is missing"; exit 1
+              fi
               verifier_actual="$(sha256sum smoke/verify_evidence_pack.py | awk '{print $1}')"
               if [ "${verifier_expected}" != "${verifier_actual}" ]; then
                 echo "::error::verify_evidence_pack.py does not match SHA256SUMS"; exit 1
               fi
             else
-              echo "::warning::release ${TAG} predates the standalone evidence verifier asset; skipping its check"
+              echo "::warning::release ${TAG}'s signed manifest does not declare verify_evidence_pack.py (cut before FAR-3214); skipping its check"
             fi
             echo "TARBALL=smoke/${tarball}" >> "$GITHUB_ENV"
           else
@@ -792,22 +802,28 @@ jobs:
               || { echo "::error::canary release ${tag} publishes no downloadable RELEASE_MANIFEST.json.sig"; exit 1; }
             curl --proto '=https' -fsSL -o SHA256SUMS "https://github.com/${{ github.repository }}/releases/download/${tag}/SHA256SUMS" \
               || { echo "::error::canary release ${tag} publishes no downloadable SHA256SUMS"; exit 1; }
-            # FAR-3216: the standalone evidence verifier is a signed release
-            # asset. Verify it whenever the release's SHA256SUMS covers it; a
-            # release cut before the asset existed has no entry, which is a
-            # loud warning rather than a silent skip. The download itself is
-            # fail-closed: SHA256SUMS covering the name means it must exist.
-            if grep -qF "verify_evidence_pack.py" SHA256SUMS; then
+            # FAR-3216: decide from the SIGNED manifest, never the unsigned
+            # SHA256SUMS: the manifest is the published promise. A release cut
+            # before the verifier landed does not name it, which is a loud
+            # warning rather than a silent skip. When it IS declared, the
+            # download and its SHA256SUMS entry are both mandatory (fail closed).
+            if ! verifier_declared="$(python3 -c 'import json; print("yes" if any(a.get("name") == "verify_evidence_pack.py" for a in json.load(open("RELEASE_MANIFEST.json")).get("artifacts", [])) else "no")')"; then
+              echo "::error::cannot read the signed manifest to decide whether verify_evidence_pack.py must be present"; exit 1
+            fi
+            if [ "${verifier_declared}" = "yes" ]; then
               curl --proto '=https' -fsSL -o verify_evidence_pack.py \
                 "https://github.com/${{ github.repository }}/releases/download/${tag}/verify_evidence_pack.py" \
-                || { echo "::error::canary release ${tag} covers verify_evidence_pack.py in SHA256SUMS but publishes no downloadable asset"; exit 1; }
+                || { echo "::error::the signed manifest declares verify_evidence_pack.py but the asset is not downloadable at ${tag}"; exit 1; }
               verifier_expected="$(awk '$2 == "verify_evidence_pack.py" {print $1}' SHA256SUMS)"
+              if [ -z "${verifier_expected}" ]; then
+                echo "::error::the signed manifest declares verify_evidence_pack.py but SHA256SUMS does not cover it"; exit 1
+              fi
               verifier_actual="$(sha256sum verify_evidence_pack.py | awk '{print $1}')"
               if [ "${verifier_expected}" != "${verifier_actual}" ]; then
                 echo "::error::verify_evidence_pack.py does not match SHA256SUMS"; exit 1
               fi
             else
-              echo "::warning::release ${tag} predates the standalone evidence verifier asset; skipping its check"
+              echo "::warning::release ${tag}'s signed manifest does not declare verify_evidence_pack.py (cut before FAR-3214); skipping its check"
             fi
             # FAIL-CLOSED attestation gate: SHA256SUMS alone does not protect
             # against a compromised release publisher; the artifact must carry a
@@ -845,18 +861,28 @@ jobs:
             if [ "${expected}" != "${actual}" ]; then
               echo "::error::tarball sha256 does not match SHA256SUMS"; exit 1
             fi
-            # FAR-3216: the standalone evidence verifier is a signed release
-            # asset. Verify it whenever the release's SHA256SUMS covers it; a
-            # release cut before the asset existed has no entry, which is a
-            # loud warning rather than a silent skip.
-            if grep -qF "verify_evidence_pack.py" smoke/SHA256SUMS; then
+            # FAR-3216: decide from the SIGNED manifest, never the unsigned
+            # SHA256SUMS: the manifest is the published promise. A release cut
+            # before the verifier landed does not name it, which is a loud
+            # warning rather than a silent skip. When it IS declared, the asset
+            # and its SHA256SUMS entry are both mandatory (fail closed).
+            if ! verifier_declared="$(python3 -c 'import json; print("yes" if any(a.get("name") == "verify_evidence_pack.py" for a in json.load(open("smoke/RELEASE_MANIFEST.json")).get("artifacts", [])) else "no")')"; then
+              echo "::error::cannot read the signed manifest to decide whether verify_evidence_pack.py must be present"; exit 1
+            fi
+            if [ "${verifier_declared}" = "yes" ]; then
               verifier_expected="$(awk '$2 == "verify_evidence_pack.py" {print $1}' smoke/SHA256SUMS)"
+              if [ -z "${verifier_expected}" ]; then
+                echo "::error::the signed manifest declares verify_evidence_pack.py but SHA256SUMS does not cover it"; exit 1
+              fi
+              if [ ! -f smoke/verify_evidence_pack.py ]; then
+                echo "::error::the signed manifest declares verify_evidence_pack.py but the asset is missing"; exit 1
+              fi
               verifier_actual="$(sha256sum smoke/verify_evidence_pack.py | awk '{print $1}')"
               if [ "${verifier_expected}" != "${verifier_actual}" ]; then
                 echo "::error::verify_evidence_pack.py does not match SHA256SUMS"; exit 1
               fi
             else
-              echo "::warning::release ${TAG} predates the standalone evidence verifier asset; skipping its check"
+              echo "::warning::release ${TAG}'s signed manifest does not declare verify_evidence_pack.py (cut before FAR-3214); skipping its check"
             fi
             echo "TARBALL=smoke/${tarball}" >> "$GITHUB_ENV"
           else

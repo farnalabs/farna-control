@@ -1404,6 +1404,9 @@ jobs:
           # separate copy.
           subject-path: release-artefacts/farna-control-${{ inputs.version }}-linux-amd64.tar.gz
 
+      # FAR-3216: this promote/recovery publication path does not carry the
+      # standalone evidence verifier asset yet; tracked as FAR-3258. Do not add
+      # it here without extending this step's asset set and manifest together.
       - name: Create the bundle release and push its tag
         env:
           GH_TOKEN: ${{ github.token }}
