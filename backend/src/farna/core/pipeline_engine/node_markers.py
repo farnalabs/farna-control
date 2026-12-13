@@ -366,8 +366,7 @@ async def _write_raw_output_marker(
             # the whole session body in ``asyncio.wait_for(...,
             # _RAW_OUTPUT_MARKER_PERSIST_TIMEOUT)`` (5 s), so a contended run
             # row can stall this persist for at most 5 s — never silently past
-            # the Fly HAProxy 30-minute session window (a delivery-sentinel
-            # review item). A
+            # the Fly HAProxy 30-minute session window (O11). A
             # server-side ``SET LOCAL lock_timeout`` was deliberately NOT
             # added: ``mutation_row_lock_timeout_ms`` (5000 ms) EQUALS that
             # client bound and its timer starts later (after pool checkout and
@@ -658,7 +657,7 @@ async def _read_run_raw_output_markers_for_gate(
         async with session_factory() as session, session.begin():
             await set_rls_org(session, org_uuid)
             await set_rls_execution_context(session)
-            # Storage re-point: ONE fenced statement — the
+            # Storage re-point (qa M4/M5): ONE fenced statement — the
             # run-row predicate SELECT above is gone; the fence lives inside
             # the repo reader.
             return await read_run_markers_fenced(

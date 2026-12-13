@@ -1,4 +1,4 @@
-"""Expand-only migration classifier, extracted from the migration-gate core.
+"""Expand-only migration classifier: the shipped gate core, extracted for reuse.
 
 The classifier imports each migration and runs its ``upgrade()`` against a
 recording stand-in for ``alembic.op``. It reads the structured operation objects
