@@ -3,6 +3,9 @@
 The behaviour that depends on data is asserted against the REAL release-stop
 record (``farna.schema_release.record``), never a hand-copied string, so a
 regenerated record moves these tests with it.
+
+ADR 072 (rewritten 2026-12-12) makes distance a reported fact, not a refusal:
+the preflight warns and exits 0 by default, and ``--strict`` is what gates.
 """
 
 from __future__ import annotations
@@ -16,16 +19,16 @@ import pytest
 from farna.schema_release.migration_classifier import MigrationImpact
 from farna.schema_release.model import UpgradeAnswer
 from farna.schema_release.preflight import (
+    EXIT_BEYOND_SUPPORTED,
     EXIT_NEEDS_STEP_THROUGH,
-    EXIT_OUTSIDE_WINDOW,
     EXIT_SUPPORTED,
     EXIT_UNKNOWN,
     SOURCE_HEAD,
     SOURCE_OVERRIDE,
     SOURCE_RECORD,
     SOURCE_UNRECORDED,
+    VERDICT_BEYOND_SUPPORTED,
     VERDICT_NEEDS_STEP_THROUGH,
-    VERDICT_OUTSIDE_WINDOW,
     VERDICT_SUPPORTED,
     VERDICT_UNKNOWN,
     BackupStatus,
@@ -33,7 +36,7 @@ from farna.schema_release.preflight import (
     derive_current_release,
     discover_pre_upgrade_backup,
     evaluate_preflight,
-    window_status,
+    skew_status,
 )
 from farna.schema_release.query import check_upgrade
 from farna.schema_release.record import RELEASE_STOPS, RELEASE_VERSIONS
@@ -49,15 +52,18 @@ def _report(
     source: str = SOURCE_RECORD,
     backup: BackupStatus = _NO_BACKUP,
     migrations_note: str = "",
+    strict: bool = False,
+    current_revision: str | None = "0372_collection_install_owner_team",
 ) -> PreflightReport:
     return evaluate_preflight(
         target_release=target,
-        current_revision="0372_collection_install_owner_team",
+        current_revision=current_revision,
         current_release=current,
         current_release_source=source,
         migrations=migrations,
         migrations_note=migrations_note,
         backup=backup,
+        strict=strict,
     )
 
 
@@ -70,52 +76,76 @@ def _non_additive(revision: str = "0375_eval_collection_pins") -> MigrationImpac
 
 
 # ---------------------------------------------------------------------------
-# Verdicts
+# Verdicts: supported, warned, and unknown
 # ---------------------------------------------------------------------------
 
 
-def test_clean_upgrade_inside_the_window_is_supported() -> None:
+def test_adjacent_upgrade_is_supported() -> None:
     report = _report(current="0.3.335", target="0.4.0")
     assert report.verdict == VERDICT_SUPPORTED
     assert report.exit_code == EXIT_SUPPORTED
-    assert report.window.inside is True
-    assert "supported" in report.verdict_detail
+    assert report.skew.direction == "behind"
+    assert report.skew.releases_apart == 1
+    assert report.skew.supported is True
 
 
-def test_database_ahead_beyond_the_window_is_refused_with_its_own_code() -> None:
+def test_database_beyond_supported_ahead_warns_and_exits_zero_by_default() -> None:
     report = _report(current="0.3.335", target="0.3.330")
-    assert report.verdict == VERDICT_OUTSIDE_WINDOW
-    assert report.exit_code == EXIT_OUTSIDE_WINDOW
-    assert report.window.inside is False
-    assert report.window.direction == "ahead"
+    assert report.verdict == VERDICT_BEYOND_SUPPORTED
+    assert report.exit_code == EXIT_SUPPORTED
+    assert report.strict is False
+    assert report.skew.direction == "ahead"
+    assert report.skew.releases_apart == 5
+    assert report.skew.supported is False
+    text = report.render()
+    assert "beyond the supported adjacent-release rollover (best effort)" in text
+    assert "Gating:            advisory" in text
+    assert "must not serve" not in text
+    assert "REFUSED" not in text
 
 
-def test_database_ahead_by_exactly_one_is_inside_the_window() -> None:
+def test_database_beyond_supported_ahead_gates_under_strict() -> None:
+    report = _report(current="0.3.335", target="0.3.330", strict=True)
+    assert report.verdict == VERDICT_BEYOND_SUPPORTED
+    assert report.exit_code == EXIT_BEYOND_SUPPORTED
+    assert "Gating:            advisory" not in report.render()
+
+
+def test_database_ahead_by_exactly_one_is_supported() -> None:
     report = _report(current="0.4.1", target="0.4.0")
-    assert report.window.inside is True
-    assert report.window.direction == "ahead"
+    assert report.skew.direction == "ahead"
+    assert report.skew.releases_apart == 1
+    assert report.skew.supported is True
     assert report.verdict == VERDICT_SUPPORTED
     assert report.exit_code == EXIT_SUPPORTED
 
 
-def test_a_jump_crossing_a_stop_needs_step_through_from_the_real_record() -> None:
+def test_a_jump_crossing_a_stop_warns_and_exits_zero_by_default() -> None:
     report = _report(current="0.3.328", target="0.4.0")
     answer = check_upgrade("0.3.328", "0.4.0")
     assert report.verdict == VERDICT_NEEDS_STEP_THROUGH
-    assert report.exit_code == EXIT_NEEDS_STEP_THROUGH
+    assert report.exit_code == EXIT_SUPPORTED
     assert isinstance(report.answer, UpgradeAnswer)
     assert report.answer.steps == answer.steps
-    # Every step-through version must be a real record version.
     for version in report.answer.steps:
         assert version in RELEASE_VERSIONS
+    assert "crosses an upgrade stop" in report.verdict_detail
+    assert "Gating:            advisory" in report.render()
 
 
-def test_database_behind_beyond_one_release_without_a_stop_is_supported() -> None:
+def test_a_jump_crossing_a_stop_gates_under_strict() -> None:
+    report = _report(current="0.3.328", target="0.4.0", strict=True)
+    assert report.verdict == VERDICT_NEEDS_STEP_THROUGH
+    assert report.exit_code == EXIT_NEEDS_STEP_THROUGH
+
+
+def test_database_behind_beyond_one_release_warns_and_is_not_refused() -> None:
     report = _report(current="0.4.1", target="0.4.4")
-    assert report.window.releases_apart == 3
-    assert report.verdict == VERDICT_SUPPORTED
+    assert report.skew.releases_apart == 3
+    assert report.verdict == VERDICT_BEYOND_SUPPORTED
     assert report.exit_code == EXIT_SUPPORTED
-    assert "additive" in report.verdict_detail
+    assert "migration chain runs forward" in report.verdict_detail
+    assert report.skew.direction == "behind"
 
 
 def test_unknown_target_release_is_unknown() -> None:
@@ -130,35 +160,50 @@ def test_unknown_current_release_is_unknown() -> None:
     assert report.exit_code == EXIT_UNKNOWN
 
 
-def test_unidentified_current_release_is_unknown() -> None:
-    report = _report(current=None, target="0.4.0", source=SOURCE_UNRECORDED)
+def test_unidentified_current_release_is_unknown_with_distance_unknown() -> None:
+    report = _report(current=None, target="0.4.0", source=SOURCE_UNRECORDED, current_revision="0000_unmapped")
     assert report.verdict == VERDICT_UNKNOWN
     assert report.exit_code == EXIT_UNKNOWN
+    assert report.skew.direction == "unknown"
+    assert report.skew.releases_apart is None
+    text = report.render()
+    assert "distance in releases is unknown" in text
+    assert "FAR-3204" in text
 
 
 def test_already_at_target_is_supported() -> None:
     report = _report(current="0.4.0", target="0.4.0")
     assert report.verdict == VERDICT_SUPPORTED
     assert report.exit_code == EXIT_SUPPORTED
-    assert report.window.direction == "aligned"
+    assert report.skew.direction == "aligned"
+    assert report.skew.releases_apart == 0
 
 
 # ---------------------------------------------------------------------------
-# Window
+# Distance is reported in releases, never enforced (ADR 072 Decision 2)
 # ---------------------------------------------------------------------------
 
 
-def test_window_behind_is_inside_the_supported_window() -> None:
-    window = window_status("0.3.331", "0.4.0")
-    assert window.inside is True
-    assert window.direction == "behind"
+def test_distance_zero_one_and_several_are_reported_in_releases() -> None:
+    assert skew_status("0.4.0", "0.4.0").releases_apart == 0
+    behind = skew_status("0.3.335", "0.4.0")
+    assert behind.direction == "behind"
+    assert behind.releases_apart == 1
+    assert behind.supported is True
+    several = skew_status("0.4.1", "0.4.4")
+    assert several.direction == "behind"
+    assert several.releases_apart == 3
+    assert several.supported is False
+    ahead = skew_status("0.4.1", "0.4.0")
+    assert ahead.direction == "ahead"
+    assert ahead.releases_apart == 1
 
 
-def test_window_ahead_by_two_is_outside() -> None:
-    window = window_status("0.3.335", "0.3.332")
-    assert window.inside is False
-    assert window.direction == "ahead"
-    assert window.releases_apart is not None
+def test_several_releases_ahead_is_beyond_supported_not_refused() -> None:
+    skew = skew_status("0.3.335", "0.3.332")
+    assert skew.direction == "ahead"
+    assert skew.releases_apart is not None
+    assert skew.supported is False
 
 
 # ---------------------------------------------------------------------------
@@ -206,11 +251,11 @@ def test_all_additive_migrations_report_a_safe_rolling_upgrade() -> None:
     assert "Rolling upgrade:   safe - every migration this release would run is additive." in report.render()
 
 
-def test_step_through_renders_the_ordered_steps_and_stop_start_is_not_supported() -> None:
+def test_step_through_renders_the_ordered_steps() -> None:
     report = _report(current="0.3.328", target="0.4.0")
     text = report.render()
     assert "step-through order:" in text
-    assert "a direct stop-start jump is not supported either" in text
+    assert "crosses an upgrade stop" in text
 
 
 def test_target_stop_line_comes_from_the_record() -> None:
