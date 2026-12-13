@@ -18,6 +18,13 @@
 # backend/tests/docker/ against it (the whole tree is gated under the
 # PytestUnraisableExceptionWarning escalation - a docker test that no job
 # runs is a test the gate cannot protect).
+#
+# It also carries the FAR-3278 two-worker capacity proof as a separate job. That
+# job runs when the caller opts in (`two_worker_capacity: true` - the weekly
+# backstop does) OR when a change touches the proof's own inputs (its test
+# module, its harness or the shared backend-stack helper), so a PR that edits
+# the proof is validated without every runner-surface PR paying for it. It is
+# NOT run on an ordinary runner-surface PR.
 name: "Bundled Runner harness (reusable)"
 
 on:
@@ -50,8 +57,10 @@ on:
           workers sharing one Docker engine against an org runner cap. It needs
           a Docker engine plus Postgres and Redis containers and takes minutes
           of real work, so it is OFF by default and the merge train does not pay
-          for it. The weekly backstop passes true; when true it also runs on a
-          change to the runner surface the harness path filter already watches.
+          for it. The weekly backstop passes true. Independently of this flag the
+          proof ALSO runs whenever a change touches its own inputs (its test
+          module, its harness or the shared backend-stack helper), so a PR that
+          edits the proof is validated - that path sets `capacity_changed`.
         required: false
         default: false
         type: boolean
@@ -76,8 +85,12 @@ jobs:
     runs-on: ubicloud-standard-2
     # Surfaced so the opt-in two-worker capacity proof below can ride the same
     # runner-surface verdict instead of duplicating this job's path filter.
+    # ``capacity_changed`` is computed from the two-worker proof's OWN files (and
+    # the shared backend-stack helper it imports) so the proof runs when a PR
+    # touches it, not only on the weekly backstop (see the job below).
     outputs:
       changed: ${{ steps.changed.outputs.changed }}
+      capacity_changed: ${{ steps.changed.outputs.capacity_changed }}
     # Wall-clock budget: measured local cold ~5 min (Docker Desktop, warm
     # alpine; deploy/compose/README-runner-ci.md). The suite itself grew from
     # ~58s (two files) to ~154-180s (all four, measured 2026-10-23); that lifts
@@ -139,8 +152,15 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           EVENT_BEFORE: ${{ github.event.before }}
         run: |
-          if [ "$HARNESS_FORCE" = "true" ]; then
+          # A fail-open / forced path cannot compute a diff, so it runs BOTH the
+          # harness AND the two-worker capacity proof rather than silently
+          # skipping either (FAR-528: a guard fails OPEN, loudly).
+          mark_forced_changed() {
             echo "$CHANGED_TRUE" >> "$GITHUB_OUTPUT"
+            echo "capacity_changed=true" >> "$GITHUB_OUTPUT"
+          }
+          if [ "$HARNESS_FORCE" = "true" ]; then
+            mark_forced_changed
             echo "Forced run (weekly drift backstop) - path filter skipped."
             exit 0
           fi
@@ -152,7 +172,7 @@ jobs:
             if ! git rev-parse -q --verify "origin/${BASE_REF_INPUT}" >/dev/null 2>&1 \
               && ! git fetch --no-tags origin "+refs/heads/${BASE_REF_INPUT}:refs/remotes/origin/${BASE_REF_INPUT}"; then
               echo "::warning::could not fetch base ref '${BASE_REF_INPUT}'; running Bundled Runner harness unconditionally (fail open)"
-              echo "$CHANGED_TRUE" >> "$GITHUB_OUTPUT"
+              mark_forced_changed
               exit 0
             fi
             BASE="origin/${BASE_REF_INPUT}"
@@ -180,25 +200,31 @@ jobs:
             # unreachable before-SHA fails the `git diff` below, which fails
             # OPEN loudly (never silently skips).
             if [ -z "$EVENT_BEFORE" ] || [ "$EVENT_BEFORE" = "0000000000000000000000000000000000000000" ]; then
-              echo "$CHANGED_TRUE" >> "$GITHUB_OUTPUT"
+              mark_forced_changed
               echo "Push without a resolvable before-SHA - running harness."
               exit 0
             fi
             BASE="$EVENT_BEFORE"
           elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             # Manual validation of main - run unconditionally.
-            echo "$CHANGED_TRUE" >> "$GITHUB_OUTPUT"
+            mark_forced_changed
             echo "Manual dispatch - running harness unconditionally."
             exit 0
           else
             # Any event this filter does not model. Fail OPEN, loudly: an
             # unrecognised caller event must never silently skip the harness
             # (and must never masquerade as a manual dispatch in the log).
-            echo "$CHANGED_TRUE" >> "$GITHUB_OUTPUT"
+            mark_forced_changed
             echo "::warning::unrecognised caller event '${EVENT_NAME}' - running Bundled Runner harness unconditionally (fail open)"
             exit 0
           fi
-          PATHS="backend/src/farna/core/runtime_provider/ backend/src/farna/core/bundled_runner/ backend/src/farna/core/pipeline_engine/executor.py backend/src/farna/core/pipeline_engine/node_runner.py backend/src/farna/core/cron_helpers.py backend/src/farna/core/runner_capacity.py deploy/compose/ backend/tests/docker/test_air_gap_acceptance.py backend/tests/docker/test_air_gap_llm_mode.py backend/tests/docker/test_bundled_runner_harness.py backend/tests/docker/test_runners_strip_e2e.py backend/tests/docker/test_runner_bundled.py backend/tests/docker/test_runner_workspace_network.py backend/tests/docker/test_watchdog_container.py backend/tests/docker/test_two_runners_capacity_e2e.py backend/tests/docker/_two_worker_harness.py .github/workflows/runner-ci-harness.yml"
+          PATHS="backend/src/farna/core/runtime_provider/ backend/src/farna/core/bundled_runner/ backend/src/farna/core/pipeline_engine/executor.py backend/src/farna/core/pipeline_engine/node_runner.py backend/src/farna/core/cron_helpers.py backend/src/farna/core/runner_capacity.py deploy/compose/ backend/tests/docker/test_air_gap_acceptance.py backend/tests/docker/test_air_gap_llm_mode.py backend/tests/docker/test_bundled_runner_harness.py backend/tests/docker/test_runners_strip_e2e.py backend/tests/docker/test_runner_bundled.py backend/tests/docker/test_runner_workspace_network.py backend/tests/docker/test_watchdog_container.py backend/tests/docker/test_two_runners_capacity_e2e.py backend/tests/docker/_two_worker_harness.py backend/tests/docker/_backend_stack.py .github/workflows/runner-ci-harness.yml"
+          # The two-worker capacity proof's OWN inputs (its test module, its
+          # harness, and the shared backend-stack helper it imports). A change to
+          # any of them runs the proof even when the caller did not opt in via
+          # ``two_worker_capacity`` (so a PR that edits the proof is validated
+          # instead of only on the weekly backstop). Matched against $CHANGED.
+          CAPACITY_PATHS="backend/tests/docker/test_two_runners_capacity_e2e.py backend/tests/docker/_two_worker_harness.py backend/tests/docker/_backend_stack.py"
           # `rc=0; out=$(...)` survives Actions' `bash -e -o pipefail`: a bare
           # `out=$(...)` aborts the step before the failure can be inspected,
           # and swallowing the error into empty output silently SKIPS the
@@ -211,15 +237,25 @@ jobs:
           CHANGED="$(git diff --name-only "$BASE" HEAD -- $PATHS)" || rc=$?
           if [ "$rc" -ne 0 ]; then
             echo "::warning::path-filter git diff failed (rc=$rc); running Bundled Runner harness unconditionally (fail open)"
-            echo "$CHANGED_TRUE" >> "$GITHUB_OUTPUT"
+            mark_forced_changed
             exit 0
           fi
           if [ -n "$CHANGED" ]; then
             echo "$CHANGED_TRUE" >> "$GITHUB_OUTPUT"
+            # shellcheck disable=SC2086
+            CAPACITY_HIT="$(git diff --name-only "$BASE" HEAD -- $CAPACITY_PATHS)"
+            if [ -n "$CAPACITY_HIT" ]; then
+              echo "capacity_changed=true" >> "$GITHUB_OUTPUT"
+              echo "Two-worker capacity proof inputs changed:"
+              echo "$CAPACITY_HIT"
+            else
+              echo "capacity_changed=false" >> "$GITHUB_OUTPUT"
+            fi
             echo "Bundled Runner surface changed:"
             echo "$CHANGED"
           else
             echo "$CHANGED_FALSE" >> "$GITHUB_OUTPUT"
+            echo "capacity_changed=false" >> "$GITHUB_OUTPUT"
             echo "No Bundled Runner surface changes - skipping harness."
           fi
       - name: Pre-pull the workspace image (outer engine)
@@ -343,14 +379,15 @@ jobs:
     # the rig is different and the budget is not: this proof drives the HOST
     # Docker engine directly (testcontainers Postgres + Redis plus real sandbox
     # workspaces), needs no socket-proxy/dind overlay, and takes minutes rather
-    # than seconds. It is opt-in via `two_worker_capacity` (default false) so the
-    # per-PR merge train does not pay for it; the weekly backstop turns it on,
-    # and it also runs on a change to the runner surface the harness filter
-    # above already watches.
+    # than seconds. It runs when EITHER the caller opts in via
+    # `two_worker_capacity` (the weekly backstop does) OR a change touches the
+    # proof's own inputs (`capacity_changed`, computed from its test module, its
+    # harness and the shared backend-stack helper) so a PR that edits the proof
+    # is validated without every runner-surface PR paying for it.
     name: Two-worker capacity proof (2 runners, 1 engine, one org cap)
     needs: harness
     # !cancelled() so a harness failure still lets the capacity verdict report.
-    if: ${{ !cancelled() && inputs.two_worker_capacity && (inputs.force || needs.harness.outputs.changed == 'true') }}
+    if: ${{ !cancelled() && (inputs.two_worker_capacity || needs.harness.outputs.capacity_changed == 'true') && (inputs.force || needs.harness.outputs.changed == 'true') }}
     runs-on: ubicloud-standard-2
     # Wall-clock budget: the whole module measured 4.3-8.5 min locally against a
     # warm Docker engine (Docker Desktop, Windows) across six runs, including a
