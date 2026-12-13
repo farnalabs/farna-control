@@ -1303,7 +1303,7 @@ class TestScimAuditPrincipal:
         assert isinstance(principal, TenantPrincipal)
         assert principal.organisation_id == ORG_ID
         assert principal.principal_kind == KIND_MACHINE
-        assert principal.audit_channel == "scim"
+        assert principal.client_kind == "scim"
         # The sentinel id is never persisted as the actor (append writes NULL).
         assert principal.account_id == uuid.UUID(int=0)
 

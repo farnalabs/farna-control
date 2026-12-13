@@ -512,8 +512,8 @@ def _coarse_payload(request: Request, outcome: AuditOutcome, principal: TenantPr
     kind = _resolve_principal_kind(request, principal)
     if kind is not None:
         payload["principal_kind"] = kind
-    if kind == KIND_MACHINE and principal.audit_channel:
-        payload["channel"] = principal.audit_channel
+    if kind == KIND_MACHINE and principal.client_kind != CLIENT_KIND_BROWSER:
+        payload["channel"] = principal.client_kind
     reason = _resolve_audit_reason(request)
     if reason is not None:
         payload["reason"] = reason

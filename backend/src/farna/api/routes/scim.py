@@ -28,7 +28,7 @@ from farna.api.constants import MSG_RESOURCE_ALREADY_EXISTS
 from farna.api.db_error_handling import raise_session_contract_error
 from farna.api.dependencies import get_db_session
 from farna.api.routes.admin import _raise_bg_pgcode
-from farna.auth.jwt import CLIENT_KIND_PROGRAMMATIC, TenantPrincipal
+from farna.auth.jwt import TenantPrincipal
 from farna.auth.scim_auth import ScimPrincipal, get_scim_principal, require_scim_feature
 from farna.core.audit_coverage import (
     append_machine_audit_event,
@@ -88,6 +88,10 @@ _CODE_SCIM_DELETE_GROUP = "scim.delete_group"
 
 #: FAR-3232: the audit channel marker stamped on every SCIM machine event.
 _SCIM_AUDIT_CHANNEL = "scim"
+#: FAR-3232: the ``client_kind`` a SCIM machine principal carries. A non-browser
+#: kind marks the credential as automation-minted (human_only gates fail closed),
+#: and the audit stamp reads it as the machine's channel marker.
+_SCIM_CLIENT_KIND = "scim"
 #: A machine principal has no account row; this sentinel is never persisted as
 #: an actor (``append_audit_event`` receives ``actor_user_id=None``).
 _SCIM_MACHINE_ACCOUNT_ID = uuid.UUID(int=0)
@@ -230,9 +234,8 @@ def get_scim_audit_principal(
         organisation_id=scim.organisation_id,
         account_id=_SCIM_MACHINE_ACCOUNT_ID,
         org_role="admin",
-        client_kind=CLIENT_KIND_PROGRAMMATIC,
+        client_kind=_SCIM_CLIENT_KIND,
         principal_kind=KIND_MACHINE,
-        audit_channel=_SCIM_AUDIT_CHANNEL,
     )
 
 

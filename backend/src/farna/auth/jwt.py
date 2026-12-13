@@ -102,11 +102,6 @@ class AuthenticatedPrincipal:
     #: when a user-scoped key's live human owner was verified, else ``None``.
     #: Never set from a client field.
     principal_kind: str | None = None
-    #: FAR-3232: the machine channel a machine principal acted through (e.g.
-    #: ``"scim"``), stamped beside ``principal_kind="machine"`` on its audit
-    #: events. ``None`` for every account-backed principal; a human or service
-    #: principal never carries a channel marker.
-    audit_channel: str | None = None
 
     @property
     def user_id(self) -> uuid.UUID:

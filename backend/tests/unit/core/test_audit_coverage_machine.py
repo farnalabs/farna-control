@@ -22,7 +22,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from farna.auth.jwt import TenantPrincipal
+from farna.auth.jwt import CLIENT_KIND_PROGRAMMATIC, TenantPrincipal
 from farna.core import audit_coverage
 from farna.core.audit_coverage import (
     append_machine_audit_event,
@@ -83,7 +83,7 @@ class TestAuditedSuccessEventInline:
             account_id=uuid.UUID(int=0),
             org_role="admin",
             principal_kind=KIND_MACHINE,
-            audit_channel="scim",
+            client_kind="scim",
         )
 
     def _client(self, *, handler_raises: bool) -> tuple[TestClient, AsyncMock]:
@@ -158,7 +158,7 @@ def _machine_principal() -> TenantPrincipal:
         account_id=uuid.UUID(int=0),
         org_role="admin",
         principal_kind=KIND_MACHINE,
-        audit_channel="scim",
+        client_kind="scim",
     )
 
 
@@ -230,11 +230,11 @@ class TestAuditBindingHelpers:
         audit_coverage.bind_principal_kind(request, KIND_MACHINE)
         assert request.state.principal_kind == KIND_MACHINE
 
-    def test_coarse_payload_machine_without_channel_omits_channel(self) -> None:
-        principal = replace(_machine_principal(), audit_channel=None)
+    def test_coarse_payload_machine_uses_client_kind_as_channel(self) -> None:
+        principal = replace(_machine_principal(), client_kind=CLIENT_KIND_PROGRAMMATIC)
         payload = audit_coverage._coarse_payload(_bare_request(), "success", principal)
         assert payload["principal_kind"] == KIND_MACHINE
-        assert "channel" not in payload
+        assert payload["channel"] == CLIENT_KIND_PROGRAMMATIC
 
 
 class TestLenientMachineAppend:
