@@ -84,14 +84,24 @@ def release_floor(target: str) -> str:
     enter every stop in the target release. In the generated record every stop
     of a release shares its immediate predecessor, so that is the value.
 
-    A release with no stop publishes its own version: it imposes no narrower
-    starting point than itself.
+    A release with no stop is additive, so ADR 072 Decision 5 keeps the floor at
+    its predecessor: publishing the target's own version would make
+    ``minimum_upgrade_from`` equal ``latest_version`` - the empty-default problem
+    FAR-3204 set out to remove. A version that is being cut is not a tagged stop
+    yet, so its predecessor is the newest published release.
     """
     target_version = normalise_version(target)
     floors = [stop.minimum_upgrade_from for stop in RELEASE_STOPS if stop.version == target_version]
-    if not floors:
+    if floors:
+        return max(floors, key=RELEASE_VERSIONS.index)
+    # No stop: the floor is the immediate predecessor. A target that is not in
+    # the record yet is the release being cut, so its predecessor is the last
+    # published release.
+    predecessor_index = RELEASE_VERSIONS.index(target_version) - 1 if target_version in RELEASE_VERSIONS else len(RELEASE_VERSIONS) - 1
+    if predecessor_index < 0:
+        # The earliest release has no predecessor; it is the floor of itself.
         return target_version
-    return max(floors, key=RELEASE_VERSIONS.index)
+    return RELEASE_VERSIONS[predecessor_index]
 
 
 def check_upgrade(current: str, target: str) -> UpgradeAnswer:

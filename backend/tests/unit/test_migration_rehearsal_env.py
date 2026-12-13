@@ -266,6 +266,63 @@ def test_run_migrations_online_stamps_identity_after_upgrade(tmp_path, monkeypat
         verify.dispose()
 
 
+def test_run_migrations_online_stamps_identity_when_already_at_head(tmp_path, monkeypatch) -> None:
+    """A database that reached head outside this environment still records its identity.
+
+    ``alembic stamp head`` or a restored dump leave ``alembic_version`` at head
+    with no ``schema_release`` row. The at-head fast path skips the migration
+    run, so it must stamp the identity itself rather than leave the database on
+    the revision-map fallback forever.
+    """
+    from sqlalchemy import create_engine
+
+    from farna.schema_release.db_reader import read_stored_release
+
+    url = _seed_carrier(tmp_path, "stamp-at-head.db")
+    monkeypatch.setattr(rehearsal_env, "config", _config_for(url))
+    monkeypatch.setattr(rehearsal_env, "_invocation_is_upgrade", lambda: True)
+    monkeypatch.setattr(rehearsal_env, "_db_is_at_head", lambda _engine: True)
+    monkeypatch.setattr("farna.version.get_version", lambda: "0.4.10")
+
+    def _must_not_migrate(_connection) -> None:
+        raise AssertionError("the at-head fast path must not run migrations")
+
+    monkeypatch.setattr(rehearsal_env, "do_run_migrations", _must_not_migrate)
+
+    rehearsal_env.run_migrations_online()
+
+    verify = create_engine(url)
+    try:
+        with verify.connect() as connection:
+            assert read_stored_release(connection) == "0.4.10"
+    finally:
+        verify.dispose()
+
+
+def test_run_migrations_online_rehearsal_at_head_does_not_stamp(tmp_path, monkeypatch) -> None:
+    """A rehearsal never writes, even when the database is already at head."""
+    from sqlalchemy import create_engine
+
+    from farna.schema_release.db_reader import read_stored_release
+
+    url = _seed_carrier(tmp_path, "stamp-at-head-rehearsal.db")
+    monkeypatch.setattr(rehearsal_env, "config", _config_for(url))
+    monkeypatch.setattr(rehearsal_env, "_invocation_is_upgrade", lambda: True)
+    monkeypatch.setattr(rehearsal_env, "_db_is_at_head", lambda _engine: True)
+    monkeypatch.setattr(rehearsal_env, "_rehearsal_requested", lambda: True)
+    monkeypatch.setattr("farna.version.get_version", lambda: "0.4.10")
+    monkeypatch.setattr(rehearsal_env, "_rehearsal_print", lambda _message: None)
+
+    rehearsal_env.run_migrations_online()
+
+    verify = create_engine(url)
+    try:
+        with verify.connect() as connection:
+            assert read_stored_release(connection) is None
+    finally:
+        verify.dispose()
+
+
 def test_run_migrations_online_does_not_stamp_a_downgrade(tmp_path, monkeypatch) -> None:
     """A downgrade must never claim the newer image produced the older schema."""
     from sqlalchemy import create_engine

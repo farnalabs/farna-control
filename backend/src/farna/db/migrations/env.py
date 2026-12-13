@@ -787,6 +787,16 @@ def run_migrations_online() -> None:
             _log.info("startup.migrations_already_at_head -- skipping migration run")
             if _rehearsal_requested():
                 _rehearsal_print("=== MIGRATION REHEARSAL (ALEMBIC_REHEARSAL=1): DB already at head - nothing to rehearse ===")
+                return
+            # The schema is already at head, so no migration runs and the stamp
+            # after a forward upgrade never fires. A database that reached head
+            # outside this environment (``alembic stamp head``, a restored dump)
+            # would otherwise never record a release identity and stay on the
+            # revision-map fallback for good. Stamp it here in its own forward
+            # transaction: ``schema_release`` is a single idempotent row, so the
+            # upsert needs no migration run and no advisory lock.
+            with engine.begin() as connection:
+                _stamp_schema_release(connection)
             return
         if _rehearsal_requested():
             _run_migrations_rehearsal(engine, url)

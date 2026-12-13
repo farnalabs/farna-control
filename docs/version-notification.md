@@ -85,7 +85,9 @@ The manifest is emitted at release time by `.github/workflows/bundle-release.yml
 `release_date` and `notes_url`). `minimum_upgrade_from` is computed from the
 committed release-stop record by `farna.schema_release.query.release_floor`: the
 oldest release from which a direct upgrade into this release is supported, or
-this release's own version when it declares no upgrade stop.
+its immediate predecessor when it declares no upgrade stop (an additive release
+keeps the floor at its predecessor, ADR 072 Decision 5). The version being cut
+is not a tagged stop yet, so for it the floor is the newest published release.
 
 ## Feed envelope (what a feed URL must return)
 

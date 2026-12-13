@@ -441,10 +441,32 @@ def test_a_stop_release_with_several_stops_uses_the_latest_floor() -> None:
     assert query.release_floor("0.3.330") == "0.3.329"
 
 
-def test_a_release_without_a_stop_publishes_its_own_version() -> None:
+def test_a_release_without_a_stop_publishes_its_predecessor() -> None:
+    """An additive release keeps the floor at its predecessor (ADR 072 Decision 5).
+
+    Publishing its own version would make ``minimum_upgrade_from`` equal
+    ``latest_version`` - the empty default FAR-3204 removed.
+    """
     assert not [stop for stop in RELEASE_STOPS if stop.version == "0.4.3"]
-    assert query.release_floor("0.4.3") == "0.4.3"
-    assert query.release_floor("0.4.10") == "0.4.10"
+    assert query.release_floor("0.4.3") == "0.4.2"
+    assert query.release_floor("0.4.10") == "0.4.9"
+
+
+def test_an_unreleased_target_publishes_the_newest_published_predecessor() -> None:
+    """The version being cut is not a tagged stop yet, so its floor is the newest release."""
+    assert "0.4.11" not in RELEASE_VERSIONS
+    assert query.release_floor("0.4.11") == RELEASE_VERSIONS[-1]
+    assert query.release_floor("0.4.11") == "0.4.10"
+
+
+def test_every_released_target_floor_can_directly_enter_it() -> None:
+    """A published release's floor must be a supported direct upgrade into it."""
+    for version in RELEASE_VERSIONS[1:]:
+        assert check_upgrade(query.release_floor(version), version).supported is True, version
+
+
+def test_the_earliest_release_has_no_smaller_floor() -> None:
+    assert query.release_floor(RELEASE_VERSIONS[0]) == RELEASE_VERSIONS[0]
 
 
 def test_release_floor_normalises_a_prefixed_version() -> None:

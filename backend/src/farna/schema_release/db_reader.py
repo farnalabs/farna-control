@@ -42,7 +42,6 @@ if TYPE_CHECKING:
 
 #: The dedicated single-row release-identity record, stamped by the
 #: migration owner. Absent on a database that has not yet applied migration 0379.
-_IDENTITY_TABLE = "schema_release"
 _IDENTITY_ROW_ID = 1
 
 #: Keys under which the optional update-check surface may record a running

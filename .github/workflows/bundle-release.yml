@@ -1088,9 +1088,10 @@ jobs:
           # FAR-3137 / FAR-3204: schema-v2 manifest upgrade metadata. The release
           # date and notes URL are required non-empty; minimum_upgrade_from is
           # computed from the committed release-stop record (the oldest release a
-          # direct upgrade into this one is supported from, or this release's own
-          # version when it has no stop). It describes support; it is not a boot
-          # gate.
+          # direct upgrade into this one is supported from, or its predecessor
+          # when it declares no stop; this version is not a tagged stop yet, so it
+          # resolves to the newest published release). It describes support; it is
+          # not a boot gate.
           RELEASE_DATE="$(date -u +%Y-%m-%d)"
           export RELEASE_DATE
           if [ -z "${MANIFEST_SIGNING_KEY}" ]; then
