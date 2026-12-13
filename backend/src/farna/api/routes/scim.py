@@ -18,7 +18,7 @@ import re
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
@@ -30,14 +30,21 @@ from farna.api.dependencies import get_db_session
 from farna.api.routes.admin import _raise_bg_pgcode
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.scim_auth import ScimPrincipal, get_scim_principal, require_scim_feature
-from farna.core.audit_coverage import audited
-from farna.core.principals import is_service_account
+from farna.core.audit_coverage import (
+    append_machine_audit_event,
+    audited,
+    bind_audit_reason,
+    bind_audit_resource,
+)
+from farna.core.principals import KIND_MACHINE, is_service_account
 from farna.core.runtime_config.key_bridge import get_public_url
+from farna.db.crud.account import get_account_by_email
 from farna.db.crud.last_admin_guard import (
     LastAdminLockoutError,
     LastAdminLockoutUnavailableError,
     assert_not_last_admin,
 )
+from farna.db.crud.org_membership import get_membership_by_account_and_org
 from farna.db.crud.scim import (
     scim_add_group_member,
     scim_create_group,
@@ -53,6 +60,8 @@ from farna.db.crud.scim import (
     scim_remove_group_member,
     scim_update_group,
     scim_update_user,
+    scim_user_active,
+    scim_user_active_map,
 )
 from farna.db.models.account import Account
 from farna.db.models.team import Team
@@ -76,6 +85,18 @@ _CODE_SCIM_GET_GROUP = "scim.get_group"
 _CODE_SCIM_REPLACE_GROUP = "scim.replace_group"
 _CODE_SCIM_PATCH_GROUP = "scim.patch_group"
 _CODE_SCIM_DELETE_GROUP = "scim.delete_group"
+
+#: FAR-3232: the audit channel marker stamped on every SCIM machine event.
+_SCIM_AUDIT_CHANNEL = "scim"
+#: FAR-3232: the ``client_kind`` a SCIM machine principal carries. A non-browser
+#: kind marks the credential as automation-minted (human_only gates fail closed),
+#: and the audit stamp reads it as the machine's channel marker.
+_SCIM_CLIENT_KIND = "scim"
+#: A machine principal has no account row; this sentinel is never persisted as
+#: an actor (``append_audit_event`` receives ``actor_user_id=None``).
+_SCIM_MACHINE_ACCOUNT_ID = uuid.UUID(int=0)
+#: FAR-3232: recorded on a refused event so the trail says WHY it was refused.
+_REASON_BREAK_GLASS_PROTECTED = "break_glass_protected"
 
 
 router = APIRouter(prefix="/scim/v2", tags=["scim"])
@@ -103,16 +124,73 @@ def _scim_error(status_code: int, detail: str) -> HTTPException:
     )
 
 
-def _require_human_scim_user(account: Account | None, user_id: uuid.UUID) -> Account:
-    """Refuse a missing OR service-principal SCIM user (FAR-1385).
+def _is_break_glass(account: Account | None) -> bool:
+    """True only for a real break-glass row (FALSE for a stub without the flag)."""
+    return account is not None and getattr(account, "is_break_glass", False) is True
+
+
+def _require_human_scim_user(account: Account | None, user_id: uuid.UUID, request: Request | None = None) -> Account:
+    """Refuse a missing, service-principal OR break-glass SCIM user.
 
     A service principal has no human identity and is excluded from every SCIM
-    flow (ADR 058). Answered as a 404 — exactly as an unknown user id — so a
-    provisioning client cannot enumerate service principals.
+    flow (ADR 058). A break-glass account is human and listed, but the SCIM
+    channel must never address it: SCIM DELETE / PUT active=false / PATCH
+    active=false reach ``deactivate_break_glass``, whose break-glass branch
+    nulls the expiry and re-randomises the password. The admin API forbids that
+    on every path, and so does SCIM.
+
+    Both are answered as a 404 — exactly as an unknown user id — so a
+    provisioning client cannot enumerate them. When a ``request`` is supplied
+    the refusal is published for the audit trail.
     """
-    if account is None or is_service_account(account):
+    if account is None or is_service_account(account) or _is_break_glass(account):
+        if request is not None:
+            bind_audit_resource(request, user_id)
+            if _is_break_glass(account):
+                bind_audit_reason(request, _REASON_BREAK_GLASS_PROTECTED)
         raise _scim_error(status.HTTP_404_NOT_FOUND, f"User {user_id} not found")
     return account
+
+
+def _skip_undisclosable_member(user: Account | None) -> bool:
+    """True when a group member reference must be skipped.
+
+    Mirrors the existing foreign-org skip: a service principal or a break-glass
+    account is not added to a SCIM group. The reference is simply not applied —
+    the group mutation succeeds for its other members, exactly as for a
+    foreign-org id.
+    """
+    if user is None:
+        return True
+    if is_service_account(user) or _is_break_glass(user):
+        _log.warning("SCIM group member reference not applied: principal is not provisionable")
+        return True
+    return False
+
+
+async def _assert_user_create_allowed(
+    session: AsyncSession,
+    request: Request,
+    org_id: uuid.UUID,
+    user_name: str,
+) -> None:
+    """Refuse a SCIM user create that collides with a protected existing account.
+
+    A break-glass collision must neither re-activate nor disclose the account:
+    it gets the same 409 an ordinary existing account gets, with no mutation.
+    A live (non-deactivated) membership in this org is also a 409. Read-only:
+    no row is written here.
+    """
+    existing = await get_account_by_email(session, user_name)
+    if existing is None:
+        return
+    if _is_break_glass(existing):
+        bind_audit_resource(request, existing.id)
+        bind_audit_reason(request, _REASON_BREAK_GLASS_PROTECTED)
+        raise _scim_error(status.HTTP_409_CONFLICT, f"User with userName {user_name} already exists")
+    membership = await get_membership_by_account_and_org(session, existing.id, org_id)
+    if membership is not None and membership.deactivated_at is None:
+        raise _scim_error(status.HTTP_409_CONFLICT, f"User with userName {user_name} already exists in this org")
 
 
 _SCIM_ADMIN_CALLER_SQL = text("SELECT a.id FROM org_memberships om JOIN accounts a ON a.id = om.account_id WHERE om.organisation_id = :org AND om.role = 'admin' AND om.deactivated_at IS NULL AND a.active IS TRUE AND a.is_break_glass IS FALSE ORDER BY om.joined_at, a.id LIMIT 1")
@@ -125,46 +203,39 @@ async def _resolve_scim_admin_caller(session: AsyncSession, org_id: uuid.UUID) -
     so the caller is resolved to the org's first active non-break-glass admin
     (deterministic incl. the ``joined_at, a.id`` tiebreaker). Break-glass
     accounts are excluded; if none exists the deactivation is rejected 409.
+
+    This is the DEACTIVATION authority (the SECURITY DEFINER needs a real caller
+    account). The audit actor is a machine principal and never uses this — a
+    provisioning write must not be attributed to a fabricated human admin.
     """
     result = await session.execute(_SCIM_ADMIN_CALLER_SQL, {"org": org_id})
     row = result.first()
     return row[0] if row is not None else None
 
 
-async def get_scim_audit_principal(
+def get_scim_audit_principal(
     scim: ScimPrincipal = Depends(get_scim_principal),
-    session: AsyncSession = Depends(get_db_session),
 ) -> TenantPrincipal:
     """Acting principal for ``audited(...)`` on the SCIM mutation routes.
 
-    SCIM authenticates with the shared ``FARNA_CONTROL_SCIM_TOKEN``, so there is no
-    per-user identity to attribute a provisioning write to. ``audited()``
-    requires a ``TenantPrincipal`` (it needs an ``account_id`` for
-    ``audit_events.actor_user_id``), so the actor is resolved the same way the
-    deactivation path resolves its SECURITY DEFINER caller —
-    ``_resolve_scim_admin_caller``, the org's first active non-break-glass
-    admin, deterministic. That is the authority the SCIM token stands in for.
+    SCIM authenticates with the shared ``FARNA_CONTROL_SCIM_TOKEN``, so there is
+    no per-user identity to attribute a provisioning write to. The event is a
+    MACHINE principal: actor-less (``actor_user_id=NULL``), stamped
+    ``principal_kind="machine"`` with the ``scim`` channel marker. It is never
+    resolved to the org's first admin — naming a human who did not act was the
+    fabricated provenance this replaces.
 
-    ``get_scim_principal`` is shared with the handler through FastAPI's
-    dependency cache, so the token is validated exactly once per request.
-
-    When no active admin exists the event has no honest actor, so the mutation
-    is refused with the same 409 the deactivation path already raises —
-    an unattributable provisioning write is not written under a fabricated one.
+    This resolver feeds the FAILURE path only. A successful mutation writes its
+    event inside its own transaction (:func:`append_machine_audit_event`), so a
+    forced append failure rolls the mutation back.
     """
-    async with session.begin():
-        await set_rls_org(session, scim.organisation_id)
-        caller = await _resolve_scim_admin_caller(session, scim.organisation_id)
-    if caller is None:
-        raise _scim_error(
-            status.HTTP_409_CONFLICT,
-            _MSG_NO_ACTIVE_ADMIN_EXISTS,
-        )
     return TenantPrincipal(
         username="scim",
         organisation_id=scim.organisation_id,
-        account_id=caller,
+        account_id=_SCIM_MACHINE_ACCOUNT_ID,
         org_role="admin",
+        client_kind=_SCIM_CLIENT_KIND,
+        principal_kind=KIND_MACHINE,
     )
 
 
@@ -202,7 +273,17 @@ async def _deactivate_scim_user(
     return account
 
 
-def _user_to_scim(account: Account, base_url: str) -> dict[str, object]:
+def _user_to_scim(account: Account, base_url: str, *, active: bool | None = None) -> dict[str, object]:
+    """Render a SCIM User resource.
+
+    ``active`` is the EFFECTIVE membership state. Every read and mutation path
+    passes it explicitly (GET/LIST resolve it from the org membership;
+    create/replace/patch echo the just-written membership state) so the SCIM
+    ``active`` value is always membership-scoped and never the account-global
+    ``accounts.active`` operator ban, which SCIM does not write.
+    ``account.active`` remains only as a defensive fallback for a future call
+    site that omits the membership state.
+    """
     given_name = (account.display_name or "").split(" ")[0] if account.display_name else ""
     parts = (account.display_name or "").split(" ")
     family_name = " ".join(parts[1:]) if len(parts) > 1 else ""
@@ -223,7 +304,7 @@ def _user_to_scim(account: Account, base_url: str) -> dict[str, object]:
             "familyName": family_name,
         },
         "emails": [{"value": account.email, "type": "work", "primary": True}],
-        "active": account.active,
+        "active": account.active if active is None else active,
     }
 
 
@@ -359,6 +440,25 @@ async def list_users(
                 start_index=start_index,
                 count=count,
             )
+            # FAR-1385 / FAR-3231: service principals and break-glass accounts
+            # are excluded from the SCIM user list. Neither is provisionable: a
+            # service principal has no human identity, and addressing a
+            # break-glass account would reach the destructive
+            # deactivate_break_glass branch. Both are dropped from the page and
+            # from the count. A server-side filter is a separate change; the
+            # page-level exclusion is authoritative here.
+            human_accounts = [a for a in accounts if not is_service_account(a) and not _is_break_glass(a)]
+            # FAR-3228: resolve the membership-scoped ``active`` for the whole
+            # page in one query (never one lookup per row) so the list projects
+            # the same state as a single GET or a mutation. The list-filtering
+            # and GET-after-delete policy is out of scope here; this
+            # only makes the active projection consistent. An account absent
+            # from the map (no membership) is inactive.
+            active_by_account = await scim_user_active_map(
+                session,
+                principal.organisation_id,
+                [a.id for a in human_accounts],
+            )
     except HTTPException:
         _log.warning("SCIM list_users: re-raising HTTPException")
         raise
@@ -390,19 +490,13 @@ async def list_users(
         ) from None
 
     base_url = _get_base_url(settings)
-    # FAR-1385: service principals are excluded from the SCIM user list (ADR
-    # 058). They carry no email and are not provisionable, so they are dropped
-    # from the page and from the count. The server-side filter lands with the
-    # crud list change in slice 2; in slice 1 no service row can exist, so this
-    # is a no-op for every real request.
-    human_accounts = [a for a in accounts if not is_service_account(a)]
     excluded = len(accounts) - len(human_accounts)
     return ScimListResponse(
         schemas=[_SCIM_LIST_SCHEMA],
         totalResults=max(0, total - excluded),
         itemsPerPage=count,
         startIndex=start_index,
-        Resources=[_user_to_scim(a, base_url) for a in human_accounts],
+        Resources=[_user_to_scim(a, base_url, active=active_by_account.get(a.id, False)) for a in human_accounts],
     )
 
 
@@ -421,6 +515,7 @@ async def list_users(
                 "scim_user",
                 principal_dep=get_scim_audit_principal,
                 fail_closed=True,
+                success_event_inline=True,
             ),
             scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
         ),
@@ -428,26 +523,16 @@ async def list_users(
 )
 async def create_user(
     req: ScimUserRequest,
+    request: Request,
     settings: Settings = Depends(get_settings),
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, object]:
+    active: bool | None = None
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
-
-            from farna.db.crud.account import get_account_by_email
-
-            existing = await get_account_by_email(session, req.userName)
-            if existing is not None:
-                from farna.db.crud.org_membership import get_membership_by_account_and_org
-
-                membership = await get_membership_by_account_and_org(session, existing.id, principal.organisation_id)
-                if membership is not None and membership.deactivated_at is None:
-                    raise _scim_error(
-                        status.HTTP_409_CONFLICT,
-                        f"User with userName {req.userName} already exists in this org",
-                    )
+            await _assert_user_create_allowed(session, request, principal.organisation_id, req.userName)
 
             display_name = req.userName
             if req.name and req.name.formatted:
@@ -462,6 +547,20 @@ async def create_user(
                 email=req.userName,
                 display_name=display_name,
                 active=req.active,
+            )
+            # FAR-3229: echo the membership-scoped active state, not the global
+            # account flag (an inactive create tombstones the membership).
+            active = await scim_user_active(session, principal.organisation_id, account.id)
+            # FAR-3232: the success event is written INSIDE this transaction so a
+            # forced append failure rolls the provisioning change back.
+            await append_machine_audit_event(
+                session,
+                request=request,
+                organisation_id=principal.organisation_id,
+                event_type="scim_user_created",
+                resource_type="scim_user",
+                resource_id=account.id,
+                channel=_SCIM_AUDIT_CHANNEL,
             )
     except HTTPException:
         _log.warning("SCIM create_user: re-raising HTTPException")
@@ -494,12 +593,13 @@ async def create_user(
             detail="SCIM create_user failed due to an unexpected error",
         ) from None
 
-    return _user_to_scim(account, _get_base_url(settings))
+    return _user_to_scim(account, _get_base_url(settings), active=active)
 
 
 @router.get("/Users/{user_id}", dependencies=[Depends(require_scim_feature)])
 async def get_user(
     user_id: uuid.UUID,
+    request: Request,
     settings: Settings = Depends(get_settings),
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
@@ -508,6 +608,11 @@ async def get_user(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             account = await scim_get_user(session, principal.organisation_id, user_id)
+            # FAR-3228: a GET must report the same membership-scoped ``active``
+            # as a mutation, never the account-global ``accounts.active``
+            # operator ban. Resolve it here, inside the same transaction; a
+            # missing account is 404 below, so its active value is irrelevant.
+            active = await scim_user_active(session, principal.organisation_id, user_id) if account is not None else False
     except HTTPException:
         _log.warning("SCIM get_user: re-raising HTTPException")
         raise
@@ -538,9 +643,9 @@ async def get_user(
             detail="SCIM get_user failed due to an unexpected error",
         ) from None
 
-    account = _require_human_scim_user(account, user_id)
+    account = _require_human_scim_user(account, user_id, request)
 
-    return _user_to_scim(account, _get_base_url(settings))
+    return _user_to_scim(account, _get_base_url(settings), active=active)
 
 
 @router.put(
@@ -553,6 +658,7 @@ async def get_user(
                 "scim_user",
                 principal_dep=get_scim_audit_principal,
                 fail_closed=True,
+                success_event_inline=True,
             ),
             scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
         ),
@@ -561,15 +667,18 @@ async def get_user(
 async def replace_user(
     user_id: uuid.UUID,
     req: ScimUserRequest,
+    request: Request,
     settings: Settings = Depends(get_settings),
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, object]:
+    active: bool | None = None
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            bind_audit_resource(request, user_id)
             account = await scim_get_user(session, principal.organisation_id, user_id)
-            account = _require_human_scim_user(account, user_id)
+            account = _require_human_scim_user(account, user_id, request)
 
             if not req.active:
                 account = await _deactivate_scim_user(session, principal.organisation_id, user_id)
@@ -583,6 +692,17 @@ async def replace_user(
                     display_name=display_name,
                     active=req.active,
                 )
+            # FAR-3229: echo the membership-scoped active state.
+            active = await scim_user_active(session, principal.organisation_id, account.id)
+            await append_machine_audit_event(
+                session,
+                request=request,
+                organisation_id=principal.organisation_id,
+                event_type="scim_user_updated",
+                resource_type="scim_user",
+                resource_id=account.id,
+                channel=_SCIM_AUDIT_CHANNEL,
+            )
     except LastAdminLockoutError as exc:
         raise _scim_error(status.HTTP_409_CONFLICT, exc.reason) from None
     except LastAdminLockoutUnavailableError:
@@ -626,18 +746,28 @@ async def replace_user(
             detail="SCIM replace_user failed due to an unexpected error",
         ) from None
 
-    return _user_to_scim(account, _get_base_url(settings))
+    return _user_to_scim(account, _get_base_url(settings), active=active)
 
 
-def _apply_user_replace_op(account: Account, op: ScimPatchOperation) -> bool:
-    """Apply a ``replace`` PATCH operation to a user; True when deactivation requested."""
+def _apply_user_replace_op(account: Account, op: ScimPatchOperation) -> tuple[bool, bool]:
+    """Apply a ``replace`` PATCH operation to a user.
+
+    Returns ``(deactivate_requested, activate_requested)``. FAR-3229: never
+    writes ``account.active``. SCIM active is MEMBERSHIP-scoped, so the caller
+    revives or tombstones the per-org membership from these flags;
+    ``accounts.active`` is an operator-only global ban and a SCIM PATCH must
+    not lift or apply one. Only the non-identity email/name fields mutate here
+    (still account-global for single-organisation Beta).
+    """
     deactivate_requested = False
+    activate_requested = False
     if isinstance(op.value, dict):
         if "userName" in op.value:
             account.email = str(op.value["userName"])
         if "active" in op.value:
-            account.active = bool(op.value["active"])
-            deactivate_requested = not bool(op.value["active"])
+            active = bool(op.value["active"])
+            deactivate_requested = not active
+            activate_requested = active
         name_data = op.value.get("name")
         if isinstance(name_data, dict):
             given = name_data.get("givenName") or ""
@@ -645,33 +775,52 @@ def _apply_user_replace_op(account: Account, op: ScimPatchOperation) -> bool:
             formatted = name_data.get("formatted") or (given + " " + family).strip()
             account.display_name = str(formatted).strip()
     if op.path == "active":
-        account.active = bool(op.value)
-        deactivate_requested = deactivate_requested or not bool(op.value)
-    return deactivate_requested
+        active = bool(op.value)
+        deactivate_requested = deactivate_requested or not active
+        activate_requested = activate_requested or active
+    return deactivate_requested, activate_requested
 
 
-def _apply_user_remove_op(account: Account, op: ScimPatchOperation) -> bool:
-    """Apply a ``remove`` PATCH operation to a user; True when deactivation requested."""
-    if op.path == "active":
-        account.active = False
-        return True
-    return False
+def _apply_user_remove_op(account: Account, op: ScimPatchOperation) -> tuple[bool, bool]:  # NOSONAR S1172 - uniform op-dispatch signature with the add/replace arms; this arm never mutates the account
+    """Apply a ``remove`` PATCH operation; returns ``(deactivate, activate)``.
+
+    Removing ``active`` is a deactivation request; a ``remove`` never activates.
+    FAR-3229: no ``accounts.active`` write happens on this ORM object.
+    """
+    return op.path == "active", False
 
 
-def _apply_user_add_op(account: Account, op: ScimPatchOperation) -> bool:
-    """Apply an ``add`` PATCH operation to a user; True when deactivation requested."""
+def _apply_user_add_op(account: Account, op: ScimPatchOperation) -> tuple[bool, bool]:
+    """Apply an ``add`` PATCH operation; returns ``(deactivate, activate)``.
+
+    FAR-3229: no ``accounts.active`` write; only email/name are applied, and
+    the returned flags drive the membership-scoped (de)activation.
+    """
     deactivate_requested = False
-    if isinstance(op.value, dict) and "userName" in op.value:
-        account.email = str(op.value["userName"])
+    activate_requested = False
+    if isinstance(op.value, dict):
+        if "userName" in op.value:
+            account.email = str(op.value["userName"])
         if "active" in op.value:
-            account.active = bool(op.value["active"])
-            deactivate_requested = not bool(op.value["active"])
-    return deactivate_requested
+            active = bool(op.value["active"])
+            deactivate_requested = not active
+            activate_requested = active
+    elif op.path == "active":
+        active = bool(op.value)
+        deactivate_requested = not active
+        activate_requested = active
+    return deactivate_requested, activate_requested
 
 
-def _apply_user_patch_ops(account: Account, operations: list[ScimPatchOperation]) -> bool:
-    """Apply SCIM User PATCH operations to an account; True when deactivation requested."""
+def _apply_user_patch_ops(account: Account, operations: list[ScimPatchOperation]) -> tuple[bool, bool]:
+    """Apply SCIM User PATCH operations to an account.
+
+    Returns ``(deactivate_requested, activate_requested)``; the caller revives
+    or tombstones the org membership from them. When both flags are set, a
+    deactivation wins (fail safe).
+    """
     deactivate_requested = False
+    activate_requested = False
     for op in operations:
         if op.op not in ("replace", "remove", "add"):
             raise _scim_error(
@@ -679,13 +828,14 @@ def _apply_user_patch_ops(account: Account, operations: list[ScimPatchOperation]
                 f"Unsupported PATCH operation '{op.op}'. Supported: replace, remove, add",
             )
         if op.op == "replace":
-            op_deactivate = _apply_user_replace_op(account, op)
+            op_deactivate, op_activate = _apply_user_replace_op(account, op)
         elif op.op == "remove":
-            op_deactivate = _apply_user_remove_op(account, op)
+            op_deactivate, op_activate = _apply_user_remove_op(account, op)
         else:
-            op_deactivate = _apply_user_add_op(account, op)
+            op_deactivate, op_activate = _apply_user_add_op(account, op)
         deactivate_requested = op_deactivate or deactivate_requested
-    return deactivate_requested
+        activate_requested = op_activate or activate_requested
+    return deactivate_requested, activate_requested
 
 
 @router.patch(
@@ -698,6 +848,7 @@ def _apply_user_patch_ops(account: Account, operations: list[ScimPatchOperation]
                 "scim_user",
                 principal_dep=get_scim_audit_principal,
                 fail_closed=True,
+                success_event_inline=True,
             ),
             scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
         ),
@@ -706,21 +857,44 @@ def _apply_user_patch_ops(account: Account, operations: list[ScimPatchOperation]
 async def patch_user(
     user_id: uuid.UUID,
     req: ScimPatchRequest,
+    request: Request,
     settings: Settings = Depends(get_settings),
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, object]:
+    active: bool | None = None
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            bind_audit_resource(request, user_id)
             account = await scim_get_user(session, principal.organisation_id, user_id)
-            account = _require_human_scim_user(account, user_id)
+            account = _require_human_scim_user(account, user_id, request)
 
-            deactivate_requested = _apply_user_patch_ops(account, req.Operations)
+            deactivate_requested, activate_requested = _apply_user_patch_ops(account, req.Operations)
             if deactivate_requested:
                 account = await _deactivate_scim_user(session, principal.organisation_id, user_id)
+            elif activate_requested:
+                # FAR-3229: an explicit ``active=true`` revives a tombstoned
+                # membership, so re-enabling is not a no-op that echoes false.
+                account = await scim_update_user(
+                    session,
+                    account,
+                    org_id=principal.organisation_id,
+                    active=True,
+                )
             else:
                 await session.flush()
+            # FAR-3229: echo the membership-scoped active state.
+            active = await scim_user_active(session, principal.organisation_id, account.id)
+            await append_machine_audit_event(
+                session,
+                request=request,
+                organisation_id=principal.organisation_id,
+                event_type="scim_user_updated",
+                resource_type="scim_user",
+                resource_id=account.id,
+                channel=_SCIM_AUDIT_CHANNEL,
+            )
     except LastAdminLockoutError as exc:
         raise _scim_error(status.HTTP_409_CONFLICT, exc.reason) from None
     except LastAdminLockoutUnavailableError:
@@ -765,7 +939,7 @@ async def patch_user(
             detail="SCIM patch_user failed due to an unexpected error",
         ) from None
 
-    return _user_to_scim(account, _get_base_url(settings))
+    return _user_to_scim(account, _get_base_url(settings), active=active)
 
 
 @router.delete(
@@ -779,6 +953,7 @@ async def patch_user(
                 "scim_user",
                 principal_dep=get_scim_audit_principal,
                 fail_closed=True,
+                success_event_inline=True,
             ),
             scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
         ),
@@ -786,6 +961,7 @@ async def patch_user(
 )
 async def delete_user(
     user_id: uuid.UUID,
+    request: Request,
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
     _settings: Settings = Depends(get_settings),
@@ -799,8 +975,9 @@ async def delete_user(
                     status.HTTP_409_CONFLICT,
                     _MSG_NO_ACTIVE_ADMIN_EXISTS,
                 )
+            bind_audit_resource(request, user_id)
             account = await scim_get_user(session, principal.organisation_id, user_id)
-            account = _require_human_scim_user(account, user_id)
+            account = _require_human_scim_user(account, user_id, request)
             await assert_not_last_admin(
                 session,
                 org_id=principal.organisation_id,
@@ -814,6 +991,16 @@ async def delete_user(
                 user_id,
                 caller_account_id=caller,
             )
+            if deleted:
+                await append_machine_audit_event(
+                    session,
+                    request=request,
+                    organisation_id=principal.organisation_id,
+                    event_type="scim_user_deleted",
+                    resource_type="scim_user",
+                    resource_id=user_id,
+                    channel=_SCIM_AUDIT_CHANNEL,
+                )
     except LastAdminLockoutError as exc:
         raise _scim_error(status.HTTP_409_CONFLICT, exc.reason) from None
     except LastAdminLockoutUnavailableError:
@@ -949,6 +1136,7 @@ async def list_groups(
                 "scim_group",
                 principal_dep=get_scim_audit_principal,
                 fail_closed=True,
+                success_event_inline=True,
             ),
             scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
         ),
@@ -956,6 +1144,7 @@ async def list_groups(
 )
 async def create_group(
     req: ScimGroupRequest,
+    request: Request,
     settings: Settings = Depends(get_settings),
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
@@ -999,13 +1188,22 @@ async def create_group(
                 except ValueError:
                     continue
                 user = await scim_get_user(session, principal.organisation_id, uid)
-                if user is not None:
+                if not _skip_undisclosable_member(user):
                     await scim_add_group_member(
                         session,
                         org_id=principal.organisation_id,
                         team_id=team.id,
                         user_id=uid,
                     )
+            await append_machine_audit_event(
+                session,
+                request=request,
+                organisation_id=principal.organisation_id,
+                event_type="scim_group_created",
+                resource_type="scim_group",
+                resource_id=team.id,
+                channel=_SCIM_AUDIT_CHANNEL,
+            )
     except HTTPException:
         _log.warning("SCIM create_group: re-raising HTTPException")
         raise
@@ -1115,6 +1313,7 @@ async def get_group(
                 "scim_group",
                 principal_dep=get_scim_audit_principal,
                 fail_closed=True,
+                success_event_inline=True,
             ),
             scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
         ),
@@ -1123,6 +1322,7 @@ async def get_group(
 async def replace_group(
     group_id: uuid.UUID,
     req: ScimGroupRequest,
+    request: Request,
     settings: Settings = Depends(get_settings),
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
@@ -1130,6 +1330,7 @@ async def replace_group(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            bind_audit_resource(request, group_id)
             group = await scim_get_group(session, group_id)
             if group is None:
                 raise _scim_error(status.HTTP_404_NOT_FOUND, f"Group {group_id} not found")
@@ -1147,13 +1348,22 @@ async def replace_group(
                 except ValueError:
                     continue
                 user = await scim_get_user(session, principal.organisation_id, uid)
-                if user is not None:
+                if not _skip_undisclosable_member(user):
                     await scim_add_group_member(
                         session,
                         org_id=principal.organisation_id,
                         team_id=group.id,
                         user_id=uid,
                     )
+            await append_machine_audit_event(
+                session,
+                request=request,
+                organisation_id=principal.organisation_id,
+                event_type="scim_group_updated",
+                resource_type="scim_group",
+                resource_id=group.id,
+                channel=_SCIM_AUDIT_CHANNEL,
+            )
     except HTTPException:
         _log.warning("SCIM replace_group: re-raising HTTPException")
         raise
@@ -1209,7 +1419,7 @@ async def _replace_group_members(session: AsyncSession, group: Any, members_valu
         await scim_remove_group_member(session, group.id, em.account_id)
     for uid in _iter_member_uuids(members_value):
         user = await scim_get_user(session, org_id, uid)
-        if user is not None:
+        if not _skip_undisclosable_member(user):
             await scim_add_group_member(
                 session,
                 org_id=org_id,
@@ -1244,7 +1454,7 @@ async def _apply_add_group_op(session: AsyncSession, group: Any, op: Any, org_id
     if op.path == "members" or op.path is None:
         for uid in _iter_member_uuids(op.value):
             user = await scim_get_user(session, org_id, uid)
-            if user is not None:
+            if not _skip_undisclosable_member(user):
                 await scim_add_group_member(
                     session,
                     org_id=org_id,
@@ -1304,6 +1514,7 @@ async def _build_group_member_refs(session: AsyncSession, group: Any, base_url: 
                 "scim_group",
                 principal_dep=get_scim_audit_principal,
                 fail_closed=True,
+                success_event_inline=True,
             ),
             scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
         ),
@@ -1312,6 +1523,7 @@ async def _build_group_member_refs(session: AsyncSession, group: Any, base_url: 
 async def patch_group(
     group_id: uuid.UUID,
     req: ScimPatchRequest,
+    request: Request,
     settings: Settings = Depends(get_settings),
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
@@ -1319,6 +1531,7 @@ async def patch_group(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            bind_audit_resource(request, group_id)
             group = await scim_get_group(session, group_id)
             if group is None:
                 raise _scim_error(status.HTTP_404_NOT_FOUND, f"Group {group_id} not found")
@@ -1337,6 +1550,15 @@ async def patch_group(
                     await _apply_remove_group_op(session, group, op)
             base_url = _get_base_url(settings)
             members = await _build_group_member_refs(session, group, base_url)
+            await append_machine_audit_event(
+                session,
+                request=request,
+                organisation_id=principal.organisation_id,
+                event_type="scim_group_updated",
+                resource_type="scim_group",
+                resource_id=group.id,
+                channel=_SCIM_AUDIT_CHANNEL,
+            )
     except HTTPException:
         _log.warning("SCIM patch_group: re-raising HTTPException")
         raise
@@ -1381,6 +1603,7 @@ async def patch_group(
                 "scim_group",
                 principal_dep=get_scim_audit_principal,
                 fail_closed=True,
+                success_event_inline=True,
             ),
             scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
         ),
@@ -1388,6 +1611,7 @@ async def patch_group(
 )
 async def delete_group(
     group_id: uuid.UUID,
+    request: Request,
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
     _settings: Settings = Depends(get_settings),
@@ -1395,7 +1619,18 @@ async def delete_group(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            bind_audit_resource(request, group_id)
             deleted = await scim_delete_group_by_id(session, group_id)
+            if deleted:
+                await append_machine_audit_event(
+                    session,
+                    request=request,
+                    organisation_id=principal.organisation_id,
+                    event_type="scim_group_deleted",
+                    resource_type="scim_group",
+                    resource_id=group_id,
+                    channel=_SCIM_AUDIT_CHANNEL,
+                )
     except HTTPException:
         _log.warning("SCIM delete_group: re-raising HTTPException")
         raise
