@@ -1,4 +1,4 @@
-"""Windows named-mutex data-dir lock (FAR-2346).
+"""Windows named-mutex data-dir lock; see FAR-2346.
 
 The POSIX data-dir lock is ``flock(LOCK_EX | LOCK_NB)`` on ``<datadir>.lock``;
 the kernel drops it when the holder dies. Windows has no ``flock``. The
@@ -39,6 +39,8 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from farna.launcher.platform import windows_last_error
 
 __all__ = [
     "WindowsMutex",
@@ -126,12 +128,7 @@ def _kernel32() -> Any:
 
 def _last_error() -> int:
     """The calling thread's last Windows error code (0 off Windows)."""
-    import ctypes
-
-    getter = getattr(ctypes, "get_last_error", None)
-    if getter is None:
-        return 0
-    return int(getter())
+    return windows_last_error()
 
 
 @dataclass

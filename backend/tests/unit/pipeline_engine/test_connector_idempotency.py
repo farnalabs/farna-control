@@ -670,8 +670,8 @@ class TestConnectorNewestKeyPromotion:
         # Run 1 delivers P1 (content v1) -> marker key K1.
         # Run 2 (content edit) delivers P2 (content v2) -> marker key K2 promoted.
         with (
-            patch("farna.core.pipeline_engine.node_runner.set_rls_org", new=_bind_org_stub),
-            patch("farna.core.pipeline_engine.node_runner.set_rls_execution_context", new=AsyncMock()),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_org", new=_bind_org_stub),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_execution_context", new=AsyncMock()),
         ):
             await _stamp_connector_write_delivered(
                 session_factory,
@@ -827,8 +827,8 @@ class TestConnectorFailedWriteRoutesToNoDelivery:
         connector = _shell_connector()
         data = {"command": "exit 1"}
         with (
-            patch("farna.core.pipeline_engine.node_runner.set_rls_org", new=_bind_org_stub),
-            patch("farna.core.pipeline_engine.node_runner.set_rls_execution_context", new=AsyncMock()),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_org", new=_bind_org_stub),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_execution_context", new=AsyncMock()),
             patch(
                 "farna.settings.get_settings",
                 return_value=types.SimpleNamespace(connector_write_gate_enabled=True),
@@ -903,8 +903,8 @@ class TestConnectorFailedWriteRoutesToNoDelivery:
 
         connector = _shell_connector()
         with (
-            patch("farna.core.pipeline_engine.node_runner.set_rls_org", new=_bind_org_stub),
-            patch("farna.core.pipeline_engine.node_runner.set_rls_execution_context", new=AsyncMock()),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_org", new=_bind_org_stub),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_execution_context", new=AsyncMock()),
         ):
             await _resolve_connector_write_outcome(
                 session_factory,
@@ -936,8 +936,8 @@ class TestConnectorFailedWriteRoutesToNoDelivery:
         data = {"command": "killed-command"}
         none_result = {"stdout": "", "stderr": "", "exit_code": None, "duration_ms": 0}
         with (
-            patch("farna.core.pipeline_engine.node_runner.set_rls_org", new=_bind_org_stub),
-            patch("farna.core.pipeline_engine.node_runner.set_rls_execution_context", new=AsyncMock()),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_org", new=_bind_org_stub),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_execution_context", new=AsyncMock()),
         ):
             # Without intent markers: no stamp at all (main's not-delivered
             # semantics for None).
@@ -996,8 +996,8 @@ class TestConnectorIntentMarkerLifecycle:
 
         data = {"name": "n1"}
         with (
-            patch("farna.core.pipeline_engine.node_runner.set_rls_org", new=_bind_org_stub),
-            patch("farna.core.pipeline_engine.node_runner.set_rls_execution_context", new=AsyncMock()),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_org", new=_bind_org_stub),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_execution_context", new=AsyncMock()),
         ):
             await _persist_connector_write_intent(
                 session_factory,
@@ -1064,8 +1064,8 @@ class TestConnectorIntentMarkerLifecycle:
 
         data = {"name": "n1"}
         with (
-            patch("farna.core.pipeline_engine.node_runner.set_rls_org", new=_bind_org_stub),
-            patch("farna.core.pipeline_engine.node_runner.set_rls_execution_context", new=AsyncMock()),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_org", new=_bind_org_stub),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_execution_context", new=AsyncMock()),
         ):
             await _persist_connector_write_intent(
                 session_factory,
@@ -1107,8 +1107,8 @@ class TestConnectorIntentMarkerLifecycle:
             return _FakeConnectorSession(fake_run)
 
         with (
-            patch("farna.core.pipeline_engine.node_runner.set_rls_org", new=_bind_org_stub),
-            patch("farna.core.pipeline_engine.node_runner.set_rls_execution_context", new=AsyncMock()),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_org", new=_bind_org_stub),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_execution_context", new=AsyncMock()),
         ):
             # Attempt 1 delivers v1 (slot carries K1 + delivery_done).
             await _stamp_connector_write_delivered(
@@ -1223,8 +1223,8 @@ class TestConnectorNoDeliveryResolution:
 
         data = {"name": "n1"}
         with (
-            patch("farna.core.pipeline_engine.node_runner.set_rls_org", new=_bind_org_stub),
-            patch("farna.core.pipeline_engine.node_runner.set_rls_execution_context", new=AsyncMock()),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_org", new=_bind_org_stub),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_execution_context", new=AsyncMock()),
         ):
             await _persist_connector_write_intent(
                 session_factory,
@@ -1365,8 +1365,8 @@ class TestRaisedConnectorErrorAmbiguous:
 
         data = {"command": "slow-write"}
         with (
-            patch("farna.core.pipeline_engine.node_runner.set_rls_org", new=_bind_org_stub),
-            patch("farna.core.pipeline_engine.node_runner.set_rls_execution_context", new=AsyncMock()),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_org", new=_bind_org_stub),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_execution_context", new=AsyncMock()),
         ):
             await _persist_connector_write_intent(
                 session_factory,
@@ -1446,8 +1446,8 @@ class TestRaisedConnectorErrorAmbiguous:
             return _FakeConnectorSession(fake_run)
 
         with (
-            patch("farna.core.pipeline_engine.node_runner.set_rls_org", new=_bind_org_stub),
-            patch("farna.core.pipeline_engine.node_runner.set_rls_execution_context", new=AsyncMock()),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_org", new=_bind_org_stub),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_execution_context", new=AsyncMock()),
         ):
             await _resolve_connector_write_outcome(
                 session_factory,
@@ -1479,8 +1479,8 @@ class TestSameKeyDeliveryEvidencePreserved:
 
         data = {"command": "echo hi"}
         with (
-            patch("farna.core.pipeline_engine.node_runner.set_rls_org", new=_bind_org_stub),
-            patch("farna.core.pipeline_engine.node_runner.set_rls_execution_context", new=AsyncMock()),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_org", new=_bind_org_stub),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_execution_context", new=AsyncMock()),
         ):
             # Attempt A genuinely delivered.
             await _stamp_connector_write_delivered(
@@ -1522,8 +1522,8 @@ class TestSameKeyDeliveryEvidencePreserved:
 
         data = {"command": "echo hi"}
         with (
-            patch("farna.core.pipeline_engine.node_runner.set_rls_org", new=_bind_org_stub),
-            patch("farna.core.pipeline_engine.node_runner.set_rls_execution_context", new=AsyncMock()),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_org", new=_bind_org_stub),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_execution_context", new=AsyncMock()),
         ):
             await _stamp_connector_write_delivered(
                 session_factory,
@@ -1558,8 +1558,8 @@ class TestSameKeyDeliveryEvidencePreserved:
 
         data = {"command": "echo hi"}
         with (
-            patch("farna.core.pipeline_engine.node_runner.set_rls_org", new=_bind_org_stub),
-            patch("farna.core.pipeline_engine.node_runner.set_rls_execution_context", new=AsyncMock()),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_org", new=_bind_org_stub),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_execution_context", new=AsyncMock()),
         ):
             await _stamp_connector_write_delivered(
                 session_factory,
@@ -1613,8 +1613,8 @@ class TestSameKeyDeliveryEvidencePreserved:
             return _FakeConnectorSession(fake_run)
 
         with (
-            patch("farna.core.pipeline_engine.node_runner.set_rls_org", new=_bind_org_stub),
-            patch("farna.core.pipeline_engine.node_runner.set_rls_execution_context", new=AsyncMock()),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_org", new=_bind_org_stub),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_execution_context", new=AsyncMock()),
         ):
             await _stamp_connector_write_delivered(
                 session_factory,
@@ -1676,8 +1676,8 @@ class TestGateEligibilityPairing:
 
         data = {"name": "n1"}
         with (
-            patch("farna.core.pipeline_engine.node_runner.set_rls_org", new=_bind_org_stub),
-            patch("farna.core.pipeline_engine.node_runner.set_rls_execution_context", new=AsyncMock()),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_org", new=_bind_org_stub),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_execution_context", new=AsyncMock()),
             patch(
                 "farna.settings.get_settings",
                 return_value=types.SimpleNamespace(connector_write_gate_enabled=True),
@@ -1861,8 +1861,8 @@ class TestSuccessfulWriteStamp:
             return _FakeConnectorSession(fake_run)
 
         with (
-            patch("farna.core.pipeline_engine.node_runner.set_rls_org", new=_bind_org_stub),
-            patch("farna.core.pipeline_engine.node_runner.set_rls_execution_context", new=AsyncMock()),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_org", new=_bind_org_stub),
+            patch("farna.core.pipeline_engine.node_markers.set_rls_execution_context", new=AsyncMock()),
         ):
             await _stamp_connector_write_delivered(
                 session_factory,

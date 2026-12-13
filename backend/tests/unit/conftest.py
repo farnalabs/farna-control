@@ -727,3 +727,29 @@ def _attribute_leaked_asyncmock_coroutines(request: pytest.FixtureRequest) -> Ge
         _ATTRIBUTED_LEAKS.extend(leaks)
 
     _report_leaks(request.node.nodeid, leaks)
+
+
+#: Source tokens marking a test module that drives the dispatcher reconcile body.
+_REDRIVE_ISOLATION_MENTION_TOKENS: tuple[str, ...] = ("_dispatcher_reconcile_body", "dispatcher_reconcile")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_expiry_evidence_redrive(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Neutralise the FAR-3190 expiry-evidence re-drive's per-org DB work.
+
+    The dispatcher reconcile body drives ``cron_helpers._redrive_pending_expiry_evidence``
+    at its tail, which opens a per-org DB session through the body's session
+    factory. Body tests inject a mock factory and patch out the per-org reconcile
+    work, so the real re-drive loop would run against that double and leak
+    un-awaited AsyncMock coroutines (tripping ``_attribute_leaked_asyncmock_coroutines``).
+    Patch the INNER per-org call to a no-op: the hook WIRING stays real (a wiring
+    test can still assert the body invokes it), and the hook's own behaviour is
+    covered in ``cron_helpers/test_redrive_pending_expiry_evidence.py`` (which
+    re-patches this symbol per test). Gated to modules that reach the reconcile
+    body so unrelated unit tests are untouched.
+    """
+    if not any(_test_module_mentions(request.node, token) for token in _REDRIVE_ISOLATION_MENTION_TOKENS):
+        return
+    from farna.core import cron_helpers as ch
+
+    monkeypatch.setattr(ch, "record_pending_expiry_evidence", AsyncMock(return_value=0))

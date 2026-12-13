@@ -10,7 +10,7 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 681 of 948 ticked behaviours (295 node, 149 feature, 237 module strength).
+Bound today: 697 of 948 ticked behaviours (311 node, 149 feature, 237 module strength).
 Weak bindings (module-only): 237. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/product-analytics.md
@@ -289,43 +289,6 @@ Derived status: `partial`
 - `runtime-provider-core-12` - `read_log_tail` (FAR-1050 R1): bounded tail read (`max_bytes` newest-end
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `runtime-provider-core-13` - `apply_isolation` + the frozen `IsolationPolicy` carrier (FAR-1050 R3): the
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
-## docs/product-map/core/ssrf.md
-
-Derived status: `partial`
-
-- `ssrf-01` - Strict URL pre-parsing before any resolution: rejects non-http(s)
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-02` - Canonical IP literals are validated directly (no DNS); private /
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-03` - Non-canonical IP-literal encodings the resolver may reinterpret
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-04` - A hostname that resolves to **any** blocked address is refused
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-05` - An empty resolution fails closed with a clear error - never a
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-06` - DNS resolution is bounded (``SSRF_DNS_TIMEOUT``, default 10s); a
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-07` - Hard NON-NEGOTIABLE blocked floor: link-local, multicast, IPv6
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-08` - A configurable private-range allowlist (global
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-09` - Model-backend save validation uses the operator-managed global policy for
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-10` - Tenant-scoped ``allow_networks`` layers on top of the global base,
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-11` - Sync validation (``validate_outbound_url``, Pydantic validators /
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-12` - Pinned transport - ``resolve_pinned_ip`` /
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-13` - Redirects default to not-followed; a redirect hop to an unpinned
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-14` - Host keys are normalized (lowercased, trailing dot stripped) so a
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-15` - ``trust_env=False`` is the safe default for the pinned transport (a
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-16` - Pinned hosts are re-resolved after ``SSRF_RESOLVE_TTL`` (default
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/environments/environments.md
@@ -740,7 +703,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 295  Feature: 149  Module (weak): 237
+Node: 311  Feature: 149  Module (weak): 237
 
 ### Weak (module-only) bindings
 

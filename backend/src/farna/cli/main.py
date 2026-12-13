@@ -944,7 +944,30 @@ def clear_degraded_cmd(data_dir: Path | None) -> None:
         click.echo("no terminal-degraded state present")
 
 
-@cli.command("upgrade")
+_NATIVE_UPGRADE_COMMAND = "native"
+
+
+class UpgradeGroup(click.Group):
+    """The ``upgrade`` group.
+
+    ``farna-control upgrade <version>`` predates the ``preflight`` subcommand and
+    is a documented, scripted invocation, so a first token that is not a known
+    subcommand falls back to the native bundle upgrade with the same arguments
+    (the same fallback shape as :class:`ModuloGroup` for the top-level group).
+    """
+
+    def resolve_command(self, ctx: click.Context, args: list[str]) -> tuple[str | None, click.Command | None, list[str]]:
+        if args and args[0] not in self.commands:
+            args = [_NATIVE_UPGRADE_COMMAND, *args]
+        return super().resolve_command(ctx, args)
+
+
+@cli.group("upgrade", cls=UpgradeGroup, context_settings={"ignore_unknown_options": True})
+def upgrade_group() -> None:
+    """Upgrade helpers: the native bundle upgrade (bare form) and `preflight`."""
+
+
+@upgrade_group.command(_NATIVE_UPGRADE_COMMAND, hidden=True)
 @click.option(
     "--data-dir",
     type=click.Path(file_okay=False, path_type=Path),
@@ -971,7 +994,7 @@ def clear_degraded_cmd(data_dir: Path | None) -> None:
     help="Skip the enforced pre-upgrade pg_dump (a verified snapshot must already exist).",
 )
 @click.pass_context
-def upgrade(
+def upgrade_native(
     ctx: click.Context,
     data_dir: Path | None,
     install_root: Path | None,
@@ -1006,3 +1029,16 @@ def upgrade(
     click.echo(f"  bundle: {resolved_root / 'current'}")
     if result.snapshot is not None:
         click.echo(f"  pre-upgrade snapshot: {result.snapshot}")
+
+
+def _init_once_register_upgrade_preflight() -> None:
+    """Attach FAR-3138 ``preflight`` to the ``upgrade`` group (lazy module import)."""
+    from farna.cli.upgrade import preflight as upgrade_preflight
+
+    existing = upgrade_group.commands.get("preflight")
+    if existing is not None and existing is not upgrade_preflight:
+        raise RuntimeError("command 'preflight' is already registered on the upgrade group")
+    upgrade_group.add_command(upgrade_preflight, name="preflight")
+
+
+_init_once_register_upgrade_preflight()

@@ -336,3 +336,175 @@ async def test_run_refuses_without_upstream_review_output(monkeypatch):
     assert result["artifacts"][0]["status"] == "failed"
     assert "review verdict" in result["artifacts"][0]["error"].lower()
     assert not fake.calls
+
+
+# ---------------------------------------------------------------------------
+# earned autonomy at the publish decision (FAR-3208)
+# ---------------------------------------------------------------------------
+
+
+def test_human_gate_honours_earned_demotion_when_gating_on():
+    # ADR 062: a demotion (live < pinned-at-start) bites an in-flight run at its
+    # next gate evaluation. Publish review is a gate-shaped decision point, so a
+    # demotion must refuse to post even when the pipeline default is automatic.
+    # Base resolution (flag OFF) would post here - that is the whole defect.
+    state = {
+        "run_context": {
+            "_pipeline_default_autonomy": "notify_on_complete",
+            "_pipeline_earned_at_start": "notify_on_complete",
+        }
+    }
+    refusal = prv._human_gate_refusal(
+        state,
+        node_id="pub",
+        binding=_node_def()["connector_binding"],
+        earned_live="manual_approval",
+        gating_enabled=True,
+    )
+    assert refusal is not None
+
+
+def test_human_gate_demoted_publish_posts_once_a_human_approves():
+    # A demotion turns a would-be automatic post into a human-gated one; a human
+    # approval stamped for this node then authorises it. The demotion adds human
+    # review, it does not forbid the decision outright.
+    state = {
+        "run_context": {
+            "_pipeline_default_autonomy": "notify_on_complete",
+            "_pipeline_earned_at_start": "notify_on_complete",
+        },
+        "_hitl_decision": {"action": "approved", "review_id": "pub"},
+    }
+    refusal = prv._human_gate_refusal(
+        state,
+        node_id="pub",
+        binding=_node_def()["connector_binding"],
+        earned_live="manual_approval",
+        gating_enabled=True,
+    )
+    assert refusal is None
+
+
+def test_human_gate_promotion_does_not_loosen_an_in_flight_run():
+    # ADR 062 section 3: a promotion applies only to NEW runs. min(pinned-at-
+    # start, live) keeps this run at the pinned manual level even though the
+    # pipeline currently reads fully_autonomous.
+    state = {
+        "run_context": {
+            "_pipeline_default_autonomy": "fully_autonomous",
+            "_pipeline_earned_at_start": "manual_approval",
+        }
+    }
+    refusal = prv._human_gate_refusal(
+        state,
+        node_id="pub",
+        binding=_node_def()["connector_binding"],
+        earned_live="fully_autonomous",
+        gating_enabled=True,
+    )
+    assert refusal is not None
+
+
+def test_human_gate_posts_when_gating_on_but_no_demotion():
+    # Gating ON alone must not gate a pipeline whose earned level matches its
+    # default: the flag is not a blanket human gate.
+    state = {
+        "run_context": {
+            "_pipeline_default_autonomy": "notify_on_complete",
+            "_pipeline_earned_at_start": "notify_on_complete",
+        }
+    }
+    refusal = prv._human_gate_refusal(
+        state,
+        node_id="pub",
+        binding=_node_def()["connector_binding"],
+        earned_live="notify_on_complete",
+        gating_enabled=True,
+    )
+    assert refusal is None
+
+
+def test_human_gate_flag_off_ignores_the_earned_level():
+    # Default deployment (autonomy_gating OFF): resolution is byte-identical to
+    # base autonomy, so an earned value present in run_context changes nothing.
+    state = {
+        "run_context": {
+            "_pipeline_default_autonomy": "notify_on_complete",
+            "_pipeline_earned_at_start": "manual_approval",
+        }
+    }
+    refusal = prv._human_gate_refusal(
+        state,
+        node_id="pub",
+        binding=_node_def()["connector_binding"],
+        earned_live="manual_approval",
+        gating_enabled=False,
+    )
+    assert refusal is None
+
+
+async def test_run_resolves_the_earned_level_and_refuses_on_a_demotion(monkeypatch):
+    # The node must resolve the SAME live-earned/flag inputs the HITL gate uses
+    # and forward them into the decision, so a demotion surfaces as a failed
+    # artifact rather than an automatic post.
+    import farna.core.pipeline_engine.node_runner as node_runner
+
+    calls: list[tuple[object, object, object]] = []
+
+    async def _resolve(*, org_id, session_factory, pipeline_id):
+        calls.append((org_id, session_factory, pipeline_id))
+        return True, "manual_approval"
+
+    monkeypatch.setattr(node_runner, "_resolve_live_autonomy", _resolve)
+    fake = _FakeConnector(result={"id": 1})
+    _patch_connector(monkeypatch, fake)
+    sentinel_factory = object()
+    state = {
+        "run_context": {"_pipeline_default_autonomy": "notify_on_complete"},
+        "_org_id": "org-1",
+        "_pipeline_id": "pipe-1",
+        "output": {"decision": "APPROVE", "summary": "looks good"},
+    }
+
+    result = await prv._run_publish_review_node(
+        state,
+        node_id="pub",
+        binding=_node_def()["connector_binding"],
+        connector_type="github",
+        allowed_connectors=None,
+        session_factory=sentinel_factory,
+    )
+
+    assert result["artifacts"][0]["status"] == "failed"
+    assert "human-gated" in result["artifacts"][0]["error"]
+    assert not fake.calls
+    assert calls == [("org-1", sentinel_factory, "pipe-1")]
+
+
+async def test_run_posts_when_the_gating_flag_is_off(monkeypatch):
+    # Flag OFF is the default deployment: the resolved (False, None) must not
+    # gate an automatic pipeline. Pins that the flag, not the earned read, is
+    # what turns gating on.
+    import farna.core.pipeline_engine.node_runner as node_runner
+
+    async def _resolve(*, org_id, session_factory, pipeline_id):
+        return False, None
+
+    monkeypatch.setattr(node_runner, "_resolve_live_autonomy", _resolve)
+    fake = _FakeConnector(result={"id": 42})
+    _patch_connector(monkeypatch, fake)
+    state = {
+        "run_context": {"_pipeline_default_autonomy": "notify_on_complete"},
+        "output": {"decision": "APPROVE", "summary": "looks good"},
+    }
+
+    result = await prv._run_publish_review_node(
+        state,
+        node_id="pub",
+        binding=_node_def()["connector_binding"],
+        connector_type="github",
+        allowed_connectors=None,
+    )
+
+    assert result["artifacts"][0]["status"] == "completed"
+    assert fake.calls
