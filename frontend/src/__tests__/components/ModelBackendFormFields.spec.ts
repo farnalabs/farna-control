@@ -44,6 +44,8 @@ interface FieldsProps {
   apiKeyTestid?: string
   defaultParamsTestid?: string
   visibilityTestid?: string
+  apiKeyRevealTestid?: string
+  changeTestid?: string
 }
 
 function mountFields(over: Partial<FieldsProps> = {}) {
@@ -74,13 +76,13 @@ describe('ModelBackendFormFields', () => {
     expect((input().element as HTMLInputElement).type).toBe('password')
     expect((input().element as HTMLInputElement).autocomplete).toBe('off')
 
-    const reveal = wrapper.findAll('button').find((button) => button.text() === 'Show key')
-    expect(reveal).toBeDefined()
-    await reveal!.trigger('click')
+    const reveal = wrapper.find('[data-testid="model-backend-api-key-reveal"]')
+    expect(reveal.exists()).toBe(true)
+    await reveal.trigger('click')
 
     expect((input().element as HTMLInputElement).type).toBe('text')
-    expect(reveal!.attributes('aria-pressed')).toBe('true')
-    expect(reveal!.text()).toBe('Hide key')
+    expect(reveal.attributes('aria-pressed')).toBe('true')
+    expect(reveal.text()).toBe('Hide key')
   })
 
   it('emits only the changed field, so the api key is never bundled into another patch', async () => {
@@ -129,9 +131,9 @@ describe('ModelBackendFormFields', () => {
     expect(wrapper.text()).toContain('OpenAI · gpt-4o')
     expect(wrapper.find('[data-testid="fields-name"]').exists()).toBe(false)
 
-    const change = wrapper.findAll('button').find((button) => button.text() === 'Change')
-    expect(change).toBeDefined()
-    await change!.trigger('click')
+    const change = wrapper.find('[data-testid="model-backend-change"]')
+    expect(change.exists()).toBe(true)
+    await change.trigger('click')
     expect(wrapper.emitted('update:collapsed')).toEqual([[false]])
   })
 

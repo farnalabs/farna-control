@@ -20,7 +20,12 @@
 <template>
   <div v-if="isCollapsed" class="flex items-center justify-between gap-3 rounded-lg border bg-muted/30 px-3 py-2">
     <p class="text-sm text-foreground">{{ summary }}</p>
-    <Button variant="secondary-text" size="sm" @click="collapsedModel = false">
+    <Button
+      variant="secondary-text"
+      size="sm"
+      :data-testid="changeTestid"
+      @click="collapsedModel = false"
+    >
       {{ $t('components.ModelBackendFormFields.change') }}
     </Button>
   </div>
@@ -134,6 +139,7 @@
           :aria-label="apiKeyRevealed
             ? $t('components.ModelBackendFormFields.hide_api_key')
             : $t('components.ModelBackendFormFields.show_api_key')"
+          :data-testid="apiKeyRevealTestid"
           @click="apiKeyRevealed = !apiKeyRevealed"
         >
           {{ apiKeyRevealed
@@ -211,10 +217,14 @@ const props = withDefaults(defineProps<{
   apiKeyTestid?: string
   defaultParamsTestid?: string
   visibilityTestid?: string
+  apiKeyRevealTestid?: string
+  changeTestid?: string
 }>(), {
   compact: false,
   summary: null,
   idPrefix: 'model-backend',
+  apiKeyRevealTestid: 'model-backend-api-key-reveal',
+  changeTestid: 'model-backend-change',
 })
 
 const collapsedModel = defineModel<boolean>('collapsed', { default: false })
