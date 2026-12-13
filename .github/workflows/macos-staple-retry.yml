@@ -747,6 +747,19 @@ jobs:
             test -s "release-assets/${name}"
           done
 
+          # FAR-3268: this job is the only publisher for a HELD release, so the
+          # asset set it writes must be the same one release-unified.yml writes -
+          # including the minisign public key that the checksum signature
+          # verifies under. It is public and non-secret. A tag cut before
+          # FAR-3268 has no key in its tree and is not signed either, so the key
+          # is copied only when the checkout carries it.
+          if [[ -f release/minisign.pub ]]; then
+            cp -f release/minisign.pub release-assets/minisign.pub
+            echo "Staged release-assets/minisign.pub from the checked-out tag."
+          else
+            echo "::notice::release/minisign.pub is absent at this tag (a pre-FAR-3268 release); the release stays unsigned."
+          fi
+
       - name: Sync backend dependencies
         working-directory: backend
         # NOSONAR githubactions:S8541: pytest-bdd is a pinned source-archive dep
@@ -783,6 +796,12 @@ jobs:
           EOF
           uv run --no-build --no-sync python /tmp/gen_openapi.py
 
+      # FAR-3268: the consistency check below verifies the release's checksum
+      # signature, and the regenerate step re-signs a repaired SHA256SUMS, so this
+      # job needs the same pinned minisign the release signer used.
+      - name: Install the pinned minisign signer/verifier
+        uses: ./.github/actions/sign-release-checksums
+
       - name: Detect whether the release metadata matches its artefacts
         id: consistency
         env:
@@ -794,6 +813,8 @@ jobs:
           import hashlib
           import json
           import os
+          import shutil
+          import subprocess
           import sys
           from pathlib import Path
 
@@ -842,6 +863,32 @@ jobs:
                   if name in actual and actual[name] != digest:
                       problems.append(f"SHA256SUMS hash for {name} does not match the asset bytes")
 
+          # FAR-3268: a signed release must carry a signature that verifies under
+          # the key published in this tree. A missing or stale signature is an
+          # inconsistency to REPAIR, not a warning: this 3-hourly backstop is the
+          # only thing that will ever fix a release published without one, and a
+          # signature over pre-staple bytes reads as tampering to an auditor.
+          sums_sig = root / "SHA256SUMS.minisig"
+          key_path = Path("release/minisign.pub")
+          if not key_path.is_file():
+              # A release cut before FAR-3268 has no published key in its tree and
+              # is not signed; there is nothing to sign with and nothing to repair.
+              print("::notice::release/minisign.pub is absent at this tag; this release is unsigned by design.")
+          elif sums_path.is_file():
+              if not sums_sig.is_file():
+                  problems.append("SHA256SUMS.minisig is missing from the release")
+              elif shutil.which("minisign") is None:
+                  problems.append("minisign is not installed; cannot verify SHA256SUMS.minisig")
+              else:
+                  verify = subprocess.run(
+                      ["minisign", "-V", "-p", str(key_path), "-m", str(sums_path), "-x", str(sums_sig)],
+                      capture_output=True,
+                      text=True,
+                  )
+                  if verify.returncode != 0:
+                      detail = (verify.stderr or verify.stdout).strip()
+                      problems.append(f"SHA256SUMS.minisig does not verify under release/minisign.pub: {detail}")
+
           manifest_path = root / "RELEASE_MANIFEST.json"
           sig_path = root / "RELEASE_MANIFEST.json.sig"
           if not manifest_path.is_file():
@@ -881,6 +928,7 @@ jobs:
         if: success() && steps.consistency.outputs.needs_republish == 'true'
         env:
           MANIFEST_SIGNING_KEY: ${{ secrets.BUNDLE_MANIFEST_SIGNING_KEY }}
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
           VERSION: ${{ needs.resolve-target.outputs.version }}
         shell: bash
         run: |
@@ -963,6 +1011,27 @@ jobs:
           PY
 
           (cd release-assets && sha256sum --check SHA256SUMS)
+
+          # FAR-3268: SHA256SUMS was just regenerated from the stapled DMGs, so the
+          # signature release-unified.yml made over the PRE-staple bytes no longer
+          # matches it - and a signature over different bytes reads as tampering to
+          # an auditor. Re-sign the new list with the same pinned minisign, and prove
+          # the new signature before anything is published. The private key is
+          # written to a temporary file and removed on every exit path.
+          if [ -f release/minisign.pub ]; then
+            if [ -z "${MINISIGN_SECRET_KEY:-}" ]; then
+              echo "::error::the MINISIGN_SECRET_KEY repository secret is not set; refusing to republish an unsigned SHA256SUMS."
+              exit 1
+            fi
+            keyfile="$(mktemp)"
+            trap 'rm -f "$keyfile"' EXIT
+            printf '%s\n' "$MINISIGN_SECRET_KEY" > "$keyfile"
+            chmod 600 "$keyfile"
+            minisign -S -s "$keyfile" -m release-assets/SHA256SUMS -x release-assets/SHA256SUMS.minisig < /dev/null
+            minisign -V -p release/minisign.pub -m release-assets/SHA256SUMS -x release-assets/SHA256SUMS.minisig < /dev/null
+          else
+            echo "::notice::release/minisign.pub is absent at this tag (a pre-FAR-3268 release); SHA256SUMS is not signed."
+          fi
 
       - name: Re-attest the stapled DMGs
         if: success() && needs.staple.outputs.changed == 'true'
@@ -1049,6 +1118,11 @@ jobs:
               "release-assets/FarnaControl-${VERSION}-macos-x86_64.dmg"
               "release-assets/farna-control-${VERSION}-compose.tar.gz"
               "release-assets/SHA256SUMS"
+              # FAR-3268: the checksum list's signature and the public key it
+              # verifies under. This job is the ONLY publisher for a held release,
+              # so omitting them here would publish a release no auditor could verify.
+              "release-assets/SHA256SUMS.minisig"
+              "release-assets/minisign.pub"
               "release-assets/RELEASE_MANIFEST.json"
               "release-assets/RELEASE_MANIFEST.json.sig"
               "release-assets/openapi.json"
@@ -1144,11 +1218,25 @@ jobs:
           # --clobber is deliberate here: the stapled bytes replace the unstapled
           # asset, and SHA256SUMS + the signed manifest were regenerated above to
           # match them. Publication in release-unified.yml never clobbers.
+          #
+          # FAR-3268: the checksum signature and the key it verifies under travel
+          # with the regenerated list in the SAME call, so a repair can never leave
+          # a release advertising a signature that does not match its bytes. A
+          # pre-FAR-3268 tag carries neither, and such a release is repaired
+          # (stapled) without becoming signed.
+          signature_assets=()
+          if [[ -f release-assets/SHA256SUMS.minisig ]]; then
+            signature_assets+=(release-assets/SHA256SUMS.minisig)
+          fi
+          if [[ -f release-assets/minisign.pub ]]; then
+            signature_assets+=(release-assets/minisign.pub)
+          fi
           gh release upload "$RELEASE_TAG" \
             "${dmgs[@]}" \
             release-assets/SHA256SUMS \
             release-assets/RELEASE_MANIFEST.json \
             release-assets/RELEASE_MANIFEST.json.sig \
+            ${signature_assets[@]+"${signature_assets[@]}"} \
             --repo "$REPO" \
             --clobber
           echo "Republished stapled DMG(s) and refreshed SHA256SUMS + signed manifest for ${RELEASE_TAG}"
@@ -1247,6 +1335,19 @@ jobs:
               raise SystemExit("published release metadata does not match its artefacts: " + "; ".join(errors))
           print(f"Verified SHA256SUMS and the signed RELEASE_MANIFEST for {tag} against the published asset digests.")
           PY
+
+          # FAR-3268: the PUBLISHED checksum list must carry a valid signature under
+          # the committed key. This proves the bytes ON the release rather than the
+          # local copy signed before upload, and for a repaired release it is the
+          # proof that the fresh signature actually landed.
+          if [[ -f release/minisign.pub ]]; then
+            gh release download "$RELEASE_TAG" --repo "$REPO" --dir verify --clobber \
+              --pattern 'SHA256SUMS.minisig'
+            minisign -V -p release/minisign.pub -m verify/SHA256SUMS -x verify/SHA256SUMS.minisig < /dev/null
+            echo "The published SHA256SUMS.minisig on ${RELEASE_TAG} verifies under release/minisign.pub."
+          else
+            echo "::notice::release/minisign.pub is absent at this tag (a pre-FAR-3268 release); there is no published checksum signature to verify."
+          fi
 
       # Records which DMGs are staple-verified, per artefact, so the 3-hourly
       # backstop short-circuits only when there is genuinely nothing left to do.

@@ -1,0 +1,49 @@
+name: Install minisign 2.x
+description: >-
+  Install the pinned minisign 2.0.1 release binary (a minisign2-capable signer
+  and verifier) and put it on PATH, proving the download's SHA-256 before use.
+
+  Every release call site uses this action so they cannot drift apart: the
+  bundle-v manifest signer, the GA promote signer, the macOS staple republisher
+  and the backend test job that exercises the auditor script. A signature made
+  by one minisign version and verified by another is exactly the class of
+  failure this pins out.
+
+  The published release key is a minisign2 (SLH-DSA) key, and the distro
+  minisign on the runner image (0.11/0.12) cannot sign or verify it. It rejects
+  a valid signature rather than reporting "unsupported", so using it would
+  surface as a false "tampered" result.
+
+runs:
+  using: composite
+  steps:
+    - name: Install pinned minisign 2.0.1
+      shell: bash
+      env:
+        # Pinned deliberately: the release signature format depends on the
+        # minisign2 key type, so an unpinned "latest" could change behaviour
+        # under a release without any change in this repository.
+        MINISIGN_VERSION: "2.0.1"
+        MINISIGN_SHA256: "a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d"
+      run: |
+        set -euo pipefail
+        archive="minisign-${MINISIGN_VERSION}-linux.tar.gz"
+        url="https://github.com/jedisct1/minisign/releases/download/${MINISIGN_VERSION}/${archive}"
+        tmpdir="$(mktemp -d)"
+        trap 'rm -rf "$tmpdir"' EXIT
+        curl -fsSL --proto '=https' --tlsv1.2 -o "${tmpdir}/${archive}" "$url"
+        printf '%s  %s\n' "${MINISIGN_SHA256}" "${tmpdir}/${archive}" | sha256sum --check --strict -
+        tar -xzf "${tmpdir}/${archive}" -C "$tmpdir"
+        case "$(uname -m)" in
+          x86_64|amd64) minisign_arch="x86_64" ;;
+          aarch64|arm64) minisign_arch="aarch64" ;;
+          *) echo "::error::unsupported runner architecture '$(uname -m)' for minisign"; exit 1 ;;
+        esac
+        install_dir="$HOME/.local/bin"
+        mkdir -p "$install_dir"
+        install -m 0755 "${tmpdir}/minisign-linux/${minisign_arch}/minisign" "${install_dir}/minisign"
+        # Make it visible to every LATER step in the job, not just this one.
+        echo "$install_dir" >> "$GITHUB_PATH"
+        # Prove the binary runs and reports the pinned version, so a silently
+        # wrong archive cannot leave the release signing with something else.
+        "${install_dir}/minisign" -v

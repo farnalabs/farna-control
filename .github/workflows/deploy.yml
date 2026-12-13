@@ -635,6 +635,13 @@ jobs:
           python-version: "3.12"
           enable-cache: true
 
+      # FAR-3268: the unit suite includes
+      # tests/unit/scripts/test_verify_release_checksums.py, which runs the shipped
+      # release-checksum verifier and FAILS (never skips) in CI when minisign is
+      # absent. Install the pinned binary so the pre-deploy gate proves it too.
+      - name: Install the pinned minisign verifier
+        uses: ./.github/actions/sign-release-checksums
+
       - name: Sync deps
         working-directory: backend
         run: bash ../scripts/uv_sync_with_retry.sh --frozen

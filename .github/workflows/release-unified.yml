@@ -4645,34 +4645,12 @@ jobs:
           (cd release-artefacts && sha256sum --check SHA256SUMS)
       # FAR-3268: a detached minisign signature over SHA256SUMS, so an auditor can
       # verify the checksum list offline under the key committed at
-      # release/minisign.pub. The published key is a minisign2 key, so signing and
-      # verifying need minisign 0.13 or later.
-      - name: Install minisign 2.x (minisign2-capable signer/verifier)
-        shell: bash
-        env:
-          MINISIGN_VERSION: "2.0.1"
-          MINISIGN_SHA256: "a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d"
-        run: |
-          set -euo pipefail
-          # The distro minisign on the runner image is too old to sign or verify a
-          # minisign2 key, so install a pinned upstream release binary and prove
-          # its checksum before use.
-          archive="minisign-${MINISIGN_VERSION}-linux.tar.gz"
-          url="https://github.com/jedisct1/minisign/releases/download/${MINISIGN_VERSION}/${archive}"
-          tmpdir="$(mktemp -d)"
-          trap 'rm -rf "$tmpdir"' EXIT
-          curl -fsSL --proto '=https' --tlsv1.2 -o "${tmpdir}/${archive}" "$url"
-          printf '%s  %s\n' "${MINISIGN_SHA256}" "${tmpdir}/${archive}" | sha256sum --check --strict -
-          tar -xzf "${tmpdir}/${archive}" -C "$tmpdir"
-          case "$(uname -m)" in
-            x86_64|amd64) minisign_arch="x86_64" ;;
-            aarch64|arm64) minisign_arch="aarch64" ;;
-            *) echo "::error::unsupported runner architecture '$(uname -m)' for minisign"; exit 1 ;;
-          esac
-          mkdir -p "$HOME/.local/bin"
-          install -m 0755 "${tmpdir}/minisign-linux/${minisign_arch}/minisign" "$HOME/.local/bin/minisign"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          "$HOME/.local/bin/minisign" -v
+      # release/minisign.pub. The published key is a minisign2 (SLH-DSA) key, so
+      # signing and verifying need minisign 2.0.0 or later - 0.11/0.12 reject a
+      # valid signature rather than reporting "unsupported". The shared action
+      # installs the one pinned binary every release call site uses, so the
+      # signer and the verifiers can never drift onto different versions.
+      - uses: ./.github/actions/sign-release-checksums
       - name: Sign SHA256SUMS with minisign and verify the signature
         shell: bash
         env:
@@ -5016,6 +4994,13 @@ jobs:
           python-version: "3.12"
           enable-cache: true
 
+      # FAR-3268: the post-upload verification re-checks the PUBLISHED
+      # SHA256SUMS.minisig, so this job needs the same pinned minisign the
+      # signer used - not whatever the runner image happens to ship.
+      - name: Install the pinned minisign verifier
+        if: steps.ticket-gate.outputs.publish == 'true'
+        uses: ./.github/actions/sign-release-checksums
+
       # NOSONAR githubactions:S8541: pytest-bdd is a pinned source-archive dep (no
       # wheel), so `--no-build` hard-fails the sync on a cold uv cache. `--frozen`
       # locks the exact revisions, so the builds are deterministic and trusted
@@ -5180,6 +5165,14 @@ jobs:
             "release-artefacts/farna-control_${VERSION}_amd64.deb"
             "release-artefacts/openapi.json"
           )
+          # FAR-3268: publish the minisign public key beside the checksum list it
+          # verifies, so an auditor who downloads the release has the key in the
+          # same directory and scripts/verify_release_checksums.sh needs nothing
+          # added. It is public and non-secret, and it is copied HERE (not in the
+          # manifest job) so it is never mistaken for a signed or attested file
+          # artefact.
+          cp -- release/minisign.pub release-artefacts/minisign.pub
+          ASSETS+=("release-artefacts/minisign.pub")
           # RELEASE_MANIFEST.json + .sig are required by native-release-smoke.yml
           # (canary workflow) which verifies the signed manifest against the tarball.
           if [ "$INCLUDE_WINDOWS" = "true" ]; then
@@ -5404,6 +5397,21 @@ jobs:
             echo "::error::The RELEASE_MANIFEST.json / RELEASE_MANIFEST.json.sig pair published on ${TAG} does not verify against the checked-in trust store."
             exit 1
           fi
+
+          # FAR-3268: prove the PUBLISHED checksum list carries a valid minisign
+          # signature, not just the local copy signed before upload. Download the
+          # published bytes and verify them exactly as an offline auditor would, so
+          # a truncated upload or a stale signature fails the release here.
+          PUBLISHED_SIG_DIR="${RUNNER_TEMP}/published-minisig"
+          mkdir -p "$PUBLISHED_SIG_DIR"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern 'SHA256SUMS' \
+            --pattern 'SHA256SUMS.minisig' \
+            --dir "$PUBLISHED_SIG_DIR" --clobber
+          minisign -V -p release/minisign.pub \
+            -m "${PUBLISHED_SIG_DIR}/SHA256SUMS" \
+            -x "${PUBLISHED_SIG_DIR}/SHA256SUMS.minisig" < /dev/null
+          echo "The published SHA256SUMS.minisig on ${TAG} verifies under release/minisign.pub."
 
       - name: Push the bundle tag
         # LAST: native-release-smoke.yml triggers on the bundle-v* tag push and
@@ -5966,32 +5974,10 @@ jobs:
           PY
           (cd release-artefacts && sha256sum --check SHA256SUMS)
 
-      - name: Install minisign 2.x (minisign2-capable signer/verifier)
-        shell: bash
-        env:
-          MINISIGN_VERSION: "2.0.1"
-          MINISIGN_SHA256: "a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d"
-        run: |
-          set -euo pipefail
-          # The distro minisign on the runner image is too old to sign or verify a
-          # minisign2 key, so install a pinned upstream release binary and prove
-          # its checksum before use.
-          archive="minisign-${MINISIGN_VERSION}-linux.tar.gz"
-          url="https://github.com/jedisct1/minisign/releases/download/${MINISIGN_VERSION}/${archive}"
-          tmpdir="$(mktemp -d)"
-          trap 'rm -rf "$tmpdir"' EXIT
-          curl -fsSL --proto '=https' --tlsv1.2 -o "${tmpdir}/${archive}" "$url"
-          printf '%s  %s\n' "${MINISIGN_SHA256}" "${tmpdir}/${archive}" | sha256sum --check --strict -
-          tar -xzf "${tmpdir}/${archive}" -C "$tmpdir"
-          case "$(uname -m)" in
-            x86_64|amd64) minisign_arch="x86_64" ;;
-            aarch64|arm64) minisign_arch="aarch64" ;;
-            *) echo "::error::unsupported runner architecture '$(uname -m)' for minisign"; exit 1 ;;
-          esac
-          mkdir -p "$HOME/.local/bin"
-          install -m 0755 "${tmpdir}/minisign-linux/${minisign_arch}/minisign" "$HOME/.local/bin/minisign"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          "$HOME/.local/bin/minisign" -v
+      # The published key is a minisign2 (SLH-DSA) key, so signing and verifying
+      # need minisign 2.0.0 or later; the shared action installs the pinned
+      # binary so the GA signer and the bundle-v signer cannot drift apart.
+      - uses: ./.github/actions/sign-release-checksums
       - name: Sign SHA256SUMS with minisign and verify the signature
         shell: bash
         env:
@@ -6047,6 +6033,11 @@ jobs:
             "release-artefacts/RELEASE_MANIFEST.json"
             "release-artefacts/RELEASE_MANIFEST.json.sig"
           )
+          # FAR-3268: the GA release carries its own SHA256SUMS and signature, so
+          # it carries the public key they verify under too - copied HERE, after
+          # the attestation step, because the key is not a built file artefact.
+          cp -- release/minisign.pub release-artefacts/minisign.pub
+          ASSETS+=("release-artefacts/minisign.pub")
           for asset in "${ASSETS[@]}"; do
             test -s "$asset"
           done

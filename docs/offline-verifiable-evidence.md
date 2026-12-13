@@ -829,61 +829,162 @@ See [release-evidence.md](release-evidence.md).
 
 ## Release artefact verification ladder
 
-A published release is a set of file artefacts (the Linux tarball, the macOS DMGs, the
-`.deb`, the self-hosted compose bundle, and `openapi.json`) plus their `SHA256SUMS`, a
-signed `RELEASE_MANIFEST.json`, and a detached `SHA256SUMS.minisig`. Three anchors bind
-those files, and they are not equally strong. Use the strongest one your trust
-assumptions allow.
+This ladder applies to the **published `bundle-v<version>` release** - the release
+`scripts/install.sh` resolves through `/releases/latest`, and the one a user
+installs - and to the GA `v<version>` release that carries the final compose
+bundle. Both ship the same three anchors over their file artefacts. The anchors
+are not equally strong, so use the strongest one your trust assumptions allow.
+
+### What each anchor actually covers
+
+Coverage is exact, and a green result on one file says nothing about another.
+
+| File | `SHA256SUMS` (anchors 1 and 3) | Signed `RELEASE_MANIFEST.json` | Build attestation (anchor 2) |
+|---|---|---|---|
+| `farna-control-<version>-linux-amd64.tar.gz` | yes | yes | yes |
+| `FarnaControl-<version>-macos-arm64.dmg` | yes | yes | yes |
+| `FarnaControl-<version>-macos-x86_64.dmg` | yes | yes | yes |
+| `farna-control-<version>-compose.tar.gz` | yes | yes | yes |
+| `farna-control_<version>_amd64.deb` | yes | yes | yes |
+| `farna-control-<version>-windows-amd64.exe` (opt-in) | yes | yes | yes |
+| `openapi.json` | **no** | **no** | **no** |
+| `RELEASE_MANIFEST.json` and `.sig` | **no** | it is the manifest | yes |
+| `SHA256SUMS` and `SHA256SUMS.minisig` | they are the anchor | **no** | yes |
+| `minisign.pub` | **no** | **no** | **no** |
+| container images | **no** | **no** | **no** |
+
+The Windows installer is opt-in (Beta scope): it is in `SHA256SUMS` and the
+manifest when the release was cut with it, and absent from both when it was not.
+The GA `v<version>` release's `SHA256SUMS` covers only its compose bundle.
+
+Four consequences worth stating plainly:
+
+- **`openapi.json` is in neither `SHA256SUMS` nor the signed manifest.** It is
+  generated during publication, after both are built, so neither can cover it. The
+  publisher proves it by published byte size only (the uploaded asset's size is
+  compared with the local file's). Treat it as a convenience copy of the schema,
+  not as a signed artefact.
+- **`RELEASE_MANIFEST.json` is not in `SHA256SUMS`, and anchors 1 and 3 do not
+  cover it.** It carries its own Ed25519 signature in
+  `RELEASE_MANIFEST.json.sig`, verified against a key built into the release
+  tooling by `scripts/install.sh` and by the release smoke workflow. That makes it
+  the stronger artefact of the two; anchors 1 and 3 exist for readers who will not
+  run that tooling.
+- **`minisign.pub` is not covered by anything.** It is the public key the
+  signature is checked against, which is why you have to check the key itself
+  (below) rather than trusting it because it arrived with the release.
+- **Container images are outside all three anchors.** The compose bundle
+  references the images by tag, and a tag is mutable, so a checksum of the compose
+  file cannot pin the image bytes it will pull. Container provenance is a separate
+  mechanism (cosign keyless signatures and attestations bound to the image digest)
+  and a separate ticket; this ladder does not cover it, and a green result here
+  must not be read as a statement about the images.
 
 ### 1. The readable script (integrity plus our signature, offline)
 
-For anyone who will not run the opaque provenance tooling, the shortest path is the
-checked-in shell script, which you can read in full before running it:
+For anyone who will not run the opaque provenance tooling, the shortest path is
+the checked-in shell script, which you can read in full before running it:
 
     bash scripts/verify_release_checksums.sh <release-dir>
 
-`<release-dir>` must contain `SHA256SUMS`, `SHA256SUMS.minisig`, the published
-`minisign.pub` (committed at `release/minisign.pub`) and the artefacts the checksums
-name. The script runs `sha256sum --check` over every listed file and then verifies the
-detached signature under the published key; it exits `0` only when both pass.
+`<release-dir>` must contain `SHA256SUMS`, `SHA256SUMS.minisig`, `minisign.pub`
+and the artefacts the checksums name. All four arrive with the release: the
+public key is published as a release asset, so a directory holding that release's
+downloads needs nothing added. (You can equally take `release/minisign.pub` from
+this repository.)
 
-**Requires minisign 0.13 or later.** The published key is a minisign2 key, and minisign
-0.12 and earlier cannot verify its signatures.
+**Prerequisites.**
 
-**Limit.** This proves the files match the checksum list and that the checksum list was
-signed by the holder of the Farna Labs minisign key. It does not prove who built the
-files or from which commit, and it trusts that the `minisign.pub` you used is genuine -
-so cross-check the `untrusted comment` fingerprint against the value published on the
-website and in this repository.
+- **minisign 2.0.0 or later.** The published key is a minisign2 (SLH-DSA) key.
+  minisign 0.11 and 0.12, which is what most distributions ship, cannot verify
+  it: they reject a valid signature, which would read as tampering. The script
+  therefore reads `minisign -v` itself and refuses an older binary with exit `3`
+  rather than misreport a good release.
+- **`sha256sum`**, from GNU coreutils. macOS ships `shasum` instead and has no
+  `sha256sum`, so on a stock Mac run `brew install coreutils` first (or put any
+  `sha256sum` on `PATH`).
+
+**What it does, in this order** - the order matters, because a checksum list is
+not evidence until the list itself is proven:
+
+1. verifies the detached signature over `SHA256SUMS`, so the list is authentic
+   before anything consumes it;
+2. runs `sha256sum --check --strict` over every file the list names;
+3. prints the key id it verified under, so you have a value to compare against
+   the published one.
+
+**Exit codes.**
+
+| Code | Meaning |
+|---|---|
+| `0` | the signature verified and every checksum matched |
+| `1` | the signature did not verify, or a listed file did not match its checksum - the "tampered, or not the artefact we published" verdict |
+| `2` | usage error, or a required file is missing from `<release-dir>` |
+| `3` | `sha256sum` or `minisign` is missing, or `minisign` is older than 2.0.0 |
+
+**What this cannot catch: a replaced key.** The script verifies the signature
+under whichever `minisign.pub` it is handed, so an attacker who can replace a
+release's files can also replace the key and re-sign everything under their own
+key - and that verifies. The key's `untrusted comment` line is no defence either,
+because minisign ignores that line: an attacker copies the genuine comment onto
+their own key and it reads as authentic. Check the key itself, as described next.
+
+### Check the key yourself (the step the script cannot do)
+
+Compare the key with a value you obtained from somewhere other than the release
+you are checking - the copy below, or `release/minisign.pub` in this repository at
+a commit or tag you trust. Compare the **base64 key line**, or the **16 hex digit
+key id** the script prints. Never compare the comment line.
+
+    key id: AB2DF534B928FCEF
+    untrusted comment: minisign2 public key AB2DF534B928FCEF
+    U0zv/Ci5NPUtq4PhIvZ+OM6qm0h2dqYakEzRlWlUo1tTvGAksGF1YC3E
+
+A published release is re-signed whenever its bytes change. A macOS DMG is
+notarized and stapled after it is built, so when a notarization ticket only
+arrives after publication the release is republished with a regenerated
+`SHA256SUMS` and a freshly made `SHA256SUMS.minisig` over the stapled bytes. A
+signature that does not match the checksum list on the release is a real failure,
+not a version skew.
 
 ### 2. Build provenance (which run and commit built each file)
 
-The release file artefacts carry GitHub build-provenance attestations (`openapi.json`,
-generated during publication, is the one exception). Verify one with:
+The release file artefacts carry GitHub build-provenance attestations
+(`openapi.json`, generated during publication, is the one exception). Verify one
+with the same pinning the release itself uses:
 
-    gh attestation verify <file> --repo farnalabs/farna-control
+    gh attestation verify <file> --repo farnalabs/farna-control --signer-workflow farnalabs/farna-control/.github/workflows/release-unified.yml
 
-This reports the workflow, the commit and the run that produced the file.
+`--signer-workflow` is load-bearing: it requires the attestation to have been
+produced by `release-unified.yml` specifically. Without it, an attestation from
+any workflow in the repository that is allowed to write attestations would
+satisfy the check. The command reports the workflow, the commit and the run that
+produced the file.
 
-**Limit.** It proves GitHub Actions built this exact file in a specific run at a specific
-commit; it does not prove the commit's source is correct, and it puts GitHub's
-attestation service in the trust path (a third party), unlike the offline anchors. It
-also needs network access and the `gh` CLI. Use it to answer "did Farna Labs really build
-this, and from where", not "is the code good".
+**Limit.** It proves GitHub Actions built this exact file in a specific run at a
+specific commit; it does not prove the commit's source is correct, and it puts
+GitHub's attestation service in the trust path (a third party), unlike the offline
+anchors. It also needs network access and the `gh` CLI. Use it to answer "did
+Farna Labs really build this, and from where", not "is the code good".
 
 ### 3. Checksum plus signature, by hand (the primitives the script wraps)
 
-Anchors 1 and 2 reduce to two commands you can run yourself:
+Anchors 1 and 2 reduce to two commands you can run yourself. Run them in this
+order, which is exactly what the script does - prove the list, then use it:
 
-    sha256sum --check SHA256SUMS
     minisign -V -p minisign.pub -m SHA256SUMS -x SHA256SUMS.minisig
+    sha256sum --check --strict SHA256SUMS
 
-`sha256sum` confirms every listed file matches; `minisign` confirms the checksum list
-carries a valid signature under the published key. The same minisign 0.13-or-later
-requirement applies.
+`minisign` confirms the checksum list carries a valid signature under the
+published key; `sha256sum` confirms every listed file matches that now-proven
+list. The same minisign 2.0.0-or-later requirement and the same coreutils
+prerequisite apply, and the same caveat about checking the key itself applies:
+verify `minisign.pub` against the key id above before you trust what these
+commands report.
 
-**Limit.** Same as anchor 1: integrity of the files and authorship of the checksum list
-by our key - not build provenance.
+**Limit.** Same as anchor 1: integrity of the files and authorship of the checksum
+list by our key - not build provenance, and not a statement about the container
+images.
 
 ### What reproducible builds would add, and whether we can reach it
 
