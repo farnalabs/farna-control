@@ -96,7 +96,7 @@ kubectl -n "$NAMESPACE" exec "$POD" -- python -m farna.support.bundle --out /tmp
 kubectl -n "$NAMESPACE" cp "$POD":/tmp/farna-control-support.zip ./farna-control-support.zip
 ```
 
-Send `farna-control-support.zip` and the three log files to `support@modulo.run`. The
+Send `farna-control-support.zip` and the three log files to `support@farna.dev`. The
 labels above come from the chart in `deploy/helm/farna-control/`; if your release uses
 different names, read them from the pod labels
 (`kubectl -n "$NAMESPACE" get pods --show-labels`).
@@ -248,7 +248,7 @@ which is why you should read it first.
    refuse to print a member that would fail the redaction gate.
 
 4. Delete any member you are not comfortable sharing, then send the rest to
-   `support@modulo.run`. `MANIFEST.txt` still lists the members that were
+   `support@farna.dev`. `MANIFEST.txt` still lists the members that were
    generated, and names anything that was withheld so you can see exactly what
    was left out and why. Say which ones you removed when you send it.
 
@@ -269,7 +269,7 @@ issue (version, install shape, error, cause, fix) that contains none of your
 data. We will not run your bundle through a model, a pipeline or any third
 party without asking you first.
 
-Send it to `support@modulo.run`.
+Send it to `support@farna.dev`.
 
 The collector makes no model calls and sends nothing to any Farnalabs service.
 Whoever you send the bundle to reads it as a plain archive; no part of the
@@ -283,7 +283,7 @@ If you use Farna Control but do not run the instance, forward this page - or the
 reference line you copied - to whoever operates it. The commands need access to
 the host (native or Compose) or the cluster (Kubernetes), so the operator is
 usually the only person who can run them. Send the bundle only to that operator
-or to `support@modulo.run`, never to anyone who asks for it unprompted.
+or to `support@farna.dev`, never to anyone who asks for it unprompted.
 
 ---
 
