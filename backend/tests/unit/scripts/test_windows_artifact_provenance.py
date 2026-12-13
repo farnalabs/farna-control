@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -18,6 +19,15 @@ import yaml
 #: script refer to it too; the fixtures here stage it, so the name lives in one
 #: place rather than repeated as a literal in every test (FAR-2556).
 LAUNCHER_EXE_NAME = "modulo.exe"
+
+#: The published runner image repository the injected reference must name.
+RUNNER_OPENCODE_REPOSITORY = "ghcr.io/farnalabs/farna-control/runner-opencode"
+
+#: Workflow steps owned by the FAR-3047 Docker-client / runner-pin wiring.
+DOCKER_SYNC_STEP_NAME = "Install locked backend dependencies"
+RUNNER_IMAGE_PIN_STEP_NAME = "Inject and verify the pinned Bundled Runner image reference"
+STAGED_RUNTIME_STEP_NAME = "Verify staged binaries and launcher"
+PACKAGE_STEP_NAME = "Create manifest and payload archive"
 
 
 def resolve_powershell() -> str | None:
@@ -90,24 +100,25 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def artifact_workflow_steps(workflow_source: str) -> list[dict[str, object]]:
+    """Return the named steps of the artifact workflow's build job, in order."""
+    document = yaml.safe_load(workflow_source)
+    steps = document["jobs"]["download-and-verify"]["steps"]
+    return [dict(step) for step in steps if isinstance(step, dict) and step.get("name")]
+
+
+def workflow_step(workflow_source: str, step_name: str) -> dict[str, object]:
+    """Return the whole step dict of a named step in the artifact workflow."""
+    matches = [step for step in artifact_workflow_steps(workflow_source) if step.get("name") == step_name]
+    assert len(matches) == 1, f"expected exactly one {step_name!r} step"
+    return matches[0]
+
+
 def workflow_step_run(workflow_source: str, step_name: str) -> str:
     """Return the ``run`` body of a named step in the artifact workflow."""
-    document = yaml.safe_load(workflow_source)
-    for step in document["jobs"]["download-and-verify"]["steps"]:
-        if isinstance(step, dict) and step.get("name") == step_name:
-            run_body = step.get("run")
-            assert isinstance(run_body, str), step_name
-            return run_body
-    raise AssertionError(f"workflow step not found: {step_name}")
-
-
-def workflow_step(workflow_source: str, step_name: str) -> dict:
-    """Return the whole definition of a named step (to inspect its ``env`` etc.)."""
-    document = yaml.safe_load(workflow_source)
-    for step in document["jobs"]["download-and-verify"]["steps"]:
-        if isinstance(step, dict) and step.get("name") == step_name:
-            return step
-    raise AssertionError(f"workflow step not found: {step_name}")
+    run_body = workflow_step(workflow_source, step_name).get("run")
+    assert isinstance(run_body, str), step_name
+    return run_body
 
 
 def stage_bundle(
@@ -726,3 +737,143 @@ def test_manifest_round_trip(tmp_path: Path, workflow_source: str) -> None:
     manifest = tmp_path / "manifest.json"
     manifest.write_text(json.dumps(payload), encoding="utf-8")
     assert json.loads(manifest.read_text(encoding="utf-8")) == payload
+
+
+# ---------------------------------------------------------------------------
+# FAR-3047: the Windows bundle ships the optional Docker client and the
+# release's pinned Bundled Runner image reference.
+#
+# FAR-3045 closed this for the macOS app and the Linux bundle; the Windows
+# payload still synced the backend without the `docker` extra and staged
+# backend/src without injecting the resolved BUNDLED_RUNNER_IMAGE_REF. A Windows
+# install with Docker Desktop running therefore reported
+# runner_workspace_reconcile degraded ("No module named 'aiodocker'"), and the
+# committed all-zero placeholder would ship as the runner image pin.
+# ---------------------------------------------------------------------------
+
+
+def test_backend_sync_installs_the_docker_extra(workflow_source: str, repo_root: Path) -> None:
+    """The bundle's backend sync must install the optional Docker client.
+
+    The extra is what makes ``aiodocker`` importable in the bundled runtime, so a
+    sync that omits it produces a bundle whose Docker engine is unusable.
+    """
+    sync_step = workflow_step_run(workflow_source, DOCKER_SYNC_STEP_NAME)
+    assert "uv sync --project backend --frozen --no-dev --no-install-project --extra docker" in sync_step
+    # The dependency contract is asserted on the produced environment, not only
+    # requested from uv: a sync that silently resolved nothing still fails here.
+    assert "backend/.venv/Lib/site-packages/aiodocker" in sync_step
+
+    # The extra must exist, and must be the one that provides aiodocker.
+    project = tomllib.loads((repo_root / "backend" / "pyproject.toml").read_text(encoding="utf-8"))
+    docker_extra = project["project"]["optional-dependencies"]["docker"]
+    assert any(requirement.startswith("aiodocker") for requirement in docker_extra)
+
+
+def test_workflow_declares_the_runner_image_pin_inputs(workflow_source: str) -> None:
+    """A release caller must be able to hand the bundle a pinned runner image."""
+    workflow = yaml.safe_load(workflow_source)
+    triggers = workflow.get("on", workflow.get(True))
+    inputs = triggers["workflow_call"]["inputs"]
+    assert inputs["runner_image_ref"]["type"] == "string"
+    assert not inputs["runner_image_ref"]["default"]
+    assert inputs["require_runner_image_pin"]["type"] == "boolean"
+    # Fail closed by default, exactly like the macOS/Linux bundle call sites: a
+    # release build that forgets the reference must not silently ship the
+    # placeholder.
+    assert inputs["require_runner_image_pin"]["default"] is True
+
+
+def test_runner_image_pin_step_injects_into_the_staged_template(workflow_source: str) -> None:
+    """The pin is injected into the STAGED copy, then verified fail-closed."""
+    step = workflow_step(workflow_source, RUNNER_IMAGE_PIN_STEP_NAME)
+    environment = step.get("env")
+    assert isinstance(environment, dict)
+    assert environment["RUNNER_IMAGE_REF"] == "${{ inputs.runner_image_ref }}"
+    assert environment["REQUIRE_RUNNER_IMAGE_PIN"] == "${{ inputs.require_runner_image_pin }}"
+
+    run_body = workflow_step_run(workflow_source, RUNNER_IMAGE_PIN_STEP_NAME)
+    # One implementation for every native bundle: the shared helper, never a
+    # second literal rewrite of the constant.
+    assert "scripts/inject_bundled_runner_image_ref.py" in run_body
+    assert "backend/src/farna/db/bundled_runner_template.py" in run_body
+    assert "$stage" in run_body
+    assert "--image-ref" in run_body
+    assert "--check" in run_body
+    # A required pin with no reference is a hard failure, never a skipped gate.
+    assert "received no runner_image_ref" in run_body
+    # A validation build (push/PR/schedule/dispatch) publishes nothing, so it
+    # states that the gate did not apply instead of passing silently.
+    assert "the pin gate is off for this validation build" in run_body
+
+
+def test_pin_and_runtime_gates_run_before_the_payload_is_packaged(workflow_source: str) -> None:
+    """A gate that runs after the archive is written cannot block it."""
+    names = [str(step.get("name")) for step in artifact_workflow_steps(workflow_source)]
+    packaged = names.index(PACKAGE_STEP_NAME)
+    assert names.index(RUNNER_IMAGE_PIN_STEP_NAME) < packaged
+    assert names.index(STAGED_RUNTIME_STEP_NAME) < packaged
+
+    # The Docker-client gate lives in the staged-runtime proof, which this step
+    # runs against the real bundle.
+    staged_runtime_run = workflow_step_run(workflow_source, STAGED_RUNTIME_STEP_NAME)
+    assert "./scripts/test-windows-installer.ps1 -StagedBundle $stage" in staged_runtime_run
+
+
+def test_staged_runtime_proof_imports_the_docker_client(build_script_source: str) -> None:
+    """The staged-runtime proof must fail when aiodocker is absent.
+
+    The install is only as good as the assertion: without an import from the
+    bundle's own interpreter, a sync that dropped the extra passes every
+    file-existence check and fails on the operator's host.
+    """
+    start = build_script_source.index("function Test-WindowsStagedRuntime")
+    end = build_script_source.index("function Save-ProcessEnvVar", start)
+    proof = build_script_source[start:end]
+    assert "import aiodocker" in proof
+    assert "$aiodockerExit -ne 0" in proof
+    # The failure names the cause and the fix, so the red build is actionable.
+    assert "'docker' extra" in proof
+    assert "uv sync --extra docker" in proof
+
+
+def _run_pin_helper(repo_root: Path, template: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+    """Run the shared injection helper exactly as the bundle build does."""
+    command = [sys.executable, str(repo_root / "scripts" / "inject_bundled_runner_image_ref.py"), "--template", str(template), *arguments]
+    return subprocess.run(  # noqa: S603 - fixed helper script, isolated temp template copy
+        command,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+
+
+def test_runner_image_pin_gate_fails_the_placeholder_and_passes_once_injected(tmp_path: Path, repo_root: Path) -> None:
+    """Fail-then-pass proof of the gate the workflow step applies.
+
+    The committed template carries the all-zero placeholder, so the un-injected
+    staged copy must fail the check; injecting the release's pinned digest must
+    make it pass. This is the exact sequence the workflow step runs.
+    """
+    template = tmp_path / "bundled_runner_template.py"
+    template.write_text((repo_root / "backend" / "src" / "farna" / "db" / "bundled_runner_template.py").read_text(encoding="utf-8"), encoding="utf-8")
+
+    before = _run_pin_helper(repo_root, template, "--check")
+    assert before.returncode == 1
+    assert "all-zero placeholder" in before.stderr
+
+    pinned_ref = f"{RUNNER_OPENCODE_REPOSITORY}@sha256:{'a' * 64}"
+    injected = _run_pin_helper(repo_root, template, "--image-ref", pinned_ref)
+    assert injected.returncode == 0, injected.stderr
+
+    after = _run_pin_helper(repo_root, template, "--check")
+    assert after.returncode == 0, after.stderr
+    assert pinned_ref in after.stderr
+
+    # The helper refuses to inject the placeholder itself: the gate cannot be
+    # satisfied by writing the value it exists to reject.
+    placeholder_ref = f"{RUNNER_OPENCODE_REPOSITORY}@sha256:{'0' * 64}"
+    refused = _run_pin_helper(repo_root, template, "--image-ref", placeholder_ref)
+    assert refused.returncode == 1
+    assert "all-zero placeholder" in refused.stderr
