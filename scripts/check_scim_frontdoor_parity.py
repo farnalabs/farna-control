@@ -116,13 +116,13 @@ def _block_after(text: str, start: int) -> str:
 #: ``location [modifier] <uri> {`` - the modifier is optional, as in real nginx.
 _NGINX_LOCATION = re.compile(r"location\s+(?:(=|\^~|~\*|~)\s+)?([^\s{]+)\s*\{")
 #: A file-level ``limit_req_zone`` declaration for the ``scim`` zone.
-_NGINX_SCIM_ZONE = re.compile(r"limit_req_zone\s+[^;]*\bzone=scim:([0-9]+[kKmMgG]?)\b[^;]*;")
+_NGINX_SCIM_ZONE = re.compile(r"limit_req_zone\s+[^;\s][^;]*\bzone=scim:(\d+[kKmMgG]?)\b[^;]*;")
 #: ``limit_req zone=scim ...;`` inside a location.
 _NGINX_SCIM_LIMIT_REQ = re.compile(r"limit_req\s+zone=scim\b[^;]*;")
 #: A hard-coded ``zone=api`` (or any non-scim zone) inside the SCIM location.
-_NGINX_FOREIGN_ZONE = re.compile(r"limit_req\s+zone=(?!scim\b)([A-Za-z0-9_]+)")
+_NGINX_FOREIGN_ZONE = re.compile(r"limit_req\s+zone=(?!scim\b)(\w+)")
 #: The SPA fallback directive that must never appear inside the SCIM block.
-_NGINX_SPA_FALLBACK = re.compile(r"try_files\s+[^;]*index\.html\s*;")
+_NGINX_SPA_FALLBACK = re.compile(r"try_files\s+[^;\s][^;]*index\.html\s*;")
 
 
 def find_nginx_scim_location(text: str) -> tuple[str, str, int, int] | None:
