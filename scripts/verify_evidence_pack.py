@@ -158,6 +158,10 @@ PACK_FORMAT = "1"
 #: large ``--checksums`` input fails fast as ``5`` rather than exhausting memory.
 _MAX_CHECKSUMS_BYTES = 4 * 1024 * 1024
 
+#: Optional digest prefix accepted on ``--expect-digest`` / checksum entries. It
+#: is normalised away before comparison, case-insensitively.
+_SHA256_PREFIX = "sha256:"
+
 #: Defensive ceiling on a single bundle file, and the equivalent base64 length.
 _MAX_FILE_BYTES = 512 * 1024 * 1024
 _MAX_BASE64_CHARS = (4 * _MAX_FILE_BYTES // 3) + 4
@@ -981,8 +985,8 @@ def normalize_expected_digest(value: str) -> str:
     ``SHA256:ABCDEF`` and ``abcdef`` denote the same digest.
     """
     text = value.strip()
-    if text[: len("sha256:")].lower() == "sha256:":
-        text = text[len("sha256:") :]
+    if text[: len(_SHA256_PREFIX)].lower() == _SHA256_PREFIX:
+        text = text[len(_SHA256_PREFIX) :]
     return text.strip().lower()
 
 
@@ -1050,7 +1054,7 @@ def self_check_facts(path: Path, digest: str) -> str:
         "Reproduce the digest by hand (compare it to the sha256 line above):",
         f"  Linux:   sha256sum {_posix_single_quote(path_text)}",
         f"  macOS:   shasum -a 256 {_posix_single_quote(path_text)}",
-        f"  Windows: Get-FileHash -LiteralPath {_powershell_single_quote(path_text)} -Algorithm SHA256",
+        f"  Windows: (Get-FileHash -LiteralPath {_powershell_single_quote(path_text)} -Algorithm SHA256).Hash",
         "",
         "This catches corruption and a swapped file. It does NOT prove an",
         "uncompromised build. The stronger anchors are the signed release manifest,",
@@ -1085,7 +1089,9 @@ def _compare_against_checksums(out: TextIO, path: Path, digest: str, checksums_p
     try:
         # ``utf-8-sig`` drops a byte-order mark, so a BOM-prefixed SHA256SUMS does
         # not turn the first digest token into "\ufeff<hex>" and fail the match.
-        text = checksums_path.read_text(encoding="utf-8-sig")
+        # ``--checksums`` names the file the auditor chooses to compare against, so
+        # reading it is the tool's purpose, not untrusted path traversal.
+        text = checksums_path.read_text(encoding="utf-8-sig")  # NOSONAR pythonsecurity:S8707
     except (OSError, UnicodeDecodeError) as exc:
         _write_out(out, f"could not read the checksum file {checksums_path}: {exc}\n")
         return EXIT_SELF_CHECK_FAILED
@@ -1280,7 +1286,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "anchors are the signed release manifest, build provenance, and "
             "reading this script itself. Reproduce the digest by hand: "
             "sha256sum '<file>' or shasum -a 256 '<file>' on Linux and macOS; "
-            "Get-FileHash -LiteralPath '<file>' -Algorithm SHA256 on Windows. "
+            "(Get-FileHash -LiteralPath '<file>' -Algorithm SHA256).Hash on Windows. "
             "The path is single-quoted for each shell so a legal path containing "
             "shell metacharacters is passed through literally."
         ),
