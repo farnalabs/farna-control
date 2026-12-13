@@ -5377,6 +5377,11 @@ export default {
     }
   },
   "components": {
+    "ModelBackendFormFields": {
+      "show_api_key": "Show key",
+      "hide_api_key": "Hide key",
+      "change": "Change"
+    },
     "TierBackendMappingFields": {
       "intro": "This entry reviews a change at three risk levels. Pick one of your own model backends for each level: the review runs on the backend you bind here, never on one the shared entry supplies.",
       "select_backend": "Choose a model backend",
