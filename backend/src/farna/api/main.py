@@ -44,7 +44,12 @@ from farna.api.middleware.csrf import CsrfMiddleware
 from farna.api.middleware.deprecation_headers import DeprecationHeaderMiddleware
 from farna.api.middleware.query_guard import RejectNullByteQueryMiddleware
 from farna.api.middleware.query_param_strictness import StrictQueryParameterMiddleware
-from farna.api.middleware.rate_limiter import AuthRateLimitMiddleware, RateLimitMiddleware, shutdown_rate_limiters
+from farna.api.middleware.rate_limiter import (
+    AuthRateLimitMiddleware,
+    RateLimitMiddleware,
+    ScimRateLimitMiddleware,
+    shutdown_rate_limiters,
+)
 from farna.api.middleware.request_timeout import RequestTimeoutMiddleware
 from farna.api.middleware.security_headers import SecurityHeadersMiddleware
 from farna.api.middleware.sensitive_mask import router as sensitive_router
@@ -164,7 +169,7 @@ from farna.db.seed import rehash_existing_user, seed_modulo_user, seed_modulo_us
 from farna.db.session import engine as db_engine
 from farna.launcher.env_contract import FRONTEND_DIST_ENV, SERVE_SPA_ENV, read_env
 from farna.otel_bridge import setup_otel, shutdown_otel
-from farna.settings import Settings, get_settings
+from farna.settings import Settings, get_settings, validate_scim_boot_config
 
 # Uptime tracking -- set at module import time, read by health endpoints.
 logger = logging.getLogger(__name__)
@@ -904,6 +909,13 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # the validator raises and the process exits before accepting requests.
     settings = get_settings()
 
+    # FAR-3233: an enabled SCIM surface refuses a weak shared bearer at startup —
+    # a loud failure before the app serves requests, not a silently guessable
+    # credential. Validated in the lifespan (not at module level) so importing
+    # the module can never raise; no-op while SCIM is disabled (the token is
+    # then dormant).
+    validate_scim_boot_config(settings)
+
     # FAR-1771: event-loop stall attribution on THIS process's loop (the
     # readiness probe that logs "event-loop stall detected" runs here).
     # Opt-in via FARNA_CONTROL_SLOW_CALLBACK_WARN_MS; unset/0 is a pure no-op.
@@ -1378,6 +1390,10 @@ app.add_middleware(CorrelationIdMiddleware)
 app.add_middleware(CsrfMiddleware)
 app.add_middleware(RateLimitMiddleware)  # type: ignore[arg-type]
 app.add_middleware(AuthRateLimitMiddleware)  # type: ignore[arg-type]
+# FAR-3234: neither limiter above covers /scim, so the shared bearer was an
+# unthrottled online guessing oracle. Registered innermost-to-outermost like
+# its siblings; it is a no-op unless the SCIM surface is enabled.
+app.add_middleware(ScimRateLimitMiddleware)  # type: ignore[arg-type]
 app.add_middleware(DeprecationHeaderMiddleware)  # type: ignore[arg-type]
 DeprecationHeaderMiddleware.deprecate(
     "/api/v1/system-admin/config",

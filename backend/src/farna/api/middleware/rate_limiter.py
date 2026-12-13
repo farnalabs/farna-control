@@ -7,9 +7,12 @@ explicitly rather than relying on the module-level `get_settings()` call.
 """
 
 import asyncio
+import hashlib
 import hmac
 import logging
+import math
 import re
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any, ClassVar
 
@@ -220,6 +223,22 @@ def _ip_client_key(request: Request, path: str) -> str:
     elif forwarded := request.headers.get("X-Forwarded-For", ""):
         ip = forwarded.split(",")[0].strip()
     return f"ip:{ip}:{path}"
+
+
+def _request_client_ip(request: Request) -> str:
+    """The request's source IP, preferring the peer address over a proxy header.
+
+    ``request.client.host`` is the actual peer; the first ``X-Forwarded-For``
+    value is only a fallback because it is attacker-controlled when the proxy
+    does not strip it. Shared by the auth and SCIM lockouts so both key the
+    same way.
+    """
+    if request.client is not None and request.client.host:
+        return request.client.host
+    forwarded = request.headers.get("X-Forwarded-For", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return "unknown"
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
@@ -551,12 +570,365 @@ class AuthRateLimitMiddleware(BaseHTTPMiddleware):
 
     @staticmethod
     def _client_ip(request: Request) -> str:
-        if request.client is not None and request.client.host:
-            return request.client.host
-        forwarded = request.headers.get("X-Forwarded-For", "")
-        if forwarded:
-            return forwarded.split(",")[0].strip()
-        return "unknown"
+        return _request_client_ip(request)
+
+
+# ---------------------------------------------------------------------------
+# SCIM surface rate limiter
+# ---------------------------------------------------------------------------
+
+SCIM_PATH_PREFIX = "/scim"
+
+#: Process-local bound on tracked failure identities. On overflow the oldest
+#: entry is dropped (a simplest-possible bound, like the demo floor).
+_SCIM_FAILURE_MAX_KEYS = 4096
+
+#: Global failed-auth ceiling across ALL identities (every source IP and every
+#: presented token). The per-identity lockout alone can be evaded by presenting
+#: a fresh token from a fresh source IP on every guess, so this bounds the whole
+#: surface: at most this many failed attempts are tolerated in the window
+#: regardless of how they are distributed. It is deliberately high enough that
+#: an ordinary mistyped credential cannot let ten requests deny the surface.
+_SCIM_GLOBAL_MAX_FAILURES = 100
+_SCIM_GLOBAL_FAILURE_WINDOW_S = 60
+#: Hard bound on the retained global failure log. It is pruned to the window on
+#: every check, so this only caps a pathological burst between checks.
+_SCIM_GLOBAL_FAILURE_MAX_ENTRIES = 10_000
+
+
+def _is_scim_path(path: str) -> bool:
+    """Whether *path* belongs to the SCIM surface (``/scim`` or ``/scim/...``)."""
+    return path == SCIM_PATH_PREFIX or path.startswith(f"{SCIM_PATH_PREFIX}/")
+
+
+def _bearer_token(request: Request) -> str | None:
+    """Return the bearer credential from the ``Authorization`` header, if any.
+
+    The scheme is matched case-insensitively (RFC 7235 makes it
+    case-insensitive), so a request sent with ``bearer`` cannot dodge the
+    per-token bucket that ``Bearer`` would be charged. A non-bearer scheme, a
+    missing header or an empty credential returns ``None``.
+    """
+    header = request.headers.get("Authorization", "")
+    scheme, _, credential = header.partition(" ")
+    if scheme.lower() != "bearer":
+        return None
+    token = credential.strip()
+    return token or None
+
+
+def _scim_token_key(request: Request) -> str | None:
+    """Return a non-reversible bucket key for the presented bearer token.
+
+    The raw token is a credential, so it is hashed before it ever reaches a
+    Redis key, a log line or an exception. Returns ``None`` when no usable
+    bearer credential is presented — such a request is keyed by source IP only.
+    """
+    token = _bearer_token(request)
+    if token is None:
+        return None
+    return f"tok:{hashlib.sha256(token.encode('utf-8')).hexdigest()[:16]}"
+
+
+class _ScimFailureTracker:
+    """Process-local failed-SCIM-auth counter with escalating backoff.
+
+    Mirrors ``core.rate_limiter.AuthRateLimiter`` in memory, so the lockout
+    still works when Redis is absent — unlike the shared request ceiling, which
+    needs Redis (the auth limiter degrades the same way).
+
+    Two bounds are enforced, because neither alone is sufficient:
+
+    * a per-identity lockout (the presented token and the source IP, tracked
+      separately) that locks an identity out after ``max_attempts`` failures;
+    * a global failed-attempt ceiling across every identity, so an attacker who
+      rotates tokens and source IPs on each guess cannot evade the per-identity
+      counters and guess without limit.
+
+    The backoff escalates (60s, 120s, 240s, ... capped at one hour) by keeping a
+    per-identity *strike* count that survives the failure window: every time a
+    lockout is set the strike increments, and the delay is derived from the
+    strike rather than from the (transient) failure count. A successful
+    authenticated request clears the identity's ladder.
+
+    It is per-process: a multi-machine deployment keeps one counter per process.
+    """
+
+    def __init__(
+        self,
+        max_attempts: int = 10,
+        window_s: int = 60,
+        clock: Callable[[], float] = time.monotonic,
+        global_max_failures: int = _SCIM_GLOBAL_MAX_FAILURES,
+        global_window_s: int = _SCIM_GLOBAL_FAILURE_WINDOW_S,
+    ) -> None:
+        self._max_attempts = max(1, max_attempts)
+        self._window_s = window_s
+        self._clock = clock
+        self._failures: dict[str, list[float]] = {}
+        self._lockouts: dict[str, float] = {}
+        self._strikes: dict[str, int] = {}
+        self._global_max_failures = max(1, global_max_failures)
+        self._global_window_s = global_window_s
+        self._global_failures: list[float] = []
+
+    async def check(self, key: str) -> tuple[bool, int]:  # NOSONAR S7503 - async interface seam
+        """Return ``(allowed, retry_after)`` for *key*.
+
+        Reads the current combination of failures and lockout state. When the
+        failure window is already at the threshold this method DOES record state
+        before refusing: it takes one more strike (escalating the backoff) and
+        arms the lockout, then returns ``(False, backoff)``. Every other path
+        records nothing.
+        """
+        now = self._clock()
+        locked_until = self._lockouts.get(key)
+        if locked_until is not None:
+            if locked_until > now:
+                return False, max(1, math.ceil(locked_until - now))
+            del self._lockouts[key]
+        failures = self._recent_failures(key, now)
+        if len(failures) >= self._max_attempts:
+            strike = self._strikes.get(key, 0) + 1
+            self._remember_strike(key, strike)
+            backoff = self._compute_backoff(strike)
+            self._remember_lockout(key, now + backoff)
+            return False, backoff
+        return True, 0
+
+    async def check_global(self) -> tuple[bool, int]:  # NOSONAR S7503 - async interface seam
+        """Return ``(allowed, retry_after)`` for the whole surface.
+
+        The ceiling counts failed attempts across every identity in the global
+        window, so rotating tokens and source IPs cannot defeat it. The
+        ``retry_after`` is the time until the oldest counted failure leaves the
+        window (at least one second).
+        """
+        now = self._clock()
+        self._prune_global(now)
+        if len(self._global_failures) >= self._global_max_failures:
+            oldest = self._global_failures[0]
+            return False, max(1, math.ceil(oldest + self._global_window_s - now))
+        return True, 0
+
+    async def record_failure(self, key: str) -> None:  # NOSONAR S7503 - async interface seam
+        """Record one failed authentication for *key*'s per-identity counter."""
+        now = self._clock()
+        if key not in self._failures and len(self._failures) >= _SCIM_FAILURE_MAX_KEYS:
+            del self._failures[next(iter(self._failures))]
+        self._failures.setdefault(key, []).append(now)
+
+    async def record_global_failure(self) -> None:  # NOSONAR S7503 - async interface seam
+        """Record one failed authentication against the surface-wide ceiling.
+
+        Called ONCE per failed request, not once per identity key: the ceiling
+        counts attempts, not identities, so a single guess that fails on both
+        the source-IP and token counters must not spend two of the budget.
+        """
+        self._global_failures.append(self._clock())
+        if len(self._global_failures) > _SCIM_GLOBAL_FAILURE_MAX_ENTRIES:
+            del self._global_failures[: len(self._global_failures) - _SCIM_GLOBAL_FAILURE_MAX_ENTRIES]
+
+    async def record_success(self, key: str) -> None:  # NOSONAR S7503 - async interface seam
+        """Clear all failure and escalation state for *key* after a success."""
+        self._failures.pop(key, None)
+        self._lockouts.pop(key, None)
+        self._strikes.pop(key, None)
+
+    def _recent_failures(self, key: str, now: float) -> list[float]:
+        cutoff = now - self._window_s
+        recent = [stamp for stamp in self._failures.get(key, []) if stamp > cutoff]
+        if recent:
+            self._failures[key] = recent
+        else:
+            self._failures.pop(key, None)
+        return recent
+
+    def _prune_global(self, now: float) -> None:
+        cutoff = now - self._global_window_s
+        self._global_failures = [stamp for stamp in self._global_failures if stamp > cutoff]
+
+    def _remember_strike(self, key: str, strike: int) -> None:
+        if key not in self._strikes and len(self._strikes) >= _SCIM_FAILURE_MAX_KEYS:
+            del self._strikes[next(iter(self._strikes))]
+        self._strikes[key] = strike
+
+    def _remember_lockout(self, key: str, until: float) -> None:
+        if key not in self._lockouts and len(self._lockouts) >= _SCIM_FAILURE_MAX_KEYS:
+            del self._lockouts[next(iter(self._lockouts))]
+        self._lockouts[key] = until
+
+    def _compute_backoff(self, strike: int) -> int:
+        """Delay for the given strike count: 60s, doubling per strike, capped at 1h."""
+        return min(int(pow(2, strike - 1) * 60), 3600)
+
+
+class ScimRateLimitMiddleware(BaseHTTPMiddleware):
+    """Dedicated rate limiting and failed-auth lockout for ``/scim``.
+
+    ``RateLimitMiddleware`` covers ``/api/v1`` and ``/mcp`` and
+    ``AuthRateLimitMiddleware`` is scoped to ``/api/v1/auth``; nothing matched
+    ``/scim``, so the shared bearer was an unthrottled online guessing oracle.
+    This middleware adds:
+
+    * a request ceiling per presented bearer token (keyed by a digest of the
+      credential, never the credential), falling back to a per-source-IP bucket
+      only when no bearer credential is presented;
+    * a per-identity failed-authentication lockout with escalating backoff;
+    * a global failed-attempt ceiling across every identity, which bounds an
+      attacker who rotates tokens and source IPs on each guess.
+
+    The request ceiling is deliberately NOT also keyed by source IP when a
+    token is presented: behind the shipped nginx / Helm frontend the peer
+    address collapses to the proxy IP, so a shared IP bucket would let one
+    caller's traffic exhaust the valid identity provider's budget. The global
+    failure ceiling absorbs what the per-IP bucket used to bound.
+
+    A request presenting the configured SCIM token bypasses the failed-auth
+    lockout (including the global one) so another token's guesses cannot lock
+    the valid identity provider out. It still consumes the request ceiling, so
+    a leaked token cannot be used to flood the surface. An attacker who already
+    knows the valid token has the credential regardless, so the bypass grants
+    them nothing they did not already have.
+    """
+
+    def __init__(
+        self,
+        app: FastAPI,
+        settings: Settings | None = None,
+        registry: RateLimiterRegistry | None = None,
+        failure_tracker: _ScimFailureTracker | None = None,
+    ) -> None:
+        super().__init__(app)
+        resolved = settings or get_settings()
+        self._enabled = resolved.scim_rate_limit_enabled
+        self._max_requests = resolved.scim_rate_limit_requests
+        self._window_s = resolved.scim_rate_limit_window_seconds
+        self._bypass_token = resolved.ratelimit_bypass_token
+        self._valid_token = resolved.scim_token
+        self._registry = registry or _create_registry(resolved)
+        if isinstance(self._registry, _NoopRateLimiter):
+            # The shared request ceiling needs Redis, exactly like the auth
+            # limiter. Without it the failed-auth lockout below is the only
+            # control, so the deployment is told once at construction rather
+            # than failing silently per request. (If Redis is configured but
+            # unavailable at request time the registry is real and each check
+            # fails open with its own warning.)
+            _log.warning("scim_ratelimit.request_ceiling_disabled_no_redis")
+        self._failures = failure_tracker or _ScimFailureTracker(
+            max_attempts=resolved.scim_auth_max_failures,
+            window_s=resolved.scim_auth_failure_window_seconds,
+        )
+
+    async def dispatch(self, request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+        if not self._is_limited_request(request):
+            return await call_next(request)
+
+        token_key = _scim_token_key(request)
+        presented_token = _bearer_token(request)
+        valid_token = self._presented_token_is_valid(presented_token)
+        ip_key = f"ip:{_request_client_ip(request)}"
+        failure_keys = [ip_key] if token_key is None else [ip_key, token_key]
+
+        # The failed-auth lockout is checked before the route runs, so a locked
+        # identity cannot keep exercising the token comparison. A request that
+        # presents the configured token skips it: behind a shared proxy IP,
+        # another token's failures (or guesses) must not lock the valid IdP out.
+        if not valid_token:
+            blocked = await self._lockout_response(failure_keys)
+            if blocked is not None:
+                return blocked
+
+        exhausted_retry_after = await self._consume_requests(ip_key, token_key)
+        if exhausted_retry_after is not None:
+            _log.warning("scim_ratelimit.exceeded", extra={"identity": token_key or ip_key})
+            return self._too_many(exhausted_retry_after, "SCIM rate limit exceeded. Try again later.")
+
+        response: Response = await call_next(request)
+
+        if response.status_code == 401 and not valid_token:
+            for key in failure_keys:
+                await self._failures.record_failure(key)
+            await self._failures.record_global_failure()
+        elif response.status_code < 300:
+            for key in failure_keys:
+                await self._failures.record_success(key)
+        return response
+
+    async def _lockout_response(self, failure_keys: list[str]) -> Response | None:
+        """Return a 429 when a failed-auth lockout is active, else ``None``.
+
+        Checks each of the request's failure identities and then the global
+        ceiling, so a locked identity is refused before the route runs.
+        """
+        for key in failure_keys:
+            allowed, retry_after = await self._failures.check(key)
+            if not allowed:
+                _log.warning("scim_ratelimit.locked_out", extra={"identity": key})
+                return self._too_many(retry_after, "Too many failed SCIM authentication attempts. Try again later.")
+        allowed, retry_after = await self._failures.check_global()
+        if not allowed:
+            _log.warning("scim_ratelimit.globally_locked_out", extra={"retry_after": retry_after})
+            return self._too_many(retry_after, "Too many failed SCIM authentication attempts. Try again later.")
+        return None
+
+    def _presented_token_is_valid(self, presented_token: str | None) -> bool:
+        """Whether *presented_token* is the configured SCIM bearer, in constant time."""
+        if not presented_token or not self._valid_token:
+            return False
+        return hmac.compare_digest(presented_token.encode("utf-8"), self._valid_token.encode("utf-8"))
+
+    def _is_limited_request(self, request: Request) -> bool:
+        if not self._enabled or not _is_scim_path(request.url.path):
+            return False
+        bypass = override_or("FARNA_CONTROL_RATELIMIT_BYPASS_TOKEN", self._bypass_token or "")
+        return not _matches_bypass_token(request.headers.get(RATELIMIT_BYPASS_HEADER, ""), bypass)
+
+    async def _consume_requests(self, ip_key: str, token_key: str | None) -> int | None:
+        """Consume one request from the identity's shared bucket.
+
+        The bucket is keyed by the presented token when there is one, and by the
+        source IP only when there is not. It is deliberately not keyed by BOTH:
+        behind a shared proxy every client collapses to the proxy IP, so a
+        per-IP bucket would let one caller exhaust the valid IdP's budget.
+
+        Returns the retry-after in seconds when the bucket is exhausted, or
+        ``None`` when the request may proceed.
+        """
+        key = f"scim:{token_key if token_key is not None else ip_key}"
+        allowed, retry_after = await self._consume_request_key(key)
+        return None if allowed else retry_after
+
+    async def _consume_request_key(self, key: str) -> tuple[bool, int]:
+        """Consume one request from a single key's shared bucket.
+
+        The ceiling needs the Redis registry, exactly like the auth limiter: with
+        no Redis the registry is the noop limiter and the ceiling is disabled
+        (the failed-auth lockout still applies); a registry error fails open
+        with a warning, never as a 500. Both are logged rather than silent.
+        """
+        if isinstance(self._registry, _NoopRateLimiter):
+            return True, 0
+        try:
+            if type(self._registry) is RateLimiterRegistry:
+                return await self._registry.check_with_retry_after(key, self._max_requests, self._window_s)
+            result = await self._registry.check(key, self._max_requests, self._window_s)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _log.warning("scim_ratelimit.check_failed", extra={"key": key}, exc_info=True)
+            return True, 0
+        if isinstance(result, tuple):
+            return result[0], result[1]
+        if not result:
+            return False, self._window_s
+        return True, 0
+
+    @staticmethod
+    def _too_many(retry_after: int, detail: str) -> Response:
+        return ProblemDetail.from_type(ProblemType.RATE_LIMITED, detail=detail).to_response(
+            headers={"Retry-After": str(max(1, retry_after))},
+        )
 
 
 async def shutdown_rate_limiters() -> None:
