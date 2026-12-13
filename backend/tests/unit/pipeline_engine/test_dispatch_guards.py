@@ -32,6 +32,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 
+import farna.core.pipeline_engine.node_connector_seam as ncs
 import farna.core.pipeline_engine.node_runner as nr
 from farna.connectors.base import (
     CIRun,
@@ -566,7 +567,7 @@ async def test_deadline_is_checked_before_each_poll_so_no_poll_outlives_the_wind
     """The old loop checked the deadline only AFTER a poll, so every wait fired
     one extra poll once the window had closed."""
     connector = _PollConnector()
-    with patch.object(nr, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 5.0):
+    with patch.object(ncs, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 5.0):
         wait_timeout = 0.5
         start = asyncio.get_running_loop().time()
         with pytest.raises(nr.DispatchWaitTimeoutError):
@@ -588,7 +589,7 @@ async def test_transient_poll_errors_are_retried_inside_the_window():
     pins the other side of that split).
     """
     connector = _PollConnector([_http_status_error(429), _http_status_error(503), CIRunStatus.SUCCESS])
-    with patch.object(nr, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001):
+    with patch.object(ncs, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001):
         state = await nr._await_dispatch_terminal(connector, {"id": "job-1"}, wait_timeout=10)
     assert state["status"] == "success"
     assert len(connector.calls) == 3
@@ -600,7 +601,7 @@ async def test_a_persistent_poll_failure_surfaces_as_itself_not_a_wait_timeout()
     would blame the substrate for a dead status endpoint)."""
     connector = _PollConnector([TimeoutError("status endpoint keeps timing out")] * 50)
     with (
-        patch.object(nr, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001),
+        patch.object(ncs, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001),
         pytest.raises(TimeoutError, match="status endpoint keeps timing out"),
     ):
         await nr._await_dispatch_terminal(connector, {"id": "job-1"}, wait_timeout=30)
@@ -639,7 +640,7 @@ async def test_a_long_wait_survives_many_more_transient_failures_than_the_old_fi
     the wait — the old fixed cap of 8 aborted on the 9th, stranding a live
     external job behind a misleading failure."""
     connector = _PollConnector([_http_status_error(429)] * 40 + [CIRunStatus.SUCCESS])
-    with patch.object(nr, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001):
+    with patch.object(ncs, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001):
         state = await nr._await_dispatch_terminal(connector, {"id": "job-1"}, wait_timeout=3600)
 
     assert state["status"] == "success"
@@ -688,7 +689,7 @@ async def test_a_retry_after_header_is_honoured_as_the_backoff():
         response=httpx.Response(429, headers={"Retry-After": "0.25"}, request=request),
     )
     connector = _PollConnector([fault, CIRunStatus.SUCCESS])
-    with patch.object(nr, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001):
+    with patch.object(ncs, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001):
         started = asyncio.get_running_loop().time()
         state = await nr._await_dispatch_terminal(connector, {"id": "job-1"}, wait_timeout=10)
         elapsed = asyncio.get_running_loop().time() - started
@@ -711,7 +712,7 @@ async def test_a_slow_poll_loses_the_race_to_the_typed_wait_timeout():
     # far past the budget on a correct implementation.
     connector = _SlowStatusConnector(delay=5.0)
     with (
-        patch.object(nr, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 5.0),
+        patch.object(ncs, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 5.0),
         pytest.raises(nr.DispatchWaitTimeoutError),
     ):
         await nr._await_dispatch_terminal(connector, {"id": "job-1"}, wait_timeout=0.1)
@@ -722,7 +723,7 @@ async def test_a_slow_poll_loses_the_race_to_the_typed_wait_timeout():
 async def test_a_wait_timeout_only_reads_never_fires_a_job():
     connector = _PollConnector()  # never terminal
     with (
-        patch.object(nr, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001),
+        patch.object(ncs, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001),
         pytest.raises(nr.DispatchWaitTimeoutError),
     ):
         await nr._await_dispatch_terminal(connector, {"id": "job-1"}, wait_timeout=0.05)
@@ -746,7 +747,7 @@ async def test_a_status_call_slower_than_the_poll_interval_is_not_cancelled():
     external job was still running.
     """
     connector = _SlowStatusConnector(delay=0.4)  # 8x the patched interval below
-    with patch.object(nr, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.05):
+    with patch.object(ncs, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.05):
         state = await nr._await_dispatch_terminal(connector, {"id": "job-1"}, wait_timeout=30)
     assert state["status"] == "success"
     assert len(connector.calls) == 1, "the slow call must complete on its own budget, not be cancelled at the interval"
@@ -758,8 +759,8 @@ async def test_a_capped_per_call_timeout_never_escapes_with_an_empty_message():
     through it must carry a message naming the run and the cap that fired."""
     connector = _SlowStatusConnector(delay=0.2)  # far beyond the patched cap
     with (
-        patch.object(nr, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001),
-        patch.object(nr, "_DISPATCH_WAIT_POLL_CALL_TIMEOUT_SECONDS", 0.01),
+        patch.object(ncs, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001),
+        patch.object(ncs, "_DISPATCH_WAIT_POLL_CALL_TIMEOUT_SECONDS", 0.01),
         pytest.raises(TimeoutError) as excinfo,
     ):
         await nr._await_dispatch_terminal(connector, {"id": "job-1"}, wait_timeout=30)
@@ -782,7 +783,7 @@ async def test_a_permanent_poll_error_is_never_retried_and_never_relabelled():
     denial = ConnectorPermissionError("Operation 'trigger_run' is not in allowed_operations")
     connector = _PollConnector([denial])
     with (
-        patch.object(nr, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001),
+        patch.object(ncs, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001),
         pytest.raises(ConnectorPermissionError, match="not in allowed_operations"),
     ):
         await nr._await_dispatch_terminal(connector, {"id": "job-1"}, wait_timeout=0.05)
@@ -795,7 +796,7 @@ async def test_a_connector_contract_value_error_propagates_on_the_first_poll():
     relabelling it would hide the real cause."""
     connector = _PollConnector([ValueError("Jenkins queue item 7 for run job/queue/7 no longer exists")])
     with (
-        patch.object(nr, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001),
+        patch.object(ncs, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001),
         pytest.raises(ValueError, match="no longer exists"),
     ):
         await nr._await_dispatch_terminal(connector, {"id": "job-1"}, wait_timeout=0.05)
@@ -808,7 +809,7 @@ async def test_an_http_4xx_poll_fault_is_permanent():
     chain decides, not the ValueError's presence."""
     connector = _PollConnector([_wrapped_http_status_error(404, "GitHub API error (404): no such run")])
     with (
-        patch.object(nr, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001),
+        patch.object(ncs, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001),
         pytest.raises(ValueError, match="404"),
     ):
         await nr._await_dispatch_terminal(connector, {"id": "job-1"}, wait_timeout=0.05)
@@ -820,7 +821,7 @@ async def test_a_wrapped_5xx_is_still_classified_transient():
     wrapping the HTTP status, so classifying only the outer ``ValueError``
     would have abandoned a live run over a recoverable upstream blip."""
     connector = _PollConnector([_wrapped_http_status_error(503, "GitHub API error (503): upstream"), CIRunStatus.SUCCESS])
-    with patch.object(nr, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001):
+    with patch.object(ncs, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001):
         state = await nr._await_dispatch_terminal(connector, {"id": "job-1"}, wait_timeout=10)
     assert state["status"] == "success"
     assert len(connector.calls) == 2

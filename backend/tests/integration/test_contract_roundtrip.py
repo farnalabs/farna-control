@@ -932,6 +932,43 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "post",
         "operation_id": "set_deployment_drain_api_v1_deployment_drain_post",
     },
+    # FAR-3177 retired the last grandfathered inline admin gate
+    # (service_accounts.py) onto the central ``assert_org_role`` comparator. That
+    # changed every service-account lifecycle handler, so the ratchet requires a
+    # round-trip case for each. These routes are admin-only and need a seeded
+    # service principal (and its revoked keys for decommission), which a
+    # fixed-sample harness cannot seed without a per-route fixture, so each
+    # success wire shape is pinned deterministically against its named model.
+    {
+        "path": "/api/v1/service-accounts",
+        "method": "get",
+        "operation_id": "list_service_accounts_endpoint_api_v1_service_accounts_get",
+    },
+    {
+        "path": "/api/v1/service-accounts/{service_account_id}",
+        "method": "get",
+        "operation_id": "get_service_account_endpoint_api_v1_service_accounts__service_account_id__get",
+    },
+    {
+        "path": "/api/v1/service-accounts/{service_account_id}",
+        "method": "patch",
+        "operation_id": "update_service_account_endpoint_api_v1_service_accounts__service_account_id__patch",
+    },
+    {
+        "path": "/api/v1/service-accounts",
+        "method": "post",
+        "operation_id": "create_service_account_endpoint_api_v1_service_accounts_post",
+    },
+    {
+        "path": "/api/v1/service-accounts/{service_account_id}/decommission",
+        "method": "post",
+        "operation_id": "decommission_service_account_endpoint_api_v1_service_accounts__service_account_id__decommission_post",
+    },
+    {
+        "path": "/api/v1/service-accounts/{service_account_id}/keys",
+        "method": "post",
+        "operation_id": "create_service_account_key_endpoint_api_v1_service_accounts__service_account_id__keys_post",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -1982,6 +2019,47 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/admin/publishers/{publisher_id}": {"id": "", "name": "", "contact_email": "", "public_key_hex": "", "trust_tier": "", "verified_since": "", "website_url": "", "created_at": "", "updated_at": ""},  # FAR-3177 admin round-trip
     "/api/v1/admin/teams/{team_id}": {"id": "", "name": "", "account_id": "", "created_at": "", "member_count": 0, "owned_resource_count": 0, "updated_at": ""},  # FAR-3177 admin round-trip
     "/api/v1/admin/users/{user_id}": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
+    # FAR-3177 service-account lifecycle round-trip payloads (required keys +
+    # types, validated against both the OpenAPI schema and the generated
+    # frontend type). The list read shares its path with the create POST, so
+    # each also gets a qualified "<method> <path>" key.
+    "/api/v1/service-accounts": {"items": [], "total": 0, "page": 1, "page_size": 20},
+    "get /api/v1/service-accounts": {"items": [], "total": 0, "page": 1, "page_size": 20},
+    "post /api/v1/service-accounts": {
+        "id": "00000000-0000-0000-0000-0000000000c1",
+        "name": "contract-roundtrip-service-account",
+        "kind": "service",
+        "role": "operator",
+        "active": True,
+        "decommissioned_at": None,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/service-accounts/{service_account_id}": {
+        "id": "00000000-0000-0000-0000-0000000000c1",
+        "name": "contract-roundtrip-service-account",
+        "kind": "service",
+        "role": "operator",
+        "active": True,
+        "decommissioned_at": None,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/service-accounts/{service_account_id}/decommission": {
+        "id": "00000000-0000-0000-0000-0000000000c1",
+        "decommissioned_at": "2026-01-02T03:04:05Z",
+        "revoked_keys": 0,
+        "team_memberships_removed": 0,
+    },
+    "/api/v1/service-accounts/{service_account_id}/keys": {
+        "id": "00000000-0000-0000-0000-0000000000c2",
+        "name": "contract-roundtrip-service-key",
+        "role": "operator",
+        "key_value": "mk_contract_roundtrip_key_value",
+        "lookup_prefix": "mk_abc123",
+        "created_at": "2026-01-02T03:04:05Z",
+        "owner_account_id": "00000000-0000-0000-0000-0000000000c1",
+        "scope": "org",
+        "grants": None,
+    },
 }
 
 

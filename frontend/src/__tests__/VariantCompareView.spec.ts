@@ -1100,3 +1100,49 @@ describe('VariantCompareView', () => {
     expect(vm.filterPipelineId).toBe('p2')
   })
 })
+
+describe('VariantCompareView — defensive payload edges', () => {
+  function mountView() {
+    return mount(VariantCompareView, {
+      global: {
+        stubs: { FeatureGate: { template: '<div><slot /></div>' } },
+        mocks: { $t: (key: string) => key },
+      },
+    })
+  }
+
+  function withVariantGroups(payload: unknown, run: () => Promise<void>) {
+    const getMock = vi.mocked(api.GET)
+    const original = getMock.getMockImplementation()
+    getMock.mockImplementation((url: string) =>
+      url === '/api/v1/variant-groups'
+        ? Promise.resolve({ data: payload, error: undefined })
+        : Promise.resolve({ data: null, error: undefined }),
+    )
+    return run().finally(() => {
+      if (original) getMock.mockImplementation(original)
+    })
+  }
+
+  it('reads a group list wrapped in an { items } envelope when the payload is not a bare array', async () => {
+    await withVariantGroups({ items: [groupWithVariants] }, async () => {
+      const wrapper = mountView()
+      await nextTick()
+      await nextTick()
+      const vm = wrapper.vm as unknown as { groups: unknown[] }
+      expect(vm.groups).toHaveLength(1)
+      wrapper.unmount()
+    })
+  })
+
+  it('treats a non-array group payload that omits items as an empty list', async () => {
+    await withVariantGroups({}, async () => {
+      const wrapper = mountView()
+      await nextTick()
+      await nextTick()
+      const vm = wrapper.vm as unknown as { groups: unknown[] }
+      expect(vm.groups).toHaveLength(0)
+      wrapper.unmount()
+    })
+  })
+})

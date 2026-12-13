@@ -85,6 +85,11 @@ function Import-RedisPayload {
     # Copy the WHOLE payload, not only the two entry points: a Windows build
     # may ship adjacent runtime DLLs, and an executable whose dependent DLLs
     # were left behind fails on the operator's host rather than here.
+    # FAR-2323: the Valkey binaries are built from pinned upstream source under
+    # MSYS2, so this directory also carries msys-2.0.dll and the gcc/MSYS support
+    # DLLs they link. Copying the whole directory is what puts those beside the
+    # executables, which is where Windows resolves them from (the application
+    # directory), so no PATH entry is needed for them.
     Copy-DirectoryContents -Source $RedisSource -Destination (Join-Path $StagePath 'bin')
     $stagedBin = Join-Path $StagePath 'bin'
     foreach ($canonicalName in $script:BundledRedisExecutables) {
@@ -245,6 +250,9 @@ function Test-WindowsStagedRuntime {
     # cryptography _rust.pyd could not find python3.dll / VCRUNTIME140.dll
     # because they lived only in runtime\python; this import fails on that
     # layout and passes once the root DLLs are mirrored into runtime\bin.
+    # FAR-3047 adds the optional Docker client (aiodocker) to the same proof: an
+    # installed bundle whose backend sync skipped the `docker` extra boots and
+    # reports runner_workspace_reconcile degraded on a host with Docker running.
     $ErrorActionPreference = 'Stop'
     $pythonExe = Join-Path $StagePath 'runtime/bin/python3.exe'
     $pythonHome = Join-Path $StagePath 'runtime/python'
@@ -272,6 +280,17 @@ function Test-WindowsStagedRuntime {
         $env:PATH = (Join-Path $StagePath 'runtime/bin') + [System.IO.Path]::PathSeparator + $env:PATH
         $importOutput = & $pythonExe -c "from cryptography.fernet import Fernet; print('cryptography.fernet import OK')" 2>&1
         $importExit = [int]$LASTEXITCODE
+        # FAR-3047: `docker` is an OPTIONAL extra, so nothing else in the payload
+        # proves it was installed. Without it a native Windows install with
+        # Docker Desktop running degrades runner_workspace_reconcile with
+        # "No module named 'aiodocker'", which reads to the operator as a Docker
+        # engine that cannot be reached. Import it from the bundle's OWN
+        # interpreter and packages (runtime\python\Lib\site-packages, where the
+        # backend sync puts it) rather than trusting the lockfile or the build
+        # venv. -B keeps the import from writing __pycache__ into the staged tree
+        # that is then zipped and shipped.
+        $aiodockerOutput = & $pythonExe -B -c "import aiodocker; print('aiodocker import OK')" 2>&1
+        $aiodockerExit = [int]$LASTEXITCODE
     } finally {
         # Windows PowerShell 5.1 and pwsh differ on assigning $null to an env
         # var, so remove an originally-unset variable explicitly.
@@ -280,6 +299,9 @@ function Test-WindowsStagedRuntime {
     }
     if ($importExit -ne 0) {
         throw "Staged runtime cannot import cryptography.fernet (exit $importExit): $(($importOutput | Out-String).Trim())"
+    }
+    if ($aiodockerExit -ne 0) {
+        throw "Staged runtime cannot import aiodocker (exit $aiodockerExit): $(($aiodockerOutput | Out-String).Trim()). The backend sync is missing the 'docker' extra (uv sync --extra docker), so a native Windows install with Docker Desktop running would report the Docker engine unreachable."
     }
 
     # The launcher itself imports farna.cli.main -> cryptography.fernet, so

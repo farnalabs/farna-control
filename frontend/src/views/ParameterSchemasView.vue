@@ -747,7 +747,7 @@
             <ErrorAlert v-else compact>
               <p class="text-sm font-medium text-destructive-text">{{ $t('views.ParameterSchemasView.validation_failed') }}</p>
               <ul v-if="validateResult.errors?.length" class="mt-1 list-inside list-disc text-sm text-destructive-text">
-                <li v-for="e in validateResult.errors" :key="e">{{ e.field || e.message || e }}</li>
+                <li v-for="(e, i) in validateResult.errors" :key="i">{{ e.field || e.message || e }}</li>
               </ul>
             </ErrorAlert>
           </div>
@@ -762,6 +762,7 @@
 import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../lib/api/client'
+import type { components } from '../lib/api/schema'
 import { useDataFetch } from '../composables/useDataFetch'
 import { booleanOptions, parameterOptionValues, parameterTypeOptions } from '../composables/parameterSchemaOptions'
 import { formatApiError } from '../lib/api/formatError'
@@ -819,17 +820,7 @@ interface SchemaListResponse {
   page_size: number
 }
 
-interface SetItem {
-  id: string
-  parameter_schema_id: string
-  name: string
-  description?: string
-  version: number
-  schema_version: number
-  values: Record<string, any>
-  created_at: string
-  updated_at: string
-}
+type SetItem = components['schemas']['SetResponse']
 
 interface ReferenceResponse {
   agents: Array<{ id: string; name?: string }>
@@ -902,7 +893,7 @@ function editSchema(schema: SchemaItem) {
   schemaForm.value = {
     name: schema.name,
     description: schema.description || '',
-    parameters: (schema.parameters || []).map((p: any) => ({
+    parameters: (schema.parameters || []).map((p) => ({
       ...p,
       required: p.required ?? false,
       multiline: p.multiline ?? false,
@@ -942,11 +933,11 @@ async function saveSchema() {
 
     let resp
     if (isNew.value) {
-      resp = await api.POST('/api/v1/parameter-schemas', { body: payload as any })
+      resp = await api.POST('/api/v1/parameter-schemas', { body: payload })
     } else if (editingSchema.value) {
       resp = await api.PUT('/api/v1/parameter-schemas/{schema_id}', {
         params: { path: { schema_id: editingSchema.value.id } },
-        body: { ...payload as any, version: editingSchema.value.version },
+        body: { ...payload, version: editingSchema.value.version },
       })
     }
 
@@ -1032,7 +1023,7 @@ async function loadSets() {
       setsError.value = formatApiError(resp.error)
       return
     }
-    sets.value = (resp.data as any) ?? []
+    sets.value = (resp.data as SetItem[] | undefined) ?? []
   } catch (err: unknown) {
     setsError.value = formatApiError(err)
   } finally {
@@ -1077,12 +1068,12 @@ async function saveSet() {
     if (editingSetId.value) {
       resp = await api.PUT('/api/v1/parameter-schemas/{schema_id}/sets/{set_id}', {
         params: { path: { schema_id: editingSchema.value.id, set_id: editingSetId.value } },
-        body: { ...payload as any, version: sets.value.find(s => s.id === editingSetId.value)?.version ?? 1 },
+        body: { ...payload, version: sets.value.find(s => s.id === editingSetId.value)?.version ?? 1 },
       })
     } else {
       resp = await api.POST('/api/v1/parameter-schemas/{schema_id}/sets', {
         params: { path: { schema_id: editingSchema.value.id } },
-        body: payload as any,
+        body: payload,
       })
     }
     if (resp?.error) {
@@ -1162,9 +1153,10 @@ watch(activeEditorTab, (tab) => {
 })
 
 // Validate
+interface ValidationError { field?: string; message?: string }
 const validateValues = ref<Record<string, any>>({})
 const validating = ref(false)
-const validateResult = ref<{ valid: boolean; errors?: any[] } | null>(null)
+const validateResult = ref<{ valid: boolean; errors?: ValidationError[] } | null>(null)
 
 async function doValidate() {
   if (!editingSchema.value?.id) return
@@ -1176,7 +1168,7 @@ async function doValidate() {
       body: { values: validateValues.value },
     })
     if (resp.error) {
-      const errDetail = (resp.error as any)?.detail
+      const errDetail: unknown = resp.error.detail
       if (Array.isArray(errDetail)) {
         validateResult.value = { valid: false, errors: errDetail }
       } else {
@@ -1187,7 +1179,7 @@ async function doValidate() {
     // A 2xx body can still be a failed validation — honour data.valid.
     const result = resp.data as { valid?: boolean; errors?: unknown[] } | undefined
     if (result?.valid === false) {
-      validateResult.value = { valid: false, errors: result.errors ?? [] }
+      validateResult.value = { valid: false, errors: (result.errors ?? []) as ValidationError[] }
     } else {
       validateResult.value = { valid: true }
     }
@@ -1200,7 +1192,7 @@ async function doValidate() {
 
 // Model backends and schemas for ref pickers
 const modelBackends = ref<ModelBackendItem[]>([])
-const allSchemas = ref<SchemaItem[]>([])
+const allSchemas = ref<{ id: string; name?: string }[]>([])
 const modelBackendOptions = computed(() => [
   { value: undefined, label: '' },
   ...modelBackends.value.map((backend) => ({ value: backend.id, label: backend.name || shortId(backend.id) })),
@@ -1216,8 +1208,8 @@ async function loadPickers() {
       api.GET('/api/v1/model-backends', { params: { query: { page: 1, page_size: 100 } } }),
       api.GET('/api/v1/schemas', { params: { query: { page: 1, page_size: 100 } } }),
     ])
-    if (mbResp.data) modelBackends.value = (mbResp.data as any)?.items ?? []
-    if (schResp.data) allSchemas.value = (schResp.data as any)?.items ?? []
+    if (mbResp.data) modelBackends.value = (mbResp.data as { items?: ModelBackendItem[] }).items ?? []
+    if (schResp.data) allSchemas.value = (schResp.data as { items?: { id: string; name?: string }[] }).items ?? []
   } catch (e: unknown) {
     console.warn('Failed to load picker data', e)
   }

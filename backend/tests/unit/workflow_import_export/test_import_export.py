@@ -1743,10 +1743,11 @@ async def test_materialize_syncs_node_agent_commands_into_bound_agent_row(
     }
 
 
-def _bound_agent_row(agent_id: uuid.UUID, agent_commands: list[str]) -> SimpleNamespace:
+def _bound_agent_row(agent_id: uuid.UUID, agent_commands: list[str], *, name: str = "Agent A") -> SimpleNamespace:
     """A minimal Agent row with every field ``_apply_agent_fields`` reads."""
     return SimpleNamespace(
         id=agent_id,
+        name=name,
         agent_commands=agent_commands,
         token_budget=None,
         prompt_template=None,
@@ -1813,8 +1814,12 @@ async def test_materialize_rejects_a_script_node_whose_bound_agent_commands_conf
         _validate_sandbox_mode_config(materialised)
 
     # WRITE path: the import must reach the SAME verdict before persisting.
-    with pytest.raises(ValueError, match="mutually exclusive"):
+    with pytest.raises(ValueError, match="mutually exclusive") as write_exc:
         await materialize_import(_FakeSession(agent_row_result), _ORG_ID, _ACCOUNT_ID, bundle)
+    # FAR-3203: the bundle node carried only ``script_command``; the conflicting
+    # ``agent_commands`` came from the bound Agent, so the refusal names the row
+    # the author has to fix.
+    assert "supplied by Agent 'Agent A'" in str(write_exc.value)
 
 
 async def test_materialize_never_syncs_a_pre_existing_agent_the_bundle_does_not_declare(
