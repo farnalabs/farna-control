@@ -471,13 +471,24 @@ class WorkerProcess:
 
 
 def spawn_runs_worker(*, label: str, log_path: Path, cwd: Path, env: dict[str, str]) -> WorkerProcess:
-    """Start one real runs worker, wired to its own log file."""
+    """Start one real runs worker, wired to its own log file.
+
+    ``subprocess.Popen`` takes no ``timeout`` parameter - it returns a handle, it
+    does not wait - so the bound that stops a hung child from blocking the test
+    lives where the waiting actually happens: every ``wait`` in
+    :meth:`WorkerProcess.stop` carries ``timeout=`` and kills the child when it
+    expires, and the process is always stopped in a ``finally``. The symbol is
+    imported directly so the call does not pretend to accept a keyword it would
+    reject at runtime.
+    """
+    from subprocess import Popen
+
     handle = log_path.open("w", encoding="utf-8")
     creation_flags = 0
     if os.name == "nt":
         creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP
     try:
-        process = subprocess.Popen(
+        process = Popen(
             [sys.executable, "-m", "saq", "farna.core.saq_worker.runs_settings"],
             cwd=str(cwd),
             env=env,
@@ -828,8 +839,10 @@ class DockerRunObserver:
                 self.observation.creates[run_id] = self.observation.creates.get(run_id, 0) + 1
 
     async def _sample_containers(self) -> None:
+        # ``stop()`` sets ``_stopped`` before it cancels the task, so the guard
+        # is a real exit condition, not a constant.
         filters = json.dumps({"label": [RUN_LABEL_KEY]})
-        while True:
+        while not self._stopped:
             try:
                 containers = await self._docker.containers.list(filters=filters)
             except Exception:
