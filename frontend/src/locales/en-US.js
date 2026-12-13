@@ -77,6 +77,12 @@ export default {
       "role_runner": "Runner",
       "role_viewer": "Viewer",
       "system_admin_body": "A plan upgrade will not change this - it is an instance-level restriction only a system administrator can lift. Your organisation administrator cannot grant it.",
+      "feature_instance_heading": "{capability} is disabled on this instance",
+      "feature_instance_subtitle": "An instance administrator has turned this feature off. Only a system administrator can enable it, from Manage features.",
+      "feature_organisation_heading": "{capability} is disabled for your organization",
+      "feature_organisation_subtitle": "Your organization has turned this feature off. An administrator can enable it from Manage features.",
+      "feature_unknown_heading": "{capability} is not available right now",
+      "feature_unknown_subtitle": "Your plan could not be loaded, so this page's availability is unknown. Try again in a moment.",
       "available_body": "Your licence now covers {capability}.",
       "open_capability": "Open {capability}",
       "back_to_dashboard": "Back to the Dashboard"
@@ -6038,7 +6044,13 @@ export default {
       "available_on_higher_plan_tier": "Available on higher plan tier",
       "view_plans": "View Plans",
       "feature_disabled": "Feature not available",
-      "disabled_for_your_organisation": "This feature is turned off for your organization. Ask an administrator to enable it."
+      "disabled_for_your_organisation": "This feature is turned off for your organization. An administrator can enable it from Manage features.",
+      "disabled_by_instance_title": "Disabled on this instance",
+      "disabled_by_instance": "This feature is turned off on this instance. Only a system administrator can enable it, from Manage features.",
+      "disabled_for_organisation_title": "Disabled for your organization",
+      "unknown_title": "Feature availability unknown",
+      "unknown_body": "Your plan could not be loaded, so this feature's availability is unknown. Try again.",
+      "retry": "Try again"
     },
     "DashboardNotificationsPanel": {
       "failed_to_dismiss_notification": "Failed to dismiss notification",

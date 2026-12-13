@@ -6,14 +6,22 @@
          entitlement gate (the same lock Org Settings / My Profile / schema
          history show) rather than inventing a second lock pattern. FAR-2665:
          the gate is driven by the entitlement the router named, read from the
-         plan payload's registry. -->
+         plan payload's registry.
+
+         FAR-3298: a FLAG lock reuses the same gate on the flag instead. The
+         gate resolves the flag LIVE, so the page carries the instance /
+         organisation / unknown wording the store derived, and a successful
+         retry on the unknown state flips this card to "available" — the same
+         way an upgrade flips the entitlement branch. -->
     <FeatureGate
-      v-if="isEntitlementLock"
+      v-if="gateKind !== 'closed'"
       class="mt-6"
-      :required-entitlement="requiredEntitlement || undefined"
+      :feature-name="gateKind === 'feature' ? featureFlagName : undefined"
+      :required-entitlement="gateKind === 'entitlement' ? requiredEntitlement || undefined : undefined"
     >
       <!-- Reached when the licence now covers the capability (an upgrade
-           landed and this page was reloaded, which refetches the plan). -->
+           landed and this page was reloaded, which refetches the plan), or
+           when a retry resolved a feature flag that was unknown on arrival. -->
       <BaseCard
         padding="lg"
         class="text-center"
@@ -74,25 +82,70 @@ import { usePlanStore } from '../stores/planStore'
  *   entitlement  the capability it needs (commercial locks only)
  *   role         the role key(s) that would open it, comma-separated (FAR-2687,
  *                role locks only)
- *   reason       'entitlement' (default) | 'role' | 'system_admin'
+ *   flag         the behaviour flag the route is gated on (flag locks only)
+ *   reason       'entitlement' (default) | 'role' | 'system_admin' |
+ *                'feature_instance' | 'feature_organisation' | 'feature_unknown'
  *
  * Naming the capability is the point: "Costs requires the Cost governance
  * capability" tells the caller they hit a commercial gate, where the old
  * silent bounce to the Dashboard read as a broken application. A role refusal
  * names the role for the same reason (FAR-2687): "Your role cannot open Users"
  * alone does not tell them what to ask for.
+ *
+ * FAR-3298: a route gated on a behaviour flag used to bounce to the Dashboard
+ * with no explanation at all, because a failed plan fetch and a disabled flag
+ * were the same boolean. The flag reasons land here instead, and the gate
+ * resolves the flag LIVE so the page names the state the store actually holds
+ * (and offers a retry when the plan never resolved).
  */
 const route = useRoute()
 const { t } = useI18n()
 const planStore = usePlanStore()
 
-const reason = computed<'entitlement' | 'role' | 'system_admin'>(() => {
+type LockedReason =
+  | 'entitlement'
+  | 'role'
+  | 'system_admin'
+  | 'feature_instance'
+  | 'feature_organisation'
+  | 'feature_unknown'
+
+const reason = computed<LockedReason>(() => {
   const raw = route.query.reason
   if (raw === 'role' || raw === 'system_admin') return raw
+  if (
+    raw === 'feature_instance' ||
+    raw === 'feature_organisation' ||
+    raw === 'feature_unknown'
+  ) {
+    return raw
+  }
   return 'entitlement'
 })
 
+const isFeatureLock = computed(() => reason.value.startsWith('feature_'))
 const isEntitlementLock = computed(() => reason.value === 'entitlement')
+
+/**
+ * The flag named by the guard, or '' when absent/unusable. Restricted to the
+ * flag-name vocabulary so a hand-written query cannot push arbitrary text into
+ * the gate (or the page) — the value is only ever used to look a flag up.
+ */
+const featureFlagName = computed(() => {
+  const raw = route.query.flag
+  const value = typeof raw === 'string' ? raw : ''
+  return /^[a-z0-9_]+$/.test(value) ? value : ''
+})
+
+/**
+ * Which body the page renders. `closed` is the role / instance-admin refusal
+ * (no purchase and no flag retry can change it); a feature lock without a
+ * usable flag name also falls back to it rather than rendering an empty gate.
+ */
+const gateKind = computed<'feature' | 'entitlement' | 'closed'>(() => {
+  if (isFeatureLock.value) return featureFlagName.value ? 'feature' : 'closed'
+  return isEntitlementLock.value ? 'entitlement' : 'closed'
+})
 
 // A role refusal is fixable by the organisation; an instance-admin restriction
 // is not, so the body must name the right person (FAR-2664 review).
@@ -122,6 +175,9 @@ const requiredRoleLabels = computed(() => {
 })
 
 const refusalBody = computed(() => {
+  // A feature lock with no usable flag name cannot render a gate, so the card
+  // says what the page subtitle says rather than borrowing the role wording.
+  if (isFeatureLock.value) return subtitle.value
   if (reason.value === 'system_admin') return t('views.LockedRoute.system_admin_body')
   const roles = requiredRoleLabels.value
   if (reason.value === 'role' && roles.length === 1) {
@@ -184,6 +240,15 @@ const heading = computed(() => {
   if (reason.value === 'system_admin') {
     return t('views.LockedRoute.system_admin_heading', { capability: capabilityLabel.value })
   }
+  if (reason.value === 'feature_instance') {
+    return t('views.LockedRoute.feature_instance_heading', { capability: capabilityLabel.value })
+  }
+  if (reason.value === 'feature_organisation') {
+    return t('views.LockedRoute.feature_organisation_heading', { capability: capabilityLabel.value })
+  }
+  if (reason.value === 'feature_unknown') {
+    return t('views.LockedRoute.feature_unknown_heading', { capability: capabilityLabel.value })
+  }
   if (!entitlementLabel.value) {
     return t('views.LockedRoute.entitlement_heading_unknown', { capability: capabilityLabel.value })
   }
@@ -196,6 +261,11 @@ const heading = computed(() => {
 const subtitle = computed(() => {
   if (reason.value === 'role') return t('views.LockedRoute.role_subtitle')
   if (reason.value === 'system_admin') return t('views.LockedRoute.system_admin_subtitle')
+  if (reason.value === 'feature_instance') return t('views.LockedRoute.feature_instance_subtitle')
+  if (reason.value === 'feature_organisation') {
+    return t('views.LockedRoute.feature_organisation_subtitle')
+  }
+  if (reason.value === 'feature_unknown') return t('views.LockedRoute.feature_unknown_subtitle')
   if (!entitlementLabel.value) return t('views.LockedRoute.entitlement_subtitle_unknown')
   return t('views.LockedRoute.entitlement_subtitle', { entitlement: entitlementLabel.value })
 })
