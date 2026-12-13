@@ -1,0 +1,64 @@
+{
+  "files": {
+    "audit-events.ndjson": {
+      "content_b64": "eyJhY3Rvcl91c2VyX2lkIjpudWxsLCJjcmVhdGVkX2F0IjoiMjAyNi0wMS0wMVQwMDowMDowMSswMDowMCIsImV2ZW50X3R5cGUiOiJldmVudC4xIiwiaWQiOiIwMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDEiLCJwYXlsb2FkX2pzb24iOnsibiI6MX0sInByZXZpb3VzX2hhc2giOiJmOGNmZTk2ZjE2OTlhNjAzMWFhN2I4NGRkMzIzNDI1NWZlNzI2MjZiM2Y1NGEyMDg4YjA5MGIyODc4MWU2NTE3IiwicmVxdWVzdF9pZCI6bnVsbCwicmVzb3VyY2VfaWQiOm51bGwsInJlc291cmNlX3R5cGUiOiJydW4ifQo="
+    },
+    "run-record.json": {
+      "content_b64": "eyJydW5faWQiOiAicnVuLTEiLCAicnVuX251bWJlciI6IDEsICJzdGF0dXMiOiAiY29tcGxldGUifQo="
+    }
+  },
+  "manifest": {
+    "audit_chain": {
+      "event_count": 1,
+      "first_gap_index": 0,
+      "first_tampered_id": "00000000-0000-0000-0000-000000000001",
+      "gaps": 0,
+      "head_hash": null,
+      "organisation_id": "00000000-0000-0000-0000-0000000000aa",
+      "scope": "org",
+      "truncated": true,
+      "valid": false
+    },
+    "audit_events_file": "audit-events.ndjson",
+    "created_at": "2026-12-12T12:00:00+00:00",
+    "exporter_identity": "golden-fixture",
+    "files": [
+      {
+        "path": "audit-events.ndjson",
+        "sha256": "23bcccc5cfe6bcfdc6504e2f27124f897513497b5d54950a8f8db4c4edbbbf4c",
+        "size": 296
+      },
+      {
+        "path": "run-record.json",
+        "sha256": "6353a50a774e0a9a588dee633c91b5bb3c4b52f03eb33dfa4ce20daf7a0977fe",
+        "size": 59
+      }
+    ],
+    "organisation_id": "00000000-0000-0000-0000-0000000000aa",
+    "pack_version": "1",
+    "run_ids": [
+      "run-1"
+    ],
+    "run_record_file": "run-record.json",
+    "truncation": {
+      "dropped_end": "oldest",
+      "dropped_event_count": 1,
+      "first_retained_id": "00000000-0000-0000-0000-000000000001",
+      "first_retained_previous_hash": "f8cfe96f1699a6031aa7b84dd3234255fe72626b3f54a2088b090b28781e6517",
+      "pinned_event_count": 0,
+      "pinned_event_types": [],
+      "retained_event_count": 1,
+      "total_event_count": 2
+    }
+  },
+  "pack_version": "1",
+  "signature": {
+    "algorithm": "ed25519",
+    "key_id": "83af0f1c1d667f0b",
+    "value": "CjaT2hmTEivNXhcZ+1jM8ZKUcvfe8hVaJt7NKIIPWwNRReqjHm2rTCknN9FAzLHDhdiCSQiUBKoDdKpduULpAA=="
+  },
+  "verification_key": {
+    "algorithm": "ed25519",
+    "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAIvdKxPQ4zIqataTW7cD6CMQZJq/w3eVOhOlpuxZv9+c=\n-----END PUBLIC KEY-----\n"
+  }
+}
