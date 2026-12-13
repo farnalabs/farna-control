@@ -4645,37 +4645,16 @@ jobs:
           (cd release-artefacts && sha256sum --check SHA256SUMS)
       # FAR-3268: a detached minisign signature over SHA256SUMS, so an auditor can
       # verify the checksum list offline under the key committed at
-      # release/minisign.pub. The published key is a minisign2 (SLH-DSA) key, so
-      # signing and verifying need minisign 2.0.0 or later - 0.11/0.12 reject a
-      # valid signature rather than reporting "unsupported". The shared action
-      # installs the one pinned binary every release call site uses, so the
-      # signer and the verifiers can never drift onto different versions.
-      - uses: ./.github/actions/sign-release-checksums
+      # release/minisign.pub. The shared action installs the one pinned minisign
+      # (2.0.1) every release call site uses, signs, and immediately re-verifies
+      # against the committed key - so the bundle-v signer and every verifier run
+      # the same binary and cannot drift onto different versions.
       - name: Sign SHA256SUMS with minisign and verify the signature
-        shell: bash
-        env:
-          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
-        run: |
-          set -euo pipefail
-          # Fail LOUDLY when the secret is absent: a release must never publish an
-          # unsigned SHA256SUMS, so this step never silently skips.
-          if [ -z "${MINISIGN_SECRET_KEY:-}" ]; then
-            echo "::error::the MINISIGN_SECRET_KEY repository secret is not set; refusing to publish an unsigned SHA256SUMS."
-            exit 1
-          fi
-          keyfile="$(mktemp)"
-          # Remove the private key material even if signing or verification fails.
-          trap 'rm -f "$keyfile"' EXIT
-          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$keyfile"
-          chmod 600 "$keyfile"
-          # SHA256SUMS lists only the release artefacts (never the signature), so
-          # signing it here is correct. -x pins the published name
-          # SHA256SUMS.minisig (minisign 2.x would otherwise write .minisig2); the
-          # < /dev/null keeps a passphrase prompt from ever blocking the run.
-          minisign -S -s "$keyfile" -m release-artefacts/SHA256SUMS -x release-artefacts/SHA256SUMS.minisig < /dev/null
-          # Prove the signature immediately against the committed public key, so a
-          # wrong key or a broken signature fails the release instead of shipping.
-          minisign -V -p release/minisign.pub -m release-artefacts/SHA256SUMS -x release-artefacts/SHA256SUMS.minisig < /dev/null
+        uses: ./.github/actions/sign-release-checksums
+        with:
+          mode: sign
+          checksums: release-artefacts/SHA256SUMS
+          secret-key: ${{ secrets.MINISIGN_SECRET_KEY }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: final-release-artefacts-${{ inputs.version }}
@@ -4994,12 +4973,10 @@ jobs:
           python-version: "3.12"
           enable-cache: true
 
-      # FAR-3268: the post-upload verification re-checks the PUBLISHED
-      # SHA256SUMS.minisig, so this job needs the same pinned minisign the
-      # signer used - not whatever the runner image happens to ship.
-      - name: Install the pinned minisign verifier
-        if: steps.ticket-gate.outputs.publish == 'true'
-        uses: ./.github/actions/sign-release-checksums
+      # FAR-3268: the PUBLISHED checksum list is re-verified by the shared
+      # action's verify mode below, which installs the same pinned minisign the
+      # signer used and runs the shipped auditor script on the published bytes -
+      # so there is no separate install step here.
 
       # NOSONAR githubactions:S8541: pytest-bdd is a pinned source-archive dep (no
       # wheel), so `--no-build` hard-fails the sync on a cold uv cache. `--frozen`
@@ -5398,20 +5375,22 @@ jobs:
             exit 1
           fi
 
-          # FAR-3268: prove the PUBLISHED checksum list carries a valid minisign
-          # signature, not just the local copy signed before upload. Download the
-          # published bytes and verify them exactly as an offline auditor would, so
-          # a truncated upload or a stale signature fails the release here.
-          PUBLISHED_SIG_DIR="${RUNNER_TEMP}/published-minisig"
-          mkdir -p "$PUBLISHED_SIG_DIR"
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
-            --pattern 'SHA256SUMS' \
-            --pattern 'SHA256SUMS.minisig' \
-            --dir "$PUBLISHED_SIG_DIR" --clobber
-          minisign -V -p release/minisign.pub \
-            -m "${PUBLISHED_SIG_DIR}/SHA256SUMS" \
-            -x "${PUBLISHED_SIG_DIR}/SHA256SUMS.minisig" < /dev/null
-          echo "The published SHA256SUMS.minisig on ${TAG} verifies under release/minisign.pub."
+          # FAR-3268: download EVERY published asset and hand the directory to the
+          # shared action's verify mode below, which runs the shipped auditor script
+          # (scripts/verify_release_checksums.sh) on the real published bytes - so a
+          # truncated upload, a stale signature or a swapped artefact fails here.
+          PUBLISHED_RELEASE_DIR="${RUNNER_TEMP}/published-release"
+          rm -rf "$PUBLISHED_RELEASE_DIR"
+          mkdir -p "$PUBLISHED_RELEASE_DIR"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$PUBLISHED_RELEASE_DIR" --clobber
+          echo "Downloaded the published assets for ${TAG}; verifying them with the shipped auditor script next."
+
+      - name: Verify the published bytes with the shipped auditor script
+        if: steps.ticket-gate.outputs.publish == 'true'
+        uses: ./.github/actions/sign-release-checksums
+        with:
+          mode: verify
+          verify-dir: ${{ runner.temp }}/published-release
 
       - name: Push the bundle tag
         # LAST: native-release-smoke.yml triggers on the bundle-v* tag push and
@@ -5974,42 +5953,25 @@ jobs:
           PY
           (cd release-artefacts && sha256sum --check SHA256SUMS)
 
-      # The published key is a minisign2 (SLH-DSA) key, so signing and verifying
-      # need minisign 2.0.0 or later; the shared action installs the pinned
-      # binary so the GA signer and the bundle-v signer cannot drift apart.
-      - uses: ./.github/actions/sign-release-checksums
+      # The shared action installs the pinned minisign (2.0.1), signs, and
+      # immediately re-verifies against the committed key - so the GA signer and
+      # the bundle-v signer run the same binary and cannot drift apart.
       - name: Sign SHA256SUMS with minisign and verify the signature
-        shell: bash
-        env:
-          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
-        run: |
-          set -euo pipefail
-          # Fail LOUDLY when the secret is absent: a release must never publish an
-          # unsigned SHA256SUMS, so this step never silently skips.
-          if [ -z "${MINISIGN_SECRET_KEY:-}" ]; then
-            echo "::error::the MINISIGN_SECRET_KEY repository secret is not set; refusing to publish an unsigned SHA256SUMS."
-            exit 1
-          fi
-          keyfile="$(mktemp)"
-          # Remove the private key material even if signing or verification fails.
-          trap 'rm -f "$keyfile"' EXIT
-          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$keyfile"
-          chmod 600 "$keyfile"
-          # SHA256SUMS lists only the release artefacts (never the signature), so
-          # signing it here is correct. -x pins the published name
-          # SHA256SUMS.minisig (minisign 2.x would otherwise write .minisig2); the
-          # < /dev/null keeps a passphrase prompt from ever blocking the run.
-          minisign -S -s "$keyfile" -m release-artefacts/SHA256SUMS -x release-artefacts/SHA256SUMS.minisig < /dev/null
-          # Prove the signature immediately against the committed public key, so a
-          # wrong key or a broken signature fails the release instead of shipping.
-          minisign -V -p release/minisign.pub -m release-artefacts/SHA256SUMS -x release-artefacts/SHA256SUMS.minisig < /dev/null
+        uses: ./.github/actions/sign-release-checksums
+        with:
+          mode: sign
+          checksums: release-artefacts/SHA256SUMS
+          secret-key: ${{ secrets.MINISIGN_SECRET_KEY }}
       - name: Attest the GA file artefacts
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        uses: ./.github/actions/sign-release-checksums
         with:
           # The GA compose bundle, its checksum list, the checksum signature and the
           # signed manifest - every file artefact this promote publishes. These are
           # packaged fresh at the GA tag, so they are attested here; the bundle-v set
-          # was attested separately by attest-artefacts.
+          # was attested separately by attest-artefacts. The public key (copied into
+          # release-artefacts later in the publish step) is deliberately not attested:
+          # it is not a built artefact.
+          mode: attest
           subject-path: release-artefacts/*
 
       # The behaviour is idempotent: a job-level retry of this promote run
@@ -6104,7 +6066,8 @@ jobs:
             --pattern SHA256SUMS \
             --pattern SHA256SUMS.minisig \
             --pattern RELEASE_MANIFEST.json \
-            --pattern RELEASE_MANIFEST.json.sig
+            --pattern RELEASE_MANIFEST.json.sig \
+            --pattern minisign.pub
           uv run --no-project --no-sync --no-build python - <<'PY'
           import os
           import sys
@@ -6134,10 +6097,16 @@ jobs:
               sys.exit(f"::error::published GA manifest failed verification: {exc}")
           print(f"published GA manifest on v{os.environ['VERSION']} verifies under {expected_key_id}")
           PY
-          # The published SHA256SUMS must carry a valid signature under the
-          # committed minisign key: this proves the bytes ON the release, not just
-          # the local copy signed before upload.
-          minisign -V -p release/minisign.pub -m "$dest/SHA256SUMS" -x "$dest/SHA256SUMS.minisig" < /dev/null
+
+      # FAR-3268: run the shipped auditor script on the PUBLISHED GA bytes (the
+      # shared action installs the pinned minisign and verifies the signature then
+      # the checksums), proving the bytes ON the release rather than the local copy
+      # signed before upload.
+      - name: Verify the published GA bytes with the shipped auditor script
+        uses: ./.github/actions/sign-release-checksums
+        with:
+          mode: verify
+          verify-dir: ${{ runner.temp }}/ga-published
 
   # ---------------------------------------------------------------------------
   # PyPI package publish (promote only). This is the repository's sole live

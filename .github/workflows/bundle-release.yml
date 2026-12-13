@@ -51,6 +51,12 @@ on:
         required: true
       GH_TOKEN:
         required: true
+      # FAR-3268: the minisign private key used to sign the published SHA256SUMS
+      # on the publish_release path. Optional because the build-only callers (the
+      # cut/recut build and the .deb build) leave publish_release false and never
+      # sign; the workflow_dispatch recovery supplies it from the repo secret.
+      MINISIGN_SECRET_KEY:
+        required: false
     outputs:
       release_exists:
         description: "true when bundle-v<version> already existed and was verified instead of built"
@@ -1404,6 +1410,41 @@ jobs:
           # separate copy.
           subject-path: release-artefacts/farna-control-${{ inputs.version }}-linux-amd64.tar.gz
 
+      # FAR-3268: sign the bundle's SHA256SUMS with the committed minisign key so
+      # this recovery route ships a verifiable checksum list (it previously shipped
+      # none at all). The shared action installs the pinned minisign, signs, and
+      # proves the signature. Guarded on the committed key, so a recovery against a
+      # pre-FAR-3268 tag - which carries no key - stays unsigned rather than failing.
+      - name: Sign SHA256SUMS with minisign and verify the signature
+        if: hashFiles('release/minisign.pub') != ''
+        uses: ./.github/actions/sign-release-checksums
+        with:
+          mode: sign
+          checksums: release-artefacts/SHA256SUMS
+          secret-key: ${{ secrets.MINISIGN_SECRET_KEY }}
+
+      # Publish the public key beside the checksum list it verifies (it is public
+      # and non-secret). Absent only for a pre-FAR-3268 tag.
+      - name: Stage the minisign public key beside the checksums
+        if: hashFiles('release/minisign.pub') != ''
+        shell: bash
+        run: cp -- release/minisign.pub release-artefacts/minisign.pub
+
+      - name: Attest the checksum list, its signature and the signed manifest
+        uses: ./.github/actions/sign-release-checksums
+        with:
+          # The remaining file artefacts this publish uploads: the checksum list, its
+          # signature (when signed), and the signed manifest and its signature. The
+          # tarball is attested by the step above; the public key is not a built
+          # artefact and is not attested. SHA256SUMS.minisig is matched only when it
+          # was signed, so a pre-FAR-3268 recovery still attests the rest.
+          mode: attest
+          subject-path: |
+            release-artefacts/SHA256SUMS
+            release-artefacts/SHA256SUMS.minisig
+            release-artefacts/RELEASE_MANIFEST.json
+            release-artefacts/RELEASE_MANIFEST.json.sig
+
       - name: Create the bundle release and push its tag
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1423,8 +1464,22 @@ jobs:
             exit 1
           fi
 
-          for asset in "release-artefacts/${TARBALL}" release-artefacts/SHA256SUMS \
-            release-artefacts/RELEASE_MANIFEST.json release-artefacts/RELEASE_MANIFEST.json.sig; do
+          ASSETS=(
+            "release-artefacts/${TARBALL}"
+            release-artefacts/SHA256SUMS
+            release-artefacts/RELEASE_MANIFEST.json
+            release-artefacts/RELEASE_MANIFEST.json.sig
+          )
+          # FAR-3268: the checksum signature and the key it verifies under travel
+          # with the list when the release is signed. Conditional so a pre-FAR-3268
+          # recovery stays unsigned rather than failing.
+          if [ -f release-artefacts/SHA256SUMS.minisig ]; then
+            ASSETS+=(release-artefacts/SHA256SUMS.minisig)
+          fi
+          if [ -f release-artefacts/minisign.pub ]; then
+            ASSETS+=(release-artefacts/minisign.pub)
+          fi
+          for asset in "${ASSETS[@]}"; do
             test -s "$asset" || { echo "::error::expected bundle asset ${asset} is missing"; exit 1; }
           done
 
@@ -1456,10 +1511,7 @@ jobs:
             --notes-file "$NOTES_FILE" \
             --target "$RELEASE_SHA" \
             "${PUBLISH_ARGS[@]}" \
-            "release-artefacts/${TARBALL}" \
-            release-artefacts/SHA256SUMS \
-            release-artefacts/RELEASE_MANIFEST.json \
-            release-artefacts/RELEASE_MANIFEST.json.sig
+            "${ASSETS[@]}"
 
       - name: Verify the published bundle release
         env:
@@ -1488,6 +1540,14 @@ jobs:
             --pattern SHA256SUMS \
             --pattern RELEASE_MANIFEST.json \
             --pattern RELEASE_MANIFEST.json.sig
+          # FAR-3268: when the release is signed, fetch the checksum signature and the
+          # key it verifies under so the shared action's verify mode below can run the
+          # shipped auditor script over the published bytes.
+          if [ -f release-artefacts/minisign.pub ]; then
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$DEST" --clobber \
+              --pattern SHA256SUMS.minisig \
+              --pattern minisign.pub
+          fi
           for asset in "$TARBALL" SHA256SUMS RELEASE_MANIFEST.json RELEASE_MANIFEST.json.sig; do
             cmp --silent "$DEST/${asset}" "release-artefacts/${asset}" \
               || { echo "::error::published ${asset} differs from the built asset"; exit 1; }
@@ -1500,3 +1560,13 @@ jobs:
             exit 1
           fi
           echo "::notice::bundle-v${VERSION} published from $(git rev-parse HEAD) and verified."
+
+      # FAR-3268: run the shipped auditor script over the published bytes, so a
+      # signed bundle is proven verifiable exactly as an offline auditor would (the
+      # signature over the published SHA256SUMS, then the tarball against it).
+      - name: Verify the published bytes with the shipped auditor script
+        if: hashFiles('release-artefacts/minisign.pub') != ''
+        uses: ./.github/actions/sign-release-checksums
+        with:
+          mode: verify
+          verify-dir: ${{ runner.temp }}/released-bundle

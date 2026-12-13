@@ -797,10 +797,13 @@ jobs:
           uv run --no-build --no-sync python /tmp/gen_openapi.py
 
       # FAR-3268: the consistency check below verifies the release's checksum
-      # signature, and the regenerate step re-signs a repaired SHA256SUMS, so this
-      # job needs the same pinned minisign the release signer used.
+      # signature, so this job needs the same pinned minisign the release signer
+      # used. The signing and re-attestation reuse the shared action's sign/attest
+      # modes.
       - name: Install the pinned minisign signer/verifier
         uses: ./.github/actions/sign-release-checksums
+        with:
+          mode: install
 
       - name: Detect whether the release metadata matches its artefacts
         id: consistency
@@ -928,7 +931,6 @@ jobs:
         if: success() && steps.consistency.outputs.needs_republish == 'true'
         env:
           MANIFEST_SIGNING_KEY: ${{ secrets.BUNDLE_MANIFEST_SIGNING_KEY }}
-          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
           VERSION: ${{ needs.resolve-target.outputs.version }}
         shell: bash
         run: |
@@ -1012,32 +1014,37 @@ jobs:
 
           (cd release-assets && sha256sum --check SHA256SUMS)
 
-          # FAR-3268: SHA256SUMS was just regenerated from the stapled DMGs, so the
-          # signature release-unified.yml made over the PRE-staple bytes no longer
-          # matches it - and a signature over different bytes reads as tampering to
-          # an auditor. Re-sign the new list with the same pinned minisign, and prove
-          # the new signature before anything is published. The private key is
-          # written to a temporary file and removed on every exit path.
-          if [ -f release/minisign.pub ]; then
-            if [ -z "${MINISIGN_SECRET_KEY:-}" ]; then
-              echo "::error::the MINISIGN_SECRET_KEY repository secret is not set; refusing to republish an unsigned SHA256SUMS."
-              exit 1
-            fi
-            keyfile="$(mktemp)"
-            trap 'rm -f "$keyfile"' EXIT
-            printf '%s\n' "$MINISIGN_SECRET_KEY" > "$keyfile"
-            chmod 600 "$keyfile"
-            minisign -S -s "$keyfile" -m release-assets/SHA256SUMS -x release-assets/SHA256SUMS.minisig < /dev/null
-            minisign -V -p release/minisign.pub -m release-assets/SHA256SUMS -x release-assets/SHA256SUMS.minisig < /dev/null
-          else
-            echo "::notice::release/minisign.pub is absent at this tag (a pre-FAR-3268 release); SHA256SUMS is not signed."
-          fi
-
-      - name: Re-attest the stapled DMGs
-        if: success() && needs.staple.outputs.changed == 'true'
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      # FAR-3268: SHA256SUMS was just regenerated from the stapled DMGs, so the
+      # signature release-unified.yml made over the PRE-staple bytes no longer
+      # matches it - and a signature over different bytes reads as tampering to an
+      # auditor. Re-sign the new list (the shared action installs the pinned
+      # minisign, signs, and proves the new signature) before anything is published.
+      # Skipped only for a pre-FAR-3268 tag with no committed key, which is unsigned
+      # by design.
+      - name: Sign the regenerated SHA256SUMS with minisign and verify the signature
+        if: success() && steps.consistency.outputs.needs_republish == 'true' && hashFiles('release/minisign.pub') != ''
+        uses: ./.github/actions/sign-release-checksums
         with:
-          subject-path: release-assets/FarnaControl-*-macos-*.dmg
+          mode: sign
+          checksums: release-assets/SHA256SUMS
+          secret-key: ${{ secrets.MINISIGN_SECRET_KEY }}
+
+      - name: Re-attest the regenerated release metadata and stapled DMGs
+        if: success() && steps.consistency.outputs.needs_republish == 'true'
+        uses: ./.github/actions/sign-release-checksums
+        with:
+          # Every file this repair publishes after regeneration: both metadata files
+          # and their signature, and the (re)stapled DMGs. The unchanged assets
+          # (tarball, compose, .deb, .exe, openapi.json) keep the attestation the
+          # original release run made over the same bytes. The public key is not a
+          # built artefact and is not attested.
+          mode: attest
+          subject-path: |
+            release-assets/SHA256SUMS
+            release-assets/SHA256SUMS.minisig
+            release-assets/RELEASE_MANIFEST.json
+            release-assets/RELEASE_MANIFEST.json.sig
+            release-assets/FarnaControl-*-macos-*.dmg
 
       - name: Publish the stapled DMG(s) and refreshed manifest
         id: publish
@@ -1118,11 +1125,6 @@ jobs:
               "release-assets/FarnaControl-${VERSION}-macos-x86_64.dmg"
               "release-assets/farna-control-${VERSION}-compose.tar.gz"
               "release-assets/SHA256SUMS"
-              # FAR-3268: the checksum list's signature and the public key it
-              # verifies under. This job is the ONLY publisher for a held release,
-              # so omitting them here would publish a release no auditor could verify.
-              "release-assets/SHA256SUMS.minisig"
-              "release-assets/minisign.pub"
               "release-assets/RELEASE_MANIFEST.json"
               "release-assets/RELEASE_MANIFEST.json.sig"
               "release-assets/openapi.json"
@@ -1133,6 +1135,18 @@ jobs:
             # FAR-2579: the validated .deb rides in the same release set.
             if [[ -f "release-assets/farna-control_${VERSION}_amd64.deb" ]]; then
               ASSETS+=("release-assets/farna-control_${VERSION}_amd64.deb")
+            fi
+            # FAR-3268: the checksum list's signature and the public key it verifies
+            # under. This job is the ONLY publisher for a held release, so a
+            # post-FAR-3268 release must publish them or no auditor could verify it.
+            # They are appended CONDITIONALLY: a pre-FAR-3268 held run carries no key
+            # at its tag and is unsigned by design, so requiring them there would
+            # hard-fail a legitimate old run.
+            if [[ -f "release-assets/SHA256SUMS.minisig" ]]; then
+              ASSETS+=("release-assets/SHA256SUMS.minisig")
+            fi
+            if [[ -f "release-assets/minisign.pub" ]]; then
+              ASSETS+=("release-assets/minisign.pub")
             fi
             for asset in "${ASSETS[@]}"; do
               if [[ ! -s "$asset" ]]; then

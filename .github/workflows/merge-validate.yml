@@ -222,6 +222,8 @@ jobs:
       # absent. Install the pinned binary so the merge train proves it too.
       - name: Install the pinned minisign verifier
         uses: ./.github/actions/sign-release-checksums
+        with:
+          mode: install
       - run: bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR githubactions:S8541: the lockfile pins source-archive deps (pytest-bdd, ibm-cos-sdk); --frozen pins exact revisions so builds are deterministic.
       - name: Select this shard's test files
         shell: bash

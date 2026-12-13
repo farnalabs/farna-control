@@ -1,23 +1,57 @@
-name: Install minisign 2.x
+name: Sign and verify release checksums
 description: >-
-  Install the pinned minisign 2.0.1 release binary (a minisign2-capable signer
-  and verifier) and put it on PATH, proving the download's SHA-256 before use.
+  The single release-signing mechanism every publisher uses: install the pinned
+  minisign 2.0.1 (hash-verified, architecture-selected, Linux-only), sign a
+  SHA256SUMS with the minisign secret key and immediately verify the signature
+  against the committed release/minisign.pub, verify a published release
+  directory with the shipped auditor script scripts/verify_release_checksums.sh,
+  or attest file artefacts with GitHub build provenance. Select the behaviour
+  with `mode`.
 
-  Every release call site uses this action so they cannot drift apart: the
-  bundle-v manifest signer, the GA promote signer, the macOS staple republisher
-  and the backend test job that exercises the auditor script. A signature made
-  by one minisign version and verified by another is exactly the class of
-  failure this pins out.
+  Using one action keeps the release signer and every verifier on the same
+  pinned binary, so a signature made by one minisign version is never checked
+  (or rejected) by a different one. The published release key is a minisign2
+  (SLH-DSA) key, so signing and verifying need minisign 2.0.0 or later; the
+  distro minisign on the runner image (0.11/0.12) rejects a valid signature
+  rather than reporting "unsupported".
 
-  The published release key is a minisign2 (SLH-DSA) key, and the distro
-  minisign on the runner image (0.11/0.12) cannot sign or verify it. It rejects
-  a valid signature rather than reporting "unsupported", so using it would
-  surface as a false "tampered" result.
+inputs:
+  mode:
+    description: "What to do: 'install' | 'sign' | 'verify' | 'attest'."
+    required: true
+  checksums:
+    description: >-
+      (mode=sign) Path to the SHA256SUMS file to sign. The detached signature is
+      written beside it as <checksums>.minisig and then verified against the
+      public key.
+    required: false
+    default: ""
+  secret-key:
+    description: >-
+      (mode=sign) The minisign private key text (the MINISIGN_SECRET_KEY secret).
+      Required in sign mode; the step fails closed when it is empty.
+    required: false
+    default: ""
+  public-key:
+    description: "(mode=sign) Path to the committed public key the signature is verified under."
+    required: false
+    default: "release/minisign.pub"
+  verify-dir:
+    description: >-
+      (mode=verify) Directory holding SHA256SUMS, SHA256SUMS.minisig, minisign.pub
+      and the artefacts, verified by scripts/verify_release_checksums.sh.
+    required: false
+    default: ""
+  subject-path:
+    description: "(mode=attest) File artefacts to attest with actions/attest-build-provenance (a glob, or newline-separated globs)."
+    required: false
+    default: ""
 
 runs:
   using: composite
   steps:
     - name: Install pinned minisign 2.0.1
+      if: inputs.mode == 'install' || inputs.mode == 'sign' || inputs.mode == 'verify'
       shell: bash
       env:
         # Pinned deliberately: the release signature format depends on the
@@ -27,6 +61,13 @@ runs:
         MINISIGN_SHA256: "a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d"
       run: |
         set -euo pipefail
+        # Linux-only: the pinned archive is the linux build and every release
+        # signing/verification call site is a Linux runner. Fail clearly on any
+        # other OS instead of attempting a download that cannot work.
+        if [ "$(uname -s)" != "Linux" ]; then
+          echo "::error::the pinned minisign install supports Linux runners only (uname -s is '$(uname -s)')"
+          exit 1
+        fi
         archive="minisign-${MINISIGN_VERSION}-linux.tar.gz"
         url="https://github.com/jedisct1/minisign/releases/download/${MINISIGN_VERSION}/${archive}"
         tmpdir="$(mktemp -d)"
@@ -47,3 +88,62 @@ runs:
         # Prove the binary runs and reports the pinned version, so a silently
         # wrong archive cannot leave the release signing with something else.
         "${install_dir}/minisign" -v
+
+    - name: Sign SHA256SUMS and verify the signature immediately
+      if: inputs.mode == 'sign'
+      shell: bash
+      env:
+        MINISIGN_SECRET_KEY: ${{ inputs.secret-key }}
+        CHECKSUMS: ${{ inputs.checksums }}
+        PUBLIC_KEY: ${{ inputs.public-key }}
+      run: |
+        set -euo pipefail
+        # Resolve the caller's relative paths (checksums, public key) from the
+        # workspace root regardless of any step-level working directory.
+        cd "$GITHUB_WORKSPACE"
+        # Fail LOUDLY when the secret is absent: a release must never publish an
+        # unsigned SHA256SUMS, so this step never silently skips.
+        if [ -z "${MINISIGN_SECRET_KEY:-}" ]; then
+          echo "::error::no minisign secret key supplied; refusing to publish an unsigned SHA256SUMS."
+          exit 1
+        fi
+        if [ -z "${CHECKSUMS:-}" ]; then
+          echo "::error::mode=sign requires the 'checksums' input."
+          exit 1
+        fi
+        keyfile="$(mktemp)"
+        # Remove the private key material even if signing or verification fails.
+        trap 'rm -f "$keyfile"' EXIT
+        chmod 600 "$keyfile"
+        printf '%s\n' "$MINISIGN_SECRET_KEY" > "$keyfile"
+        # -x pins the published name <checksums>.minisig (minisign 2.x would
+        # otherwise write .minisig2); < /dev/null keeps a passphrase prompt from
+        # ever blocking the run. SHA256SUMS lists only the file artefacts, never
+        # the signature, so signing it here is correct.
+        minisign -S -s "$keyfile" -m "$CHECKSUMS" -x "${CHECKSUMS}.minisig" < /dev/null
+        # Prove the signature immediately against the committed public key, so a
+        # wrong key or a broken signature fails the release instead of shipping.
+        minisign -V -p "$PUBLIC_KEY" -m "$CHECKSUMS" -x "${CHECKSUMS}.minisig" < /dev/null
+
+    - name: Verify a published release directory with the shipped auditor script
+      if: inputs.mode == 'verify'
+      shell: bash
+      env:
+        VERIFY_DIR: ${{ inputs.verify-dir }}
+      run: |
+        set -euo pipefail
+        if [ -z "${VERIFY_DIR:-}" ]; then
+          echo "::error::mode=verify requires the 'verify-dir' input."
+          exit 1
+        fi
+        # Run the exact script an offline auditor runs, so the pipelines exercise
+        # the auditor's own path (signature first, then checksums) rather than a
+        # second, drifting reimplementation. Reference the script by its absolute
+        # workspace path so the caller's working directory cannot change what runs.
+        bash "$GITHUB_WORKSPACE/scripts/verify_release_checksums.sh" "$VERIFY_DIR"
+
+    - name: Attest file artefacts with build provenance
+      if: inputs.mode == 'attest'
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      with:
+        subject-path: ${{ inputs.subject-path }}

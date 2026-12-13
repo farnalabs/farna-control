@@ -641,6 +641,8 @@ jobs:
       # absent. Install the pinned binary so the pre-deploy gate proves it too.
       - name: Install the pinned minisign verifier
         uses: ./.github/actions/sign-release-checksums
+        with:
+          mode: install
 
       - name: Sync deps
         working-directory: backend
