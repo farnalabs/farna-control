@@ -79,7 +79,6 @@ DEFAULT_FRESH_BACKUP_SECONDS = 24 * 60 * 60
 SOURCE_OVERRIDE = "override"
 SOURCE_RECORD = "record"
 SOURCE_HEAD = "this release's head"
-SOURCE_DATABASE = "database"
 SOURCE_UNRECORDED = "not recorded"
 
 

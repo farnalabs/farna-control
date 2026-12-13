@@ -91,10 +91,10 @@ def preflight(
         click.echo("upgrade preflight: no database URL; pass --db-url or set DATABASE_ADMIN_URL/DATABASE_URL", err=True)
         ctx.exit(EXIT_USAGE)
 
-    revisions, stored_release, stored_source = _read_database(ctx, url)
+    revisions, stored_release = _read_database(ctx, url)
     revision, revision_note = _single_revision(revisions)
     head = _read_release_head()
-    resolved_current, current_source = _resolve_current_release(current_release, revision, target, head, stored_release, stored_source)
+    resolved_current, current_source = _resolve_current_release(current_release, revision, target, head, stored_release)
     migrations, unclassified, classifier_note, migrations_note = _collect_migrations(revision, head)
 
     backup = discover_pre_upgrade_backup(
@@ -119,19 +119,17 @@ def preflight(
     ctx.exit(report.exit_code)
 
 
-def _read_database(ctx: click.Context, url: str) -> tuple[frozenset[str] | None, str | None, str]:
-    """Open the database read-only and read its revisions and release identity.
+def _read_database(ctx: click.Context, url: str) -> tuple[frozenset[str] | None, str | None]:
+    """Open the database read-only and read its revisions and stored release.
 
-    Returns ``(revisions, stored_release, stored_source)``. A schema-read fault
-    or a connection/engine fault is an environment error, so it exits with the
-    usage code after disposing of any engine that was opened.
+    A schema-read fault or a connection/engine fault is an environment error, so
+    it exits with the usage code after disposing of any engine that was opened.
     """
     from farna.schema_release.db_reader import (
-        SOURCE_UNRECORDED,
         SchemaReadError,
         open_read_only_engine,
         read_alembic_revisions,
-        read_release_identity,
+        read_stored_release,
     )
     from farna.schema_release.preflight import EXIT_USAGE
 
@@ -147,7 +145,7 @@ def _read_database(ctx: click.Context, url: str) -> tuple[frozenset[str] | None,
     try:
         with engine.connect() as connection:
             revisions = read_alembic_revisions(connection)
-            stored_release, stored_source = read_release_identity(connection)
+            stored_release = read_stored_release(connection)
     except SchemaReadError as exc:
         click.echo(f"upgrade preflight: {exc}", err=True)
         ctx.exit(EXIT_USAGE)
@@ -156,7 +154,7 @@ def _read_database(ctx: click.Context, url: str) -> tuple[frozenset[str] | None,
         ctx.exit(EXIT_USAGE)
     finally:
         engine.dispose()
-    return revisions, stored_release, stored_source or SOURCE_UNRECORDED
+    return revisions, stored_release
 
 
 def _single_revision(revisions: frozenset[str] | None) -> tuple[str | None, str]:
@@ -184,30 +182,17 @@ def _resolve_current_release(
     target: str,
     head: str | None,
     stored_release: str | None,
-    stored_source: str,
 ) -> tuple[str | None, str]:
-    """The database's current release and where that answer came from.
-
-    The stamped database identity is authoritative: it is written by
-    the migration owner and survives a release with no migrations. The revision
-    map is the fallback for a database that predates the carrier, and the
-    update-check echo is a last resort - it records the running image, not
-    necessarily the schema producer, so it never overrides the revision map.
-    """
-    from farna.schema_release.db_reader import SOURCE_ECHO, SOURCE_IDENTITY
-    from farna.schema_release.preflight import SOURCE_DATABASE, SOURCE_OVERRIDE, derive_current_release
+    """The database's current release and where that answer came from."""
+    from farna.schema_release.preflight import SOURCE_OVERRIDE, derive_current_release
     from farna.schema_release.query import normalise_version
     from farna.schema_release.record import RELEASE_VERSIONS
 
     if current_release is not None:
         return normalise_version(current_release), SOURCE_OVERRIDE
-    normalised_stored = normalise_version(stored_release) if stored_release is not None else None
-    stored_known = normalised_stored is not None and normalised_stored in RELEASE_VERSIONS
-    if stored_source == SOURCE_IDENTITY and stored_known:
-        return normalised_stored, SOURCE_DATABASE
     resolved_current, current_source = derive_current_release(revision, target, head)
-    if resolved_current is None and stored_source == SOURCE_ECHO and stored_known:
-        return normalised_stored, SOURCE_ECHO
+    if resolved_current is None and stored_release is not None and normalise_version(stored_release) in RELEASE_VERSIONS:
+        return normalise_version(stored_release), "system_config"
     return resolved_current, current_source
 
 
