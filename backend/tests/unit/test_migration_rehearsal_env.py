@@ -150,6 +150,22 @@ def test_to_sync_url_maps_asyncpg_to_psycopg() -> None:
     assert "psycopg2" not in url
 
 
+def test_to_sync_url_keeps_a_non_empty_query() -> None:
+    # Only the sslmode/ssl=disable pair is stripped; any other query parameter
+    # must survive the hand rebuild intact (and in order).
+    url = rehearsal_env._to_sync_url("postgresql+asyncpg://u:p@host:5432/db?sslmode=require&application_name=mig")
+    assert url == "postgresql+psycopg://u:p@host:5432/db?sslmode=require&application_name=mig"
+
+
+def test_to_sync_url_preserves_sqlite_path_and_memory() -> None:
+    # Regression: urlunparse dropped the ``//`` authority marker for the
+    # netloc-less sqlite scheme, so an absolute path became the invalid
+    # ``sqlite://abs/path``. The async-driver map and both sqlite forms must
+    # survive the rewrite.
+    assert rehearsal_env._to_sync_url("sqlite+aiosqlite:////tmp/farna.db") == "sqlite:////tmp/farna.db"
+    assert rehearsal_env._to_sync_url("sqlite:///:memory:") == "sqlite:///:memory:"
+
+
 def test_rehearsal_plan_returns_upgrade_order(monkeypatch, rehearsal_flags_unset) -> None:
     # Regression for FAR-717 review finding #2: ScriptDirectory.iterate_revisions
     # yields NEWEST-first (head -> current), but the chain is APPLIED

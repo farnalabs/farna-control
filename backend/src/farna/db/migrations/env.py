@@ -64,7 +64,11 @@ def _to_sync_url(url: str) -> str:
     if qs.get("ssl") == ["disable"]:
         del qs["ssl"]
     new_query = urlencode(qs, doseq=True) if qs else ""
-    return urlunparse(parsed._replace(query=new_query))
+    # Rebuild by hand: urlunparse treats ``//`` as an authority marker and omits
+    # it for a netloc-less scheme such as sqlite, turning an absolute
+    # ``sqlite:////abs/path`` into the invalid ``sqlite://abs/path``.
+    base = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+    return f"{base}?{new_query}" if new_query else base
 
 
 # Migration advisory lock — the SAME key the app lifespan runner uses
