@@ -108,10 +108,11 @@ volumes:
 
 ## Rate Limiting
 
-Default: 100 requests per IP per minute across the API zone, and 50 requests per
-second (burst 100) across the dedicated `scim` zone. The `rate_limit` directive
-requires Caddy v2.7+. Disable by removing the `rate_limit` blocks for older
-versions.
+Default: 100 requests per IP per minute across the API zone, and 3000 requests
+per IP per minute (50/s average) across the dedicated `scim` zone. The Caddyfile
+uses a sliding window (`events` / `window`), not a burst allowance. The
+`rate_limit` directive requires Caddy v2.7+. Disable by removing the
+`rate_limit` blocks for older versions.
 
 **This Caddyfile requires Caddy v2.10+ overall.** The `/scim/*` handler caps
 request bodies with `request_body { max_size 2MB }`, a subdirective that was

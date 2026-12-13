@@ -35,7 +35,8 @@ report and produced false auth findings on the SPA fallback:
   disabled and a non-blocking evidence pass has its own cap under a job budget
   that covers both;
 * the fuzzed schema is filtered to the paths the shipped nginx config proxies,
-  so a non-proxied path (``/scim/v2``) can never produce an auth result;
+  so a non-proxied path (the SPA fallback, e.g. ``/dashboard``) can never
+  produce an auth result;
 * the blocking gate keeps ``not_a_server_error``, the real auth checks and
   ``response_schema_conformance`` hard (the ticket's "responses match declared
   schemas for authenticated requests");

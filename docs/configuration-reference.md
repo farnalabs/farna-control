@@ -763,10 +763,12 @@ An in-process asyncio task running in the web-process FastAPI lifespan that read
 
 The SCIM 2.0 provisioning surface is built into the codebase but switched OFF by
 default. While off, its router is not mounted: the `/scim/v2/...` routes do not
-exist and the paths are absent from `/openapi.json`. The shipped front door does
-not proxy `/scim` either, so the feature is not reachable in a normal
-deployment. It is planned for Beta; turning it on before then is an explicit
-opt-in for development and validation only.
+exist and the paths are absent from `/openapi.json`. Every shipped front door
+(this bundle's nginx, the Fly and Helm front doors, and the Caddy configuration)
+now routes `/scim/` to the backend, but the router stays unmounted until
+`FARNA_CONTROL_SCIM_ENABLED=true`, so the feature is still not offered in a
+normal deployment. It is planned for Beta; turning it on before then is an
+explicit opt-in for development and validation only.
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
