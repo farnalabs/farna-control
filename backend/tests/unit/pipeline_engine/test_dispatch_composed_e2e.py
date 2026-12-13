@@ -55,7 +55,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 
-import farna.core.pipeline_engine.node_runner as nr
+import farna.core.pipeline_engine.node_connector_seam as ncs
 from farna.connectors.base import ConnectorACL
 from farna.connectors.circleci import CircleCIConnector
 from farna.core.connector_hub import _TracedConnector
@@ -201,7 +201,7 @@ async def test_composed_dispatch_graph_fires_awaits_and_hands_off_downstream() -
         compiled = build_graph_from_json(graph, session_factory=None, org_id=uuid.uuid4())
         initial_state: dict[str, Any] = {"run_context": {"cancelled": False, "input": {}}, "artifacts": []}
         config = {"configurable": {"thread_id": str(uuid.uuid4())}}
-        with patch.object(nr, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001):
+        with patch.object(ncs, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001):
             result = await compiled.ainvoke(initial_state, config)
     finally:
         set_connector_hub(None)
