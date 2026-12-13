@@ -10,7 +10,8 @@ reproduce the digest. These tests pin the ratified constraints:
   binary would print its own reassurance;
 * a supplied digest comparison (``--expect-digest`` or ``--checksums``) is the
   only pass/fail path: exit ``0`` only on a match, ``5`` on a mismatch, an
-  unreadable checksum file, or a checksum file with no entry for this file;
+  unreadable checksum file, a checksum file with no entry for this file, or the
+  verifier's own file being unreadable (so no digest could be computed);
 * a bare ``--self-check`` compares nothing and exits ``6`` (never ``0``, and
   never ``1``, which means a tampered pack), so "facts printed" cannot be read as
   "verified";
@@ -18,9 +19,11 @@ reproduce the digest. These tests pin the ratified constraints:
 * ``--checksums`` compares the same digest against a supplied checksum file, and
   a UTF-8 BOM on that file does not defeat the comparison;
 * the printed ``file:`` path and by-hand commands are exact for a directory whose
-  name contains a non-ASCII character, because the output stream is reconfigured to
-  UTF-8; the child is forced onto a cp1252 stdout so the exact-path assertion can
-  only pass when the reconfigure works;
+  name contains a non-ASCII character, because the self-check writes the exact
+  UTF-8 bytes straight to the output stream's buffer, bypassing the console codec;
+  the child is forced onto a cp1252 stdout, so the exact-path assertion can only
+  pass when the buffer path is used (the text path raises on the unrepresentable
+  character and exits 7, never 6);
 * the printed by-hand commands single-quote the path, so a legal path containing
   shell metacharacters (``[x[``, ``$var``, an embedded single quote) is passed
   through literally and the printed Windows command reproduces the digest when run;
@@ -28,7 +31,8 @@ reproduce the digest. These tests pin the ratified constraints:
 * an unexpected error during the self-check (for example a broken output pipe on
   BOTH stdout and stderr) exits ``7`` - "could not complete" - never ``1``, and
   never the interpreter's ``120`` that a failed shutdown flush would produce; the
-  writer never substitutes a character when it cannot reconfigure a stream;
+  writer never substitutes a character on a stream whose own codec cannot represent
+  the text;
 * a checksum file larger than 4 MiB is refused with ``5`` rather than read into
   memory;
 * the existing pack invocation keeps working and the new surface is mutually
@@ -307,10 +311,12 @@ def test_checksums_without_an_entry_for_this_file_exits_five(tmp_path: Path) -> 
 
 def test_non_ascii_path_is_printed_exactly_when_captured_as_utf8(tmp_path: Path) -> None:
     # U+03BB (GREEK SMALL LETTER LAMDA) is not representable in cp1252. The child
-    # is forced onto a cp1252 stdout (PYTHONIOENCODING overrides UTF-8 mode), so
-    # the exact-path assertion can only pass when the self-check reconfigures
-    # stdout to UTF-8: without that reconfigure the write raises and the run exits
-    # 7, never 6. A plain UTF-8 runner would mask a missing reconfigure.
+    # is forced onto a cp1252 stdout (PYTHONIOENCODING overrides UTF-8 mode), so the
+    # exact-path assertion can only pass when the self-check writes the exact UTF-8
+    # bytes straight to the stream's buffer rather than through the cp1252 text
+    # codec: without the buffer path the write raises and the run exits 7, never 6.
+    # A plain UTF-8 runner would mask a missing buffer path, so the child's
+    # PYTHONIOENCODING is what makes this test discriminating.
     directory = tmp_path / "\u03bb-verifier"
     directory.mkdir()
     copied = directory / SCRIPT.name
@@ -549,17 +555,14 @@ def test_both_output_pipes_closed_exits_seven_not_120() -> None:
     assert completed.returncode != 120
 
 
-class _ReconfigureRefusingStream:
-    """A text stream that exposes ``reconfigure`` but refuses it, with a buffer."""
+class _BufferedStream:
+    """A text stream whose codec is lossy but which exposes an exact byte buffer."""
 
     def __init__(self) -> None:
         self.encoding = "cp1252"
         self.errors = "replace"
         self.buffer = self
         self.written_bytes: list[bytes] = []
-
-    def reconfigure(self, **_kwargs: object) -> None:
-        raise ValueError("cannot reconfigure")
 
     def write(self, data: bytes) -> int:
         # ``_write_out`` must reach this only through the exact-UTF-8 buffer path.
@@ -568,44 +571,58 @@ class _ReconfigureRefusingStream:
         return len(data)
 
 
-def test_write_out_uses_the_exact_utf8_buffer_when_reconfigure_fails() -> None:
-    # A stream whose ``reconfigure`` fails keeps its lossy codec. Writing text
-    # through it could silently substitute under errors="replace", so the writer
-    # must fall back to the exact-UTF-8 ``buffer`` path instead.
+def test_write_out_writes_exact_utf8_bytes_to_the_buffer() -> None:
+    # A stream whose own codec (cp1252, errors="replace") would silently substitute
+    # the non-ASCII character must be written through its ``buffer`` as the exact
+    # UTF-8 bytes, never through the lossy text codec.
     module = _load_script_module()
-    stream = _ReconfigureRefusingStream()
+    stream = _BufferedStream()
 
-    reconfigured = module._reconfigure_stream_for_self_check(stream)
-    assert reconfigured is False
-
-    module._write_out(stream, "path: \u03bb\n", reconfigured=reconfigured)
+    module._write_out(stream, "path: \u03bb\n")
 
     assert stream.written_bytes == ["path: \u03bb\n".encode()]
 
 
-class _RefusingNoBufferStream:
-    """A stream that refuses ``reconfigure`` and has no buffer to write bytes to."""
+class _NoBufferLossyStream:
+    """A text stream with no buffer and a codec that cannot represent the text."""
 
     encoding = "cp1252"
-
-    def reconfigure(self, **_kwargs: object) -> None:
-        raise ValueError("cannot reconfigure")
 
     def write(self, _text: str) -> int:
         raise AssertionError("must not write text through a substituting codec")
 
 
 def test_write_out_never_substitutes_when_there_is_no_buffer() -> None:
-    # With no reconfigure and no buffer, a character the stream's codec cannot
-    # represent must raise (so the boundary maps it to exit 7), never be written
-    # through a lossy handler.
+    # With no buffer, a character the stream's codec cannot represent must raise
+    # (so the boundary maps it to exit 7), never be written through a lossy handler.
     module = _load_script_module()
-    stream = _RefusingNoBufferStream()
-
-    assert module._reconfigure_stream_for_self_check(stream) is False
+    stream = _NoBufferLossyStream()
 
     with pytest.raises(UnicodeEncodeError):
-        module._write_out(stream, "\u03bb", reconfigured=False)
+        module._write_out(stream, "\u03bb")
+
+
+def test_unreadable_verifier_file_exits_five_not_seven(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # The verifier's own file being unreadable is a reachable exit-5 cause ("could
+    # not compute a digest"), distinct from a boundary failure (7) and from a
+    # tampered pack (1). The running-file lookup is pointed at a path that does not
+    # exist, so ``sha256_file`` raises ``FileNotFoundError`` and the self-check
+    # returns 5.
+    module = _load_script_module()
+    stdout = _RecordingStream()
+    stderr = _RecordingStream()
+    monkeypatch.setattr(module.sys, "stdout", stdout)
+    monkeypatch.setattr(module.sys, "stderr", stderr)
+    missing = tmp_path / "deleted-verifier.py"
+    monkeypatch.setattr(module, "running_file_path", lambda: missing)
+
+    code = module.main(["--self-check"])
+
+    assert code == 5
+    assert code != 7
+    assert code != 1
+    assert "could not read the verifier file" in stdout.text
+    assert "Traceback" not in stderr.text
 
 
 def test_oversized_checksum_file_is_refused_with_five(tmp_path: Path) -> None:

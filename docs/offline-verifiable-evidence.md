@@ -389,9 +389,10 @@ boundary is unchanged: it proves authorship, per-file integrity and
 re-derivation of the embedded chain against the signed summary; it does **not**
 prove that the chain shows no events were omitted, nor that the recorded facts
 are true. The self-check adds three codes of its own: `5` when a supplied
-comparison did not match (or its checksum input could not be used), `6` when
-it reported its facts and compared nothing, and `7` when it could not complete
-because an unexpected error stopped it finishing. A self-check run never exits
+comparison did not match, its checksum input could not be used, or the
+verifier's own file could not be read (so no digest could be computed), `6`
+when it reported its facts and compared nothing, and `7` when it could not
+complete because an unexpected error stopped it finishing. A self-check run never exits
 `1`, which means a tampered pack; see
 [Checking the verifier itself](#checking-the-verifier-itself---self-check) below.
 
@@ -440,8 +441,9 @@ integrity; the exit code is the answer, and exit `0` only when a supplied
 comparison matched. A bare `--self-check`, with no comparison, exits **6** — "facts
 reported, nothing compared" — so "facts printed" can never be read as "verified".
 Exit `5` means the comparison failed: a mismatch, a checksum file that could not
-be read, a checksum file larger than 4 MiB, or a checksum file with no entry for
-this file. Exit `7` means the self-check could not complete: an unexpected error
+be read, a checksum file larger than 4 MiB, a checksum file with no entry for
+this file, or the verifier's own file could not be read (so its digest could not
+be computed). Exit `7` means the self-check could not complete: an unexpected error
 (for example a broken output pipe) stopped it finishing. `5`, `6` and `7` are all
 distinct from the pack-verdict codes `0`–`4`, and a self-check run never exits `1`
 (the tampered-pack code), so none of them can be read as `VALID` or as a tampered
