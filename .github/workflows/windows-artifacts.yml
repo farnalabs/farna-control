@@ -113,9 +113,16 @@ jobs:
       # a source-pin mismatch and proves the produced binary answers PING before
       # it is staged, so a binary that does not run fails the build, not boot.
       - name: Set up MSYS2 for the Valkey source build
-        uses: msys2/setup-msys2@f84a36b4009b96413f91c01441130855db9392e5 # v2.9.0
+        # v2.9.0 restores a pacman package cache through a legacy @actions/cache
+        # client that the current cache service now rejects with HTTP 400
+        # ("Cache service responded with 400"), which aborts this whole step and
+        # fails the build. Pin the current release and disable the package cache:
+        # the source build does not rely on a cross-run cache, and a release build
+        # must never fail on a cache-service hiccup.
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         with:
           msystem: MSYS
+          cache: false
           install: >-
             git
             make
