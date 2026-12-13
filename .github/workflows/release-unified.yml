@@ -2997,10 +2997,16 @@ jobs:
              fi
              if [ "$RETRY_MERGED" != "true" ]; then
               git checkout -B "$BRANCH" "$RC_SHA"
+              # The duplication guard compares the generated section with the
+              # sections already published at the validated RC, so a wrong base
+              # that re-lists a shipped PR fails loudly here instead of
+              # publishing the duplicate.
+              RC_CHANGELOG="$(mktemp)"
+              git show "${RC_SHA}:CHANGELOG.md" > "$RC_CHANGELOG"
               EXPECTED_CHANGELOG="$(mktemp)"
               python3 scripts/generate_changelog.py \
                 --from "$PREV" --to "$RC_SHA" \
-                --version "$VERSION" --body-only > "$EXPECTED_CHANGELOG"
+                --version "$VERSION" --body-only --guard-against "$RC_CHANGELOG" > "$EXPECTED_CHANGELOG"
               RELEASE_NOTES="$(mktemp)"
               python3 scripts/generate_changelog.py \
                 --from "$PREV" --to "$RC_SHA" \
@@ -3081,10 +3087,15 @@ jobs:
             fi
             PR_CHANGELOG="$(mktemp)"
             git show "${PR_SHA}:CHANGELOG.md" > "$PR_CHANGELOG"
+            # Guard the expected section against the sections published at the
+            # validated RC: a reused PR that carries a duplicated section must
+            # be refused, not published.
+            RC_CHANGELOG="$(mktemp)"
+            git show "${RC_SHA}:CHANGELOG.md" > "$RC_CHANGELOG"
             EXPECTED_CHANGELOG="$(mktemp)"
             python3 scripts/generate_changelog.py \
               --from "$PREV" --to "$RC_SHA" \
-              --version "$VERSION" --body-only > "$EXPECTED_CHANGELOG"
+              --version "$VERSION" --body-only --guard-against "$RC_CHANGELOG" > "$EXPECTED_CHANGELOG"
             EXPECTED_SECTION="$(awk -v version="$VERSION" 'BEGIN { heading = "## [" version "] — " } index($0, heading) == 1 { found=1 } found && NR > 1 && index($0, "## [") == 1 && index($0, heading) != 1 { exit } found { print }' "$EXPECTED_CHANGELOG")"
             ACTUAL_SECTION="$(awk -v version="$VERSION" 'BEGIN { heading = "## [" version "] — " } index($0, heading) == 1 { found=1 } found && NR > 1 && index($0, "## [") == 1 && index($0, heading) != 1 { exit } found { print }' "$PR_CHANGELOG")"
             EXPECTED_SECTION="$(printf '%s\\n' "$EXPECTED_SECTION" | sed -E '1s/ — [0-9]{4}-[0-9]{2}-[0-9]{2}//')"
