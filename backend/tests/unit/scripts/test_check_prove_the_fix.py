@@ -736,16 +736,15 @@ def test_main_refuses_a_traversing_input_path(tmp_path: Path):
     assert code == 2
 
 
-# --- comment/docstring-only product diffs are not gated (FAR-3294) ----------
+# --- comment-only product diffs are not gated (FAR-3294) --------------------
 #
-# The gate must let a comment-only or docstring-only product change pass WITHOUT
-# a marker (no test can fail without such a change), while a real executable
-# change still requires the marker exactly as before. The three required tests
-# below drive the whole checker through a REAL scratch git repo (the base side is
-# read with ``git show <base>:<path>``, the head side from the working tree), the
-# same technique the coverage-gate tests use. Each test also asserts the new
-# ``product_has_executable_change`` verdict, so it fails against the unmodified
-# checker (whose ``evaluate`` takes no ``base_ref`` and has no such function).
+# The gate lets a COMMENT-only product change pass WITHOUT a marker (comments
+# never enter the AST, so no test can fail without such a change), while a real
+# executable change - including a docstring edit, which a test may assert on -
+# still requires the marker. The tests below drive the whole checker through a
+# REAL scratch git repo: the base side is read at the merge-base and the head side
+# from ``git show HEAD:<path>``, so every head change is COMMITTED. Each test also
+# asserts the ``product_has_executable_change`` verdict.
 
 _GIT = shutil.which("git") or "git"
 _GIT_TIMEOUT_SECS = 60
@@ -765,11 +764,27 @@ def compute(value):
     return value + 1
 '''
 _COMMENT_HEAD = '''\
-"""Module summary, reworded and longer than before."""
+"""Module summary."""
 
 
 def compute(value):
     # new note with different wording
+    return value + 1
+'''
+_DOCSTRING_BASE = '''\
+"""Old module docstring."""
+
+
+def compute(value):
+    # note
+    return value + 1
+'''
+_DOCSTRING_HEAD = '''\
+"""New module docstring that a test asserts on."""
+
+
+def compute(value):
+    # note
     return value + 1
 '''
 _EXECUTABLE_BASE = "def compute(value):\n    return value + 1\n"
@@ -837,14 +852,25 @@ def _commit_base(repo: Path, files: dict[str, str]) -> str:
     return _git(repo, "rev-parse", "HEAD").strip()
 
 
-def test_a_comment_and_docstring_only_product_diff_passes_and_names_the_reason(tmp_path: Path, capsys):
-    """A comment/docstring-only change passes and prints the explicit reason."""
+def _commit_change(repo: Path, files: dict[str, str]) -> str:
+    """Commit *files* as a new head commit in an existing repo; return its SHA."""
+    for rel, content in files.items():
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "head")
+    return _git(repo, "rev-parse", "HEAD").strip()
+
+
+def test_a_comment_only_product_diff_passes_and_names_the_reason(tmp_path: Path, capsys):
+    """A comment-only change passes and prints the explicit reason."""
     repo = tmp_path / "repo"
     repo.mkdir()
     base_ref = _commit_base(repo, {_COMMENT_PRODUCT: _COMMENT_BASE})
-    (repo / _COMMENT_PRODUCT).write_text(_COMMENT_HEAD, encoding="utf-8")
+    _commit_change(repo, {_COMMENT_PRODUCT: _COMMENT_HEAD})
 
-    code = _module.evaluate("Comment and docstring only.", [_COMMENT_PRODUCT], repo, base_ref=base_ref)
+    code = _module.evaluate("Comment only.", [_COMMENT_PRODUCT], repo, base_ref=base_ref)
 
     assert code == 0
     out = capsys.readouterr().out
@@ -853,12 +879,25 @@ def test_a_comment_and_docstring_only_product_diff_passes_and_names_the_reason(t
     assert _module.product_has_executable_change(repo, base_ref, [_COMMENT_PRODUCT]) is False
 
 
+def test_a_docstring_only_product_diff_still_requires_a_marker(tmp_path: Path):
+    """A docstring edit is executable - a test can assert on a docstring."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    base_ref = _commit_base(repo, {_COMMENT_PRODUCT: _DOCSTRING_BASE})
+    _commit_change(repo, {_COMMENT_PRODUCT: _DOCSTRING_HEAD})
+
+    code = _module.evaluate("No marker here.", [_COMMENT_PRODUCT], repo, base_ref=base_ref)
+
+    assert code == 1
+    assert _module.product_has_executable_change(repo, base_ref, [_COMMENT_PRODUCT]) is True
+
+
 def test_a_one_line_executable_change_still_requires_a_marker(tmp_path: Path):
     """A one-line executable edit must still fail with no marker (fail-closed)."""
     repo = tmp_path / "repo"
     repo.mkdir()
     base_ref = _commit_base(repo, {_EXECUTABLE_PRODUCT: _EXECUTABLE_BASE})
-    (repo / _EXECUTABLE_PRODUCT).write_text(_EXECUTABLE_HEAD, encoding="utf-8")
+    _commit_change(repo, {_EXECUTABLE_PRODUCT: _EXECUTABLE_HEAD})
 
     code = _module.evaluate("No marker here.", [_EXECUTABLE_PRODUCT], repo, base_ref=base_ref)
 
@@ -871,8 +910,7 @@ def test_a_mixed_comment_and_executable_diff_still_requires_a_marker(tmp_path: P
     repo = tmp_path / "repo"
     repo.mkdir()
     base_ref = _commit_base(repo, {_COMMENT_PRODUCT: _COMMENT_BASE, _EXECUTABLE_PRODUCT: _EXECUTABLE_BASE})
-    (repo / _COMMENT_PRODUCT).write_text(_COMMENT_HEAD, encoding="utf-8")
-    (repo / _EXECUTABLE_PRODUCT).write_text(_EXECUTABLE_HEAD, encoding="utf-8")
+    _commit_change(repo, {_COMMENT_PRODUCT: _COMMENT_HEAD, _EXECUTABLE_PRODUCT: _EXECUTABLE_HEAD})
     changed = [_COMMENT_PRODUCT, _EXECUTABLE_PRODUCT]
 
     code = _module.evaluate("No marker here.", changed, repo, base_ref=base_ref)
@@ -889,7 +927,7 @@ def test_an_html_comment_only_vue_change_is_not_executable(tmp_path: Path):
     repo = tmp_path / "repo"
     repo.mkdir()
     base_ref = _commit_base(repo, {_VUE_PRODUCT: _VUE_BASE})
-    (repo / _VUE_PRODUCT).write_text(_VUE_HEAD, encoding="utf-8")
+    _commit_change(repo, {_VUE_PRODUCT: _VUE_HEAD})
 
     code = _module.evaluate("HTML comment only.", [_VUE_PRODUCT], repo, base_ref=base_ref)
 
@@ -902,7 +940,7 @@ def test_an_unsupported_product_file_type_is_treated_as_executable(tmp_path: Pat
     repo = tmp_path / "repo"
     repo.mkdir()
     base_ref = _commit_base(repo, {_UNSUPPORTED_PRODUCT: _TS_BASE})
-    (repo / _UNSUPPORTED_PRODUCT).write_text(_TS_HEAD, encoding="utf-8")
+    _commit_change(repo, {_UNSUPPORTED_PRODUCT: _TS_HEAD})
 
     code = _module.evaluate("No marker here.", [_UNSUPPORTED_PRODUCT], repo, base_ref=base_ref)
 
@@ -915,10 +953,72 @@ def test_a_product_file_absent_from_the_base_is_treated_as_executable(tmp_path: 
     repo = tmp_path / "repo"
     repo.mkdir()
     base_ref = _commit_base(repo, {"README.md": "base\n"})
-    (repo / _ADDED_PRODUCT).parent.mkdir(parents=True, exist_ok=True)
-    (repo / _ADDED_PRODUCT).write_text(_EXECUTABLE_HEAD, encoding="utf-8")
+    _commit_change(repo, {_ADDED_PRODUCT: _EXECUTABLE_HEAD})
 
     assert _module.product_has_executable_change(repo, base_ref, [_ADDED_PRODUCT]) is True
+
+
+# --- the base is read at the merge-base, guarded, and from git, not the tree -
+
+
+def test_a_stale_base_reads_the_merge_base_not_the_base_branch_tip(tmp_path: Path):
+    """A comment-only PR on a stale branch is classified against the merge-base.
+
+    ``git diff <base>...HEAD`` compares HEAD against the merge-base. If the base
+    side were read at the base-branch TIP instead, a later executable change to
+    the same file on the base branch would be misread as this PR's diff.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _commit_base(repo, {_COMMENT_PRODUCT: _COMMENT_BASE})
+    _git(repo, "checkout", "-b", "feature")
+    _commit_change(repo, {_COMMENT_PRODUCT: _COMMENT_HEAD})
+    _git(repo, "checkout", "main")
+    (repo / _COMMENT_PRODUCT).write_text(_EXECUTABLE_HEAD, encoding="utf-8")
+    _git(repo, "commit", "-am", "executable change on main")
+    base_tip = _git(repo, "rev-parse", "HEAD").strip()
+    _git(repo, "checkout", "feature")
+
+    # Reading the tip would misclassify the diff; reading the merge-base does not.
+    assert _module.executable_change(_EXECUTABLE_HEAD, _COMMENT_HEAD, ".py") is True
+    assert _module.product_has_executable_change(repo, base_tip, [_COMMENT_PRODUCT]) is False
+
+
+def test_an_option_like_base_ref_fails_closed(tmp_path: Path):
+    """A ``--base-ref`` beginning with ``-`` is rejected before it reaches git."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _commit_base(repo, {_COMMENT_PRODUCT: _COMMENT_BASE})
+    _commit_change(repo, {_COMMENT_PRODUCT: _COMMENT_HEAD})
+
+    assert _module.product_has_executable_change(repo, "--all", [_COMMENT_PRODUCT]) is True
+
+
+def test_the_head_side_is_read_from_the_commit_not_the_working_tree(tmp_path: Path):
+    """The head side is ``git show HEAD`` - an uncommitted edit must not count."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    base_ref = _commit_base(repo, {_EXECUTABLE_PRODUCT: _EXECUTABLE_BASE})
+    # An UNCOMMITTED working-tree rewrite would look executable if it were read.
+    (repo / _EXECUTABLE_PRODUCT).write_text(_COMMENT_HEAD, encoding="utf-8")
+
+    assert _module.executable_change(_EXECUTABLE_BASE, _COMMENT_HEAD, ".py") is True
+    assert _module.product_has_executable_change(repo, base_ref, [_EXECUTABLE_PRODUCT]) is False
+
+
+def test_a_non_utf8_product_file_fails_closed(tmp_path: Path):
+    """A non-UTF-8 blob is unreadable, so the comparison fails closed."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    target = repo / _EXECUTABLE_PRODUCT
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"\xff\xfe\x00def compute():\n    return 1\n")
+    _git(repo, "init", "-b", "main")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "base")
+    base_ref = _git(repo, "rev-parse", "HEAD").strip()
+
+    assert _module.product_has_executable_change(repo, base_ref, [_EXECUTABLE_PRODUCT]) is True
 
 
 # --- the exemption is fail-closed when the base side cannot be read ---------
@@ -929,7 +1029,7 @@ def test_an_unreadable_base_fails_closed(tmp_path: Path, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()
     base_ref = _commit_base(repo, {_COMMENT_PRODUCT: _COMMENT_BASE})
-    (repo / _COMMENT_PRODUCT).write_text(_COMMENT_HEAD, encoding="utf-8")
+    _commit_change(repo, {_COMMENT_PRODUCT: _COMMENT_HEAD})
 
     def _boom(*_args, **_kwargs):
         raise OSError("git is not available")

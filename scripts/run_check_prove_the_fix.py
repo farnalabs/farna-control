@@ -21,17 +21,22 @@ checkable: the test must exist, must be touched by the same PR, and (by review
 convention) must fail without the change. ``docs/product-map/README.md``
 documents the convention.
 
-A comment-only or docstring-only edit to product source is the one case no test
-can prove: nothing a test asserts can fail without it, so naming a test would be
-a false claim. Rather than demand one, the gate compares each changed product
-file's executable structure at the diff's base and head - the AST with docstrings
-stripped for Python, comment-stripped text for the file types where that strip is
+A COMMENT-only edit to product source is the one case no test can prove: comments
+never enter the AST, so nothing a test asserts can fail without them, and naming a
+test would be a false claim. A docstring edit is NOT exempt - a docstring is an
+AST node, so a test can assert on it (for example a pinned security note), and
+removing one can change test-observable behaviour. Rather than demand a test for a
+comment-only diff, the gate compares each changed product file's executable
+structure at the diff's base and head - the AST for Python (comments ignored,
+docstrings compared), comment-stripped text for the file types where that strip is
 safe (HTML/CSS comments), and fail-closed for anything it cannot fingerprint. When
 nothing executable changed the gate passes with an explicit
 ``no executable change ... not gated`` message; any genuine executable change
-keeps the marker requirement exactly as before. The base side is read with ``git
-show $BASE_SHA:<path>`` from the checkout (the workflow already exports
-``BASE_SHA`` and fetches full history); ``--base-ref`` overrides it.
+keeps the marker requirement exactly as before. The base side is read at the
+diff's MERGE-BASE (``git merge-base <base_ref> HEAD``) - the same commit
+``git diff <base_ref>...HEAD`` compares against - through the shared ratchet
+reader, which rejects an option-like ref before it reaches git; ``--base-ref``
+overrides the workflow's ``BASE_SHA``.
 
 Fenced code blocks and HTML comments are stripped before the ``Proves:`` lines
 are read, so *documenting* the convention inside a PR body (the README example is
@@ -73,7 +78,10 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Iterator
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
+from types import ModuleType
 
 #: A change to these trees changes product behaviour and needs a proving test.
 PRODUCT_PREFIXES = (
@@ -222,7 +230,7 @@ def _normalised(changed_files: list[str]) -> list[str]:
     return [path.replace("\\", "/") for path in changed_files]
 
 
-#: Upper bound on a single ``git show`` call, so a wedged git cannot hang CI.
+#: Upper bound on the ``git merge-base`` call, so a wedged git cannot hang CI.
 _GIT_TIMEOUT_SECONDS = 60
 
 #: File types whose comment form can be stripped SAFELY before the two sides are
@@ -235,30 +243,18 @@ _HTML_COMMENT_ONLY_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _CSS_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 
 
-def _strip_python_docstrings(tree: ast.AST) -> None:
-    """Remove the leading docstring from every module/class/function body in *tree*.
-
-    A docstring is a bare string-literal expression as the FIRST statement of a
-    body. Comments never enter the AST at all, so removing docstrings leaves a
-    structural fingerprint that is IDENTICAL for a comment-only and a
-    docstring-only edit, and DIFFERENT for any change to an executable statement.
-    """
-    for node in ast.walk(tree):
-        body = getattr(node, "body", None)
-        if not isinstance(body, list) or not body:
-            continue
-        first = body[0]
-        if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
-            del body[0]
-
-
 def _python_signature(source: str) -> str | None:
-    """The docstring-stripped AST dump of *source*, or ``None`` if it will not parse."""
+    """The AST dump of *source*, or ``None`` if it will not parse.
+
+    Comments never enter the AST, so a comment-only edit leaves the dump
+    unchanged. A docstring IS an AST node, so a docstring edit changes the dump
+    and stays an executable change - a test may assert on a docstring (for
+    example a pinned security note), so it cannot be exempted.
+    """
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
         return None
-    _strip_python_docstrings(tree)
     return ast.dump(tree, include_attributes=False)
 
 
@@ -266,8 +262,9 @@ def _signature(source: str, suffix: str) -> str | None:
     """A structural fingerprint of one side of a product file, or ``None``.
 
     ``None`` means this file type has no comment form we can strip safely, so the
-    caller treats the file as executable (fail closed). Python compares the AST;
-    HTML/CSS compare the text with their own comment form removed.
+    caller treats the file as executable (fail closed). Python compares the full
+    AST (comments ignored, docstrings compared); HTML/CSS compare the text with
+    their own comment form removed.
     """
     if suffix == ".py":
         return _python_signature(source)
@@ -281,11 +278,12 @@ def _signature(source: str, suffix: str) -> str | None:
 def executable_change(base_source: str, head_source: str, suffix: str) -> bool:
     """True when the two sides differ in executable structure (fail closed).
 
-    Comment-only and docstring-only edits are the ONLY case that returns ``False``:
-    when either side cannot be fingerprinted (unparseable Python, an unsupported
-    file type) the file counts as an executable change so the marker is still
-    required. This is a fact about the diff, not a label exemption - there is no
-    path or label an author can set to skip the marker for a real code change.
+    A comment-only edit is the ONLY case that returns ``False``: when either side
+    cannot be fingerprinted (unparseable Python, an unsupported file type) the file
+    counts as an executable change so the marker is still required. A docstring
+    edit changes the AST and so stays executable. This is a fact about the diff,
+    not a label exemption - there is no path or label an author can set to skip the
+    marker for a real code change.
     """
     base_signature = _signature(base_source, suffix)
     head_signature = _signature(head_source, suffix)
@@ -301,39 +299,87 @@ def _is_safe_repo_relative(rel: str) -> bool:
     return ".." not in Path(rel).parts
 
 
-def _read_base_source(repo_root: Path, base_ref: str, rel: str) -> str | None:
-    """The file's content at *base_ref* (``git show``), or ``None`` when unavailable."""
+def _load_shared_reader() -> ModuleType:
+    """Load the sibling ratchet guard once, by file path.
+
+    ``read_baseline_at_rev`` already implements the guarded ``git show`` reader -
+    it rejects an option-like revision or path before either reaches git's argv -
+    so reuse it rather than re-implement it here. Loaded by path (not by a bare
+    ``import``) because this module runs both as a script and through a bare-name
+    ``SourceFileLoader`` in the unit and architecture tests, and neither context
+    guarantees ``scripts/`` is on ``sys.path``.
+    """
+    name = "run_check_ratchet_baseline"
+    cached = sys.modules.get(name)
+    if cached is not None:
+        return cached
+    loader = SourceFileLoader(name, str(Path(__file__).resolve().parent / "run_check_ratchet_baseline.py"))
+    module = module_from_spec(spec_from_loader(name, loader))
+    sys.modules[name] = module
+    try:
+        loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
+    return module
+
+
+_RATCHET = _load_shared_reader()
+
+
+def _read_source_at(repo_root: Path, rev: str, rel: str) -> str | None:
+    """The content of *rel* at *rev*, or ``None`` when it cannot be read.
+
+    Delegates to the shared ratchet reader, so an option-like *rev* or *rel* is
+    rejected before it reaches git. ``None`` means the file is absent at *rev*, or
+    the read failed (a non-UTF-8 blob raises ``UnicodeDecodeError``, a
+    ``ValueError``); every caller treats ``None`` as fail-closed.
+    """
+    try:
+        return _RATCHET.read_baseline_at_rev(repo_root, rev, rel)
+    except (_RATCHET.RatchetError, ValueError):
+        return None
+
+
+def _resolve_merge_base(repo_root: Path, base_ref: str) -> str | None:
+    """The commit where *base_ref* and HEAD diverged (the ``...`` diff's base).
+
+    The changed-file list is produced by ``git diff <base_ref>...HEAD``, which
+    compares HEAD against the MERGE-BASE, not the base branch tip. Reading the base
+    side at the tip (as an earlier version did) compares against code the PR never
+    touched whenever the base branch moved on after the fork, so a comment-only
+    diff on a stale branch is misread as executable and the exemption never fires.
+    Returns ``None`` (fail closed) when the merge-base cannot be resolved, or when
+    *base_ref* is option-like.
+    """
+    try:
+        rev = _RATCHET._validated_git_arg(base_ref, "base ref")
+    except _RATCHET.RatchetError:
+        return None
     try:
         completed = subprocess.run(
-            ["git", "-C", str(repo_root), "show", f"{base_ref}:{rel}"],
+            ["git", "-C", str(repo_root), "merge-base", rev, "HEAD"],
             capture_output=True,
             text=True,
             timeout=_GIT_TIMEOUT_SECONDS,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, ValueError):
         return None
     if completed.returncode != 0:
         return None
-    return completed.stdout
+    sha = completed.stdout.strip()
+    return sha or None
 
 
-def _read_head_source(repo_root: Path, rel: str) -> str | None:
-    """The working-tree content of *rel* (the diff's head side), or ``None``."""
-    try:
-        return (repo_root / rel).read_text(encoding="utf-8")
-    except OSError:
-        return None
-
-
-def _file_has_executable_change(repo_root: Path, base_ref: str, rel: str) -> bool:
+def _file_has_executable_change(repo_root: Path, merge_base: str, rel: str) -> bool:
     """Whether one product file changed executably; anything unknown is ``True``."""
     if not _is_safe_repo_relative(rel):
         return True
-    base_source = _read_base_source(repo_root, base_ref, rel)
+    base_source = _read_source_at(repo_root, merge_base, rel)
     if base_source is None:
         return True
-    head_source = _read_head_source(repo_root, rel)
+    head_source = _read_source_at(repo_root, "HEAD", rel)
     if head_source is None:
         return True
     return executable_change(base_source, head_source, Path(rel).suffix.lower())
@@ -342,15 +388,18 @@ def _file_has_executable_change(repo_root: Path, base_ref: str, rel: str) -> boo
 def product_has_executable_change(repo_root: Path, base_ref: str | None, product_files: list[str]) -> bool:
     """Whether ANY changed product file changed executable structure.
 
-    ``False`` means every product file is provably a comment/docstring-only edit,
-    so no test could fail without the change. ``True`` - including when *base_ref*
-    is absent, so the two sides cannot be compared - means the marker is required:
-    the exemption is fail-closed by construction and can never swallow a real
-    change.
+    ``False`` means every product file is provably a comment-only edit, so no test
+    could fail without the change. ``True`` - including when *base_ref* is absent
+    or the merge-base cannot be resolved, so the two sides cannot be compared -
+    means the marker is required: the exemption is fail-closed by construction and
+    can never swallow a real change.
     """
     if base_ref is None:
         return True
-    return any(_file_has_executable_change(repo_root, base_ref, rel) for rel in product_files)
+    merge_base = _resolve_merge_base(repo_root, base_ref)
+    if merge_base is None:
+        return True
+    return any(_file_has_executable_change(repo_root, merge_base, rel) for rel in product_files)
 
 
 def marker_refs(pr_body: str) -> tuple[list[str], list[str]]:
@@ -919,10 +968,11 @@ def verify_ref(ref: str, repo_root: Path, changed_files: list[str]) -> str | Non
 def evaluate(pr_body: str, changed_files: list[str], repo_root: Path, base_ref: str | None = None) -> int:
     """Apply the rule; returns the process exit code.
 
-    ``base_ref`` is the diff's base commit; the comment/docstring-only exemption
-    compares each changed product file against it. When it is ``None`` the two
-    sides cannot be compared, so the exemption never applies (fail closed) and the
-    marker is required exactly as before.
+    ``base_ref`` is the diff's base ref; the comment-only exemption compares each
+    changed product file against the merge-base of *base_ref* and HEAD. When it is
+    ``None`` (or the merge-base cannot be resolved) the two sides cannot be
+    compared, so the exemption never applies (fail closed) and the marker is
+    required exactly as before.
     """
     touched = product_changes(changed_files)
     if not touched:
@@ -938,7 +988,7 @@ def evaluate(pr_body: str, changed_files: list[str], repo_root: Path, base_ref: 
         return 1
     if not refs:
         if not product_has_executable_change(repo_root, base_ref, touched):
-            print("prove-the-fix: no executable change in product source (comment and docstring only) - not gated")
+            print("prove-the-fix: no executable change in product source (comment-only) - not gated")
             return 0
         print(
             "prove-the-fix: FAILED - this PR changes product source but its body carries no proving test.\n"
