@@ -306,7 +306,7 @@ const { loading, error: pageError, load: retry } = useDataFetch(
     rawNodes.value = editor?.nodes ?? []
     rawEdges.value = editor?.edges ?? []
     flowNodes.value = (rawNodes.value as CompositeBackendNode[]).map(convertBackendNode)
-    flowEdges.value = (rawEdges.value as CompositeBackendEdge[]).map(convertBackendEdge)
+    flowEdges.value = (rawEdges.value as CompositeBackendEdge[]).map((edge, i) => convertBackendEdge(edge, i))
 
     // useDataFetch's queryFn returns `result.data`; vue-query rejects an
     // undefined query result ("data is undefined"), so always resolve with a
