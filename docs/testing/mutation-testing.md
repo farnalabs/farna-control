@@ -90,8 +90,11 @@ Two more outcomes are not passes either, and the JSON report says so in its
 `disposition` field:
 
 - `nothing-in-surface` - nothing changed inside `only_mutate`. The check is
-  **not applicable**, not green: the job still exits 0 (there is no defect to
-  report) but emits a `::notice` and a log line saying it measured nothing.
+  **not applicable**, not green: the script exits `4` (`EXIT_NOT_APPLICABLE`)
+  and emits a `::warning` plus a log line saying it measured nothing. The CI
+  workflow maps that exit code to a green job (the merge queue requires a
+  `success` conclusion), but the warning and the step summary lead with
+  **NOT APPLICABLE**, so the green tick is never a pass.
 - `inconclusive` - an in-surface change resolved to no mutatable function (for
   example only module-level lines, or only a nested-class method), or a
   registered equivalent is stale (its mutant is no longer generated, or no
@@ -312,15 +315,18 @@ uv run --no-build --no-sync mutmut show <mutant-name>
 
 mutmut 3 refuses to run on native Windows; use WSL or the Linux CI runner. Exit
 codes: `0` clean, `1` new survivor / inconclusive changed function / regression /
-fail-closed error, `2` budget exhausted (inconclusive), `3` configuration error.
+fail-closed error, `2` budget exhausted (inconclusive), `3` configuration error,
+`4` NOT APPLICABLE (nothing changed inside `only_mutate`, so no mutant was
+measured - the CI workflow keeps the job green but surfaces a `::warning`).
 
 The JSON report (`--json-out`) carries `disposition` (`measured`,
 `nothing-in-surface`, `inconclusive` or `failed`), `blocking` (what the repository
 variable made the run), the per-function verdicts, `inconclusive` reasons,
 `equivalent_survivors_exempted` (the surviving mutants exempted via the reviewed
 register), `stale_equivalents` (registered equivalents that are no longer needed
-and must be removed), `unmutatable_functions` and `unmutatable_lines`. A `0` with
-`"disposition": "nothing-in-surface"` means the check measured nothing.
+and must be removed), `unmutatable_functions` and `unmutatable_lines`. A `4` with
+`"disposition": "nothing-in-surface"` means the check measured nothing (exit
+`4` is `EXIT_NOT_APPLICABLE`).
 
 ## 7. Explicit non-goals
 

@@ -159,20 +159,12 @@ import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import FeatureGate from '../components/FeatureGate.vue'
 import Button from '../components/ui/Button.vue'
+import type { components } from '../lib/api/schema'
 
-interface PluginItem {
-  PLUGIN_ID: string
-  display_name: string
-  description: string
-  version: string
-  capabilities: string[]
-  health_ok: boolean
-  health_detail: string
-  health_checked_at: string | null
-}
+type PluginItem = components['schemas']['PluginResponse']
 
 const { data: pluginsData, loading, error, load: loadPlugins } = useDataFetch(
-  () => (api as any).GET('/api/v1/plugins') as Promise<{ data?: PluginItem[]; error?: { detail?: string } }>,
+  () => api.GET('/api/v1/plugins'),
   { initialValue: [] as PluginItem[] }
 )
 

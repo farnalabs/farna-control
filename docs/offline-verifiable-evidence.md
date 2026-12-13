@@ -159,6 +159,82 @@ Because truncation can now drop interior events while keeping an older pinned
 decision, a run-scoped chain's `gaps` count can reflect exporter truncation as
 well as genuinely interleaved events: dropping events that sat between two
 retained ones leaves a predecessor discontinuity the chain walk records as a gap.
+A third cause is redaction: a redacted event's re-derived hash no longer matches
+its successor's recorded predecessor hash, so the run-scoped walk records a
+re-anchor gap. The verifier re-derives the chain over the same redacted bytes, so
+it computes the same gap and the pack still verifies — the inflated `gaps` value
+is expected for a redacted pack and is not a sign of tampering.
+
+## Redacted packs
+
+A run's pack is complete by default. An operator who wants to hand a pack to a
+wider audience — rather than to an auditor cleared for the raw model output —
+can request a REDACTED pack with the explicit opt-in query parameter:
+
+    GET /api/v1/admin/audit/evidence-pack?run_id=<run>&redact=true
+
+`redact=false` (the default) is the complete pack, unchanged. Redaction happens
+BEFORE signing, and the audit chain is re-derived over the REDACTED events — the
+builder and the offline verifier both run the same `recompute_chain` over the
+same redacted bytes, so a redacted pack still verifies `VALID`.
+
+### What is redacted
+
+- **Event payloads only.** Inside each audit event's `payload_json`, at any
+  depth, the keys covered by the two evidence-redaction classes are replaced
+  with the `[REDACTED]` sentinel (`sensitive_output`: `raw_output`, `prompt`,
+  `tool_args`, `reasoning`, …; `internal_metadata`: `config`, `node_id`,
+  `snapshot_id`, … — see `farna.core.evidence_redaction`). The `hitl.gate_decided`
+  payload's `actor_display_name` (a personal name) and the run record's
+  `error_detail` and nested `run_classification.delivered_pr_urls` are not in a
+  class and are named explicitly, so they are redacted too.
+- **The exporter identity.** The manifest's `exporter_identity` (an operator
+  identity string) is replaced with the same sentinel. Authorship is still
+  proven by the Ed25519 signature, not by this display string.
+
+### What is never redacted
+
+The top-level event fields are structural and feed the chain hash, so they stay
+verbatim: the event `id`, `created_at`, `previous_hash`, `event_type`,
+`actor_user_id` (a stable UUID the chain needs), `resource_type`, `resource_id`
+and `request_id`. Without these the chain could not be re-derived, so they are
+never rewritten. Run outcome fields such as status, timestamps and cost are also
+kept.
+
+### The `redaction` descriptor
+
+A redacted pack's signed manifest carries a `redaction` object:
+
+    {
+      "applied": true,
+      "rule_set": ["internal_metadata", "sensitive_output"],
+      "redacted_fields": ["actor_display_name", "config", "delivered_pr_urls",
+                           "error_detail", "raw_output", ...],
+      "redacted_event_count": 3,
+      "chain_recomputed_over_redacted": true
+    }
+
+The offline verifier reads it onto `OfflineVerificationResult.redaction`, and
+`farna-control evidence verify` prints one `redaction:` line (human output) and
+includes the object in `--json` output. Its presence does not change the
+verification outcome.
+
+### The honest boundary
+
+A redacted pack proves **authorship** (the Ed25519 signature), **per-file
+integrity** (the signed SHA-256 + size of every file), and the **integrity and
+consistency of the REDACTED event set** (the chain re-derived over those exact
+bytes). It does **not** prove linkage to the unredacted source chain — the
+chain is recomputed over the redacted events, so a redacted pack cannot be tied
+back to the original chain hashes without storing the secrets (which would
+defeat the point) or changing the global audit hash format (out of scope). It
+does **not** prove completeness either. Two things still hold: the values at the
+redacted keys do not appear in the pack, including the base64 files (redaction is
+key-name based, so an identical string stored under a non-vocabulary key is not
+covered), and tampering
+with a redacted pack — a mutated event, a changed file, a swapped key — still
+fails verification, because the signed per-file digests and the signature cover
+the redacted bytes.
 
 ## Publishing the verification key
 
@@ -181,13 +257,73 @@ Verification always uses the **caller-supplied, pre-published key**, never the
 one embedded in the artifact. If a pack's embedded key differs from the supplied
 key, verification fails - so a pack cannot be silently re-keyed.
 
+## Three routes to a pack
+
+There are three ways to obtain the same single-run pack, all keeping the same
+`audit.manage` gate (an org admin) and all on the Community tier. **None of them
+applies evidence redaction:** the pack is produced from the run's recorded
+events as-is. This is separate from the evidence dashboard's server-side
+field-redaction boundary.
+
+### From the run detail page (UI)
+
+On a run's detail page an admin sees two controls:
+
+- **Export evidence pack** downloads `pack.json` - the signed manifest, the
+  Ed25519 signature, the publishing public key and the bundled file bytes, the
+  same body the API returns.
+- **Download verification key** downloads `verification-key.pem` - the PEM
+  public key on its own, ready to pass to `farna-control evidence verify`.
+
+A failure never blanks the page: a missing signing key shows its own message
+(the export answers 503, the key download 404), and a run outside the
+organisation shows a run-not-found message (404).
+
+### From MCP
+
+The farna-control MCP server exposes the same two operations:
+
+- `export_evidence_pack(run_id)` returns the pack object (mirrors
+  `GET /api/v1/admin/audit/evidence-pack`). Write the returned JSON to
+  `pack.json`.
+- `get_verification_key()` returns `{algorithm, public_key_pem, key_id}`
+  (mirrors `GET /api/v1/admin/audit/verification-key`). Write
+  `public_key_pem` to `verification-key.pem`.
+
+Both require `audit.manage`. They are the run-level export only; the multi-run
+estate tools stay behind the `audit_evidence` entitlement.
+
+### From the API
+
+The curl route in [Step 1](#step-1---export-one-runs-pack-network-available)
+below fetches the same pack, and [Step 2](#step-2---publish-the-verification-key-network-available)
+fetches the same key.
+
 ## Verifying a pack offline
 
-Given the pack and the public key, verification needs nothing else:
+Given the pack and the public key, verification needs nothing else. The CLI is
+the `farna-control` distribution on PyPI, which requires **Python 3.12 to 3.14**
+(the distribution declares `>=3.12,<3.15`; pip on an older or newer Python
+reports `No matching distribution found`). Install a pinned release that ships
+`evidence` (0.4.9 as of 2026-12-12) and verify:
 
 ```
+pip install 'farna-control==0.4.9'
 farna-control evidence verify <pack.json> --public-key <verification-key.pem>
 ```
+
+To verify without installing into the current environment, run the same command
+under `uv`, pinning the version:
+
+```
+uv tool run --python 3.12 --from farna-control==0.4.9 farna-control evidence verify <pack.json> --public-key <verification-key.pem>
+```
+
+The full CLI install pulls the platform's whole dependency set (about 189
+packages). When that is unnecessary, the
+[single-file verifier](#verifying-a-pack-with-a-single-file-python--cryptography-only)
+in the next section needs only Python and `cryptography`. Confirm the installed
+release ships the command (`farna-control evidence verify --help`).
 
 The exit code follows the verification outcome: `0` verified, `1` tampered (a
 value contradicts the signed pack), `2` unchecked (verification could not be
@@ -195,6 +331,11 @@ completed on this input), `3` unsigned (the pack carries no signature), and `4`
 not verified (integrity is intact, but the pack's signed audit chain does not
 declare the evidence verified). Click also exits `2` for a usage error, which is
 raised before verification runs, so read stderr to tell the two apart.
+
+The `0`-`4` mapping above is implemented by the current source (0.4.10 and
+later). The published 0.4.9 predates the finer mapping and exits `0`/`1` for a
+non-verified pack; confirm the installed release with
+`farna-control evidence verify --help`.
 
 The output names the outcome. After the `VALID`/`INVALID` first line, an
 `outcome:` line states the result in plain words with a one-line reason, for
@@ -218,6 +359,68 @@ capture below shows a tampered record rejected with
 
 The same check is available programmatically via `verify_evidence_pack`, which
 returns an `OfflineVerificationResult` broken out by check.
+
+## Verifying a pack with a single file (Python + cryptography only)
+
+When installing the full CLI is unnecessary, verification is also available as
+one self-contained file, `scripts/verify_evidence_pack.py`, which requires only
+**Python 3.12 or newer** (no upper bound) and the `cryptography` package. It does
+not import any Farna Control module; it needs only the standard library and
+`cryptography`, so it runs anywhere those two are present.
+
+Download it (it tracks `main` until the signed release asset lands, tracked as
+FAR-3216):
+
+```bash
+curl -fsSL -o verify_evidence_pack.py https://raw.githubusercontent.com/farnalabs/farna-control/main/scripts/verify_evidence_pack.py
+```
+
+The command shape matches the CLI command:
+
+```bash
+python verify_evidence_pack.py pack.json --public-key verification-key.pem
+```
+
+It makes the same checks and uses the same `VALID`/`INVALID` output and the same
+exit codes as `farna-control evidence verify`: `0` verified, `1` tampered, `2`
+unchecked (also an argument-usage error), `3` unsigned, and `4` outcome not
+verified. `--json` emits the same per-check breakdown as the CLI. The honest
+boundary is unchanged: it proves authorship, per-file integrity and
+re-derivation of the embedded chain against the signed summary; it does **not**
+prove that the chain shows no events were omitted, nor that the recorded facts
+are true.
+
+### Captured transcript (2026-12-12)
+
+This is the captured transcript from a real run on a Linux host. The pack was
+built with the platform's `build_evidence_pack` and a fresh Ed25519 keypair; the
+tampered copy had one bundle file's bytes changed after signing.
+
+```
+$ python verify_evidence_pack.py pack.json --public-key verification-key.pem
+VALID
+  outcome:     verified - the pack is intact and its evidence is verified
+  authorship:  ok
+  files:       ok
+  audit chain: ok
+  manifest:    ok
+
+$ python verify_evidence_pack.py tampered-pack.json --public-key verification-key.pem
+INVALID
+  outcome:     tampered - a value contradicts the signed manifest
+  authorship:  ok
+  files:       FAILED
+  audit chain: FAILED
+  manifest:    ok
+  error: file 'audit-events.ndjson' digest does not match the signed manifest
+  error: re-derived audit chain disagrees with the signed manifest on: head_hash, valid, first_gap_index, first_tampered_id
+```
+
+Authorship still verified (the manifest was untouched), but the events file's
+SHA-256 no longer matched the signed file list, the re-derived chain disagreed
+with the signed summary, and the verifier exited `1`.
+
+Verification of the two implementations is itself tested. `backend/tests/fixtures/evidence_packs/` holds frozen packs produced by a shipped exporter with an ephemeral keypair: a verified pack, a tampered pack, and a pack whose signed chain does not declare the evidence verified. A golden test runs both the platform verifier and this standalone script against each one and asserts the recorded verdict and exit code. This is what pins backwards compatibility. The parity guard alone cannot catch a format change that breaks an older pack, because the exporter and both verifiers move together, and these fixtures do not.
 
 ## Proving it offline
 
@@ -324,8 +527,11 @@ CLI's own result formatter.
 - On the air-gapped host: Linux, bash, coreutils (for `sha256sum`), and one
   working isolation mechanism (see [the air-gap mechanism](#the-air-gap-mechanism)).
 - The `farna-control` CLI installed on the air-gapped host; the native bundle
-  provides one. Do **not** use `uv run` here: uv may resolve packages over the
-  network, which would make the offline claim meaningless.
+  provides one. The distribution requires **Python 3.12 to 3.14** (it declares
+  `>=3.12,<3.15`); install a pinned release while you still have network access
+  (`pip install 'farna-control==0.4.9'`). Do **not** use `uv run` here: uv may
+  resolve packages over the network, which would make the offline claim
+  meaningless.
 
 ### Step 1 - export one run's pack (network available)
 

@@ -11,6 +11,8 @@ export const RUN_SURFACE_PERMISSION_ROLES = {
   'run.trigger': 'runner',
   // POST /api/v1/runs/{run_id}/cancel
   'run.cancel': 'runner',
+  // GET /api/v1/admin/audit/evidence-pack and .../verification-key
+  'audit.manage': 'admin',
   // POST /api/v1/runs/{run_id}/nodes/{node_id}/prompt/reveal
   'run.output': 'runner',
   // POST /api/v1/runs/{run_id}/hitl/{review_id}/claim
@@ -44,5 +46,8 @@ export function useRunSurfacePermissions() {
     canClaimReview: allows('hitl.claim'),
     canApproveReview: allows('hitl.approve'),
     canRejectReview: allows('hitl.reject'),
+    // FAR-3213: exporting a run's signed evidence pack and its verification key
+    // is admin-only (`audit.manage`), on the Community tier.
+    canExportEvidencePack: allows('audit.manage'),
   }
 }

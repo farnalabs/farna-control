@@ -583,19 +583,19 @@ const { data: configData, loading: configLoading, load: loadConfig } = useDataFe
 
 watch(() => configData.value, (cfg) => {
   if (!cfg) return
-  const c = cfg as any
-  const acl = c.access_list || {}
+  const c = cfg
+  const acl = c.access_list ?? {}
   // Clone on hydration: query data from vue-query is deep-readonly, so
   // assigning its arrays/objects by reference into reactive state makes
   // later in-place mutations (toggles, v-model) silently fail (FAR-630).
-  accessList.userIds = [...(acl.user_ids || [])]
-  accessList.teamIds = [...(acl.team_ids || [])]
-  accessList.selectedRoles = [...(acl.org_roles || ['admin'])]
+  accessList.userIds = [...(acl.user_ids ?? [])]
+  accessList.teamIds = [...(acl.team_ids ?? [])]
+  accessList.selectedRoles = [...(acl.org_roles ?? ['admin'])]
   modelConfig.defaultProvider = c.default_provider || 'anthropic'
   modelConfig.defaultModel = c.default_model || ''
   modelConfig.contextWindow = c.default_context_window ?? 200000
-  modelConfig.allowedProviders = [...(c.allowed_providers || ['anthropic'])]
-  modelConfig.allowedModels = (c.allowed_models || []).join(', ')
+  modelConfig.allowedProviders = [...(c.allowed_providers ?? ['anthropic'])]
+  modelConfig.allowedModels = (c.allowed_models ?? []).join(', ')
   systemPrompt.value = c.system_prompt || ''
   guidance.value = c.additional_guidance || ''
 })
@@ -858,7 +858,7 @@ async function toggleSkillActive(skill: SkillItem) {
 function initSkillModes() {
   const modes: Record<string, string> = {}
   for (const skill of skills.value) {
-    modes[skill.id] = (skill as any).source_mode || 'tool'
+    modes[skill.id] = (skill as { source_mode?: string }).source_mode || 'tool'
   }
   skillModes.value = modes
 }

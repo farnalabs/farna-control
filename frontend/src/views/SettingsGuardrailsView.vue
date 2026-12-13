@@ -519,7 +519,7 @@ async function saveGuardrail() {
         name: form.value.name,
         eval_type: 'guardrail',
         config_json: configJson,
-      } as any,
+      },
     })
     if (err) {
       formError.value = t('views.SettingsGuardrailsView.save_failed', { detail: formatApiError(err) })

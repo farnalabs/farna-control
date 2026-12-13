@@ -157,6 +157,11 @@
       "workflow": "coexistence-rehearsal.yml",
       "expected_max_silence_minutes": 11520,
       "note": "Weekly coexistence rehearsal of the previous and current release on one database (Monday 05:17). Also runs on workflow_dispatch. Eight days so one skipped Monday is not an alert."
+    },
+    {
+      "workflow": "bombadil-nightly.yml",
+      "expected_max_silence_minutes": 2940,
+      "note": "FAR-3256 trial: nightly property-based UI fuzz of the read-only demo (04:30 UTC). Two intervals of 1440 min plus an hour of slack."
     }
   ]
 }

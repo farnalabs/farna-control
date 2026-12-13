@@ -229,7 +229,7 @@ const { loading, error, data: providers, load: loadProviders } = useDataFetch<Ss
   async () => {
     const resp = await api.GET('/api/v1/admin/sso/providers')
     if (resp.error) return { data: [], error: resp.error }
-    return { data: Array.isArray(resp.data) ? resp.data : (resp.data as any)?.items ?? [] }
+    return { data: Array.isArray(resp.data) ? resp.data : [] }
   },
   { initialValue: [] as SsoProviderResponse[] }
 )

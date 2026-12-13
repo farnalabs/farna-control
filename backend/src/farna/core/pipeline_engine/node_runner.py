@@ -53,17 +53,13 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
-from dataclasses import asdict as _dc_asdict
 from dataclasses import dataclass, field
-from dataclasses import is_dataclass as _dc_is_dataclass
 from dataclasses import replace as _dc_replace
 from datetime import UTC, datetime
-from enum import StrEnum
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn, cast, get_args
 
-import httpx
 import jinja2
 from jinja2.sandbox import SandboxedEnvironment
 from jmespath.exceptions import JMESPathError
@@ -75,7 +71,6 @@ from farna.core import air_gap
 from farna.core.runtime_provider import (
     ProviderCapabilityUnsupportedError,
 )
-from farna.core.secret_patterns import AWS_ACCESS_KEY_PATTERN, GITHUB_PAT_PATTERN
 
 if TYPE_CHECKING:
     from farna.core.artifacts.streaming import StreamingArtifactWriter
@@ -102,7 +97,6 @@ from farna.core.guardrails.loop_intercept import (
 from farna.core.model_class_registry import effective_model_template_value
 from farna.core.node_output_split import (
     DEFAULT_NODE_TYPE,
-    DISPATCH_PROVENANCE_FIELDS,
     SPLITTABLE_NODE_TYPES,
     resolve_node_contract_output,
 )
@@ -110,7 +104,6 @@ from farna.core.pipeline_engine import node_provider_seams as _provider_seams
 from farna.core.pipeline_engine.ancestor_refs import collect_injected_refs
 from farna.core.pipeline_engine.decorator import cancellable_node
 from farna.core.pipeline_engine.error_codes import (
-    _CODE_CONNECTOR_AIR_GAP_REFUSED,
     _CODE_CONNECTOR_FAILED,
     _CODE_CONNECTOR_UNKNOWN,
     _CODE_SANDBOX_WORKSPACE_INPUTS_DISABLED,
@@ -121,7 +114,6 @@ from farna.core.pipeline_engine.eval_persist_order import EvalDefDTO, run_evals_
 from farna.core.pipeline_engine.event_broker import RunEventBroker, get_registry
 from farna.core.pipeline_engine.hitl_context import serialize_value, slice_with_marker
 from farna.core.pipeline_engine.idempotency import (
-    node_idempotency_key,
     read_before_write_ambiguous,
     read_before_write_suppression,
 )
@@ -135,6 +127,108 @@ from farna.core.pipeline_engine.llm_judge import (
     invoke_backend,
     resolve_model_judge_callable,
     run_coroutine_sync,
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _DISPATCH_ACTIONS as _DISPATCH_ACTIONS,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _DISPATCH_POLL_ERROR_BUDGET_SECONDS as _DISPATCH_POLL_ERROR_BUDGET_SECONDS,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _DISPATCH_WAIT_MAX_CONSECUTIVE_POLL_ERRORS as _DISPATCH_WAIT_MAX_CONSECUTIVE_POLL_ERRORS,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _DISPATCH_WAIT_NODE_MARGIN_SECONDS as _DISPATCH_WAIT_NODE_MARGIN_SECONDS,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _DISPATCH_WAIT_POLL_CALL_TIMEOUT_SECONDS as _DISPATCH_WAIT_POLL_CALL_TIMEOUT_SECONDS,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _DISPATCH_WAIT_POLL_INTERVAL_SECONDS as _DISPATCH_WAIT_POLL_INTERVAL_SECONDS,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _DISPATCH_WAIT_RETRY_AFTER_MAX_SECONDS as _DISPATCH_WAIT_RETRY_AFTER_MAX_SECONDS,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _DISPATCH_WAIT_TIMEOUT_DEFAULT_SECONDS as _DISPATCH_WAIT_TIMEOUT_DEFAULT_SECONDS,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _DISPATCH_WAIT_TIMEOUT_MAX_SECONDS as _DISPATCH_WAIT_TIMEOUT_MAX_SECONDS,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    DISPATCH_STATUS_OUTCOME_MAP as DISPATCH_STATUS_OUTCOME_MAP,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    DispatchWaitTimeoutError as DispatchWaitTimeoutError,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _await_dispatch_poll_error as _await_dispatch_poll_error,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _await_dispatch_terminal as _await_dispatch_terminal,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _connector_inputs as _connector_inputs,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _connector_resolve_or_error as _connector_resolve_or_error,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _dispatch_arg as _dispatch_arg,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _dispatch_get_run_logs as _dispatch_get_run_logs,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _dispatch_get_run_status as _dispatch_get_run_status,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _dispatch_list_runs as _dispatch_list_runs,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _dispatch_poll_error_budget as _dispatch_poll_error_budget,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _dispatch_result_to_state as _dispatch_result_to_state,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _dispatch_status_outcome as _dispatch_status_outcome,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _dispatch_trigger_failure_envelope as _dispatch_trigger_failure_envelope,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _dispatch_trigger_run as _dispatch_trigger_run,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _enforce_connector_scope as _enforce_connector_scope,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _guard_connector_secret_output as _guard_connector_secret_output,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _is_transient_dispatch_poll_error as _is_transient_dispatch_poll_error,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _resolve_binding_connector as _resolve_binding_connector,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _resolve_dispatch_wait_timeout as _resolve_dispatch_wait_timeout,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _run_connector_action as _run_connector_action,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _run_connector_dispatch as _run_connector_dispatch,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _stamp_dispatch_provenance as _stamp_dispatch_provenance,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _transient_poll_retry_after as _transient_poll_retry_after,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_connector_seam import (
+    _validate_connector_dispatch_config as _validate_connector_dispatch_config,  # noqa: PLC0414 - explicit re-export
 )
 from farna.core.pipeline_engine.node_cost import _E2B_SANDBOX_USD_PER_HOUR as _E2B_SANDBOX_USD_PER_HOUR  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_cost import _NODE_OUTPUT_DISPLAY_CLAMP as _NODE_OUTPUT_DISPLAY_CLAMP  # noqa: PLC0414 - explicit re-export
@@ -153,6 +247,51 @@ from farna.core.pipeline_engine.node_cost import _read_reported_cost_raw as _rea
 from farna.core.pipeline_engine.node_cost import _recover_token_usage_from_raw_output as _recover_token_usage_from_raw_output  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_cost import merge_recovered_token_usage as merge_recovered_token_usage  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_cost import recovered_reported_token_usage as recovered_reported_token_usage  # noqa: PLC0414 - explicit re-export
+from farna.core.pipeline_engine.node_markers import (
+    _PR_URL_PATTERN as _PR_URL_PATTERN,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_markers import (
+    _compile_delivery_sentinel_pattern as _compile_delivery_sentinel_pattern,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_markers import (
+    _extract_pr_url as _extract_pr_url,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_markers import (
+    _idempotency_gate_skipped_envelope as _idempotency_gate_skipped_envelope,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_markers import (
+    _log_marker_uncommitted_failure as _log_marker_uncommitted_failure,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_markers import (
+    _marker_delivery_done_for_node as _marker_delivery_done_for_node,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_markers import (
+    _merge_existing_raw_output_marker as _merge_existing_raw_output_marker,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_markers import (
+    _normalize_marker_text as _normalize_marker_text,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_markers import (
+    _persist_raw_output_marker as _persist_raw_output_marker,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_markers import (
+    _RawOutputMarkerRequest as _RawOutputMarkerRequest,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_markers import (
+    _read_run_raw_output_markers_for_gate as _read_run_raw_output_markers_for_gate,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_markers import (
+    _retain_raw_output_marker as _retain_raw_output_marker,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_markers import (
+    _source_contains_delivery_sentinel as _source_contains_delivery_sentinel,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_markers import (
+    _stamp_marker_idempotency_key as _stamp_marker_idempotency_key,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_markers import (
+    _write_raw_output_marker as _write_raw_output_marker,  # noqa: PLC0414 - explicit re-export
+)
 from farna.core.pipeline_engine.node_provider_seams import (
     _apply_isolation_via_provider as _apply_isolation_via_provider,  # noqa: PLC0414 - explicit re-export
 )
@@ -217,6 +356,15 @@ from farna.core.pipeline_engine.node_provider_seams import (
     _write_file_via_provider as _write_file_via_provider,  # noqa: PLC0414 - explicit re-export
 )
 from farna.core.pipeline_engine.node_runner_common import (
+    _IDEMPOTENCY_GATE_READ_TIMEOUT as _IDEMPOTENCY_GATE_READ_TIMEOUT,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_runner_common import (
+    _MAX_ARTIFACT_LOG as _MAX_ARTIFACT_LOG,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_runner_common import (
+    _RAW_OUTPUT_MARKER_PERSIST_TIMEOUT as _RAW_OUTPUT_MARKER_PERSIST_TIMEOUT,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_runner_common import (
     _SANDBOX_LOG_PATH as _SANDBOX_LOG_PATH,  # noqa: PLC0414 - explicit re-export
 )
 from farna.core.pipeline_engine.node_runner_common import (
@@ -230,6 +378,9 @@ from farna.core.pipeline_engine.node_runner_common import (
 )
 from farna.core.pipeline_engine.node_runner_common import (
     _path_matches_any_glob as _path_matches_any_glob,  # noqa: PLC0414 - explicit re-export
+)
+from farna.core.pipeline_engine.node_runner_common import (
+    _redact_raw_output as _redact_raw_output,  # noqa: PLC0414 - explicit re-export
 )
 from farna.core.pipeline_engine.node_runner_common import (
     _refuse_e2b_probe_when_air_gapped as _refuse_e2b_probe_when_air_gapped,  # noqa: PLC0414 - explicit re-export
@@ -252,11 +403,9 @@ from farna.core.pipeline_engine.sandbox_mode import (
     sandbox_jinja_environment,
 )
 from farna.core.provenance import (
-    DISPATCH_DATUM_PROVENANCE,
     PROVENANCE_ATTESTED,
     PROVENANCE_KEY,
     PROVENANCE_REPORTED,
-    WITNESSED_VIA_KEY,
 )
 from farna.core.run_context.autonomy import (
     AutonomyResolution,
@@ -633,24 +782,6 @@ class SandboxBindingResolutionError(SandboxNodeFailedError):
 AirGapProbeRefusedError = air_gap.AirGapProbeRefusedError
 
 
-class DispatchWaitTimeoutError(Exception):
-    """A ``dispatch`` node's ``await_completion`` window expired (FAR-1141).
-
-    Raised when the node fired ``trigger_run`` ONCE and the customer's
-    substrate never reported a TERMINAL run status (``success`` / ``failure`` /
-    ``cancelled`` / ``timed_out``) within ``wait_timeout``. TERMINAL and never
-    retried by design: the external job already exists, so re-running the node
-    would fire a SECOND job on the customer's substrate. Maps to the
-    never-retryable ``dispatch.wait_timeout`` code via the executor's generic
-    catch (``type(exc).__name__``) -> ``LEGACY_ALIASES``.
-
-    Deliberately a plain ``Exception``: it must NOT be a
-    ``SandboxNodeFailedError`` / ``ScriptModeError`` subclass — those families
-    carry retry semantics the executor's transient-failure machinery would act
-    on, and the two retryability classes must stay disjoint.
-    """
-
-
 def _script_budget_killed_message(node_id: str) -> str:
     """Message for a platform-side budget kill (ScriptBudgetKilledError).
 
@@ -726,11 +857,6 @@ class ApprovalRevisionStaleError(RuntimeError):
 # Test-pinned in tests/unit/pipeline_engine/test_conditional_transitions.py.
 _is_truthy = bool
 
-# Cap for the stored artifact stdout/stderr blobs. 512KB keeps storage bounded
-# while capturing realistic sessions (real runs stream 364KB+; the old 100KB
-# cap made every long run look cut mid-JSON). Consumers can tell stored
-# truncation from a genuine cut via the stdout_length/stderr_length fields.
-_MAX_ARTIFACT_LOG = 512000
 # FAR-792: default cap for a node that opts into ``stdout_retention_mode="full"``
 # without specifying ``stdout_max_bytes``. The "tail" default keeps
 # ``_MAX_ARTIFACT_LOG`` (512KB).
@@ -800,14 +926,6 @@ _OUTPUT_READ_TIMEOUT = 30.0  # max seconds to wait for sandbox output after comm
 # int() cast at the create call site is the load-bearing guard; keep both.
 _SANDBOX_LIFETIME_GRACE_S = 120
 _DECORATOR_GRACE = 5.0  # scheduling + finally-block margin for decorator safety net
-# FAR-188 (QA round 1): the raw-output retention DB write is bounded to fit
-# inside the node decorator's grace budget (_DECORATOR_GRACE = 5.0s) so a hung
-# DB fails open with a log BEFORE the safety-net timer can convert the
-# retryable SandboxNodeFailedError into a terminal node_timeout.
-_RAW_OUTPUT_MARKER_PERSIST_TIMEOUT = 5.0
-# FAR-228: bounded fenced SELECT for the idempotency gate's guard-A marker read
-# (3s — fail-open to provision normally on a hung DB, never block dispatch).
-_IDEMPOTENCY_GATE_READ_TIMEOUT = 3.0
 # FAR-228: best-effort marker persist bounded inside a caught CancelledError
 # (5s — the node is being cancelled, the write must not delay the re-raise).
 _IDEMPOTENCY_GATE_CANCEL_PERSIST_TIMEOUT = 5.0
@@ -1348,92 +1466,6 @@ def _build_schema_failure_message(
     return "\n".join(parts)
 
 
-# GitHub PR URL in raw sandbox output (FAR-188): the FIRST match becomes the
-# marker's canonical ``pr_url``. Case-SENSITIVE on purpose (FAR-1402) — the
-# flag-relevant literals (https/github/pull) are always lowercase in gh's own
-# echo, while a case-variant agent-prose mention must not win the first match
-# and be persisted as THE delivery URL. The FAR-1274 detector sweep in
-# ``db.crud.run`` scans agent text instead and deliberately carries
-# re.IGNORECASE there. Every copy of this pattern — pattern AND flags — is
-# pinned by ``tests/unit/db/test_pr_url_regex_pins.py``.
-_PR_URL_PATTERN = _re.compile(r"https?://github\.com/[A-Za-z\d_.-]+/[A-Za-z\d_.-]+/pull/\d+")
-
-# Credential redaction for retained raw output (FAR-188 QA round 2): sandbox
-# commands run with OPENCODE_API_KEY and GITHUB_TOKEN (a PAT) injected, and
-# agent ``git push``/``git clone``/``gh`` output routinely embeds tokenized
-# URLs like ``https://x-access-token:<PAT>@github.com/...``. The stored
-# ``raw_output`` field is scrubbed BEFORE persistence so credentials never
-# enter it unmasked. ``_TOKENIZED_GIT_URL_PATTERN`` strips the userinfo from
-# any ``http(s)://...@host`` URL; ``_TOKEN_VALUE_PATTERN`` defensively masks
-# bare token values that follow known credential labels.
-_TOKENIZED_GIT_URL_PATTERN = _re.compile(r"(https?://)[^@\s/]+@")
-# Label-based masking (covers short tokens including github_pat_ <50 chars)
-# plus the canonical bare-value patterns for fine-grained GitHub PATs and AWS
-# access keys, shared from the sensitive_mask canonical list.
-_TOKEN_VALUE_PATTERN = _re.compile(
-    r"(x-access-token:|gh[pous]_|github_pat_|Bearer\s+|token=)[^\s\"'<>]+"
-    r"|" + GITHUB_PAT_PATTERN.pattern + r"|" + AWS_ACCESS_KEY_PATTERN.pattern
-)
-
-
-def _extract_pr_url(raw_text: str) -> str:
-    """Best-effort GitHub PR URL extraction from raw sandbox output.
-
-    FAR-188: when ``output.json`` fails to parse, the run record retains the RAW
-    content so a ``pr_url`` the agent created inside the sandbox is never lost.
-    Classification (FAR-189) reads the marker directly instead of re-parsing.
-    """
-    if not raw_text:
-        return ""
-    match = _PR_URL_PATTERN.search(raw_text)
-    return match.group(0) if match else ""
-
-
-def _redact_raw_output(raw_text: str) -> str:
-    """Best-effort scrub of credentials from retained raw sandbox output.
-
-    FAR-188 (QA round 2): the stored ``raw_output`` marker field must never
-    contain live credentials. Both tokenized git URLs (scheme preserved, e.g.
-    ``https://x-access-token:<PAT>@github.com/...`` → ``https://<redacted>@github.com/...``)
-    and bare token values following known credential labels (``x-access-token:``,
-    ``ghp_``/``gho_``/``ghu_``/``ghs_``, ``github_pat_``, ``Bearer ``,
-    ``token=``) are masked. NEVER raises: a redaction failure returns the
-    original text so retention is never blocked (best-effort, fail open).
-    """
-    if not isinstance(raw_text, str) or not raw_text:
-        return raw_text
-    try:
-        scrubbed = _TOKENIZED_GIT_URL_PATTERN.sub(r"\1<redacted>@", raw_text)
-        return _TOKEN_VALUE_PATTERN.sub(r"\1<redacted>", scrubbed)
-    except (_re.error, TypeError, ValueError):
-        _log.warning("sandbox_agent.raw_output_redact_failed")
-        return raw_text
-
-
-def _normalize_marker_text(raw: Any) -> str:
-    """Normalize a raw-output source to text — bytes decoded exactly once."""
-    if raw is None:
-        return ""
-    if isinstance(raw, bytes):
-        return raw.decode("utf-8", errors="replace")
-    return str(raw)
-
-
-# FAR-228: the delivery sentinel must match as a FULL line, never a substring
-# (a mid-line occurrence in unrelated log prose must not fabricate a delivery).
-# ``^<sentinel>\r?$`` with MULTILINE + re.escape — the sentinel is a literal the
-# pipeline author chose, not a pattern. Compiled once at module load.
-def _compile_delivery_sentinel_pattern(sentinel: str | None) -> _re.Pattern[str] | None:
-    """Compile the full-line sentinel matcher for *sentinel* (or None)."""
-    if not sentinel or not isinstance(sentinel, str):
-        return None
-    try:
-        return _re.compile(rf"^{_re.escape(sentinel)}\r?$", _re.MULTILINE)
-    except (_re.error, TypeError):
-        _log.warning("sandbox_agent.delivery_sentinel_pattern_failed")
-        return None
-
-
 def _uncancel_current_task() -> None:
     """Clear one pending cancellation on the CURRENT task (FAR-228).
 
@@ -1546,607 +1578,6 @@ class _BoundedFinalDrain:
                 extra=self._log_context,
                 exc_info=exc,
             )
-
-
-def _source_contains_delivery_sentinel(text: Any, sentinel: str | None) -> bool:
-    """True when *text* contains *sentinel* as a FULL LINE (FAR-228).
-
-    Full-line match only — ``re.search(r'^<sentinel>\r?$', text, re.M)``. A
-    mid-line occurrence (e.g. the sentinel embedded inside a JSON summary or a
-    log line) never counts, so the gate cannot be tripped by incidental prose.
-    Never raises on non-str input (coerced via ``_normalize_marker_text``).
-    """
-    pattern = _compile_delivery_sentinel_pattern(sentinel)
-    if pattern is None:
-        return False
-    return pattern.search(_normalize_marker_text(text)) is not None
-
-
-def _marker_delivery_done_for_node(markers: Any, run_id: Any, node_id: str) -> bool:
-    """True when any raw-output marker for ``(run_id, node_id)`` carries
-    ``delivery_done is True`` (FAR-228 — shared by guard A in the node body and
-    guard B in the executor).
-
-    The attempt_key is ``run:{run_id}:node:{node_id}:{claim_count}``. Matching
-    uses the delimited fragments ``run:{run_id}:`` (the key PREFIX) and
-    ``:node:{node_id}:`` (mid-key, trailing ``:``) so ``run-1`` never matches
-    ``run-11`` and ``node-a`` never matches ``node-a11`` (delimiter trap).
-    Non-dict markers / non-dict ``markers`` are ignored.
-    """
-    if not isinstance(markers, dict):
-        return False
-    run_tag = f"run:{run_id}:"
-    node_tag = f":node:{node_id}:"
-    for marker in markers.values():
-        if not isinstance(marker, dict) or marker.get("delivery_done") is not True:
-            continue
-        key = marker.get("attempt_key")
-        if isinstance(key, str) and run_tag in key and node_tag in key:
-            return True
-    return False
-
-
-@dataclass(frozen=True)
-class _RawOutputMarkerRequest:
-    """Everything ``_retain_raw_output_marker`` needs to build + persist a marker.
-
-    Grouped so the retention helper takes a single immutable request rather than
-    a long parameter list (Sonar S107); the field set/order mirrors the marker
-    builder's inputs and the shared fields the persist leg consumes.
-    """
-
-    run_id: str
-    org_id_raw: Any
-    node_id: str
-    attempt_key: str | None
-    summary: str
-    source: Any
-    parse_error: str
-    exit_code: int
-    stdout_length: int
-    stderr_length: int
-    delivery_sentinel: str | None = None
-    status: str = "failed"
-    index: int | str | None = None
-    payload: str | bytes | None = None
-    max_artifact_bytes: int = _MAX_ARTIFACT_LOG
-    stdout_artifact: dict[str, Any] | None = None
-    stderr_artifact: dict[str, Any] | None = None
-
-
-async def _retain_raw_output_marker(
-    session_factory: Callable[..., Any] | None,
-    request: _RawOutputMarkerRequest,
-) -> None:
-    """Single builder + persist for a raw-output retention marker (FAR-188).
-
-    Both failure branches (no-parseable output.json and stall/timeout) funnel
-    through this ONE helper so the marker shape cannot drift between them.
-    *status* defaults to ``"failed"`` (the failure branches); the FAR-228
-    success path passes ``"completed"`` so a delivery_done marker written for a
-    successful run records its real status, never a misleading failure.
-
-    ``source`` is the FULL pre-truncation evidence: for the no-parseable branch
-    it is the union of the file content AND the captured stdout; for the
-    stall/timeout branch it is whatever raw source is available (the drained
-    tail, which the drain window bounds to the last ``_MAX_DRAIN_WINDOW``
-    (512KB) bytes — the retained ``raw_output`` therefore reflects that
-    bounded tail, never a multi-MB log). Bytes are decoded exactly once;
-    ``pr_url`` is extracted from the FULL UNREDACTED source, then the stored
-    ``raw_output`` copy is scrubbed of credentials (``_redact_raw_output``)
-    and ONLY THEN truncated to ``max_artifact_bytes`` for storage (the legacy
-    512KB ``_MAX_ARTIFACT_LOG``, or the node's FAR-792 full-retention cap when
-    the impl passes it).
-
-    FAR-228: when *delivery_sentinel* is non-empty AND the pre-truncation
-    ``source`` contains the sentinel as a FULL LINE, ``delivery_done: True`` is
-    stamped onto the marker — the run's side-effecting delivery (e.g. an email)
-    already happened even though the node is failing/retrying. The persist is
-    monotone at the same-key write (see ``_persist_raw_output_marker``): a
-    retry marker without the sentinel never unsets an existing
-    ``delivery_done``.
-
-    ``index`` / ``payload`` (FAR-438) are threaded through to the persisted
-    marker's ``idempotency_key`` derivation so a fan-out cardinality position
-    and a content-version payload are folded into the key — the SAME arguments
-    the executor's suppression read passes, so both sides compute the identical
-    key. The sandbox node body call sites pass ``None`` (a single node has no
-    separate fan-out item / content-edit payload here; the node_id already
-    encodes ``parent+index`` for fan-out children).
-    """
-    text = _normalize_marker_text(request.source)
-    marker: dict[str, Any] = {
-        "_modulo_marker": True,
-        "status": request.status,
-        "summary": request.summary,
-        "raw_output": _redact_raw_output(text)[: request.max_artifact_bytes],
-        "parse_error": request.parse_error,
-        "pr_url": _extract_pr_url(text),
-        "exit_code": request.exit_code,
-        "stdout_length": request.stdout_length,
-        "stderr_length": request.stderr_length,
-        "attempt_key": request.attempt_key,
-        "node_id": request.node_id,
-    }
-    if _source_contains_delivery_sentinel(text, request.delivery_sentinel):
-        marker["delivery_done"] = True
-    if request.stdout_artifact is not None:
-        marker["stdout_artifact"] = request.stdout_artifact
-    if request.stderr_artifact is not None:
-        marker["stderr_artifact"] = request.stderr_artifact
-    await _persist_raw_output_marker(
-        session_factory,
-        run_id=request.run_id,
-        org_id_raw=request.org_id_raw,
-        node_id=request.node_id,
-        attempt_key=request.attempt_key,
-        marker=marker,
-        index=request.index,
-        payload=request.payload,
-    )
-
-
-async def _persist_raw_output_marker(
-    session_factory: Callable[..., Any] | None,
-    *,
-    run_id: str,
-    org_id_raw: Any,
-    node_id: str,
-    attempt_key: str | None,
-    marker: dict[str, Any],
-    index: int | str | None = None,
-    payload: str | bytes | None = None,
-    promote_newest_key: bool = False,
-    preserve_delivery_done: bool = True,
-) -> bool:
-    """Best-effort persist of a raw-output retention marker
-    (a ``run_node_outputs`` marker ROW keyed by the original attempt_key —
-    the store leg since B2c; the legacy runs blob columns it used to share
-    the ``runs`` table with are dropped by migration 0215).
-
-    FAR-188 (QA round 1): the marker lives in a DEDICATED store keyed by
-    ``attempt_key`` — NEVER inside the outputs/telemetry dicts. This
-    keeps the Agent Return Contract clean: the node-output endpoint can
-    never serve raw stdout, ``recover_node``'s already-completed guard never
-    sees a fake completed node, and finalize's split-output machinery never
-    touches the marker.
-
-    Keyed by ``attempt_key`` (not ``node_id``) so a retry that re-executes the
-    same node does not clobber the previous attempt's evidence: if an existing
-    marker for the SAME attempt_key already carries a non-empty ``pr_url`` it is
-    preserved (a retry's empty pr_url never wipes attempt-1's evidence).
-
-    The whole session body is bounded by ``asyncio.wait_for(..., timeout=
-    _RAW_OUTPUT_MARKER_PERSIST_TIMEOUT)``: a hung DB fails open with a log
-    BEFORE the node decorator grace budget is consumed, so the retryable
-    ``SandboxNodeFailedError`` survives instead of being replaced by a terminal
-    ``node_timeout``.
-
-    NEVER raises (except cancellation): a persistence failure must not block the
-    node's retryable raise — run terminalization depends on it.
-
-    DURABILITY GAP (known, documented, FAR-438): because the persist is
-    best-effort and swallows failures (a timeout or an exception is logged via
-    ``sandbox_agent.raw_output_marker_persist_timeout_or_error`` and the run
-    proceeds), the read-before-write dedupe's evidence (the ``delivery_done``
-    sentinel + the stamped ``idempotency_key``) can be LOST on a DB hiccup. If a
-    delivery genuinely happened but its marker was not persisted, the next
-    transient retry will NOT see ``delivery_done`` and will re-fire — a
-    potential double-write. This is a deliberate trade (failing open to preserve
-    the retryable raise beats blocking terminalization), but it means the
-    idempotency gate is best-effort, not exactly-once, under DB failure.
-    """
-    if session_factory is None:
-        _log.warning(
-            "sandbox_agent.raw_output_marker_skip_no_session",
-            extra={"run_id": run_id, "node_id": node_id},
-        )
-        return False
-    if not run_id:
-        _log.warning("sandbox_agent.raw_output_marker_skip_no_run_id", extra={"node_id": node_id})
-        return False
-    org_uuid: uuid.UUID | None = None
-    try:
-        org_uuid = uuid.UUID(str(org_id_raw)) if org_id_raw else None
-    except (TypeError, ValueError):
-        org_uuid = None
-    if org_uuid is None:
-        _log.warning(
-            "sandbox_agent.raw_output_marker_skip_unparseable_org",
-            extra={"run_id": run_id, "node_id": node_id},
-        )
-        return False
-
-    try:
-        await asyncio.wait_for(
-            _write_raw_output_marker(
-                session_factory,
-                org_uuid=org_uuid,
-                run_id=run_id,
-                node_id=node_id,
-                attempt_key=attempt_key,
-                marker=marker,
-                index=index,
-                payload=payload,
-                promote_newest_key=promote_newest_key,
-                preserve_delivery_done=preserve_delivery_done,
-            ),
-            timeout=_RAW_OUTPUT_MARKER_PERSIST_TIMEOUT,
-        )
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        _log.exception(
-            "sandbox_agent.raw_output_marker_persist_timeout_or_error",
-            extra={"run_id": run_id, "node_id": node_id, "attempt_key": attempt_key},
-        )
-        return False
-    return True
-
-
-# B2c (FAR-583): a marker-savepoint transaction-aborting failure loses the
-# persist for the attempt and is claimed loudly as
-# sandbox_agent.raw_output_marker_persist_uncommitted - there is no legacy
-# fallback leg any more (B2c readers are new-table-only; the columns died
-# with the drop migration 0215).
-
-
-async def _write_raw_output_marker(
-    session_factory: Callable[..., Any],
-    *,
-    org_uuid: uuid.UUID | None,
-    run_id: str,
-    node_id: str,
-    attempt_key: str | None,
-    marker: dict[str, Any],
-    index: int | str | None = None,
-    payload: str | bytes | None = None,
-    promote_newest_key: bool = False,
-    preserve_delivery_done: bool = True,
-) -> None:
-    """Bounded persist of a single raw-output retention marker row.
-
-    Imports live INSIDE the try so a first-call import failure is
-    swallowed+logged like any other persist failure — it must never
-    propagate and convert the retryable raise into a generic failed node.
-    """
-    from sqlalchemy import select as _sql_select
-
-    from farna.db.crud.run_node_outputs import (
-        read_run_node_outputs_raw,
-        write_run_markers,
-    )
-    from farna.db.models.run import Run as _RunModel
-
-    try:
-        async with session_factory() as session, session.begin():
-            await set_rls_org(session, org_uuid)
-            await set_rls_execution_context(session)
-            # Coerce the string run id to its UUID form for the row lookup:
-            # production callers always pass ``str(run.id)``, and a Uuid-typed
-            # column cannot bind a raw string on the generic (non-native-uuid)
-            # backends. A non-uuid run id (defensive) keeps the raw string.
-            run_id_filter: Any = run_id
-            with suppress(ValueError):
-                run_id_filter = uuid.UUID(run_id)
-            # FAR-1601 (verified — this is NOT an unbounded hot-`runs` wait):
-            # this row lock is bounded CLIENT-side. Its ONLY call site wraps
-            # the whole session body in ``asyncio.wait_for(...,
-            # _RAW_OUTPUT_MARKER_PERSIST_TIMEOUT)`` (5 s), so a contended run
-            # row can stall this persist for at most 5 s — never silently past
-            # the Fly HAProxy 30-minute session window (FAR-1524 O11). A
-            # server-side ``SET LOCAL lock_timeout`` was deliberately NOT
-            # added: ``mutation_row_lock_timeout_ms`` (5000 ms) EQUALS that
-            # client bound and its timer starts later (after pool checkout and
-            # the two RLS ``set_config`` calls above), so it could never fire
-            # first — decorative dead code. On expiry the caller logs
-            # ``sandbox_agent.raw_output_marker_persist_timeout_or_error`` and
-            # the best-effort persist fails open (the documented FAR-438
-            # durability gap), which is the recovery this path already
-            # accepts.
-            run = (await session.execute(_sql_select(_RunModel).where(_RunModel.id == run_id_filter).with_for_update())).scalar_one_or_none()
-            if run is None:
-                _log.warning(
-                    "sandbox_agent.raw_output_marker_skip_row_not_found",
-                    extra={
-                        "run_id": run_id,
-                        "node_id": node_id,
-                        "hint": "row missing or RLS-hidden by another org",
-                    },
-                )
-                return
-            # B2c (FAR-583): the writers no longer touch the runs blob
-            # columns (dropped by migration 0215) - the markers
-            # merge reads the CURRENT new-table state
-            # (the run row is still locked FOR UPDATE, so the read-merge-write
-            # serialises exactly like the former ORM leg). One reassembly
-            # call, then the REPLACE write below.
-            markers = dict((await read_run_node_outputs_raw(session, run_id=run.id, organisation_id=org_uuid)).markers or {})
-            key = attempt_key or f"run:{run_id}:node:{node_id}:fallback"
-            # FAR-438 read-before-write: stamp the derived per-node idempotency key
-            # (from the run's PERSISTED run-level key) so a re-run that reuses the
-            # same key can suppress a duplicate write. Fail-open — a missing or
-            # malformed persisted key simply stamps nothing. Monotone: setdefault
-            # never downgrades an already-applied marker's key. ``index`` and
-            # ``payload`` are threaded into the derivation so fan-out cardinality
-            # and content-version keys are computed consistently with the
-            # suppression read (executor ``_idempotency_gate_ok``) — the same
-            # node_id at a different `index`, or the same node_id with an edited
-            # `payload`, must derive a DIFFERENT key.
-            run_ref = run.idempotency_key if hasattr(run, "idempotency_key") else None
-            _stamp_marker_idempotency_key(
-                marker,
-                run_ref,
-                node_id=node_id,
-                index=index,
-                payload=payload,
-                promote_newest_key=promote_newest_key,
-            )
-            persisted_marker = _merge_existing_raw_output_marker(
-                marker,
-                markers.get(key),
-                promote_newest_key=promote_newest_key,
-                preserve_delivery_done=preserve_delivery_done,
-            )
-            markers[key] = persisted_marker
-            if org_uuid is None:
-                # qa rider e: an explicit guard instead of `assert` - asserts
-                # vanish under -O and the failure mode would be an opaque
-                # None-org write into the repo gate.
-                raise RuntimeError("raw-output marker persist requires a parsed organisation id for the run_node_outputs leg")
-            # FAR-583: post-merge marker REPLACE into run_node_outputs. The
-            # MERGED dict is stored (prior pr_url preserved, delivery_done
-            # monotone) - one row per attempt key, delete-absent. B2c: there
-            # is no legacy copy any more, so a savepoint-scoped failure loses
-            # the persist for this attempt and is claimed loudly (the next
-            # marker persist re-merges from the durable rows).
-            try:
-                async with session.begin_nested():
-                    await write_run_markers(
-                        session,
-                        run_id=run.id,
-                        organisation_id=org_uuid,
-                        markers=markers,
-                    )
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                _log_marker_uncommitted_failure(exc, run_id=run_id, node_id=node_id, key=key)
-            _log.info(
-                "sandbox_agent.raw_output_marker_persisted",
-                extra={
-                    "run_id": run_id,
-                    "node_id": node_id,
-                    "attempt_key": key,
-                    "retained_bytes": len(persisted_marker.get("raw_output") or ""),
-                },
-            )
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        _log.exception(
-            "sandbox_agent.raw_output_marker_persist_failed",
-            extra={"run_id": run_id, "node_id": node_id, "attempt_key": attempt_key},
-        )
-
-
-def _stamp_marker_idempotency_key(
-    marker: dict[str, Any],
-    run_ref: str | None,
-    *,
-    node_id: str,
-    index: int | str | None,
-    payload: str | bytes | None,
-    promote_newest_key: bool,
-) -> None:
-    """Stamp the derived per-node idempotency key onto *marker* (FAR-438).
-
-    Fail-open: a missing persisted ``run_ref`` stamps nothing, and a malformed
-    ref is swallowed. Monotone: ``setdefault`` never downgrades an applied key.
-    The CONNECTOR path (``promote_newest_key``) promotes the newest derived
-    key so a content-edit re-run's latest delivery is independently
-    suppressible while a superseded content-version is not (FAR-458).
-    """
-    if not run_ref:
-        return
-    with suppress(TypeError, ValueError):
-        derived = node_idempotency_key(run_ref, node_id, index=index, payload=payload)
-        if promote_newest_key:
-            marker["idempotency_key"] = derived
-        else:
-            marker.setdefault("idempotency_key", derived)
-
-
-def _log_marker_uncommitted_failure(exc: Exception, *, run_id: str, node_id: str, key: str) -> None:
-    """Loud claim when the savepoint-scoped marker write loses the persist.
-
-    ``sqlstate_of`` walks ``__context__``, so the savepoint's 25P02
-    rollback-wrapper failure does NOT mask the ORIGINAL transaction-aborting
-    state (40P01 etc.). A transaction-aborting failure poisons the whole
-    transaction; the outer handler still swallows (persist never-raise).
-    """
-    from sqlalchemy.exc import SQLAlchemyError
-
-    from farna.db.sqlstates import sqlstate_of
-
-    sqlstate = sqlstate_of(exc) if isinstance(exc, SQLAlchemyError) else None
-    _log.exception(
-        "sandbox_agent.raw_output_marker_persist_uncommitted run=%s node_id=%s attempt_key=%s sqlstate=%s",
-        run_id,
-        node_id,
-        key,
-        sqlstate,
-    )
-
-
-def _merge_existing_raw_output_marker(marker: dict[str, Any], existing: Any, *, promote_newest_key: bool = False, preserve_delivery_done: bool = True) -> dict[str, Any]:
-    """Monotone preservation: a prior attempt's evidence is never wiped by a retry.
-
-    A prior marker's non-empty ``pr_url`` and an OR'd ``delivery_done`` are
-    retained; all other marker fields come from the new ``marker`` unchanged
-    (pr_url is preserved as-is so a retry's empty pr_url never wipes
-    attempt-1's evidence).
-
-    ``promote_newest_key`` (FAR-458 connector path) inverts the
-    ``idempotency_key`` handling: instead of pinning the marker to the first /
-    existing derived key, the NEWEST delivered content-version's key wins. This
-    is what lets a content-edit re-run promote a fresh key (so the edited
-    delivery is independently suppressible) rather than being pinned to a
-    superseded content-version's key (which would re-fire the edited payload as
-    an un-deduped double-submit).
-
-    ``preserve_delivery_done`` (FAR-531) — ``False`` for the connector INTENT
-    and definite-NO-DELIVERY writes: those markers describe a write that has
-    NOT (yet) been confirmed delivered, so inherited delivery evidence from a
-    SUPERSEDED key's marker must not bleed in. Without this, an intent marker
-    written for a NEW content-version (different derived key, same slot) would
-    merge with the previous key's ``delivery_done: True`` row and claim the NEW
-    key was already delivered BEFORE the write fired — a fail_closed-relevant
-    silent miss (the new write's crash would look like a confirmed delivery and
-    suppress its legitimate re-fire). The delivery stamp itself keeps the OR
-    (it only fires after a genuine delivery, where the new marker already
-    carries ``delivery_done: True`` itself).
-
-    QA Fix 2 (FAR-531): the drop is keyed on IDENTITY — delivery evidence is
-    dropped ONLY when the incoming marker carries a DIFFERENT derived key than
-    the existing marker (the superseded content-version case above). When the
-    keys MATCH, ``delivery_done`` is still OR'd even under
-    ``preserve_delivery_done=False``: a same-key intent / no-delivery persist
-    arriving AFTER a confirmed delivery stamp (concurrent-attempt window, or a
-    brownout re-run whose gate read timed out but whose persist succeeded) must
-    not WIPE the delivered evidence — wiping it let a later attempt re-fire a
-    write that had already delivered (a duplicate). Delivered evidence for the
-    same key is monotone: the gate suppresses on ``delivery_done`` + matching
-    key regardless of which kind of marker shares the slot.
-    """
-    if not isinstance(existing, dict):
-        return marker
-    preserved: dict[str, Any] = {}
-    if existing.get("pr_url"):
-        preserved["pr_url"] = existing["pr_url"]
-    marker_key = marker.get("idempotency_key")
-    same_derived_key = marker_key is not None and existing.get("idempotency_key") == marker_key
-    if (preserve_delivery_done or same_derived_key) and (existing.get("delivery_done") or marker.get("delivery_done")):
-        preserved["delivery_done"] = True
-    if promote_newest_key:
-        if marker.get("idempotency_key"):
-            preserved["idempotency_key"] = marker["idempotency_key"]
-    elif existing.get("idempotency_key"):
-        preserved["idempotency_key"] = existing["idempotency_key"]
-    merged = dict(marker)
-    merged.update(preserved)
-    return merged
-
-
-def _idempotency_gate_skipped_envelope(node_id: str, *, gate_tag: str = "email_sent", delivered: bool = True) -> dict[str, Any]:
-    """FAR-228: the single artifact envelope produced by BOTH guards.
-
-    The ``output_json`` sub-key is REQUIRED so ``_split_sandbox_agent`` returns
-    a proper dict into ``outputs_json[node_id]`` (not None); the skip marker
-    makes ``_node_output_has_valid_artifact`` count it, so ``work_intact``
-    computes True for the single-node gated run; and ``idempotency_gate`` is
-    what suppresses agent_signal re-firing (NEVER ``status == "skipped"`` —
-    template-error skips fire today).
-
-    ``gate_tag`` (FAR-458) is the driver-readable reason recorded under
-    ``idempotency_gate`` — the sandbox path defaults to ``"email_sent"`` (the
-    FAR-228 delivery sentinel); a connector node that suppressed a duplicate
-    write passes ``"connector_write_suppressed"`` so observability shows the
-    real cause rather than a misleading email tag. Any non-empty tag works:
-    ``_node_output_has_idempotency_gate`` only checks truthiness.
-
-    ``delivered`` (FAR-531 AC4 — envelope honesty): ``True`` only when the
-    suppression reason is a CONFIRMED prior delivery (the sandbox sentinel and
-    the ``connector_write_suppressed`` dedup tag). The fail-closed AMBIGUOUS
-    suppression (``"connector_write_fail_closed"``) suppressed a write whose
-    delivery is UNKNOWN — claiming ``delivery_done: True`` there would
-    misreport a suppressed-never-fired write as delivered, so it passes
-    ``delivered=False``. Suppressed ≠ delivered.
-    """
-    return {
-        "artifacts": [
-            {
-                "node_id": node_id,
-                "status": "skipped",
-                "output": {
-                    "output_json": {
-                        "status": "skipped",
-                        "delivery_done": delivered,
-                        "idempotency_gate": gate_tag,
-                    }
-                },
-            }
-        ]
-    }
-
-
-async def _read_run_raw_output_markers_for_gate(
-    session_factory: Callable[..., Any] | None,
-    *,
-    run_id: str,
-    org_id_raw: Any,
-    claim_lease: str | None,
-    node_id: str,
-) -> dict[str, Any] | None:
-    """FAR-228 guard A: SINGLE fenced read of the run's raw-output markers.
-
-    Bounded by ``_IDEMPOTENCY_GATE_READ_TIMEOUT`` (3s); fail-open to ``None``
-    (provision normally) on any failure — the gate must never block dispatch.
-    Fenced on the claim token + ``status='running'`` exactly like the dispatch
-    marker (``_acquire_dispatch_marker``) so a superseded executor never reads
-    a successor's markers as its own. This is a SEPARATE read from the atomic
-    dispatch marker (A4) — do NOT fuse them.
-
-    FAR-583: the decision logic (the dict-or-None contract below) is
-    byte-for-byte unchanged — only the STORAGE SOURCE + STATEMENT SHAPE moved
-    (qa M4/M5): the old predicate SELECT + fat all-sides fallback reader (two
-    statements, a TOCTOU window vs terminalize, and every blob side fetched on
-    the per-node hot path) is replaced by the repo's SINGLE fenced
-    markers-scoped reader :func:`modulo.db.crud.run_node_outputs.read_run_markers_fenced`
-    — the fence predicates (id + org + claim_token + ``status='running'``)
-    moved INTO that one statement, which reassembles the markers
-    (new-table-only since B2c - the legacy fallback leg is removed) and
-    serves ``None`` on a fence miss
-    (byte-for-byte the same visibility the fenced single-column gate read
-    had). LOCK-FREE exactly as before (no FOR UPDATE on this read).
-    """
-    if session_factory is None or not claim_lease:
-        return None
-    try:
-        org_uuid = uuid.UUID(str(org_id_raw)) if org_id_raw else None
-    except (TypeError, ValueError):
-        org_uuid = None
-    if org_uuid is None:
-        return None
-    from farna.db.crud.run_node_outputs import read_run_markers_fenced
-    from farna.db.rls import set_rls_execution_context, set_rls_org
-
-    async def _read() -> dict[str, Any] | None:
-        async with session_factory() as session, session.begin():
-            await set_rls_org(session, org_uuid)
-            await set_rls_execution_context(session)
-            # Storage re-point (FAR-583 qa M4/M5): ONE fenced statement — the
-            # run-row predicate SELECT above is gone; the fence lives inside
-            # the repo reader.
-            return await read_run_markers_fenced(
-                session,
-                run_id=uuid.UUID(run_id),
-                organisation_id=org_uuid,
-                claim_token=claim_lease,
-                for_update=False,
-            )
-
-    try:
-        return await asyncio.wait_for(_read(), timeout=_IDEMPOTENCY_GATE_READ_TIMEOUT)
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        _log.warning(
-            "sandbox_agent.idempotency_gate_read_failed",
-            extra={"node_id": node_id, "run_id": run_id},
-            exc_info=True,
-        )
-        return None
 
 
 # FAR-458 connector-write idempotency: the connector node's write boundary is the
@@ -6006,824 +5437,6 @@ def make_licence_gate_fn(
     return _licence_gate_node
 
 
-def _resolve_binding_connector(
-    binding: dict[str, Any],
-    node_id: str,
-    *,
-    allowed_connectors: list[str] | None = None,
-) -> tuple[Any, dict[str, Any] | None]:
-    """Resolve a bound connector instance for *node_id*.
-
-    Returns ``(connector, None)`` on success, or ``(None, error_artifact)``
-    when the hub is unavailable, the instance id is missing, the connector
-    is outside the node's ``capability_scope.allowed_connectors``, or the
-    connector cannot be resolved — the error artifact is already enveloped.
-
-    FAR-418: when *allowed_connectors* is set, a bound connector excluded by
-    the scope fails FAST with a typed, logged, metric-emitting
-    ``ScopeViolationError`` (never silently). Absent = unrestricted.
-    """
-    from farna.core.capability_scope import (
-        ScopeViolationError,
-        is_connector_allowed,
-        record_scope_violation,
-    )
-    from farna.core.pipeline_engine.decorator import get_connector_hub
-
-    hub = get_connector_hub()
-    if hub is None:
-        return (
-            None,
-            {"artifacts": [{"node_id": node_id, "status": "executed", "output": {"note": "no connector hub"}}]},
-        )
-
-    instance_id_str = binding.get("instance_id")
-    if not instance_id_str:
-        return None, {"artifacts": [{"node_id": node_id, "status": "failed", "error": "no connector instance_id"}]}
-
-    import uuid as _uuid
-
-    instance_uuid = _uuid.UUID(str(instance_id_str))
-
-    # FAR-418: deny-by-default within the node's connector scope.
-    connector_type: str = binding.get("type", "")
-    if not is_connector_allowed(
-        connector_instance_id=instance_uuid,
-        connector_type=connector_type,
-        allowed_connectors=allowed_connectors,
-    ):
-        target = connector_type or str(instance_uuid)
-        scope_err = ScopeViolationError(node_id=node_id, target=target, kind="connector")
-        record_scope_violation(node_id=node_id, target=target, kind="connector")
-        _log.error("scope.violation node=%s connector=%s", node_id, target)
-        return None, {"artifacts": [{"node_id": node_id, "status": "failed", "error": str(scope_err)}]}
-
-    try:
-        connector = hub.get(instance_uuid)
-    except Exception as _conn_exc:
-        # FAR-2978: an air-gap refusal is a typed config fault, so the failure
-        # envelope carries its taxonomy code at both the artifact and the
-        # envelope level (the executor reads the former, and a caller that
-        # returns the node result verbatim surfaces the latter). Every other
-        # hub error keeps the pre-existing generic "connector error: ..." shape
-        # with NO error_code.
-        from farna.core.connector_hub import AirGapConnectorRefusedError
-
-        artifact: dict[str, Any] = {
-            "node_id": node_id,
-            "status": "failed",
-            "error": f"connector error: {_conn_exc}",
-        }
-        envelope: dict[str, Any] = {"artifacts": [artifact]}
-        if isinstance(_conn_exc, AirGapConnectorRefusedError):
-            artifact["error_code"] = _CODE_CONNECTOR_AIR_GAP_REFUSED
-            envelope["error_code"] = _CODE_CONNECTOR_AIR_GAP_REFUSED
-        return None, envelope
-    return connector, None
-
-
-def _connector_inputs(binding: dict[str, Any], state: dict[str, Any]) -> tuple[str, dict[str, Any], dict[str, Any]]:
-    """Merge run input into the connector filters/data and return (resource, filters, data).
-
-    Run input keys slot into ``filters`` by default and into ``data`` only
-    when the binding already carries them; a shell connector without a
-    ``provider_ref`` defaults to ``"/"``.
-
-    An explicit ``null`` is treated exactly like an absent key. A stored graph
-    can carry ``"resource": null`` / ``"filters": null`` (a binding written
-    before the model defaulted them, or a hand-written/legacy graph), and
-    ``dict(None)`` raises ``TypeError`` on the only run path — so every read is
-    coerced with ``or`` rather than a ``.get(key, default)`` that only covers an
-    ABSENT key. One consequence worth knowing: the same ``or`` guard also
-    treats an explicitly EMPTY ``resource`` string as unset and falls back to
-    ``"command"``, which differs from the pre-FAR-2089 behaviour that preserved
-    ``""``.
-    """
-    run_context = state.get("run_context") or {}
-    raw_input = run_context.get("input", {})
-    # FAR-2089: a persisted ``None`` (older graph writes emitted explicit nulls
-    # for the optional inputs) must fall back to the documented defaults rather
-    # than reaching the connector as ``None`` — ``dict(None)`` raises TypeError
-    # and ``resource=None`` bypasses the "command" default.
-    resource: str = binding.get("resource") or "command"
-    filters = dict(binding.get("filters") or {})
-    data = dict(binding.get("data") or {})
-    if isinstance(raw_input, dict):
-        filters.update({k: v for k, v in raw_input.items() if k not in data})
-        data.update({k: v for k, v in raw_input.items() if k not in filters})
-
-    # Ensure provider_ref for shell connectors
-    if "provider_ref" not in filters and "provider_ref" not in data:
-        filters["provider_ref"] = "/"
-    return resource, filters, data
-
-
-def _enforce_connector_scope(
-    binding: dict[str, Any],
-    node_id: str,
-    connector_type: str,
-    allowed_connectors: list[str] | None,
-) -> dict[str, Any] | None:
-    """FAR-418 deny-by-default scope gate for a connector node.
-
-    Fires BEFORE the connector is resolved from the hub, so a node that targets
-    a connector excluded by its ``capability_scope`` never decrypts or touches
-    the connection (fail-fast with a typed, logged, metric-emitting
-    ``ScopeViolationError``). The hub is only consulted for in-scope connectors.
-    Returns a failed-artifact dict on violation, else ``None``.
-    """
-    from farna.core.capability_scope import (
-        ScopeViolationError,
-        is_connector_allowed,
-        record_scope_violation,
-    )
-
-    instance_id_str = binding.get("instance_id")
-    if not instance_id_str:
-        return None
-    import uuid as _uuid
-
-    instance_uuid = _uuid.UUID(str(instance_id_str))
-    if is_connector_allowed(
-        connector_instance_id=instance_uuid,
-        connector_type=connector_type,
-        allowed_connectors=allowed_connectors,
-    ):
-        return None
-    target = connector_type or str(instance_uuid)
-    scope_err = ScopeViolationError(node_id=node_id, target=target, kind="connector")
-    record_scope_violation(node_id=node_id, target=target, kind="connector")
-    _log.error("scope.violation node=%s connector=%s", node_id, target)
-    return {"artifacts": [{"node_id": node_id, "status": "failed", "error": str(scope_err)}]}
-
-
-#: FAR-1141: the CI-runner methods a ``dispatch`` connector operation may route
-#: to (the ``CIRunnerBase`` capability contract). An unknown selector RAISES —
-#: it must never fall through to ``query``.
-_DISPATCH_ACTIONS: frozenset[str] = frozenset(
-    {
-        "trigger_run",
-        "get_run_status",
-        "get_run_logs",
-        "list_runs",
-    },
-)
-
-
-def _dispatch_arg(
-    filters: dict[str, Any],
-    data: dict[str, Any],
-    key: str,
-    default: Any = None,
-) -> Any:
-    """Resolve a dispatch argument from the binding input (FAR-1141).
-
-    ``data`` wins over ``filters`` (the binding's explicit payload slots first,
-    the run-input-merged filters second); an absent/None key yields *default*.
-    """
-    if data.get(key) is not None:
-        return data[key]
-    if filters.get(key) is not None:
-        return filters[key]
-    return default
-
-
-def _dispatch_result_to_state(value: Any) -> Any:
-    """Convert a CI dispatch result into plain, JSON-safe state values (FAR-1141).
-
-    ``dataclasses.asdict`` recurses ``CIRun`` / ``CIRunLog`` into dicts but
-    leaves the ``CIRunStatus`` StrEnum member in place (verified: asdict yields
-    the enum member, which is a str SUBCLASS); normalise enum members to plain
-    ``str`` so run state carries a plain string. Never raises.
-    """
-    if _dc_is_dataclass(value) and not isinstance(value, type):
-        return _dispatch_result_to_state(_dc_asdict(value))
-    if isinstance(value, list):
-        return [_dispatch_result_to_state(item) for item in value]
-    if isinstance(value, dict):
-        return {key: _dispatch_result_to_state(item) for key, item in value.items()}
-    if isinstance(value, StrEnum):
-        return str(value)
-    return value
-
-
-# --- FAR-1141 slice 2: dispatch await-completion (wait) semantics -----------
-
-#: Internal poll interval for a ``dispatch`` node's ``await_completion`` loop.
-#: Module-level (never inlined) so tests patch it to a sub-millisecond value
-#: instead of sleeping in wall-clock time. This bounds the SLEEP between two
-#: polls — never the status call itself (see
-#: :data:`_DISPATCH_WAIT_POLL_CALL_TIMEOUT_SECONDS`).
-_DISPATCH_WAIT_POLL_INTERVAL_SECONDS = 2.0
-
-#: Per-CALL budget for ONE ``get_run_status`` poll inside the wait loop.
-#:
-#: Deliberately separate from :data:`_DISPATCH_WAIT_POLL_INTERVAL_SECONDS`:
-#: the interval is how long the loop SLEEPS between polls, while this caps how
-#: long a single status call may run. The value is the HTTP client timeout the
-#: CI connectors themselves configure (``httpx`` ``timeout=30`` in
-#: ``connectors/ci_runner/github_actions.py`` et al.), so a status call that is
-#: slow but within its own client's contract is given its full budget instead
-#: of being cancelled at ~2 s. Capping the call at the poll interval made every
-#: slower call time out, each cancellation counted as a consecutive poll error,
-#: and the wait failed after N attempts while the external job was still
-#: running. Clamped by the remaining window at the call site, so the deadline
-#: still wins every race.
-_DISPATCH_WAIT_POLL_CALL_TIMEOUT_SECONDS = 30.0
-
-#: ``wait_timeout`` used when ``await_completion`` is set and the node declares
-#: none. Documented default: 300 s.
-_DISPATCH_WAIT_TIMEOUT_DEFAULT_SECONDS = 300.0
-
-#: Hard maximum for ``wait_timeout`` — one hour. Larger values are rejected at
-#: save time (``api/routes/pipelines.py``) AND at graph build below, so a
-#: hand-written graph can never park a run slot for longer than an hour.
-_DISPATCH_WAIT_TIMEOUT_MAX_SECONDS = 3600.0
-
-#: Head-room kept between the effective wait and the node's own
-#: ``timeout_seconds``. ``cancellable_node`` wraps the node in
-#: ``asyncio.wait_for``; without this margin the node deadline would win the
-#: race and surface a generic ``TimeoutError`` (``node.timeout``) instead of the
-#: typed ``dispatch.wait_timeout``.
-_DISPATCH_WAIT_NODE_MARGIN_SECONDS = 1.0
-
-#: FAR-1141 (MAJOR 5): the FLOOR of consecutive ``get_run_status`` failures
-#: tolerated inside one wait window before the LAST error is re-raised. A single
-#: transient poll failure (429 / 5xx / network blip) used to abort the whole
-#: wait through the generic connector-failure path, leaving the already-fired
-#: external job running while the run reported a misleading failure — so a poll
-#: error is now retried inside the window with a bounded backoff. Only faults
-#: classified transient by :func:`_is_transient_dispatch_poll_error` ever reach
-#: this counter; a permanent one (ACL denial / contract ``ValueError`` / 4xx)
-#: propagates immediately instead.
-#:
-#: It is a FLOOR, not the whole budget: :func:`_dispatch_poll_error_budget`
-#: scales the tolerance with the window still remaining (FAR-1141 FIX 4), so a
-#: short window behaves exactly as before and a 1-hour wait survives a 60 s
-#: rate-limit window. The scaled cap keeps a genuinely dead / permanently-broken
-#: status endpoint from spinning for the whole window: past it the fault
-#: surfaces AS ITSELF (a loud connector failure), not as a wait timeout that
-#: would blame the substrate.
-_DISPATCH_WAIT_MAX_CONSECUTIVE_POLL_ERRORS = 8
-
-#: FAR-1141 FIX 4: seconds of remaining wait window that buy ONE extra
-#: tolerated consecutive poll failure on top of
-#: :data:`_DISPATCH_WAIT_MAX_CONSECUTIVE_POLL_ERRORS`. Chosen so a 60 s
-#: rate-limit window (~30 polls at the 2 s interval) fits comfortably inside a
-#: long wait's budget, while the budget at the 3600 s maximum (68 failures)
-#: still keeps a fast-failing dead endpoint surfacing as itself in ~2 minutes
-#: and a slow-failing one well before the window closes.
-_DISPATCH_POLL_ERROR_BUDGET_SECONDS = 60.0
-
-#: FAR-1141 FIX 4: upper clamp on a provider's ``Retry-After``. Honouring the
-#: header is what makes the loop back off instead of hammering a rate limiter;
-#: the clamp keeps a broken/hostile header from parking a run slot for longer
-#: than five minutes. The remaining window always clamps it further.
-_DISPATCH_WAIT_RETRY_AFTER_MAX_SECONDS = 300.0
-
-#: FAR-1141 / ADR-042 mapping-table artefact: substrate ``CIRunStatus`` code ->
-#: dispatch-node outcome.
-#:
-#: Keys are the substrate codes VERBATIM, exactly as published by
-#: ``modulo.connectors.base.CIRunStatus`` (``pending``, ``queued``,
-#: ``in_progress``, ``success``, ``failure``, ``cancelled``, ``timed_out``,
-#: ``unknown``). Values:
-#:
-#: * ``"poll"``      - NOT terminal: keep polling until the window expires.
-#: * ``"completed"`` - terminal success: the node completes and the code is
-#:   preserved verbatim in the output as ``substrate_status``.
-#: * ``"failed"``    - terminal failure: the node returns a FAILED artifact
-#:   envelope whose ``error`` is the code VERBATIM (``"failure"`` /
-#:   ``"cancelled"`` / ``"timed_out"``) and whose output carries
-#:   ``substrate_status``. Returned, never raised, so the graph's own error
-#:   routing applies - consistent with every other connector-node failure
-#:   envelope.
-#:
-#: A status absent from this table is a connector contract breach -> RAISE
-#: (loud), never a silent "keep polling" default.
-DISPATCH_STATUS_OUTCOME_MAP: dict[str, str] = {
-    "pending": "poll",
-    "queued": "poll",
-    "in_progress": "poll",
-    "unknown": "poll",
-    "success": "completed",
-    "failure": "failed",
-    "cancelled": "failed",
-    "timed_out": "failed",
-}
-
-
-def _is_transient_dispatch_poll_error(exc: BaseException) -> bool:
-    """FAR-1141 iteration 2: is this ``get_run_status`` fault worth RETRYING?
-
-    Minimal transient-vs-permanent split for the await-completion poll loop:
-
-    * **Transient** (retry inside the window): a timeout — the loop's own
-      per-call cap or the connector's — an HTTP **429 / 5xx**, or a
-      transport/connection failure. These are the faults a second poll can
-      plausibly survive, and the external job is already fired, so abandoning
-      the observation would misreport a run that is still going.
-    * **Permanent** (propagate immediately, as itself): everything else — the
-      ACL's :class:`~modulo.connectors.base.ConnectorPermissionError`, a
-      connector's fail-loud ``ValueError`` (including Jenkins' intentional
-      queue-404), an HTTP **4xx**, and any error we cannot classify. Retrying
-      these cannot succeed, and the old blanket ``except Exception`` not only
-      retried them N times, it then re-raised the wait window's
-      ``dispatch.wait_timeout`` over the top — an ACL denial or a contract
-      breach reported as a substrate-side timeout.
-
-    HTTP faults are frequently WRAPPED by the connectors (``raise ValueError(...)
-    from httpx.HTTPStatusError``), so the ``__cause__`` / ``__context__`` chain
-    is walked: the first member of the chain that this function can classify
-    decides, and an unclassifiable member (``ValueError``, ``RuntimeError``, ...)
-    never makes a fault transient. ``asyncio.CancelledError`` is a
-    ``BaseException`` and never reaches here (it propagates untouched).
-    """
-    seen: set[int] = set()
-    current: BaseException | None = exc
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        if isinstance(current, TimeoutError):
-            # asyncio.wait_for's own cancellation (3.11+: asyncio.TimeoutError
-            # IS the builtin) and any connector-side timeout.
-            return True
-        if isinstance(current, httpx.HTTPStatusError):
-            status = current.response.status_code
-            return status == 429 or status >= 500
-        if isinstance(current, httpx.TransportError | ConnectionError):
-            # connect/read/write/pool timeouts, DNS and socket failures.
-            return True
-        current = current.__cause__ or current.__context__
-    return False
-
-
-def _dispatch_poll_error_budget(remaining: float) -> int:
-    """Consecutive transient poll failures tolerated for *remaining* seconds.
-
-    FAR-1141 iteration 2 (FIX 4): the tolerance used to be a fixed COUNT, so a
-    ~8-attempt cap was ~16 s of slack whether ``wait_timeout`` was the 300 s
-    default or the 3600 s maximum. A single 60 s rate-limit window (a 429 with
-    ``Retry-After``) on a long wait therefore aborted a run whose external job
-    was still going.
-
-    The budget is now time-scaled: a documented FLOOR (the original count, so a
-    short window behaves exactly as before) plus one further tolerated failure
-    per :data:`_DISPATCH_POLL_ERROR_BUDGET_SECONDS` of window left. The bound
-    stays relative to ``remaining``, so the cap cannot be outlived: even at the
-    3600 s maximum the budget is 68 failures, and a permanently-dead endpoint
-    that fails FAST still surfaces as itself after ~2 minutes of a 1-hour window
-    rather than spinning it, while one that fails SLOW (the 30 s per-call cap)
-    still surfaces as itself well before the window closes.
-    """
-    if remaining <= 0:
-        return _DISPATCH_WAIT_MAX_CONSECUTIVE_POLL_ERRORS
-    return _DISPATCH_WAIT_MAX_CONSECUTIVE_POLL_ERRORS + int(
-        remaining // _DISPATCH_POLL_ERROR_BUDGET_SECONDS,
-    )
-
-
-def _transient_poll_retry_after(exc: BaseException) -> float | None:
-    """Seconds a transient HTTP fault's ``Retry-After`` header asks us to wait.
-
-    FAR-1141 iteration 2 (FIX 4): the poll loop slept a flat
-    :data:`_DISPATCH_WAIT_POLL_INTERVAL_SECONDS` between retries, so it hammered
-    a rate limiter that had just said "back off" — burning the consecutive-error
-    budget in seconds and turning a polite 60 s window into an aborted wait.
-
-    Walks the same ``__cause__`` / ``__context__`` chain the transient classifier
-    walks (connectors wrap HTTP faults in ``ValueError``). Only the delta-seconds
-    form is honoured — an HTTP-date form is undecidable without a clock
-    comparison and returns ``None`` (the flat interval then applies, which is
-    the pre-fix behaviour). The value is clamped to
-    :data:`_DISPATCH_WAIT_RETRY_AFTER_MAX_SECONDS` so a hostile or broken header
-    cannot park a run slot; the caller additionally clamps to the remaining
-    window.
-    """
-    seen: set[int] = set()
-    current: BaseException | None = exc
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        if isinstance(current, httpx.HTTPStatusError):
-            raw = current.response.headers.get("Retry-After")
-            if not raw:
-                return None
-            try:
-                seconds = float(raw)
-            except ValueError:
-                return None  # HTTP-date form: not honoured, documented above.
-            if seconds <= 0:
-                return None
-            return min(seconds, _DISPATCH_WAIT_RETRY_AFTER_MAX_SECONDS)
-        current = current.__cause__ or current.__context__
-    return None
-
-
-def _resolve_dispatch_wait_timeout(
-    configured: Any,
-    node_timeout: float | None,
-    node_id: str,
-) -> float:
-    """Effective ``await_completion`` window for one dispatch node (FAR-1141).
-
-    Validates the configured value (a number ``> 0`` and ``<=`` the documented
-    3600 s maximum) — a hand-written graph that bypasses the API validator fails
-    LOUD at graph build, never silently at run time. ``None`` resolves to the
-    documented 300 s default. The result is then capped just below the node's
-    own ``timeout_seconds`` so the typed ``dispatch.wait_timeout`` (not the
-    generic node deadline) is what fires.
-    """
-    if configured is None:
-        wait = _DISPATCH_WAIT_TIMEOUT_DEFAULT_SECONDS
-    else:
-        if isinstance(configured, bool) or not isinstance(configured, int | float):
-            raise ValueError(f"dispatch node {node_id}: wait_timeout must be a number, got {configured!r}")
-        wait = float(configured)
-        if not 0 < wait <= _DISPATCH_WAIT_TIMEOUT_MAX_SECONDS:
-            raise ValueError(f"dispatch node {node_id}: wait_timeout must be > 0 and <= {_DISPATCH_WAIT_TIMEOUT_MAX_SECONDS:.0f} seconds, got {wait!r}")
-    if node_timeout is not None and (node_timeout - _DISPATCH_WAIT_NODE_MARGIN_SECONDS) > 0:
-        wait = min(wait, node_timeout - _DISPATCH_WAIT_NODE_MARGIN_SECONDS)
-    return wait
-
-
-async def _await_dispatch_terminal(
-    connector: Any,
-    job_ref: Any,
-    *,
-    wait_timeout: float,
-) -> dict[str, Any]:
-    """Poll ``get_run_status`` until the substrate reports a TERMINAL status.
-
-    FAR-1141: the job is fired EXACTLY ONCE by the caller — this loop only
-    OBSERVES it. Bounded by *wait_timeout* on a monotonic clock, and the window
-    is enforced on THREE sides so the typed :class:`DispatchWaitTimeoutError`
-    always wins the race against the node's own ``asyncio.wait_for``:
-
-    * the deadline is checked BEFORE every poll (checking only after a poll let
-      the loop fire one extra poll past the window);
-    * each poll call is bounded by ``min(_DISPATCH_WAIT_POLL_CALL_TIMEOUT_SECONDS,
-      remaining)`` — its own ~30 s budget (the connectors' HTTP client timeout),
-      NOT the poll interval: the interval only bounds the inter-poll SLEEP, so
-      a status call slower than ~2 s is no longer cancelled on every attempt
-      and counted as a consecutive failure while the job runs;
-    * the inter-poll sleep is bounded by the remaining time too.
-
-    Faults are classified (:func:`_is_transient_dispatch_poll_error`), never
-    blanket-retried:
-
-    * a **transient** fault (timeout / 429 / 5xx / transport) is RETRIED inside
-      the window with a bounded backoff — at most
-      :func:`_dispatch_poll_error_budget` consecutive failures, a cap that
-      SCALES with the window still remaining rather than a fixed count, so a
-      60 s rate-limit window cannot abort a 1-hour wait — instead of aborting
-      the wait through the generic connector-failure path (which left the
-      already-fired external job running while the run reported a misleading
-      failure). A provider's ``Retry-After`` (delta-seconds form) is honoured
-      as the backoff, so the loop backs off instead of hammering a rate
-      limiter. A persistent transient fault surfaces AS ITSELF once the cap is
-      hit — with a non-empty message, even when the fault is a bare
-      ``asyncio.TimeoutError`` (whose ``str()`` is ``""``) — never disguised as
-      a wait timeout.
-    * a **permanent** fault (ACL denial, contract ``ValueError``, HTTP 4xx)
-      propagates IMMEDIATELY as itself: not retried, and never relabelled
-      ``dispatch.wait_timeout``, because the window ending is not what broke
-      the poll.
-
-    ``asyncio.CancelledError`` is a ``BaseException`` and is deliberately NOT
-    caught: a run cancel or the node's own deadline stops the wait immediately.
-    """
-    run_id = str(job_ref.get("id") or "") if isinstance(job_ref, dict) else ""
-    if not run_id:
-        raise ValueError("dispatch await_completion requires a run id in the trigger_run result")
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + wait_timeout
-    consecutive_errors = 0
-    last_status = "unknown"
-
-    def _timeout_error() -> DispatchWaitTimeoutError:
-        return DispatchWaitTimeoutError(
-            f"dispatch run {run_id} did not reach a terminal status within {wait_timeout:g}s (last status {last_status!r}) — terminal, never retried: a retry would fire a second external job",
-        )
-
-    while True:
-        remaining = deadline - loop.time()
-        if remaining <= 0:
-            raise _timeout_error()
-        try:
-            polled = await asyncio.wait_for(
-                connector.get_run_status(run_id=run_id),
-                timeout=min(_DISPATCH_WAIT_POLL_CALL_TIMEOUT_SECONDS, remaining),
-            )
-        except Exception as exc:
-            consecutive_errors += 1
-            sleep_for = _await_dispatch_poll_error(
-                exc,
-                run_id=run_id,
-                consecutive_errors=consecutive_errors,
-                deadline=deadline,
-                loop=loop,
-                timeout_error=_timeout_error,
-            )
-            await asyncio.sleep(sleep_for)
-            continue
-        consecutive_errors = 0
-        state = _dispatch_result_to_state(polled)
-        last_status, outcome = _dispatch_status_outcome(state, run_id)
-        if outcome != "poll":
-            # ``_dispatch_status_outcome`` already proved ``state`` is a dict.
-            return cast(dict[str, Any], state)
-        remaining = deadline - loop.time()
-        if remaining <= 0:
-            raise _timeout_error()
-        await asyncio.sleep(min(_DISPATCH_WAIT_POLL_INTERVAL_SECONDS, remaining))
-
-
-def _await_dispatch_poll_error(
-    exc: Exception,
-    *,
-    run_id: str,
-    consecutive_errors: int,
-    deadline: float,
-    loop: asyncio.AbstractEventLoop,
-    timeout_error: Callable[[], DispatchWaitTimeoutError],
-) -> float:
-    """Classify a poll fault (FAR-1141): raise, or return the bounded retry sleep.
-
-    A PERMANENT fault (ACL denial, contract breach, 4xx) surfaces as itself
-    immediately. A transient fault inside the window retries with a time-scaled
-    consecutive-error budget and honours the provider's ``Retry-After``; once
-    the budget is exceeded (or the window closed) it raises.
-    """
-    if not _is_transient_dispatch_poll_error(exc):
-        # Permanent: an ACL denial, a contract breach or a 4xx. It cannot
-        # succeed on a retry and the wait window is not what broke — surface
-        # it AS ITSELF, now, never as wait_timeout.
-        raise exc
-    if loop.time() >= deadline:
-        # The window closed on a transient fault: the typed wait timeout is
-        # what actually ended the wait (cause chained).
-        raise timeout_error() from exc
-    # FAR-1141 FIX 4: the tolerance is time-scaled to the window that is
-    # actually left, not a fixed count — recomputed on every failure so it
-    # shrinks with the deadline instead of outliving it.
-    poll_error_budget = _dispatch_poll_error_budget(deadline - loop.time())
-    if consecutive_errors > poll_error_budget:
-        if not str(exc):
-            # A bare asyncio.TimeoutError renders as "" — an empty error tells
-            # an operator nothing about which run failed or why, so the cap
-            # never lets one escape unwrapped.
-            raise TimeoutError(
-                f"dispatch get_run_status(run_id={run_id!r}) timed out on {consecutive_errors} consecutive polls (budget {poll_error_budget} for {max(deadline - loop.time(), 0.0):g}s remaining; per-call cap {_DISPATCH_WAIT_POLL_CALL_TIMEOUT_SECONDS:g}s)",
-            ) from exc
-        raise exc
-    _log.warning(
-        "dispatch.await_completion.poll_retry run=%s attempt=%s/%s error=%s",
-        run_id,
-        consecutive_errors,
-        poll_error_budget,
-        exc,
-    )
-    # FAR-1141 FIX 4: honour the provider's Retry-After rather than hammering a
-    # rate limiter at the flat poll interval (which burned the budget in
-    # seconds and turned a 60 s window into an aborted wait). Bounded by the
-    # remaining window as every other sleep is.
-    retry_after = _transient_poll_retry_after(exc)
-    sleep_for = max(_DISPATCH_WAIT_POLL_INTERVAL_SECONDS, retry_after or 0.0)
-    return min(sleep_for, max(deadline - loop.time(), 0.0))
-
-
-def _dispatch_status_outcome(state: Any, run_id: str) -> tuple[str, str]:
-    """Validate a polled status and map it to a poll/terminal outcome (FAR-1141).
-
-    A non-dict result or an unknown substrate status fails loud — never read a
-    status off a contract breach.
-    """
-    if not isinstance(state, dict):
-        # A CI runner's get_run_status contract is a CIRun (-> dict). Fail loud
-        # on a contract breach — never read a status off a non-dict.
-        raise ValueError(
-            f"dispatch get_run_status returned a non-dict result for run {run_id!r}: {type(state).__name__}",
-        )
-    last_status = str(state.get("status") or "")
-    outcome = DISPATCH_STATUS_OUTCOME_MAP.get(last_status)
-    if outcome is None:
-        raise ValueError(
-            f"Unknown substrate status {last_status!r} — expected one of {sorted(DISPATCH_STATUS_OUTCOME_MAP)}",
-        )
-    return last_status, outcome
-
-
-def _stamp_dispatch_provenance(result: Any, instance_id: str) -> Any:
-    """Stamp FAR-1141 / FAR-1693 provenance onto a dispatch node's output.
-
-    A dispatch node WITNESSES state on the customer's own substrate — it never
-    executed anything — so its output carries, all ENGINE-ASSIGNED:
-
-    * ``provenance``             the unified taxonomy class ``reported`` — the
-      substrate's datum arrived from an external surface (FAR-1693). NEVER
-      ``attested``: that would imply the substrate's data is true, which the
-      contract forecloses.
-    * ``witnessed_via``          the connector instance id it read through —
-      the CHANNEL STAMP of the ``reported`` class, not a class of its own.
-    * ``execution_identity``     ``"customer_substrate"`` (never ``modulo``)
-    * ``declared_external_cost`` ``None`` — Modulo declares NO cost for work it
-      did not run
-    * ``substrate_status``       the substrate's own status code, verbatim
-
-    EVERY result shape is stamped (FAR-1141 MAJOR 6): a dict is stamped in
-    place; anything else — ``list_runs`` returns a list — is wrapped in a typed
-    ``{"result": ...}`` envelope carrying the same keys. A bare list used to
-    pass through unstamped, so a witnessed run list read as an array Modulo
-    produced. The key set is the one
-    :data:`modulo.core.node_output_split.DISPATCH_PROVENANCE_FIELDS` lifts back
-    out on the failed-artifact path, so the two cannot drift.
-
-    Each provenance key is OVERWRITTEN, never merged — a hostile or
-    prompt-injected substrate result cannot assert its own class or channel
-    (ADR-034's engine-assignment rule). Never raises.
-    """
-    if isinstance(result, dict):
-        stamped = dict(result)
-        stamped[PROVENANCE_KEY] = DISPATCH_DATUM_PROVENANCE
-        stamped[WITNESSED_VIA_KEY] = instance_id
-        stamped["execution_identity"] = "customer_substrate"
-        stamped["declared_external_cost"] = None
-        if "status" in stamped:
-            stamped["substrate_status"] = str(stamped["status"])
-        return stamped
-    return {
-        "result": result,
-        PROVENANCE_KEY: DISPATCH_DATUM_PROVENANCE,
-        WITNESSED_VIA_KEY: instance_id,
-        "execution_identity": "customer_substrate",
-        "declared_external_cost": None,
-    }
-
-
-def _dispatch_trigger_failure_envelope(node_id: str, result: dict[str, Any]) -> dict[str, Any] | None:
-    """FAILED artifact envelope when *result* carries a terminal-failure status.
-
-    FAR-1141 mapping table (``failure`` / ``cancelled`` / ``timed_out``): the
-    artifact's ``error`` is the substrate's terminal code VERBATIM (e.g. the
-    literal ``"failure"``) and the stamped output — which carries the witness
-    provenance — is preserved as ``output``. Every
-    :data:`modulo.core.node_output_split.DISPATCH_PROVENANCE_FIELDS` key is ALSO
-    lifted to the envelope top level because the failed-connector branch of
-    ``node_output_split._split_connector`` drops ``output``; without the lift the
-    provenance would never reach run state from this path.
-
-    Returns ``None`` for any other status. Returned, never raised, so the
-    graph's own error routing applies — consistent with every other
-    connector-node failure envelope.
-    """
-    status = str(result.get("status") or "")
-    if DISPATCH_STATUS_OUTCOME_MAP.get(status) != "failed":
-        return None
-    envelope: dict[str, Any] = {
-        "artifacts": [{"node_id": node_id, "status": "failed", "error": status}],
-        "output": result,
-    }
-    # FAR-1141 (MAJOR 6): lift EVERY provenance key to the envelope top level,
-    # not just ``substrate_status`` — the failed-connector branch of
-    # ``node_output_split._split_connector`` drops ``output``, so a failure that
-    # carried only the one hand-duplicated key would reach failure inspection
-    # with no witness provenance at all. Key set shared with the splitter, so
-    # the two can never drift.
-    for key in DISPATCH_PROVENANCE_FIELDS:
-        if key in result and key not in envelope:
-            envelope[key] = result[key]
-    return envelope
-
-
-async def _run_connector_dispatch(
-    connector: Any,
-    resource: str,
-    filters: dict[str, Any],
-    data: dict[str, Any],
-    dispatch_action: str,
-) -> Any:
-    """FAR-1141: route a ``dispatch`` operation to the named CI-runner method.
-
-    ``pipeline_id`` resolves from the binding input (``data`` then ``filters``)
-    and falls back to *resource*. An unknown ``dispatch_action`` raises a clear
-    ``ValueError`` — a dispatch never silently falls through to ``query``.
-    Results (``CIRun`` / ``CIRunLog`` / ``list[CIRun]``) are converted to plain
-    dicts for state.
-    """
-    if dispatch_action == "trigger_run":
-        result = await _dispatch_trigger_run(connector, resource, filters, data)
-    elif dispatch_action == "get_run_status":
-        result = await _dispatch_get_run_status(connector, filters, data)
-    elif dispatch_action == "get_run_logs":
-        result = await _dispatch_get_run_logs(connector, filters, data)
-    elif dispatch_action == "list_runs":
-        result = await _dispatch_list_runs(connector, filters, data)
-    else:
-        raise ValueError(
-            f"Unknown dispatch_action {dispatch_action!r} — expected one of {sorted(_DISPATCH_ACTIONS)}",
-        )
-    return _dispatch_result_to_state(result)
-
-
-async def _dispatch_trigger_run(connector: Any, resource: str, filters: dict[str, Any], data: dict[str, Any]) -> Any:
-    """Dispatch ``trigger_run``; a malformed ``variables`` input fails loud."""
-    pipeline_id = str(_dispatch_arg(filters, data, "pipeline_id", resource))
-    branch = str(_dispatch_arg(filters, data, "branch", "") or "")
-    raw_variables = _dispatch_arg(filters, data, "variables")
-    variables: dict[str, Any] | None
-    if raw_variables is None:
-        variables = None
-    elif isinstance(raw_variables, dict):
-        variables = dict(raw_variables)
-    else:
-        # Fire-once doctrine: a malformed dispatch input must fail loud,
-        # never fire the external job with silently dropped variables.
-        raise ValueError("dispatch trigger_run 'variables' must be an object")
-    return await connector.trigger_run(pipeline_id=pipeline_id, branch=branch, variables=variables)
-
-
-async def _dispatch_get_run_status(connector: Any, filters: dict[str, Any], data: dict[str, Any]) -> Any:
-    """Dispatch ``get_run_status``; a missing ``run_id`` fails loud."""
-    run_id = _dispatch_arg(filters, data, "run_id")
-    if not run_id:
-        raise ValueError("dispatch get_run_status requires a 'run_id' input")
-    return await connector.get_run_status(run_id=str(run_id))
-
-
-async def _dispatch_get_run_logs(connector: Any, filters: dict[str, Any], data: dict[str, Any]) -> Any:
-    """Dispatch ``get_run_logs``; a missing ``run_id`` fails loud."""
-    run_id = _dispatch_arg(filters, data, "run_id")
-    if not run_id:
-        raise ValueError("dispatch get_run_logs requires a 'run_id' input")
-    raw_cursor = _dispatch_arg(filters, data, "cursor")
-    return await connector.get_run_logs(run_id=str(run_id), cursor=str(raw_cursor) if raw_cursor else None)
-
-
-async def _dispatch_list_runs(connector: Any, filters: dict[str, Any], data: dict[str, Any]) -> Any:
-    """Dispatch ``list_runs`` with an optional status filter and limit."""
-    from farna.connectors.base import CIRunStatus
-
-    raw_pipeline_id = _dispatch_arg(filters, data, "pipeline_id")
-    raw_status = _dispatch_arg(filters, data, "status")
-    status: CIRunStatus | None = None
-    if raw_status is not None and raw_status != "":
-        status = raw_status if isinstance(raw_status, CIRunStatus) else CIRunStatus(str(raw_status))
-    limit = int(_dispatch_arg(filters, data, "limit", 20))
-    return await connector.list_runs(
-        pipeline_id=str(raw_pipeline_id) if raw_pipeline_id else None,
-        status=status,
-        limit=limit,
-    )
-
-
-async def _run_connector_action(
-    connector: Any,
-    op: str,
-    resource: str,
-    filters: dict[str, Any],
-    data: dict[str, Any],
-    *,
-    dispatch_action: str = "trigger_run",
-) -> Any:
-    """Execute a connector ``write``/``query``/``dispatch`` action and return its result.
-
-    FAR-1141: ``op == "dispatch"`` routes to the CI-runner method named by
-    *dispatch_action* (guarded — an unknown selector raises ``ValueError``,
-    never a silent fall-through to ``query``). ``write``/``query`` behaviour is
-    unchanged.
-    """
-    from farna.connectors.base import ConnectorPayload, ConnectorQuery
-
-    if op == "dispatch":
-        return await _run_connector_dispatch(connector, resource, filters, data, dispatch_action)
-    if op == "write":
-        payload = ConnectorPayload(resource=resource, data=data)
-        return await connector.write(payload)
-    query = ConnectorQuery(resource=resource, filters=filters)
-    return await connector.query(query)
-
-
-def _guard_connector_secret_output(result: Any, node_id: str) -> dict[str, Any] | None:
-    """FAR-418 secret hygiene: connector/secret OBJECTS are never valid port
-    payload types — only opaque connector IDs may enter state.
-
-    Guards the output before it is written into the run's state/ports. Returns
-    a failed-artifact dict on violation, else ``None``.
-    """
-    from farna.core.capability_scope import (
-        ScopeViolationError,
-        assert_no_secret_objects,
-        record_scope_violation,
-    )
-
-    try:
-        assert_no_secret_objects(result, node_id=node_id)
-    except ScopeViolationError as scope_err:
-        record_scope_violation(node_id=node_id, target=scope_err.target, kind="secret")
-        _log.exception("scope.violation node=%s secret=%s", node_id, scope_err.target)
-        return {"artifacts": [{"node_id": node_id, "status": "failed", "error": str(scope_err)}]}
-    return None
-
-
 def _state_run_id(state: dict[str, Any]) -> str:
     """The run id carried in state, as a string ("" when absent)."""
     return str(state.get("_run_id", "") or "")
@@ -7050,86 +5663,6 @@ async def _connector_success_phase(
                 "error_code": _CODE_CONNECTOR_FAILED,
             }
     return _guard_connector_secret_output(result, node_id)
-
-
-def _validate_connector_dispatch_config(
-    node_def: dict[str, Any],
-    *,
-    node_id: str,
-    op: str,
-    node_type: str,
-    dispatch_action: str,
-    timeout: float | None,
-) -> tuple[bool, float | None]:
-    """Validate a connector node's dispatch/wait config at graph-build time.
-
-    Returns ``(await_completion, dispatch_wait_seconds)``. Every malformed
-    combination fails loud here so a hand-written graph never silently no-ops.
-    """
-    if op == "dispatch" and dispatch_action not in _DISPATCH_ACTIONS:
-        # Fail loud at graph-build time — never a silent fall-through to query.
-        raise ValueError(
-            f"Unknown dispatch_action {dispatch_action!r} for node {node_id!r} — expected one of {sorted(_DISPATCH_ACTIONS)}",
-        )
-    # FAR-1141 slice 2: node-level wait config, read from node_def (the API /
-    # CLI models persist these fields — they are NOT dropped at the boundary).
-    raw_await_completion: Any = node_def.get("await_completion", False)
-    if not isinstance(raw_await_completion, bool):
-        raise ValueError(f"await_completion must be a bool for node {node_id!r}, got {raw_await_completion!r}")
-    await_completion: bool = raw_await_completion
-    raw_wait_timeout: Any = node_def.get("wait_timeout")
-    dispatch_wait_seconds: float | None = None
-    if op == "dispatch":
-        dispatch_wait_seconds = _resolve_dispatch_wait_timeout(raw_wait_timeout, timeout, node_id)
-    if op != "dispatch" and (await_completion or raw_wait_timeout is not None):
-        # Mirror of the API's dispatch-only field rule: a declared-but-unread
-        # wait config would be a silent no-op.
-        raise ValueError(
-            f"await_completion / wait_timeout are only read by a dispatch node's dispatch operation (node {node_id!r} uses op={op!r})",
-        )
-    if node_type == "dispatch" and op != "dispatch":
-        # FAR-1141 (MAJOR 3): a dispatch node that does not route the dispatch
-        # verb would silently run a QUERY — no job ever fired. The API model
-        # rejects that at save time; a hand-written / legacy graph fails LOUD
-        # here instead of silently doing nothing.
-        raise ValueError(
-            f"dispatch node {node_id!r} must route connector_binding.operation='dispatch' (got {op!r})",
-        )
-    if await_completion and dispatch_action != "trigger_run":
-        # FAR-1141 (MAJOR 4): the wait loop only ever runs for trigger_run, so
-        # await_completion on any other action is declared-but-unread.
-        raise ValueError(
-            f"await_completion=True requires dispatch_action='trigger_run' (node {node_id!r} uses {dispatch_action!r})",
-        )
-    if raw_wait_timeout is not None and not await_completion:
-        # FAR-1141 (MAJOR 4): the wait window is only read when await_completion
-        # is true — a wait_timeout with await_completion=false is never used.
-        raise ValueError(
-            f"wait_timeout requires await_completion=True for node {node_id!r}",
-        )
-    return await_completion, dispatch_wait_seconds
-
-
-def _connector_resolve_or_error(
-    binding: dict[str, Any],
-    node_id: str,
-    connector_type: str,
-    allowed_connectors: list[str] | None,
-) -> tuple[Any, dict[str, Any] | None]:
-    """Enforce the connector scope, then resolve the binding connector.
-
-    Returns ``(connector, None)`` on success, or ``(None, block)`` where
-    *block* is the failure artifact to return from the node.
-    """
-    scope_block = _enforce_connector_scope(binding, node_id, connector_type, allowed_connectors)
-    if scope_block is not None:
-        return None, scope_block
-    connector, error_artifact = _resolve_binding_connector(
-        binding,
-        node_id,
-        allowed_connectors=allowed_connectors,
-    )
-    return connector, error_artifact
 
 
 async def _connector_invoke_phase(
@@ -15096,7 +13629,7 @@ def _build_sandbox_node_config(
     """
     node_id: str = str(node_def["id"])
     sandbox_mode, agent_command, _sandbox_mode_config = _validate_sandbox_mode_config(node_def)
-    agent_prompt_template: str = str(_sandbox_mode_config.get("agent_prompt") or "")
+    agent_prompt_template: str = str(_sandbox_mode_config.get("agent_prompt") or "")  # nosemgrep: agent-prompt-empty-default - false positive: llm mode validates a non-empty agent_prompt (sandbox_mode.py); script mode never renders it
     template_id: str = node_def.get("template_id", "opencode")
     # FAR-296 Phase 3: egress control + resource-limit config surface. The
     # shared validators (sandbox_mode) have already rejected any unknown

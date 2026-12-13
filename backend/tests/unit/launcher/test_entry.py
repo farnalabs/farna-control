@@ -15,8 +15,8 @@ import os
 import signal
 import sys
 import threading
-from collections.abc import Iterator
-from pathlib import Path
+from collections.abc import Callable, Iterator
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 from typing import ClassVar
 from unittest.mock import MagicMock
@@ -1080,6 +1080,34 @@ def test_redis_server_argv_never_carries_the_password(tmp_path: Path) -> None:
         assert mode == 0o600
 
 
+def test_redis_server_argv_renders_the_conf_path_as_msys_posix(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """FAR-2323: a native Windows conf path is handed to the MSYS2 server as /c/...
+
+    The bundled redis-server links msys-2.0.dll, so it re-reads a raw Windows
+    path ('C:\\...') against the MSYS root and cannot open it - the bundle would
+    fail to boot Redis. argv[1] must therefore be the POSIX drive form, while
+    argv[0] stays a native executable path.
+    """
+    windows_conf = PureWindowsPath(r"C:\Users\me\AppData\Local\farna-control\data\.redis-conf-abc123")
+    monkeypatch.setattr(entry_module, "_write_redis_conf", lambda *_args, **_kwargs: windows_conf)
+
+    argv = entry_module._redis_server_argv(tmp_path, 16379, "pw", tmp_path)
+
+    assert argv[1] == "/c/Users/me/AppData/Local/farna-control/data/.redis-conf-abc123"
+    assert "\\" not in argv[1]
+    assert Path(argv[0]) == tmp_path / "redis-server"
+
+
+def test_msys_path_converts_windows_drive_paths_to_posix() -> None:
+    """cygpath-style drive conversion; POSIX and relative paths are untouched."""
+    assert entry_module._msys_path("C:\\Users\\x\\data") == "/c/Users/x/data"
+    assert entry_module._msys_path("D:/a/_temp/valkey.conf") == "/d/a/_temp/valkey.conf"
+    assert entry_module._msys_path("C:\\") == "/c/"
+    # A POSIX path (Linux/macOS data dir) and a bare relative name pass through.
+    assert entry_module._msys_path("/var/lib/farna/redis") == "/var/lib/farna/redis"
+    assert entry_module._msys_path("valkey.conf") == "valkey.conf"
+
+
 def test_redis_conf_is_swept_with_sigkill_debris(tmp_path: Path) -> None:
     from farna.launcher.supervisor import REDIS_CONF_PREFIX, reconcile_orphans
 
@@ -1813,10 +1841,56 @@ def test_post_upgrade_guidance_with_snapshot() -> None:
 
 def test_run_state_install_signal_handlers_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "platform", "win32")
+    # Linux has no SIGBREAK; inject a stand-in so the Windows branch is exercised
+    # on every host, and capture registrations instead of touching real signals.
+    monkeypatch.setattr(signal, "SIGBREAK", 21, raising=False)
+    registered: dict[int, Callable[[int, object], None]] = {}
+
+    def _fake_signal(signum: int, handler: Callable[[int, object], None]) -> None:
+        registered[signum] = handler
+
+    monkeypatch.setattr(entry_module.signal, "signal", _fake_signal)
+
     state = entry_module._RunState()
     state.install_signal_handlers()
-    # On Windows, it should return without installing handlers
-    assert state.signal_count == 0
+
+    # BOTH a direct console Ctrl-C (SIGINT) and the C launcher's forwarded
+    # Ctrl-Break (SIGBREAK) must be wired to the same ordered-teardown handler.
+    # Without the SIGBREAK arm the forwarded event reaches only the default
+    # terminator, which kills the process instead of draining the serve loop.
+    assert signal.SIGINT in registered
+    assert signal.SIGBREAK in registered
+    assert registered[signal.SIGINT] is registered[signal.SIGBREAK]
+
+    handler = registered[signal.SIGBREAK]
+    handler(signal.SIGBREAK, None)
+    assert state.signal_count == 1
+    assert state.serve_stop.is_set()
+    assert state.shutdown_requested.is_set()
+    assert not state.force_exit.is_set()
+
+    # A second Ctrl-Break force-exits, exactly like the POSIX arm.
+    handler(signal.SIGBREAK, None)
+    assert state.force_exit.is_set()
+
+
+def test_run_state_install_signal_handlers_on_windows_without_sigbreak(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    # A host with no SIGBREAK: getattr returns None, the SIGBREAK arm is skipped
+    # and the handler returns before wiring SIGTERM.
+    monkeypatch.delattr(signal, "SIGBREAK", raising=False)
+    registered: dict[int, Callable[[int, object], None]] = {}
+
+    def _fake_signal(signum: int, handler: Callable[[int, object], None]) -> None:
+        registered[signum] = handler
+
+    monkeypatch.setattr(entry_module.signal, "signal", _fake_signal)
+
+    state = entry_module._RunState()
+    state.install_signal_handlers()
+
+    assert signal.SIGINT in registered
+    assert len(registered) == 1
 
 
 # ---------------------------------------------------------------------------

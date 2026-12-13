@@ -373,16 +373,53 @@ try {
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxBackend, 'modulo', '__init__.py'), '')
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxFrontend, 'index.html'), 'ok')
     [System.IO.File]::WriteAllText($fxLauncher, 'launcher')
+    # FAR-2556: a runtime payload with the shape the staging function consumes -
+    # a PostgreSQL install prefix (bin + share + lib) and a Valkey bin directory
+    # whose filenames differ from the canonical names the launcher resolves. The
+    # staged result is the layout farna.launcher.entry requires, so this proof
+    # fails if the flattened layout regresses to pg\bin + redis\.
+    $fxPg = [System.IO.Path]::Combine($stagedFixtureDir, 'pgsql')
+    $fxPgBin = [System.IO.Path]::Combine($fxPg, 'bin')
+    $fxPgShare = [System.IO.Path]::Combine($fxPg, 'share')
+    $fxPgLib = [System.IO.Path]::Combine($fxPg, 'lib')
+    $fxRedis = [System.IO.Path]::Combine($stagedFixtureDir, 'redis-bin')
+    New-Item -ItemType Directory -Path $fxPgBin, $fxPgShare, $fxPgLib, $fxRedis -Force | Out-Null
+    foreach ($pgExe in @('initdb.exe', 'postgres.exe', 'pg_isready.exe')) {
+        [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxPgBin, $pgExe), 'exe')
+    }
+    [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxPgShare, 'postgres.bki'), 'bki')
+    [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxPgLib, 'plpgsql.dll'), 'dll')
+    [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxRedis, 'valkey-server.exe'), 'server')
+    [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxRedis, 'valkey-cli.exe'), 'cli')
+    # FAR-2323: the bundled Valkey is built from pinned source under MSYS2, so it
+    # links msys-2.0.dll. The payload directory carries that DLL beside the
+    # executables and staging must copy it into bin\, where Windows resolves it
+    # from the application directory. A bin-only copy of the two entry points
+    # would stage cleanly and fail to load on the operator's host.
+    [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxRedis, 'msys-2.0.dll'), 'dll')
     # Dot-sourced inside a child scope: the script sets Set-StrictMode, which
     # must not leak into the rest of this test.
     $stagingScript = [System.IO.Path]::Combine($repoRoot, 'scripts', 'windows', 'build-launcher.ps1')
     & {
         . $stagingScript
-        Invoke-WindowsBundleStaging -StagePath $stagedContractBundle -PythonRoot $fxPython -BackendSource $fxBackend -SitePackagesSource $fxSite -FrontendDistSource $fxFrontend -LauncherPath $fxLauncher -Version $Version | Out-Null
+        Invoke-WindowsBundleStaging -StagePath $stagedContractBundle -PythonRoot $fxPython -BackendSource $fxBackend -SitePackagesSource $fxSite -FrontendDistSource $fxFrontend -LauncherPath $fxLauncher -Version $Version -PostgresSource $fxPg -RedisSource $fxRedis -RedisBinaryMap @{ 'redis-server.exe' = 'valkey-server.exe'; 'redis-cli.exe' = 'valkey-cli.exe' } | Out-Null
     }
     foreach ($contractPath in @('bin\modulo.exe', 'modulo-runtime.json')) {
         if (-not (Test-Path -LiteralPath ([System.IO.Path]::Combine($stagedContractBundle, $contractPath)) -PathType Leaf)) {
             throw "Staged bundle does not satisfy the modulo.iss contract: missing $contractPath"
+        }
+    }
+    # FAR-2556: the bundled payload must land in the one directory the launcher
+    # resolves, with PostgreSQL's share\lib beside it and the Redis executables
+    # under their canonical names.
+    foreach ($payloadPath in @('bin\initdb.exe', 'bin\postgres.exe', 'bin\redis-server.exe', 'bin\redis-cli.exe', 'bin\msys-2.0.dll', 'share\postgres.bki', 'lib\plpgsql.dll')) {
+        if (-not (Test-Path -LiteralPath ([System.IO.Path]::Combine($stagedContractBundle, $payloadPath)) -PathType Leaf)) {
+            throw "Staging did not produce the launcher's runtime payload layout: missing $payloadPath"
+        }
+    }
+    foreach ($staleDir in @('pg', 'redis')) {
+        if (Test-Path -LiteralPath ([System.IO.Path]::Combine($stagedContractBundle, $staleDir))) {
+            throw "Staging produced the superseded '$staleDir' tree; the bundled payload lives in bin\ beside share\ and lib\ (FAR-2556)."
         }
     }
     # FAR-3167: extension modules load their dependent DLLs from the running
@@ -420,10 +457,11 @@ try {
     # its extension modules cannot load: cryptography's abi3 _rust.pyd needs
     # python3.dll and VCRUNTIME140.dll beside the interpreter it runs under, not
     # only in runtime\python (FAR-3167). When a real staged bundle is present,
-    # execute it: import cryptography.fernet through runtime\bin\python3.exe and
-    # run the launcher's --help. This runs on the windows-artifacts runner, where
-    # the real bundle exists; the installer-only job has no staged runtime and
-    # says so loudly rather than reporting a silent pass.
+    # execute it: import cryptography.fernet and the optional Docker client
+    # (aiodocker, FAR-3047) through runtime\bin\python3.exe and run the
+    # launcher's --help. This runs on the windows-artifacts runner, where the
+    # real bundle exists; the installer-only job has no staged runtime and says
+    # so loudly rather than reporting a silent pass.
     $stagedRuntimeDir = $StagedBundle
     if (-not $stagedRuntimeDir) {
         $autoStagedBundle = [System.IO.Path]::Combine($repoRoot, 'windows-artifacts-staging')
@@ -447,11 +485,12 @@ try {
             Test-WindowsFirstRunSetupRoute -StagePath $stagedRuntimeDir | Out-Null
         }
         $proofsRun += 'staged runtime import'
+        $proofsRun += 'staged runtime Docker client import (aiodocker)'
         $proofsRun += 'staged first-run setup route'
-        Write-Output "PASS: the staged runtime imports cryptography.fernet and the launcher --help exits 0."
+        Write-Output "PASS: the staged runtime imports cryptography.fernet and aiodocker, and the launcher --help exits 0."
         Write-Output "PASS: the staged runtime advertises the first-run setup screen (requires_setup=true, setup_allowed=true)."
     } else {
-        Write-Warning "No staged bundle on this host (pass -StagedBundle or run where windows-artifacts-staging exists): the staged-runtime import and the first-run setup route were NOT verified here. The windows-artifacts CI job proves both against the real bundle."
+        Write-Warning "No staged bundle on this host (pass -StagedBundle or run where windows-artifacts-staging exists): the staged-runtime imports (cryptography.fernet, aiodocker), the launcher --help and the first-run setup route were NOT verified here. The windows-artifacts CI job proves all of them against the real bundle."
     }
 
     # --- Proof 2: Redact() compiles and actually removes credentials ---------

@@ -319,10 +319,9 @@
         <span v-if="rerunConfirming" role="alert" class="ml-3 text-xs text-warning-text">{{ $t('views.RunDetailView.rerun_confirm_warning') }}</span>
         <span v-if="rerunError" role="alert" class="ml-3 text-xs text-destructive">{{ rerunError }}</span>
       </div>
-
+      <RunEvidencePackExport />
       <!-- Analyze with the Assistant: root-cause analysis handoff for failed runs (FAR-1235) -->
       <AnalyzeRunButton v-if="analyzeRunInfo && isAnalyzableFailure(analyzeRunInfo.status)" :run="analyzeRunInfo" />
-
       <!-- Trace ID -->
       <div v-if="run.trace_id" class="flex items-center gap-2">
         <span class="text-xs text-muted-foreground">{{ $t('views.RunDetailView.otel_trace_id') }}</span>
@@ -1082,6 +1081,7 @@ import FormDialog from '../components/shared/FormDialog.vue'
 import HitlReviewCard from '../components/hitl/HitlReviewCard.vue'
 import KnownFixesPanel from '../components/shared/KnownFixesPanel.vue'
 import AnalyzeRunButton from '../components/runs/AnalyzeRunButton.vue'
+import RunEvidencePackExport from '../components/runs/RunEvidencePackExport.vue'
 import RunPipelineVersionLink from '../components/runs/RunPipelineVersionLink.vue'
 import RunTraceLink from '../components/runs/RunTraceLink.vue'
 import RunAttemptHistory from '../components/runs/RunAttemptHistory.vue'
@@ -1302,7 +1302,7 @@ function openOverrideDialog() {
 async function submitOverride() {
   const runId = route.params.id as string
   if (!runId || overrideSubmitting.value) return
-  let inputData: unknown
+  let inputData: Record<string, unknown> = {}
   try {
     inputData = JSON.parse(overrideInput.value || '{}')
   } catch {
@@ -1317,7 +1317,7 @@ async function submitOverride() {
   try {
     const { data, error: err } = await api.POST('/api/v1/runs/{run_id}/guardrail-override', {
       params: { path: { run_id: runId } },
-      body: { input_data: inputData } as any,
+      body: { input_data: inputData },
     })
     if (err) {
       const status = (err as Record<string, unknown>)?.status
@@ -2423,7 +2423,7 @@ async function fetchHitlReviews(runId: string) {
       params: { path: { run_id: runId } },
     })
     if (data) {
-      pendingReviews.value = ((data as any).reviews || []) as components['schemas']['ReviewResponse'][]
+      pendingReviews.value = data.reviews ?? []
     }
   } catch (e: unknown) {
     console.warn('Failed to load pending HITL gates', e)

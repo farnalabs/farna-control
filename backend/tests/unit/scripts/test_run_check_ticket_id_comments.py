@@ -50,6 +50,18 @@ def _baseline(*entries: str) -> str:
     return "".join(f"{entry}\n" for entry in entries)
 
 
+def test_repository_tree_has_no_new_bracketed_ticket_ids(capsys):
+    """The real production tree carries no bracketed ticket id outside the baseline.
+
+    This is the pre-commit gate's own check run against the checked-out tree, so
+    a ``(FAR-nnnn)`` reintroduced into a production comment or docstring fails
+    here as well as in the hook. Pinning it in the suite stops the drifted ids
+    from silently re-accumulating.
+    """
+    assert mod.main([]) == 0
+    assert "no new bracketed ticket ids" in capsys.readouterr().err
+
+
 def test_clean_file_passes(tmp_path, monkeypatch, capsys):
     _point_at(tmp_path, monkeypatch)
     _write(tmp_path / "backend/src/pkg/mod.py", "# A plain comment with no ticket id.\n")
@@ -231,3 +243,18 @@ def test_parse_baseline_rejects_malformed_entry():
 def test_parse_baseline_rejects_non_ticket_id():
     with pytest.raises(ValueError, match="not a Linear ticket id"):
         mod.parse_baseline("backend/src/pkg/mod.py\tADR-047\n", source="baseline.txt")
+
+
+def test_graph_validator_comment_ids_are_all_baselined():
+    """graph_validator/__init__.py carries no bracketed ticket id outside the baseline.
+
+    Regression proof for de-bracketing the drifted ticket ids in this module: the
+    file is scanned through the checker's own file scanner and every id it finds
+    must already be frozen in the shrink-only baseline. Reintroducing a bracketed
+    id there becomes a pair the baseline does not hold, so this fails.
+    """
+    rel = "backend/src/farna/core/graph_validator/__init__.py"
+    path = Path(mod.REPO_ROOT) / rel
+    baselined = {ticket for relpath, ticket in mod._load_baseline(mod.BASELINE_PATH) if relpath == rel}
+    found = {occurrence.ticket for occurrence in mod.scan_file(path)}
+    assert found <= baselined, f"bracketed ticket id(s) outside the baseline in {rel}: {sorted(found - baselined)}"

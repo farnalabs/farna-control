@@ -90,6 +90,13 @@ BUNDLED_BIN_DIR_ENV = "FARNA_CONTROL_BUNDLED_BIN_DIR"
 # Every bundled binary the launcher resolves out of *bin_dir* at boot. The boot
 # gate, the macOS bundle build and the doctor probe share this tuple so the
 # layout, the verification and the diagnostics cannot drift apart.
+# The Windows bundle stages all five into ``<bundle>\\bin`` - the single bin
+# directory its compiled launcher exports - and the PostgreSQL support trees they
+# need into ``<bundle>\\share`` and ``<bundle>\\lib``, because PostgreSQL derives
+# share/lib by trimming its OWN executable's bin directory. A bin-only payload
+# therefore resolves here and still fails at initdb. The build-time gate that
+# asserts the staged Windows tree against this tuple is
+# scripts/windows/check_windows_bundle_payload.py.
 REQUIRED_BUNDLED_BINARIES: tuple[str, ...] = ("initdb", "postgres", "pg_isready", "redis-server", "redis-cli")
 POSTGRES_HOST = "127.0.0.1"
 # THE single definition of the app database name (FAR-2561). This module CREATES
@@ -218,10 +225,6 @@ class _RunState:
     monitor_stopper: Callable[[], None] | None = None
 
     def install_signal_handlers(self) -> None:
-        if sys.platform == "win32":
-            # Deferred P3: CTRL_BREAK_EVENT handling for the Windows seam.
-            return
-
         def _handle(_signum: int, _frame: object) -> None:
             self.signal_count += 1
             self.shutdown_requested.set()
@@ -233,6 +236,18 @@ class _RunState:
             self.stop_monitor()
 
         signal.signal(signal.SIGINT, _handle)
+        if sys.platform == "win32":
+            # The C launcher forwards Ctrl-C / Ctrl-Break to this process's
+            # group as a CTRL_BREAK_EVENT, which Python delivers as SIGBREAK.
+            # Without a handler the event falls through to the default
+            # terminator, which kills the process instead of letting the serve
+            # loop drain; wiring SIGBREAK (and SIGINT for a direct console
+            # Ctrl-C) to the same ordered-teardown handler is what makes a
+            # Windows stop exit 0 with every child reaped.
+            sigbreak = getattr(signal, "SIGBREAK", None)
+            if sigbreak is not None:
+                signal.signal(sigbreak, _handle)
+            return
         signal.signal(signal.SIGTERM, _handle)
 
     def stop_monitor(self) -> None:
@@ -1007,14 +1022,45 @@ def _redis_child(launcher_state: Any, secrets: Any, bin_dir: Path, data_dir: Pat
     )
 
 
+_MSYS_DRIVE_PATH = re.compile(r"^([A-Za-z]):[\\/](.*)$")
+
+
+def _msys_path(path: str) -> str:
+    """Render a Windows drive path in the MSYS2 POSIX form the Valkey binary reads.
+
+    The bundled ``redis-server`` is an MSYS2 binary (it links ``msys-2.0.dll``),
+    so it resolves a filesystem path from argv - or from the config ``dir``
+    directive - as a POSIX path under the MSYS root. A native Windows path such
+    as ``C:\\Users\\x\\data`` is therefore re-read relative to that root and
+    cannot be opened; the CI PING gate hit exactly this with
+    ``can't open config file '/D:\\...\\valkey.conf'``. ``cygpath``
+    maps a drive path to ``/c/Users/x/data``; do the same here so the native
+    launcher never relies on the MSYS2 runtime's argument conversion. A POSIX
+    path, or one without a drive letter, is returned unchanged.
+    """
+    match = _MSYS_DRIVE_PATH.match(path)
+    if match is None:
+        return path
+    drive, remainder = match.group(1).lower(), match.group(2)
+    converted = remainder.replace("\\", "/")
+    return f"/{drive}/{converted}"
+
+
 def _redis_server_argv(bin_dir: Path, port: int, password: str, data_dir: Path) -> list[str]:
-    """Build the redis-server invocation: config file carries the password."""
+    """Build the redis-server invocation: config file carries the password.
+
+    ``argv[1]`` is rendered in its MSYS2 POSIX form because the bundled
+    ``redis-server`` is an MSYS2 binary: a native Windows path in argv is
+    re-read against the MSYS root and cannot be opened, so the shipped bundle
+    would fail to boot Redis. ``argv[0]`` stays a native path - the
+    OS loader needs the executable as one.
+    """
     from farna.launcher.initdb import _binary
 
     conf_path = _write_redis_conf(data_dir, port, password)
     return [
         _binary(bin_dir, "redis-server"),
-        str(conf_path),
+        _msys_path(str(conf_path)),
     ]
 
 
@@ -1052,7 +1098,7 @@ def _write_redis_conf(data_dir: Path, port: int, password: str) -> Path:
             f"port {port}",
             f"bind {POSTGRES_HOST}",
             f"requirepass {password}",
-            f"dir {_redis_quote(str(redis_dir))}",
+            f"dir {_redis_quote(_msys_path(str(redis_dir)))}",
             'save ""',
             "appendonly no",
             "",
@@ -1062,7 +1108,7 @@ def _write_redis_conf(data_dir: Path, port: int, password: str) -> Path:
     _write_env_file(str(conf_path), content)
     # 0600 is a no-op on Windows; the Redis config carries requirepass, so give
     # it the same owner-only, non-inherited DACL the other credential files get
-    # (FAR-3123). Lazy import: entry imports only env_safety at module level.
+    # See FAR-3123. Lazy import: entry imports only env_safety at module level.
     from farna.launcher.platform import is_windows
 
     if is_windows():

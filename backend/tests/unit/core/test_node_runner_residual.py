@@ -26,6 +26,8 @@ import pytest
 from pydantic import ValidationError
 
 import farna.core.pipeline_engine.llm_judge as llm_judge
+import farna.core.pipeline_engine.node_connector_seam as ncs
+import farna.core.pipeline_engine.node_markers as node_markers
 import farna.core.pipeline_engine.node_runner as nr
 from farna.connectors.base import CIRun, CIRunLog, CIRunStatus
 from farna.core.pipeline_engine import node_provider_seams
@@ -302,7 +304,7 @@ async def test_read_log_tail_via_provider_resolves_e2b_override(monkeypatch: pyt
 
 async def test_persist_raw_output_marker_reraises_cancellation():
     with (
-        patch.object(nr, "_write_raw_output_marker", new=AsyncMock(side_effect=asyncio.CancelledError())),
+        patch.object(node_markers, "_write_raw_output_marker", new=AsyncMock(side_effect=asyncio.CancelledError())),
         pytest.raises(asyncio.CancelledError),
     ):
         await nr._persist_raw_output_marker(
@@ -1625,7 +1627,7 @@ async def test_dispatch_await_completion_polls_until_terminal_then_completes(
     """``await_completion`` true: poll non-terminal statuses, then complete.
 
     The job is fired EXACTLY ONCE — polling must never re-fire it."""
-    monkeypatch.setattr(nr, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(ncs, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001)
     connector = _WaitStubConnector([CIRunStatus.IN_PROGRESS, CIRunStatus.SUCCESS])
     node_def = _dispatch_trigger_node_def(await_completion=True, wait_timeout=5)
     result = await _run_dispatch_node(node_def, connector)
@@ -1652,7 +1654,7 @@ async def test_dispatch_await_terminal_failure_returns_failed_envelope_verbatim(
     never raised — so the graph's own error routing applies, exactly like every
     other connector-node failure. ``error`` and ``substrate_status`` carry the
     substrate's terminal code VERBATIM."""
-    monkeypatch.setattr(nr, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(ncs, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001)
     connector = _WaitStubConnector([failure_status])
     node_def = _dispatch_trigger_node_def(await_completion=True, wait_timeout=5)
     result = await _run_dispatch_node(node_def, connector)
@@ -1674,7 +1676,7 @@ async def test_dispatch_wait_timeout_raises_typed_error_and_fires_trigger_run_ex
     interval is patched to a sub-millisecond value — so the test asserts the
     typed terminal error AND that ``trigger_run`` was called EXACTLY once
     (every status poll is a read, never a re-trigger)."""
-    monkeypatch.setattr(nr, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(ncs, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001)
     connector = _WaitStubConnector([CIRunStatus.IN_PROGRESS])
     node_def = _dispatch_trigger_node_def(await_completion=True, wait_timeout=0.05)
 
@@ -3079,7 +3081,7 @@ async def test_sandbox_success_delivery_marker_persist_failure_is_isolated(caplo
     sandbox.files.get_info = AsyncMock(return_value=MagicMock(size=0))
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch.object(nr, "_persist_raw_output_marker", new=AsyncMock(side_effect=RuntimeError("marker db down"))),
+        patch.object(node_markers, "_persist_raw_output_marker", new=AsyncMock(side_effect=RuntimeError("marker db down"))),
         caplog.at_level(logging.ERROR, logger="farna.core.pipeline_engine.node_runner"),
     ):
         result = await fn(_run_state())
@@ -3655,7 +3657,7 @@ async def test_sandbox_success_delivery_marker_persist_reraises_cancellation():
     sandbox.files.get_info = AsyncMock(return_value=MagicMock(size=0))
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch.object(nr, "_persist_raw_output_marker", new=AsyncMock(side_effect=asyncio.CancelledError())),
+        patch.object(node_markers, "_persist_raw_output_marker", new=AsyncMock(side_effect=asyncio.CancelledError())),
         pytest.raises(asyncio.CancelledError),
     ):
         await fn(_run_state())

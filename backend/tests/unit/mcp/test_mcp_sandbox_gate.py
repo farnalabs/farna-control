@@ -218,6 +218,10 @@ async def test_full_graph_write_rejects_snapshot_sandbox_conflict():
     with pytest.raises(ValueError, match="mutually exclusive") as exc_info:
         _validate_sandbox_mode_config({**node, "agent_commands": ["opencode run"]})
     assert raised.value.detail == str(exc_info.value)
+    # FAR-3203: the MCP full-graph write keeps the default (no Agent naming), so
+    # its refusal is the byte-identical base message REST produces — the
+    # supplying-Agent clause is reserved for library install / workflow import.
+    assert "supplied by Agent" not in raised.value.detail
     assert raised.value.field == "nodes"
     replace_mock.assert_not_awaited()
 
@@ -437,6 +441,9 @@ async def test_public_tool_returns_the_rest_parity_envelope_on_sandbox_overlay_r
             "field": "nodes",
             "detail": str(exc_info.value),
         }
+        # FAR-3203: the public MCP tool must carry the base message with no
+        # supplying-Agent label (MCP == REST parity, FAR-3144).
+        assert "supplied by Agent" not in result["detail"]
         # The graph write was never reached: the raise unwound the transaction.
         replace_mock.assert_not_awaited()
     finally:

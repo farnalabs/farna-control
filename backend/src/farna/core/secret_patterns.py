@@ -220,14 +220,50 @@ _SENSITIVE_KEY_PATTERNS: frozenset[str] = frozenset(
     }
 )
 
+# Connector credential-FIELD names that carry an OPAQUE credential blob but that
+# no substring pattern above recognises — their spelling ends in ``_data`` /
+# ``_config`` / ``_json`` rather than a credential word. They are declared
+# credential fields by the connector-type registry
+# (``core.library.integrations.definitions``), and their value is an opaque
+# secret the VALUE-pattern tier cannot catch: a base64 kubeconfig (client
+# cert/key/tokens), a base64 Docker config with ``auths``, a service-account
+# JSON with a private key, or a base64 client certificate. Classifying the NAME
+# is what lets the key tier mask them on every read surface (graph read, run
+# snapshot, node-output read, connector config read, workflow export, CLI plan).
+#
+# Deliberately EXACT (normalised full-name) matches, not substrings: the
+# registry also declares identifier fields — ``username``, ``email``,
+# ``auth_mode``, ``in``, ``header_name``, ``query_param_name``,
+# ``registry_username``, ``basic_auth_user`` — which are NOT secrets, and a
+# substring rule (e.g. a bare ``in`` pattern) would mask them and break
+# usability. ``tests/unit/api/test_credential_field_classification.py`` pins
+# both directions: every registry credential field is either classified here
+# (or by a substring pattern) or proven an identifier, and the identifiers stay
+# unmasked.
+SENSITIVE_CREDENTIAL_FIELD_NAMES: frozenset[str] = frozenset(
+    {
+        "kubeconfig_data",
+        "docker_config",
+        "gcp_service_account_json",
+        "client_certificate_data",
+    }
+)
+
 
 def is_sensitive_key(key: str) -> bool:
     """True when a config / parameter KEY name looks credential-shaped.
 
-    Case-insensitive substring match after normalising dashes and spaces to
-    underscores, so ``api-key``, ``api key`` and ``API_KEY`` all match.
+    Two tiers, both case-insensitive after normalising dashes and spaces to
+    underscores (so ``api-key``, ``api key`` and ``API_KEY`` all match):
+
+    - exact credential-FIELD names the connector registry declares
+      (:data:`SENSITIVE_CREDENTIAL_FIELD_NAMES`), whose opaque blob no substring
+      pattern would catch;
+    - a substring match against :data:`_SENSITIVE_KEY_PATTERNS`.
     """
     key_lower = key.lower().replace("-", "_").replace(" ", "_")
+    if key_lower in SENSITIVE_CREDENTIAL_FIELD_NAMES:
+        return True
     return any(pattern in key_lower for pattern in _SENSITIVE_KEY_PATTERNS)
 
 

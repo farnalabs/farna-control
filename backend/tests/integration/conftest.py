@@ -1391,6 +1391,17 @@ class _AllFeatures:
     def tier(self) -> str:
         return "enterprise"
 
+    def entitlements(self) -> frozenset[str]:
+        # ``tier()`` returns "enterprise", which is not a paid tier id in the
+        # shipped catalogue (``PAID_TIERS == {"team"}``), so the tier-derived
+        # grant in ``plan_entitlements`` resolves to the empty set. This stub
+        # exists to model "all features on", so grant every entitlement
+        # explicitly; otherwise entitlement-gated routes (e.g. the identity /
+        # Team-gated admin team routes) wrongly answer 402 under this fixture.
+        from farna.core.entitlements import entitlement_keys
+
+        return entitlement_keys()
+
     def has_license_key(self) -> bool:
         return True
 
