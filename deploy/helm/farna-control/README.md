@@ -388,6 +388,7 @@ ordering a guarantee rather than a hope. A fresh install migrates through the
 | `migration.lockTimeoutSeconds` | `60` | Per-statement lock wait bound (`-c lock_timeout`). |
 | `migration.statementTimeoutSeconds` | `1500` | Per-statement bound (`-c statement_timeout`). Must stay below `migration.activeDeadlineSeconds` (`1800`) so Postgres fails a runaway statement with a legible timeout before Kubernetes kills the Job. |
 | `migration.backoffLimit` | `2` | Job retries for a transient connection failure at start. |
+| `migration.hookDeletePolicy` | `before-hook-creation,hook-succeeded` | Helm hook delete policy for the Job. The default also deletes it on success (`hook-succeeded`) so a fresh-install plaintext Job spec never lingers; the kind lifecycle test overrides it to keep the completed Job for its ordering check. |
 
 Costs and limits: a failed migration fails the hook, so the release aborts
 before any pod is rolled — the safe failure. The chart still takes **no

@@ -114,6 +114,12 @@ saqSystem:
 
 migration:
   enabled: true
+  # Keep the completed Job (drop hook-succeeded) so this script can read its
+  # completionTime and prove the pre-install/pre-upgrade hook ran before the
+  # workloads were created. The production default that deletes the Job on
+  # success is asserted by `helm template` in Step 1. Stub credentials in a
+  # throwaway kind cluster only.
+  hookDeletePolicy: "before-hook-creation"
   image:
     repository: farna-lifecycle/stub
     tag: "v1"

@@ -95,7 +95,7 @@ grep -q 'helm.sh/hook": pre-install,pre-upgrade' <<<"$OVERLAY_RENDER" \
   || fail "the migration Job must be a pre-install,pre-upgrade hook"
 grep -q 'helm.sh/hook-weight": "-10"' <<<"$OVERLAY_RENDER" \
   || fail "the migration Job must run before the workloads (hook-weight -10)"
-grep -q 'helm.sh/hook-delete-policy": before-hook-creation' <<<"$OVERLAY_RENDER" \
+grep -q 'helm.sh/hook-delete-policy".*before-hook-creation' <<<"$OVERLAY_RENDER" \
   || fail "the migration Job must use hook-delete-policy before-hook-creation"
 grep -q 'kind: Job' <<<"$OVERLAY_RENDER" || fail "no migration Job was rendered"
 # Note: `grep -c` returns non-zero when the count is 0 under `set -e`, so guard it.
@@ -114,6 +114,11 @@ grep -q 'lock_timeout=' <<<"$REAL_RENDER" \
   || fail "the migration Job must apply PGOPTIONS lock_timeout"
 grep -q 'statement_timeout=' <<<"$REAL_RENDER" \
   || fail "the migration Job must apply PGOPTIONS statement_timeout"
+# The PRODUCTION default deletes the Job on success (hook-succeeded) so a
+# fresh-install plaintext Job spec never lingers; the lifecycle overlay keeps it
+# only so this script can read its completionTime (asserted below).
+grep -q 'helm.sh/hook-delete-policy".*hook-succeeded' <<<"$REAL_RENDER" \
+  || fail "production must delete the migration Job on success (hook-succeeded); the lifecycle overlay keeps it only for the ordering check"
 
 # 1c. The workloads explicitly skip the boot migration.
 SKIP_COUNT="$(grep -c 'FARNA_CONTROL_SKIP_BOOT_MIGRATION' <<<"$OVERLAY_RENDER")"
