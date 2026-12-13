@@ -4537,6 +4537,17 @@ jobs:
             --output-dir release-artefacts
           test -s "release-artefacts/farna-control-${VERSION}-compose.tar.gz"
           tar -tzf "release-artefacts/farna-control-${VERSION}-compose.tar.gz"
+      # FAR-3216: the standalone evidence verifier is a first-class release
+      # asset, so it joins SHA256SUMS and the signed manifest like every other
+      # artefact. It is staged from the checked-out RC tag - the same source
+      # every other release file comes from - so the published bytes are
+      # provably the tagged ones, and `install -m 0755` preserves the executable
+      # bit the script ships with.
+      - name: Stage the standalone evidence verifier
+        run: |
+          set -euo pipefail
+          install -m 0755 scripts/verify_evidence_pack.py release-artefacts/verify_evidence_pack.py
+          test -s release-artefacts/verify_evidence_pack.py
       # Windows is Beta scope (FAR-2338) and included only via the Beta-only
       # opt-in: the signed installer is included in SHA256SUMS and the manifest
       # `names`/`components` only when include_windows is explicitly true. The
@@ -4561,9 +4572,9 @@ jobs:
               echo "::error::include_windows=true but windows-installer-${VERSION} artifact is missing"
               exit 1
             fi
-            sha256sum "farna-control-${VERSION}-linux-amd64.tar.gz" "FarnaControl-${VERSION}-macos-arm64.dmg" "FarnaControl-${VERSION}-macos-x86_64.dmg" "farna-control-${VERSION}-windows-amd64.exe" "farna-control-${VERSION}-compose.tar.gz" "farna-control_${VERSION}_amd64.deb" > SHA256SUMS
+            sha256sum "farna-control-${VERSION}-linux-amd64.tar.gz" "FarnaControl-${VERSION}-macos-arm64.dmg" "FarnaControl-${VERSION}-macos-x86_64.dmg" "farna-control-${VERSION}-windows-amd64.exe" "farna-control-${VERSION}-compose.tar.gz" "farna-control_${VERSION}_amd64.deb" "verify_evidence_pack.py" > SHA256SUMS
           else
-            sha256sum "farna-control-${VERSION}-linux-amd64.tar.gz" "FarnaControl-${VERSION}-macos-arm64.dmg" "FarnaControl-${VERSION}-macos-x86_64.dmg" "farna-control-${VERSION}-compose.tar.gz" "farna-control_${VERSION}_amd64.deb" > SHA256SUMS
+            sha256sum "farna-control-${VERSION}-linux-amd64.tar.gz" "FarnaControl-${VERSION}-macos-arm64.dmg" "FarnaControl-${VERSION}-macos-x86_64.dmg" "farna-control-${VERSION}-compose.tar.gz" "farna-control_${VERSION}_amd64.deb" "verify_evidence_pack.py" > SHA256SUMS
           fi
           cd ..
           uv run --no-project --no-sync --no-build python - <<'PY'
@@ -4584,6 +4595,9 @@ jobs:
           names.append(f"farna-control-{version}-compose.tar.gz")
           # FAR-2579: the validated apt package is a mandatory release artefact.
           names.append(f"farna-control_{version}_amd64.deb")
+          # FAR-3216: the standalone evidence verifier ships as a release asset,
+          # so the signed manifest must cover it like every other artefact.
+          names.append("verify_evidence_pack.py")
           def digest(path: Path) -> str:
               # Stream the hash instead of reading each ~400 MB DMG into memory:
               # hashing every artefact one at a time keeps peak memory bounded to
@@ -5077,6 +5091,9 @@ jobs:
              "release-artefacts/FarnaControl-${VERSION}-macos-x86_64.dmg"
              "release-artefacts/farna-control-${VERSION}-compose.tar.gz"
             "release-artefacts/farna-control_${VERSION}_amd64.deb"
+            # FAR-3216: the standalone evidence verifier, covered by SHA256SUMS
+            # and the signed manifest and therefore uploaded with the rest.
+            "release-artefacts/verify_evidence_pack.py"
             "release-artefacts/openapi.json"
           )
           # RELEASE_MANIFEST.json + .sig are required by native-release-smoke.yml
@@ -6668,6 +6685,7 @@ jobs:
             "FarnaControl-${VERSION}-macos-x86_64.dmg" \
             "farna-control-${VERSION}-compose.tar.gz" \
             "farna-control_${VERSION}_amd64.deb" \
+            "verify_evidence_pack.py" \
             SHA256SUMS \
             RELEASE_MANIFEST.json \
             RELEASE_MANIFEST.json.sig; do
