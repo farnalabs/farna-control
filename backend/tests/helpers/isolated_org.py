@@ -132,7 +132,7 @@ def _parse_json_response(response: httpx.Response, action: str) -> dict[str, Any
 async def create_isolated_org(
     *,
     base_url: str = BASE_URL,
-    admin_email: str = "admin@modulo.run",
+    admin_email: str = "admin@farna.dev",
     admin_password: str = "admin123",
 ) -> IsolatedOrgContext:
     """Create an isolated org + user via the admin API.
