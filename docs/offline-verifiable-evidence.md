@@ -829,11 +829,22 @@ See [release-evidence.md](release-evidence.md).
 
 ## Release artefact verification ladder
 
-This ladder applies to the **published `bundle-v<version>` release** - the release
-`scripts/install.sh` resolves through `/releases/latest`, and the one a user
-installs - and to the GA `v<version>` release that carries the final compose
-bundle. Both ship the same three anchors over their file artefacts. The anchors
-are not equally strong, so use the strongest one your trust assumptions allow.
+This ladder applies to the **Latest release** - the one `/releases/latest`
+resolves to, which a candidate installer fetches - and to that release's file
+artefacts on the `bundle-v<version>` tag and on the GA `v<version>` tag that
+carries the final compose bundle. Both ship the same three anchors over their file
+artefacts. The anchors are not equally strong, so use the strongest one your trust
+assumptions allow.
+
+Three workflows publish these file artefacts, and every one of them signs: the
+`cut`/`recut` path (`release-unified.yml`), the manual recovery route
+(`bundle-release.yml`), and - for a release whose macOS notarization tickets only
+arrive after publication - the staple backstop (`macos-staple-retry.yml`), which
+regenerates `SHA256SUMS` and the manifest over the stapled DMGs and re-signs them.
+One shared action (`.github/actions/sign-release-checksums`) does the install,
+sign, verify and attest for all three, so the signer and every verifier run the
+same pinned minisign. The signer named in a build attestation is therefore
+whichever workflow produced that exact file; the commands below name both cases.
 
 ### What each anchor actually covers
 
@@ -910,8 +921,8 @@ not evidence until the list itself is proven:
 1. verifies the detached signature over `SHA256SUMS`, so the list is authentic
    before anything consumes it;
 2. runs `sha256sum --check --strict` over every file the list names;
-3. prints the key id it verified under, so you have a value to compare against
-   the published one.
+3. prints the key id, **derived from the key bytes** (see below), so you have a
+   value to compare against the value published independently.
 
 **Exit codes.**
 
@@ -931,35 +942,55 @@ their own key and it reads as authentic. Check the key itself, as described next
 
 ### Check the key yourself (the step the script cannot do)
 
-Compare the key with a value you obtained from somewhere other than the release
-you are checking - the copy below, or `release/minisign.pub` in this repository at
-a commit or tag you trust. Compare the **base64 key line**, or the **16 hex digit
-key id** the script prints. Never compare the comment line.
+The script prints a **16-hex-digit key id derived from the key bytes**: it
+base64-decodes the key line, takes the 8-byte id at bytes 2..10, reverses it (the
+little-endian field, rendered as minisign prints it), and outputs uppercase hex. It
+never reads the `untrusted comment` line for the id, so an attacker who copies the
+genuine comment onto their own key still prints their own key's id.
+
+Compare that printed id - or the base64 key line itself - against a value published
+somewhere **other than the key file being validated**: the id below, or
+`release/minisign.pub` in this repository at a commit or tag you trust. The id below
+is derived from the bytes exactly as the script derives it, so an edited comment
+line cannot forge a match:
 
     key id: AB2DF534B928FCEF
     untrusted comment: minisign2 public key AB2DF534B928FCEF
     U0zv/Ci5NPUtq4PhIvZ+OM6qm0h2dqYakEzRlWlUo1tTvGAksGF1YC3E
 
 A published release is re-signed whenever its bytes change. A macOS DMG is
-notarized and stapled after it is built, so when a notarization ticket only
-arrives after publication the release is republished with a regenerated
-`SHA256SUMS` and a freshly made `SHA256SUMS.minisig` over the stapled bytes. A
-signature that does not match the checksum list on the release is a real failure,
-not a version skew.
+notarized and stapled after it is built, so when a notarization ticket only arrives
+after publication the staple backstop (`macos-staple-retry.yml`) regenerates
+`SHA256SUMS` from the stapled DMGs, makes a fresh `SHA256SUMS.minisig` over that
+list, and re-publishes them together in one clobber - so the published checksum
+list always matches the bytes on the release. That workflow is the signer of the
+regenerated `SHA256SUMS` and manifest. A signature that does not match the checksum
+list on the release is a real failure, not a version skew.
 
 ### 2. Build provenance (which run and commit built each file)
 
 The release file artefacts carry GitHub build-provenance attestations
-(`openapi.json`, generated during publication, is the one exception). Verify one
-with the same pinning the release itself uses:
+(`openapi.json`, generated during publication, is the one exception). Verify a file
+against the workflow that produced that exact file:
 
+    # the cut/recut/GA artefacts - the Linux tarball, the compose bundle, the .deb,
+    # the Windows .exe, and (when nothing was re-stapled after publication) the DMGs
+    # and metadata:
     gh attestation verify <file> --repo farnalabs/farna-control --signer-workflow farnalabs/farna-control/.github/workflows/release-unified.yml
 
+    # the regenerated metadata and the stapled DMGs, on a release whose macOS
+    # notarization tickets were stapled after publication:
+    gh attestation verify <file> --repo farnalabs/farna-control --signer-workflow farnalabs/farna-control/.github/workflows/macos-staple-retry.yml
+
 `--signer-workflow` is load-bearing: it requires the attestation to have been
-produced by `release-unified.yml` specifically. Without it, an attestation from
-any workflow in the repository that is allowed to write attestations would
-satisfy the check. The command reports the workflow, the commit and the run that
-produced the file.
+produced by that exact workflow. Without it, an attestation from any workflow in
+the repository that is allowed to write attestations would satisfy the check. The
+command reports the workflow, the commit and the run that produced the file. On a
+release whose DMGs were stapled after publication, `SHA256SUMS`,
+`SHA256SUMS.minisig`, `RELEASE_MANIFEST.json`, `RELEASE_MANIFEST.json.sig` and the
+re-stapled DMGs are attested by `macos-staple-retry.yml` because their bytes
+changed; the tarball, compose bundle, `.deb` and `.exe` are byte-identical to what
+the release run produced and keep its `release-unified.yml` attestation.
 
 **Limit.** It proves GitHub Actions built this exact file in a specific run at a
 specific commit; it does not prove the commit's source is correct, and it puts
