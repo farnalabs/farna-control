@@ -383,6 +383,16 @@ class TestCorruptedMaskEcho:
         text = "\u2022 item one\n\u2022 item two\n\u2022 item three"
         assert not is_corrupted_mask_echo(text)
 
+    def test_bullet_run_inside_prose_is_not_corrupted(self) -> None:
+        # A legitimate contiguous run inside surrounding text (a context file) is
+        # a text value, not a WHOLE-value mask, and must be preserved - the guard
+        # must never break a read -> write round-trip of an ordinary field.
+        assert not is_corrupted_mask_echo("Intro\n\u2022\u2022\u2022\nOutro")
+
+    def test_replacement_char_run_inside_prose_is_not_corrupted(self) -> None:
+        # The same whole-value rule applies to a U+FFFD run embedded in prose.
+        assert not is_corrupted_mask_echo("Intro\n\ufffd\ufffd\ufffd\nOutro")
+
     def test_bullet_free_secret_is_not_corrupted(self) -> None:
         assert not is_corrupted_mask_echo("ghp_" + "a" * 40)
 

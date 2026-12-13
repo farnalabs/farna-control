@@ -392,6 +392,30 @@ def test_corrupted_mask_in_context_files_is_rejected() -> None:
     assert "context_files" in excinfo.value.detail
 
 
+@pytest.mark.parametrize(
+    ("field", "key"),
+    [("context_files", "/tmp/notes.md"), ("env_vars", "NOTES")],
+)
+def test_prose_bullet_run_round_trips(field: str, key: str) -> None:
+    """A legitimate bullet run inside prose survives a read -> write round-trip.
+
+    Regression for the over-broad guard: ``mask_pipeline_graph_node`` returns
+    this text verbatim (no secret pattern matches it), so re-saving the masked
+    read must resolve to the identical node, never be rejected 422. Covers both
+    a context file and a non-sensitive value (which are value-scanned, not
+    masked whole), the exact false-positive the FAR-3206 guard introduced.
+    """
+    prose = "Intro\n\u2022\u2022\u2022\nOutro"
+    node = {"id": "n1", field: {key: prose}}
+
+    masked = mask_pipeline_graph_node(node)
+    assert masked[field][key] == prose
+
+    resolved = merge_masked_graph_nodes([masked], [node])
+
+    assert resolved == [node]
+
+
 def test_corrupted_mask_nested_in_a_list_is_rejected() -> None:
     """Proves the detector walks list elements too, and reports the index."""
     incoming = [{"id": "n1", "parameter_overrides": {"items": ["ok", _BULLET * 5]}}]
