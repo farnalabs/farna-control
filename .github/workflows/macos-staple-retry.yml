@@ -1096,10 +1096,27 @@ jobs:
             done
 
             NOTES_FILE="$(mktemp)"
-            # Mirror release-unified.yml exactly: --match 'v*' keeps a leaked
-            # ci-verify-* helper tag from becoming the changelog base.
-            PREV="$(git describe --tags --match 'v*' --abbrev=0 "${RC_TAG}^" 2>/dev/null || true)"
-            if [[ -z "$PREV" ]]; then
+            PREV=""
+            # Mirror release-unified.yml exactly: resolve the changelog base by
+            # version order, not ancestry. Prior GA tags sit on the
+            # release-metadata line and are not always ancestors of the RC, so
+            # `git describe` can skip them and re-list shipped entries. Pick the
+            # highest published GA tag (vX.Y.Z) strictly below the version being
+            # released; -rc, bundle-v* and ci-verify-* helper tags never match.
+            while IFS= read -r cand; do
+              if [[ "$cand" == v*-rc* ]]; then
+                continue
+              fi
+              candver="${cand#v}"
+              if [ "$candver" = "$VERSION" ]; then
+                continue
+              fi
+              if [ "$(printf '%s\n%s\n' "$candver" "$VERSION" | sort -V | tail -n1)" = "$VERSION" ]; then
+                PREV="$cand"
+                break
+              fi
+            done < <(git tag --list 'v[0-9]*' --sort=-v:refname)
+            if [ -z "$PREV" ]; then
               PREV="$(git rev-list --max-parents=0 "$RC_TAG" | tail -n1)"
             fi
             python3 scripts/generate_changelog.py \

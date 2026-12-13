@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -18,6 +19,15 @@ import yaml
 #: script refer to it too; the fixtures here stage it, so the name lives in one
 #: place rather than repeated as a literal in every test (FAR-2556).
 LAUNCHER_EXE_NAME = "modulo.exe"
+
+#: The published runner image repository the injected reference must name.
+RUNNER_OPENCODE_REPOSITORY = "ghcr.io/farnalabs/farna-control/runner-opencode"
+
+#: Workflow steps owned by the FAR-3047 Docker-client / runner-pin wiring.
+DOCKER_SYNC_STEP_NAME = "Install locked backend dependencies"
+RUNNER_IMAGE_PIN_STEP_NAME = "Inject and verify the pinned Bundled Runner image reference"
+STAGED_RUNTIME_STEP_NAME = "Verify staged binaries and launcher"
+PACKAGE_STEP_NAME = "Create manifest and payload archive"
 
 
 def resolve_powershell() -> str | None:
@@ -90,15 +100,25 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def artifact_workflow_steps(workflow_source: str) -> list[dict[str, object]]:
+    """Return the named steps of the artifact workflow's build job, in order."""
+    document = yaml.safe_load(workflow_source)
+    steps = document["jobs"]["download-and-verify"]["steps"]
+    return [dict(step) for step in steps if isinstance(step, dict) and step.get("name")]
+
+
+def workflow_step(workflow_source: str, step_name: str) -> dict[str, object]:
+    """Return the whole step dict of a named step in the artifact workflow."""
+    matches = [step for step in artifact_workflow_steps(workflow_source) if step.get("name") == step_name]
+    assert len(matches) == 1, f"expected exactly one {step_name!r} step"
+    return matches[0]
+
+
 def workflow_step_run(workflow_source: str, step_name: str) -> str:
     """Return the ``run`` body of a named step in the artifact workflow."""
-    document = yaml.safe_load(workflow_source)
-    for step in document["jobs"]["download-and-verify"]["steps"]:
-        if isinstance(step, dict) and step.get("name") == step_name:
-            run_body = step.get("run")
-            assert isinstance(run_body, str), step_name
-            return run_body
-    raise AssertionError(f"workflow step not found: {step_name}")
+    run_body = workflow_step(workflow_source, step_name).get("run")
+    assert isinstance(run_body, str), step_name
+    return run_body
 
 
 def stage_bundle(
@@ -153,9 +173,8 @@ def test_pins_are_strict_and_consistent(windows_pins: dict[str, str], linux_pins
     expected = {
         "VALKEY_VERSION",
         "VALKEY_PROVENANCE_POLICY",
-        "VALKEY_ZIP_URL",
-        "VALKEY_ZIP_SHA256",
-        "VALKEY_ARCHIVE_ROOT",
+        "VALKEY_SOURCE_REPO",
+        "VALKEY_SOURCE_COMMIT",
         "VALKEY_SERVER_EXE",
         "VALKEY_CLI_EXE",
         "PBS_RELEASE",
@@ -177,7 +196,14 @@ def test_pins_are_strict_and_consistent(windows_pins: dict[str, str], linux_pins
         "PG_PSQL_EXE",
     }
     assert set(windows_pins) == expected
-    assert windows_pins["VALKEY_PROVENANCE_POLICY"] == "external-release-pinned"
+    assert windows_pins["VALKEY_PROVENANCE_POLICY"] == "source-built"
+    # FAR-2323: the third-party prebuilt ZIP is retired. Valkey is built from a
+    # pinned upstream commit, so the source pin is a full commit SHA and the
+    # community release URL/digest must never come back.
+    assert windows_pins["VALKEY_SOURCE_REPO"].startswith("https://")
+    assert re.fullmatch(r"[a-f0-9]{40}", windows_pins["VALKEY_SOURCE_COMMIT"])
+    for retired in ("VALKEY_ZIP_URL", "VALKEY_ZIP_SHA256", "VALKEY_ARCHIVE_ROOT"):
+        assert retired not in windows_pins, retired
     for key, value in windows_pins.items():
         if key.endswith("_SHA256"):
             assert re.fullmatch(r"[a-f0-9]{64}", value)
@@ -203,24 +229,31 @@ def test_hash_verification_uses_actual_fixture_bytes(tmp_path: Path, workflow_so
     assert hashlib.sha256(artifact.read_bytes()).hexdigest() != expected
 
     # The digest check above is only meaningful if the workflow verifies each
-    # pinned archive against the matching ``*_SHA256`` pin.
+    # pinned archive against the matching ``*_SHA256`` pin. Valkey is no longer a
+    # downloaded archive: FAR-2323 builds it from a pinned source commit.
     download_step = workflow_step_run(workflow_source, "Download and verify pinned archives")
     assert "Get-FileHash -Algorithm SHA256" in download_step
     assert "if ($actual -ne $Expected.ToLowerInvariant()) { throw" in download_step
-    for pin in ("VALKEY_ZIP_SHA256", "PBS_WIN_X64_SHA256", "PG_WIN_X64_ZIP_SHA256"):
+    for pin in ("PBS_WIN_X64_SHA256", "PG_WIN_X64_ZIP_SHA256"):
         assert f"steps.pins.outputs.{pin}" in download_step, pin
+    assert "VALKEY_ZIP" not in download_step
+    # The source build is the only producer of Valkey binaries, and it consumes
+    # the pinned commit (wired through the step's env) rather than a release asset.
+    build_step = workflow_step(workflow_source, "Build Valkey from pinned source and prove PING on the build output")
+    build_env = build_step.get("env", {})
+    assert build_env["VALKEY_SOURCE_COMMIT"] == "${{ steps.pins.outputs.VALKEY_SOURCE_COMMIT }}"
+    assert "build-valkey.sh" in build_step["run"]
+    assert "server_sha256" in build_step["run"]
 
 
 def test_offline_archive_layout_fixture(tmp_path: Path, windows_pins: dict[str, str], workflow_source: str) -> None:
-    zip_path = tmp_path / "valkey.zip"
+    # PostgreSQL and python-build-standalone remain downloaded, pinned archives.
+    # Valkey is built from source (see test_valkey_is_built_from_pinned_source).
+    zip_path = tmp_path / "postgres.zip"
     with zipfile.ZipFile(zip_path, "w") as archive:
-        archive.writestr(f"{windows_pins['VALKEY_ARCHIVE_ROOT']}/bin/{windows_pins['VALKEY_SERVER_EXE']}", b"server")
-        archive.writestr(f"{windows_pins['VALKEY_ARCHIVE_ROOT']}/bin/{windows_pins['VALKEY_CLI_EXE']}", b"cli")
         archive.writestr(f"{windows_pins['PG_ARCHIVE_ROOT']}/bin/{windows_pins['PG_SERVER_EXE']}", b"postgres")
     with zipfile.ZipFile(zip_path) as archive:
         names = set(archive.namelist())
-    assert f"{windows_pins['VALKEY_ARCHIVE_ROOT']}/bin/{windows_pins['VALKEY_SERVER_EXE']}" in names
-    assert f"{windows_pins['VALKEY_ARCHIVE_ROOT']}/bin/{windows_pins['VALKEY_CLI_EXE']}" in names
     assert f"{windows_pins['PG_ARCHIVE_ROOT']}/bin/{windows_pins['PG_SERVER_EXE']}" in names
 
     tar_path = tmp_path / "python.tar.gz"
@@ -235,7 +268,6 @@ def test_offline_archive_layout_fixture(tmp_path: Path, windows_pins: dict[str, 
     # verifies exactly the pinned archive roots and executable filenames.
     stage_step = workflow_step_run(workflow_source, "Stage exact bundle layout")
     for pin in (
-        "VALKEY_ARCHIVE_ROOT",
         "VALKEY_SERVER_EXE",
         "VALKEY_CLI_EXE",
         "PBS_ARCHIVE_ROOT",
@@ -248,6 +280,10 @@ def test_offline_archive_layout_fixture(tmp_path: Path, windows_pins: dict[str, 
         "PG_PSQL_EXE",
     ):
         assert f"steps.pins.outputs.{pin}" in stage_step, pin
+    # FAR-2323: Valkey is no longer expanded from an archive; staging consumes the
+    # source-build output directory the MSYS2 build produced.
+    assert "steps.valkey.outputs.valkey_dir" in stage_step
+    assert "VALKEY_ARCHIVE_ROOT" not in stage_step
     # FAR-2556: the runtime payload is handed to the staging function as a whole
     # PostgreSQL install prefix (bin + share + lib) plus the Valkey bin directory
     # under an explicit rename map. The workflow must not assemble that layout
@@ -262,6 +298,62 @@ def test_offline_archive_layout_fixture(tmp_path: Path, windows_pins: dict[str, 
     assert "bin/postgres.exe" in verify_step
     assert "redis/valkey-server.exe" not in verify_step
     assert "pg/bin/postgres.exe" not in verify_step
+
+
+def test_valkey_is_built_from_pinned_source(repo_root: Path, windows_pins: dict[str, str], workflow_source: str) -> None:
+    """FAR-2323: Valkey is compiled from a pinned commit, then PING-gated."""
+    commit = windows_pins["VALKEY_SOURCE_COMMIT"]
+    assert re.fullmatch(r"[a-f0-9]{40}", commit)
+    # The build script exists and pins the source commit through the environment
+    # the workflow supplies - never a moving branch or an unpinned download.
+    build_script = (repo_root / "scripts" / "windows" / "build-valkey.sh").read_text(encoding="utf-8")
+    assert "VALKEY_SOURCE_REPO" in build_script
+    assert "VALKEY_SOURCE_COMMIT" in build_script
+    assert "git" in build_script
+    assert "checkout" in build_script
+    # The commit must equal the tag's commit, so a moved tag cannot silently
+    # change what is built.
+    assert "refs/tags/" in build_script
+    assert "rev-parse" in build_script
+    # A portable build: no jemalloc (which does not build under MSYS2), no TLS.
+    assert "MALLOC=libc" in build_script
+    assert "BUILD_TLS=no" in build_script
+    # FAR-2323: the MSYS2 _GNU_SOURCE portability patch (debug.c needs Dl_info /
+    # dladdr, which fmacros.h only exposes under _GNU_SOURCE) is applied with a
+    # sed guard and re-checked, so a moved upstream guard fails loudly instead of
+    # silently dropping the fix.
+    assert "defined(__MSYS__)" in build_script
+    assert "src/fmacros.h" in build_script
+    assert "sed -i" in build_script
+    # The script runs a real PING/SET/GET smoke and collects the runtime DLLs
+    # (msys-2.0.dll) beside the executables.
+    assert "ping" in build_script.lower()
+    assert "msys-2.0.dll" in build_script
+    assert "ldd" in build_script
+
+    # The workflow sets up the MSYS2 POSIX toolchain, runs the build, and boots
+    # the staged, renamed server to prove PING on the artefact.
+    assert "msys2/setup-msys2@" in workflow_source
+    assert "msystem: MSYS" in workflow_source
+    # The build script needs awk and nproc, which are NOT part of the MSYS2 base
+    # image the runner starts from; the setup step must install them explicitly.
+    setup_step = workflow_step(workflow_source, "Set up MSYS2 for the Valkey source build")
+    installed = setup_step.get("with", {}).get("install", "")
+    for package in ("gawk", "coreutils"):
+        assert package in installed, package
+    build_step = workflow_step(workflow_source, "Build Valkey from pinned source and prove PING on the build output")
+    assert "build-valkey.sh" in build_step["run"]
+    build_env = build_step.get("env", {})
+    for pin in ("VALKEY_SOURCE_REPO", "VALKEY_SOURCE_COMMIT", "VALKEY_VERSION"):
+        assert build_env[pin] == f"${{{{ steps.pins.outputs.{pin} }}}}", pin
+    ping_step = workflow_step_run(workflow_source, "Valkey source build PING smoke gate: bundled server starts and answers PING")
+    assert "bin/redis-server.exe" in ping_step
+    assert "bin/redis-cli.exe" in ping_step
+    assert "PING" in ping_step.upper()
+    assert "PONG" in ping_step
+    # Fail-closed provenance: the community binary and its policy are gone.
+    assert "SamuelMarks" not in workflow_source
+    assert "external-release-pinned" not in workflow_source
 
 
 @requires_powershell
@@ -587,6 +679,9 @@ def test_workflow_contract(workflow_source: str, build_script_source: str) -> No
     assert "-PostgresSource $pgRoot" in workflow_source
     assert "-RedisSource $valkeyBin" in workflow_source
     assert "check_windows_bundle_payload.py" in workflow_source
+    # FAR-2323: the MSYS2 source build and its PING-before-staging gate.
+    assert "msys2/setup-msys2@" in workflow_source
+    assert "Valkey source build PING smoke gate" in workflow_source
     gate_step = workflow_step_run(workflow_source, "Bundle payload contract gate (resolver vs staged tree)")
     assert "--bundle $stage" in gate_step
     assert "runtime/bin/python3.exe" in gate_step
@@ -597,11 +692,17 @@ def test_workflow_contract(workflow_source: str, build_script_source: str) -> No
 
 def test_manifest_round_trip(tmp_path: Path, workflow_source: str) -> None:
     manifest_step = workflow_step_run(workflow_source, "Create manifest and payload archive")
-    # Every manifest field must be sourced from a pin or a verified download,
-    # never from a literal, or the provenance record could drift from the payload.
+    # Every manifest field must be sourced from a pin, a verified download or the
+    # produced binary, never from a literal, or the provenance record could drift
+    # from the payload. FAR-2323: Valkey's provenance is its pinned source commit
+    # and the hashes of OUR built binaries, not a downloaded archive digest.
     sources = (
         "steps.pins.outputs.VALKEY_VERSION",
-        "steps.downloads.outputs.valkey_sha256",
+        "steps.pins.outputs.VALKEY_SOURCE_REPO",
+        "steps.pins.outputs.VALKEY_SOURCE_COMMIT",
+        "steps.valkey.outputs.server_sha256",
+        "steps.valkey.outputs.cli_sha256",
+        "steps.valkey.outputs.toolchain",
         "steps.pins.outputs.PBS_CPYTHON_VERSION",
         "steps.pins.outputs.PBS_RELEASE",
         "steps.downloads.outputs.python_sha256",
@@ -612,17 +713,167 @@ def test_manifest_round_trip(tmp_path: Path, workflow_source: str) -> None:
         assert "${{ " + source + " }}" in manifest_step, source
     for section in ("valkey", "python", "postgres", "generated_at", "generated_by"):
         assert f"{section} =" in manifest_step, section
+    assert "provenance='source-built'" in manifest_step
+    assert "external-release-pinned" not in manifest_step
     assert 'generated_by = "github-actions-${{ github.run_id }}"' in manifest_step
     assert "ConvertTo-Json -Depth 5" in manifest_step
 
     # The emitted manifest shape survives the JSON round trip the workflow relies on.
     payload = {
-        "valkey": {"version": "9.1.3", "archive_sha256": "a" * 64, "provenance": "external-release-pinned"},
-        "python": {"version": "3.12.14", "release": "20260901", "archive_sha256": "b" * 64},
-        "postgres": {"version": "16.15", "archive_sha256": "c" * 64},
-        "generated_at": "2026-11-02T00:00:00Z",
+        "valkey": {
+            "version": "9.1.3",
+            "provenance": "source-built",
+            "source_repo": "https://github.com/valkey-io/valkey.git",
+            "source_commit": "29173b67508b2de4c0f0ed551f3b47cf19fc3ca8",
+            "server_sha256": "a" * 64,
+            "cli_sha256": "b" * 64,
+            "toolchain": "gcc (GCC) 14.2.0",
+        },
+        "python": {"version": "3.12.14", "release": "20260901", "archive_sha256": "c" * 64},
+        "postgres": {"version": "16.15", "archive_sha256": "d" * 64},
+        "generated_at": "2026-12-13T00:00:00Z",
         "generated_by": "github-actions-1",
     }
     manifest = tmp_path / "manifest.json"
     manifest.write_text(json.dumps(payload), encoding="utf-8")
     assert json.loads(manifest.read_text(encoding="utf-8")) == payload
+
+
+# ---------------------------------------------------------------------------
+# FAR-3047: the Windows bundle ships the optional Docker client and the
+# release's pinned Bundled Runner image reference.
+#
+# FAR-3045 closed this for the macOS app and the Linux bundle; the Windows
+# payload still synced the backend without the `docker` extra and staged
+# backend/src without injecting the resolved BUNDLED_RUNNER_IMAGE_REF. A Windows
+# install with Docker Desktop running therefore reported
+# runner_workspace_reconcile degraded ("No module named 'aiodocker'"), and the
+# committed all-zero placeholder would ship as the runner image pin.
+# ---------------------------------------------------------------------------
+
+
+def test_backend_sync_installs_the_docker_extra(workflow_source: str, repo_root: Path) -> None:
+    """The bundle's backend sync must install the optional Docker client.
+
+    The extra is what makes ``aiodocker`` importable in the bundled runtime, so a
+    sync that omits it produces a bundle whose Docker engine is unusable.
+    """
+    sync_step = workflow_step_run(workflow_source, DOCKER_SYNC_STEP_NAME)
+    assert "uv sync --project backend --frozen --no-dev --no-install-project --extra docker" in sync_step
+    # The dependency contract is asserted on the produced environment, not only
+    # requested from uv: a sync that silently resolved nothing still fails here.
+    assert "backend/.venv/Lib/site-packages/aiodocker" in sync_step
+
+    # The extra must exist, and must be the one that provides aiodocker.
+    project = tomllib.loads((repo_root / "backend" / "pyproject.toml").read_text(encoding="utf-8"))
+    docker_extra = project["project"]["optional-dependencies"]["docker"]
+    assert any(requirement.startswith("aiodocker") for requirement in docker_extra)
+
+
+def test_workflow_declares_the_runner_image_pin_inputs(workflow_source: str) -> None:
+    """A release caller must be able to hand the bundle a pinned runner image."""
+    workflow = yaml.safe_load(workflow_source)
+    triggers = workflow.get("on", workflow.get(True))
+    inputs = triggers["workflow_call"]["inputs"]
+    assert inputs["runner_image_ref"]["type"] == "string"
+    assert not inputs["runner_image_ref"]["default"]
+    assert inputs["require_runner_image_pin"]["type"] == "boolean"
+    # Fail closed by default, exactly like the macOS/Linux bundle call sites: a
+    # release build that forgets the reference must not silently ship the
+    # placeholder.
+    assert inputs["require_runner_image_pin"]["default"] is True
+
+
+def test_runner_image_pin_step_injects_into_the_staged_template(workflow_source: str) -> None:
+    """The pin is injected into the STAGED copy, then verified fail-closed."""
+    step = workflow_step(workflow_source, RUNNER_IMAGE_PIN_STEP_NAME)
+    environment = step.get("env")
+    assert isinstance(environment, dict)
+    assert environment["RUNNER_IMAGE_REF"] == "${{ inputs.runner_image_ref }}"
+    assert environment["REQUIRE_RUNNER_IMAGE_PIN"] == "${{ inputs.require_runner_image_pin }}"
+
+    run_body = workflow_step_run(workflow_source, RUNNER_IMAGE_PIN_STEP_NAME)
+    # One implementation for every native bundle: the shared helper, never a
+    # second literal rewrite of the constant.
+    assert "scripts/inject_bundled_runner_image_ref.py" in run_body
+    assert "backend/src/farna/db/bundled_runner_template.py" in run_body
+    assert "$stage" in run_body
+    assert "--image-ref" in run_body
+    assert "--check" in run_body
+    # A required pin with no reference is a hard failure, never a skipped gate.
+    assert "received no runner_image_ref" in run_body
+    # A validation build (push/PR/schedule/dispatch) publishes nothing, so it
+    # states that the gate did not apply instead of passing silently.
+    assert "the pin gate is off for this validation build" in run_body
+
+
+def test_pin_and_runtime_gates_run_before_the_payload_is_packaged(workflow_source: str) -> None:
+    """A gate that runs after the archive is written cannot block it."""
+    names = [str(step.get("name")) for step in artifact_workflow_steps(workflow_source)]
+    packaged = names.index(PACKAGE_STEP_NAME)
+    assert names.index(RUNNER_IMAGE_PIN_STEP_NAME) < packaged
+    assert names.index(STAGED_RUNTIME_STEP_NAME) < packaged
+
+    # The Docker-client gate lives in the staged-runtime proof, which this step
+    # runs against the real bundle.
+    staged_runtime_run = workflow_step_run(workflow_source, STAGED_RUNTIME_STEP_NAME)
+    assert "./scripts/test-windows-installer.ps1 -StagedBundle $stage" in staged_runtime_run
+
+
+def test_staged_runtime_proof_imports_the_docker_client(build_script_source: str) -> None:
+    """The staged-runtime proof must fail when aiodocker is absent.
+
+    The install is only as good as the assertion: without an import from the
+    bundle's own interpreter, a sync that dropped the extra passes every
+    file-existence check and fails on the operator's host.
+    """
+    start = build_script_source.index("function Test-WindowsStagedRuntime")
+    end = build_script_source.index("function Save-ProcessEnvVar", start)
+    proof = build_script_source[start:end]
+    assert "import aiodocker" in proof
+    assert "$aiodockerExit -ne 0" in proof
+    # The failure names the cause and the fix, so the red build is actionable.
+    assert "'docker' extra" in proof
+    assert "uv sync --extra docker" in proof
+
+
+def _run_pin_helper(repo_root: Path, template: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+    """Run the shared injection helper exactly as the bundle build does."""
+    command = [sys.executable, str(repo_root / "scripts" / "inject_bundled_runner_image_ref.py"), "--template", str(template), *arguments]
+    return subprocess.run(  # noqa: S603 - fixed helper script, isolated temp template copy
+        command,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+
+
+def test_runner_image_pin_gate_fails_the_placeholder_and_passes_once_injected(tmp_path: Path, repo_root: Path) -> None:
+    """Fail-then-pass proof of the gate the workflow step applies.
+
+    The committed template carries the all-zero placeholder, so the un-injected
+    staged copy must fail the check; injecting the release's pinned digest must
+    make it pass. This is the exact sequence the workflow step runs.
+    """
+    template = tmp_path / "bundled_runner_template.py"
+    template.write_text((repo_root / "backend" / "src" / "farna" / "db" / "bundled_runner_template.py").read_text(encoding="utf-8"), encoding="utf-8")
+
+    before = _run_pin_helper(repo_root, template, "--check")
+    assert before.returncode == 1
+    assert "all-zero placeholder" in before.stderr
+
+    pinned_ref = f"{RUNNER_OPENCODE_REPOSITORY}@sha256:{'a' * 64}"
+    injected = _run_pin_helper(repo_root, template, "--image-ref", pinned_ref)
+    assert injected.returncode == 0, injected.stderr
+
+    after = _run_pin_helper(repo_root, template, "--check")
+    assert after.returncode == 0, after.stderr
+    assert pinned_ref in after.stderr
+
+    # The helper refuses to inject the placeholder itself: the gate cannot be
+    # satisfied by writing the value it exists to reject.
+    placeholder_ref = f"{RUNNER_OPENCODE_REPOSITORY}@sha256:{'0' * 64}"
+    refused = _run_pin_helper(repo_root, template, "--image-ref", placeholder_ref)
+    assert refused.returncode == 1
+    assert "all-zero placeholder" in refused.stderr

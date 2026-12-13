@@ -228,6 +228,9 @@ import { shortId } from '../utils/format'
 import Button from '../components/ui/Button.vue'
 import Select from '../components/shared/AppSelect.vue'
 import { formatDateLogTimestamp } from '../lib/formatDate'
+import type { paths } from '../lib/api/schema'
+
+type TriggerEventsQuery = paths['/api/v1/admin/trigger-events']['get']['parameters']['query']
 
 const {
   cursor: currentCursor,
@@ -248,12 +251,12 @@ const filterResult = ref('__all__')
 
 const { loading, error, data: responseData, load: loadEvents } = useDataFetch(
   async () => {
-    const params: Record<string, unknown> = { limit: 50 }
+    const params: TriggerEventsQuery = { limit: 50 }
     if (currentCursor.value) params.cursor = currentCursor.value
     if (filterTriggerType.value !== '__all__') params.trigger_type = filterTriggerType.value
     if (filterResult.value !== '__all__') params.validation_result = filterResult.value
     const res = await api.GET('/api/v1/admin/trigger-events', {
-      params: { query: params as any },
+      params: { query: params },
     })
     if (res.data) {
       nextCursor.value = res.data.next_cursor ?? null

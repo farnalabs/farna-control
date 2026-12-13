@@ -13,9 +13,10 @@ publish it.
 weekly schedule, or `workflow_dispatch`) builds and stages the payload on a
 Windows runner:
 
-1. Downloads and sha256-verifies the third-party archives pinned in
-   `scripts/bundle-versions-windows.env` (Valkey, python-build-standalone
-   CPython, PostgreSQL).
+1. Builds Valkey from a pinned upstream commit under MSYS2, and downloads and
+   sha256-verifies the remaining third-party archives pinned in
+   `scripts/bundle-versions-windows.env` (python-build-standalone CPython,
+   PostgreSQL). See [Valkey: built from pinned upstream source](#valkey-built-from-pinned-upstream-source-far-2323).
 2. Builds the frontend (`frontend/dist`) and compiles the native launcher from
    `scripts/windows/modulo-launcher.c` with `scripts/windows/build-launcher.ps1`
    (MSVC by default, `-Compiler clang-cl` also supported).
@@ -24,14 +25,84 @@ Windows runner:
    `backend/src`, `frontend-dist` and `bin/modulo.exe`, writes the root
    `modulo-runtime.json` marker, then stages the runtime payload from
    `-PostgresSource` (a PostgreSQL install prefix: `bin`, `share`, `lib`) and
-   `-RedisSource` (the Valkey `bin` directory, renamed to the canonical
-   `redis-server.exe` / `redis-cli.exe`). The PostgreSQL executables join
-   `bin/`, and `share/` and `lib/` sit beside it, because PostgreSQL finds them
-   by trimming its own executable's `bin/` directory - see the payload contract
-   below.
+   `-RedisSource` (the Valkey build output `bin` directory, renamed to the
+   canonical `redis-server.exe` / `redis-cli.exe`). The PostgreSQL executables
+   join `bin/`, and `share/` and `lib/` sit beside it, because PostgreSQL finds
+   them by trimming its own executable's `bin/` directory - see the payload
+   contract below.
 4. Runs `scripts/windows/check_windows_bundle_payload.py` against the produced
-   tree, verifies the staged binaries, writes `manifest.json`, and uploads the
-   payload archive as the `windows-native-artifacts` artifact.
+   tree, boots the staged Valkey and proves it answers PING, verifies the staged
+   binaries (including the Docker client and launcher imports), writes
+   `manifest.json`, and uploads the payload archive as the
+   `windows-native-artifacts` artifact. The release's pinned runner image
+   reference is injected into the staged `backend/src` first, so the archive
+   carries the real pin - see the Bundled Runner section below.
+
+## Valkey: built from pinned upstream source (FAR-2323)
+
+The Windows bundle ships Valkey **compiled from pinned upstream source**, not a
+third-party prebuilt ZIP. The previous pin was a
+`SamuelMarks/valkey-windows` release whose build provenance could not be
+verified (no builder or source commit), and whose binary crash-looped on the
+first real Windows boot with `Can't create the pipe for module threads: No such
+process`. That binary is gone; a source build with our own recorded commit,
+toolchain and binary hashes replaces it.
+
+**Why the MSYS2 POSIX toolchain, not mingw-w64.** Upstream Valkey
+(`valkey-io/valkey`) is POSIX-only: it has no native Windows support and the
+maintainers reject it (PR #3427). The `mingw-w64` target has no POSIX layer (no
+`fork`, `pthread`, `pipe`, `unix` sockets), so it cannot build the server. The
+build therefore uses the **MSYS2 `MSYS` environment's POSIX toolchain**
+(`msystem: MSYS`, `gcc`/`make`), which produces binaries that link
+`msys-2.0.dll`. The pins live in `scripts/bundle-versions-windows.env`:
+
+| Pin | Value |
+|---|---|
+| `VALKEY_VERSION` | `9.1.3` (declared by `src/version.h` at the commit) |
+| `VALKEY_SOURCE_REPO` | `https://github.com/valkey-io/valkey.git` |
+| `VALKEY_SOURCE_COMMIT` | `29173b67508b2de4c0f0ed551f3b47cf19fc3ca8` (tag `9.1.3`) |
+| `VALKEY_PROVENANCE_POLICY` | `source-built` |
+
+`scripts/windows/build-valkey.sh` does the work and fails closed:
+
+1. Fetches the release tag and asserts it resolves to the pinned commit, then
+   checks out that commit. A moved tag cannot change what is built.
+2. Asserts the checked-out `src/version.h` declares `VALKEY_VERSION` for the
+   pinned version, so the binary reports the version the bundle claims.
+3. Builds with `make MALLOC=libc BUILD_TLS=no` - `libc` skips jemalloc, which
+   does not build under MSYS2, and TLS is off so no OpenSSL headers are needed.
+4. Verifies `valkey-server.exe --version` reports `v=9.1.3`.
+5. Starts the server and proves `PING` returns `PONG` and `SET`/`GET` round-trip
+   (a real boot, not just `--version`).
+6. Copies `valkey-server.exe`, `valkey-cli.exe`, and every runtime DLL that
+   `ldd` reports (including `msys-2.0.dll`) into the output `bin` directory,
+   and fails if `msys-2.0.dll` is missing.
+
+The workflow then stages that `bin` directory through `-RedisSource` (renaming
+to the canonical `redis-server.exe` / `redis-cli.exe`), runs a second PING/SET/GET
+gate against the **staged** binaries, and only then packages the bundle. A
+binary that cannot run fails the build, not the operator's first boot.
+
+**Runtime DLLs.** `msys-2.0.dll` and the gcc/MSYS support DLLs are staged beside
+`redis-server.exe` in `bin/`. Windows resolves a dependent DLL from the
+executable's own directory first, so they load without a PATH entry; the
+launcher's supervised-child `PATH` covers only the bundle's `redis`, `pg\bin`
+and `runtime\bin` directories, not `bin\`. The
+`scripts/test-windows-installer.ps1` fixture asserts that a `msys-2.0.dll` in the
+Valkey payload survives staging into `bin/`.
+
+**Licence.** Valkey is BSD-3-Clause (`COPYING` in the source tree). No
+third-party redistribution terms beyond that apply, because we build the binary
+ourselves from upstream source.
+
+**Provenance record.** `manifest.json` records the Valkey version, the
+`provenance: source-built` marker, the source repo and commit, the SHA-256 of
+the `valkey-server.exe` / `valkey-cli.exe` we built, and the compiler version
+string. This is the audit trail that replaces "trust a stranger's ZIP".
+
+**CI only.** The MSYS2 build and both PING smokes run on `windows-latest`; they
+are not exercised on a Linux host. A local run cannot prove them - a green
+Linux check proves only that the workflow and script parse.
 
 `scripts/create-windows-launcher.ps1` never fabricates a launcher. It only
 validates an existing native `modulo.exe` (`-RequireBinary` makes an absent
@@ -65,6 +136,52 @@ fails the build on any missing executable, on a missing `share` item and on a
 `lib` directory with no modules. A bin-only payload stages cleanly and then
 fails at `initdb` on the operator's host, which is the defect this gate exists to
 prevent.
+
+## Bundled Runner: Docker client and pinned image
+
+A Windows install with Docker Desktop running must be able to dispatch the
+Bundled Runner, and neither half of that is automatic at build time. Both are
+gated in `windows-artifacts.yml` the same way FAR-3045 gated the macOS app and
+the Linux bundle:
+
+- **The optional `docker` extra.** The locked backend sync installs it
+  (`uv sync ... --extra docker`) and fails if `aiodocker` did not land in
+  `backend/.venv/Lib/site-packages`. `Test-WindowsStagedRuntime` (run by
+  `scripts/test-windows-installer.ps1 -StagedBundle <staged>`, before the payload
+  is archived) then imports `aiodocker` from the bundle's own
+  `runtime\bin\python3.exe` and its own `runtime\python\Lib\site-packages`, so
+  the proof is about the shipped runtime and not about the lockfile. Without it
+  the installed app reports `runner_workspace_reconcile` degraded with
+  "No module named 'aiodocker'", which reads to the operator as a Docker engine
+  that cannot be reached.
+- **The release's pinned runner image.** The bundle is built from a tag/ref, so
+  it does not carry `release-unified.yml`'s in-checkout rewrite of
+  `BUNDLED_RUNNER_IMAGE_REF`; the committed all-zero placeholder would ship. The
+  build injects the caller's `runner_image_ref` into the **staged** copy
+  (`<staged>/backend/src/farna/db/bundled_runner_template.py`, the tree that is
+  zipped and installed - never the build checkout) using the shared
+  `scripts/inject_bundled_runner_image_ref.py`, then re-reads it with
+  `--check`. The gate fails closed on the placeholder, on a mutable tag and on a
+  reference outside `ghcr.io/farnalabs/farna-control/runner-opencode`.
+
+`workflow_call` inputs:
+
+| Input | Default | Meaning |
+|---|---|---|
+| `runner_image_ref` | `""` | The `ghcr.io/...@sha256:<64 hex>` reference to bake in |
+| `require_runner_image_pin` | `true` | Fail the build when the staged reference is still the placeholder |
+
+A release caller supplies the digest and keeps the pin gate (the default). A
+validation build - push, pull request, schedule, `workflow_dispatch` - publishes
+nothing, carries neither input, and prints an explicit `NOTICE` that the pin gate
+did not apply rather than passing silently.
+
+**Caller wiring is part of the contract.** The `windows-native-artifacts` job in
+`release-unified.yml` must pass
+`runner_image_ref: ${{ needs.release.outputs.runner_image_ref }}` (exactly as
+`macos-installer` and `bundle` do). Until it does, an `include_windows=true`
+release build fails closed with "received no runner_image_ref" instead of
+shipping the placeholder.
 
 ## Release packaging path
 

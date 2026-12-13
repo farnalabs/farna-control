@@ -3005,7 +3005,7 @@ async def create_pipeline_from_template_endpoint(
             # trust-boundary lesson).
             from farna.core.graph_validator import validate_sandbox_command_overlay
 
-            sandbox_overlay = await validate_sandbox_command_overlay({"nodes": graph_nodes}, session)
+            sandbox_overlay = await validate_sandbox_command_overlay({"nodes": graph_nodes}, session, name_bound_agent=True)
             if not sandbox_overlay.is_valid:
                 first_error = next(issue for issue in sandbox_overlay.issues if issue.severity == "error")
                 raise HTTPException(
