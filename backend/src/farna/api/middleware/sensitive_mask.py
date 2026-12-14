@@ -8,6 +8,7 @@ API responses. A server-authenticated reveal endpoint allows temporary
 import json
 import logging
 import uuid
+from collections.abc import Iterator
 from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -27,9 +28,11 @@ from farna.core.graph_validator.mask_sentinel import (
     find_mask_sentinel_values,
     find_unresolved_mask_sentinels,
     format_mask_sentinel_detail,
+    format_mask_sentinel_path,
 )
 from farna.core.secret_patterns import (
     SENSITIVE_VALUE_MASK,
+    is_corrupted_mask_echo,
     is_sensitive_env_key,
     is_sensitive_key,
     mask_secret_values_in_text,
@@ -42,6 +45,7 @@ from farna.settings import Settings, get_settings
 # Re-exported so API-layer callers can import from the documented location.
 # Required because mypy runs under `strict` (no_implicit_reexport = True).
 __all__ = [
+    "CORRUPTED_MASK_ISSUE_CODE",
     "SENSITIVE_VALUE_MASK",
     "is_sensitive_env_key",
     "is_sensitive_key",
@@ -53,6 +57,14 @@ __all__ = [
 ]
 
 _log = logging.getLogger(__name__)
+
+#: Error code for the FAR-3206 corrupted-mask rejection. A value on a
+#: credential-bearing graph node field that looks like the read-side mask but is
+#: not the exact canonical sentinel (truncated, a wrong codepoint, U+FFFD, or a
+#: mojibake decode) is REFUSED rather than persisted as a new credential — the
+#: same family as :data:`MASK_SENTINEL_ISSUE_CODE` but for the corrupted class
+#: the exact-substring sentinel detector cannot see.
+CORRUPTED_MASK_ISSUE_CODE = "CORRUPTED_CREDENTIAL_MASK"
 
 # The DOM-side mask constant, the canonical secret-format redaction patterns,
 # the value-pattern list, the sensitive-KEY classifier
@@ -571,6 +583,72 @@ def _resolve_mask_echo(node: dict[str, Any], live: dict[str, Any] | None) -> dic
     return updated
 
 
+def _iter_corrupted_mask_paths(value: Any, path: tuple[str | int, ...]) -> Iterator[tuple[str | int, ...]]:
+    """Yield every key path under *value* whose string is a CORRUPTED mask echo.
+
+    Walks dicts and lists so a corrupted mask buried in a deep parameter bag
+    (``composite_parameter_values`` / ``parameter_overrides``) or a list element
+    is found, not only a top-level string. The detection rule is the single
+    shared :func:`farna.core.secret_patterns.is_corrupted_mask_echo`.
+    """
+    if isinstance(value, str):
+        if is_corrupted_mask_echo(value):
+            yield path
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield from _iter_corrupted_mask_paths(item, (*path, str(key)))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from _iter_corrupted_mask_paths(item, (*path, index))
+
+
+def _reject_corrupted_mask_echoes(node: dict[str, Any]) -> None:
+    """Fail closed on a CORRUPTED credential mask anywhere on *node* (FAR-3206).
+
+    The exact-substring sentinel detector cannot see a mask whose codepoints
+    changed in transit (a truncated run, an altered codepoint, a U+FFFD
+    substitution, or a UTF-8 -> legacy code-page mojibake decode), so under the
+    graph's full-replace semantics such a value would be accepted as a GENUINE
+    caller value and persisted over the stored secret. This scans the four
+    credential-bearing fields (:data:`GRAPH_NODE_SECRET_FIELDS`, the same set the
+    read-side masker and the sentinel detector share) recursively and raises a
+    422 naming each offender instead of letting a corrupted mask through.
+
+    It is the structural sibling of :func:`resolve_and_reject_mask_sentinels`:
+    that rejects a FRESH exact sentinel; this rejects a sentinel that is
+    recognisably the mask but is no longer exact.
+    """
+    node_id = str(node.get("id") or "?")
+    described: list[str] = []
+    for field in GRAPH_NODE_SECRET_FIELDS:
+        field_value = node.get(field)
+        if field_value is None:
+            continue
+        for path in _iter_corrupted_mask_paths(field_value, ()):
+            rendered = format_mask_sentinel_path(path)
+            if rendered:
+                described.append(f"sub-node '{node_id}' field '{field}' key '{rendered}'")
+            else:
+                described.append(f"sub-node '{node_id}' field '{field}' value")
+    if not described:
+        return
+    limit = 5
+    sample = "; ".join(described[:limit])
+    remaining = len(described) - limit
+    if remaining > 0:
+        sample += f" (+{remaining} more)"
+    raise HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        detail=(
+            f"Corrupted credential mask rejected ({CORRUPTED_MASK_ISSUE_CODE}): {sample}. "
+            "A value that looks like the read-side mask but is not the exact six-bullet sentinel "
+            "(a truncated run, a wrong codepoint, U+FFFD, or a mojibake decode) is refused rather "
+            "than stored as a new credential. Re-send the exact mask to keep the stored secret, or "
+            "a value with no bullet characters to change it."
+        ),
+    )
+
+
 def _merge_node(live: dict[str, Any] | None, incoming: dict[str, Any]) -> dict[str, Any]:
     """Merge ONE incoming node against its stored counterpart (FAR-1181).
 
@@ -608,6 +686,12 @@ def merge_masked_graph_nodes(
     secrets. Per node (matched by ``id``), :func:`_merge_node` resolves the
     echoes against the stored node — see its docstring for the per-field
     rules. Non-dict entries pass through untouched.
+
+    Before any resolve/replace decision, each incoming node is scanned for a
+    CORRUPTED mask echo (:func:`_reject_corrupted_mask_echoes`): a value that
+    looks like the read-side mask but is not the exact canonical sentinel
+    (truncated, a wrong codepoint, U+FFFD, or a mojibake decode) is rejected
+    with a 422 rather than persisted as a new credential (FAR-3206).
     """
     stored_by_id: dict[str, dict[str, Any]] = {}
     for stored_node in stored_nodes or []:
@@ -619,6 +703,11 @@ def merge_masked_graph_nodes(
         if not isinstance(node, dict):
             resolved.append(node)
             continue
+        # FAR-3206: fail closed on a corrupted mask BEFORE any resolve/replace
+        # decision — a value that looks like the mask but is not the exact
+        # sentinel (truncated / altered / U+FFFD / mojibake) must never be taken
+        # as a genuine new credential and persisted over the stored secret.
+        _reject_corrupted_mask_echoes(node)
         live = stored_by_id.get(str(node["id"])) if node.get("id") is not None else None
         resolved.append(_merge_node(live, node))
     return resolved
