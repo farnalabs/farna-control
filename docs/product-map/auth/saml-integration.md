@@ -39,12 +39,8 @@ signature verification, wired into the SSO ACS flow (`feat-sso`).
 - [x] Signed vs unsigned responses fail closed (no silent unsigned response accept)
       <!-- behaviour: saml-integration-05 | tests: none -->
 - [x] An assertion that parses but fails validation (bad signature, expired
-      conditions, missing assertion) surfaces a typed `SamlAuthError`; input that
-      cannot even be base64-decoded or parsed as XML fails earlier inside
-      python3-saml and never reaches the typed error - an undecodable response
-      (`binascii.Error`, a `ValueError` subclass) is mapped to 401 by the ACS
-      route, while a non-XML document (`lxml.etree.XMLSyntaxError`) falls through
-      to the generic 500
+      conditions, missing or mismatched audience) surfaces a typed
+      `SamlAuthError` and never authenticates
       <!-- behaviour: saml-integration-06 | tests: backend/tests/unit/auth/test_saml_audience_containment.py::test_mismatched_audience_rejected -->
 - [x] Cross-org assertion reuse fails closed (FAR-1010): an assertion minted
       for one provider's entity ID, replayed at another provider's ACS, is
@@ -80,7 +76,10 @@ signature verification, wired into the SSO ACS flow (`feat-sso`).
   JWT-pair flow, the typed `SamlAuthError` on validation failure, and the
   cross-org / per-provider isolation behaviours now cite the unit, integration
   and BDD artefacts that exercise them (the real Keycloak round-trip test is the
-  proof for XML digital signature verification). Left `saml-integration-05`
+  proof for XML digital signature verification). Narrowed `saml-integration-06`
+  to the typed-`SamlAuthError` clause the bound test proves: the ACS route now
+  renders browser-facing failures as a 303 login redirect (FAR-1791/1794), so
+  the stale route-level "401/500" claim was removed. Left `saml-integration-05`
   (signed vs unsigned fail closed) unbound: no test asserts unsigned-response
   rejection, so it remains frozen in the baseline.
 

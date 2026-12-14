@@ -105,8 +105,12 @@ incident-response playbook as the prevention control for IdP-initiated SSO valid
   the OIDC/SAML callback JWT pair binds to the `sso_oidc`/`sso_saml` features,
   while JIT provisioning + group mappings, the SQLAlchemy error mapping and the
   default-role validation bind to the named unit nodes. Left
-  `sso-provider-ui-08` (audit events) unbound: no test asserts the provider
-  audit events yet, so it remains frozen in the baseline.
+  `sso-provider-ui-08` (audit events) unbound: create, update and delete do
+  assert `append_audit_event` (`test_creates_provider_with_slug_and_audit`,
+  `test_client_secret_encrypted_and_removed_from_updates`,
+  `test_delete_provider_success`), but the toggle audit is the one unasserted
+  sub-case (`test_toggle_provider_flips_enabled` does not assert it), so the
+  behaviour remains frozen in the baseline.
 
 - 2026-10-08: **Improve Architecture product-map walk**: corrected the stale
   deferral that claimed "SCIM deprovisioning [is] not implemented yet". SCIM 2.0
