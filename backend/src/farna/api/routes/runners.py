@@ -78,8 +78,11 @@ _CODE_RUNNERS_APPLY_TEMPLATE = "runners.apply_template"
 PreflightState = Literal["ok", "exceeds_cpu", "exceeds_mem", "exceeds_cpu_and_mem", "uncapped", "unknown"]
 
 #: FAR-3279: which execution path (if any) can run a sandbox_agent node today.
-#:   - "local_sandboxed": an MXC executor resolved AND its host probe succeeded;
-#:   - "local_sandboxed_unproven": resolved but not yet proven (never "available");
+#:   - "local_sandboxed": an MXC executor resolved AND its host probe succeeded
+#:     for the CURRENT executor (within the discovery TTL) — the only proven
+#:     state;
+#:   - "local_sandboxed_unproven": an executor resolved but its probe failed
+#:     (never "available"/proven);
 #:   - "engine_configured": no proven local sandbox, but a Docker engine is set;
 #:   - "no_execution_path": neither a proven local sandbox nor a Docker engine.
 LocalExecutionPath = Literal["local_sandboxed", "local_sandboxed_unproven", "engine_configured", "no_execution_path"]
@@ -226,17 +229,26 @@ def _profile_health(
     profile: EnvironmentProfile,
     worst_state: StripState | None,
     active_workspaces: int = 0,
+    *,
+    local_runner_state: str | None = None,
 ) -> ProfileHealthResponse:
     from farna.db.bundled_runner_template import is_placeholder_bundled_runner_image_ref
 
     drift = template_drift_status(profile)
-    is_runner = profile.provider_type == "runner_docker"
+    provider_type = (profile.provider_type or "").strip().lower()
+    is_runner = provider_type == "runner_docker"
+    is_local = provider_type == "local"
     state = worst_state if is_runner else None
     placeholder = is_placeholder_bundled_runner_image_ref(profile.image_ref)
-    # Availability: healthy (or an un-probed tier) dispatches; the
-    # placeholder digest can NEVER provision (no registry image exists).
+    # Availability: healthy (or an un-probed non-local tier) dispatches; the
+    # placeholder digest can NEVER provision (no registry image exists). A
+    # local profile is available ONLY when the shared local-runner status says
+    # "available" (the current executor was probed successfully) — never by
+    # default with no executor.
     if placeholder:
         available = False
+    elif is_local:
+        available = local_runner_state == "available"
     elif state is None:
         available = True
     else:
@@ -354,13 +366,32 @@ async def get_runners_status(
     machine_states = [m.state for m in machines]
     aggregate = aggregate_strip_state(machine_states)
 
+    # FAR-3279: resolve the OS-sandboxed local runner through the ONE shared
+    # status function (same vocabulary as `farna-control doctor`). This route
+    # uses the TTL-cached discovery: a fresh successful `--probe` of the
+    # CURRENT executor (resolved path + mtime + size) is reused without a
+    # subprocess; a miss/expired/absent entry probes now. "available" is NEVER
+    # reported without a successful probe of the current executor, and another
+    # process's cache is not visible here (the discovery cache is process-local).
+    from farna.core.runtime_provider.process_sandbox import local_runner_status
+
+    local_status = await local_runner_status(use_cache=True)
+
     # Per-profile health: runner_docker rows inherit the worst-of machine
     # state (per-machine rows collapse per-profile — the profile executes on
     # whichever machine dispatches, so worst-of is the safe display). With
     # NO machine rows at all (the probe never ran) the aggregate reads
     # "stale" — absent cache must NOT read healthy (the strip shows
     # "status unknown", and the profile row shows the same unknown state).
-    profiles = [_profile_health(p, aggregate if p.provider_type == "runner_docker" else None, active_workspaces) for p in profiles_page]
+    profiles = [
+        _profile_health(
+            p,
+            aggregate if p.provider_type == "runner_docker" else None,
+            active_workspaces,
+            local_runner_state=local_status.state,
+        )
+        for p in profiles_page
+    ]
 
     engine_infos = [m.engine_info for m in machines if m.engine_info]
     concurrency = ConcurrencyContractResponse(
@@ -376,20 +407,14 @@ async def get_runners_status(
     # identical, only no longer a potential stall source.
     engine_configured = await asyncio.to_thread(docker_engine_configured)
 
-    # FAR-3279: resolve the OS-sandbox executor WITHOUT a live probe on the
-    # request path (the endpoint reads cached state only). A resolved executor
-    # is "unproven" until a `--probe` has succeeded (populated by doctor or a
-    # dispatch); only then is the local sandbox reported as an available path.
-    from farna.core.runtime_provider.process_sandbox import (
-        peek_discovery_cache,
-        resolve_mxc_executor,
-    )
-
-    executor_path = await asyncio.to_thread(resolve_mxc_executor)
-    proven = peek_discovery_cache() is not None
+    # Map the shared status onto the route's execution_path vocabulary:
+    # available+proven -> local_sandboxed; executor resolved but probe failed
+    # -> local_sandboxed_unproven; nothing local -> Docker engine if configured,
+    # else no execution path at all.
+    proven = local_status.state == "available"
     if proven:
         execution_path: LocalExecutionPath = "local_sandboxed"
-    elif executor_path is not None:
+    elif local_status.state == "executor_unusable":
         execution_path = "local_sandboxed_unproven"
     elif engine_configured:
         execution_path = "engine_configured"

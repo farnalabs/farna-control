@@ -45,16 +45,19 @@ stated explicitly wherever a runner tier is described.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
+import re
 import shutil
+import signal
 import sys
 import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from farna.core.runtime_provider import ExecResult, RuntimeProviderError
 
@@ -85,8 +88,12 @@ _EXECUTOR_NAME_BY_PLATFORM: dict[str, str] = {
 
 _DEFAULT_COMMAND_TIMEOUT_SECONDS = 300
 _GRACE_KILL_TIMEOUT = 5
+_WAIT_FOR_EXIT_SECONDS = 10.0
 _PROBE_TIMEOUT_SECONDS = 60
 _DISCOVERY_CACHE_TTL_SECONDS = 30.0
+#: Extra wall-clock headroom over ``policy.command_timeout_seconds`` so the
+#: executor's own timeout can fire first, with a hard outer kill as the bound.
+_COMMAND_TIMEOUT_GRACE_SECONDS = 15.0
 
 #: Environment variables passed through to the *executor* process itself (its
 #: own launcher environment — never the sandboxed child's). Kept minimal so the
@@ -133,11 +140,16 @@ class SandboxExecutorUnavailableError(RuntimeProviderError):
 
     Carries the resolution steps that were tried and the remediation, so a
     caller (dispatch, doctor, Runners status) can name the missing binary
-    rather than surfacing an opaque process-start error.
+    rather than surfacing an opaque process-start error. ``reason`` is a typed
+    discriminator (``"missing"`` = no executor resolved; ``"unusable"`` = an
+    executor resolved but failed to start/probe), so every status surface
+    classifies the same host state with one vocabulary instead of parsing
+    message text.
     """
 
-    def __init__(self, message: str) -> None:
+    def __init__(self, message: str, *, reason: Literal["missing", "unusable"] = "unusable") -> None:
         super().__init__(message)
+        self.reason: Literal["missing", "unusable"] = reason
 
 
 #: The only supported OS-sandbox engine for a ``local`` profile.
@@ -178,22 +190,49 @@ def require_local_sandbox_setting(config_json: dict[str, Any] | None) -> str:
     return LOCAL_SANDBOX_ENGINE
 
 
-def local_unsupported_controls(config_json: dict[str, Any] | None, network_policy: str | None) -> str | None:
+#: The single refusal rule for a control the OS-sandboxed local runner cannot
+#: enforce. Every caller (profile create/save guard, local dispatch routing and
+#: ``LocalRuntimeProvider.apply_isolation``) routes through
+#: :func:`unsupported_local_control`, so the two vocabularies can never drift.
+def unsupported_local_control(
+    *,
+    read_only: bool = False,
+    egress_allowlist: object | None = None,
+    git_credentials: object | None = None,
+    network_policy: str | None = None,
+) -> str | None:
     """Return a description of a requested control the OS sandbox cannot enforce.
 
-    Used at dispatch (and profilable surfaces) so an unsupported control is a
-    typed REFUSAL, never silently dropped. Returns ``None`` when every requested
-    control is enforceable (capability-based network deny/allow, workspace RW).
+    Returns ``None`` when every requested control is enforceable: workspace
+    read-write, capability-based network deny (``none``) and the explicit
+    ``outbound`` opt-in.
     """
-    sandbox = (config_json or {}).get("sandbox")
-    if isinstance(sandbox, dict):
-        if sandbox.get("egress_allowlist"):
-            return "a selective egress allowlist"
-        if sandbox.get("read_only"):
-            return "a read-only workspace seal"
+    if read_only:
+        return "a read-only workspace seal"
+    if egress_allowlist:
+        return "a selective egress allowlist"
     if (network_policy or "").strip().lower() == "selected":
         return "a selective egress allowlist (network_policy='selected')"
+    if git_credentials:
+        return "git credential scoping"
     return None
+
+
+def local_unsupported_controls(config_json: dict[str, Any] | None, network_policy: str | None) -> str | None:
+    """Profile-level wrapper over :func:`unsupported_local_control`.
+
+    Reads the supported control keys out of ``config_json.sandbox`` (read_only,
+    egress_allowlist, git_credentials) and the profile's ``network_policy``,
+    then delegates the refusal decision to the ONE owner above.
+    """
+    sandbox = (config_json or {}).get("sandbox")
+    sandbox_dict = sandbox if isinstance(sandbox, dict) else {}
+    return unsupported_local_control(
+        read_only=bool(sandbox_dict.get("read_only")),
+        egress_allowlist=sandbox_dict.get("egress_allowlist"),
+        git_credentials=sandbox_dict.get("git_credentials"),
+        network_policy=network_policy,
+    )
 
 
 @dataclass(frozen=True)
@@ -247,7 +286,7 @@ def _platform_containment() -> str:
     """Return the concrete ``containment`` backend for this platform."""
     containment = _CONTAINMENT_BY_PLATFORM.get(sys.platform)
     if containment is None:
-        raise SandboxExecutorUnavailableError(f"The OS sandbox is not supported on platform '{sys.platform}'. Supported platforms are Windows (wxc-exec.exe), Linux (lxc-exec) and macOS (mxc-exec-mac). Use the Docker or E2B runner tier instead.")
+        raise SandboxExecutorUnavailableError(f"The OS sandbox is not supported on platform '{sys.platform}'. Supported platforms are Windows (wxc-exec.exe), Linux (lxc-exec) and macOS (mxc-exec-mac). Use the Docker or E2B runner tier instead.", reason="unusable")
     return containment
 
 
@@ -293,38 +332,58 @@ def _executor_resolution_trail(*, install_root: str | None = None) -> str:
     return f"No OS-sandbox executor found on this host (looked for {binary}). Tried: " + "; ".join(steps) + ". Install the MXC executor (packaged with the native install) or bind a Docker or E2B runner profile."
 
 
-# Process-wide discovery cache keyed by (executor path, mtime, size).
-_DISCOVERY_CACHE: dict[tuple[str, float], SandboxExecutorInfo] = {}
-
-
 async def _run_probe(executor: str) -> dict[str, Any]:
-    """Run ``<executor> --probe`` and return the parsed JSON (raises on failure)."""
+    """Run ``<executor> --probe`` and return the parsed JSON (raises on failure).
+
+    The executor process receives ONLY :func:`_executor_environment` (the same
+    scrubbed launcher environment used for execution), never the backend's
+    ``FERNET_KEY`` / ``DATABASE_URL``.
+    """
+    spawn_kwargs: dict[str, Any] = {
+        "stdin": asyncio.subprocess.DEVNULL,
+        "stdout": asyncio.subprocess.PIPE,
+        "stderr": asyncio.subprocess.PIPE,
+        "env": _executor_environment(),
+    }
+    if sys.platform != "win32":
+        spawn_kwargs["start_new_session"] = True
     try:
-        proc = await asyncio.create_subprocess_exec(
-            executor,
-            "--probe",
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
+        proc = await asyncio.create_subprocess_exec(executor, "--probe", **spawn_kwargs)
     except (FileNotFoundError, PermissionError, OSError) as exc:
-        raise SandboxExecutorUnavailableError(f"The OS-sandbox executor at '{executor}' could not be started ({exc}). It is missing, not executable, or blocked by the OS. Reinstall the MXC executor or correct {MXC_EXECUTOR_ENV}.") from exc
+        raise SandboxExecutorUnavailableError(f"The OS-sandbox executor at '{executor}' could not be started ({exc}). It is missing, not executable, or blocked by the OS. Reinstall the MXC executor or correct {MXC_EXECUTOR_ENV}.", reason="unusable") from exc
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=_PROBE_TIMEOUT_SECONDS)
     except TimeoutError as exc:
-        proc.kill()
-        await proc.wait()
-        raise SandboxExecutorUnavailableError(f"The OS-sandbox executor at '{executor}' did not answer '--probe' within {_PROBE_TIMEOUT_SECONDS}s. The executor is unusable on this host.") from exc
+        await _terminate_process_tree(proc)
+        raise SandboxExecutorUnavailableError(f"The OS-sandbox executor at '{executor}' did not answer '--probe' within {_PROBE_TIMEOUT_SECONDS}s. The executor is unusable on this host.", reason="unusable") from exc
     if proc.returncode != 0:
         detail = (stderr or b"").decode("utf-8", errors="replace").strip()[:300]
-        raise SandboxExecutorUnavailableError(f"The OS-sandbox executor '{executor} --probe' exited {proc.returncode}" + (f": {detail}" if detail else "") + ". The executor is unusable on this host; the OS sandbox controls cannot be confirmed.")
+        raise SandboxExecutorUnavailableError(f"The OS-sandbox executor '{executor} --probe' exited {proc.returncode}" + (f": {detail}" if detail else "") + ". The executor is unusable on this host; the OS sandbox controls cannot be confirmed.", reason="unusable")
     try:
         parsed: Any = json.loads(stdout.decode("utf-8", errors="replace"))
     except json.JSONDecodeError as exc:
-        raise SandboxExecutorUnavailableError(f"The OS-sandbox executor '{executor} --probe' did not emit valid JSON; the host cannot be inspected: {exc}") from exc
+        raise SandboxExecutorUnavailableError(f"The OS-sandbox executor '{executor} --probe' did not emit valid JSON; the host cannot be inspected: {exc}", reason="unusable") from exc
     if not isinstance(parsed, dict):
-        raise SandboxExecutorUnavailableError(f"The OS-sandbox executor '{executor} --probe' emitted an unexpected probe shape (not a JSON object).")
+        raise SandboxExecutorUnavailableError(f"The OS-sandbox executor '{executor} --probe' emitted an unexpected probe shape (not a JSON object).", reason="unusable")
     return parsed
+
+
+@dataclass(frozen=True)
+class _DiscoveryCacheEntry:
+    """One cached successful ``--probe`` result and when it was stored."""
+
+    info: SandboxExecutorInfo
+    stored_at: float
+
+
+# Process-wide discovery cache keyed by (resolved path, mtime, size).
+_DISCOVERY_CACHE: dict[tuple[str, float, int], _DiscoveryCacheEntry] = {}
+
+
+def _cache_key_for(executor: str) -> tuple[tuple[str, float, int], str]:
+    """Return ``((resolved path, mtime, size), resolved path)`` for *executor*."""
+    resolved_path, mtime, size = _stat_executor(executor)
+    return (resolved_path, mtime, size), resolved_path
 
 
 async def discover_executor(
@@ -337,47 +396,81 @@ async def discover_executor(
     Raises :class:`SandboxExecutorUnavailableError` when the executor is
     missing or unusable, so callers fail closed. A ``--probe`` run is the
     documented, sandbox-free way to learn what a host can enforce.
+
+    Caching is keyed by the executor's **resolved path, mtime and size** (so a
+    replaced binary is never served a stale capability record) and entries
+    expire after :data:`_DISCOVERY_CACHE_TTL_SECONDS`. Only a successful probe
+    is cached.
     """
     executor = resolve_mxc_executor(install_root=install_root)
     if not executor:
-        raise SandboxExecutorUnavailableError(_executor_resolution_trail(install_root=install_root))
-    resolved_path, mtime = await asyncio.to_thread(_stat_executor, executor)
-    cache_key = (resolved_path, mtime)
+        raise SandboxExecutorUnavailableError(_executor_resolution_trail(install_root=install_root), reason="missing")
     if use_cache:
-        cached = _DISCOVERY_CACHE.get(cache_key)
+        # peek_discovery_cache keys by the CURRENT executor's resolved path +
+        # mtime + size and enforces the TTL; only a fresh successful probe is
+        # returned, so a replaced/expired executor is re-probed here.
+        cached = peek_discovery_cache(executor)
         if cached is not None:
             return cached
+    cache_key, resolved_path = await asyncio.to_thread(_cache_key_for, executor)
 
-    probe = await _run_probe(executor)
+    try:
+        probe = await _run_probe(executor)
+    except SandboxExecutorUnavailableError:
+        _DISCOVERY_CACHE.pop(cache_key, None)
+        raise
     tier = probe.get("tier")
     warnings = probe.get("warnings") or []
     info = SandboxExecutorInfo(
-        path=executor,
+        path=resolved_path,
         tier=str(tier) if tier is not None else None,
         needs_dacl_augmentation=bool(probe.get("needsDaclAugmentation", False)),
         warnings=tuple(str(w) for w in warnings),
         probes=dict(probe.get("probes") or {}),
     )
     if use_cache:
-        _DISCOVERY_CACHE[cache_key] = info
+        _DISCOVERY_CACHE[cache_key] = _DiscoveryCacheEntry(info=info, stored_at=time.monotonic())
     return info
 
 
-def peek_discovery_cache() -> SandboxExecutorInfo | None:
-    """Return the most recent cached discovery result, or ``None`` (no probe).
+def peek_discovery_cache(executor: str | None = None, *, install_root: str | None = None) -> SandboxExecutorInfo | None:
+    """Return the fresh cached probe result for the CURRENTLY resolved executor.
 
-    Never probes: lets a read-only status surface report "available" only when a
-    prior ``--probe`` actually succeeded, without adding a subprocess to a
-    request path.
+    Never probes. Looks up the cache entry keyed by the current executor's
+    resolved path + mtime + size and returns it only when fresh (within the
+    TTL). A cached result for a DIFFERENT or replaced executor, or an expired
+    entry, yields ``None`` — so a status surface can never report "proven" from
+    another executor's or an expired probe.
     """
-    if not _DISCOVERY_CACHE:
+    target = executor if executor is not None else resolve_mxc_executor(install_root=install_root)
+    if not target:
         return None
-    return next(iter(_DISCOVERY_CACHE.values()))
+    try:
+        cache_key, _ = _cache_key_for(target)
+    except SandboxExecutorUnavailableError:
+        return None
+    entry = _DISCOVERY_CACHE.get(cache_key)
+    if entry is None:
+        return None
+    if time.monotonic() - entry.stored_at > _DISCOVERY_CACHE_TTL_SECONDS:
+        _DISCOVERY_CACHE.pop(cache_key, None)
+        return None
+    return entry.info
 
 
 @dataclass(frozen=True)
 class LocalRunnerStatus:
-    """The OS-sandboxed local runner's availability, for doctor / Runners status."""
+    """The OS-sandboxed local runner's availability, for doctor / Runners status.
+
+    ONE shared vocabulary used by both surfaces:
+
+    - ``"available"`` — an executor resolved and its probe succeeded for the
+      current executor within the cache TTL (the ONLY state that means
+      available/proven);
+    - ``"executor_missing"`` — no executor resolves on this host;
+    - ``"executor_unusable"`` — an executor resolved but could not start or
+      its probe failed.
+    """
 
     state: str  # "available" | "executor_missing" | "executor_unusable"
     detail: str
@@ -385,14 +478,21 @@ class LocalRunnerStatus:
     tier: str | None = None
 
 
-async def local_runner_status() -> LocalRunnerStatus:
-    """Probe the executor and classify the local runner (never raises)."""
+async def local_runner_status(*, use_cache: bool = True) -> LocalRunnerStatus:
+    """Resolve and classify the local runner (never raises).
+
+    The ONE shared status function for doctor and the Runners route. Doctor
+    calls it with ``use_cache=False`` (always a live probe); the route calls it
+    with the default TTL cache, which probes when no fresh result exists for
+    THIS executor. "available" is only ever returned after a successful probe
+    of the current executor's resolved path + mtime + size; no other process's
+    cache is visible here (the cache is process-local).
+    """
     try:
-        info = await discover_executor()
+        info = await discover_executor(use_cache=use_cache)
     except SandboxExecutorUnavailableError as exc:
-        message = str(exc)
-        missing = ("No OS-sandbox executor" in message) or ("does not exist" in message)
-        return LocalRunnerStatus(state="executor_missing" if missing else "executor_unusable", detail=message)
+        state = "executor_missing" if exc.reason == "missing" else "executor_unusable"
+        return LocalRunnerStatus(state=state, detail=str(exc))
     return LocalRunnerStatus(
         state="available",
         detail=info.summary(),
@@ -401,8 +501,8 @@ async def local_runner_status() -> LocalRunnerStatus:
     )
 
 
-def _stat_executor(executor: str) -> tuple[str, float]:
-    """Return ``(resolved path, mtime)`` for the executor (sync; run off-loop).
+def _stat_executor(executor: str) -> tuple[str, float, int]:
+    """Return ``(resolved path, mtime, size)`` for the executor (sync; run off-loop).
 
     Raises :class:`SandboxExecutorUnavailableError` when the executor is absent
     or cannot be stat'd, so the async caller never blocks the event loop on a
@@ -410,12 +510,12 @@ def _stat_executor(executor: str) -> tuple[str, float]:
     """
     exec_path = Path(executor)
     if not exec_path.exists():
-        raise SandboxExecutorUnavailableError(f"The OS-sandbox executor named by {MXC_EXECUTOR_ENV} does not exist at '{executor}'. Correct the path or reinstall the MXC executor.")
+        raise SandboxExecutorUnavailableError(f"The OS-sandbox executor named by {MXC_EXECUTOR_ENV} does not exist at '{executor}'. Correct the path or reinstall the MXC executor.", reason="missing")
     try:
         stat = exec_path.stat()
     except OSError as exc:
-        raise SandboxExecutorUnavailableError(f"The OS-sandbox executor at '{executor}' cannot be stat'd ({exc}); it is unusable on this host.") from exc
-    return str(exec_path.resolve()), stat.st_mtime
+        raise SandboxExecutorUnavailableError(f"The OS-sandbox executor at '{executor}' cannot be stat'd ({exc}); it is unusable on this host.", reason="unusable") from exc
+    return str(exec_path.resolve()), stat.st_mtime, int(stat.st_size)
 
 
 # ---------------------------------------------------------------------------
@@ -449,19 +549,66 @@ def _executor_environment() -> dict[str, str]:
     return {name: os.environ[name] for name in _EXECUTOR_ENV_ALLOWLIST if name in os.environ}
 
 
-def _join_command(command: list[str]) -> str:
-    """Join an argv list into a single command line for ``process.commandLine``."""
-    if len(command) == 1:
-        return command[0]
-    parts: list[str] = []
-    for token in command:
-        if not token:
-            parts.append('""')
-        elif any(ch.isspace() or ch == '"' for ch in token):
-            parts.append('"' + token.replace('"', '\\"') + '"')
+def _quote_windows_arg(token: str) -> str:
+    """Quote one token per ``CommandLineToArgvW`` (Windows CreateProcess) rules.
+
+    Backslashes are doubled only before an embedded quote and at the end of a
+    quoted token; an embedded quote is escaped with ``\\"``. Mirrors the MXC
+    SDK's own ``WindowsCreateProcess`` serializer.
+    """
+    needs_quoting = not token or any(ch in token for ch in ' \t\n\x0b"')
+    if not needs_quoting:
+        return token
+    parts: list[str] = ['"']
+    backslashes = 0
+    for ch in token:
+        if ch == "\\":
+            backslashes += 1
+        elif ch == '"':
+            parts.append("\\" * (backslashes * 2 + 1) + '"')
+            backslashes = 0
         else:
-            parts.append(token)
-    return " ".join(parts)
+            parts.append("\\" * backslashes + ch)
+            backslashes = 0
+    parts.append("\\" * (backslashes * 2) + '"')
+    return "".join(parts)
+
+
+#: Characters safe unquoted in a POSIX shell word (same set the MXC SDK's
+#: ``PosixShell`` serializer treats as safe).
+_POSIX_SAFE_WORD_RE = re.compile(r"^[A-Za-z0-9_@%+=:,./-]+$")
+
+
+def _quote_posix_arg(token: str) -> str:
+    """Quote one token for ``/bin/sh -c``: safe word verbatim, else single-quoted."""
+    if token and _POSIX_SAFE_WORD_RE.fullmatch(token):
+        return token
+    return "'" + token.replace("'", "'\\''") + "'"
+
+
+def _join_command_windows(command: list[str]) -> str:
+    """Join an argv list for the Windows ProcessContainer backend (CreateProcess)."""
+    return " ".join(_quote_windows_arg(token) for token in command)
+
+
+def _join_command_posix(command: list[str]) -> str:
+    """Join an argv list for the POSIX shell-backed backends (``/bin/sh -c``)."""
+    return " ".join(_quote_posix_arg(token) for token in command)
+
+
+def _join_command(command: list[str], *, platform: str | None = None) -> str:
+    """Join an argv list into a single ``process.commandLine`` for this platform.
+
+    The MXC request schema accepts only a command-line string; the correct
+    quoting depends on the process-creation context the backend feeds it into
+    (Windows CreateProcess vs POSIX ``/bin/sh -c``). Delegates to the two
+    platform serializers above so every token survives spaces, quotes, trailing
+    backslashes and shell metacharacters.
+    """
+    target = sys.platform if platform is None else platform
+    if target == "win32":
+        return _join_command_windows(command)
+    return _join_command_posix(command)
 
 
 def build_sandbox_request(policy: SandboxPolicy, command: list[str], *, container_id: str) -> dict[str, Any]:
@@ -517,17 +664,77 @@ def build_sandbox_request(policy: SandboxPolicy, command: list[str], *, containe
 
 
 async def _spawn_executor(executor_argv: list[str], config_path: str, log_path: str) -> asyncio.subprocess.Process:
+    spawn_kwargs: dict[str, Any] = {
+        "stdin": asyncio.subprocess.DEVNULL,
+        "stdout": asyncio.subprocess.PIPE,
+        "stderr": asyncio.subprocess.PIPE,
+        "env": _executor_environment(),
+    }
+    if sys.platform != "win32":
+        # New session => its own process group, so a kill can terminate the
+        # executor AND every descendant it spawned.
+        spawn_kwargs["start_new_session"] = True
     return await asyncio.create_subprocess_exec(
         *executor_argv,
         "--config",
         config_path,
         "--log-file",
         log_path,
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        env=_executor_environment(),
+        **spawn_kwargs,
     )
+
+
+async def _terminate_process_tree(proc: asyncio.subprocess.Process) -> None:
+    """Terminate *proc* AND its descendant process tree, then WAIT for exit.
+
+    POSIX: the executor is started in its own session/process group, so
+    ``SIGKILL`` to the group terminates the executor and every child.
+    Windows: ``taskkill /PID <pid> /T /F`` targets the exact executor PID and
+    its tree (never an image-name kill). Waits for the executor process to be
+    reaped; raises :class:`RuntimeProviderError` rather than returning while
+    the tree may still be alive.
+    """
+    pid = proc.pid
+    if pid is None:
+        return
+    if sys.platform == "win32":
+        try:
+            killer = await asyncio.create_subprocess_exec(
+                "taskkill",
+                "/PID",
+                str(pid),
+                "/T",
+                "/F",
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+        except (FileNotFoundError, OSError) as exc:
+            _log.warning("ProcessSandbox taskkill spawn failed for pid %s: %s", pid, exc)
+        else:
+            try:
+                await asyncio.wait_for(asyncio.shield(killer.wait()), timeout=_GRACE_KILL_TIMEOUT)
+            except TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    killer.kill()
+    else:
+        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+            os.killpg(os.getpgid(pid), signal.SIGKILL)
+
+    # Wait for the executor itself to exit; if it did not, escalate with a
+    # direct kill on the exact PID we spawned and wait again.
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=_WAIT_FOR_EXIT_SECONDS)
+        return
+    except TimeoutError:
+        pass
+    if proc.returncode is None:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=_GRACE_KILL_TIMEOUT)
+    except TimeoutError as exc:
+        raise RuntimeProviderError(f"The sandboxed command (executor PID {pid}) did not exit after termination was requested; refusing to report it as torn down.") from exc
 
 
 class ProcessSandbox:
@@ -558,14 +765,31 @@ class ProcessSandbox:
             return list(self._executor_argv_override)
         return [info.path]
 
-    async def run(self, policy: SandboxPolicy, command: list[str], *, container_id: str) -> ExecResult:
+    #: Advertises that ``run`` accepts the optional ``abort_event`` kwarg.
+    supports_abort = True
+
+    async def run(
+        self,
+        policy: SandboxPolicy,
+        command: list[str],
+        *,
+        container_id: str,
+        abort_event: asyncio.Event | None = None,
+    ) -> ExecResult:
         """Execute *command* under the OS sandbox and return the captured result.
 
         A start failure (missing/unusable executor) raises
         :class:`SandboxExecutorUnavailableError` — never a silent empty result.
         A non-zero command exit is returned as an :class:`ExecResult` (the
         command failed; that is not an adapter failure).
+
+        On timeout OR when ``abort_event`` is set, the ENTIRE process tree is
+        terminated and waited for before returning (no "torn down" claim while
+        a child may still run). If the tree cannot be confirmed dead, a typed
+        :class:`RuntimeProviderError` is raised instead.
         """
+        if abort_event is not None and abort_event.is_set():
+            return ExecResult(exit_code=-1, stdout="", stderr="Command cancelled before start (sandbox torn down)", duration_ms=0)
         info = await self.discover()
         request = build_sandbox_request(policy, command, container_id=container_id)
         start = time.monotonic()
@@ -580,18 +804,45 @@ class ProcessSandbox:
             except (FileNotFoundError, PermissionError, OSError) as exc:
                 raise SandboxExecutorUnavailableError(f"The OS-sandbox executor at '{info.path}' could not be started ({exc}). It is missing, not executable, or blocked by the OS. Reinstall the MXC executor or correct {MXC_EXECUTOR_ENV}.") from exc
 
-            effective_timeout = max(1.0, float(policy.command_timeout_seconds) + 15.0)
+            effective_timeout = max(1.0, float(policy.command_timeout_seconds) + _COMMAND_TIMEOUT_GRACE_SECONDS)
             timed_out = False
+            aborted = False
+            stdout_b = b""
+            stderr_b = b""
+            comm_task: asyncio.Task[tuple[bytes, bytes]] | None = None
+            abort_task: asyncio.Task[object] | None = None
             try:
-                stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=effective_timeout)
-            except TimeoutError:
-                timed_out = True
-                proc.kill()
-                try:
-                    await asyncio.wait_for(proc.wait(), timeout=_GRACE_KILL_TIMEOUT)
-                except TimeoutError:
-                    _log.warning("ProcessSandbox executor did not exit after kill, detaching")
-                stdout_b, stderr_b = b"", b""
+                comm_task = asyncio.ensure_future(proc.communicate())
+                wait_set: set[asyncio.Task[Any]] = {comm_task}
+                if abort_event is not None:
+                    abort_task = asyncio.ensure_future(abort_event.wait())
+                    wait_set.add(abort_task)
+                done, _pending = await asyncio.wait(wait_set, timeout=effective_timeout, return_when=asyncio.FIRST_COMPLETED)
+                if comm_task in done:
+                    stdout_b, stderr_b = comm_task.result()
+                else:
+                    if abort_event is not None and (abort_task is not None and abort_task in done) and abort_event.is_set():
+                        aborted = True
+                    else:
+                        timed_out = True
+                    await _terminate_process_tree(proc)
+                    if comm_task.done():
+                        stdout_b, stderr_b = comm_task.result()
+                    else:
+                        try:
+                            stdout_b, stderr_b = await asyncio.wait_for(asyncio.shield(comm_task), timeout=2.0)
+                        except (TimeoutError, asyncio.CancelledError):
+                            comm_task.cancel()
+                            await asyncio.gather(comm_task, return_exceptions=True)
+                            stdout_b, stderr_b = b"", b""
+            finally:
+                if abort_task is not None and not abort_task.done():
+                    abort_task.cancel()
+                    await asyncio.gather(abort_task, return_exceptions=True)
+                if comm_task is not None and not comm_task.done():
+                    comm_task.cancel()
+                    await asyncio.gather(comm_task, return_exceptions=True)
+
             duration_ms = int((time.monotonic() - start) * 1000)
             stdout = stdout_b.decode("utf-8", errors="replace") if stdout_b else ""
             stderr = stderr_b.decode("utf-8", errors="replace") if stderr_b else ""
@@ -600,6 +851,13 @@ class ProcessSandbox:
                     exit_code=-1,
                     stdout=stdout,
                     stderr=(stderr + "\n" if stderr else "") + f"Command timed out after {policy.command_timeout_seconds:.0f}s (sandbox torn down)",
+                    duration_ms=duration_ms,
+                )
+            if aborted:
+                return ExecResult(
+                    exit_code=-1,
+                    stdout=stdout,
+                    stderr=(stderr + "\n" if stderr else "") + "Command cancelled (sandbox torn down)",
                     duration_ms=duration_ms,
                 )
             exit_code = proc.returncode if proc.returncode is not None else -1

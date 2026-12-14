@@ -8,6 +8,9 @@ process: a missing executor fails closed.
 from __future__ import annotations
 
 import asyncio
+import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import uuid
@@ -19,11 +22,33 @@ from farna.core.runtime_provider import (
     ExecResult,
     IsolationPolicy,
     ProviderCapabilityUnsupportedError,
+    RuntimeProviderError,
     WorkspaceSpec,
 )
-from farna.core.runtime_provider.local import LocalRuntimeProvider, create_local_provider_from_env
-from farna.core.runtime_provider.process_sandbox import ProcessSandbox, SandboxExecutorUnavailableError
+from farna.core.runtime_provider.local import (
+    LocalRuntimeProvider,
+    LocalWorkspaceProvisioningError,
+    _map_logical_paths_in_text,
+    _resolve_workspace_path,
+    create_local_provider_from_env,
+)
+from farna.core.runtime_provider.process_sandbox import ProcessSandbox, SandboxExecutorUnavailableError, local_unsupported_controls
 from tests.unit.core.runtime_provider._fake_executor import make_fake_sandbox
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        result = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True, check=False, timeout=10)  # noqa: S603, S607 - fixed system tasklist argv
+        return str(pid) in result.stdout
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 @pytest.fixture
@@ -171,11 +196,49 @@ class TestExec:
 
     async def test_exec_command_stream_buffers_output(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec) -> None:
         ref = await provider.create_workspace(spec)
-        process = await provider.exec_command_stream(ref, [sys.executable, "-c", "print('streamed')"])
+        process = await provider.exec_command_stream(ref, [sys.executable, "-c", "print('streamed')"], cmd_timeout=20)
         chunks = [chunk async for chunk in process.chunks]
         assert process.exit_code == 0
         assert any("streamed" in chunk.data for chunk in chunks)
         await provider.destroy_workspace(ref)
+
+    async def test_exec_command_stream_kill_terminates_process_tree_and_waits(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec) -> None:
+        ref = await provider.create_workspace(spec)
+        workspace = Path(provider._workspaces[ref])
+        code = "import os,pathlib,time; pathlib.Path('child.pid').write_text(str(os.getpid())); time.sleep(60)"
+        try:
+            process = await provider.exec_command_stream(ref, [sys.executable, "-c", code], cmd_timeout=60)
+            pid_file = workspace / "child.pid"
+            for _ in range(200):
+                if await pid_file.exists():
+                    break
+                await asyncio.sleep(0.05)
+            assert await pid_file.exists()
+            child_pid = int((await pid_file.read_text(encoding="utf-8")).strip())
+            assert _pid_alive(child_pid)
+            await asyncio.wait_for(process.kill(), timeout=15.0)
+            assert process.done.is_set()
+            assert not _pid_alive(child_pid), f"child process {child_pid} survived ExecProcess.kill()"
+        finally:
+            await provider.destroy_workspace(ref)
+
+    async def test_destroy_workspace_stops_a_live_streaming_writer(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec) -> None:
+        ref = await provider.create_workspace(spec)
+        workspace_dir = provider._workspaces[ref]
+        workspace = Path(workspace_dir)
+        code = "import os,pathlib,time; pathlib.Path('writer.pid').write_text(str(os.getpid())); time.sleep(60)"
+        process = await provider.exec_command_stream(ref, [sys.executable, "-c", code], cmd_timeout=60)
+        pid_file = workspace / "writer.pid"
+        for _ in range(200):
+            if await pid_file.exists():
+                break
+            await asyncio.sleep(0.05)
+        assert await pid_file.exists()
+        child_pid = int((await pid_file.read_text(encoding="utf-8")).strip())
+        await asyncio.wait_for(provider.destroy_workspace(ref), timeout=20.0)
+        assert not _pid_alive(child_pid), f"live writer {child_pid} survived destroy_workspace"
+        assert process.done.is_set()
+        assert not await Path(workspace_dir).exists()
 
 
 class TestFileIo:
@@ -196,6 +259,155 @@ class TestFileIo:
         assert info.size == 3
         assert info.is_dir is False
         await provider.destroy_workspace(ref)
+
+    async def test_parent_traversal_escape_is_rejected(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec) -> None:
+        ref = await provider.create_workspace(spec)
+        try:
+            for path in ("/home/user/../escape.txt", "/home/user/../../escape.txt", "../escape.txt"):
+                with pytest.raises(RuntimeProviderError, match="escapes the sandbox workspace"):
+                    await provider.write_file(ref, path, b"nope")
+                with pytest.raises(RuntimeProviderError, match="escapes the sandbox workspace"):
+                    await provider.read_file(ref, path)
+            assert not await (Path(tempfile.gettempdir()) / "escape.txt").exists()
+        finally:
+            await provider.destroy_workspace(ref)
+
+    async def test_existing_absolute_host_path_is_rejected(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec) -> None:
+        outside = Path(tempfile.gettempdir()) / f"far3279-outside-{uuid.uuid4().hex}.txt"
+        await outside.write_text("OUTSIDE", encoding="utf-8")
+        ref = await provider.create_workspace(spec)
+        try:
+            for path in (str(outside), "/etc/passwd"):
+                with pytest.raises(RuntimeProviderError, match="outside the sandbox workspace"):
+                    await provider.read_file(ref, path)
+            with pytest.raises(RuntimeProviderError, match="outside the sandbox workspace"):
+                await provider.write_file(ref, str(outside), b"WRITE")
+            assert await outside.read_text(encoding="utf-8") == "OUTSIDE"
+        finally:
+            if await outside.exists():
+                await outside.unlink()
+            await provider.destroy_workspace(ref)
+
+    async def test_symlink_target_outside_workspace_is_rejected(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec, tmp_path: Path) -> None:
+        ref = await provider.create_workspace(spec)
+        workspace = Path(provider._workspaces[ref])
+        outside = tmp_path / "symlink-outside.txt"
+        outside.write_text("OUTSIDE", encoding="utf-8")
+        link = workspace / "link.txt"
+        try:
+            await link.symlink_to(str(outside))
+        except (OSError, NotImplementedError) as exc:
+            await provider.destroy_workspace(ref)
+            pytest.skip(f"symlink creation not permitted on this host: {exc}")
+        try:
+            with pytest.raises(RuntimeProviderError, match="escapes the sandbox workspace"):
+                await provider.read_file(ref, "/home/user/link.txt")
+            with pytest.raises(RuntimeProviderError, match="escapes the sandbox workspace"):
+                await provider.write_file(ref, "/home/user/link.txt", b"WRITE")
+            with pytest.raises(RuntimeProviderError, match="escapes the sandbox workspace"):
+                await provider.get_info(ref, "/home/user/link.txt")
+            assert outside.read_text(encoding="utf-8") == "OUTSIDE"
+        finally:
+            if await link.exists() or await link.is_symlink():
+                await link.unlink()
+            await provider.destroy_workspace(ref)
+
+    async def test_map_sandbox_env_maps_logical_paths_only(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec) -> None:
+        ref = await provider.create_workspace(spec)
+        workspace = Path(provider._workspaces[ref])
+        try:
+            mapped = provider.map_sandbox_env(ref, {"FARNA_CONTROL_SCHEMA_DIR": "/home/user/schemas", "PLAIN": "/home/userish/x"})
+            assert mapped["FARNA_CONTROL_SCHEMA_DIR"] == str(workspace / "schemas")
+            assert mapped["PLAIN"] == "/home/userish/x"
+        finally:
+            await provider.destroy_workspace(ref)
+
+    def test_resolve_workspace_path_rejects_nul_and_non_string(self, tmp_path: Path) -> None:
+        with pytest.raises(RuntimeProviderError, match="Invalid workspace path"):
+            _resolve_workspace_path(str(tmp_path), "/home/user/bad\x00name")
+        with pytest.raises(RuntimeProviderError, match="Invalid workspace path"):
+            _resolve_workspace_path(str(tmp_path), 123)  # type: ignore[arg-type]
+
+    def test_resolve_workspace_path_maps_oserror_to_typed_error(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        import farna.core.runtime_provider.local as local_mod
+
+        real_resolve = local_mod.Path.resolve
+        calls = {"n": 0}
+
+        def _resolve(self: Path, *args: object, **kwargs: object) -> Path:
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise OSError("resolve failed")
+            return real_resolve(self, *args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(local_mod.Path, "resolve", _resolve)
+        with pytest.raises(RuntimeProviderError, match="could not be resolved"):
+            _resolve_workspace_path(str(tmp_path), "file.txt")
+
+    def test_map_logical_paths_in_text_handles_absent_and_present_home(self, tmp_path: Path) -> None:
+        assert _map_logical_paths_in_text(str(tmp_path), "echo hi") == "echo hi"
+        mapped = _map_logical_paths_in_text(str(tmp_path), "cat /home/user/prompt.md > out")
+        assert str(tmp_path.resolve()) + "/prompt.md" in mapped
+
+
+class TestCoverageEdgePaths:
+    async def test_discover_delegates_to_sandbox(self, provider: LocalRuntimeProvider) -> None:
+        info = await provider.discover()
+        assert info.tier == "fake"
+
+    def test_supports_image_ref_fallback(self, provider: LocalRuntimeProvider) -> None:
+        class FakeProfile:
+            image_ref = "python:3.12-slim"
+
+        class E2bImageProfile:
+            image_ref = "e2b-template"
+
+        assert provider.supports(FakeProfile()) is True
+        assert provider.supports(E2bImageProfile()) is False
+
+    async def test_exec_command_stream_unknown_workspace(self, provider: LocalRuntimeProvider) -> None:
+        with pytest.raises(ValueError, match="Unknown workspace"):
+            await provider.exec_command_stream("nonexistent", ["echo", "hi"])
+
+    async def test_exec_command_stream_records_executor_error(self, tmp_path: Path, spec: WorkspaceSpec, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("FARNA_CONTROL_MXC_EXECUTOR", raising=False)
+        monkeypatch.setenv("PATH", "")
+        provider = LocalRuntimeProvider(max_concurrency=1, sandbox=ProcessSandbox(install_root=str(tmp_path / "nowhere")))
+        ref = await provider.create_workspace(spec)
+        try:
+            process = await provider.exec_command_stream(ref, ["echo", "hi"])
+            chunks = [chunk async for chunk in process.chunks]
+            assert not chunks
+            assert process.error is not None
+            assert "No OS-sandbox executor" in process.error
+            assert process.exit_code is None
+        finally:
+            await provider.destroy_workspace(ref)
+
+    async def test_destroy_workspace_refuses_when_active_command_never_terminates(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec, monkeypatch: pytest.MonkeyPatch) -> None:
+        import farna.core.runtime_provider.local as local_mod
+
+        monkeypatch.setattr(local_mod, "_DESTROY_WAIT_TIMEOUT", 0.01)
+        ref = await provider.create_workspace(spec)
+        workspace_dir = provider._workspaces[ref]
+        abort = asyncio.Event()
+        finished = asyncio.Event()
+        provider._active_runs.setdefault(ref, set()).add((abort, finished))
+        try:
+            with pytest.raises(RuntimeProviderError, match="Refusing to delete workspace"):
+                await provider.destroy_workspace(ref)
+            assert await Path(workspace_dir).exists()
+            assert not provider._workspaces
+        finally:
+            finished.set()
+            shutil.rmtree(workspace_dir, ignore_errors=True)
+
+    async def test_close_destroys_open_workspaces(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec) -> None:
+        ref = await provider.create_workspace(spec)
+        workspace_dir = provider._workspaces[ref]
+        await provider.close()
+        assert ref not in provider._workspaces
+        assert not await Path(workspace_dir).exists()
 
 
 class TestIsolation:
@@ -221,6 +433,17 @@ class TestIsolation:
         with pytest.raises(ProviderCapabilityUnsupportedError, match="git credential"):
             await provider.apply_isolation(ref, spec, IsolationPolicy(git_credentials="scoped"))
         await provider.destroy_workspace(ref)
+
+    async def test_unsupported_control_rule_is_shared_with_profile_guard(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec) -> None:
+        ref = await provider.create_workspace(spec)
+        try:
+            # The profile-guard wrapper and apply_isolation call ONE owner;
+            # git_credentials has a pre-check counterpart in both paths.
+            assert local_unsupported_controls({"sandbox": {"git_credentials": "scoped"}}, "none") is not None
+            with pytest.raises(ProviderCapabilityUnsupportedError, match="git credential"):
+                await provider.apply_isolation(ref, spec, IsolationPolicy(git_credentials="scoped"))
+        finally:
+            await provider.destroy_workspace(ref)
 
 
 class TestCreateClone:
@@ -252,6 +475,22 @@ class TestCreateClone:
         assert not provider._workspaces
         rmtree.assert_called_once()
 
+    async def test_create_workspace_clone_nonzero_exit_raises_and_cleans_up(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A real non-zero git-clone result (exit 128) must fail closed, not yield an empty workspace."""
+        spec.repo_url = "https://github.com/acme/missing-repo"
+        rmtree = pytest.importorskip("unittest.mock").MagicMock()
+        monkeypatch.setattr("farna.core.runtime_provider.local.shutil.rmtree", rmtree)
+
+        async def _fake_run(workspace_dir: str, command: list[str], *, config: object, cmd_timeout: int | None = None) -> ExecResult:
+            return ExecResult(exit_code=128, stdout="", stderr="fatal: repository not found")
+
+        monkeypatch.setattr(provider, "_run_in_sandbox", _fake_run)
+        with pytest.raises(LocalWorkspaceProvisioningError, match="exit 128") as excinfo:
+            await provider.create_workspace(spec)
+        assert "repository not found" in str(excinfo.value)
+        assert not provider._workspaces
+        rmtree.assert_called_once()
+
     async def test_create_workspace_labels_never_trigger_clone(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec, monkeypatch: pytest.MonkeyPatch) -> None:
         spec.labels = {"repo_url": "https://github.com/acme/app"}
         clone_calls: list[list[str]] = []
@@ -264,6 +503,22 @@ class TestCreateClone:
         ref = await provider.create_workspace(spec)
         assert not clone_calls
         await provider.destroy_workspace(ref)
+
+
+class TestNetworkPostureMapping:
+    def test_only_explicit_outbound_allows_network(self, spec: WorkspaceSpec) -> None:
+        from farna.core.runtime_provider.local import _config_from_spec
+
+        spec.egress_policy = "outbound"
+        assert _config_from_spec(spec).allow_network is True
+        for deny_value in (None, "none", "deny_all", "deny", "bogus", "selected"):
+            spec.egress_policy = deny_value
+            assert _config_from_spec(spec).allow_network is False, f"{deny_value!r} must not allow network"
+        spec.egress_policy = "none"
+        spec.workspace_metadata = {"modulo.sandbox.allow_network": "true"}
+        assert _config_from_spec(spec).allow_network is True
+        spec.workspace_metadata = {"modulo.sandbox.allow_network": "maybe"}
+        assert _config_from_spec(spec).allow_network is False
 
 
 class TestSupportsAndEnv:
