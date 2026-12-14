@@ -45,8 +45,10 @@ A gate that can be deleted silently is not a gate. These tests pin:
   product-map steps, the merge train's delegated unit run in merge-validate.yml,
   schemathesis and Tier 1b nightly runs, both conformance-suite commands
   in the k8s-conformance workflow, and the runner-ci docker harness suite);
-- the runner-ci harness command runs EVERY module in ``tests/docker`` (a gated
-  test that no CI job runs is a test the gate cannot protect);
+- every module in ``tests/docker`` is run by some job of the runner-ci harness
+  workflow, across its two tiers (a gated test that no CI job runs is a test
+  the gate cannot protect), and a module that only the opt-in tier runs sits
+  behind a job-level condition naming a declared ``workflow_call`` input;
 - EVERY pytest invocation in ``.github/scripts/coverage-thresholds.sh`` still
   carries the byte-identical escalation. The unit suite is a single run over
   ``tests/unit/``; the guard locates the invocation(s) by the ``pytest``
@@ -62,7 +64,10 @@ Prove-it-fails: deleting the ``warnings.filterwarnings(...)`` line from
 from any pinned CI command makes its command test fail, and adding a new
 gated-suite command without the flag fails the exhaustive workflow scan;
 deleting the ``-W`` flag from any pytest invocation in the coverage script makes
-``test_ci_unit_command_carries_the_escalation`` fail.
+``test_ci_unit_command_carries_the_escalation`` fail; adding a ``tests/docker``
+module that no command in the runner-ci workflow names (or dropping one from
+every command) makes ``test_runner_ci_command_runs_every_docker_test_module``
+fail.
 """
 
 from __future__ import annotations
@@ -315,20 +320,82 @@ def test_merge_train_delegates_unit_validation_to_the_gated_workflow() -> None:
     assert validate.get("uses") == "./.github/workflows/merge-validate.yml"
 
 
-def test_runner_ci_command_runs_every_docker_test_module() -> None:
-    """The harness job runs EVERY docker module, not only the rig-backed one.
+def _declared_opt_in_inputs(workflow: dict[str, Any]) -> set[str]:
+    """The ``workflow_call`` input names this reusable workflow declares.
 
-    The `docker` tree is gated in-process, but a docker test that no CI job
-    runs is a test the gate cannot protect (the gap this closes: two of the
-    four modules were gated yet never executed in CI). Pinning the file list
-    against the tree itself means adding a module without wiring it into the
-    command fails here, and dropping one fails too.
+    A gated docker job must name one of these in its ``if:``, so the opt-in is a
+    declared, discoverable trigger rather than an unnamed condition that could
+    silently never be true. PyYAML parses YAML 1.1, where a bare ``on:`` key
+    resolves to the boolean ``True``, so both spellings are read.
     """
-    commands = [command for command in _workflow_run_commands(RUNNER_CI_WORKFLOW) if "pytest tests/docker/" in command]
-    assert len(commands) == 1, f"expected exactly one docker pytest command, found {len(commands)}"
-    wired = set(re.findall(r"tests/docker/(\w+\.py)", commands[0]))
+    triggers = workflow.get("on") or workflow.get(True) or {}
+    call_trigger = triggers.get("workflow_call") or {}
+    return set(call_trigger.get("inputs") or {})
+
+
+def _docker_pytest_jobs(workflow: dict[str, Any]) -> list[tuple[str, dict[str, Any], set[str]]]:
+    """Every workflow job that runs a ``pytest tests/docker/`` command.
+
+    Returns ``(job_name, job, modules)`` per job, where *modules* is the union of
+    the ``tests/docker/*.py`` names its commands pass as arguments. A job whose
+    only docker-path mentions are prose or path-filter lists (the Detect step)
+    runs no docker pytest, so it contributes nothing.
+    """
+    docker_jobs: list[tuple[str, dict[str, Any], set[str]]] = []
+    for name, job in workflow.get("jobs", {}).items():
+        modules: set[str] = set()
+        for step in job.get("steps", []):
+            if not isinstance(step, dict) or not isinstance(step.get("run"), str):
+                continue
+            command = step["run"]
+            if "pytest tests/docker/" in command:
+                modules |= set(re.findall(r"tests/docker/(\w+\.py)", command))
+        if modules:
+            docker_jobs.append((name, job, modules))
+    return docker_jobs
+
+
+def test_runner_ci_command_runs_every_docker_test_module() -> None:
+    """Every ``tests/docker`` module is run by some job of the harness workflow.
+
+    The workflow runs docker modules in two tiers, and the invariant covers
+    their UNION:
+
+    - the harness job names a fixed list of modules and carries no job-level
+      ``if:`` - its steps are suppressed only by the shared ``steps.changed``
+      path filter that gates the whole harness;
+    - the two-worker capacity job runs the one proof that needs minutes of real
+      work against a plain host engine, behind a job-level ``if:`` that names
+      the caller's opt-in.
+
+    Asserting the union against the tree keeps the gate's teeth: a docker module
+    that no job wires in fails here (the gap this closes: two of the four
+    modules were gated yet never executed in CI), and a module dropped from
+    every command fails too. A module in the gated tier must additionally be
+    named by a job whose ``if:`` references a DECLARED ``workflow_call`` input,
+    so the opt-in is recorded rather than implied - a gated module behind an
+    unnamed condition would silently never run.
+    """
+    workflow = yaml.safe_load(RUNNER_CI_WORKFLOW.read_text(encoding="utf-8"))
+    declared_inputs = _declared_opt_in_inputs(workflow)
+
+    ungated: set[str] = set()
+    opt_in: set[str] = set()
+    for job_name, job, modules in _docker_pytest_jobs(workflow):
+        condition = job.get("if")
+        if condition is None:
+            ungated |= modules
+            continue
+        assert isinstance(condition, str), f"job {job_name!r} carries a non-string `if:`: {condition!r}"
+        named = sorted(name for name in declared_inputs if f"inputs.{name}" in condition)
+        assert named, f"job {job_name!r} runs docker module(s) {sorted(modules)} behind an `if:` that names no declared workflow_call input, so the opt-in is not recorded: {condition}"
+        opt_in |= modules
+
+    assert ungated, "no job runs a tests/docker module without a job-level condition"
+    assert not ungated & opt_in, f"module(s) run by both an ungated job and an opt-in job: {sorted(ungated & opt_in)}"
     on_disk = {path.name for path in (TESTS / "docker").glob("test_*.py")}
-    assert wired == on_disk, f"the runner-ci docker command does not run every tests/docker module: missing={sorted(on_disk - wired)} extra={sorted(wired - on_disk)}"
+    wired = ungated | opt_in
+    assert wired == on_disk, f"the runner-ci docker commands do not run every tests/docker module: missing={sorted(on_disk - wired)} extra={sorted(wired - on_disk)}"
 
 
 def _without_shell_comments(command: str) -> str:
