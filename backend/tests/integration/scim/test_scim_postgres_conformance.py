@@ -19,7 +19,9 @@ Covered behaviours (all merged on main via #4274 / #4275):
 * ``active`` is membership-scoped: PUT/PATCH echo it, GET reports it, an
   ``active=true`` revives a tombstoned membership without lifting a ban;
 * a cross-org member and a break-glass member are not applied to a group, and a
-  break-glass id is not disclosed.
+  break-glass id is not disclosed;
+* a valid member is persisted with the DB-valid default role (``viewer``), and
+  a PATCH ``remove`` deletes the membership.
 """
 
 import uuid
@@ -184,6 +186,18 @@ async def _team_member_count(engine: AsyncEngine, team_id: uuid.UUID) -> int:
                 )
             ).scalar_one(),
         )
+
+
+async def _team_member_roles(engine: AsyncEngine, team_id: uuid.UUID) -> dict[str, str]:
+    """``account_id -> role`` for the team's persisted memberships."""
+    async with engine.connect() as conn:
+        rows = (
+            await conn.execute(
+                text("SELECT account_id, role FROM team_memberships WHERE team_id = :tid"),
+                {"tid": str(team_id)},
+            )
+        ).all()
+    return {str(row[0]): row[1] for row in rows}
 
 
 # ── break-glass: not SCIM-addressable ────────────────────────────────
@@ -567,27 +581,17 @@ async def test_group_creation_skips_foreign_org_and_break_glass_members(
     assert await _team_member_count(db_engine, group_id) == 0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "PRODUCT BUG (FAR-3236 finding, not fixed here): scim_add_group_member defaults "
-        "role='member' (backend/src/farna/db/crud/scim.py), but ck_team_memberships_role only "
-        "admits ('viewer','runner','operator') (0350_baseline_schema.py). On real Postgres the "
-        "INSERT raises CheckViolationError (SQLSTATE 23514) and the route maps it to 409, so a "
-        "SCIM Group can never persist a valid member. Mocked unit/BDD sessions never execute the "
-        "CHECK. strict=True: this XPASSes (and must be un-marked) once the default is a valid role."
-    ),
-)
 async def test_group_creation_persists_a_valid_member(
     scim_client: AsyncClient,
     scim_seed: ScimSeed,
     db_engine: AsyncEngine,
 ) -> None:
-    """A provisionable human member must actually be added to the group.
+    """A provisionable human member is added with the DB-valid default role.
 
     This is the SQL-constraint path the mocked tests never ran: adding a member
     inserts a ``team_memberships`` row, which is constrained to
-    ``role IN ('viewer','runner','operator')``.
+    ``role IN ('viewer','runner','operator')``. FAR-3230 set the SCIM default to
+    ``viewer``; a PATCH remove deletes the membership again.
     """
     resp = await scim_client.post(
         "/scim/v2/Groups",
@@ -602,3 +606,19 @@ async def test_group_creation_persists_a_valid_member(
     member_ids = {member["value"] for member in fetched.json()["members"]}
     assert str(scim_seed.live_id) in member_ids
     assert await _team_member_count(db_engine, group_id) == 1
+    assert await _team_member_roles(db_engine, group_id) == {str(scim_seed.live_id): "viewer"}
+
+    removed = await scim_client.patch(
+        f"/scim/v2/Groups/{group_id}",
+        json={
+            "schemas": [_PATCH_SCHEMA],
+            "Operations": [{"op": "remove", "path": f'members[value eq "{scim_seed.live_id}"]'}],
+        },
+        headers=scim_headers(),
+    )
+    assert removed.status_code == 200, removed.text
+    assert not removed.json()["members"]
+    after_remove = await scim_client.get(f"/scim/v2/Groups/{group_id}", headers=scim_headers())
+    assert after_remove.status_code == 200, after_remove.text
+    assert not after_remove.json()["members"]
+    assert await _team_member_count(db_engine, group_id) == 0

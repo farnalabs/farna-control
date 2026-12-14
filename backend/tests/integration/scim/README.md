@@ -37,16 +37,10 @@ Replaced (only):
   revives a tombstoned membership without lifting an operator ban.
 - Cross-org: a foreign-org member and a break-glass member are not applied to a
   group.
-
-## Known finding
-
-`test_group_creation_persists_a_valid_member` is `xfail(strict=True)`: on real
-Postgres a SCIM group cannot persist a valid member. `scim_add_group_member`
-defaults `role="member"`, but `ck_team_memberships_role` only admits
-`('viewer','runner','operator')`, so the insert raises SQLSTATE 23514 and the
-route answers 409. The mocked unit/BDD tests never execute the CHECK. The marker
-turns into an XPASS (a suite failure) once the product default is corrected,
-which is the signal to remove it.
+- Group membership: a valid member is persisted with the DB-valid default role
+  (`viewer`, FAR-3230 / #4317), and a PATCH `remove` deletes the membership.
+  (Previously an `xfail(strict=True)`: `scim_add_group_member` defaulted to
+  `role="member"`, which `ck_team_memberships_role` rejects on Postgres.)
 
 ## Running
 
