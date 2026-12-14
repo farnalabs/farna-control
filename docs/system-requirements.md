@@ -423,3 +423,27 @@ If a version badge, changelog mirror, or downloads page is desired for the websi
 | Upgrade process | [`docs/upgrade-process.md`](./upgrade-process.md) |
 | Troubleshooting | [`docs/troubleshooting.md`](./troubleshooting.md) |
 | Network egress | [`docs/operations/network-egress.md`](./operations/network-egress.md) |
+
+## Local runner (OS sandbox, no Docker engine)
+
+A native install without a Docker engine can dispatch `sandbox_agent` nodes on
+an **OS-sandboxed local runner** (Microsoft Execution Containers, MIT v1.0.0).
+It is OS-process isolation with **no VM or hypervisor** — a process sandbox, not
+a separate kernel. Docker and E2B remain the recommended default tiers for
+untrusted agent code.
+
+- **Prerequisites:** Windows 11 24H2 (build 26100) with the one-time elevated
+  MXC host-prep (`wxc-host-prep prepare-system-drive` / `prepare-null-device`);
+  Linux with unprivileged user namespaces (Ubuntu 24.04 needs an AppArmor
+  exception); macOS 15+ (Seatbelt only). The MXC executor binary must be present
+  (`FARNA_CONTROL_MXC_EXECUTOR`, `<install_root>/mxc/<platform binary>`, or
+  `PATH`).
+- **Enforces:** filesystem grants limited to the workspace, a temp directory and
+  explicit read-only tool paths; capability-based network denial by default.
+- **Does not enforce:** a VM boundary, or a selective egress allowlist on the
+  Windows AppContainer fallback (that profile is refused, not silently dropped).
+- **Environment:** the sandboxed child gets an explicit allowlist and never the
+  backend's `FERNET_KEY` / `DATABASE_URL` / connector secrets.
+
+The operator guide is
+[`docs/security/bundled-runner-operator-guide.md`](./security/bundled-runner-operator-guide.md).

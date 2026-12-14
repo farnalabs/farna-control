@@ -77,6 +77,13 @@ _CODE_RUNNERS_APPLY_TEMPLATE = "runners.apply_template"
 #: the wire shape AND the frontend derives its switches from the same union.
 PreflightState = Literal["ok", "exceeds_cpu", "exceeds_mem", "exceeds_cpu_and_mem", "uncapped", "unknown"]
 
+#: FAR-3279: which execution path (if any) can run a sandbox_agent node today.
+#:   - "local_sandboxed": an MXC executor resolved AND its host probe succeeded;
+#:   - "local_sandboxed_unproven": resolved but not yet proven (never "available");
+#:   - "engine_configured": no proven local sandbox, but a Docker engine is set;
+#:   - "no_execution_path": neither a proven local sandbox nor a Docker engine.
+LocalExecutionPath = Literal["local_sandboxed", "local_sandboxed_unproven", "engine_configured", "no_execution_path"]
+
 
 router = APIRouter(
     prefix="/api/v1/runners",
@@ -158,6 +165,13 @@ class RunnersStatusResponse(BaseModel):
     machines: list[MachineProbeResponse] = Field(default_factory=list)
     profiles: list[ProfileHealthResponse] = Field(default_factory=list)
     concurrency: ConcurrencyContractResponse
+    #: FAR-3279: the OS-sandboxed local runner's execution-path state, so the
+    #: UI can distinguish "local sandbox proven", "resolved but unproven",
+    #: "Docker engine only" and "no execution path at all" without claiming a
+    #: tier is available when it is not.
+    execution_path: LocalExecutionPath = "engine_configured"
+    #: True only when an MXC host probe actually succeeded (never an inference).
+    local_runner_proven: bool = False
 
 
 def _preflight(limit_cap: int | None, engine_infos: list[dict[str, Any]]) -> ConcurrencyPreflightResponse:
@@ -361,6 +375,26 @@ async def get_runners_status(
     # identical, only no longer a potential stall source.
     engine_configured = await asyncio.to_thread(docker_engine_configured)
 
+    # FAR-3279: resolve the OS-sandbox executor WITHOUT a live probe on the
+    # request path (the endpoint reads cached state only). A resolved executor
+    # is "unproven" until a `--probe` has succeeded (populated by doctor or a
+    # dispatch); only then is the local sandbox reported as an available path.
+    from farna.core.runtime_provider.process_sandbox import (
+        peek_discovery_cache,
+        resolve_mxc_executor,
+    )
+
+    executor_path = await asyncio.to_thread(resolve_mxc_executor)
+    proven = peek_discovery_cache() is not None
+    if proven:
+        execution_path: LocalExecutionPath = "local_sandboxed"
+    elif executor_path is not None:
+        execution_path = "local_sandboxed_unproven"
+    elif engine_configured:
+        execution_path = "engine_configured"
+    else:
+        execution_path = "no_execution_path"
+
     return RunnersStatusResponse(
         aggregate_state=aggregate,
         engine_configured=engine_configured,
@@ -369,6 +403,8 @@ async def get_runners_status(
         machines=machines,
         profiles=profiles,
         concurrency=concurrency,
+        execution_path=execution_path,
+        local_runner_proven=proven,
     )
 
 
