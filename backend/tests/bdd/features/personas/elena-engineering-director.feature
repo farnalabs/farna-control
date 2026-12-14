@@ -21,7 +21,7 @@ Feature: Elena — VP / Director of Engineering
     And I see average cost per run
 
   @goal-elena-eval-trend @awaiting-implementation
-  Scenario: Elena spots a quality regression in her eval dashboard
+  Scenario: Elena spots a quality regression in her check dashboard
     Given pipeline "prd-to-tickets" had 90% eval pass rate last month
     And this month the rate dropped to 72%
     When I view the eval dashboard
@@ -38,7 +38,7 @@ Feature: Elena — VP / Director of Engineering
     And the warning is visible on the pipeline overview page
 
   @goal-elena-ab-test-results @awaiting-implementation
-  Scenario: Elena decides between models based on eval comparison
+  Scenario: Elena decides between models based on check comparison
     Given pipeline "code-review" ran variant A (Claude) and variant B (GPT-4o)
     When I open the variant comparison view
     Then I see eval scores for both variants
@@ -63,7 +63,7 @@ Feature: Elena — VP / Director of Engineering
     And I see the agent outputs for each node
 
   @goal-elena-okr-alignment @awaiting-implementation
-  Scenario: Elena aligns eval suites with team OKRs
+  Scenario: Elena aligns check suites with team OKRs
     Given team "alpha" has an OKR for "improve ticket quality"
     When I create an eval suite with cases covering ticket completeness
     And I set pass_threshold to 0.85
