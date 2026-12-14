@@ -61,7 +61,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn, cast, get_args
 
 import jinja2
-from jinja2.sandbox import SandboxedEnvironment
 from jmespath.exceptions import JMESPathError
 from langchain_core.messages import HumanMessage
 from langgraph.types import interrupt
@@ -432,6 +431,7 @@ from farna.db.lifecycle_refs import (
 )
 from farna.db.rls import set_rls_execution_context, set_rls_org
 from farna.settings import work_item_refs_cap
+from farna.util.sandbox_render import TemplateRenderError, render_template
 
 # FAR-2693: the pre-rename workspace-metadata keys. Stamped alongside the
 # current keys and read as a fallback, so a workspace created before the
@@ -2916,8 +2916,7 @@ def _render_agent_prompt(
     # check on demand, so a wrong-typed or missing required value fails the node
     # with a typed error rather than dying in Jinja or silently skipping.
     guard_resolved_parameters(node_def)
-    env = SandboxedEnvironment()
-    template = env.from_string(prompt_template)
+    env = sandbox_jinja_environment()
     # FAR-418 / FAR-436: context_scope — the agent's run_context VIEW (the keys
     # fed to the prompt template) is allowlist-gated to the node's need-to-know
     # set. Internal control keys are always preserved by filter_run_context_scope
@@ -2934,7 +2933,7 @@ def _render_agent_prompt(
     resolved = node_def.get("_resolved_parameters")
     if isinstance(resolved, dict):
         template_vars["parameter"] = resolved
-    rendered_prompt = template.render(**template_vars)
+    rendered_prompt = render_template(env, prompt_template, context=template_vars, label="Prompt template")
 
     routing_mode: str | None = node_def.get("routing_mode")
     if routing_mode == "llm":
@@ -8486,7 +8485,6 @@ def _render_sandbox_prompt_and_command(  # NOSONAR S3776 - one inline Jinja rend
         # reports exit code 0.
         guard_resolved_parameters(node_def, node_id=node_id)
         env = sandbox_jinja_environment()
-        template = env.from_string(agent_prompt_template)
         template_vars: dict[str, Any] = {
             "state": scoped_state,
             "run_context": scoped_run_context,
@@ -8517,8 +8515,13 @@ def _render_sandbox_prompt_and_command(  # NOSONAR S3776 - one inline Jinja rend
             raise ValueError(f"sandbox_agent node '{node_id}' declares model_class {node_def.get('model_class')!r} but no model was resolved at snapshot mint (no baked _resolved_model and no run-override model) — refusing to dispatch pre-sandbox (ADR 037 D3)")
 
         try:
-            rendered_prompt = template.render(**template_vars)
-        except (jinja2.UndefinedError, TypeError) as e:
+            rendered_prompt = render_template(env, agent_prompt_template, context=template_vars, label="Prompt template")
+        except TemplateRenderError as e:
+            # Only a missing input reference degrades to an explicit skip; every
+            # other typed render failure (bad syntax, a pathological template, or
+            # the rendered-output cap) is a hard node failure.
+            if not isinstance(e.cause, (jinja2.UndefinedError, TypeError)):
+                raise
             _log.warning("Prompt template UndefinedError for run %s: %s", run_id, e)
             return {
                 "status": "skipped",
@@ -8535,34 +8538,37 @@ def _render_sandbox_prompt_and_command(  # NOSONAR S3776 - one inline Jinja rend
         # ``{{ }}`` templates renders to itself unchanged — backward
         # compatible with every existing pipeline.
         try:
-            rendered_agent_command = env.from_string(agent_command).render(**template_vars)
-        except (jinja2.UndefinedError, TypeError) as e:
-            _log.warning(
-                "agent_command template UndefinedError for run %s node %s: %s",
-                run_id,
-                node_id,
-                e,
-            )
-            return {
-                "status": "skipped",
-                "summary": f"Skipped: agent_command template references missing input fields ({e})",
-                "agent_stdout": "",
-                "agent_stderr": "",
-                "exit_code": 0,
-            }
-        except jinja2.TemplateSyntaxError as e:
-            # Legacy commands that contain Jinja-like syntax without being
-            # valid templates (e.g. ``${{ }}`` shell fragments or an unclosed
-            # ``{{``) predate #1291 and must keep running verbatim.
-            # Rendering them as templates would crash the run with an
-            # uncaught TemplateSyntaxError.
-            _log.warning(
-                "agent_command is not a valid template for run %s node %s; using verbatim: %s",
-                run_id,
-                node_id,
-                e,
-            )
-            rendered_agent_command = agent_command
+            rendered_agent_command = render_template(env, agent_command, context=template_vars, label="agent_command template")
+        except TemplateRenderError as e:
+            if isinstance(e.cause, (jinja2.UndefinedError, TypeError)):
+                _log.warning(
+                    "agent_command template UndefinedError for run %s node %s: %s",
+                    run_id,
+                    node_id,
+                    e,
+                )
+                return {
+                    "status": "skipped",
+                    "summary": f"Skipped: agent_command template references missing input fields ({e})",
+                    "agent_stdout": "",
+                    "agent_stderr": "",
+                    "exit_code": 0,
+                }
+            if isinstance(e.cause, jinja2.TemplateSyntaxError):
+                # Legacy commands that contain Jinja-like syntax without being
+                # valid templates (e.g. ``${{ }}`` shell fragments or an unclosed
+                # ``{{``) predate #1291 and must keep running verbatim.
+                # Rendering them as templates would crash the run with an
+                # uncaught TemplateSyntaxError.
+                _log.warning(
+                    "agent_command is not a valid template for run %s node %s; using verbatim: %s",
+                    run_id,
+                    node_id,
+                    e,
+                )
+                rendered_agent_command = agent_command
+            else:
+                raise
         if not rendered_agent_command.strip():
             raise ValueError(f"sandbox_agent node '{node_id}' rendered agent_command is empty after template resolution — a sandbox agent cannot run an empty command")
     return rendered_prompt, rendered_agent_command
