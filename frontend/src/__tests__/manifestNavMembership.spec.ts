@@ -13,21 +13,23 @@
  *
  * The arithmetic the ratified shape rests on:
  *
- * - 50 rendered grouped rows (the 49 nav rows of the ticket minus the pinned
+ * - 51 rendered grouped rows (the 49 nav rows of the ticket minus the pinned
  *   Dashboard, then the merged FAR-2597 change folds the separate Eval Editor
  *   and Eval Proposals rows into the single `/evals` list row, then FAR-2619
  *   gives the two previously URL-only system pages — `/admin/system/config`
  *   and `/admin/system/orgs` — a home in the SYSTEM group, then FAR-1784 adds
- *   the Air-gap Readiness admin row),
+ *   the Air-gap Readiness admin row, then FAR-3137 adds the Update Check admin
+ *   row),
  * - + 3 detail routes that must keep a `sidebar_group` so the manifest
  *   validators resolve (`/runs/:id`, `/admin/errors/:id`,
  *   `/variants/compare/:batchId`) — they are skipped from rendering by
  *   `type: detail_page`,
- * - = 53 routes carrying a `sidebar_group`,
- * - + 1 pinned route (`/`) = 54 accounted routes,
- * - of which 50 + 1 pinned = 51 are rendered rows: the 51 live rows the nav
+ * - = 54 routes carrying a `sidebar_group`,
+ * - + 1 pinned route (`/`) = 55 accounted routes,
+ * - of which 51 + 1 pinned = 52 are rendered rows: the 51 live rows the nav
  *   had before FAR-2605 minus the 2 removals below, adjusted for FAR-2597,
- *   then plus the 2 FAR-2619 system pages and the FAR-1784 air-gap page.
+ *   then plus the 2 FAR-2619 system pages, the FAR-1784 air-gap page and the
+ *   FAR-3137 update-check page.
  */
 import { describe, it, expect } from 'vitest'
 import manifest from '../manifest.yaml'
@@ -103,6 +105,7 @@ const EXPECTED_GROUPED_ROWS: Record<string, string[]> = {
     '/settings/sso',
     '/admin/evidence-redaction',
     '/admin/air-gap',
+    '/admin/update-check',
   ],
   system: [
     '/settings/runtime-config',
@@ -129,7 +132,7 @@ const EXPECTED_DETAIL_GROUP_ROUTES: Record<string, string[]> = {
   runs: ['/admin/errors/:id', '/variants/compare/:batchId'],
 }
 
-/** Every route path carrying a `sidebar_group` — 50 rendered + 3 detail. */
+/** Every route path carrying a `sidebar_group` — 51 rendered + 3 detail. */
 const EXPECTED_GROUPED_PATHS = Object.keys(EXPECTED_GROUPED_ROWS).reduce<string[]>(
   (paths, group) => paths.concat(EXPECTED_GROUPED_ROWS[group], EXPECTED_DETAIL_GROUP_ROUTES[group] ?? []),
   [],
@@ -153,7 +156,7 @@ function detailRoutesInGroup(group: string): string[] {
 }
 
 describe('manifest nav membership (FAR-2605)', () => {
-  it('renders exactly the ratified 50 rows, in order, across the 6 groups', () => {
+  it('renders exactly the ratified 51 rows, in order, across the 6 groups', () => {
     for (const [group, expected] of Object.entries(EXPECTED_GROUPED_ROWS)) {
       expect(routesInGroup(group), `rendered rows of sidebar group '${group}'`).toEqual(expected)
     }
@@ -165,17 +168,17 @@ describe('manifest nav membership (FAR-2605)', () => {
     }
   })
 
-  it('carries a sidebar_group on exactly the expected 53 routes', () => {
+  it('carries a sidebar_group on exactly the expected 54 routes', () => {
     const actual = Object.entries(routes)
       .filter(([, route]) => Boolean(route.sidebar_group))
       .map(([path]) => path)
       .sort()
 
     expect(actual).toEqual([...EXPECTED_GROUPED_PATHS].sort())
-    // 50 rendered rows + 3 detail references = 53; a future regroup that drops
+    // 51 rendered rows + 3 detail references = 54; a future regroup that drops
     // a shipped page fails here rather than silently leaving the sidebar.
-    expect(actual).toHaveLength(53)
-    expect(EXPECTED_GROUPED_PATHS).toHaveLength(53)
+    expect(actual).toHaveLength(54)
+    expect(EXPECTED_GROUPED_PATHS).toHaveLength(54)
   })
 
   it('pins exactly the Dashboard, and nothing else', () => {
@@ -220,7 +223,7 @@ describe('manifest nav membership (FAR-2605)', () => {
     expect(unresolved).toEqual([])
   })
 
-  it('accounts for every nav row: 50 grouped + 1 pinned = 51 rows, next to 53 group-carrying routes', () => {
+  it('accounts for every nav row: 51 grouped + 1 pinned = 52 rows, next to 54 group-carrying routes', () => {
     const renderedGroupedRows = Object.values(EXPECTED_GROUPED_ROWS).reduce((sum, rows) => sum + rows.length, 0)
     const detailGroupRoutes = Object.values(EXPECTED_DETAIL_GROUP_ROUTES).reduce((sum, rows) => sum + rows.length, 0)
     const pinnedRows = Object.entries(routes).filter(([, route]) => route.sidebar_pinned === true).length
@@ -228,8 +231,8 @@ describe('manifest nav membership (FAR-2605)', () => {
     // The ticket's 51 live rows before FAR-2605, minus the 2 removals, then
     // FAR-2597 folded the two eval rows into the single `/evals` row, then
     // FAR-2619 added the two system pages, then FAR-1784 added the air-gap page.
-    expect(renderedGroupedRows + pinnedRows).toBe(51)
-    // 50 rendered + 3 detail references = the 53 routes carrying a group.
-    expect(renderedGroupedRows + detailGroupRoutes).toBe(53)
+    expect(renderedGroupedRows + pinnedRows).toBe(52)
+    // 51 rendered + 3 detail references = the 54 routes carrying a group.
+    expect(renderedGroupedRows + detailGroupRoutes).toBe(54)
   })
 })
