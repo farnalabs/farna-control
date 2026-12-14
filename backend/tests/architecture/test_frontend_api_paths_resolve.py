@@ -69,13 +69,16 @@ _EXCLUDED_SUFFIXES = (".spec.ts", ".test.ts", ".spec.js", ".test.js")
 # Allowlist. Each entry: normalised path -> reason. A reason is mandatory and
 # is asserted to be present and non-blank by the test below.
 #
-# Currently EMPTY: every dangling call previously listed here (the three from
-# FAR-1713) has been resolved on main, so the guard now requires every
-# frontend ``/api/`` literal to resolve with no exceptions. An entry belongs
-# here only for a genuine, documented dangling call — never to silence the
-# guard.
+# Kept empty except for a genuine, documented dangling call — never to silence
+# the guard. The one entry below is a cross-PR dependency: this frontend slice
+# lands ahead of the backend slice that adds the route, so the literal cannot
+# resolve until that PR merges. It must be deleted once the route is on main.
 # ---------------------------------------------------------------------------
-ALLOWLIST: dict[str, str] = {}
+ALLOWLIST: dict[str, str] = {
+    "/api/v1/auth/accept-invite/validate": (
+        "FAR-3325 frontend slice: AcceptInviteView probes the read-only invite validate route on mount. The route is delivered by the backend slice in PR #4326 (not yet merged); delete this entry once #4326 is on main, when the literal resolves against the regenerated schema."
+    ),
+}
 
 
 def _iter_frontend_files() -> list[Path]:
