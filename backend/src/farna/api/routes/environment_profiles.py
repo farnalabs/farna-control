@@ -109,6 +109,32 @@ _PROVIDER_TYPE_PATTERN = "^(" + "|".join(_PROVIDER_TYPE_VOCABULARY) + ")$"
 _PROFILE_TYPE_HELP = f"One of: {', '.join(_PROVIDER_TYPE_VOCABULARY)} (the provider_type vocabulary)."
 
 
+def _assert_local_profile_config(
+    provider_type: str | None,
+    config_json: dict[str, Any] | None,
+    network_policy: str | None,
+) -> None:
+    """FAR-3279: a ``local`` profile cannot be created/saved without an OS sandbox.
+
+    The local runner is OS-sandboxed only, so an explicit
+    ``config_json.sandbox.engine = "mxc"`` is mandatory. An isolation control the
+    OS sandbox cannot enforce (a selective egress allowlist) is refused here too,
+    never silently dropped. Both raise :class:`ValueError`, which the create/
+    update routes already map to a 422 user-input error.
+    """
+    if (provider_type or "").strip().lower() != "local":
+        return
+    from farna.core.runtime_provider.process_sandbox import (
+        local_unsupported_controls,
+        require_local_sandbox_setting,
+    )
+
+    require_local_sandbox_setting(config_json)
+    unsupported = local_unsupported_controls(config_json, network_policy)
+    if unsupported is not None:
+        raise ValueError(f"The OS-sandboxed local runner cannot enforce {unsupported} on this host. Choose a network policy of 'none' or 'outbound', or use a Docker or Kubernetes profile for a selective allowlist.")
+
+
 class ProfileCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=255)
     description: str | None = Field(None, max_length=2000)
@@ -275,6 +301,9 @@ async def create_profile(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            # FAR-3279: a `local` profile is OS-sandboxed only — it must declare
+            # config_json.sandbox.engine = "mxc" (and no unsupported control).
+            _assert_local_profile_config(req.provider_type, req.config_json, req.network_policy)
             # FAR-2919: a client-supplied ``owner_team_id`` is an ASSIGNMENT and
             # must pass the shared owner-team gate before it is persisted —
             # same validator every other owner-team resource uses (issue #1793,
@@ -518,6 +547,19 @@ async def update_profile(
                 org_id=principal.organisation_id,
                 updates=updates,
             )
+            # FAR-3279: re-validate a `local` profile against the MERGED state
+            # when this update touches provider_type / config_json /
+            # network_policy. A stored local row edited into an unsandboxed
+            # state (or one requesting an unsupported control) is refused.
+            if "provider_type" in updates or "config_json" in updates or "network_policy" in updates:
+                current_local = await get_environment_profile(session, profile_id)
+                if current_local is None:
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ENVIRONMENT_PROFILE_NOT_FOUND)
+                _assert_local_profile_config(
+                    updates.get("provider_type", current_local.provider_type),
+                    updates.get("config_json", current_local.config_json),
+                    updates.get("network_policy", current_local.network_policy),
+                )
             profile = await update_environment_profile(session, profile_id, updates)
             if profile is not None:
                 # Refresh IN-TRANSACTION: ``updated_at`` is DB-computed
