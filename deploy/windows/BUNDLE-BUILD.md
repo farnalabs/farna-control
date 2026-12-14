@@ -13,10 +13,12 @@ publish it.
 weekly schedule, or `workflow_dispatch`) builds and stages the payload on a
 Windows runner:
 
-1. Builds Garnet from a pinned upstream commit with the .NET 10 SDK (published
-   self-contained for win-x64), and downloads and sha256-verifies the remaining
-   third-party archives pinned in `scripts/bundle-versions-windows.env`
-   (python-build-standalone CPython, PostgreSQL). See
+1. Builds Garnet from a pinned upstream commit with the pinned .NET 10 SDK
+   (`10.0.404`, installed into an isolated SDK root so the runner's newer
+   preinstalled SDK cannot be selected; published self-contained for win-x64),
+   and downloads and sha256-verifies the remaining third-party archives pinned
+   in `scripts/bundle-versions-windows.env` (python-build-standalone CPython,
+   PostgreSQL). See
    [Garnet: built from pinned upstream source](#garnet-built-from-pinned-upstream-source-far-2323).
 2. Builds the frontend (`frontend/dist`) and compiles the native launcher from
    `scripts/windows/modulo-launcher.c` with `scripts/windows/build-launcher.ps1`
@@ -83,10 +85,14 @@ The `windows-artifacts.yml` build step does the work and fails closed:
    pinned commit and asserts `HEAD` equals it, so a moved tag cannot change
    what is built.
 2. Asserts the checked-out `Version.props` declares the pinned version.
-3. Publishes `main/GarnetServer/GarnetServer.csproj` self-contained for win-x64
-   (`dotnet publish -c Release -r win-x64 --self-contained true`), so the bundle
-   carries the .NET runtime beside `GarnetServer.exe` and the operator host needs
-   no installed .NET runtime.
+3. Probes the SDK and publishes `main/GarnetServer/GarnetServer.csproj` from
+   the Garnet source root (so Garnet's `global.json` is found), failing closed
+   if `dotnet --version` is not the pinned 10.0.x SDK. The project multi-targets,
+   so publish names one target framework: `dotnet publish -c Release -f net10.0
+   -r win-x64 --self-contained true`. Garnet's `global.json` uses `rollForward:
+   latestMajor`, so the job installs the pinned SDK into an isolated
+   `DOTNET_INSTALL_DIR`. The bundle carries the .NET runtime beside
+   `GarnetServer.exe`, so the operator host needs no installed .NET runtime.
 4. Verifies `GarnetServer.exe` exists in the publish output.
 5. Starts the published server with a loopback test config (`Address`
    `127.0.0.1`, `AuthenticationMode: Password`, `EnableLua: true`) and proves

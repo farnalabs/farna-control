@@ -322,11 +322,16 @@ def test_garnet_is_built_from_pinned_source(repo_root: Path, windows_pins: dict[
     assert "msys2/setup-msys2@" not in workflow_source
     assert "msystem: MSYS" not in workflow_source
     assert "build-valkey.sh" not in workflow_source
-    # The workflow sets up the .NET 10 SDK and connects it through the same
-    # "Load and validate version pins" step that rejects unpinned values.
+    # The workflow sets up the .NET 10 SDK into an isolated install root so the
+    # runner's newer preinstalled SDK cannot outrank the pinned 10.0.404 via
+    # Garnet's global.json (rollForward: latestMajor).
     assert "actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9" in workflow_source
     assert "name: Set up .NET 10 SDK" in workflow_source
     assert "dotnet-version: '10.0.404'" in workflow_source
+    setup_step = workflow_step(workflow_source, "Set up .NET 10 SDK")
+    setup_env = setup_step.get("env")
+    assert isinstance(setup_env, dict)
+    assert setup_env["DOTNET_INSTALL_DIR"] == "${{ runner.temp }}\\dotnet-sdk"
     build_step = workflow_step(workflow_source, "Build Garnet from pinned source and prove PING on the build output")
     build_run = build_step["run"]
     assert isinstance(build_run, str)
@@ -350,11 +355,24 @@ def test_garnet_is_built_from_pinned_source(repo_root: Path, windows_pins: dict[
     assert "NuGetAudit" not in build_run
     assert "WarningsNotAsErrors" not in build_run
     assert "NU1903" not in build_run
-    # Self-contained win-x64 publish of the GarnetServer project.
+    # Self-contained win-x64 publish of the GarnetServer project. The SDK probe
+    # and the publish run from the Garnet source root so Garnet's global.json is
+    # found, the resolved SDK must be the pinned 10.0.x, and the multi-targeted
+    # project is published with an explicit target framework.
     assert "main/GarnetServer/GarnetServer.csproj" in build_run
     assert "dotnet publish" in build_run
     assert "-r win-x64" in build_run
     assert "--self-contained true" in build_run
+    assert "Push-Location -LiteralPath $sourceDir" in build_run
+    assert "Pop-Location" in build_run
+    assert "if ($dotnetVersion -notmatch '^10\\.0\\.')" in build_run
+    publish_command = "& dotnet publish $project -c Release -f net10.0 -r win-x64 --self-contained true -p:PublishSingleFile=false -o $publishDir"
+    assert publish_command in build_run
+    source_dir_push = build_run.index("Push-Location -LiteralPath $sourceDir")
+    sdk_probe = build_run.index("$dotnetVersion = (& dotnet --version).Trim()")
+    publish = build_run.index(publish_command)
+    pop = build_run.index("Pop-Location")
+    assert source_dir_push < sdk_probe < publish < pop
     # The build proves the produced server boots with password auth and Lua over
     # a raw RESP socket: AUTH, PING and SET/GET.
     for expected in (
