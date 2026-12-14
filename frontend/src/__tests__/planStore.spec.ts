@@ -197,6 +197,81 @@ describe('usePlanStore', () => {
     expect(store.featureEnabled('parallel_branches')).toBe(true)
   })
 
+  // FAR-3298: the read boundary answers with a REASON, so a gate or a route
+  // guard can tell a failed plan read from an administrator-disabled flag.
+  // `featureEnabled` is the boolean projection of the same resolution.
+  describe('resolveFeatureFlag', () => {
+    it('reports entitled for a flag the resolved payload turns on', async () => {
+      const store = usePlanStore()
+      await store.fetchPlan()
+
+      expect(store.resolveFeatureFlag('parallel_branches')).toEqual({
+        name: 'parallel_branches',
+        enabled: true,
+        reason: 'entitled',
+      })
+    })
+
+    it('reports disabled-by-instance for a flag the payload turns off', async () => {
+      const store = usePlanStore()
+      await store.fetchPlan()
+
+      expect(store.resolveFeatureFlag('eval_system')).toEqual({
+        name: 'eval_system',
+        enabled: false,
+        reason: 'disabled-by-instance',
+      })
+    })
+
+    it('reports disabled-by-organisation only when an org override says so', async () => {
+      const store = usePlanStore()
+      await store.fetchPlan()
+      store.orgOverrides.parallel_branches = false
+
+      expect(store.resolveFeatureFlag('parallel_branches').reason).toBe('disabled-by-organisation')
+      // The org override also wins over an active flag.
+      expect(store.resolveFeatureFlag('parallel_branches').enabled).toBe(false)
+    })
+
+    it('reports unknown when the plan request settled without a payload', () => {
+      // The state the ticket exists for: a failed read used to be reported as
+      // an off flag, which made a transient failure read as a disabled feature.
+      const store = usePlanStore()
+      store.$patch({ features: {}, flagsSource: 'unavailable' })
+
+      expect(store.resolveFeatureFlag('eval_system')).toEqual({
+        name: 'eval_system',
+        enabled: false,
+        reason: 'unknown',
+      })
+      // The boolean projection is unchanged, so every existing caller still
+      // fails closed.
+      expect(store.featureEnabled('eval_system')).toBe(false)
+    })
+
+    it('reports unknown for a flag a first-paint cache predates', () => {
+      // A cache hit is a resolved map, but a flag absent from it has no value:
+      // the gate must not claim the feature is off until the server answers.
+      const store = usePlanStore()
+      store.$patch({ features: { other_flag: true }, flagsSource: 'cache' })
+
+      expect(store.resolveFeatureFlag('eval_system').reason).toBe('unknown')
+    })
+
+    it('reports disabled-by-instance for a flag absent from a settled payload', async () => {
+      // The plan payload lists the FULL known flag set, so absence from a
+      // server answer means this instance does not offer the flag.
+      const store = usePlanStore()
+      await store.fetchPlan()
+
+      expect(store.resolveFeatureFlag('nonexistent')).toEqual({
+        name: 'nonexistent',
+        enabled: false,
+        reason: 'disabled-by-instance',
+      })
+    })
+  })
+
   it('isEntitledFlag distinguishes a capability flag from a Community behaviour flag', () => {
     const store = usePlanStore()
     store.entitlements = [

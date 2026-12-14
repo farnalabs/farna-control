@@ -26,14 +26,17 @@ test.describe('Admin Notification Delivery', { tag: "@regression" }, () => {
     await expect(page.getByTestId('admin-notification-log-title')).toBeVisible()
   })
 
-  test('redirects to the dashboard when an explicit feature override disables the flag', { tag: "@regression" }, async ({ page, env }) => {
+  test('lands on the locked page when an explicit feature override disables the flag', { tag: "@regression" }, async ({ page, env }) => {
     await loginAsAdmin(page, env)
     await page.route('**/api/v1/plan*', (route) => {
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ license: { tier: 'team' }, flags: [{ name: 'webhook_notification_log', currently_active: false }] }) })
     })
     await page.reload()
     await page.goto('/admin/notification-delivery')
-    await expect(page).toHaveURL(/\/$/)
+    // FAR-3298: a disabled flag no longer bounces silently to the Dashboard —
+    // the caller lands on the locked page, which names the flag's reason.
+    await expect(page).toHaveURL(/\/locked\?.*reason=feature_instance/)
+    await expect(page.getByTestId('locked-route')).toBeVisible()
   })
 })
 
