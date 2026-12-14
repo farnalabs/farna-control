@@ -320,13 +320,6 @@ These checks cover both edge-level `hitl_review_config` and node-level `hitl_con
 | `NODE_SEND_BUDGET_OVERSUBSCRIBED` | Warning | A fan-out binding's `max_cardinality` x `per_item_timeout` x attempts exceeds the node's `timeout_seconds`, so retries would be cancelled mid-send |
 | `PARALLEL_RUN_CONTEXT_WRITE` | Warning | A source fans out to several branches that write `run_context`; writes are last-write-wins and order-dependent |
 
-**Node categories**
-
-| Code | Severity | Rule |
-|---|---|---|
-| `CATEGORY_INVALID_ID` | Error | A node's `node_category_id` is not a UUID |
-| `CATEGORY_NOT_FOUND` | Error | A node references a category that does not exist |
-
 **Git content references**
 
 Stored graphs must pin git-sourced content to a commit SHA (`git+<repo>@<40-hex-sha>#<path>`); `farna-control apply` resolves and pins movable refs before saving.
