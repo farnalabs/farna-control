@@ -112,7 +112,12 @@ def test_user_schema_urn_and_resource_type() -> None:
     assert USER_SCHEMA.endpoint == "/scim/v2/Users"
 
 
-def test_name_sub_attributes_are_declared_in_rfc_order() -> None:
+def test_name_sub_attributes_are_declared_in_registry_order() -> None:
+    """The sub-attributes are all declared; their order is the registry's, not RFC 7643's.
+
+    RFC 7643 lists them as formatted, familyName, givenName, middleName. Order is
+    not functionally significant for SCIM, so the wire shape is left as declared.
+    """
     assert tuple(sub.name for sub in USER_SCHEMA.find("name").sub_attributes) == (
         "formatted",
         "givenName",
@@ -148,6 +153,33 @@ def test_unimplemented_attributes_carry_a_truthful_note() -> None:
     assert unimplemented
     for attribute in unimplemented:
         assert attribute.note, f"{attribute.name} is unimplemented with no note"
+
+
+def _attributes_by_effective_implementation(attributes: tuple[ScimAttribute, ...], parent_implemented: bool) -> list[tuple[ScimAttribute, bool]]:
+    """Pair each attribute with whether this install honours it, under its parents' flag.
+
+    A sub-attribute of an unimplemented attribute is itself unwritable even where
+    its own ``implemented`` default is ``True``, so its effective implementation is
+    the conjunction down the tree.
+    """
+    pairs: list[tuple[ScimAttribute, bool]] = []
+    for attribute in attributes:
+        effective = parent_implemented and attribute.implemented
+        pairs.append((attribute, effective))
+        pairs.extend(_attributes_by_effective_implementation(attribute.sub_attributes, effective))
+    return pairs
+
+
+def test_unimplemented_attributes_carry_no_required_constraint() -> None:
+    """``required`` is a write-validation contract, so only written attributes claim it.
+
+    ``emails`` and ``phoneNumbers`` are unimplemented (an inbound value is validated
+    but never applied), so neither they nor their sub-attributes may be required; the
+    written Group ``members.value`` keeps its required flag.
+    """
+    offenders = [f"{schema.name}.{attribute.name}" for schema in scim_schema.SCHEMAS for attribute, effective in _attributes_by_effective_implementation(schema.attributes, True) if not effective and attribute.required]
+    assert not offenders, f"unimplemented attributes must not be required: {offenders}"
+    assert GROUP_SCHEMA.find("members.value").required is True
 
 
 # ── Core Group attribute definitions ─────────────────────────────────
@@ -194,10 +226,18 @@ def test_enterprise_extension_declares_the_supported_subset() -> None:
     )
 
 
-def test_enterprise_manager_is_a_read_only_reference_block() -> None:
+def test_enterprise_manager_matches_rfc_7643_mutability_and_types() -> None:
+    """RFC 7643 section 4.3: only ``displayName`` is readOnly; ``value`` is a string id."""
     manager = ENTERPRISE_USER_SCHEMA.find("manager")
-    assert manager.mutability == READ_ONLY
+    assert manager.mutability == READ_WRITE
     assert tuple(sub.name for sub in manager.sub_attributes) == ("value", "$ref", "displayName")
+    value = manager.find_sub_attribute("value")
+    assert value.type == TYPE_STRING
+    assert value.mutability == READ_WRITE
+    reference = manager.find_sub_attribute("$ref")
+    assert reference.type == TYPE_REFERENCE
+    assert reference.mutability == READ_WRITE
+    assert manager.find_sub_attribute("displayName").mutability == READ_ONLY
     assert not manager.implemented
 
 

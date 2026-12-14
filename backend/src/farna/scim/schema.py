@@ -94,8 +94,9 @@ class ScimAttribute:
 
     ``required`` on a sub-attribute of a multi-valued attribute means
     validation must reject the value when it is absent. It is only set on the
-    multi-valued attributes this install writes (``emails``, ``phoneNumbers``,
-    ``members``); on a read-only attribute the flag is inert.
+    multi-valued attributes this install actually writes (``members``): an
+    attribute marked ``implemented=False`` has no write-validation contract, so
+    it never carries ``required`` (see the module docstring on truthfulness).
     """
 
     name: str
@@ -419,7 +420,7 @@ USER_SCHEMA = ScimSchema(
             "emails",
             "Email addresses for the User.",
             (
-                _string("value", "The email address.", required=True),
+                _string("value", "The email address."),
                 _string("type", "The email address type, such as work or home."),
                 _boolean("primary", "Whether this is the primary email address."),
                 _string(
@@ -438,7 +439,7 @@ USER_SCHEMA = ScimSchema(
             "phoneNumbers",
             "Phone numbers for the User.",
             (
-                _string("value", "The phone number.", required=True),
+                _string("value", "The phone number."),
                 _string("type", "The phone number type, such as work or mobile."),
             ),
             multi_valued=True,
@@ -522,11 +523,10 @@ ENTERPRISE_USER_SCHEMA = ScimSchema(
             "manager",
             "The User's manager.",
             (
-                _reference("value", "The id of the SCIM resource representing the User's manager.", mutability=READ_ONLY),
-                _reference("$ref", "The URI of the SCIM resource representing the User's manager.", mutability=READ_ONLY),
+                _string("value", "The id of the SCIM resource representing the User's manager."),
+                _reference("$ref", "The URI of the SCIM resource representing the User's manager."),
                 _string("displayName", "The displayName of the User's manager.", mutability=READ_ONLY),
             ),
-            mutability=READ_ONLY,
             implemented=False,
             note="No manager reference is stored: the internal account model has no reporting line.",
         ),
