@@ -420,11 +420,12 @@ jobs:
 
           write_policy() {
             path="$1"
+            command="$2"
             {
               printf '{\n'
               printf '  "version": "0.9.0-alpha",\n'
               printf '  "containment": "%s",\n' "${containment}"
-              printf '  "process": { "cwd": "%s" },\n' "${ws}"
+              printf '  "process": { "commandLine": "%s", "cwd": "%s" },\n' "${command}" "${ws}"
               if [ "${containment}" = "lxc" ]; then
                 printf '  "lifecycle": { "destroyOnExit": true },\n'
                 printf '  "lxc": { "distribution": "alpine", "release": "3.20" },\n'
@@ -440,13 +441,30 @@ jobs:
             } > "${path}"
           }
 
+          # `lxc-exec` takes a config document only: unlike `wxc-exec` it has no
+          # `-- <command>` override, so the command goes in process.commandLine.
+          # `timeout` is GNU coreutils and is absent on macOS, so bound the run
+          # only when it exists (the job timeout is the outer bound either way).
           run_mxc() {
-            policy="$1"
-            command="$2"
+            command="$1"
+            policy="${work}/run.json"
+            write_policy "${policy}" "${command}"
             if [ "${containment}" = "lxc" ]; then
-              timeout 900 sudo "${exe}" "${policy}" -- /bin/sh -c "${command}" > "${work}/out.txt" 2>&1
+              if command -v timeout >/dev/null 2>&1; then
+                # The redirect is deliberate and belongs to this runner-user
+                # shell: the log must not be created as root.
+                # shellcheck disable=SC2024
+                timeout 900 sudo "${exe}" "${policy}" > "${work}/out.txt" 2>&1
+              else
+                # shellcheck disable=SC2024
+                sudo "${exe}" "${policy}" > "${work}/out.txt" 2>&1
+              fi
             else
-              timeout 900 "${exe}" "${policy}" -- /bin/sh -c "${command}" > "${work}/out.txt" 2>&1
+              if command -v timeout >/dev/null 2>&1; then
+                timeout 900 "${exe}" "${policy}" > "${work}/out.txt" 2>&1
+              else
+                "${exe}" "${policy}" > "${work}/out.txt" 2>&1
+              fi
             fi
             code=$?
             record "command=${command}"
@@ -455,9 +473,7 @@ jobs:
             return "${code}"
           }
 
-          smoke_policy="${work}/allow.json"
-          write_policy "${smoke_policy}"
-          run_mxc "${smoke_policy}" "./MXC_SMOKE_OK.sh"
+          run_mxc "./MXC_SMOKE_OK.sh"
           smoke_exit=$?
 
           if [ "${smoke_exit}" -ne 0 ] || ! grep -q 'MXC_SMOKE_OK' "${work}/out.txt"; then
@@ -468,7 +484,7 @@ jobs:
           fi
 
           inside_ok=no
-          if run_mxc "${smoke_policy}" "./MXC_WRITE_INSIDE.sh"; then
+          if run_mxc "./MXC_WRITE_INSIDE.sh"; then
             if [ -f "${ws}/inside.txt" ]; then
               inside_ok=yes
             fi
@@ -477,7 +493,7 @@ jobs:
 
           rm -f "${outside}"
           outside_denied=no
-          run_mxc "${smoke_policy}" "./MXC_WRITE_OUTSIDE.sh"
+          run_mxc "./MXC_WRITE_OUTSIDE.sh"
           outside_exit=$?
           if [ "${outside_exit}" -ne 0 ] && [ ! -f "${outside}" ]; then
             outside_denied=yes
