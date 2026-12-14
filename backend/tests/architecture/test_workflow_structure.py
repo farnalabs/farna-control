@@ -4126,3 +4126,109 @@ def test_generic_triage_is_skipped_when_the_coverage_culprit_path_handles_it() -
     if "!= 'true'" not in condition:
         violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: `if:` does not skip when handled == 'true'")
     assert not violations, "merge-queue.yml runs the whole-batch triage on a handled coverage failure (FAR-2949):\n" + "\n".join(violations)
+
+
+# --- FAR-3314: train changed-lines coverage advisory is safe and loud ---------
+#
+# Duncan asked for the train's changed-lines coverage gate to be ADVISORY so the
+# queue can drain, while the DEFAULT stays enforced and the downgrade can never
+# happen silently. These pins close the two review findings on the first attempt:
+# (1) the advisory lives at the *job* level (a step `continue-on-error`), so the
+# reusable validate workflow can actually conclude success and the train
+# proceeds - suppressing it in the summary job left `needs.validate.result ==
+# 'failure'` (the coverage job still failed) and every merge step gated on
+# `success`; and (2) the summary always reports coverage from the job result, so
+# a coverage-only failure names `coverage` and never empties `failed_jobs`
+# (which merge-queue.yml turns into a `build` misattribution via
+# `FAILING="${FAILED_JOBS:-build}"` and a degraded whole-batch hold).
+
+COVERAGE_ADVISORY_VAR = "COVERAGE_TRAIN_ADVISORY"
+COVERAGE_GATE_STEP_ID = "changed_lines_gate"
+
+
+def _one_line(value: object) -> str:
+    """Collapse whitespace so an expression matches regardless of spacing."""
+    return " ".join(str(value).split())
+
+
+def test_train_changed_lines_coverage_gate_is_advisory_only_behind_the_exact_variable() -> None:
+    """The changed-lines gate blocks by DEFAULT and only softens on the exact var.
+
+    ``continue-on-error`` must be the exact-string expression
+    ``${{ vars.COVERAGE_TRAIN_ADVISORY == 'true' }}``, so an absent, empty,
+    mistyped or ``false`` variable leaves the gate ENFORCED. A literal ``true``
+    (or any unconditional truthy) is rejected: it would make coverage advisory
+    for EVERY train and silently weaken the gate.
+    """
+    job = _coverage_job()
+    steps = [step for step in job.get("steps") or [] if isinstance(step, dict)]
+    gate = _step_with_run_prefix(steps, "run_coverage_gate.py")
+    violations: list[str] = []
+    if len(gate) != 1:
+        violations.append(f"  expected exactly one changed-lines gate step, found {len(gate)}")
+    else:
+        step = gate[0]
+        if step.get("id") != COVERAGE_GATE_STEP_ID:
+            violations.append(f"  gate step id is {step.get('id')!r}, expected {COVERAGE_GATE_STEP_ID!r} (the advisory reporter references it)")
+        coe = step.get("continue-on-error")
+        expr = _one_line(coe)
+        if coe is True or expr.lower() == "true":
+            violations.append(f"  gate step `continue-on-error` is an unconditional truthy ({coe!r}) - coverage would be advisory for EVERY train, not only when the operator opts in")
+        elif not (expr.startswith("${{") and COVERAGE_ADVISORY_VAR in expr and "== 'true'" in expr):
+            violations.append(f"  gate step `continue-on-error` is {coe!r}, expected the exact-variable expression `${{{{ vars.{COVERAGE_ADVISORY_VAR} == 'true' }}}}` so the default (unset) stays enforced")
+    assert not violations, "merge-validate.yml train changed-lines coverage advisory is not default-enforced on the exact variable (FAR-3314):\n" + "\n".join(violations)
+
+
+def test_train_coverage_advisory_is_loud_and_cannot_silently_downgrade() -> None:
+    """A downgraded coverage failure must emit a warning AND a run-summary block.
+
+    ``continue-on-error`` makes the job green, so without an explicit report the
+    train would proceed with the failure invisible. Pin a reporting step gated on
+    the SAME exact variable and on the gate step's real ``outcome == 'failure'``
+    that emits a ``::warning`` annotation and writes ``$GITHUB_STEP_SUMMARY``,
+    and states honestly that coverage is not enforced while the variable is set.
+    """
+    job = _coverage_job()
+    steps = [step for step in job.get("steps") or [] if isinstance(step, dict)]
+    violations: list[str] = []
+    reporters = [step for step in steps if COVERAGE_ADVISORY_VAR in _one_line(step.get("if")) and "outcome == 'failure'" in _one_line(step.get("if")) and f"steps.{COVERAGE_GATE_STEP_ID}" in _one_line(step.get("if"))]
+    if len(reporters) != 1:
+        violations.append(f"  expected exactly one advisory reporter gated on {COVERAGE_ADVISORY_VAR} == 'true' and steps.{COVERAGE_GATE_STEP_ID}.outcome == 'failure', found {len(reporters)}")
+    else:
+        run = str(reporters[0].get("run") or "")
+        if "::warning" not in run:
+            violations.append("  the advisory reporter does not emit a ::warning annotation - the downgrade would be silent")
+        if "GITHUB_STEP_SUMMARY" not in run:
+            violations.append("  the advisory reporter does not write $GITHUB_STEP_SUMMARY - the downgrade would not be in the run summary")
+        if "not enforced" not in run.lower():
+            violations.append("  the advisory reporter does not state honestly that coverage is not enforced while the variable is set")
+    assert not violations, "merge-validate.yml does not loudly report the coverage advisory downgrade (FAR-3314):\n" + "\n".join(violations)
+
+
+def test_summary_reports_coverage_from_the_job_result_and_never_empties_failed_jobs() -> None:
+    """The summary records coverage from the job result, never suppresses it.
+
+    Advisory lives at the coverage-job level now. If the summary instead skipped
+    ``record coverage`` on a coverage-only failure it would emit an empty
+    ``failed_jobs``; merge-queue.yml then falls back to
+    ``FAILING="${FAILED_JOBS:-build}"`` (misattributing to `build`) and the
+    FAR-2949 coverage-culprit step can no longer match, degrading to a
+    whole-batch hold.
+    """
+    summary_job = (_load_yaml(VALIDATE_YML).get("jobs") or {}).get("summary")
+    assert isinstance(summary_job, dict), "merge-validate.yml: `summary` job missing"
+    steps = [step for step in summary_job.get("steps") or [] if isinstance(step, dict)]
+    report_step = next((s for s in steps if s.get("id") == "report"), None)
+    violations: list[str] = []
+    if report_step is None:
+        violations.append("  the summary `Report failed jobs` step (id: report) is missing")
+    else:
+        run = str(report_step.get("run") or "")
+        if 'record coverage "$R_COVERAGE"' not in run:
+            violations.append("  the summary does not unconditionally record coverage from the job result - a coverage-only failure would empty failed_jobs")
+        if 'if [ "$R_COVERAGE"' in run:
+            violations.append("  the summary still special-cases coverage with a shell `if` guard - it can suppress coverage and empty failed_jobs")
+        env_blob = str(report_step.get("env") or "")
+        if COVERAGE_ADVISORY_VAR in env_blob or COVERAGE_ADVISORY_VAR in run:
+            violations.append("  the summary still consults the advisory variable - advisory belongs in the coverage job, not the summary")
+    assert not violations, "merge-validate.yml summary can empty failed_jobs or hide a coverage failure (FAR-3314):\n" + "\n".join(violations)
