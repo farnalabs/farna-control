@@ -100,6 +100,7 @@ from farna.core.node_output_split import (
     SPLITTABLE_NODE_TYPES,
     resolve_node_contract_output,
 )
+from farna.core.parameter_validation import guard_resolved_parameters
 from farna.core.pipeline_engine import node_provider_seams as _provider_seams
 from farna.core.pipeline_engine.ancestor_refs import collect_injected_refs
 from farna.core.pipeline_engine.decorator import cancellable_node
@@ -2909,6 +2910,12 @@ def _render_agent_prompt(
     ``run_context["input"]`` write a run_context key with that name).
     Returns ``(rendered_prompt, routing_mode)``.
     """
+    # Validate the node's RESOLVED parameter dict before it reaches the template.
+    # This is the last determinate point before the prompt is rendered: the
+    # validator's verdict is enforced here (never coerced) instead of an advisory
+    # check on demand, so a wrong-typed or missing required value fails the node
+    # with a typed error rather than dying in Jinja or silently skipping.
+    guard_resolved_parameters(node_def)
     env = SandboxedEnvironment()
     template = env.from_string(prompt_template)
     # FAR-418 / FAR-436: context_scope — the agent's run_context VIEW (the keys
@@ -8472,6 +8479,12 @@ def _render_sandbox_prompt_and_command(  # NOSONAR S3776 - one inline Jinja rend
         rendered_prompt: str = ""
         rendered_agent_command = agent_command
     else:
+        # Validate the node's RESOLVED parameter dict before it reaches the
+        # template (same gate as the agent path). Raised BEFORE the render's
+        # TypeError->"skipped" handler, so a wrong-typed or missing required
+        # value fails the node with a typed error instead of a skipped node that
+        # reports exit code 0.
+        guard_resolved_parameters(node_def, node_id=node_id)
         env = sandbox_jinja_environment()
         template = env.from_string(agent_prompt_template)
         template_vars: dict[str, Any] = {
