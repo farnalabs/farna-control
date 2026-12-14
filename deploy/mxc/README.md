@@ -258,11 +258,12 @@ third-party licence aggregation to attach it to yet.
     denials are asserted against a host control that first proves the same
     operation succeeds outside the sandbox.
   - `linux-x64` and `linux-arm64` (LXC, run through `sudo`): a trivial command
-    succeeds, a write to the read-write grant succeeds, a write to a read-only
-    grant is refused, and a host file outside the grant is absent from the
-    container. LXC mounts only the granted paths, so a write to an ungranted
-    host path would land in the container's own rootfs rather than being denied;
-    the read-only grant and the missing host path are the enforceable negatives.
+    succeeds, a write to the granted directory succeeds, a write aimed at a host
+    path outside the grant leaves that host file unchanged, and an ungranted
+    host file is absent from the container. LXC mounts only the granted paths,
+    so a write to an ungranted host path lands in the container's own rootfs
+    rather than being refused; the host file being untouched and the ungranted
+    file being invisible are the enforceable negatives.
   - `macos-arm64` and `macos-x64` (Seatbelt): a trivial command succeeds, a
     write inside the grant succeeds, and a write outside it is refused
     (`Operation not permitted`).
