@@ -294,3 +294,4 @@ def _interrupt_without_graph_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
         raise GraphInterrupt((Interrupt(value=value),))
 
     monkeypatch.setattr("farna.core.pipeline_engine.node_runner.interrupt", raise_interrupt)
+    monkeypatch.setattr("farna.core.pipeline_engine.node_hitl.interrupt", raise_interrupt)
