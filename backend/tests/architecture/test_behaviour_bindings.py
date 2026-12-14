@@ -54,6 +54,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.architecture._ci_gate_pins import gate_step_violations
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 
 _BINDINGS_MODULE_NAME = "far2701_behaviour_bindings"
@@ -764,6 +766,23 @@ def test_prove_the_fix_job_actually_invokes_the_checker():
     assert "scripts/run_check_prove_the_fix.py" in runs, "the 'Prove the fix marker' job must run scripts/run_check_prove_the_fix.py"
 
 
+#: The `Lint (Backend)` step that runs this module. Verified with the shared
+#: gate-step pin so an advisory step, a step-level `if:`, a swallowed exit or a
+#: job-level condition cannot silently downgrade it (FAR-3257).
+BEHAVIOUR_BINDINGS_GATE_FILE = "tests/architecture/test_behaviour_bindings.py"
+
+
+def _behaviour_bindings_violations(job: dict) -> list[str]:
+    """Every way the behaviour-bindings gate can be made non-blocking or unreachable."""
+    return gate_step_violations(
+        job,
+        gate_label="behaviour-bindings",
+        token=BEHAVIOUR_BINDINGS_GATE_FILE,
+        job_label="the Lint (Backend) job",
+        step_condition_consequence="can skip the bindings gate on some PRs",
+    )
+
+
 def test_backend_lint_job_runs_the_behaviour_bindings_gate_unconditionally():
     """The bindings gate runs on every PR: no job-level ``if:``/``needs:``.
 
@@ -771,14 +790,97 @@ def test_backend_lint_job_runs_the_behaviour_bindings_gate_unconditionally():
     let a behaviour go unbound. A job-level ``if:`` or ``needs:`` is how such a
     gate silently stops running (the same failure class as a ``paths:`` filter),
     so the job must be unconditional and must actually invoke the test module.
+    The step must also be blocking: a ``continue-on-error``, a ``||`` no-op
+    fallback on the command or a step-level ``if:`` would leave this pin green
+    while the gate stopped failing anything (FAR-3257).
     """
     workflow = _load_workflow("ci.yml")
     job = _job_named(workflow, "Lint (Backend)")
-    assert "if" not in job, "the Lint (Backend) job must not carry a job-level if: - it would stop running on some PRs"
-    assert "needs" not in job, "the Lint (Backend) job must not carry a job-level needs: - a skipped dependency would skip the gate"
-    steps = job.get("steps") or []
-    runs = " ".join(str(step.get("run", "")) for step in steps if isinstance(step, dict))
-    assert "tests/architecture/test_behaviour_bindings.py" in runs, "the Lint (Backend) job must run tests/architecture/test_behaviour_bindings.py"
+    violations = _behaviour_bindings_violations(job)
+    assert not violations, "ci.yml no longer runs the behaviour-bindings gate as a blocking gate on every PR:\n" + "\n".join(violations)
+
+
+#: A blocking bindings step - passes every arm of ``_behaviour_bindings_violations``.
+_BINDINGS_STEP_RUN = "uv run --no-build --no-sync python -m pytest tests/architecture/test_behaviour_bindings.py -q --tb=short"
+
+
+def _synthetic_bindings_job(step_overrides: dict | None = None) -> dict:
+    """A minimal ``Lint (Backend)``-shaped job carrying one bindings step.
+
+    The base step is a valid blocking gate; ``step_overrides`` replaces/adds
+    fields to simulate the specific non-blocking shapes this pin guards against.
+    """
+    step: dict = {"name": "Behaviour bindings (FAR-2701)", "run": _BINDINGS_STEP_RUN}
+    step.update(step_overrides or {})
+    return {"steps": [step]}
+
+
+def test_bindings_guard_flags_a_missing_gate_step() -> None:
+    """A job that no longer runs the bindings module cannot gate it."""
+    violations = _behaviour_bindings_violations({"steps": [{"name": "Ruff", "run": "uv run --no-build --no-sync ruff check ."}]})
+    assert any("has no step running" in violation for violation in violations), "guard did not flag a missing behaviour-bindings step:\n" + "\n".join(violations)
+
+
+def test_bindings_guard_flags_an_ambiguous_gate_step() -> None:
+    """Two matching steps leave the real gate ambiguous, so an edit can neuter one."""
+    job = _synthetic_bindings_job()
+    job["steps"].append({"name": "Behaviour bindings duplicate", "run": _BINDINGS_STEP_RUN})
+    violations = _behaviour_bindings_violations(job)
+    assert any("has 2 steps running" in violation for violation in violations), "guard did not flag an ambiguous behaviour-bindings step:\n" + "\n".join(violations)
+
+
+def test_bindings_guard_flags_an_advisory_step() -> None:
+    """A step-level `continue-on-error` makes a failing gate non-blocking."""
+    violations = _behaviour_bindings_violations(_synthetic_bindings_job({"continue-on-error": True}))
+    assert any("advisory" in violation and "continue-on-error" in violation for violation in violations), "guard did not flag an advisory behaviour-bindings step:\n" + "\n".join(violations)
+
+
+def test_bindings_guard_flags_a_step_condition() -> None:
+    """A step-level `if:` can skip the bindings gate on some PRs."""
+    violations = _behaviour_bindings_violations(_synthetic_bindings_job({"if": "false"}))
+    assert any("step carries an `if:`" in violation and "can skip the bindings gate" in violation for violation in violations), "guard did not flag a step-level `if:` on the behaviour-bindings step:\n" + "\n".join(violations)
+
+
+def test_bindings_guard_flags_a_swallowed_exit() -> None:
+    """A `|| true` suffix discards the gate's non-zero exit."""
+    violations = _behaviour_bindings_violations(_synthetic_bindings_job({"run": _BINDINGS_STEP_RUN + " || true"}))
+    assert any("no-op fallback" in violation and "'|| true'" in violation for violation in violations), "guard did not flag a `|| true` no-op fallback on the bindings step:\n" + "\n".join(violations)
+
+
+def test_bindings_guard_flags_a_commented_out_gate_command() -> None:
+    """A commented-out gate command is not a shell statement (FAR-3257)."""
+    violations = _behaviour_bindings_violations(_synthetic_bindings_job({"run": "# " + _BINDINGS_STEP_RUN}))
+    assert any("as a shell statement" in violation and "test_behaviour_bindings.py" in violation for violation in violations), "guard did not flag a commented-out behaviour-bindings gate:\n" + "\n".join(violations)
+
+
+def test_bindings_guard_flags_a_job_condition() -> None:
+    """A job-level `if:` stops the bindings gate running on some PRs."""
+    job = _synthetic_bindings_job()
+    job["if"] = "github.event_name == 'push'"
+    violations = _behaviour_bindings_violations(job)
+    assert any("job carries an `if:`" in violation for violation in violations), "guard did not flag a job-level `if:`:\n" + "\n".join(violations)
+
+
+def test_bindings_guard_flags_a_job_dependency() -> None:
+    """A job-level `needs:` means a skipped dependency skips the bindings gate."""
+    job = _synthetic_bindings_job()
+    job["needs"] = ["backend-lint-lite"]
+    violations = _behaviour_bindings_violations(job)
+    assert any("job carries a `needs:`" in violation for violation in violations), "guard did not flag a job-level `needs:`:\n" + "\n".join(violations)
+
+
+def test_bindings_guard_flags_a_job_level_advisory() -> None:
+    """A job-level `continue-on-error: true` makes a failing gate non-blocking."""
+    job = _synthetic_bindings_job()
+    job["continue-on-error"] = True
+    violations = _behaviour_bindings_violations(job)
+    assert any("job is advisory" in violation for violation in violations), "guard did not flag a job-level advisory bindings job:\n" + "\n".join(violations)
+
+
+def test_bindings_guard_accepts_a_clean_blocking_step() -> None:
+    """The blocking form passes: unconditional, non-advisory, no swallowed exit."""
+    violations = _behaviour_bindings_violations(_synthetic_bindings_job())
+    assert not violations, "guard must pass on a clean blocking behaviour-bindings step:\n" + "\n".join(violations)
 
 
 def test_backend_lint_job_checks_the_baseline_against_the_base_revision_on_prs():

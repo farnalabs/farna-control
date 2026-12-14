@@ -70,6 +70,13 @@ from typing import NamedTuple
 
 import yaml
 
+from tests.architecture._ci_gate_pins import (
+    NOOP_FALLBACK,
+    continue_on_error_enabled,
+    gate_step_violations,
+    shell_statements,
+)
+
 BACKEND = Path(__file__).resolve().parent.parent.parent
 REPO = BACKEND.parent
 WORKFLOWS = REPO / ".github" / "workflows"
@@ -1749,117 +1756,14 @@ _NOTIFICATION_COMMANDS = (
 #: them from the inferred repo, which needs a checkout or `--repo` / `GH_REPO`.
 _REPO_PLACEHOLDER = re.compile(r"\{owner\}|\{repo\}")
 
-#: A `||` arm that DISCARDS a step's exit status: `|| echo ...`, `|| true`,
-#: `|| /bin/true`, `|| (true)`, `|| exit 0`, `|| :`. Matched against the
-#: unquoted "code" view of a statement, so a `--body` that merely mentions
-#: `|| echo` cannot trigger it. Shared by the notification guard and the brand
-#: gate guard so the two patterns cannot drift (FAR-3202).
-_NOOP_FALLBACK = re.compile(
-    r"\|\|\s*(?:"
-    r"/bin/true\b"
-    r"|\(?\s*true\b"
-    r"|\(?\s*exit\s+0\b"
-    r"|\(?\s*:(?![\w:])"
-    r"|echo\b"
-    r")"
-)
-
-
-def _continue_on_error_enabled(value: object) -> bool:
-    """True when a `continue-on-error` value can make a step or job non-blocking.
-
-    GitHub accepts a boolean or an expression. Python ``True``, the string
-    ``"true"``, and any non-literal expression all *can* evaluate truthy, so a
-    blocking gate must reject them; only an explicit ``false`` / ``None`` (or
-    the string ``"false"``) is safe. Checking ``is True`` alone lets a
-    ``"true"``/expression value slip past the guard (FAR-3202).
-    """
-    if value is None or value is False:
-        return False
-    if isinstance(value, str):
-        return value.strip().lower() not in ("", "false")
-    return True
-
-
-def _shell_statements(run: str) -> list[tuple[str, str]]:
-    """Split a ``run`` block into top-level shell statements.
-
-    Returns ``(raw, code)`` pairs. ``code`` is the statement with quoted-string
-    contents blanked out, so flags like ``--repo`` and operators like ``||`` are
-    matched only where the shell would see them — a multi-line quoted
-    notification body cannot masquerade as shell code, and a body that mentions
-    ``|| echo`` cannot be mistaken for a fallback.
-
-    Statements are split on an UNQUOTED, UNESCAPED newline or ``;``. A
-    backslash-newline line continuation does not split; neither does a newline
-    inside a quoted string (the FAR-1997 ``--body "..."`` spans several lines).
-    """
-    statements: list[tuple[str, str]] = []
-    raw: list[str] = []
-    code: list[str] = []
-    in_single = False
-    in_double = False
-    in_comment = False
-    escaped = False
-    prev = "\n"
-
-    def flush() -> None:
-        statements.append(("".join(raw), "".join(code)))
-        raw.clear()
-        code.clear()
-
-    for ch in run:
-        if in_comment:
-            raw.append(ch)
-            if ch == "\n":
-                in_comment = False
-                flush()
-                prev = "\n"
-            continue
-        if escaped:
-            raw.append(ch)
-            escaped = False
-            prev = ch
-            continue
-        if ch == "\\" and not in_single:
-            raw.append(ch)
-            escaped = True
-            prev = ch
-            continue
-        if in_single:
-            raw.append(ch)
-            prev = ch
-            if ch == "'":
-                in_single = False
-            continue
-        if in_double:
-            raw.append(ch)
-            prev = ch
-            if ch == '"':
-                in_double = False
-            continue
-        if ch in ("'", '"'):
-            in_single = ch == "'"
-            in_double = ch == '"'
-            raw.append(ch)
-            code.append(" ")
-            prev = ch
-            continue
-        if ch == "#" and prev in (" ", "\t", "\n", ";"):
-            # A shell comment is not code — an apostrophe or quote inside it
-            # must not open a string that swallows the rest of the step.
-            in_comment = True
-            raw.append(ch)
-            continue
-        if ch in "\n;":
-            flush()
-            prev = "\n"
-            continue
-        raw.append(ch)
-        code.append(ch)
-        prev = ch
-    flush()
-    return statements
+#: The `||` no-op matcher and the shell-statement splitter live in
+#: ``tests/architecture/_ci_gate_pins.py`` so every CI gate-step pin shares one
+#: implementation (FAR-3257). The notification guard also uses them, so the
+#: patterns cannot drift (FAR-3202). The private aliases keep the call sites in
+#: this module unchanged.
+_NOOP_FALLBACK = NOOP_FALLBACK
+_continue_on_error_enabled = continue_on_error_enabled
+_shell_statements = shell_statements
 
 
 def _notification_command(raw: str, code: str) -> str | None:
@@ -3816,54 +3720,26 @@ def test_backend_architecture_suite_runs_on_every_backend_pr() -> None:
 # swallowed exit (`|| true` / `|| exit 0`), or that carries an `if:` that can be
 # false does not stop the regression it exists for (FAR-3202).
 
-#: The `||` no-op matcher is shared with the notification guard
-#: (`_NOOP_FALLBACK`) so the two cannot drift; it also catches `|| /bin/true`
-#: and `|| (true)`. Matched against the unquoted statement view, so a quoted
-#: string that merely mentions `|| true` cannot trigger it.
-
-
-def _brand_scan_step(job: dict) -> dict:
-    """The single ``backend-lint`` step that runs the brand scan."""
-    steps = [step for step in (job.get("steps") or []) if isinstance(step, dict)]
-    brand_steps = [step for step in steps if "tests/architecture/test_brand_consistency.py" in str(step.get("run") or "")]
-    assert len(brand_steps) == 1, f"ci.yml `Lint (Backend)` must run `tests/architecture/test_brand_consistency.py` exactly once on every PR, found {len(brand_steps)}"
-    return brand_steps[0]
-
 
 def _brand_scan_violations(job: dict) -> list[str]:
     """Every way the brand scan can be made non-blocking or unreachable.
 
     The step is only a gate while three things hold: the job cannot be skipped,
-    the step cannot be skipped, and a failing scan cannot be swallowed. Each is
-    checked here so a future edit that downgrades the gate fails loudly instead
-    of leaving a pin that still passes.
+    the step cannot be skipped, and a failing scan cannot be swallowed. The arms
+    live in ``gate_step_violations`` so this pin shares one implementation with
+    the behaviour-bindings, product-map and merge-train pins (FAR-3257); the
+    FAR-3202 synthetic-fixture tests below are this pin's regression proof.
     """
-    violations: list[str] = []
-    if "if" in job:
-        violations.append(f"  the `backend-lint` job carries an `if:` ({job.get('if')!r}) - a job-level condition stops the brand scan running on some PRs")
-    if "needs" in job:
-        violations.append("  the `backend-lint` job carries a `needs:` - a skipped dependency would skip the brand scan")
-    if _continue_on_error_enabled(job.get("continue-on-error")):
-        violations.append(f"  the `backend-lint` job is advisory (`continue-on-error: {job.get('continue-on-error')!r}`) - a failing brand scan would no longer fail the job")
-
-    step = _brand_scan_step(job)
-    if "if" in step:
-        violations.append(f"  the brand step carries an `if:` ({step.get('if')!r}) - any condition (including `if: false`) can skip the whole-tree scan on some PR; it must stay unconditional")
-    if _continue_on_error_enabled(step.get("continue-on-error")):
-        violations.append(f"  the brand step is advisory (`continue-on-error: {step.get('continue-on-error')!r}`) - a failing scan would no longer fail the job")
-    run = str(step.get("run") or "")
-    if "uv run --no-build --no-sync" not in run:
-        violations.append("  the brand scan does not run against the synced venv via `uv run --no-build --no-sync`")
-    tokens = run.split()
-    if "tests/architecture/test_brand_consistency.py" not in tokens:
-        violations.append("  the brand step does not name `tests/architecture/test_brand_consistency.py` explicitly")
-    if "tests/architecture/" in tokens:
-        violations.append("  the brand step runs the whole `tests/architecture/` suite, not the single brand file")
-    for _raw, code in _shell_statements(run):
-        fallback = _NOOP_FALLBACK.search(code)
-        if fallback is not None:
-            violations.append(f"  the brand step's run command can swallow a failure with a no-op fallback ({fallback.group(0)!r})")
-    return violations
+    return gate_step_violations(
+        job,
+        gate_label="brand",
+        token="tests/architecture/test_brand_consistency.py",
+        job_label="the `backend-lint` job",
+        step_condition_consequence="can skip the whole-tree scan on some PRs",
+        required_fragments=[("uv run --no-build --no-sync", "does not run against the synced venv via `uv run --no-build --no-sync`")],
+        required_run_tokens=[("tests/architecture/test_brand_consistency.py", "does not name `tests/architecture/test_brand_consistency.py` explicitly")],
+        forbidden_run_tokens=[("tests/architecture/", "runs the whole `tests/architecture/` suite, not the single brand file")],
+    )
 
 
 #: A blocking brand-scan step - passes every arm of ``_brand_scan_violations``.
@@ -3945,6 +3821,53 @@ def test_brand_guard_flags_swallowed_exit_via_subshell_true() -> None:
     """A `|| (true)` suffix discards the scan's non-zero exit."""
     violations = _brand_scan_violations(_synthetic_brand_job({"run": _BRAND_STEP_RUN + " || (true)"}))
     assert any("no-op fallback" in violation for violation in violations), "guard did not flag a `|| (true)` no-op fallback:\n" + "\n".join(violations)
+
+
+def test_brand_guard_flags_a_commented_out_gate_command() -> None:
+    """Commenting out the gate is the most likely way it gets disabled (FAR-3257).
+
+    A comment is not a shell statement, so it must not satisfy the gate. The
+    reported violation must say the command is commented out/absent, not that
+    the step is missing (the step is still there).
+    """
+    violations = _brand_scan_violations(_synthetic_brand_job({"run": "# " + _BRAND_STEP_RUN}))
+    assert any("as a shell statement" in violation and "test_brand_consistency.py" in violation for violation in violations), "guard did not flag a commented-out brand gate:\n" + "\n".join(violations)
+
+
+def test_brand_guard_flags_swallowed_exit_on_a_brace_group_terminator() -> None:
+    """`{ gate; } || true` puts the no-op on the closing brace, not the gate."""
+    violations = _brand_scan_violations(_synthetic_brand_job({"run": f"{{ {_BRAND_STEP_RUN}; }} || true\n"}))
+    assert any("compound terminator" in violation and "'|| true'" in violation for violation in violations), "guard did not flag a `} || true` brace-group fallback:\n" + "\n".join(violations)
+
+
+def test_brand_guard_flags_swallowed_exit_on_a_for_loop_terminator() -> None:
+    """`for ...; do gate; done || true` puts the no-op on `done`."""
+    violations = _brand_scan_violations(_synthetic_brand_job({"run": f"for f in a b; do {_BRAND_STEP_RUN}; done || true\n"}))
+    assert any("compound terminator" in violation and "'|| true'" in violation for violation in violations), "guard did not flag a `done || true` for-loop fallback:\n" + "\n".join(violations)
+
+
+def test_brand_guard_flags_swallowed_exit_on_a_block_terminator() -> None:
+    """`if ...; then gate; fi || true` puts the no-op on `fi`."""
+    violations = _brand_scan_violations(_synthetic_brand_job({"run": f"if true; then\n  {_BRAND_STEP_RUN}\nfi || true\n"}))
+    assert any("compound terminator" in violation and "'|| true'" in violation for violation in violations), "guard did not flag a `fi || true` block fallback:\n" + "\n".join(violations)
+
+
+def test_brand_guard_flags_a_swallowing_group_fallback() -> None:
+    """`gate || { echo skipped; }` swallows the failure: the group exits 0."""
+    violations = _brand_scan_violations(_synthetic_brand_job({"run": "bash tests/architecture/test_brand_consistency.py || { echo skipped; }\n"}))
+    assert any("group fallback" in violation for violation in violations), "guard did not flag a swallowing `|| { echo; }` group fallback:\n" + "\n".join(violations)
+
+
+def test_brand_guard_allows_a_group_fallback_that_reraises() -> None:
+    """`gate || { echo failed; exit 1; }` propagates the failure and must not be flagged."""
+    violations = _brand_scan_violations(_synthetic_brand_job({"run": "bash tests/architecture/test_brand_consistency.py || { echo failed; exit 1; }\n"}))
+    assert not any("group fallback" in violation for violation in violations), "guard wrongly flagged a group fallback that re-raises:\n" + "\n".join(violations)
+
+
+def test_brand_guard_ignores_an_auxiliary_best_effort_fallback_before_the_gate() -> None:
+    """A `|| true` on an unrelated best-effort read BEFORE the gate must not be read as a swallowed gate."""
+    violations = _brand_scan_violations(_synthetic_brand_job({"run": f"git log --oneline 2>/dev/null || true\n{_BRAND_STEP_RUN}\n"}))
+    assert not violations, "an auxiliary best-effort fallback before the gate must not be flagged as a swallowed gate exit:\n" + "\n".join(violations)
 
 
 def test_brand_consistency_runs_on_every_pr_from_the_fast_lint_job() -> None:
