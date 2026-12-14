@@ -106,6 +106,7 @@ def test_get_status_first_run(client: TestClient, mock_session: AsyncMock) -> No
     with (
         patch("farna.api.routes.onboarding._get_or_create_progress") as mock_get_progress,
         patch("farna.api.routes.onboarding._check_auto_completion") as mock_auto,
+        patch("farna.api.routes.onboarding._caller_dismissed", new=AsyncMock(return_value=False)),
     ):
         mock_get_progress.return_value = _make_progress()
         mock_auto.return_value = set()
@@ -128,6 +129,7 @@ def test_get_status_with_completed_actions(client: TestClient, mock_session: Asy
     with (
         patch("farna.api.routes.onboarding._get_or_create_progress") as mock_get_progress,
         patch("farna.api.routes.onboarding._check_auto_completion") as mock_auto,
+        patch("farna.api.routes.onboarding._caller_dismissed", new=AsyncMock(return_value=False)),
     ):
         mock_get_progress.return_value = _make_progress(completed=["login", "add_ai_model"])
         mock_auto.return_value = set()
@@ -146,6 +148,7 @@ def test_get_status_with_auto_detection(client: TestClient, mock_session: AsyncM
     with (
         patch("farna.api.routes.onboarding._get_or_create_progress") as mock_get_progress,
         patch("farna.api.routes.onboarding._check_auto_completion") as mock_auto,
+        patch("farna.api.routes.onboarding._caller_dismissed", new=AsyncMock(return_value=False)),
     ):
         mock_get_progress.return_value = _make_progress()
         mock_auto.return_value = {"login", "has_pipelines"}
@@ -162,8 +165,9 @@ def test_get_status_dismissed(client: TestClient, mock_session: AsyncMock) -> No
     with (
         patch("farna.api.routes.onboarding._get_or_create_progress") as mock_get_progress,
         patch("farna.api.routes.onboarding._check_auto_completion") as mock_auto,
+        patch("farna.api.routes.onboarding._caller_dismissed", new=AsyncMock(return_value=True)),
     ):
-        mock_get_progress.return_value = _make_progress(completed=["login"], dismissed=True)
+        mock_get_progress.return_value = _make_progress(completed=["login"])
         mock_auto.return_value = set()
 
         resp = client.get("/api/v1/onboarding/status")
@@ -178,6 +182,7 @@ def test_get_status_skipped_actions(client: TestClient, mock_session: AsyncMock)
     with (
         patch("farna.api.routes.onboarding._get_or_create_progress") as mock_get_progress,
         patch("farna.api.routes.onboarding._check_auto_completion") as mock_auto,
+        patch("farna.api.routes.onboarding._caller_dismissed", new=AsyncMock(return_value=False)),
     ):
         mock_get_progress.return_value = _make_progress(skipped=["add_ai_model", "create_first_agent"])
         mock_auto.return_value = set()
@@ -263,16 +268,13 @@ def test_mark_action_skip_invalid(client: TestClient) -> None:
 
 
 def test_dismiss_onboarding(client: TestClient, mock_session: AsyncMock) -> None:
-    with patch("farna.api.routes.onboarding._get_or_create_progress") as mock_get_progress:
-        progress = _make_progress()
-        mock_get_progress.return_value = progress
-
+    with patch("farna.api.routes.onboarding._record_dismissal", new=AsyncMock()) as mock_record:
         resp = client.post("/api/v1/onboarding/dismiss")
 
     assert resp.status_code == 200
     data = resp.json()
     assert data["dismissed"] is True
-    assert progress.dismissed is True
+    mock_record.assert_awaited_once_with(mock_session, _ORG_ID, _USER_ID)
 
 
 # ---------------------------------------------------------------------------

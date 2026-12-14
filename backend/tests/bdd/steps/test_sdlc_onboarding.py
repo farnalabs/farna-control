@@ -48,6 +48,7 @@ def _reset_progress(request) -> None:
     )
     progress.id = uuid.uuid4()
     request.node._onboarding_progress = progress
+    request.node._onboarding_dismissed = False
     # The shipped API always auto-completes `login` (real default behaviour).
     request.node._onboarding_auto = {"login"}
 
@@ -66,6 +67,10 @@ def _progress_patch(request) -> patch:
     )
 
 
+def _dismissal(request) -> bool:
+    return bool(getattr(request.node, "_onboarding_dismissed", False))
+
+
 def _status_patches(request):
     """Patches the status read: shared progress row + controllable auto-completion.
 
@@ -79,7 +84,10 @@ def _status_patches(request):
     the real default of only ``login`` auto-completing.
     """
     auto = getattr(request.node, "_onboarding_auto", {"login"})
-    patches = [_progress_patch(request)]
+    patches = [
+        _progress_patch(request),
+        patch("farna.api.routes.onboarding._caller_dismissed", new=AsyncMock(side_effect=lambda *args, **kwargs: _dismissal(request))),
+    ]
     if not getattr(request.node, "_onboarding_real_detection", False):
         patches.append(patch("farna.api.routes.onboarding._check_auto_completion", new=AsyncMock(return_value=auto)))
     return tuple(patches)
@@ -183,7 +191,10 @@ def skip_onboarding_action(action: str, client, request) -> None:
 
 @when("I dismiss the onboarding wizard")
 def dismiss_onboarding_wizard(client, request) -> None:
-    with _progress_patch(request):
+    async def _record(*args, **kwargs) -> None:
+        request.node._onboarding_dismissed = True
+
+    with patch("farna.api.routes.onboarding._record_dismissal", new=AsyncMock(side_effect=_record)):
         request.node._resp = client.post("/api/v1/onboarding/dismiss")
 
 

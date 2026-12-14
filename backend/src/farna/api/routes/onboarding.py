@@ -23,6 +23,7 @@ from farna.db.crud.pipeline import GraphWriteActor, create_pipeline, replace_pip
 from farna.db.crud.schema import create_schema, create_schema_version
 from farna.db.models.agent import Agent
 from farna.db.models.model_backend import ModelBackend
+from farna.db.models.onboarding_dismissal import OnboardingDismissal
 from farna.db.models.onboarding_progress import OnboardingProgress
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.run import Run
@@ -156,6 +157,31 @@ async def _get_or_create_progress(
     return progress
 
 
+async def _caller_dismissed(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+) -> bool:
+    result = await session.execute(
+        select(OnboardingDismissal.id).where(
+            OnboardingDismissal.organisation_id == org_id,
+            OnboardingDismissal.account_id == account_id,
+        )
+    )
+    return result.first() is not None
+
+
+async def _record_dismissal(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+) -> None:
+    if await _caller_dismissed(session, org_id, account_id):
+        return
+    session.add(OnboardingDismissal(organisation_id=org_id, account_id=account_id))
+    await session.flush()
+
+
 def _compute_progress_pct(completed: list[str], skipped: list[str]) -> float:
     total = len(_ONBOARDING_ACTIONS)
     if total == 0:
@@ -234,9 +260,10 @@ async def get_onboarding_status(
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
         progress = await _get_or_create_progress(session, principal.organisation_id)
+        dismissed = await _caller_dismissed(session, principal.organisation_id, principal.account_id)
         auto_completed = await _check_auto_completion(session, principal.organisation_id)
 
-    is_first_run = not progress.completed_actions and not progress.skipped_actions and not progress.dismissed
+    is_first_run = not progress.completed_actions and not progress.skipped_actions and not dismissed
 
     completed = list(set(progress.completed_actions) | auto_completed)
     skipped = list(set(progress.skipped_actions) - auto_completed)
@@ -248,7 +275,7 @@ async def get_onboarding_status(
         progress_pct=progress_pct,
         completed_actions=completed,
         skipped_actions=skipped,
-        dismissed=progress.dismissed,
+        dismissed=dismissed,
         actions=actions,
     )
 
@@ -277,6 +304,7 @@ async def get_first_run_readiness(
         return await build_first_run_readiness(
             session,
             org_id=principal.organisation_id,
+            account_id=principal.account_id,
             org_role=principal.org_role,
             key_grants=principal.key_grants,
             engine_configured=engine_configured,
@@ -364,8 +392,8 @@ async def dismiss_onboarding(
 ) -> DismissResponse:
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
-        progress = await _get_or_create_progress(session, principal.organisation_id)
-        progress.dismissed = True
+        await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await _record_dismissal(session, principal.organisation_id, principal.account_id)
 
     return DismissResponse(dismissed=True)
 
