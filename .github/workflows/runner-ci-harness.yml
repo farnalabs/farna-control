@@ -429,7 +429,12 @@ jobs:
           # all live there. No socket proxy, no nested dind.
           FARNA_CONTROL_DOCKER_HOST: "unix:///var/run/docker.sock"
         run: |
-          uv run --no-build --no-sync pytest tests/docker/test_two_runners_capacity_e2e.py -m docker --tb=short -q --timeout=1500
+          # Same unraisable-warning escalation and --disable-warnings as the
+          # harness job above: `tests/docker/` is a gated suite, so every docker
+          # command carries the gate (a docker command that skipped it would be
+          # the one place a leaked coroutine could still wedge the terminal
+          # writer).
+          uv run --no-build --no-sync pytest tests/docker/test_two_runners_capacity_e2e.py -m docker --tb=short -q --timeout=1500 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
       - name: Container inventory (always)
         # The provider's workspaces are AutoRemove, so any container still
         # carrying the run label after the run means the teardown leaked.
