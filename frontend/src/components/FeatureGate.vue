@@ -92,6 +92,7 @@ import { computed, useId } from "vue";
 import Button from 'primevue/button'
 import { useI18n } from "vue-i18n";
 import { usePlanStore } from "../stores/planStore";
+import { PRICING_URL } from "../lib/pricing";
 import LockIcon from "./LockIcon.vue";
 
 const { t } = useI18n();
@@ -117,7 +118,7 @@ const props = withDefaults(defineProps<{
    */
   pricingUrl?: string;
 }>(), {
-  pricingUrl: "https://farna.dev/control/pricing/",
+  pricingUrl: PRICING_URL,
 });
 
 const planStore = usePlanStore();
