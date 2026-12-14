@@ -141,6 +141,50 @@ describe('navigation.ts', () => {
     expect(byPath.get('/admin/my-profile')?.section).toBeUndefined()
   })
 
+  it('tolerates orphaned parents and empty breadcrumb and name in manifest candidates', () => {
+    const routes = mockManifest.routes as Record<string, unknown>
+    routes['/orphan-child'] = {
+      name: 'orphan-child',
+      breadcrumb: 'Orphan',
+      parent: '/missing-parent',
+      sidebar_group: null,
+      sidebar_order: null,
+      type: 'page',
+      required_entitlement: null,
+      required_roles: null,
+      required_permissions: null,
+    }
+    routes['/nameless'] = {
+      name: '',
+      breadcrumb: '',
+      sidebar_group: null,
+      sidebar_order: null,
+      type: 'page',
+      required_entitlement: null,
+      required_roles: null,
+      required_permissions: null,
+    }
+    try {
+      const candidates = getManifestRouteCandidates()
+      const byPath = new Map(candidates.map((candidate) => [candidate.path, candidate]))
+      expect(byPath.get('/orphan-child')?.section).toBeUndefined()
+      expect(byPath.get('/nameless')?.label).toBe('/nameless')
+    } finally {
+      delete routes['/orphan-child']
+      delete routes['/nameless']
+    }
+  })
+
+  it('returns no palette candidates when the manifest fails its shape check', () => {
+    const originalRoutes = mockManifest.routes
+    ;(mockManifest as unknown as { routes: unknown }).routes = null
+    try {
+      expect(getManifestRouteCandidates()).toEqual([])
+    } finally {
+      ;(mockManifest as unknown as { routes: unknown }).routes = originalRoutes
+    }
+  })
+
   it('sets defaultCollapsed based on default_expanded', () => {
     const core = navGroups.find((g) => g.id === 'core')!
     expect(core.defaultCollapsed).toBe(false)

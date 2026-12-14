@@ -353,6 +353,25 @@ describe('CommandPalette', () => {
     )
   })
 
+  it('maps an inconsistent entitled-but-disabled flag resolution to the unknown reason', async () => {
+    authState.orgRole = 'admin'
+    const planStore = usePlanStore()
+    vi.spyOn(planStore, 'resolveFeatureFlag').mockReturnValue({
+      name: 'webhook_notification_log',
+      enabled: false,
+      reason: 'entitled',
+    })
+
+    await openPalette()
+    const labels = resultLabels()
+    const option = resultOptions()[labels.indexOf('Webhook Deliveries')]
+    expect(option).toBeDefined()
+    expect(option.textContent).toContain('Availability unknown')
+    expect(option.querySelector('[data-locked-reason]')?.getAttribute('data-locked-reason')).toBe(
+      'feature_unknown',
+    )
+  })
+
   it('shows a flag-enabled route without a lock reason', async () => {
     authState.orgRole = 'admin'
     const planStore = usePlanStore()

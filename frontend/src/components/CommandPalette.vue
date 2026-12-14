@@ -220,18 +220,12 @@ function extraIsVisible(
 }
 
 function candidateLabel(candidate: ManifestRouteCandidate): string {
-  if (candidate.labelKey && te(candidate.labelKey)) {
-    const translated = t(candidate.labelKey)
-    if (translated) return translated
-  }
-  return candidate.label || candidate.name || candidate.path
+  if (candidate.labelKey && te(candidate.labelKey)) return t(candidate.labelKey)
+  return candidate.label
 }
 
 function candidateSection(candidate: ManifestRouteCandidate): string {
-  if (candidate.sectionLabelKey && te(candidate.sectionLabelKey)) {
-    const translated = t(candidate.sectionLabelKey)
-    if (translated) return translated
-  }
+  if (candidate.sectionLabelKey && te(candidate.sectionLabelKey)) return t(candidate.sectionLabelKey)
   return candidate.section || t('components.CommandPalette.section_pages')
 }
 
@@ -304,7 +298,6 @@ const searchItems = computed<SearchItem[]>(() => {
   for (const candidate of manifestRouteCandidates) {
     const evaluation = evaluateCandidate(candidate, ctx)
     if (!evaluation.allowed) continue
-    if (seen.has(candidate.path)) continue
     seen.add(candidate.path)
     allowedManifestPaths.add(candidate.path)
     items.push({

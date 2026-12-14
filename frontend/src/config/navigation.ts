@@ -577,8 +577,7 @@ export interface ManifestRouteCandidate {
 }
 
 function manifestSidebarGroupForRoute(path: string): ManifestSidebarGroup | undefined {
-  if (!isManifest(manifest)) return undefined
-  const groups = manifest.sidebar_groups
+  const groups = (manifest as unknown as Manifest).sidebar_groups
   let current: string | undefined = path
   const visited = new Set<string>()
   while (current !== undefined && !visited.has(current)) {
