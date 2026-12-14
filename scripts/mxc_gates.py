@@ -106,6 +106,14 @@ _REQUIRED_POSTURE_KEYS = (
     "forbidden_component_substrings",
 )
 
+#: Cargo's intermediate trees inside a release directory. They are compiler
+#: bookkeeping (build-script outputs, rlibs, incremental caches), not output
+#: components, and a build script legitimately generates files whose names
+#: contain "telemetry" (mxc-sdk's own telemetry_consent_resource.rs). The
+#: component scan still checks the directory name itself and recurses into
+#: every other directory in the release tree.
+_CARGO_INTERMEDIATE_DIRS = frozenset({"build", "deps", "examples", "incremental", ".fingerprint"})
+
 _TOOLCHAIN_CHANNEL_RE = re.compile(r'^\s*channel\s*=\s*["\']([^"\']+)["\']', re.MULTILINE)
 _RUSTC_VERSION_RE = re.compile(r"^rustc\s+(\S+)", re.MULTILINE)
 _CARGO_VERSION_RE = re.compile(r"^cargo\s+(\S+)", re.MULTILINE)
@@ -366,6 +374,19 @@ def check_endpoint_strings(files: list[Path], needles: list[str]) -> list[str]:
     return failures
 
 
+def output_component_entries(root: Path) -> list[str]:
+    """Every output entry under ``root``, recursing except cargo intermediate trees."""
+    entries: list[str] = []
+    for child in sorted(root.iterdir()):
+        entries.append(child.name)
+        if not child.is_dir():
+            continue
+        if child.name in _CARGO_INTERMEDIATE_DIRS:
+            continue
+        entries.extend(path.relative_to(root).as_posix() for path in child.rglob("*"))
+    return sorted(set(entries))
+
+
 def check_component_names(names: list[str], forbidden: list[str]) -> list[str]:
     """Reject any output component whose path or name carries a forbidden fragment.
 
@@ -539,8 +560,9 @@ def stage_platform(
     posture = pin["telemetry_posture"]
     failures: list[str] = []
 
-    # The component scan walks the whole output tree, not only its top level.
-    entries = sorted(path.relative_to(from_dir).as_posix() for path in from_dir.rglob("*"))
+    # The component scan walks the output tree recursively (excluding cargo's
+    # intermediate build/deps trees), not only its top level.
+    entries = output_component_entries(from_dir)
     failures.extend(check_component_names(entries, posture["forbidden_component_substrings"]))
 
     asset_paths: list[Path] = []
