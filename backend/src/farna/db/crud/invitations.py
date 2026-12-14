@@ -2,10 +2,12 @@
 
 ``invitations`` carries ``rls_org_isolation`` (migration 0368). Every
 post-authenticated helper runs inside the caller's org context, which the
-database now enforces as well as these ``organisation_id`` filters; the ONE
-pre-authenticated read — :func:`get_valid_by_token_hash` on the accept-invite
-route — must be made inside ``db.rls.bootstrap_read`` and pins the unique
-``token_hash``. Token plaintexts are 256-bit urlsafe values minted by
+database now enforces as well as these ``organisation_id`` filters. The TWO
+pre-authenticated reads pin the unique ``token_hash`` and must be made inside
+``db.rls.bootstrap_read``: :func:`get_valid_by_token_hash` (row-locking, the
+accept path's live read) and :func:`get_by_token_hash` (non-locking, the
+accept-invite page's read-only liveness probe). Token plaintexts are 256-bit
+urlsafe values minted by
 ``farna.util.one_time_token.generate_token`` (shared with the MCP setup
 handoff); only their SHA-256 hex is persisted.
 """
@@ -147,6 +149,29 @@ async def get_valid_by_token_hash(session: AsyncSession, token_hash: str) -> Inv
         )
         .with_for_update()
     )
+    return result.scalar_one_or_none()
+
+
+async def get_by_token_hash(session: AsyncSession, token_hash: str) -> Invitation | None:
+    """Look up an invitation by its pre-computed hash regardless of liveness.
+
+    A plain, NON-LOCKING read: returns the row whether it is live, consumed,
+    revoked, or expired, so the pre-auth ``POST /api/v1/auth/accept-invite/validate``
+    check can tell the accept-invite page *why* a token is unusable without
+    mutating anything.
+
+    MUST NOT be used by the accept path. That path keeps
+    :func:`get_valid_by_token_hash`, which applies the liveness predicate and
+    row-locks (bounded, FAR-1825) so two concurrent accepts cannot both read
+    the same still-valid row before the CAS. A no-op liveness probe must not
+    hold a row lock nor bound the lock timeout.
+
+    Like the accept path's read it runs before the caller holds an organisation
+    context, so it MUST be called inside ``farna.db.rls.bootstrap_read`` (ADR 070
+    §2/§3, migration 0368). The ``token_hash`` equality is the exact key the
+    bootstrap grant authorises — never widen this to a table scan.
+    """
+    result = await session.execute(select(Invitation).where(Invitation.token_hash == token_hash))
     return result.scalar_one_or_none()
 
 
