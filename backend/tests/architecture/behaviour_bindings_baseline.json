@@ -753,37 +753,9 @@
       "entry": "docs/product-map/core/runtime-provider-core.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "saml-integration-01": {
-      "entry": "docs/product-map/auth/saml-integration.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "saml-integration-02": {
-      "entry": "docs/product-map/auth/saml-integration.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "saml-integration-03": {
-      "entry": "docs/product-map/auth/saml-integration.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "saml-integration-04": {
-      "entry": "docs/product-map/auth/saml-integration.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "saml-integration-05": {
       "entry": "docs/product-map/auth/saml-integration.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "saml-integration-06": {
-      "entry": "docs/product-map/auth/saml-integration.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "saml-integration-07": {
-      "entry": "docs/product-map/auth/saml-integration.md",
-      "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
-    },
-    "saml-integration-08": {
-      "entry": "docs/product-map/auth/saml-integration.md",
-      "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
     },
     "scim-provisioning-02": {
       "entry": "docs/product-map/auth/scim-provisioning.md",
@@ -841,63 +813,7 @@
       "entry": "docs/product-map/pipelines/snapshot-versioning.md",
       "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
     },
-    "sso-provider-ui-01": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "sso-provider-ui-02": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "sso-provider-ui-03": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "sso-provider-ui-04": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "sso-provider-ui-05": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "sso-provider-ui-06": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "sso-provider-ui-07": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "sso-provider-ui-08": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "sso-provider-ui-09": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "sso-provider-ui-10": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "sso-provider-ui-11": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "sso-provider-ui-12": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "sso-provider-ui-13": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "sso-provider-ui-14": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "sso-provider-ui-15": {
       "entry": "docs/product-map/auth/sso-provider-ui.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
@@ -1978,7 +1894,7 @@
     "saml-integration-03": "3c0cdf68ea18bfc9",
     "saml-integration-04": "892a90f228b5244b",
     "saml-integration-05": "0323b7f011de75d1",
-    "saml-integration-06": "aa03d59c7038129b",
+    "saml-integration-06": "4ab530cee1767bc3",
     "saml-integration-07": "6c5366d9a245c39d",
     "saml-integration-08": "40e438cb8ea487fa",
     "schemas-01": "8ae273e80a2dc8c5",
