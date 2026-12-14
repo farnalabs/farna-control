@@ -24,7 +24,7 @@ _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _AGENT_ID = uuid.uuid4()
 _SCHEMA_ID = uuid.uuid4()
 _BACKEND_ID = uuid.uuid4()
-_EVAL_ID = uuid.uuid4()
+_CHECK_ID = uuid.uuid4()
 _NOW = datetime(2025, 1, 1, tzinfo=UTC)
 
 
@@ -60,7 +60,7 @@ def _make_agent() -> MagicMock:
     a.prompt_template = "You are an assistant. Answer: {{query}}"
     a.model_backend_id = _BACKEND_ID
     a.connector_type_refs = []
-    a.evals = []
+    a.checks = []
     a.retry_policy = {}
     a.token_budget = None
     a.library_id = None
@@ -150,21 +150,21 @@ class TestOptimizePrompt:
         mock_mb_result = MagicMock()
         mock_mb_result.scalar_one_or_none.return_value = mock_mb
 
-        eval_results = [
+        check_results = [
             {
                 "id": str(uuid.uuid4()),
-                "eval_id": str(_EVAL_ID),
+                "check_id": str(_CHECK_ID),
                 "run_id": str(uuid.uuid4()),
                 "passed": False,
                 "score": 0.0,
                 "detail": "Too brief",
             }
         ]
-        eval_defs = {
-            str(_EVAL_ID): {
-                "id": str(_EVAL_ID),
+        check_defs = {
+            str(_CHECK_ID): {
+                "id": str(_CHECK_ID),
                 "name": "Brevity Check",
-                "eval_type": "regex",
+                "check_type": "regex",
                 "config_json": {},
             }
         }
@@ -172,8 +172,8 @@ class TestOptimizePrompt:
         with (
             patch("farna.api.routes.agents.get_agent", return_value=agent),
             patch(
-                "farna.api.routes.agents.get_eval_results_with_defs",
-                return_value=(eval_results, eval_defs),
+                "farna.api.routes.agents.get_check_results_with_defs",
+                return_value=(check_results, check_defs),
             ),
             patch("farna.api.routes.agents.set_rls_org"),
             patch("farna.api.routes.agents.create_secrets_backend") as mock_sb_factory,
@@ -186,7 +186,7 @@ class TestOptimizePrompt:
 
             resp = client.post(
                 _OPTIMIZE_URL,
-                json={"eval_result_ids": [str(uuid.uuid4())]},
+                json={"check_result_ids": [str(uuid.uuid4())]},
             )
 
         assert resp.status_code == 200
@@ -201,10 +201,10 @@ class TestOptimizePrompt:
         agent.prompt_version_history = [{"version": "v1", "template": "Hello", "created_at": _NOW.isoformat()}]
         mock_optimizer = MagicMock()
         mock_optimizer.optimize = AsyncMock(side_effect=HTTPException(status_code=409, detail="teapot"))
-        eval_results = [
+        check_results = [
             {
                 "id": str(uuid.uuid4()),
-                "eval_id": str(_EVAL_ID),
+                "check_id": str(_CHECK_ID),
                 "run_id": str(uuid.uuid4()),
                 "passed": False,
                 "score": 0.0,
@@ -215,8 +215,8 @@ class TestOptimizePrompt:
         with (
             patch("farna.api.routes.agents.get_agent", return_value=agent),
             patch(
-                "farna.api.routes.agents.get_eval_results_with_defs",
-                return_value=(eval_results, {}),
+                "farna.api.routes.agents.get_check_results_with_defs",
+                return_value=(check_results, {}),
             ),
             patch("farna.api.routes.agents.set_rls_org"),
             patch("farna.api.routes.agents.set_rls_user_context"),
@@ -228,7 +228,7 @@ class TestOptimizePrompt:
             mock_sb.get_secret = AsyncMock(return_value=json.dumps({"api_key": "sk-test"}))
             mock_sb_factory.return_value = mock_sb
 
-            resp = client.post(_OPTIMIZE_URL, json={"eval_result_ids": [str(uuid.uuid4())]})
+            resp = client.post(_OPTIMIZE_URL, json={"check_result_ids": [str(uuid.uuid4())]})
 
         assert resp.status_code == 409
         assert resp.json()["detail"] == "teapot"
@@ -240,24 +240,24 @@ class TestOptimizePrompt:
         ):
             resp = client.post(
                 _OPTIMIZE_URL,
-                json={"eval_result_ids": [str(uuid.uuid4())]},
+                json={"check_result_ids": [str(uuid.uuid4())]},
             )
         assert resp.status_code == 404
 
-    def test_optimize_returns_404_when_no_eval_results(self, client: TestClient) -> None:
+    def test_optimize_returns_404_when_no_check_results(self, client: TestClient) -> None:
         agent = _make_agent()
         agent.prompt_version_history = [{"version": "v1", "template": "Hello", "created_at": _NOW.isoformat()}]
         with (
             patch("farna.api.routes.agents.get_agent", return_value=agent),
-            patch("farna.api.routes.agents.get_eval_results_with_defs", return_value=([], {})),
+            patch("farna.api.routes.agents.get_check_results_with_defs", return_value=([], {})),
             patch("farna.api.routes.agents.set_rls_org"),
         ):
             resp = client.post(
                 _OPTIMIZE_URL,
-                json={"eval_result_ids": [str(uuid.uuid4())]},
+                json={"check_result_ids": [str(uuid.uuid4())]},
             )
         assert resp.status_code == 404
-        assert "No eval results found" in resp.json()["detail"]
+        assert "No check results found" in resp.json()["detail"]
 
     def test_optimize_returns_404_when_version_not_found(self, client: TestClient) -> None:
         agent = _make_agent()
@@ -267,7 +267,7 @@ class TestOptimizePrompt:
 
         with (
             patch("farna.api.routes.agents.get_agent", return_value=agent),
-            patch("farna.api.routes.agents.get_eval_results_with_defs"),
+            patch("farna.api.routes.agents.get_check_results_with_defs"),
             patch("farna.api.routes.agents.set_rls_org"),
             patch("farna.api.routes.agents.create_secrets_backend"),
             patch("farna.core.model_backend_hub._build_backend"),
@@ -275,7 +275,7 @@ class TestOptimizePrompt:
         ):
             resp = client.post(
                 f"/api/v1/agents/{_AGENT_ID}/prompts/v99/optimize",
-                json={"eval_result_ids": [str(uuid.uuid4())]},
+                json={"check_result_ids": [str(uuid.uuid4())]},
             )
         assert resp.status_code == 404
         assert "Prompt version v99 not found" in resp.json()["detail"]
@@ -304,21 +304,21 @@ class TestOptimizePrompt:
         mock_mb_result = MagicMock()
         mock_mb_result.scalar_one_or_none.return_value = mock_mb
 
-        eval_results = [
+        check_results = [
             {
                 "id": str(uuid.uuid4()),
-                "eval_id": str(_EVAL_ID),
+                "check_id": str(_CHECK_ID),
                 "run_id": str(uuid.uuid4()),
                 "passed": False,
                 "score": 0.0,
                 "detail": "Too brief",
             }
         ]
-        eval_defs = {
-            str(_EVAL_ID): {
-                "id": str(_EVAL_ID),
+        check_defs = {
+            str(_CHECK_ID): {
+                "id": str(_CHECK_ID),
                 "name": "Brevity Check",
-                "eval_type": "regex",
+                "check_type": "regex",
                 "config_json": {},
             }
         }
@@ -326,8 +326,8 @@ class TestOptimizePrompt:
         with (
             patch("farna.api.routes.agents.get_agent", return_value=agent),
             patch(
-                "farna.api.routes.agents.get_eval_results_with_defs",
-                return_value=(eval_results, eval_defs),
+                "farna.api.routes.agents.get_check_results_with_defs",
+                return_value=(check_results, check_defs),
             ),
             patch("farna.api.routes.agents.set_rls_org"),
             patch("farna.api.routes.agents.create_secrets_backend") as mock_sb_factory,
@@ -340,7 +340,7 @@ class TestOptimizePrompt:
 
             resp = client.post(
                 _OPTIMIZE_URL,
-                json={"eval_result_ids": [str(uuid.uuid4())]},
+                json={"check_result_ids": [str(uuid.uuid4())]},
             )
 
         assert resp.status_code == 200
@@ -367,21 +367,21 @@ class TestOptimizePrompt:
         mock_mb_result = MagicMock()
         mock_mb_result.scalar_one_or_none.return_value = mock_mb
 
-        eval_results = [
+        check_results = [
             {
                 "id": str(uuid.uuid4()),
-                "eval_id": str(_EVAL_ID),
+                "check_id": str(_CHECK_ID),
                 "run_id": str(uuid.uuid4()),
                 "passed": False,
                 "score": 0.0,
                 "detail": "Too brief",
             }
         ]
-        eval_defs = {
-            str(_EVAL_ID): {
-                "id": str(_EVAL_ID),
+        check_defs = {
+            str(_CHECK_ID): {
+                "id": str(_CHECK_ID),
                 "name": "Brevity Check",
-                "eval_type": "regex",
+                "check_type": "regex",
                 "config_json": {},
             }
         }
@@ -389,8 +389,8 @@ class TestOptimizePrompt:
         with (
             patch("farna.api.routes.agents.get_agent", return_value=agent),
             patch(
-                "farna.api.routes.agents.get_eval_results_with_defs",
-                return_value=(eval_results, eval_defs),
+                "farna.api.routes.agents.get_check_results_with_defs",
+                return_value=(check_results, check_defs),
             ),
             patch("farna.api.routes.agents.set_rls_org"),
             patch("farna.api.routes.agents.create_secrets_backend") as mock_sb_factory,
@@ -403,7 +403,7 @@ class TestOptimizePrompt:
 
             resp = client.post(
                 f"/api/v1/agents/{_AGENT_ID}/prompts/current/optimize",
-                json={"eval_result_ids": [str(uuid.uuid4())]},
+                json={"check_result_ids": [str(uuid.uuid4())]},
             )
 
         assert resp.status_code == 200
@@ -412,7 +412,7 @@ class TestOptimizePrompt:
     def test_optimize_returns_422_when_empty_ids(self, client: TestClient) -> None:
         resp = client.post(
             _OPTIMIZE_URL,
-            json={"eval_result_ids": []},
+            json={"check_result_ids": []},
         )
         assert resp.status_code == 422
 
@@ -435,7 +435,7 @@ class TestApplyOptimizedPrompt:
                     "suggested_prompt": "Improved prompt",
                     "rationale": "Better results",
                     "optimize_version": "v1",
-                    "eval_result_ids": [str(uuid.uuid4())],
+                    "check_result_ids": [str(uuid.uuid4())],
                 },
             )
         assert resp.status_code == 200

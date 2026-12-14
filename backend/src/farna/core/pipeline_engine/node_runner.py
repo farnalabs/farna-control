@@ -10,8 +10,8 @@ Node types:
                         it, unless the effective autonomy level (from run_context
                         or pipeline default) bypasses the gate.  Also supports
                         conditional gating via a JMESPath ``condition`` on the
-                        gate config, and eval-before-interrupt for node-scoped
-                        eval definitions.
+                        gate config, and check-before-interrupt for node-scoped
+                        check definitions.
   - manual:            placeholder node for SDLC modeling.  No AI agent, no
                         connector binding, no model backend required.  The human
                         provides output directly via the HITL review UI.  Output
@@ -34,11 +34,11 @@ Conditional gating ((Section 8.17):
     against the current state (upstream node output).  If falsy the gate is
     skipped.  If truthy or absent the gate proceeds to autonomy checks.
 
-Eval-before-interrupt ((Section 8.17):
-  - ``eval_definitions``:  list of ``EvalDefinition`` DTOs scoped to the
+Check-before-interrupt ((Section 8.17):
+  - ``check_definitions``:  list of ``CheckDefinition`` DTOs scoped to the
     upstream node.  Evaluated *after* the condition check but *before* the
-    interrupt.  If any eval with ``failure_behaviour='block'`` fails, an
-    ``EvalBlockedError`` is raised instead of a ``GraphInterrupt``.
+    interrupt.  If any check with ``failure_behaviour='block'`` fails, an
+    ``CheckBlockedError`` is raised instead of a ``GraphInterrupt``.
 """
 
 import asyncio
@@ -83,12 +83,12 @@ import typing
 
 from farna.core.agent_event_evidence import _event_part
 from farna.core.capability_scope import filter_run_context_scope
+from farna.core.check_engine import CheckEngine, CheckResult
 from farna.core.credential_issuer import (
     RUN_CREDENTIAL_PROVENANCE_ENV,
     IssuedRunCredential,
     default_credential_issuer,
 )
-from farna.core.eval_engine import EvalEngine, EvalResult
 from farna.core.guardrails.loop_intercept import (
     BRIDGE_ESCALATED_EXIT_CODE,
     LoopInterceptConfig,
@@ -102,6 +102,7 @@ from farna.core.node_output_split import (
 )
 from farna.core.pipeline_engine import node_provider_seams as _provider_seams
 from farna.core.pipeline_engine.ancestor_refs import collect_injected_refs
+from farna.core.pipeline_engine.check_persist_order import CheckDefDTO, run_checks_persist_before_decide
 from farna.core.pipeline_engine.decorator import cancellable_node
 from farna.core.pipeline_engine.error_codes import (
     _CODE_CONNECTOR_FAILED,
@@ -110,7 +111,6 @@ from farna.core.pipeline_engine.error_codes import (
     sanitize_error_text,
 )
 from farna.core.pipeline_engine.errors import NodeMissingModelBackendError, RouterNoMatchError
-from farna.core.pipeline_engine.eval_persist_order import EvalDefDTO, run_evals_persist_before_decide
 from farna.core.pipeline_engine.event_broker import RunEventBroker, get_registry
 from farna.core.pipeline_engine.hitl_context import serialize_value, slice_with_marker
 from farna.core.pipeline_engine.idempotency import (
@@ -2436,8 +2436,8 @@ async def _connector_write_gate(
     return None
 
 
-def _evaluate_eval_condition(score: float, threshold: float, operator: str) -> bool:
-    """Evaluate an eval-reference condition using the given operator.
+def _evaluate_check_condition(score: float, threshold: float, operator: str) -> bool:
+    """Evaluate an check-reference condition using the given operator.
 
     Returns True when the condition is satisfied (meaning the gate should fire/interrupt).
     Returns False when the condition is not satisfied (gate should be skipped).
@@ -2605,7 +2605,7 @@ async def _run_conformance_gate(
         trusted to skip the check): ``approved`` (or ``deliver_manual``) is
         the documented human override -> the markers are cleared and the node
         continues; ``rejected`` -> the node is DENIED and the run FAILS CLOSED
-        (raises ``GuardrailBlockedError`` -> terminal ``eval_failed``), never a
+        (raises ``GuardrailBlockedError`` -> terminal ``check_failed``), never a
         fail-open continuation. A foreign/mismatched decision leaves the block
         standing and re-interrupts. ``_hitl_decision`` persists in state for
         the whole run after ANY HITL resume, so a foreign decision must not
@@ -2688,7 +2688,7 @@ def _handle_conformance_resume(state: dict[str, Any], node_id: str) -> bool:
     On a STAMPED ``rejected`` the run FAILS CLOSED: the capability the block
     protected is still unavailable, so the node must NOT execute.
     ``GuardrailBlockedError`` is mapped by the executor to terminal
-    ``eval_failed``/``eval_blocked`` (never a resume).
+    ``check_failed``/``check_blocked`` (never a resume).
 
     The override action is restricted to a recognized allowlist (FAR-541
     iteration 3, fail-closed on garbage):
@@ -3847,11 +3847,11 @@ def make_router_node_fn(
     return _router
 
 
-def _resolve_gate_eval_envelope(
+def _resolve_gate_check_envelope(
     state: dict[str, Any],
     node_id: str,
 ) -> dict[str, Any]:
-    """Build the gate-eval envelope from the source node's artifact (FAR-311)."""
+    """Build the gate-check envelope from the source node's artifact (FAR-311)."""
     artifacts = state.get("artifacts")
     matching = [a for a in artifacts if isinstance(a, dict) and a.get("node_id") == node_id] if isinstance(artifacts, list) else []
     envelope: dict[str, Any] = {}
@@ -3873,14 +3873,14 @@ def _resolve_gate_eval_envelope(
     return envelope
 
 
-def _resolve_gate_eval_target(
+def _resolve_gate_check_target(
     state: dict[str, Any],
     node_id: str | None,
     node_type_map: dict[str, str] | None,
 ) -> Any:
-    """Resolve the output a HITL gate's eval should validate (FAR-311).
+    """Resolve the output a HITL gate's check should validate (FAR-311).
 
-    Gate evals are node-scoped to the edge's SOURCE node, but LangGraph merges
+    Gate checks are node-scoped to the edge's SOURCE node, but LangGraph merges
     each node's envelope into the state at its TOP-LEVEL keys — the node id is
     not a state key — so ``state["output"]`` holds the outer ``output``
     envelope (telemetry for a sandbox_agent: status/summary/cost, no pr_url /
@@ -3890,7 +3890,7 @@ def _resolve_gate_eval_target(
     completion order, so the last artifact may belong to a sibling). That
     artifact's ``output.output_json`` is the sandbox agent's CONTRACT return;
     re-assembling the envelope and running it through ``split_node_output``
-    yields the SAME contract output the standalone ``_run_post_node_evals``
+    yields the SAME contract output the standalone ``_run_post_node_checks``
     path validates (FAR-311).
 
     Falls back to the whole *state* when the shape cannot be resolved (no type
@@ -3906,12 +3906,12 @@ def _resolve_gate_eval_target(
     matching = [a for a in artifacts if isinstance(a, dict) and a.get("node_id") == node_id] if isinstance(artifacts, list) else []
     if not matching and "output" not in state:
         return state
-    envelope = _resolve_gate_eval_envelope(state, node_id)
+    envelope = _resolve_gate_check_envelope(state, node_id)
     found, contract_output = resolve_node_contract_output(envelope, node_type)
     if found:
         return contract_output
     _log.debug(
-        "hitl_review.eval.missing_contract_output",
+        "hitl_review.check.missing_contract_output",
         extra={"node_id": str(node_id), "node_type": node_type},
     )
     return state
@@ -4336,7 +4336,7 @@ async def _hitl_review_resume_result(
 
     Returns ``(True, gate_result)`` when the human's decision resolves the
     gate, or ``(False, None)`` on first invocation so the caller proceeds to
-    the condition/eval/autonomy checks.
+    the condition/check/autonomy checks.
 
     Two fail-closed checks apply (FAR-541), and BOTH must pass:
 
@@ -4399,13 +4399,13 @@ async def _hitl_review_resume_result(
     return (True, ar_result)
 
 
-def _human_gated_dtos(eval_definitions: Sequence[EvalDefDTO]) -> list[EvalDefDTO]:
+def _human_gated_dtos(check_definitions: Sequence[CheckDefDTO]) -> list[CheckDefDTO]:
     """The HUMAN-governed, gate-owned DTOs baked into this gate.
 
     Extracted from :func:`_ground_human_gate_evidence` for the
     cognitive-complexity budget (S3776); behaviour unchanged.
     """
-    return [dto for dto in eval_definitions if getattr(dto, "policy_gate_evaluation_mode", None) == "human" and dto.policy_gate_id is not None]
+    return [dto for dto in check_definitions if getattr(dto, "policy_gate_evaluation_mode", None) == "human" and dto.policy_gate_id is not None]
 
 
 def _build_human_gate_decision(action: Any, decision: Any) -> Any:
@@ -4418,7 +4418,7 @@ def _build_human_gate_decision(action: Any, decision: Any) -> Any:
     actions (anything else fails closed before this call) and the cast
     carries a stray value through to the resolver's fail-closed branch.
     """
-    from farna.core.eval_engine.policy_gate import HumanDecision
+    from farna.core.check_engine.policy_gate import HumanDecision
 
     return HumanDecision(
         action=cast("Any", action),
@@ -4429,7 +4429,7 @@ def _build_human_gate_decision(action: Any, decision: Any) -> Any:
 
 async def _ground_one_human_gate_evidence(
     session: Any,
-    dto: EvalDefDTO,
+    dto: CheckDefDTO,
     *,
     human_decision: Any,
     gate_actions_in_set: set[Any],
@@ -4445,8 +4445,8 @@ async def _ground_one_human_gate_evidence(
     session already open, inside the fail-open guard (criterion 12). The
     lazy imports run at call time and therefore stay inside that guard.
     """
-    from farna.core.eval_engine.evidence_layer import append_evidence
-    from farna.core.eval_engine.policy_gate import (
+    from farna.core.check_engine.evidence_layer import append_evidence
+    from farna.core.check_engine.policy_gate import (
         HumanGateView,
         resolve_human_evaluation,
     )
@@ -4472,7 +4472,7 @@ async def _ground_one_human_gate_evidence(
     outcome = resolve_human_evaluation(
         HumanGateView(
             policy_gate_id=dto.policy_gate_id,
-            eval_id=dto.id,
+            check_id=dto.id,
             # Live rows carry a plain `str` action (the CHECK
             # admits escalate); the resolver narrows it.
             action=cast("Any", dto.failure_behaviour),
@@ -4510,7 +4510,7 @@ async def _ground_one_human_gate_evidence(
 
 async def _ground_human_gate_evidence_body(
     decision: Any,
-    eval_definitions: Sequence[EvalDefDTO],
+    check_definitions: Sequence[CheckDefDTO],
     *,
     session_factory: Any,
     org_id: Any,
@@ -4526,7 +4526,7 @@ async def _ground_human_gate_evidence_body(
     scan, the missing-context bail, the lazy imports, the ``HumanDecision``
     construction, the session and the Evidence writes (criterion 12).
     """
-    human_dtos = _human_gated_dtos(eval_definitions)
+    human_dtos = _human_gated_dtos(check_definitions)
     if not human_dtos:
         return
 
@@ -4542,7 +4542,7 @@ async def _ground_human_gate_evidence_body(
         )
         return
 
-    from farna.core.eval_engine.policy_gate import HumanGateAction
+    from farna.core.check_engine.policy_gate import HumanGateAction
 
     human_decision = _build_human_gate_decision(action, decision)
 
@@ -4569,7 +4569,7 @@ async def _ground_human_gate_evidence_body(
 
 async def _ground_human_gate_evidence(
     decision: Any,
-    eval_definitions: Sequence[EvalDefDTO] | None,
+    check_definitions: Sequence[CheckDefDTO] | None,
     *,
     session_factory: Any,
     org_id: Any,
@@ -4578,7 +4578,7 @@ async def _ground_human_gate_evidence(
 ) -> None:
     """Ground a human gate decision on Evidence rows (FAR-939 chunk 12 §3.4).
 
-    For EACH human-governed eval DTO baked into this gate, append ONE
+    For EACH human-governed check DTO baked into this gate, append ONE
     Evidence row through the store's single write path
     (``append_evidence`` → ``assert_write_authorisation``, which fails
     CLOSED on an unowned key):
@@ -4605,9 +4605,9 @@ async def _ground_human_gate_evidence(
     Called from the gate node's RESUME path only — the write happens after
     the human's decision exists, never before. No ``PolicyGateDecision``
     row is written here (chunk 12 §3.5 — the reconciler's NULL
-    ``eval_result_id`` invariant stays absolute).
+    ``check_result_id`` invariant stays absolute).
     """
-    if not eval_definitions:
+    if not check_definitions:
         return
     action = decision.get("action") if isinstance(decision, dict) else None
     # M8 (criterion 12): EVERYTHING that can raise after the human's
@@ -4618,7 +4618,7 @@ async def _ground_human_gate_evidence(
     try:
         await _ground_human_gate_evidence_body(
             decision,
-            eval_definitions,
+            check_definitions,
             session_factory=session_factory,
             org_id=org_id,
             run_id=run_id,
@@ -4727,74 +4727,74 @@ def _hitl_review_condition_evaluate(review_id: str, condition_expr: str | None, 
     }
 
 
-async def _run_gate_evals(
+async def _run_gate_checks(
     state: dict[str, Any],
-    eval_definitions: Sequence[EvalDefDTO] | None,
+    check_definitions: Sequence[CheckDefDTO] | None,
     node_type_map: dict[str, str] | None,
     review_id: str,
     session_factory: Any,
     org_id: Any,
-) -> dict[str, EvalResult]:
-    """Run the gate's node-scoped evals (eval-before-interrupt) and persist results.
+) -> dict[str, CheckResult]:
+    """Run the gate's node-scoped checks (check-before-interrupt) and persist results.
 
-    Per-eval compute→persist→decide (persist-before-decide, FAR-971 chunk 2).
-    Each ``EvalResult`` is committed in its own transaction *before* the
-    block/warn decision is taken, so a ``block`` eval's result is always
-    durable when ``EvalBlockedError`` propagates.
+    Per-check compute→persist→decide (persist-before-decide, FAR-971 chunk 2).
+    Each ``CheckResult`` is committed in its own transaction *before* the
+    block/warn decision is taken, so a ``block`` check's result is always
+    durable when ``CheckBlockedError`` propagates.
     """
-    if not eval_definitions:
+    if not check_definitions:
         return {}
     _run_id = state.get("_run_id")
 
-    def _resolve_eval_target_for_gate(eval_def: EvalDefDTO) -> Any:
-        """Per-eval target resolution (Defect 4 fix)."""
-        return _resolve_gate_eval_target(state, eval_def.node_id, node_type_map)
+    def _resolve_check_target_for_gate(check_def: CheckDefDTO) -> Any:
+        """Per-check target resolution (Defect 4 fix)."""
+        return _resolve_gate_check_target(state, check_def.node_id, node_type_map)
 
-    def _on_gate_eval_result(eval_def: EvalDefDTO, result: EvalResult) -> None:
-        """Per-eval structured log (Defect 3 fix — restores dropped log)."""
+    def _on_gate_check_result(check_def: CheckDefDTO, result: CheckResult) -> None:
+        """Per-check structured log (Defect 3 fix — restores dropped log)."""
         _log.info(
-            "hitl_review.eval_result",
+            "hitl_review.check_result",
             extra={
                 "review_id": review_id,
-                "eval_name": eval_def.name,
-                "eval_id": str(eval_def.id),
+                "check_name": check_def.name,
+                "check_id": str(check_def.id),
                 "passed": result.passed,
                 "score": result.score,
                 "detail": result.detail,
             },
         )
 
-    return await run_evals_persist_before_decide(
-        eval_defs=eval_definitions,
-        resolve_eval_target=_resolve_eval_target_for_gate,
+    return await run_checks_persist_before_decide(
+        check_defs=check_definitions,
+        resolve_check_target=_resolve_check_target_for_gate,
         run_id=_run_id,  # None ⇒ no persistence (Defect 2 fix: no uuid4)
         org_id=org_id,
         session_factory=session_factory,
         node_id=review_id,
         resolve_model_judge=resolve_model_judge_callable,
-        on_eval_result=_on_gate_eval_result,
+        on_check_result=_on_gate_check_result,
     )
 
 
-def _hitl_review_eval_condition_skip(
+def _hitl_review_check_condition_skip(
     review_id: str,
-    eval_condition_raw: Any,
-    eval_results_by_name: dict[str, EvalResult],
+    check_condition_raw: Any,
+    check_results_by_name: dict[str, CheckResult],
 ) -> dict[str, Any] | None:
-    """Evaluate the eval-reference condition against captured eval results."""
-    if eval_condition_raw is not None and eval_results_by_name:
-        eval_name: str = eval_condition_raw.get("eval_name", "")
-        threshold: float = eval_condition_raw.get("threshold", 0.0)
-        operator: str = eval_condition_raw.get("operator", "lt")
-        matched_result = eval_results_by_name.get(eval_name)
+    """Evaluate the check-reference condition against captured check results."""
+    if check_condition_raw is not None and check_results_by_name:
+        check_name: str = check_condition_raw.get("check_name", "")
+        threshold: float = check_condition_raw.get("threshold", 0.0)
+        operator: str = check_condition_raw.get("operator", "lt")
+        matched_result = check_results_by_name.get(check_name)
         if matched_result is not None:
             score: float = matched_result.score or 0.0
-            condition_true: bool = _evaluate_eval_condition(score, threshold, operator)
+            condition_true: bool = _evaluate_check_condition(score, threshold, operator)
             _log.info(
-                "hitl_review.eval_condition",
+                "hitl_review.check_condition",
                 extra={
                     "review_id": review_id,
-                    "eval_name": eval_name,
+                    "check_name": check_name,
                     "score": score,
                     "threshold": threshold,
                     "operator": operator,
@@ -4805,7 +4805,7 @@ def _hitl_review_eval_condition_skip(
                 return _build_hitl_review_artifact(
                     review_id,
                     "condition_skipped",
-                    condition=eval_condition_raw,
+                    condition=check_condition_raw,
                     condition_result=False,
                 )
     return None
@@ -4996,7 +4996,7 @@ def _resolve_hitl_subject(subject_path: str | None, state: dict[str, Any], revie
 def make_hitl_review_fn(
     hitl_review_config: dict[str, Any],
     *,
-    eval_definitions: Sequence[EvalDefDTO] | None = None,
+    check_definitions: Sequence[CheckDefDTO] | None = None,
     session_factory: Callable[..., Any] | None = None,
     org_id: uuid.UUID | None = None,
     node_type_map: dict[str, str] | None = None,
@@ -5012,21 +5012,21 @@ def make_hitl_review_fn(
       it is evaluated against the current state.  If the result is falsy
       the gate is skipped entirely (no autonomy or decision checks).
 
-    Eval-before-interrupt:
-      If ``eval_definitions`` is provided, each definition is evaluated
+    Check-before-interrupt:
+      If ``check_definitions`` is provided, each definition is evaluated
       against the current state *after* the condition check but *before*
-      the interrupt.  Any eval with ``failure_behaviour='block'`` that
-      fails raises ``EvalBlockedError``, preventing the interrupt.
+      the interrupt.  Any check with ``failure_behaviour='block'`` that
+      fails raises ``CheckBlockedError``, preventing the interrupt.
 
-      Evals target the SOURCE node's CONTRACT output (the agent's actual
+      Checks target the SOURCE node's CONTRACT output (the agent's actual
       return) when ``node_type_map`` is provided — the same target the
-      standalone ``_run_post_node_evals`` path validates — rather than the
+      standalone ``_run_post_node_checks`` path validates — rather than the
       whole merged state (whose ``output`` key holds the outer envelope /
       telemetry for a sandbox_agent).  Without a type map the whole state is
       used as before.
 
-      If ``session_factory`` is provided, eval results are persisted to
-      the ``eval_results`` table.
+      If ``session_factory`` is provided, check results are persisted to
+      the ``check_results`` table.
 
     On resume (via ``aupdate_state`` + ``astream_events(None, config)``),
     the node is re-invoked with ``state["_hitl_decision"]`` populated.
@@ -5038,12 +5038,12 @@ def make_hitl_review_fn(
     # to human_only: true; opting out requires an explicit false).
     human_only: bool = human_only_effective(hitl_review_config)
     condition_expr: str | None = hitl_review_config.get("condition")
-    eval_condition_raw: dict[str, Any] | None = hitl_review_config.get("eval_condition")
+    check_condition_raw: dict[str, Any] | None = hitl_review_config.get("check_condition")
     required_team_id: str | None = _normalize_required_team_id(review_id, hitl_review_config.get("required_team_id"))
     subject_path: str | None = hitl_review_config.get("subject_path")
 
     async def _hitl_review(state: dict[str, Any]) -> dict[str, Any]:
-        # --- Resume check — always first so condition/evals aren't re-evaluated. ---
+        # --- Resume check — always first so condition/checks aren't re-evaluated. ---
         resumed, resume_result = await _hitl_review_resume_result(
             state.get("_hitl_decision"),
             review_id,
@@ -5059,7 +5059,7 @@ def make_hitl_review_fn(
             # human-governed DTOs and pay only the list scan.
             await _ground_human_gate_evidence(
                 state.get("_hitl_decision"),
-                eval_definitions,
+                check_definitions,
                 session_factory=session_factory,
                 org_id=org_id,
                 run_id=state.get("_run_id"),
@@ -5077,20 +5077,20 @@ def make_hitl_review_fn(
         if condition_skip is not None:
             return condition_skip
 
-        # --- Eval-before-interrupt (Section 8.17) — run node-scoped evals. ---
-        eval_results_by_name = await _run_gate_evals(
+        # --- Check-before-interrupt (Section 8.17) — run node-scoped checks. ---
+        check_results_by_name = await _run_gate_checks(
             state,
-            eval_definitions,
+            check_definitions,
             node_type_map,
             review_id,
             session_factory,
             org_id,
         )
 
-        # --- Eval-reference condition check (Section 8.17 v1). ---
-        eval_condition_skip = _hitl_review_eval_condition_skip(review_id, eval_condition_raw, eval_results_by_name)
-        if eval_condition_skip is not None:
-            return eval_condition_skip
+        # --- Check-reference condition check (Section 8.17 v1). ---
+        check_condition_skip = _hitl_review_check_condition_skip(review_id, check_condition_raw, check_results_by_name)
+        if check_condition_skip is not None:
+            return check_condition_skip
 
         # --- Autonomy skip/approve. ---
         # FAR-1175 S1: the org's ``autonomy_gating`` flag is resolved FIRST
@@ -7873,7 +7873,7 @@ def _build_sandbox_node_envelope(
         This is NOT the split channel — it is the LangGraph state channel the
         ``_pipeline_state_reducer`` CONCATENATES into ``state["artifacts"]`` so
         the state readers that resolve a node by id keep working: HITL
-        gate-eval resolution (``_resolve_gate_eval_target`` / FAR-311),
+        gate-check resolution (``_resolve_gate_check_target`` / FAR-311),
         DAG-ancestor work-item-ref folding (``_fold_ancestor_emission_refs`` /
         FAR-795) and the evidence probes. Dropping it from the return silently
         emptied those for every graph downstream of a sandbox node (FAR-130).
@@ -7992,7 +7992,7 @@ def _build_sandbox_node_envelope(
 
     # New split format: {output: pure_return, telemetry: telemetry}. The
     # ``artifacts`` accumulator rides alongside so LangGraph's state reducer
-    # still concatenates this node into ``state["artifacts"]`` (gate-eval
+    # still concatenates this node into ``state["artifacts"]`` (gate-check
     # resolution, ancestor ref folding, evidence probes) — see the docstring.
     return {
         "output": pure_return,
@@ -10342,7 +10342,7 @@ async def _sandbox_wrap_command_with_bridge(
                 )
                 if bridge_defs:
                     _bridge_server = LoopInterceptCallbackServer(
-                        engine=EvalEngine(),
+                        engine=CheckEngine(),
                         definitions=bridge_defs,
                         config=loop_intercept_config,
                         audit_sink=partial(
@@ -11738,8 +11738,8 @@ async def _sandbox_fail_schema_validation(
         # must fail RETRYABLY so runtime_retry re-dispatches the node
         # in a fresh sandbox. The previous synthetic ``status="failed"``
         # envelope (modulo_synthetic_failure=True) completed the node
-        # non-retryably: the run proceeded to a blocking eval
-        # (eval.blocked) with the sandbox destroyed and tokens burned,
+        # non-retryably: the run proceeded to a blocking check
+        # (check.blocked) with the sandbox destroyed and tokens burned,
         # and the retryable ``sandbox.no_output_json`` path never
         # fired. The raw agent evidence is retained via the raw-output
         # marker exactly as the no-output path above (the union of the

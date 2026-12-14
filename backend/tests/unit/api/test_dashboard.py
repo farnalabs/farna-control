@@ -30,9 +30,9 @@ from farna.api.routes.dashboard import (
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.db.models.base import Base
+from farna.db.models.check import Check
+from farna.db.models.check_result import CheckResult
 from farna.db.models.daily_run_count import OrgDailyRunCount
-from farna.db.models.eval import Eval
-from farna.db.models.eval_result import EvalResult
 from farna.lifecycle import SUCCESS_STATUSES
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
@@ -170,8 +170,8 @@ def _make_period_mock_session(
     previous_status: dict[str, int] | None = None,
     current_spend: float = 0.0,
     previous_spend: float = 0.0,
-    current_eval: tuple[int, int] = (0, 0),
-    previous_eval: tuple[int, int] = (0, 0),
+    current_check: tuple[int, int] = (0, 0),
+    previous_check: tuple[int, int] = (0, 0),
 ) -> AsyncMock:
     """Session mock whose execute() dispatches the period-scoped dashboard queries.
 
@@ -193,8 +193,8 @@ def _make_period_mock_session(
     ]
     status_results: list[dict[str, int]] = [current_status or {}, previous_status or {}]
     spend_results: list[float] = [current_spend, previous_spend]
-    eval_results: list[tuple[int, int]] = [current_eval, previous_eval]
-    counters = {"facts": 0, "status": 0, "spend": 0, "eval": 0}
+    check_results: list[tuple[int, int]] = [current_check, previous_check]
+    counters = {"facts": 0, "status": 0, "spend": 0, "check": 0}
 
     session = configure_mock_session(AsyncMock())
     begin_cm = AsyncMock()
@@ -217,9 +217,9 @@ def _make_period_mock_session(
         counters["spend"] += 1
         return _MockResult(scalar_one_val=value)
 
-    def _eval_result() -> _MockResult:
-        total, passed = eval_results[counters["eval"]]
-        counters["eval"] += 1
+    def _check_result() -> _MockResult:
+        total, passed = check_results[counters["check"]]
+        counters["check"] += 1
         return _MockResult(rows=[_MockRow(total=total, passed=passed)])
 
     def _execute_side_effect(stmt: object, *_args: object, **_kwargs: object) -> _MockResult:
@@ -234,11 +234,11 @@ def _make_period_mock_session(
             if "GROUP BY" in text:
                 return _MockResult()
             return _spend_result()
-        if "eval_results" in text:
+        if "check_results" in text:
             if "JOIN runs" in text or "GROUP BY" in text:
                 return _MockResult()
             if "evaluated_at" in text:
-                return _eval_result()
+                return _check_result()
             return _MockResult(rows=[_MockRow(total=0, passed=0)])
         if "FROM teams" in text:
             return _MockResult()
@@ -274,11 +274,11 @@ def _make_status_count_mock_session(status_counts: dict[str, int]) -> AsyncMock:
 
 
 def _make_empty_org_mock_session() -> AsyncMock:
-    """Session mock for an org with zero runs, pipelines, teams, and evals.
+    """Session mock for an org with zero runs, pipelines, teams, and checks.
 
     Every summary query returns an empty/zero result so the endpoint must
     produce the zero-data shape: all-zero stat cards, empty ``teams`` array,
-    ``eval_pass_rate`` null, and a seven-day zero-filled trend.
+    ``check_pass_rate`` null, and a seven-day zero-filled trend.
     """
 
     def _execute_side_effect(stmt: object, *_args: object, **_kwargs: object) -> _MockResult:
@@ -287,7 +287,7 @@ def _make_empty_org_mock_session() -> AsyncMock:
             return _MockResult(scalar_one_val=0)
         if "archived_at" in text:
             return _MockResult(scalar_one_val=0)
-        if "FROM eval_results" in text:
+        if "FROM check_results" in text:
             if "JOIN runs" in text or "GROUP BY" in text:
                 return _MockResult()
             return _MockResult(rows=[_MockRow(total=0, passed=0)])
@@ -303,7 +303,7 @@ def _make_empty_org_mock_session() -> AsyncMock:
 
 
 def _make_many_teams_mock_session(team_count: int) -> AsyncMock:
-    """Session mock seeded with ``team_count`` teams and no runs or evals.
+    """Session mock seeded with ``team_count`` teams and no runs or checks.
 
     Teams are returned wholesale (the team query has no pagination), so the
     summary endpoint must return every one of them with zeroed metrics.
@@ -317,7 +317,7 @@ def _make_many_teams_mock_session(team_count: int) -> AsyncMock:
             return _MockResult(rows=[_MockRow(id=uuid.UUID(int=i + 1), name=f"Team {i + 1}") for i in range(team_count)])
         if "archived_at" in text:
             return _MockResult(scalar_one_val=0)
-        if "FROM eval_results" in text:
+        if "FROM check_results" in text:
             if "JOIN runs" in text or "GROUP BY" in text:
                 return _MockResult()
             return _MockResult(rows=[_MockRow(total=0, passed=0)])
@@ -382,7 +382,7 @@ def period_client() -> Generator[Callable[..., TestClient], None, None]:
     """Factory fixture — returns a TestClient wired to a period-aware mock session.
 
     Keyword arguments are forwarded to ``_make_period_mock_session`` so each
-    test can control the ``run_daily_facts`` window, ledger spend, and eval
+    test can control the ``run_daily_facts`` window, ledger spend, and check
     rate values returned for the ``/summary?days=N`` period block.
     """
 
@@ -468,16 +468,16 @@ class TestDashboardSummary:
         assert "teams" in body
         assert isinstance(body["teams"], list)
 
-    def test_includes_eval_pass_rate(self, client: TestClient) -> None:
+    def test_includes_check_pass_rate(self, client: TestClient) -> None:
         response = client.get("/api/v1/dashboard/summary")
         assert response.status_code == 200
         body = response.json()
-        assert "eval_pass_rate" in body
-        if body["eval_pass_rate"] is not None:
-            er = body["eval_pass_rate"]
+        assert "check_pass_rate" in body
+        if body["check_pass_rate"] is not None:
+            er = body["check_pass_rate"]
             assert "overall_pass_rate" in er
-            assert "total_evals" in er
-            assert "passed_evals" in er
+            assert "total_checks" in er
+            assert "passed_checks" in er
             assert "per_pipeline" in er
 
     def test_includes_trend(self, client: TestClient) -> None:
@@ -490,7 +490,7 @@ class TestDashboardSummary:
         for point in trend:
             assert "date" in point
             assert "run_count" in point
-            assert "eval_pass_rate" in point
+            assert "check_pass_rate" in point
             assert "token_spend_usd" in point
 
     def test_trend_is_7_days(self, client: TestClient) -> None:
@@ -508,7 +508,7 @@ class TestDashboardSummary:
             "active_pipelines",
             "run_counts_by_status",
             "teams",
-            "eval_pass_rate",
+            "check_pass_rate",
             "trend",
             "recent_runs",
             "config_warnings",
@@ -659,7 +659,7 @@ class TestDashboardSummaryPeriod:
             "tokens",
             "success_rate",
             "avg_duration_ms",
-            "eval_pass_rate",
+            "check_pass_rate",
             "spend",
         }
     )
@@ -777,11 +777,11 @@ class TestDashboardSummaryPeriod:
         assert metrics["success_rate"]["current"] is None
         assert metrics["success_rate"]["delta_pct"] is None
 
-    def test_eval_pass_rate_null_without_evals(self, period_client: Callable[..., TestClient]) -> None:
-        client = period_client(current_eval=(0, 0), previous_eval=(5, 4))
+    def test_check_pass_rate_null_without_checks(self, period_client: Callable[..., TestClient]) -> None:
+        client = period_client(current_check=(0, 0), previous_check=(5, 4))
         metrics = self._period_metrics(client)
-        assert metrics["eval_pass_rate"]["current"] is None
-        assert metrics["eval_pass_rate"]["delta_pct"] is None
+        assert metrics["check_pass_rate"]["current"] is None
+        assert metrics["check_pass_rate"]["delta_pct"] is None
 
     def test_success_rate_is_complete_over_total(self, period_client: Callable[..., TestClient]) -> None:
         client = period_client(current_facts={"total": 10, "active_pipelines": 3, "tokens": 500, "avg_duration_ms": 200.0, "complete": 8})
@@ -879,7 +879,7 @@ class TestDashboardTrends:
         body = response.json()
         assert "days" in body
         assert "run_counts" in body
-        assert "eval_pass_rates" in body
+        assert "check_pass_rates" in body
         assert "token_spend" in body
         assert body["days"] == 7
 
@@ -919,14 +919,14 @@ class TestDashboardTrends:
             assert "date" in entry
             assert "run_count" in entry
 
-    def test_eval_pass_rates_structure(self, client: TestClient) -> None:
+    def test_check_pass_rates_structure(self, client: TestClient) -> None:
         response = client.get("/api/v1/dashboard/trends?days=7")
         assert response.status_code == 200
         body = response.json()
-        for entry in body["eval_pass_rates"]:
+        for entry in body["check_pass_rates"]:
             assert "date" in entry
-            assert "total_evals" in entry
-            assert "passed_evals" in entry
+            assert "total_checks" in entry
+            assert "passed_checks" in entry
             assert "pass_rate" in entry
 
     def test_token_spend_structure(self, client: TestClient) -> None:
@@ -976,7 +976,7 @@ class TestDashboardTrends:
         for entry in body["correlation"]:
             assert "date" in entry
             assert "rejection_rate" in entry
-            assert "eval_pass_rate" in entry
+            assert "check_pass_rate" in entry
 
     def test_feedback_volume_structure(self, client: TestClient) -> None:
         response = client.get("/api/v1/dashboard/trends?days=7")
@@ -1091,11 +1091,11 @@ class TestFactsWindowRunDate:
 
     async def test_compute_period_metrics_uses_day_boundaries(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Facts/status/spend windows get ``[today - days, today)`` day-bucket
-        boundaries; the eval window keeps now-based datetimes."""
+        boundaries; the check window keeps now-based datetimes."""
         facts_calls: list[tuple[date, date]] = []
         status_calls: list[tuple[date, date]] = []
         spend_calls: list[tuple[date, date]] = []
-        eval_calls: list[tuple[datetime, datetime]] = []
+        check_calls: list[tuple[datetime, datetime]] = []
 
         async def _fake_facts(_session: Any, _org_id: Any, start: date, end: date) -> dict[str, Any]:
             facts_calls.append((start, end))
@@ -1109,14 +1109,14 @@ class TestFactsWindowRunDate:
             spend_calls.append((start, end))
             return 0.0
 
-        async def _fake_eval(_session: Any, _org_id: Any, start: datetime, end: datetime) -> float | None:
-            eval_calls.append((start, end))
+        async def _fake_check(_session: Any, _org_id: Any, start: datetime, end: datetime) -> float | None:
+            check_calls.append((start, end))
             return None
 
         monkeypatch.setattr("farna.api.routes.dashboard._facts_window", _fake_facts)
         monkeypatch.setattr("farna.api.routes.dashboard._facts_status_counts", _fake_status)
         monkeypatch.setattr("farna.api.routes.dashboard._ledger_spend_window", _fake_spend)
-        monkeypatch.setattr("farna.api.routes.dashboard._eval_rate_window", _fake_eval)
+        monkeypatch.setattr("farna.api.routes.dashboard._check_rate_window", _fake_check)
 
         await _compute_period_metrics(None, _ORG_ID, 7)  # type: ignore[arg-type]
 
@@ -1128,20 +1128,20 @@ class TestFactsWindowRunDate:
         assert facts_calls == [(current_start, today), (prev_start, prev_end)]
         assert status_calls == facts_calls
         assert spend_calls == facts_calls
-        # Eval windows stay timestamp-based (evaluated_at is not a day bucket).
-        assert all(isinstance(s, datetime) and isinstance(e, datetime) for s, e in eval_calls)
-        assert len(eval_calls) == 2
-        assert all((e - s) == timedelta(days=7) for s, e in eval_calls)
+        # Check windows stay timestamp-based (evaluated_at is not a day bucket).
+        assert all(isinstance(s, datetime) and isinstance(e, datetime) for s, e in check_calls)
+        assert len(check_calls) == 2
+        assert all((e - s) == timedelta(days=7) for s, e in check_calls)
 
 
 class TestDashboardSummaryEdgeCases:
     """Zero-data and scale edge cases for the summary endpoint (product-map gap)."""
 
     def test_empty_org_returns_zeroed_summary(self) -> None:
-        """An org with no runs/pipelines/teams/evals gets the zero-data shape.
+        """An org with no runs/pipelines/teams/checks gets the zero-data shape.
 
         Covers the product-map "Unit test: empty org state (zero data)" gap:
-        all-zero stat cards, empty ``teams`` array, null ``eval_pass_rate``,
+        all-zero stat cards, empty ``teams`` array, null ``check_pass_rate``,
         and a seven-day zero-filled trend.
         """
         try:
@@ -1156,12 +1156,12 @@ class TestDashboardSummaryEdgeCases:
         assert body["active_pipelines"] == 0
         assert body["run_counts_by_status"] == {"running": 0, "awaiting_human": 0, "failed": 0, "idle": 0}
         assert not body["teams"]
-        assert body["eval_pass_rate"] is None
+        assert body["check_pass_rate"] is None
         assert len(body["trend"]) == 7
         for point in body["trend"]:
             assert point["run_count"] == 0
             assert point["token_spend_usd"] == 0.0
-            assert point["eval_pass_rate"] is None
+            assert point["check_pass_rate"] is None
         assert not body["recent_runs"]
 
     def test_many_teams_summary_returns_all_teams(self) -> None:
@@ -1204,7 +1204,7 @@ class TestDashboardSummaryEdgeCases:
                 "completed",
                 "complete",
                 "cancelled",
-                "eval_failed",
+                "check_failed",
                 "stalled",
                 "budget_exceeded",
                 "router_no_match",
@@ -1268,8 +1268,8 @@ class TestTrendQueriesOrgLevelScope:
                     sync_conn,
                     tables=[
                         OrgDailyRunCount.__table__,
-                        EvalResult.__table__,
-                        Eval.__table__,
+                        CheckResult.__table__,
+                        Check.__table__,
                     ],
                 )
             )

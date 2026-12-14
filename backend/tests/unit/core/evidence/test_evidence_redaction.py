@@ -248,7 +248,7 @@ async def test_longer_matching_pattern_wins_over_shorter() -> None:
 
 async def test_catch_all_is_used_when_no_specific_pattern_matches() -> None:
     rules = [
-        _rule("eval.*", "viewer", ["sensitive_output"]),
+        _rule("check.*", "viewer", ["sensitive_output"]),
         _rule("*", "viewer", ["sensitive_output", "internal_metadata"]),
     ]
 
@@ -258,7 +258,7 @@ async def test_catch_all_is_used_when_no_specific_pattern_matches() -> None:
 
 
 async def test_non_matching_pattern_without_catch_all_uses_builtin_default() -> None:
-    rules = [_rule("eval.*", "viewer", ["sensitive_output"])]
+    rules = [_rule("check.*", "viewer", ["sensitive_output"])]
 
     classes = await _resolve(rules, "viewer", "other.key")
 

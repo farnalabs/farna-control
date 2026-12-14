@@ -59,8 +59,8 @@ class FeatureFlag:
 _KNOWN_FLAGS: list[FeatureFlag] = [
     # ── Community tier ─────────────────────────────────────────────────
     FeatureFlag(
-        name="eval_system",
-        description="Built-in eval runner for LLM output quality gates",
+        name="check_system",
+        description="Built-in check runner for LLM output quality gates",
     ),
     FeatureFlag(
         name="webhook_trigger",

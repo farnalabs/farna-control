@@ -479,11 +479,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "get_evidence_endpoint_api_v1_evidence__evidence_id__get",
     },
     {
-        # ADR 070 §4 changed this route (the eval results are a run child
+        # ADR 070 §4 changed this route (the check results are a run child
         # reached by the run id).
-        "path": "/api/v1/runs/{run_id}/evals",
+        "path": "/api/v1/runs/{run_id}/checks",
         "method": "get",
-        "operation_id": "list_run_evals_api_v1_runs__run_id__evals_get",
+        "operation_id": "list_run_checks_api_v1_runs__run_id__checks_get",
     },
     {
         # The credential-scrubbing fix changed ``get_run_logs`` (the retained
@@ -546,13 +546,13 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     },
     {
         # FAR-366 changed ``update_policy_gate`` (the PUT extracted into small
-        # helpers). A live call needs a seeded eval plus its live gate and an
+        # helpers). A live call needs a seeded check plus its live gate and an
         # advisory-lock-capable session, which a fixed-sample harness cannot
         # seed without a per-route fixture, so the response wire shape is pinned
         # deterministically against ``PolicyGateResponse``.
-        "path": "/api/v1/evals/{eval_id}/policy-gate",
+        "path": "/api/v1/checks/{check_id}/policy-gate",
         "method": "put",
-        "operation_id": "update_policy_gate_api_v1_evals__eval_id__policy_gate_put",
+        "operation_id": "update_policy_gate_api_v1_checks__check_id__policy_gate_put",
     },
     {
         # FAR-2924 added the provenance-graded activity report read. Its handler
@@ -752,19 +752,19 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "admin_dashboard_summary_api_v1_admin_dashboard_summary_get",
     },
     {
-        "path": "/api/v1/admin/evals/dashboard",
+        "path": "/api/v1/admin/checks/dashboard",
         "method": "get",
-        "operation_id": "eval_dashboard_api_v1_admin_evals_dashboard_get",
+        "operation_id": "check_dashboard_api_v1_admin_checks_dashboard_get",
     },
     {
-        "path": "/api/v1/admin/evals/okr-progress/{suite_id}",
+        "path": "/api/v1/admin/checks/okr-progress/{suite_id}",
         "method": "get",
-        "operation_id": "okr_progress_api_v1_admin_evals_okr_progress__suite_id__get",
+        "operation_id": "okr_progress_api_v1_admin_checks_okr_progress__suite_id__get",
     },
     {
-        "path": "/api/v1/admin/evals/regressions",
+        "path": "/api/v1/admin/checks/regressions",
         "method": "get",
-        "operation_id": "eval_regressions_api_v1_admin_evals_regressions_get",
+        "operation_id": "check_regressions_api_v1_admin_checks_regressions_get",
     },
     {
         "path": "/api/v1/admin/hitl/overdue",
@@ -1495,7 +1495,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "rejection_reason": "Recorded by the contract round-trip",
         "feedback_status": "pending",
         "feedback_handler_type": "human",
-        "eval_gap": None,
+        "check_gap": None,
         "correction_run_id": None,
     },
     "/api/v1/variant-groups/{group_id}/run": {
@@ -1513,10 +1513,10 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         ],
         "count": 1,
         "batch_id": "00000000-0000-0000-0000-000000000032",
-        "has_evals": False,
+        "has_checks": False,
     },
-    # Populated nested rows, so both checkers reach the run and eval shapes (a
-    # freshly re-fired live batch has no eval results yet).
+    # Populated nested rows, so both checkers reach the run and check shapes (a
+    # freshly re-fired live batch has no check results yet).
     "/api/v1/variant-batches/{batch_id}/re-fire": {
         "batch_id": "00000000-0000-0000-0000-000000000032",
         "name": "baseline comparison",
@@ -1536,9 +1536,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "total_cost_usd": 0.25,
                 "total_tokens": 42,
                 "node_token_usage": {_RUN_START_NODE_ID: {"total_tokens": 42}},
-                "eval_results": [
+                "check_results": [
                     {
-                        "eval_id": "00000000-0000-0000-0000-000000000035",
+                        "check_id": "00000000-0000-0000-0000-000000000035",
                         "node_id": None,
                         "passed": True,
                         "score": 1.0,
@@ -1582,13 +1582,13 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "updated_at": "2026-01-02T03:04:05Z",
         "action": None,
     },
-    "/api/v1/runs/{run_id}/evals": {
+    "/api/v1/runs/{run_id}/checks": {
         "items": [
             {
                 "id": "00000000-0000-0000-0000-000000000040",
                 "run_id": "00000000-0000-0000-0000-000000000004",
                 "node_id": None,
-                "eval_id": "00000000-0000-0000-0000-000000000041",
+                "check_id": "00000000-0000-0000-0000-000000000041",
                 "outcome": "pass",
                 "passed": True,
                 "score": 0.9,
@@ -1702,9 +1702,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "run_id": "00000000-0000-0000-0000-0000000000a5",
         "status": "accepted",
     },
-    "/api/v1/evals/{eval_id}/policy-gate": {
+    "/api/v1/checks/{check_id}/policy-gate": {
         "id": "00000000-0000-0000-0000-0000000000c1",
-        "eval_id": "00000000-0000-0000-0000-0000000000c2",
+        "check_id": "00000000-0000-0000-0000-0000000000c2",
         "action": "warn",
         "evaluation_mode": "automatic",
         "version": 2,
@@ -1968,7 +1968,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "prompt_version_history": [],
         "model_backend_id": "00000000-0000-0000-0000-000000000054",
         "connector_type_refs": [],
-        "evals": None,
+        "checks": None,
         "retry_policy": {},
         "token_budget": None,
         "max_input_length": None,
@@ -1986,9 +1986,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     # type). Multi-method paths also get a qualified "<method> <path>" key.
     "/api/v1/admin/billing/overview": {"plan_tier": "", "total_users": 0, "total_teams": 0, "total_pipelines": 0, "total_runs_this_month": 0},  # FAR-3177 admin round-trip
     "/api/v1/admin/dashboard/summary": {},  # FAR-3177 admin round-trip
-    "/api/v1/admin/evals/dashboard": {"summary": {"total_results": 0, "passed": 0, "failed": 0, "pass_rate": 0, "total_definitions": 0}, "trend": [], "by_type": [], "coverage_gaps": [], "recent_results": []},  # FAR-3177 admin round-trip
-    "/api/v1/admin/evals/okr-progress/{suite_id}": {"suite_id": "", "suite_name": "", "current_score": 0, "pass_threshold": 0, "trend": [], "trend_direction": "", "days_to_target": 0, "breach": False},  # FAR-3177 admin round-trip
-    "/api/v1/admin/evals/regressions": {"alerts": [], "total_regressions": 0, "threshold": 0, "recent_window_ratio": 0, "lookback_days": 0},  # FAR-3177 admin round-trip
+    "/api/v1/admin/checks/dashboard": {"summary": {"total_results": 0, "passed": 0, "failed": 0, "pass_rate": 0, "total_definitions": 0}, "trend": [], "by_type": [], "coverage_gaps": [], "recent_results": []},  # FAR-3177 admin round-trip
+    "/api/v1/admin/checks/okr-progress/{suite_id}": {"suite_id": "", "suite_name": "", "current_score": 0, "pass_threshold": 0, "trend": [], "trend_direction": "", "days_to_target": 0, "breach": False},  # FAR-3177 admin round-trip
+    "/api/v1/admin/checks/regressions": {"alerts": [], "total_regressions": 0, "threshold": 0, "recent_window_ratio": 0, "lookback_days": 0},  # FAR-3177 admin round-trip
     "/api/v1/admin/hitl/overdue": {"claims": []},  # FAR-3177 admin round-trip
     "/api/v1/admin/org": {"id": "", "name": "", "slug": "", "created_at": ""},  # FAR-3177 admin round-trip
     "get /api/v1/admin/org": {"id": "", "name": "", "slug": "", "created_at": ""},

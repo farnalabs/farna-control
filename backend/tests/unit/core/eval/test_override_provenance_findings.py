@@ -7,10 +7,10 @@ writing over the computed value — and it must be authored and reasoned.*
 
 This module pins the property at the boundary that actually exists in Modulo.
 There is **no** path where a human records a test/verification PASS instead of a
-computed result: every ``EvalResult`` row is produced by the eval engine, the
+computed result: every ``CheckResult`` row is produced by the check engine, the
 guardrail engine, a suite-run executor or the demo seed, each of which computes
 ``outcome``/``passed`` itself. The nearest real human-override surface is a
-finding RESOLUTION (``POST /api/v1/evals/findings/{id}/resolve``), which records
+finding RESOLUTION (``POST /api/v1/checks/findings/{id}/resolve``), which records
 a person's judgement *next to* the computed verdict (``outcome``/``passed``/
 ``score`` stay untouched) and feeds the acceptance-rate metric, never the
 pass rate.
@@ -32,7 +32,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from farna.core.eval.finding_resolver import (
+from farna.core.checks.finding_resolver import (
     FindingResolutionError,
     resolve_finding,
 )
@@ -54,7 +54,7 @@ class _VerdictGuard:
     _VERDICT_FIELDS = ("outcome", "passed", "score")
 
     def __init__(self) -> None:
-        object.__setattr__(self, "eval_id", "eval-1")
+        object.__setattr__(self, "check_id", "check-1")
         object.__setattr__(self, "outcome", "fail")
         object.__setattr__(self, "passed", False)
         object.__setattr__(self, "score", 0.0)
@@ -85,12 +85,12 @@ async def test_override_resolution_requires_a_reason(resolution: str, reason: st
 
     The rule names "an override with no reason" as a prohibited shape, so the
     override rolls back the rule's own audit guarantee. The check is ordered
-    before the finding lookup, so it holds for both storage arms (eval result
+    before the finding lookup, so it holds for both storage arms (check result
     and trigger-event finding) and an unknown id cannot bypass it.
 
     ``execute`` must therefore never run: the ordering is the contract, not an
     implementation detail. If the guard were moved below the lookup, an
-    eval-result finding would still fail closed (so the status assertions alone
+    check-result finding would still fail closed (so the status assertions alone
     would keep passing) while a trigger-event finding — which the route resolves
     only after the core reports "not found" — would silently accept an override
     with no reason, exactly the shape FAR-2491 prohibits. This assertion is

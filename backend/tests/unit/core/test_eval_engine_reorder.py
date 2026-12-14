@@ -3,7 +3,7 @@
 Covers criteria 1-9, 14-19 from the chunk-02 spec.
 All tests use mock sessions - no real database required.
 
-Target file: backend/tests/unit/core/test_eval_engine_reorder.py
+Target file: backend/tests/unit/core/test_check_engine_reorder.py
 """
 
 from __future__ import annotations
@@ -18,15 +18,15 @@ from uuid import uuid4
 
 import pytest
 
-from farna.core.eval_engine import (
-    EvalBlockedError,
-    EvalDefinition,
-    EvalEngine,
-    EvalResult,
-    EvalType,
+from farna.core.check_engine import (
+    CheckBlockedError,
+    CheckDefinition,
+    CheckEngine,
+    CheckResult,
+    CheckType,
 )
-from farna.core.pipeline_engine.eval_persist_order import (
-    run_evals_persist_before_decide,
+from farna.core.pipeline_engine.check_persist_order import (
+    run_checks_persist_before_decide,
 )
 
 # ---------------------------------------------------------------------------
@@ -34,30 +34,30 @@ from farna.core.pipeline_engine.eval_persist_order import (
 # ---------------------------------------------------------------------------
 
 
-_NODE_ID = str(uuid4())  # stable UUID string used as eval_def.node_id
+_NODE_ID = str(uuid4())  # stable UUID string used as check_def.node_id
 
 
-def _eval_def(
+def _check_def(
     *,
-    name: str = "eval",
+    name: str = "check",
     pattern: str = "pass",
     field: str = "text",
     failure_behaviour: str = "warn",
     node_id: str | None = None,
-    eval_id: uuid.UUID | None = None,
+    check_id: uuid.UUID | None = None,
     pass_threshold: float | None = None,
     suite_id: str | None = None,
-) -> EvalDefinition:
-    """Create an EvalDefinition for a regex eval.
+) -> CheckDefinition:
+    """Create an CheckDefinition for a regex check.
 
     node_id defaults to a valid UUID string because the production code
-    does ``uuid.UUID(eval_def.node_id)`` and would crash on non-UUID strings.
+    does ``uuid.UUID(check_def.node_id)`` and would crash on non-UUID strings.
     """
-    return EvalDefinition(
-        id=eval_id or uuid4(),
+    return CheckDefinition(
+        id=check_id or uuid4(),
         org_id=uuid4(),
         name=name,
-        eval_type=EvalType.REGEX,
+        check_type=CheckType.REGEX,
         config={"pattern": pattern, "field": field},
         failure_behaviour=failure_behaviour,  # type: ignore[arg-type]
         node_id=node_id or _NODE_ID,
@@ -169,8 +169,8 @@ def _counting_commit_factory(
     first session commits successfully; the second (and any subsequent)
     session raises on commit.
 
-    The production loop calls ``session_factory()`` once per eval definition
-    (each eval gets its own session/transaction), so with evals [A, B, C]:
+    The production loop calls ``session_factory()`` once per check definition
+    (each check gets its own session/transaction), so with checks [A, B, C]:
       - session_factory() call 1 → session_0 (commits OK)  → A persists
       - session_factory() call 2 → session_1 (commit fails) → B halts
       - C is never evaluated
@@ -204,7 +204,7 @@ def _fail_open_factory(exc: Exception | None = None) -> Any:
     return _factory
 
 
-def _patch_rls(module: str = "farna.core.pipeline_engine.eval_persist_order") -> tuple[AsyncMock, AsyncMock]:
+def _patch_rls(module: str = "farna.core.pipeline_engine.check_persist_order") -> tuple[AsyncMock, AsyncMock]:
     """Start patching set_rls_org and set_rls_execution_context.
 
     Returns (rls_org_mock, rls_ctx_mock). Caller MUST call patch.stopall().
@@ -217,7 +217,7 @@ def _patch_rls(module: str = "farna.core.pipeline_engine.eval_persist_order") ->
 
 
 # ---------------------------------------------------------------------------
-# C1 — Persist-then-decide ordering for a block eval
+# C1 — Persist-then-decide ordering for a block check
 # ---------------------------------------------------------------------------
 
 
@@ -226,11 +226,11 @@ class TestC1PersistThenDecideBlock:
 
     async def test_commit_before_block_exception(self) -> None:
         """Record an ordered list of events: session.add called, then
-        EvalBlockedError raised. Assert the commit (session.add) event
+        CheckBlockedError raised. Assert the commit (session.add) event
         precedes the block event."""
         events: list[str] = []
-        eval_def_a = _eval_def(
-            name="block-eval",
+        check_def_a = _check_def(
+            name="block-check",
             pattern="pass",
             failure_behaviour="block",
         )
@@ -248,10 +248,10 @@ class TestC1PersistThenDecideBlock:
         session.add = _tracking_add
 
         try:
-            with pytest.raises(EvalBlockedError) as exc_info:
-                await run_evals_persist_before_decide(
-                    eval_defs=[eval_def_a],
-                    resolve_eval_target=lambda ed: out,
+            with pytest.raises(CheckBlockedError) as exc_info:
+                await run_checks_persist_before_decide(
+                    check_defs=[check_def_a],
+                    resolve_check_target=lambda ed: out,
                     resolve_model_judge=lambda _ed: None,
                     run_id=run_id,
                     org_id=org_id,
@@ -262,7 +262,7 @@ class TestC1PersistThenDecideBlock:
         finally:
             patch.stopall()
 
-        assert exc_info.value.eval_name == "block-eval"
+        assert exc_info.value.check_name == "block-check"
         assert len(events) == 2, f"Expected exactly 2 events, got {events}"
         assert events[0] == "persist", f"persist must precede block, got {events}"
         assert events[1] == "block"
@@ -270,9 +270,9 @@ class TestC1PersistThenDecideBlock:
         assert session.added[0].passed is False
 
     async def test_persisted_row_has_correct_values(self) -> None:
-        """The persisted EvalResult has passed=False, score=0.0, and the eval_id."""
-        eval_def_a = _eval_def(
-            name="block-eval",
+        """The persisted CheckResult has passed=False, score=0.0, and the check_id."""
+        check_def_a = _check_def(
+            name="block-check",
             pattern="pass",
             failure_behaviour="block",
         )
@@ -284,10 +284,10 @@ class TestC1PersistThenDecideBlock:
         _patch_rls()
 
         try:
-            with pytest.raises(EvalBlockedError):
-                await run_evals_persist_before_decide(
-                    eval_defs=[eval_def_a],
-                    resolve_eval_target=lambda ed: out,
+            with pytest.raises(CheckBlockedError):
+                await run_checks_persist_before_decide(
+                    check_defs=[check_def_a],
+                    resolve_check_target=lambda ed: out,
                     resolve_model_judge=lambda _ed: None,
                     run_id=run_id,
                     org_id=org_id,
@@ -305,16 +305,16 @@ class TestC1PersistThenDecideBlock:
 
 
 # ---------------------------------------------------------------------------
-# C2 — Persist-then-decide for a warn eval
+# C2 — Persist-then-decide for a warn check
 # ---------------------------------------------------------------------------
 
 
 class TestC2PersistThenDecideWarn:
-    """C2: warn eval that fails → row persisted, no exception."""
+    """C2: warn check that fails → row persisted, no exception."""
 
     async def test_warn_persists_no_exception(self) -> None:
-        eval_def = _eval_def(
-            name="warn-eval",
+        check_def = _check_def(
+            name="warn-check",
             pattern="pass",
             failure_behaviour="warn",
         )
@@ -326,9 +326,9 @@ class TestC2PersistThenDecideWarn:
         _patch_rls()
 
         try:
-            results = await run_evals_persist_before_decide(
-                eval_defs=[eval_def],
-                resolve_eval_target=lambda ed: out,
+            results = await run_checks_persist_before_decide(
+                check_defs=[check_def],
+                resolve_check_target=lambda ed: out,
                 resolve_model_judge=lambda _ed: None,
                 run_id=run_id,
                 org_id=org_id,
@@ -338,8 +338,8 @@ class TestC2PersistThenDecideWarn:
         finally:
             patch.stopall()
 
-        assert "warn-eval" in results
-        assert results["warn-eval"].passed is False
+        assert "warn-check" in results
+        assert results["warn-check"].passed is False
         assert len(session.added) == 1
         assert session.added[0].passed is False
 
@@ -354,9 +354,9 @@ class TestC3BlockMidwayPreservesPriorSkipsLater:
     """C3: A persisted, B persisted, C never evaluated."""
 
     async def test_c3(self) -> None:
-        eval_a = _eval_def(name="A", pattern="pass", failure_behaviour="warn")
-        eval_b = _eval_def(name="B", pattern="pass", failure_behaviour="block")
-        eval_c = _eval_def(name="C", pattern="pass", failure_behaviour="warn")
+        check_a = _check_def(name="A", pattern="pass", failure_behaviour="warn")
+        check_b = _check_def(name="B", pattern="pass", failure_behaviour="block")
+        check_c = _check_def(name="C", pattern="pass", failure_behaviour="warn")
 
         out = _output("fail")
         session = _make_session()
@@ -366,10 +366,10 @@ class TestC3BlockMidwayPreservesPriorSkipsLater:
         _patch_rls()
 
         try:
-            with pytest.raises(EvalBlockedError) as exc_info:
-                await run_evals_persist_before_decide(
-                    eval_defs=[eval_a, eval_b, eval_c],
-                    resolve_eval_target=lambda ed: out,
+            with pytest.raises(CheckBlockedError) as exc_info:
+                await run_checks_persist_before_decide(
+                    check_defs=[check_a, check_b, check_c],
+                    resolve_check_target=lambda ed: out,
                     resolve_model_judge=lambda _ed: None,
                     run_id=run_id,
                     org_id=org_id,
@@ -379,11 +379,11 @@ class TestC3BlockMidwayPreservesPriorSkipsLater:
         finally:
             patch.stopall()
 
-        assert exc_info.value.eval_name == "B"
-        persisted_ids = [r.eval_id for r in session.added]
-        assert eval_a.id in persisted_ids
-        assert eval_b.id in persisted_ids
-        assert eval_c.id not in persisted_ids
+        assert exc_info.value.check_name == "B"
+        persisted_ids = [r.check_id for r in session.added]
+        assert check_a.id in persisted_ids
+        assert check_b.id in persisted_ids
+        assert check_c.id not in persisted_ids
         assert len(session.added) == 2
 
 
@@ -396,8 +396,8 @@ class TestC4BlockFirstSkipsLater:
     """C4: A persisted, B never evaluated, block from A."""
 
     async def test_c4(self) -> None:
-        eval_a = _eval_def(name="A", pattern="pass", failure_behaviour="block")
-        eval_b = _eval_def(name="B", pattern="pass", failure_behaviour="warn")
+        check_a = _check_def(name="A", pattern="pass", failure_behaviour="block")
+        check_b = _check_def(name="B", pattern="pass", failure_behaviour="warn")
 
         out = _output("fail")
         session = _make_session()
@@ -407,10 +407,10 @@ class TestC4BlockFirstSkipsLater:
         _patch_rls()
 
         try:
-            with pytest.raises(EvalBlockedError) as exc_info:
-                await run_evals_persist_before_decide(
-                    eval_defs=[eval_a, eval_b],
-                    resolve_eval_target=lambda ed: out,
+            with pytest.raises(CheckBlockedError) as exc_info:
+                await run_checks_persist_before_decide(
+                    check_defs=[check_a, check_b],
+                    resolve_check_target=lambda ed: out,
                     resolve_model_judge=lambda _ed: None,
                     run_id=run_id,
                     org_id=org_id,
@@ -420,22 +420,22 @@ class TestC4BlockFirstSkipsLater:
         finally:
             patch.stopall()
 
-        assert exc_info.value.eval_name == "A"
+        assert exc_info.value.check_name == "A"
         assert len(session.added) == 1
-        assert session.added[0].eval_id == eval_a.id
+        assert session.added[0].check_id == check_a.id
 
 
 # ---------------------------------------------------------------------------
-# C5 — Persistence failure for a block eval → undefined, halt with eval_blocked
+# C5 — Persistence failure for a block check → undefined, halt with check_blocked
 # ---------------------------------------------------------------------------
 
 
 class TestC5PersistenceFailureBlock:
-    """C5: commit-time failure for block eval → halt with eval_blocked + marker."""
+    """C5: commit-time failure for block check → halt with check_blocked + marker."""
 
     async def test_commit_failure_block(self) -> None:
-        eval_def = _eval_def(
-            name="block-eval",
+        check_def = _check_def(
+            name="block-check",
             pattern="pass",
             failure_behaviour="block",
         )
@@ -446,10 +446,10 @@ class TestC5PersistenceFailureBlock:
         _patch_rls()
 
         try:
-            with pytest.raises(EvalBlockedError) as exc_info:
-                await run_evals_persist_before_decide(
-                    eval_defs=[eval_def],
-                    resolve_eval_target=lambda ed: out,
+            with pytest.raises(CheckBlockedError) as exc_info:
+                await run_checks_persist_before_decide(
+                    check_defs=[check_def],
+                    resolve_check_target=lambda ed: out,
                     resolve_model_judge=lambda _ed: None,
                     run_id=run_id,
                     org_id=org_id,
@@ -459,16 +459,16 @@ class TestC5PersistenceFailureBlock:
         finally:
             patch.stopall()
 
-        assert exc_info.value.eval_name == "block-eval"
+        assert exc_info.value.check_name == "block-check"
         marker = json.loads(exc_info.value.detail)
         assert marker["persistence_failure"] is True
-        assert marker["eval_id"] == str(eval_def.id)
+        assert marker["check_id"] == str(check_def.id)
         assert marker["failure_behaviour"] == "block"
 
     async def test_factory_failure_block(self) -> None:
         """Second case: session_factory() itself raises."""
-        eval_def = _eval_def(
-            name="block-eval-2",
+        check_def = _check_def(
+            name="block-check-2",
             pattern="pass",
             failure_behaviour="block",
         )
@@ -483,10 +483,10 @@ class TestC5PersistenceFailureBlock:
         _patch_rls()
 
         try:
-            with pytest.raises(EvalBlockedError) as exc_info:
-                await run_evals_persist_before_decide(
-                    eval_defs=[eval_def],
-                    resolve_eval_target=lambda ed: out,
+            with pytest.raises(CheckBlockedError) as exc_info:
+                await run_checks_persist_before_decide(
+                    check_defs=[check_def],
+                    resolve_check_target=lambda ed: out,
                     resolve_model_judge=lambda _ed: None,
                     run_id=run_id,
                     org_id=org_id,
@@ -496,27 +496,27 @@ class TestC5PersistenceFailureBlock:
         finally:
             patch.stopall()
 
-        assert exc_info.value.eval_name == "block-eval-2"
+        assert exc_info.value.check_name == "block-check-2"
         marker = json.loads(exc_info.value.detail)
         assert marker["persistence_failure"] is True
         assert marker["failure_behaviour"] == "block"
 
 
 # ---------------------------------------------------------------------------
-# C6 — Persistence failure for a warn eval → undefined, run continues
+# C6 — Persistence failure for a warn check → undefined, run continues
 # ---------------------------------------------------------------------------
 
 
 class TestC6PersistenceFailureWarn:
-    """C6: warn eval persist failure → log-and-continue, next eval still processed."""
+    """C6: warn check persist failure → log-and-continue, next check still processed."""
 
     async def test_warn_persist_failure_continues(self) -> None:
-        eval_a = _eval_def(
+        check_a = _check_def(
             name="warn-fail-persist",
             pattern="pass",
             failure_behaviour="warn",
         )
-        eval_b = _eval_def(
+        check_b = _check_def(
             name="B-after-warn",
             pattern="pass",
             failure_behaviour="warn",
@@ -528,9 +528,9 @@ class TestC6PersistenceFailureWarn:
         _patch_rls()
 
         try:
-            results = await run_evals_persist_before_decide(
-                eval_defs=[eval_a, eval_b],
-                resolve_eval_target=lambda ed: out,
+            results = await run_checks_persist_before_decide(
+                check_defs=[check_a, check_b],
+                resolve_check_target=lambda ed: out,
                 resolve_model_judge=lambda _ed: None,
                 run_id=run_id,
                 org_id=org_id,
@@ -558,15 +558,15 @@ class TestC7PartialPersistence:
         session_factory succeeding on A's commit and failing on B's.
 
         The counting factory returns a working session on the first call
-        (eval A) and a commit-failing session on the second call (eval B).
+        (check A) and a commit-failing session on the second call (check B).
         This proves:
           1. A's result was committed (durable) — the first session succeeded.
           2. B's commit failed → block halt with persistence_failure marker.
           3. C was never evaluated (no third session_factory() call).
         """
-        eval_a = _eval_def(name="A", pattern="pass", failure_behaviour="warn")
-        eval_b = _eval_def(name="B", pattern="pass", failure_behaviour="block")
-        eval_c = _eval_def(name="C", pattern="pass", failure_behaviour="warn")
+        check_a = _check_def(name="A", pattern="pass", failure_behaviour="warn")
+        check_b = _check_def(name="B", pattern="pass", failure_behaviour="block")
+        check_c = _check_def(name="C", pattern="pass", failure_behaviour="warn")
 
         factory, sessions = _counting_commit_factory(RuntimeError("commit failed for B"))
         run_id = uuid4()
@@ -574,10 +574,10 @@ class TestC7PartialPersistence:
         _patch_rls()
 
         try:
-            with pytest.raises(EvalBlockedError) as exc_info:
-                await run_evals_persist_before_decide(
-                    eval_defs=[eval_a, eval_b, eval_c],
-                    resolve_eval_target=lambda ed: _output("fail"),
+            with pytest.raises(CheckBlockedError) as exc_info:
+                await run_checks_persist_before_decide(
+                    check_defs=[check_a, check_b, check_c],
+                    resolve_check_target=lambda ed: _output("fail"),
                     resolve_model_judge=lambda _ed: None,
                     run_id=run_id,
                     org_id=org_id,
@@ -595,30 +595,30 @@ class TestC7PartialPersistence:
         # A's row was added to the session
         assert len(session_a.added) == 1, "A's session should have exactly one added row"
         a_row = session_a.added[0]
-        assert a_row.eval_id == eval_a.id
+        assert a_row.check_id == check_a.id
         assert a_row.passed is False  # pattern "fail" doesn't match "pass"
 
         # --- B's failure: session 1 commit raised → block halt ---------
-        assert exc_info.value.eval_name == "B"
+        assert exc_info.value.check_name == "B"
         marker = json.loads(exc_info.value.detail)
         assert marker["persistence_failure"] is True
-        assert marker["eval_id"] == str(eval_b.id)
+        assert marker["check_id"] == str(check_b.id)
 
         # --- C never evaluated: no third session_factory() call --------
         assert len(sessions) == 2, "C should not have triggered a session_factory() call"
 
 
 # ---------------------------------------------------------------------------
-# C8 — N passing evals → exactly N rows
+# C8 — N passing checks → exactly N rows
 # ---------------------------------------------------------------------------
 
 
-class TestC8NPasingEvals:
-    """C8: N eval definitions, all passing → exactly N EvalResult rows."""
+class TestC8NPasingChecks:
+    """C8: N check definitions, all passing → exactly N CheckResult rows."""
 
     async def test_c8(self) -> None:
         n = 5
-        evals = [_eval_def(name=f"eval-{i}", pattern="pass", failure_behaviour="warn") for i in range(n)]
+        checks = [_check_def(name=f"check-{i}", pattern="pass", failure_behaviour="warn") for i in range(n)]
         out = _output("pass")
         session = _make_session()
         factory = _session_factory(session)
@@ -627,9 +627,9 @@ class TestC8NPasingEvals:
         _patch_rls()
 
         try:
-            results = await run_evals_persist_before_decide(
-                eval_defs=evals,
-                resolve_eval_target=lambda ed: out,
+            results = await run_checks_persist_before_decide(
+                check_defs=checks,
+                resolve_check_target=lambda ed: out,
                 resolve_model_judge=lambda _ed: None,
                 run_id=run_id,
                 org_id=org_id,
@@ -651,11 +651,11 @@ class TestC8NPasingEvals:
 
 
 class TestC9BlockFirstExactlyOneRow:
-    """C9: first eval blocks → exactly 1 row, B never evaluated."""
+    """C9: first check blocks → exactly 1 row, B never evaluated."""
 
     async def test_c9(self) -> None:
-        eval_a = _eval_def(name="A", pattern="pass", failure_behaviour="block")
-        eval_b = _eval_def(name="B", pattern="pass", failure_behaviour="warn")
+        check_a = _check_def(name="A", pattern="pass", failure_behaviour="block")
+        check_b = _check_def(name="B", pattern="pass", failure_behaviour="warn")
 
         out = _output("fail")
         session = _make_session()
@@ -665,10 +665,10 @@ class TestC9BlockFirstExactlyOneRow:
         _patch_rls()
 
         try:
-            with pytest.raises(EvalBlockedError) as exc_info:
-                await run_evals_persist_before_decide(
-                    eval_defs=[eval_a, eval_b],
-                    resolve_eval_target=lambda ed: out,
+            with pytest.raises(CheckBlockedError) as exc_info:
+                await run_checks_persist_before_decide(
+                    check_defs=[check_a, check_b],
+                    resolve_check_target=lambda ed: out,
                     resolve_model_judge=lambda _ed: None,
                     run_id=run_id,
                     org_id=org_id,
@@ -678,68 +678,68 @@ class TestC9BlockFirstExactlyOneRow:
         finally:
             patch.stopall()
 
-        assert exc_info.value.eval_name == "A"
+        assert exc_info.value.check_name == "A"
         assert len(session.added) == 1
-        assert session.added[0].eval_id == eval_a.id
+        assert session.added[0].check_id == check_a.id
 
 
 # ---------------------------------------------------------------------------
-# C14 — evaluate_result on a failing block eval → returns result, no raise
+# C14 — evaluate_result on a failing block check → returns result, no raise
 # ---------------------------------------------------------------------------
 
 
 class TestC14EvaluateResultBlockFails:
-    """C14: evaluate_result returns EvalResult(passed=False), no EvalBlockedError."""
+    """C14: evaluate_result returns CheckResult(passed=False), no CheckBlockedError."""
 
     def test_c14(self) -> None:
-        engine = EvalEngine()
-        eval_def = _eval_def(name="block-eval", pattern="pass", failure_behaviour="block")
-        result = engine.evaluate_result(_output("fail"), eval_def, run_id=uuid4())
+        engine = CheckEngine()
+        check_def = _check_def(name="block-check", pattern="pass", failure_behaviour="block")
+        result = engine.evaluate_result(_output("fail"), check_def, run_id=uuid4())
 
         assert result.passed is False
         assert result.score == 0.0
-        assert result.eval_id == eval_def.id
+        assert result.check_id == check_def.id
 
     def test_evaluate_raises_for_comparison(self) -> None:
         """Confirm that the OLD evaluate() DOES raise for comparison."""
-        engine = EvalEngine()
-        eval_def = _eval_def(name="block-eval", pattern="pass", failure_behaviour="block")
+        engine = CheckEngine()
+        check_def = _check_def(name="block-check", pattern="pass", failure_behaviour="block")
 
-        with pytest.raises(EvalBlockedError):
-            engine.evaluate(_output("fail"), eval_def, run_id=uuid4())
+        with pytest.raises(CheckBlockedError):
+            engine.evaluate(_output("fail"), check_def, run_id=uuid4())
 
 
 # ---------------------------------------------------------------------------
-# C15 — evaluate_result on a passing eval → passed=True
+# C15 — evaluate_result on a passing check → passed=True
 # ---------------------------------------------------------------------------
 
 
 class TestC15EvaluateResultPassing:
-    """C15: evaluate_result returns EvalResult(passed=True) for a passing eval."""
+    """C15: evaluate_result returns CheckResult(passed=True) for a passing check."""
 
     def test_c15(self) -> None:
-        engine = EvalEngine()
-        eval_def = _eval_def(name="pass-eval", pattern="pass", failure_behaviour="block")
-        result = engine.evaluate_result(_output("pass"), eval_def, run_id=uuid4())
+        engine = CheckEngine()
+        check_def = _check_def(name="pass-check", pattern="pass", failure_behaviour="block")
+        result = engine.evaluate_result(_output("pass"), check_def, run_id=uuid4())
 
         assert result.passed is True
         assert result.score == 1.0
-        assert result.eval_id == eval_def.id
+        assert result.check_id == check_def.id
 
 
 # ---------------------------------------------------------------------------
-# C16 — HITL gate-eval loop persists block eval result before raising
+# C16 — HITL gate-check loop persists block check result before raising
 # ---------------------------------------------------------------------------
 
 
-class TestC16HitlReviewEvalPersistsBeforeRaise:
-    """C16: HITL gate-eval loop persists block result before EvalBlockedError."""
+class TestC16HitlReviewCheckPersistsBeforeRaise:
+    """C16: HITL gate-check loop persists block result before CheckBlockedError."""
 
-    async def test_c16_via_run_gate_evals(self) -> None:
-        """Exercise _run_gate_evals (node_runner) — the HITL path."""
-        from farna.core.pipeline_engine.node_runner import _run_gate_evals
+    async def test_c16_via_run_gate_checks(self) -> None:
+        """Exercise _run_gate_checks (node_runner) — the HITL path."""
+        from farna.core.pipeline_engine.node_runner import _run_gate_checks
 
-        eval_def = _eval_def(
+        check_def = _check_def(
             name="gate-block",
             pattern="pass",
             failure_behaviour="block",
@@ -749,7 +749,7 @@ class TestC16HitlReviewEvalPersistsBeforeRaise:
         factory = _session_factory(session)
         org_id = uuid4()
         events: list[str] = []
-        _patch_rls()  # patch eval_persist_order where set_rls_org/ctx are called
+        _patch_rls()  # patch check_persist_order where set_rls_org/ctx are called
 
         def _tracking_add(obj: Any) -> None:
             events.append("persist")
@@ -758,10 +758,10 @@ class TestC16HitlReviewEvalPersistsBeforeRaise:
         session.add = _tracking_add
 
         try:
-            with pytest.raises(EvalBlockedError) as exc_info:
-                await _run_gate_evals(
+            with pytest.raises(CheckBlockedError) as exc_info:
+                await _run_gate_checks(
                     state=state,
-                    eval_definitions=[eval_def],
+                    check_definitions=[check_def],
                     node_type_map=None,
                     review_id="gate-1",
                     session_factory=factory,
@@ -771,17 +771,17 @@ class TestC16HitlReviewEvalPersistsBeforeRaise:
         finally:
             patch.stopall()
 
-        assert exc_info.value.eval_name == "gate-block"
+        assert exc_info.value.check_name == "gate-block"
         assert events[0] == "persist", f"persist must precede block, got {events}"
         assert events[1] == "block"
         assert len(session.added) == 1
         assert session.added[0].passed is False
 
     async def test_c16_via_make_hitl_review_fn(self) -> None:
-        """Exercise make_hitl_review_fn with eval_definitions — the full HITL path."""
+        """Exercise make_hitl_review_fn with check_definitions — the full HITL path."""
         from farna.core.pipeline_engine.node_runner import make_hitl_review_fn
 
-        eval_def = _eval_def(
+        check_def = _check_def(
             name="gate-block-fn",
             pattern="pass",
             failure_behaviour="block",
@@ -791,12 +791,12 @@ class TestC16HitlReviewEvalPersistsBeforeRaise:
         org_id = uuid4()
         node_fn = make_hitl_review_fn(
             {"review_id": "g"},
-            eval_definitions=[eval_def],
+            check_definitions=[check_def],
             session_factory=factory,
             org_id=org_id,
         )
         state: dict[str, Any] = {"text": "fail", "artifacts": [], "_hitl_reviews": [], "_run_id": uuid4()}
-        _patch_rls()  # patch eval_persist_order where set_rls_org/ctx are called
+        _patch_rls()  # patch check_persist_order where set_rls_org/ctx are called
 
         try:
             with (
@@ -804,13 +804,13 @@ class TestC16HitlReviewEvalPersistsBeforeRaise:
                     "farna.core.pipeline_engine.node_runner.interrupt",
                     side_effect=AssertionError("interrupt should NOT be reached - block fires first"),
                 ),
-                pytest.raises(EvalBlockedError) as exc_info,
+                pytest.raises(CheckBlockedError) as exc_info,
             ):
                 await node_fn(state)
         finally:
             patch.stopall()
 
-        assert exc_info.value.eval_name == "gate-block-fn"
+        assert exc_info.value.check_name == "gate-block-fn"
         assert session.added
         assert session.added[0].passed is False
 
@@ -821,21 +821,21 @@ class TestC16HitlReviewEvalPersistsBeforeRaise:
 
 
 class TestC17HitlResumeNoDuplicateRows:
-    """C17: HITL resume returns before the eval loop — no duplicate rows."""
+    """C17: HITL resume returns before the check loop — no duplicate rows."""
 
-    async def test_c17_resume_skips_eval_loop(self) -> None:
+    async def test_c17_resume_skips_check_loop(self) -> None:
         """A resumed gate (state has _hitl_decision) returns immediately
-        without calling _run_gate_evals, so no rows are created."""
+        without calling _run_gate_checks, so no rows are created."""
         from farna.core.pipeline_engine.node_runner import make_hitl_review_fn
 
-        eval_def = _eval_def(
+        check_def = _check_def(
             name="should-not-run",
             pattern="pass",
             failure_behaviour="block",
         )
         node_fn = make_hitl_review_fn(
             {"review_id": "g1"},
-            eval_definitions=[eval_def],
+            check_definitions=[check_def],
         )
         # Simulate a resume: _hitl_decision is set with matching review_id
         state: dict[str, Any] = {
@@ -847,26 +847,26 @@ class TestC17HitlResumeNoDuplicateRows:
         result = await node_fn(state)
 
         assert result["artifacts"][0]["result"] == "approved"
-        # The resume path returns before _run_gate_evals — no DB interaction.
-        # We verify this by asserting the eval was NOT computed (no session calls).
+        # The resume path returns before _run_gate_checks — no DB interaction.
+        # We verify this by asserting the check was NOT computed (no session calls).
         # The structural guard is in _hitl_review_resume_result (node_runner.py:4187):
         # ``if decision is None: return (False, None)`` — when a decision is
         # present and matches the review_id, it returns immediately without
-        # reaching the eval loop.
+        # reaching the check loop.
 
 
 # ---------------------------------------------------------------------------
-# C18 — Persistence-failure halt reuses eval_blocked AND carries marker
+# C18 — Persistence-failure halt reuses check_blocked AND carries marker
 #        AND increments counter
 # ---------------------------------------------------------------------------
 
 
 class TestC18PersistenceFailureHaltIdentity:
-    """C18: halt reuses eval_blocked, carries marker, increments counter."""
+    """C18: halt reuses check_blocked, carries marker, increments counter."""
 
     async def test_c18_counter_and_marker(self) -> None:
-        eval_def = _eval_def(
-            name="block-eval-c18",
+        check_def = _check_def(
+            name="block-check-c18",
             pattern="pass",
             failure_behaviour="block",
         )
@@ -881,14 +881,14 @@ class TestC18PersistenceFailureHaltIdentity:
         try:
             with (
                 patch(
-                    "farna.core.pipeline_engine.eval_persist_order._eval_result_persist_failures_total",
+                    "farna.core.pipeline_engine.check_persist_order._check_result_persist_failures_total",
                     mock_counter,
                 ),
-                pytest.raises(EvalBlockedError) as exc_info,
+                pytest.raises(CheckBlockedError) as exc_info,
             ):
-                await run_evals_persist_before_decide(
-                    eval_defs=[eval_def],
-                    resolve_eval_target=lambda ed: out,
+                await run_checks_persist_before_decide(
+                    check_defs=[check_def],
+                    resolve_check_target=lambda ed: out,
                     resolve_model_judge=lambda _ed: None,
                     run_id=run_id,
                     org_id=org_id,
@@ -898,11 +898,11 @@ class TestC18PersistenceFailureHaltIdentity:
         finally:
             patch.stopall()
 
-        assert isinstance(exc_info.value, EvalBlockedError)
-        assert exc_info.value.eval_name == "block-eval-c18"
+        assert isinstance(exc_info.value, CheckBlockedError)
+        assert exc_info.value.check_name == "block-check-c18"
         marker = json.loads(exc_info.value.detail)
         assert marker["persistence_failure"] is True
-        assert marker["eval_id"] == str(eval_def.id)
+        assert marker["check_id"] == str(check_def.id)
         assert marker["failure_behaviour"] == "block"
         mock_counter.add.assert_called_once_with(1, {"failure_behaviour": "block"})
 
@@ -916,7 +916,7 @@ class TestPersistedResultCorrectValues:
     """Verify the persisted row has correct field values."""
 
     async def test_row_fields_match(self) -> None:
-        eval_def = _eval_def(name="check-fields", pattern="pass", failure_behaviour="warn")
+        check_def = _check_def(name="check-fields", pattern="pass", failure_behaviour="warn")
         out = _output("pass")
         session = _make_session()
         factory = _session_factory(session)
@@ -925,9 +925,9 @@ class TestPersistedResultCorrectValues:
         _patch_rls()
 
         try:
-            await run_evals_persist_before_decide(
-                eval_defs=[eval_def],
-                resolve_eval_target=lambda ed: out,
+            await run_checks_persist_before_decide(
+                check_defs=[check_def],
+                resolve_check_target=lambda ed: out,
                 resolve_model_judge=lambda _ed: None,
                 run_id=run_id,
                 org_id=org_id,
@@ -940,7 +940,7 @@ class TestPersistedResultCorrectValues:
         row = session.added[0]
         assert row.organisation_id == org_id
         assert row.run_id == run_id
-        assert row.eval_id == eval_def.id
+        assert row.check_id == check_def.id
         assert row.passed is True
         assert row.score == 1.0
         assert row.detail == "regex matched: /pass/ on text"
@@ -950,10 +950,10 @@ class TestNoSessionFactorySkipsPersistence:
     """When session_factory is None, no persistence occurs."""
 
     async def test_no_factory(self) -> None:
-        eval_def = _eval_def(name="no-persist", pattern="pass", failure_behaviour="warn")
-        results = await run_evals_persist_before_decide(
-            eval_defs=[eval_def],
-            resolve_eval_target=lambda ed: _output("pass"),
+        check_def = _check_def(name="no-persist", pattern="pass", failure_behaviour="warn")
+        results = await run_checks_persist_before_decide(
+            check_defs=[check_def],
+            resolve_check_target=lambda ed: _output("pass"),
             resolve_model_judge=lambda _ed: None,
             run_id=uuid4(),
             org_id=uuid4(),
@@ -964,15 +964,15 @@ class TestNoSessionFactorySkipsPersistence:
         assert results["no-persist"].passed is True
 
 
-class TestOnEvalResultCallback:
-    """Verify the on_eval_result callback is invoked per eval."""
+class TestOnCheckResultCallback:
+    """Verify the on_check_result callback is invoked per check."""
 
     async def test_callback_invoked(self) -> None:
-        eval_a = _eval_def(name="A", pattern="pass", failure_behaviour="warn")
-        eval_b = _eval_def(name="B", pattern="pass", failure_behaviour="warn")
+        check_a = _check_def(name="A", pattern="pass", failure_behaviour="warn")
+        check_b = _check_def(name="B", pattern="pass", failure_behaviour="warn")
         callback_args: list[tuple[str, bool]] = []
 
-        def _on_result(ed: EvalDefinition, result: EvalResult) -> None:
+        def _on_result(ed: CheckDefinition, result: CheckResult) -> None:
             callback_args.append((ed.name, result.passed))
 
         session = _make_session()
@@ -980,15 +980,15 @@ class TestOnEvalResultCallback:
         _patch_rls()
 
         try:
-            await run_evals_persist_before_decide(
-                eval_defs=[eval_a, eval_b],
-                resolve_eval_target=lambda ed: _output("pass"),
+            await run_checks_persist_before_decide(
+                check_defs=[check_a, check_b],
+                resolve_check_target=lambda ed: _output("pass"),
                 resolve_model_judge=lambda _ed: None,
                 run_id=uuid4(),
                 org_id=uuid4(),
                 session_factory=factory,
                 node_id=_NODE_ID,
-                on_eval_result=_on_result,
+                on_check_result=_on_result,
             )
         finally:
             patch.stopall()
@@ -999,11 +999,11 @@ class TestOnEvalResultCallback:
 
 
 class TestRLSContextResetPerTransaction:
-    """Verify RLS context is set inside each per-eval transaction."""
+    """Verify RLS context is set inside each per-check transaction."""
 
-    async def test_rls_called_per_eval(self) -> None:
-        eval_a = _eval_def(name="A", pattern="pass", failure_behaviour="warn")
-        eval_b = _eval_def(name="B", pattern="pass", failure_behaviour="warn")
+    async def test_rls_called_per_check(self) -> None:
+        check_a = _check_def(name="A", pattern="pass", failure_behaviour="warn")
+        check_b = _check_def(name="B", pattern="pass", failure_behaviour="warn")
         session = _make_session()
         factory = _session_factory(session)
         run_id = uuid4()
@@ -1011,9 +1011,9 @@ class TestRLSContextResetPerTransaction:
         rls_org, rls_ctx = _patch_rls()
 
         try:
-            await run_evals_persist_before_decide(
-                eval_defs=[eval_a, eval_b],
-                resolve_eval_target=lambda ed: _output("pass"),
+            await run_checks_persist_before_decide(
+                check_defs=[check_a, check_b],
+                resolve_check_target=lambda ed: _output("pass"),
                 resolve_model_judge=lambda _ed: None,
                 run_id=run_id,
                 org_id=org_id,
@@ -1036,35 +1036,35 @@ class TestOtelMetricsHelpers:
     """Cover the defensive paths of the persistence/suite metric helpers."""
 
     def test_get_otel_meter_returns_none_when_provider_is_none(self) -> None:
-        from farna.core.pipeline_engine import eval_persist_order as ep
+        from farna.core.pipeline_engine import check_persist_order as ep
 
         with patch("opentelemetry.metrics.get_meter_provider", return_value=None):
             assert ep._get_otel_meter() is None
 
     def test_get_otel_meter_swallows_exception(self) -> None:
-        from farna.core.pipeline_engine import eval_persist_order as ep
+        from farna.core.pipeline_engine import check_persist_order as ep
 
         with patch("opentelemetry.metrics.get_meter_provider", side_effect=RuntimeError("boom")):
             assert ep._get_otel_meter() is None
 
     def test_ensure_metrics_returns_when_meter_unavailable(self) -> None:
-        from farna.core.pipeline_engine import eval_persist_order as ep
+        from farna.core.pipeline_engine import check_persist_order as ep
 
         with (
             patch.object(ep, "_get_otel_meter", return_value=None),
-            patch.object(ep, "_eval_result_persist_failures_total", None),
+            patch.object(ep, "_check_result_persist_failures_total", None),
         ):
             ep._ensure_metrics()
 
-            assert ep._eval_result_persist_failures_total is None
+            assert ep._check_result_persist_failures_total is None
 
     def test_ensure_metrics_creates_counter_when_absent(self) -> None:
-        from farna.core.pipeline_engine import eval_persist_order as ep
+        from farna.core.pipeline_engine import check_persist_order as ep
 
         meter = MagicMock()
         with (
             patch.object(ep, "_get_otel_meter", return_value=meter),
-            patch.object(ep, "_eval_result_persist_failures_total", None),
+            patch.object(ep, "_check_result_persist_failures_total", None),
             patch.object(ep, "_decision_record_persist_failures_total", MagicMock()),
         ):
             ep._ensure_metrics()
@@ -1072,12 +1072,12 @@ class TestOtelMetricsHelpers:
         meter.create_counter.assert_called_once()
 
     def test_ensure_metrics_skips_when_already_initialised(self) -> None:
-        from farna.core.pipeline_engine import eval_persist_order as ep
+        from farna.core.pipeline_engine import check_persist_order as ep
 
         meter = MagicMock()
         with (
             patch.object(ep, "_get_otel_meter", return_value=meter),
-            patch.object(ep, "_eval_result_persist_failures_total", MagicMock()),
+            patch.object(ep, "_check_result_persist_failures_total", MagicMock()),
             patch.object(ep, "_decision_record_persist_failures_total", MagicMock()),
         ):
             ep._ensure_metrics()
@@ -1085,24 +1085,24 @@ class TestOtelMetricsHelpers:
         meter.create_counter.assert_not_called()
 
     def test_record_persist_failure_increments_counter(self) -> None:
-        from farna.core.pipeline_engine import eval_persist_order as ep
+        from farna.core.pipeline_engine import check_persist_order as ep
 
         counter = MagicMock()
         with (
             patch.object(ep, "_ensure_metrics"),
-            patch.object(ep, "_eval_result_persist_failures_total", counter),
+            patch.object(ep, "_check_result_persist_failures_total", counter),
         ):
             ep._record_persist_failure(failure_behaviour="warn")
 
         counter.add.assert_called_once_with(1, {"failure_behaviour": "warn"})
 
     def test_record_persist_failure_skips_when_counter_absent(self) -> None:
-        from farna.core.pipeline_engine import eval_persist_order as ep
+        from farna.core.pipeline_engine import check_persist_order as ep
 
         logger = MagicMock()
         with (
             patch.object(ep, "_ensure_metrics"),
-            patch.object(ep, "_eval_result_persist_failures_total", None),
+            patch.object(ep, "_check_result_persist_failures_total", None),
             patch.object(ep, "_log", logger),
         ):
             ep._record_persist_failure(failure_behaviour="warn")
@@ -1110,7 +1110,7 @@ class TestOtelMetricsHelpers:
         logger.warning.assert_not_called()
 
     def test_record_persist_failure_swallows_metrics_error(self) -> None:
-        from farna.core.pipeline_engine import eval_persist_order as ep
+        from farna.core.pipeline_engine import check_persist_order as ep
 
         logger = MagicMock()
         with (
@@ -1129,12 +1129,12 @@ class TestOtelMetricsHelpers:
             raise asyncio.CancelledError
             yield  # type: ignore[misc]  # pragma: no cover
 
-        eval_def = _eval_def(name="cancelled-eval", pattern="pass", failure_behaviour="block")
+        check_def = _check_def(name="cancelled-check", pattern="pass", failure_behaviour="block")
 
         with pytest.raises(asyncio.CancelledError):
-            await run_evals_persist_before_decide(
-                eval_defs=[eval_def],
-                resolve_eval_target=lambda ed: _output("pass"),
+            await run_checks_persist_before_decide(
+                check_defs=[check_def],
+                resolve_check_target=lambda ed: _output("pass"),
                 resolve_model_judge=lambda _ed: None,
                 run_id=uuid4(),
                 org_id=uuid4(),

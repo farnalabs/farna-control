@@ -99,12 +99,12 @@ def test_map_legacy_code_legacy_aliases():
     assert map_legacy_code("runaway") == "node.runaway"
     assert map_legacy_code("runaway.tokens_exceeded") == "node.runaway"
     assert map_legacy_code("node_cancelled") == "node.cancelled"
-    assert map_legacy_code("eval_blocked") == "eval.blocked"
-    # Chunk 5c (FAR-1105) retired the suite-aggregate blocking mechanism, so
-    # ``eval_suite_blocked`` is no longer WRITTEN — but runs persisted before
-    # the retirement still carry the raw spelling in ``runs.error_code``, and
-    # this alias is how those historical rows canonicalize to ``eval.blocked``.
-    assert map_legacy_code("eval_suite_blocked") == "eval.blocked"
+    # check-rename (ADR 075): the legacy snake-case spellings ``eval_blocked`` /
+    # ``eval_suite_blocked`` are KEPT as inbound aliases because historical
+    # ``runs.error_code`` rows carry them (append-only, never rewritten); they
+    # canonicalize to the new dotted ``check.blocked``.
+    assert map_legacy_code("eval_blocked") == "check.blocked"
+    assert map_legacy_code("eval_suite_blocked") == "check.blocked"
     assert map_legacy_code("configuration_error") == "config.error"
     assert map_legacy_code("OperationalError") == "harness.db.connection_lost"
     assert map_legacy_code("TypeError") == "harness.state_serialization"
@@ -207,7 +207,7 @@ def test_class_for_known_and_legacy_codes():
     assert class_for("node.timeout") == "node"
     assert class_for("output_rejected") == "contract"
     assert class_for("connector.invalid_key") == "connector"
-    assert class_for("eval_blocked") == "eval"
+    assert class_for("eval_blocked") == "check"
     assert class_for("configuration_error") == "config"
 
 
@@ -1052,7 +1052,7 @@ def test_every_judge_error_code_is_registered():
     "Unknown error", so every JudgeErrorCode value must have an entry (the
     ``provider.*`` values already do and are asserted too).
     """
-    from farna.core.eval_engine.typed_judge import JudgeErrorCode
+    from farna.core.check_engine.typed_judge import JudgeErrorCode
 
     missing = [code.value for code in JudgeErrorCode if code.value not in ERROR_CODE_REGISTRY]
     assert not missing, missing

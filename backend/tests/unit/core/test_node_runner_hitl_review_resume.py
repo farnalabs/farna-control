@@ -7,7 +7,7 @@ submits ``approved`` plus a ``modified_output`` member, so it is covered by
 ``approved``), ``rejected``, and ``deliver_manual``. Anything else (an empty
 ``{}``, an unknown action value, a non-dict decision, a decision stamped for
 a DIFFERENT gate) is ignored — the gate falls through to the
-condition/eval/autonomy path and re-interrupts rather than treating the
+condition/check/autonomy path and re-interrupts rather than treating the
 malformed or foreign decision as an approval.
 
 All DB-adjacent collaborators are inert here: the approve/reject path calls
@@ -383,7 +383,7 @@ def test_human_decision_vocabulary_has_a_single_source() -> None:
     inlined the same set, so the two could drift. Pinned in lockstep here."""
     from typing import get_args, get_type_hints
 
-    from farna.core.eval_engine.policy_gate import HumanDecision
+    from farna.core.check_engine.policy_gate import HumanDecision
 
     resolver_vocabulary = set(get_args(get_type_hints(HumanDecision)["action"]))
     assert set(nr._HUMAN_DECISION_ACTIONS) == resolver_vocabulary
@@ -403,14 +403,14 @@ async def test_grounding_constructor_failure_is_fail_open(caplog: pytest.LogCapt
     """
     import uuid
 
-    from farna.core.eval_engine import policy_gate as policy_gate_module
-    from farna.core.pipeline_engine.eval_persist_order import EvalDefDTO
+    from farna.core.check_engine import policy_gate as policy_gate_module
+    from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
 
-    dto = EvalDefDTO(
+    dto = CheckDefDTO(
         id=uuid.uuid4(),
         org_id=uuid.uuid4(),
-        name="human-gate-eval",
-        eval_type="regex",
+        name="human-gate-check",
+        check_type="regex",
         config={},
         failure_behaviour="block",
         node_id="node-a",
@@ -460,13 +460,13 @@ async def test_grounding_cancelled_error_propagates() -> None:
     import asyncio
     import uuid
 
-    from farna.core.pipeline_engine.eval_persist_order import EvalDefDTO
+    from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
 
-    dto = EvalDefDTO(
+    dto = CheckDefDTO(
         id=uuid.uuid4(),
         org_id=uuid.uuid4(),
-        name="human-gate-eval",
-        eval_type="regex",
+        name="human-gate-check",
+        check_type="regex",
         config={},
         failure_behaviour="block",
         node_id="node-a",
@@ -502,13 +502,13 @@ async def test_grounding_cancelled_error_propagates() -> None:
 
 def _grounding_dto(*, failure_behaviour: str = "block") -> Any:
     """A human-governed DTO as the resume path's DTO universe carries it."""
-    from farna.core.pipeline_engine.eval_persist_order import EvalDefDTO
+    from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
 
-    return EvalDefDTO(
+    return CheckDefDTO(
         id=uuid.uuid4(),
         org_id=uuid.uuid4(),
-        name="human-gate-eval",
-        eval_type="regex",
+        name="human-gate-check",
+        check_type="regex",
         config={},
         failure_behaviour=failure_behaviour,
         node_id="node-a",
@@ -565,7 +565,7 @@ async def test_grounding_skips_when_session_org_or_run_is_missing(
 
 
 async def test_grounding_appends_one_evidence_row_for_a_resolved_decision() -> None:
-    """The happy path: an approved decision on a block-governed human eval
+    """The happy path: an approved decision on a block-governed human check
     grounds exactly ONE Evidence fact — ``gate_decision_<gate_id>`` on the
     run, value ``True`` (approved), produced by the policy gate."""
     dto = _grounding_dto(failure_behaviour="block")
@@ -581,7 +581,7 @@ async def test_grounding_appends_one_evidence_row_for_a_resolved_decision() -> N
     with (
         patch("farna.core.pipeline_engine.node_runner.set_rls_org", new=AsyncMock()),
         patch("farna.core.pipeline_engine.node_runner.set_rls_execution_context", new=AsyncMock()),
-        patch("farna.core.eval_engine.evidence_layer.append_evidence", side_effect=_append),
+        patch("farna.core.check_engine.evidence_layer.append_evidence", side_effect=_append),
     ):
         await nr._ground_human_gate_evidence(
             {"action": "approved", "decided_by": "user-1", "reason": "lgtm"},
@@ -616,7 +616,7 @@ async def test_grounding_logs_out_of_set_gate_action_and_still_grounds(
         caplog.at_level(logging.WARNING, logger="farna.core.pipeline_engine.node_runner"),
         patch("farna.core.pipeline_engine.node_runner.set_rls_org", new=AsyncMock()),
         patch("farna.core.pipeline_engine.node_runner.set_rls_execution_context", new=AsyncMock()),
-        patch("farna.core.eval_engine.evidence_layer.append_evidence", append_mock),
+        patch("farna.core.check_engine.evidence_layer.append_evidence", append_mock),
     ):
         await nr._ground_human_gate_evidence(
             {"action": "rejected"},
@@ -648,7 +648,7 @@ async def test_grounding_skips_an_unrecognised_human_action(
         caplog.at_level(logging.WARNING, logger="farna.core.pipeline_engine.node_runner"),
         patch("farna.core.pipeline_engine.node_runner.set_rls_org", new=AsyncMock()),
         patch("farna.core.pipeline_engine.node_runner.set_rls_execution_context", new=AsyncMock()),
-        patch("farna.core.eval_engine.evidence_layer.append_evidence", append_mock),
+        patch("farna.core.check_engine.evidence_layer.append_evidence", append_mock),
     ):
         await nr._ground_human_gate_evidence(
             {"action": "not-a-recognised-gate-action"},

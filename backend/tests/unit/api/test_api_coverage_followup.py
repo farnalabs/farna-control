@@ -116,7 +116,7 @@ class TestDashboardCoverage:
         route_client.session.execute = AsyncMock(side_effect=exc)  # type: ignore[attr-defined]
         assert route_client.get(path).status_code == expected
 
-    async def test_eval_stats_nonempty_rows(self) -> None:
+    async def test_check_stats_nonempty_rows(self) -> None:
         session = AsyncMock()
         rows = [MagicMock(owner_team_id=_ORG_ID, pipeline_id=_USER_ID, total=2, passed=1)]
         session.execute = AsyncMock(
@@ -125,9 +125,9 @@ class TestDashboardCoverage:
                 MagicMock(all=MagicMock(return_value=rows)),
             ]
         )
-        result, per_team = await dashboard_route._load_eval_stats(session, _ORG_ID)
+        result, per_team = await dashboard_route._load_check_stats(session, _ORG_ID)
         assert result is not None
-        assert per_team[str(_ORG_ID)]["total_evals"] == 2
+        assert per_team[str(_ORG_ID)]["total_checks"] == 2
 
 
 class TestOnboardingCoverage:

@@ -93,7 +93,7 @@ class TestStatementBuilders:
         assert "guardrail_summary_json ->> 'bound'" in sql
         assert "guardrail_summary_json ->> 'violated'" in sql
         assert "guardrail_summary_json IS NOT NULL" in sql, "runs without a guardrail summary must be excluded"
-        for code in expand_code_variants("eval.blocked"):
+        for code in expand_code_variants("check.blocked"):
             assert f"'{code}'" in sql, f"blocked variant {code} missing from IN clause"
         for label in (
             "bound",

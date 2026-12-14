@@ -104,7 +104,7 @@ _CODE_DISPATCH_WAIT_TIMEOUT = "dispatch.wait_timeout"
 # route is a pipeline-graph configuration fault: deterministic (a retry
 # re-hits the same wall) and operator-actionable.
 _CODE_ROUTER_NO_MATCH = "router.no_match"
-_CODE_EVAL_BLOCKED = "eval.blocked"
+_CODE_CHECK_BLOCKED = "check.blocked"
 _CODE_CONTRACT_SCHEMA = "contract.schema"
 _CODE_SANDBOX_RATE_LIMITED = "sandbox.rate_limited"
 _CODE_SANDBOX_QUEUE_TIMEOUT = "sandbox.queue_timeout"
@@ -967,26 +967,26 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         alert_severity=None,
         guidance=("Approval was bound to a revision the run has since left; re-trigger to obtain a fresh gate against the current revision."),
     ),
-    # --- eval codes ------------------------------------------------------
-    _CODE_EVAL_BLOCKED: ErrorCodeSpec(
-        error_class="eval",
+    # --- check codes ------------------------------------------------------
+    _CODE_CHECK_BLOCKED: ErrorCodeSpec(
+        error_class="check",
         retryable=False,
         alert_severity="warning",
-        guidance="Work done, but evals blocked or failed.",
+        guidance="Work done, but checks blocked or failed.",
     ),
-    "eval.failed": ErrorCodeSpec(
-        error_class="eval",
+    "check.failed": ErrorCodeSpec(
+        error_class="check",
         retryable=False,
         alert_severity="warning",
-        guidance="Eval suite failed.",
+        guidance="Check suite failed.",
     ),
     # --- judge codes (ADR 066 D6) -----------------------------------------
     # A judge that produced NO verdict. These are the failed instrument, not a
     # failed check (ADR 066 D18): every quality aggregate excludes
     # ``outcome='error'`` rows from both its denominator and its failure count
-    # through the shared ``non_guardrail_eval_results_clause`` (dashboard,
-    # admin eval dashboard, variant batches, quality report and the compliance
-    # evidence index), as do the suite-run pass rate and the feedback eval-gap
+    # through the shared ``non_guardrail_check_results_clause`` (dashboard,
+    # admin check dashboard, variant batches, quality report and the compliance
+    # evidence index), as do the suite-run pass rate and the feedback check-gap
     # view. The rows stay persisted with a coded reason and a NULL score so the
     # instrument failure remains auditable (a policy gate still fails closed).
     # They are registered here so the first canonicalising consumer renders a
@@ -1194,15 +1194,17 @@ LEGACY_ALIASES: dict[str, str] = {
     "ProviderUnavailableError": "provider.unavailable",
     "AuthenticationError": "provider.authentication",
     "APIConnectionError": "provider.connection",
-    # Eval. Chunk 5c (FAR-1105) retired the suite-aggregate blocking machinery,
-    # so ``eval_suite_blocked`` is no longer WRITTEN — but runs that completed
-    # before the retirement still carry the raw spelling in ``runs.error_code``,
-    # and this read-/write-time alias is what canonicalizes them. Removing it
-    # would silently reclassify those historical rows as ``harness.unknown``
-    # (and drop them from the ``eval.blocked`` analytics slice), so it is kept
-    # deliberately alongside sibling backward-compat aliases.
-    "eval_blocked": _CODE_EVAL_BLOCKED,
-    "eval_suite_blocked": _CODE_EVAL_BLOCKED,
+    # Check. Chunk 5c (FAR-1105) retired the suite-aggregate blocking machinery,
+    # so the raw spellings are no longer WRITTEN (the entity is now "check") - but
+    # runs that completed before the retirement still carry the ORIGINAL raw
+    # spelling in ``runs.error_code``, and this read-/write-time alias is what
+    # canonicalizes them. Removing them would silently reclassify those
+    # historical rows as ``harness.unknown`` (and drop them from the
+    # ``check.blocked`` analytics slice), so they are kept deliberately.
+    # check-rename: legacy-alias - historical runs.error_code values, never
+    # rewritten (append-only); do NOT rename these two keys.
+    "eval_blocked": _CODE_CHECK_BLOCKED,
+    "eval_suite_blocked": _CODE_CHECK_BLOCKED,
     # Config.
     "configuration_error": "config.error",
     # FAR-1115: agent node with no model backend configured.

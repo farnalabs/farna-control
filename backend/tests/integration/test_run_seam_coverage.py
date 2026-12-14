@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from farna.db.crud.run import create_run
 from farna.db.rls import set_rls_org
-from tests.integration.conftest import EvalFixture, insert_eval
+from tests.integration.conftest import CheckFixture, insert_check
 
 pytestmark = pytest.mark.integration
 
@@ -69,15 +69,15 @@ async def _seed_guardrail(
         "field": "body",
         "pattern": r"SECRET_[A-Z0-9]{8}",
     }
-    await insert_eval(
+    await insert_check(
         conn,
-        EvalFixture(
+        CheckFixture(
             id=guardrail_id,
             organisation_id=org_id,
             pipeline_id=pipeline_id,
             node_id=node_id,
             name="no-secrets",
-            eval_type="guardrail",
+            check_type="guardrail",
             account_id=account_id if account_id is not None else org_id,
             config=config,
         ),
@@ -242,10 +242,10 @@ class TestSeamCoverageInputGuardrailBlock:
         assert coverage is not None
         assert all(statement["state"] == "not_applicable" for statement in coverage)
         assert all(statement["reason"] for statement in coverage)
-        # The blocked run should be terminal eval_failed
+        # The blocked run should be terminal check_failed
         status, error_code = await _read_run_status(db_engine, run_id)
-        assert status == "eval_failed"
-        assert error_code == "eval_blocked"
+        assert status == "check_failed"
+        assert error_code == "check_blocked"
 
 
 class TestSeamCoverageOutputGuardrailOnly:

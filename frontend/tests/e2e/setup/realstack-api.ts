@@ -929,7 +929,7 @@ interface EvalListResponse {
 
 /** List eval definitions scoped to one pipeline. */
 export async function listEvals(apiBase: string, token: string, pipelineId: string): Promise<EvalListResponse> {
-  const res = await apiFetch<EvalListResponse>(apiBase, token, 'GET', `/api/v1/evals?pipeline_id=${pipelineId}`)
+  const res = await apiFetch<EvalListResponse>(apiBase, token, 'GET', `/api/v1/checks?pipeline_id=${pipelineId}`)
   if (res.status !== 200) {
     throw new Error(`[realstack] eval list failed: ${res.status} ${res.text.slice(0, 300)}`)
   }
@@ -939,7 +939,7 @@ export async function listEvals(apiBase: string, token: string, pipelineId: stri
 /** Best-effort eval definition deletion (404-tolerant). Never throws. */
 export async function deleteEvalBestEffort(apiBase: string, token: string, evalId: string): Promise<void> {
   try {
-    const res = await apiFetch(apiBase, token, 'DELETE', `/api/v1/evals/${evalId}`)
+    const res = await apiFetch(apiBase, token, 'DELETE', `/api/v1/checks/${evalId}`)
     if (res.status !== 200 && res.status !== 204 && res.status !== 404) {
       console.warn(`[realstack] cleanup: eval ${evalId} delete returned ${res.status}`)
     }

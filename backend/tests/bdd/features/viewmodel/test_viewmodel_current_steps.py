@@ -106,7 +106,7 @@ def _make_feature(name: str, description: str) -> MagicMock:
 
 def _feature_name_for(flag: str) -> str:
     descriptions = {
-        "eval_system": "Built-in eval runner for LLM output quality gates",
+        "check_system": "Built-in check runner for LLM output quality gates",
     }
     return descriptions.get(flag, flag)
 
@@ -120,7 +120,7 @@ def _get_viewmodel(client: Any, ctx: dict[str, Any], params: dict[str, str] | No
     runs = ctx.get("runs", [])
     org_side_effect: Exception | None = ctx.get("org_exc")
 
-    feature_flags = ctx.get("feature_flags") or ["eval_system"]
+    feature_flags = ctx.get("feature_flags") or ["check_system"]
     plan_flags = [_make_feature(name, _feature_name_for(name)) for name in feature_flags]
 
     mock_session = ctx.get("_session")
@@ -328,7 +328,7 @@ def _then_feature_flags(request) -> None:
     body = request.node._resp.json()
     flags = body["feature_flags"]
     names = [f["name"] for f in flags]
-    assert "eval_system" in names, f"Expected eval_system flag, got {names}"
+    assert "check_system" in names, f"Expected check_system flag, got {names}"
     for flag in flags:
         assert flag["active"] is True
         assert "tier" in flag

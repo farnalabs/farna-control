@@ -69,7 +69,7 @@ def _add_evidence(
     key: str,
     *,
     created_at: datetime,
-    subject_type: str = "eval",
+    subject_type: str = "check",
     subject_id: str = "subject-1",
     value: Any = None,
 ) -> Evidence:
@@ -80,7 +80,7 @@ def _add_evidence(
         subject_id=subject_id,
         value=value,
         observed_at=created_at,
-        producer_type="eval",
+        producer_type="check",
         created_at=created_at,
     )
     session.add(row)
@@ -232,7 +232,7 @@ async def test_purge_leaves_other_orgs_rows_untouched(db_session: AsyncSession, 
             {"id": str(foreign_org), "name": "foreign", "slug": f"foreign-{foreign_org.hex[:12]}"},
         )
         await conn.execute(
-            text("INSERT INTO evidence (id, organisation_id, key, subject_type, subject_id, producer_type, created_at) VALUES (:id, :oid, :k, 'eval', 's', 'eval', :created)"),
+            text("INSERT INTO evidence (id, organisation_id, key, subject_type, subject_id, producer_type, created_at) VALUES (:id, :oid, :k, 'check', 's', 'check', :created)"),
             {"id": str(uuid.uuid4()), "oid": str(foreign_org), "k": "theirs.old", "created": _utc_days_ago(200)},
         )
     _add_evidence(db_session, org, "mine.old", created_at=_utc_days_ago(200))
@@ -356,10 +356,10 @@ async def test_concurrent_insert_with_old_created_at_survives_sweep(
         "id": uuid.uuid4(),
         "organisation_id": org,
         "key": "race.key",
-        "subject_type": "eval",
+        "subject_type": "check",
         "subject_id": "race-subject",
         "value": None,
-        "producer_type": "eval",
+        "producer_type": "check",
         "observed_at": _utc_days_ago(100),
         "created_at": _utc_days_ago(100),
     }

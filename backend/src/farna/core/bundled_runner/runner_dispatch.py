@@ -2266,7 +2266,7 @@ async def _maybe_start_loop_bridge(
     try:
         from functools import partial
 
-        from farna.core.eval_engine import EvalEngine
+        from farna.core.check_engine import CheckEngine
         from farna.core.guardrails.loop_intercept import (
             LoopInterceptCallbackServer,
             bridge_client_source,
@@ -2282,7 +2282,7 @@ async def _maybe_start_loop_bridge(
         if not bridge_defs:
             return None
         bridge_server = LoopInterceptCallbackServer(
-            engine=EvalEngine(),
+            engine=CheckEngine(),
             definitions=bridge_defs,
             config=loop_intercept,
             audit_sink=partial(

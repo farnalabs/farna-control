@@ -91,10 +91,10 @@ _MIGRATION_OWNED_CHECKS: dict[str, frozenset[str]] = {
             "ck_error_notification_rule_window",
         }
     ),
-    # FAR-1962: the legacy eval_definitions table is DROPPED by migration 0324,
+    # FAR-1962: the legacy check_definitions table is DROPPED by migration 0324,
     # so its migration-owned CHECK no longer exists to be listed.
-    "eval_results": frozenset({"ck_eval_results_run_xor_suite"}),
-    "eval_suites": frozenset({"ck_eval_suites_minimum_delta"}),
+    "check_results": frozenset({"ck_check_results_run_xor_suite"}),
+    "check_suites": frozenset({"ck_check_suites_minimum_delta"}),
     "journeys": frozenset({"ck_journey_run_count"}),
     # library_primitives: the two 0165 CHECK names (download_count /
     # review_count) were REMOVED from this map when migration 0310 dropped
@@ -117,15 +117,15 @@ _MIGRATION_OWNED_CHECKS: dict[str, frozenset[str]] = {
     # permanent (documented repo divergence)
     "runs": frozenset({"ck_run_claim_count", "ck_run_node_attempt_count", "ck_runs_cancel_reason"}),
     "spend_anomalies": frozenset({"ck_spend_anomalies_percent_above"}),
-    "suite_runs": frozenset(
+    "check_suite_runs": frozenset(
         {
-            "ck_eval_suite_run_excluded_cases",
-            "ck_eval_suite_run_failed_cases",
-            "ck_eval_suite_run_failed_le_total",
-            "ck_eval_suite_run_passed_cases",
-            "ck_eval_suite_run_passed_le_total",
-            "ck_eval_suite_run_total_cases",
-            "ck_eval_suite_runs_claimed_cost",
+            "ck_check_suite_run_excluded_cases",
+            "ck_check_suite_run_failed_cases",
+            "ck_check_suite_run_failed_le_total",
+            "ck_check_suite_run_passed_cases",
+            "ck_check_suite_run_passed_le_total",
+            "ck_check_suite_run_total_cases",
+            "ck_check_suite_runs_claimed_cost",
         }
     ),
     "teams": frozenset({"ck_teams_daily_spend_limit"}),
@@ -191,11 +191,11 @@ _NO_ORM_MODEL_TABLES: frozenset[str] = frozenset(
         # permanent (documented repo divergence)
         "org_mint_budget_usage",
         # FAR-1100 chunk 3 (migration 0254): migration-owned audit table for
-        # PolicyGate binding-validation rejections during the Eval backfill.
+        # PolicyGate binding-validation rejections during the Check backfill.
         # Written by the migration only, never mapped by the ORM.
         # permanent (documented repo divergence)
-        "eval_backfill_violations",
-        # FAR-1962 (chunk 13 slice 3+4): the legacy eval_definitions table was
+        "check_backfill_violations",
+        # FAR-1962 (chunk 13 slice 3+4): the legacy check_definitions table was
         # DROPPED by migration 0324 — it is no longer a DB-vs-ORM divergence
         # (neither side has it), so the entry was removed with the table.
         # FAR-2233 (saved views removed): the SavedView model, CRUD and API were
@@ -537,7 +537,7 @@ class TestParityIgnoreListClassify:
 
     def test_listed_entries_are_ignored(self) -> None:
         # CHECK that exists only in migrations (0165).
-        assert _is_benign_migration_managed(("remove_constraint", self._check("suite_runs", "ck_eval_suite_run_total_cases")))
+        assert _is_benign_migration_managed(("remove_constraint", self._check("check_suite_runs", "ck_check_suite_run_total_cases")))
         # Audit-chain FK + column (0108).
         assert _is_benign_migration_managed(("remove_fk", self._fk("agents", "created_by")))
         assert _is_benign_migration_managed(("remove_column", None, "agents", Column("created_by", UUID())))

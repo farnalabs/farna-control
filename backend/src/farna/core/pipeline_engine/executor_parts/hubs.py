@@ -431,7 +431,7 @@ class HubsMixin:
                     guardrail_block=run.error_detail or "",
                     connector_hub=hub,
                     executed_nodes=executed_nodes,
-                    blocking_eval_name="",
+                    blocking_check_name="",
                 )
         except asyncio.CancelledError:
             raise
@@ -451,7 +451,7 @@ class HubsMixin:
     ) -> None:
         """Publish the hard-stop verdict to the pipeline's configured connector (FAR-2888).
 
-        A blocking eval / guardrail ends the graph, so a downstream "publish the
+        A blocking check / guardrail ends the graph, so a downstream "publish the
         failure" node never runs. A pipeline can opt in through its
         ``run_context_defaults.terminal_verdict`` (frozen on the run's snapshot);
         the engine then publishes the verdict itself from the ONE shared
@@ -556,7 +556,7 @@ class HubsMixin:
         """Public seam over :meth:`_publish_terminal_verdict` (FAR-2950).
 
         A run terminalised at the ingestion edge (a block-action guardrail
-        creates it ``eval_failed`` / ``eval_blocked``) is never dispatched, so
+        creates it ``check_failed`` / ``check_blocked``) is never dispatched, so
         it never reaches the executor's terminal tail and the pipeline's
         configured ``run_context_defaults.terminal_verdict`` publisher would
         never fire. ``dispatch_run`` calls this after the run row and its

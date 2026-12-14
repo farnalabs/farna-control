@@ -1191,7 +1191,7 @@ def _guardrail_row(node_id, name, *, cap=None):
     row.pipeline_id = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
     row.node_id = node_id
     row.name = name
-    row.eval_type = "guardrail"
+    row.check_type = "guardrail"
     row.config_json = {"action": "observe", "max_guardrails_per_node": cap} if cap is not None else {"action": "observe"}
     row.failure_behaviour = "warn"
     row.pass_threshold = None
@@ -1250,7 +1250,7 @@ def _redact_correction_row(node_id, name, *, action="redact", has_correction=Tru
     row.pipeline_id = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
     row.node_id = node_id
     row.name = name
-    row.eval_type = "guardrail"
+    row.check_type = "guardrail"
     config = {"action": action}
     if has_correction:
         config["correction"] = {"id": "corr-1", "model_backend_id": "mb-1"}

@@ -201,7 +201,7 @@ def test_report_entry_point_prints_a_real_historical_case(capsys: pytest.Capture
     assert "not supported" in captured.out
     assert "step through:" in captured.out
     assert "0.3.329" in captured.out
-    assert "0375_eval_collection_pins" in captured.out
+    assert "0375_check_collection_pins" in captured.out
 
 
 def test_report_supported_case_has_no_steps() -> None:

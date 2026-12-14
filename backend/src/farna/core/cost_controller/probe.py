@@ -366,7 +366,7 @@ async def _probe_org(session_factory: Callable[[], Any], org_id: uuid.UUID) -> N
             try:
                 outcome = _evaluate_run(run)
             except Exception:
-                _log.warning("cost_probe.run_eval_failed", extra={"run_id": str(getattr(run, "id", "?"))})
+                _log.warning("cost_probe.run_check_failed", extra={"run_id": str(getattr(run, "id", "?"))})
                 continue
             if outcome == "clamped":
                 clamped_skips += 1

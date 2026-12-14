@@ -204,7 +204,7 @@ regression that silently weakens the suite:
   run adds no coverage while the parametrize advertises one more distinct case
   than it exercises. A reader (and a mutation-testing run) believes N distinct
   inputs are covered when only N-1 are. The lens compares each case by value
-  (after ``ast.literal_eval``), so ``1`` and ``True`` are deliberately treated
+  (after ``ast.literal_check``), so ``1`` and ``True`` are deliberately treated
   as distinct and only byte-identical values are flagged — an unambiguous
   duplicate
 - ``@pytest.mark.parametrize`` with a *large* literal case list (``>= 8``
@@ -1269,8 +1269,8 @@ def _fold_literal_comparison(node: ast.Compare) -> str | None:
     if folder is None:
         return None
     try:
-        left = ast.literal_eval(node.left)
-        right = ast.literal_eval(node.comparators[0])
+        left = ast.literal_check(node.left)
+        right = ast.literal_check(node.comparators[0])
     except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
         return None
     if isinstance(left, complex) or isinstance(right, complex):
@@ -4867,7 +4867,7 @@ def _duplicate_parametrize_case_violations(tree: ast.AST) -> list[tuple[int, str
     literal whose elements are all statically evaluable; if any element is not
     (a call, a variable, a ``pytest.param(...)`` wrapper), the whole list is
     skipped because equality with a runtime value cannot be decided
-    statically. Cases are compared by value after ``ast.literal_eval`` and
+    statically. Cases are compared by value after ``ast.literal_check`` and
     ``repr``, so only byte-identical values (``1`` vs ``True`` are distinct)
     are flagged.
     """
@@ -4876,7 +4876,7 @@ def _duplicate_parametrize_case_violations(tree: ast.AST) -> list[tuple[int, str
         keys: list[str] = []
         for element in elts:
             try:
-                keys.append(repr(ast.literal_eval(element)))
+                keys.append(repr(ast.literal_check(element)))
             except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
                 keys = []
                 break
@@ -13387,7 +13387,7 @@ def test_self_asserting_bdd_step_lens_flags_fabricated_responses():
     positive_sources = [
         ("@when('I request the list')\ndef request_list(request):\n    resp = MagicMock()\n    resp.status_code = 200\n    resp.json = lambda: {'items': []}\n    request.node._resp = resp\n"),
         ("@when('I view pipelines')\ndef view_pipelines(request):\n    allowed = check_membership()\n    resp = MagicMock()\n    resp.status_code = 200 if allowed else 404\n    request.node._resp = resp\n"),
-        ("@when('I POST /api/evals')\ndef trigger_eval(request):\n    request.node._resp = {'status': 'pending'}\n    request.node._resp_status = 202\n"),
+        ("@when('I POST /api/checks')\ndef trigger_check(request):\n    request.node._resp = {'status': 'pending'}\n    request.node._resp_status = 202\n"),
         ("@when('I browse the library')\ndef browse(ctx, request):\n    body = {'items': [], 'total': 0}\n    request.node._resp_body = body\n    ctx['response'] = body\n"),
         ("@given('an admin client exists')\ndef admin_client(request):\n    request.node._resp = build_fabricated_response(403)\n"),
         ("@when('I request the connector')\ndef request_connector(request):\n    request.node.response = {'status': 'ok'}\n"),

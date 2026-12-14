@@ -36,10 +36,10 @@ from farna.db.crud.run import _is_unique_violation, create_run
 from farna.db.models.account import Account
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.models.base import Base
+from farna.db.models.check import Check
+from farna.db.models.check_result import CheckResult
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.error_notification_rule import DeletedDefault, ErrorNotificationRule
-from farna.db.models.eval import Eval
-from farna.db.models.eval_result import EvalResult
 from farna.db.models.journey import Journey
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
@@ -233,8 +233,8 @@ async def sqlite_engine() -> AsyncEngine:
             Run.__table__,
             PipelineSnapshot.__table__,
             Journey.__table__,
-            Eval.__table__,
-            EvalResult.__table__,
+            Check.__table__,
+            CheckResult.__table__,
             AuditEvent.__table__,
             AuditChainHead.__table__,
             EnvironmentProfile.__table__,

@@ -468,7 +468,7 @@ async def test_polling_trigger_inactive(
 
 
 @pytest.mark.integration
-async def test_polling_trigger_condition_eval_failure(
+async def test_polling_trigger_condition_check_failure(
     db_url: str,
     polling_trigger: dict[str, Any],
     settings_mock: MagicMock,
@@ -498,4 +498,4 @@ async def test_polling_trigger_condition_eval_failure(
         )
 
     assert result["status"] == "error"
-    assert result["reason"] == "condition_eval_failed"
+    assert result["reason"] == "condition_check_failed"

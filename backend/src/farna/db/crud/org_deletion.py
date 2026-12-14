@@ -91,7 +91,7 @@ async def _count_non_terminal_runs(session: AsyncSession, org_id: uuid.UUID) -> 
     """Count runs for the org that are NOT in a terminal state.
 
     Terminal statuses are the single source of truth ``TERMINAL_STATUSES``
-    (complete/failed/cancelled/eval_failed). A non-terminal run is still
+    (complete/failed/cancelled/check_failed). A non-terminal run is still
     live — the org cannot be hard-deleted out from under it.
     """
     result = await session.execute(select(func.count()).select_from(Run).where(Run.organisation_id == org_id, Run.status.not_in(TERMINAL_STATUSES)))
@@ -333,7 +333,7 @@ async def confirm_org_deletion(
     deleted_runs = await batch_delete_old_terminal_runs(session, max_age_days=RUN_RETENTION_DAYS, batch_size=500)
 
     # FAR-1102: purge governance decision records BEFORE the org hard-delete.
-    # The RESTRICT FK chain (pipelines -> evals -> policy_gates ->
+    # The RESTRICT FK chain (pipelines -> checks -> policy_gates ->
     # policy_gate_decisions) means hard-deleting the org with decision rows
     # present raises IntegrityError → raw 500.  Child-first purge of the
     # decision rows prevents this.  This is the same shared helper used by

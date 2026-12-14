@@ -116,10 +116,10 @@ _KNOWN_SANDBOX_TEMPLATES = frozenset({"opencode", "modulo-opencode"})
 # ``farna.core.retry_budget`` module — imported at the top of this file; a
 # second copy here would make a raised bound read every stored policy as
 # malformed and silently disable every ceiling).
-# "eval_failed" re-dispatches a guardrail-blocked run (final_status
-# "eval_failed" / error_code "eval.blocked"); the FAR-228 idempotency gate
+# "check_failed" re-dispatches a guardrail-blocked run (final_status
+# "check_failed" / error_code "check.blocked"); the FAR-228 idempotency gate
 # (guard A) makes that re-dispatch safe for delivery nodes.
-_RETRY_POLICY_EVENTS = frozenset({"stall", "timeout", "failure", "eval_failed"})
+_RETRY_POLICY_EVENTS = frozenset({"stall", "timeout", "failure", "check_failed"})
 
 # Run-level ``backoff_schedule`` bounds (FAR-525). Hosted in retry_compensation
 # (DB-free, the schedule constants' home) so the write-site validator and the
@@ -1828,7 +1828,7 @@ class GraphValidator:
         """Validate a live graph definition or an immutable snapshot.
 
         *guardrail_definitions*, when provided, is the pipeline's
-        ``eval_type='guardrail'`` ``Eval`` rows (the live storage since the
+        ``check_type='guardrail'`` ``Check`` rows (the live storage since the
         0254 cutover) — used for the
         per-node guardrail cap check (FAR-223 item 7). *pipeline_name*, when
         provided, lets the ``{{ model }}`` check consult the live model-class
@@ -2203,16 +2203,16 @@ class GraphValidator:
         result: ValidationResult,
     ) -> None:
         """Validate JMESPath condition expressions on conditional edges
-        and eval-reference conditions on HITL gates.
+        and check-reference conditions on HITL gates.
 
         Each conditional edge must have a non-empty ``condition_expression``
         that compiles as valid JMESPath.
 
-        Each HITL gate with an ``eval_condition`` must have valid fields.
+        Each HITL gate with an ``check_condition`` must have valid fields.
         """
         for edge in edges:
             self._check_jmespath_conditional(edge, result)
-            self._check_hitl_eval_condition(edge, result)
+            self._check_hitl_check_condition(edge, result)
 
     @staticmethod
     def _check_jmespath_conditional(
@@ -2243,50 +2243,57 @@ class GraphValidator:
             )
 
     @staticmethod
-    def _check_hitl_eval_condition(
+    def _check_hitl_check_condition(
         edge: dict[str, Any],
         result: ValidationResult,
     ) -> None:
-        """Validate eval_condition on a HITL gate config, if present."""
+        """Validate check_condition on a HITL gate config, if present."""
         hitl_config = edge.get("hitl_review_config")
         if not isinstance(hitl_config, dict):
             return
-        eval_cond = hitl_config.get("eval_condition")
-        if not isinstance(eval_cond, dict):
+        # check-rename (Eval->Check): read-both for pre-rename edge JSON (14-day
+        # window). New key wins; fall back to legacy ``eval_condition``.
+        check_cond = hitl_config.get("check_condition")
+        if not isinstance(check_cond, dict):
+            check_cond = hitl_config.get("eval_condition")
+        if not isinstance(check_cond, dict):
             return
         source = edge.get("source")
         if source is None:
             source = edge.get("source_node_id")
         src = _string_or_default(source)
-        eval_name: str | None = eval_cond.get("eval_name")
-        if not eval_name or not eval_name.strip():
+        # check-rename: legacy inner ``eval_name`` fallback (14-day window).
+        check_name: str | None = check_cond.get("check_name")
+        if check_name is None:
+            check_name = check_cond.get("eval_name")
+        if not check_name or not check_name.strip():
             result.error(
-                "HITL_EVAL_CONDITION_MISSING_NAME",
-                f"Edge from '{src}': eval_condition requires a non-empty eval_name",
+                "HITL_CHECK_CONDITION_MISSING_NAME",
+                f"Edge from '{src}': check_condition requires a non-empty check_name",
                 node_id=src,
             )
             return
-        threshold = eval_cond.get("threshold")
+        threshold = check_cond.get("threshold")
         if not _is_valid_number(threshold):
             result.error(
-                "HITL_EVAL_CONDITION_INVALID_THRESHOLD",
-                f"Edge from '{src}': eval_condition.threshold must be a number",
+                "HITL_CHECK_CONDITION_INVALID_THRESHOLD",
+                f"Edge from '{src}': check_condition.threshold must be a number",
                 node_id=src,
             )
             return
         if not (0.0 <= threshold <= 1.0):
             result.error(
-                "HITL_EVAL_CONDITION_THRESHOLD_RANGE",
-                f"Edge from '{src}': eval_condition.threshold must be between 0.0 and 1.0 (got {threshold})",
+                "HITL_CHECK_CONDITION_THRESHOLD_RANGE",
+                f"Edge from '{src}': check_condition.threshold must be between 0.0 and 1.0 (got {threshold})",
                 node_id=src,
             )
             return
         valid_ops = {"lt", "gt", "lte", "gte", "eq", "neq"}
-        operator: str | None = eval_cond.get("operator")
+        operator: str | None = check_cond.get("operator")
         if operator not in valid_ops:
             result.error(
-                "HITL_EVAL_CONDITION_INVALID_OPERATOR",
-                f"Edge from '{src}': eval_condition.operator must be one of {valid_ops} (got {operator!r})",
+                "HITL_CHECK_CONDITION_INVALID_OPERATOR",
+                f"Edge from '{src}': check_condition.operator must be one of {valid_ops} (got {operator!r})",
                 node_id=src,
             )
 
@@ -3425,7 +3432,7 @@ class GraphValidator:
 
         Checks:
         1. max_validation_retries must be 0-5.
-        2. Each eval definition must have a valid type.
+        2. Each check definition must have a valid type.
         3. Regex patterns must compile.
         4. JSON Schema configs must have 'schema' or valid 'schema_ref'.
         5. failure_behaviour must be valid.
@@ -3441,55 +3448,57 @@ class GraphValidator:
         valid_types = {"regex", "json_schema", "model_judge", "human_set"}
         valid_behaviours = {"retry", "block", "warn"}
 
-        eval_definitions: list[dict[str, Any]] = output_validation.get("eval_definitions", [])
-        if not isinstance(eval_definitions, list):
+        # check-rename (Eval->Check): read-both for pre-rename graph/snapshot JSON
+        # (14-day window). New key wins; fall back to the legacy ``eval_definitions``.
+        check_definitions: list[dict[str, Any]] = output_validation.get("check_definitions", output_validation.get("eval_definitions", []))
+        if not isinstance(check_definitions, list):
             return
-        for i, eval_def in enumerate(eval_definitions):
-            eval_id = eval_def.get("id", f"#{i}")
-            eval_name = eval_def.get("name", eval_id)
+        for i, check_def in enumerate(check_definitions):
+            check_id = check_def.get("id", f"#{i}")
+            check_name = check_def.get("name", check_id)
 
-            eval_type = eval_def.get("type")
-            if eval_type not in valid_types:
+            check_type = check_def.get("type")
+            if check_type not in valid_types:
                 result.error(
                     "COMPOSITE_VALIDATION_INVALID_TYPE",
-                    f"Node '{node_id}', eval '{eval_name}': type must be one of {valid_types} (got {eval_type!r})",
+                    f"Node '{node_id}', check '{check_name}': type must be one of {valid_types} (got {check_type!r})",
                     node_id=node_id,
                 )
 
-            behaviour = eval_def.get("failure_behaviour", "retry")
+            behaviour = check_def.get("failure_behaviour", "retry")
             if behaviour not in valid_behaviours:
                 result.error(
                     "COMPOSITE_VALIDATION_INVALID_BEHAVIOUR",
-                    f"Node '{node_id}', eval '{eval_name}': failure_behaviour must be one of {valid_behaviours} (got {behaviour!r})",
+                    f"Node '{node_id}', check '{check_name}': failure_behaviour must be one of {valid_behaviours} (got {behaviour!r})",
                     node_id=node_id,
                 )
 
-            config: dict[str, Any] = eval_def.get("config", {})
+            config: dict[str, Any] = check_def.get("config", {})
 
-            if eval_type == "regex":
-                self._check_regex_eval(node_id, eval_name, config, result)
+            if check_type == "regex":
+                self._check_regex_check(node_id, check_name, config, result)
 
-            elif eval_type == "json_schema":
-                self._check_json_schema_eval(node_id, eval_name, config, result)
+            elif check_type == "json_schema":
+                self._check_json_schema_check(node_id, check_name, config, result)
 
-    def _check_regex_eval(
+    def _check_regex_check(
         self,
         node_id: str,
-        eval_name: str,
+        check_name: str,
         config: dict[str, Any],
         result: ValidationResult,
     ) -> None:
         if not config.get("field"):
             result.error(
                 "COMPOSITE_VALIDATION_REGEX_NO_FIELD",
-                f"Node '{node_id}', eval '{eval_name}': regex eval missing 'field' in config",
+                f"Node '{node_id}', check '{check_name}': regex check missing 'field' in config",
                 node_id=node_id,
             )
         pattern = config.get("pattern")
         if pattern is None or (isinstance(pattern, str) and not pattern):
             result.error(
                 "COMPOSITE_VALIDATION_REGEX_NO_PATTERN",
-                f"Node '{node_id}', eval '{eval_name}': regex eval missing 'pattern' in config",
+                f"Node '{node_id}', check '{check_name}': regex check missing 'pattern' in config",
                 node_id=node_id,
             )
         elif isinstance(pattern, str):
@@ -3498,27 +3507,27 @@ class GraphValidator:
             except re.error as exc:
                 result.error(
                     "COMPOSITE_VALIDATION_REGEX_INVALID",
-                    f"Node '{node_id}', eval '{eval_name}': regex pattern '{pattern}' failed to compile: {exc}",
+                    f"Node '{node_id}', check '{check_name}': regex pattern '{pattern}' failed to compile: {exc}",
                     node_id=node_id,
                 )
         else:
             result.error(
                 "COMPOSITE_VALIDATION_REGEX_INVALID_TYPE",
-                f"Node '{node_id}', eval '{eval_name}': regex pattern must be a string, got {type(pattern).__name__}",
+                f"Node '{node_id}', check '{check_name}': regex pattern must be a string, got {type(pattern).__name__}",
                 node_id=node_id,
             )
 
-    def _check_json_schema_eval(
+    def _check_json_schema_check(
         self,
         node_id: str,
-        eval_name: str,
+        check_name: str,
         config: dict[str, Any],
         result: ValidationResult,
     ) -> None:
         if not config.get("schema") and not config.get("schema_ref"):
             result.error(
                 "COMPOSITE_VALIDATION_SCHEMA_MISSING",
-                f"Node '{node_id}', eval '{eval_name}': json_schema eval requires 'schema' or 'schema_ref' in config",
+                f"Node '{node_id}', check '{check_name}': json_schema check requires 'schema' or 'schema_ref' in config",
                 node_id=node_id,
             )
 
@@ -3841,7 +3850,7 @@ class GraphValidator:
     def check_retry_policy(policy: Any, result: ValidationResult) -> None:
         """Validate a pipeline's ``retry_policy``, emitting an ERROR when malformed.
 
-        Valid shape: ``{"on": ["stall"|"timeout"|"failure"|"eval_failed"],
+        Valid shape: ``{"on": ["stall"|"timeout"|"failure"|"check_failed"],
         "max_retries": 0-<the shared bound>}`` (``on`` may be absent or
         explicitly ``null``).
         ``None``/``{}`` (no policy) passes. A malformed policy would silently
@@ -3865,7 +3874,7 @@ class GraphValidator:
         if not isinstance(policy, dict):
             result.error(
                 "RETRY_POLICY_MALFORMED",
-                f"retry_policy must be an object like {{'on': ['stall','timeout','failure','eval_failed'], 'max_retries': 0-{RETRY_POLICY_MAX_RETRIES}}}",
+                f"retry_policy must be an object like {{'on': ['stall','timeout','failure','check_failed'], 'max_retries': 0-{RETRY_POLICY_MAX_RETRIES}}}",
             )
             return
         events = policy.get("on")
@@ -3877,14 +3886,14 @@ class GraphValidator:
         elif not isinstance(events, list) or any(not isinstance(e, str) for e in events):
             result.error(
                 "RETRY_POLICY_MALFORMED",
-                "retry_policy 'on' must be a list of strings from ['stall','timeout','failure','eval_failed']",
+                "retry_policy 'on' must be a list of strings from ['stall','timeout','failure','check_failed']",
             )
         else:
             unknown = set(events) - _RETRY_POLICY_EVENTS
             if unknown:
                 result.error(
                     "RETRY_POLICY_MALFORMED",
-                    f"retry_policy 'on' contains unknown values {sorted(unknown)}; allowed values are ['stall','timeout','failure','eval_failed']",
+                    f"retry_policy 'on' contains unknown values {sorted(unknown)}; allowed values are ['stall','timeout','failure','check_failed']",
                 )
         max_retries = policy.get("max_retries", 0)
         if not _is_valid_retry_budget(max_retries):

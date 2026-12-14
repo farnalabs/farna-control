@@ -74,7 +74,7 @@ from farna.api.middleware.sensitive_mask import merge_masked_graph_nodes  # noqa
 # FAR-2328: the MCP approve path resumes the pipeline inline, exactly as the
 # REST approve route does. Reuse that route's executor builder (notifier-wired)
 # and its capacity-deferred response body rather than duplicating either — the
-# established sibling-route-module import pattern (`evals`, `triggers` above).
+# established sibling-route-module import pattern (`checks`, `triggers` above).
 # ``farna.api.routes.hitl`` imports nothing from ``mcp_server``, so there is
 # no circular-import risk.
 from farna.api.routes.hitl import (
@@ -261,9 +261,9 @@ _MSG_DB_MIGRATION_REQUIRED_HEADS = "Database migration required. Run alembic upg
 _MSG_TRIGGER_NOT_FOUND = "Trigger not found"
 _MSG_USER_NOT_TEAM_MEMBER = "You are not a member of the team that owns this pipeline"
 _MSG_UUID_PARSE_FAILED = "UUID parse failed"
-_MSG_EVAL_DEF_CREATE_FAILED = "create_eval_definition failed"
-_MSG_EVAL_DEF_UPDATE_FAILED = "update_eval_definition failed"
-_MSG_EVAL_DEF_DELETE_FAILED = "delete_eval_definition failed"
+_MSG_CHECK_DEF_CREATE_FAILED = "create_check_definition failed"
+_MSG_CHECK_DEF_UPDATE_FAILED = "update_check_definition failed"
+_MSG_CHECK_DEF_DELETE_FAILED = "delete_check_definition failed"
 _MSG_DB_OPERATION_FAILED = "Database operation failed. Please try again."
 _MSG_DISCOVER_SYSTEM_MAP_FAILED = "discover_system_map failed"
 _SYSTEM_MAP_DISCOVERY_SCOPE = "mcp.discover_system_map"
@@ -2598,19 +2598,19 @@ def _serialize_edges(edges: list[Any]) -> list[dict[str, Any]]:
     ]
 
 
-def _serialize_run_evals(evals: list[Any]) -> list[dict[str, Any]]:
-    """Serialize run eval rows to the MCP response shape."""
+def _serialize_run_checks(checks: list[Any]) -> list[dict[str, Any]]:
+    """Serialize run check rows to the MCP response shape."""
     return [
         {
             "id": str(e.id),
-            "eval_id": str(e.eval_id),
+            "check_id": str(e.check_id),
             "node_id": str(e.node_id) if e.node_id else None,
             "passed": e.passed,
             "score": e.score,
             "detail": e.detail,
             "evaluated_at": e.evaluated_at.isoformat() if e.evaluated_at else None,
         }
-        for e in evals
+        for e in checks
     ]
 
 
@@ -2750,7 +2750,7 @@ async def _require_plan_entitlement(org_id: uuid.UUID, settings: Any, entitlemen
     }
 
 
-_EVAL_NAME_MAX_LENGTH = 255
+_CHECK_NAME_MAX_LENGTH = 255
 
 
 _TEAM_SCOPE_ERROR = object()
@@ -3767,8 +3767,8 @@ def build_mcp_asgi_app() -> Starlette:
 from farna.api.mcp_tools import admin as _mcp_tools_admin  # noqa: E402,F401
 from farna.api.mcp_tools import agents as _mcp_tools_agents  # noqa: E402,F401
 from farna.api.mcp_tools import analytics as _mcp_tools_analytics  # noqa: E402,F401
+from farna.api.mcp_tools import checks as _mcp_tools_checks  # noqa: E402,F401
 from farna.api.mcp_tools import connectors as _mcp_tools_connectors  # noqa: E402,F401
-from farna.api.mcp_tools import evals as _mcp_tools_evals  # noqa: E402,F401
 from farna.api.mcp_tools import hitl as _mcp_tools_hitl  # noqa: E402,F401
 from farna.api.mcp_tools import library as _mcp_tools_library  # noqa: E402,F401
 from farna.api.mcp_tools import parameters as _mcp_tools_parameters  # noqa: E402,F401
@@ -3826,19 +3826,19 @@ _EXTRACTED_REEXPORTS: dict[str, str] = {
     "_query_analytics_impl": "analytics",
     "query_analytics": "analytics",
     "query_analytics_concurrency": "analytics",
-    "_assert_create_eval_definition_params": "evals",
-    "_assert_eval_definition_write_scope": "evals",
-    "_assert_eval_type": "evals",
-    "_assert_pass_threshold": "evals",
-    "_assert_update_eval_definition_params": "evals",
-    "_collect_eval_definition_updates": "evals",
-    "_parse_eval_ref_ids": "evals",
-    "create_eval_definition": "evals",
-    "delete_eval_definition": "evals",
-    "get_eval_suite": "evals",
-    "list_eval_definitions": "evals",
-    "list_eval_suites": "evals",
-    "update_eval_definition": "evals",
+    "_assert_create_check_definition_params": "checks",
+    "_assert_check_definition_write_scope": "checks",
+    "_assert_check_type": "checks",
+    "_assert_pass_threshold": "checks",
+    "_assert_update_check_definition_params": "checks",
+    "_collect_check_definition_updates": "checks",
+    "_parse_check_ref_ids": "checks",
+    "create_check_definition": "checks",
+    "delete_check_definition": "checks",
+    "get_check_suite": "checks",
+    "list_check_definitions": "checks",
+    "list_check_suites": "checks",
+    "update_check_definition": "checks",
     "_dispatch_hitl_action": "hitl",
     "_dispatch_hitl_approve": "hitl",
     "_dispatch_hitl_deliver_manual": "hitl",
@@ -3983,7 +3983,7 @@ _EXTRACTED_REEXPORTS: dict[str, str] = {
     "_cancel_run_impl": "runs",
     "_create_manual_run": "runs",
     "_format_run_line": "runs",
-    "_get_run_evals_impl": "runs",
+    "_get_run_checks_impl": "runs",
     "_get_run_output_impl": "runs",
     "_get_run_status_impl": "runs",
     "_list_runs_impl": "runs",
@@ -3994,7 +3994,7 @@ _EXTRACTED_REEXPORTS: dict[str, str] = {
     "_trigger_pipeline_impl": "runs",
     "_trigger_pipeline_validate_id": "runs",
     "cancel_run": "runs",
-    "get_run_evals": "runs",
+    "get_run_checks": "runs",
     "get_run_output": "runs",
     "get_run_status": "runs",
     "list_runs": "runs",

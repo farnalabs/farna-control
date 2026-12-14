@@ -119,7 +119,7 @@ class TestRefresh:
 
     def test_community_tier_flags_active(self) -> None:
         registry = FeatureFlagRegistry(current_tier="community")
-        flag = registry.get_flag("eval_system")
+        flag = registry.get_flag("check_system")
         assert flag is not None
         assert flag.currently_active is True
 
@@ -131,7 +131,7 @@ class TestRefresh:
 
     def test_team_tier_keeps_community_active(self) -> None:
         registry = FeatureFlagRegistry(current_tier="team", has_license_key=True)
-        flag = registry.get_flag("eval_system")
+        flag = registry.get_flag("check_system")
         assert flag is not None
         assert flag.currently_active is True
 
@@ -190,9 +190,9 @@ class TestOverrides:
         FeatureFlagRegistry._overrides.clear()
         r1 = FeatureFlagRegistry()
         r2 = FeatureFlagRegistry()
-        r1.set_override("eval_system", True)
+        r1.set_override("check_system", True)
         # r2 sees the same override
-        assert r2.get_override("eval_system") is True
+        assert r2.get_override("check_system") is True
 
 
 class TestFromDb:
@@ -278,7 +278,7 @@ class TestKnownFlags:
     def test_core_product_flags_are_registered(self) -> None:
         registry = FeatureFlagRegistry()
         names = {flag.name for flag in registry.list_flags()}
-        assert {"eval_system", "sso", "team_rbac"} <= names
+        assert {"check_system", "sso", "team_rbac"} <= names
 
 
 class TestDbCatalogTeamTierFlags:

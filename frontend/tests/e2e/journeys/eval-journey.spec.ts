@@ -49,8 +49,8 @@ test.describe('Real-stack journeys: eval definition lifecycle', { tag: '@regress
       // BEFORE minting the pipeline: GET /evals is gated by the plan
       // permission, so a tier that lacks evals would otherwise leave a
       // pipeline behind that only the finally-cleanup deletes.
-      const precheck = await apiFetch(apiBase, token, 'GET', '/api/v1/evals')
-      test.skip(precheck.status !== 200, `eval surface unavailable on this target (GET /api/v1/evals -> ${precheck.status})`)
+      const precheck = await apiFetch(apiBase, token, 'GET', '/api/v1/checks')
+      test.skip(precheck.status !== 200, `eval surface unavailable on this target (GET /api/v1/checks -> ${precheck.status})`)
 
       const pipeline = await createPipeline(apiBase, token, pipelineName)
       pipelineId = pipeline.id

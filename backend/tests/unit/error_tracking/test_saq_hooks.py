@@ -146,7 +146,7 @@ class TestAfterProcess:
         # 'unknown' exclusion (an unknown run is never transitioned here).
         assert "status <> 'unknown'" in str(stmt)
         assert "'complete'" in str(stmt)
-        assert "'eval_failed'" in str(stmt)
+        assert "'check_failed'" in str(stmt)
         assert "'stalled'" in str(stmt)
         assert params == {"rid": RUN_ID, "oid": ORG_ID, "detail": "boom"}
         # rowcount == 1 → the compensating analytics fact is recorded.

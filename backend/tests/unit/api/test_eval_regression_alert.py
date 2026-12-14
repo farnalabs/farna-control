@@ -1,16 +1,16 @@
-"""FAR-379 eval regression alerting — API config endpoint + Alerting layer.
+"""FAR-379 check regression alerting — API config endpoint + Alerting layer.
 
 Covers, without Docker (mocked AsyncSession + transient ORM objects):
 
-* ``PUT /api/v1/evals/suites/{suite_id}/alerting`` — the config surface
+* ``PUT /api/v1/checks/suites/{suite_id}/alerting`` — the config surface
   (authz, admin-only, org-scoped 404, validation, and the persisted response);
-* ``maybe_alert_eval_regression`` — the Alerting-layer decision function
+* ``maybe_alert_check_regression`` — the Alerting-layer decision function
   (requires-baseline, not-regressed, partial-run, idempotency, minimum-delta,
   cooldown rate-limit, subscriber guard);
-* the **transport isolation** guarantee: the eval notifier topic namespace
+* the **transport isolation** guarantee: the check notifier topic namespace
   shares ZERO subscribers with production error forwarders, asserted both at the
   event-family level (the two sets are disjoint) and at the runtime guard level
-  (``assert_eval_notification_isolated`` rejects any forwarder leak).
+  (``assert_check_notification_isolated`` rejects any forwarder leak).
 """
 
 import uuid
@@ -26,15 +26,15 @@ from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
-from farna.core.eval_engine.suite_run import (
+from farna.core.check_engine.suite_run import (
+    _CHECK_EVENT_TYPES,
     _ERROR_FORWARDER_EVENT_TYPES,
-    _EVAL_EVENT_TYPES,
-    SuiteRunError,
-    assert_eval_notification_isolated,
-    maybe_alert_eval_regression,
+    CheckSuiteRunError,
+    assert_check_notification_isolated,
+    maybe_alert_check_regression,
 )
-from farna.db.models.eval_suite import EvalSuite
-from farna.db.models.eval_suite_run import SuiteRun
+from farna.db.models.check_suite import CheckSuite
+from farna.db.models.check_suite_run import CheckSuiteRun
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session, configure_rls_preamble, make_empty_execute_result
 
@@ -119,7 +119,7 @@ class _AdminClient:
 
 
 class TestUpdateSuiteAlertingEndpoint:
-    URL = "/api/v1/evals/suites/{}/alerting"
+    URL = "/api/v1/checks/suites/{}/alerting"
 
     def test_update_returns_200(self) -> None:
         suite = _make_suite()
@@ -221,7 +221,7 @@ class TestUpdateSuiteAlertingEndpoint:
             result.scalar_one_or_none.return_value = None
             result.scalar.return_value = None
             result.all.return_value = []
-            if "eval_suites" in str(stmt):
+            if "check_suites" in str(stmt):
                 result.first.return_value = (None, "org")
             return result
 
@@ -278,8 +278,8 @@ def _run(
     notified_at: datetime | None = None,
     state: str = "completed",
     comparison: dict[str, Any] | None = None,
-) -> SuiteRun:
-    run = SuiteRun(
+) -> CheckSuiteRun:
+    run = CheckSuiteRun(
         organisation_id=org,
         suite_id=uuid.uuid4(),
         dataset_id=uuid.uuid4(),
@@ -302,8 +302,8 @@ def _suite(
     baseline_window: int | None = None,
     minimum_delta: float | None = None,
     cooldown: int | None = None,
-) -> EvalSuite:
-    suite = EvalSuite(
+) -> CheckSuite:
+    suite = CheckSuite(
         organisation_id=org,
         name="suite",
         legacy_suite_id=None,
@@ -330,7 +330,7 @@ def _session(exec_value: Any = None, subscribers: list[Any] | None = None) -> As
 async def test_alert_requires_baseline() -> None:
     run = _run(_ORG_ID)
     notifier = AsyncMock()
-    outcome = await maybe_alert_eval_regression(_session(), run, _suite(_ORG_ID), None, notifier)
+    outcome = await maybe_alert_check_regression(_session(), run, _suite(_ORG_ID), None, notifier)
     assert outcome == "skipped_no_baseline"
     notifier.dispatch_event.assert_not_awaited()
 
@@ -339,7 +339,7 @@ async def test_alert_skips_not_regressed() -> None:
     run = _run(_ORG_ID, regressed=False)
     baseline = _run(_ORG_ID)
     notifier = AsyncMock()
-    outcome = await maybe_alert_eval_regression(_session(), run, _suite(_ORG_ID), baseline, notifier)
+    outcome = await maybe_alert_check_regression(_session(), run, _suite(_ORG_ID), baseline, notifier)
     assert outcome == "skipped_not_regressed"
     notifier.dispatch_event.assert_not_awaited()
 
@@ -348,7 +348,7 @@ async def test_alert_never_pages_partial_run() -> None:
     run = _run(_ORG_ID, state="partial")
     baseline = _run(_ORG_ID)
     notifier = AsyncMock()
-    out = await maybe_alert_eval_regression(_session(), run, _suite(_ORG_ID), baseline, notifier)
+    out = await maybe_alert_check_regression(_session(), run, _suite(_ORG_ID), baseline, notifier)
     assert out == "skipped_partial_run"
     notifier.dispatch_event.assert_not_awaited()
 
@@ -357,7 +357,7 @@ async def test_alert_idempotent_on_suite_run_id() -> None:
     run = _run(_ORG_ID, notified_at=datetime.now(UTC))
     baseline = _run(_ORG_ID)
     notifier = AsyncMock()
-    out = await maybe_alert_eval_regression(_session(), run, _suite(_ORG_ID), baseline, notifier)
+    out = await maybe_alert_check_regression(_session(), run, _suite(_ORG_ID), baseline, notifier)
     assert out == "skipped_already_notified"
     notifier.dispatch_event.assert_not_awaited()
 
@@ -368,7 +368,7 @@ async def test_alert_below_minimum_delta_is_skipped() -> None:
     baseline = _run(_ORG_ID)
     suite = _suite(_ORG_ID, minimum_delta=0.7)
     notifier = AsyncMock()
-    out = await maybe_alert_eval_regression(_session(), run, suite, baseline, notifier)
+    out = await maybe_alert_check_regression(_session(), run, suite, baseline, notifier)
     assert out == "skipped_below_minimum_delta"
     notifier.dispatch_event.assert_not_awaited()
 
@@ -379,18 +379,18 @@ async def test_alert_rate_limited_within_cooldown() -> None:
     suite = _suite(_ORG_ID, cooldown=60)
     recent = datetime.now(UTC) - timedelta(minutes=30)
     notifier = AsyncMock()
-    out = await maybe_alert_eval_regression(_session(exec_value=recent), run, suite, baseline, notifier)
+    out = await maybe_alert_check_regression(_session(exec_value=recent), run, suite, baseline, notifier)
     assert out == "skipped_rate_limited"
     notifier.dispatch_event.assert_not_awaited()
 
 
-async def test_alert_no_eval_subscribers_fails_loudly() -> None:
+async def test_alert_no_check_subscribers_fails_loudly() -> None:
     run = _run(_ORG_ID, comparison=_COMPARISON)
     baseline = _run(_ORG_ID)
     suite = _suite(_ORG_ID)
     notifier = AsyncMock()
-    with pytest.raises(SuiteRunError, match="no eval-scoped subscribers"):
-        await maybe_alert_eval_regression(_session(), run, suite, baseline, notifier)
+    with pytest.raises(CheckSuiteRunError, match="no check-scoped subscribers"):
+        await maybe_alert_check_regression(_session(), run, suite, baseline, notifier)
     notifier.dispatch_event.assert_not_awaited()
 
 
@@ -398,9 +398,9 @@ async def test_alert_dispatches_and_stamps_notified_at() -> None:
     run = _run(_ORG_ID, comparison=_COMPARISON)
     baseline = _run(_ORG_ID)
     suite = _suite(_ORG_ID)
-    session = _session(subscribers=[_Endpoint(["eval_regression"])])
+    session = _session(subscribers=[_Endpoint(["check_regression"])])
     notifier = AsyncMock()
-    out = await maybe_alert_eval_regression(session, run, suite, baseline, notifier)
+    out = await maybe_alert_check_regression(session, run, suite, baseline, notifier)
     assert out == "dispatched"
     notifier.dispatch_event.assert_awaited_once()
     assert run.notified_at is not None
@@ -419,30 +419,30 @@ async def test_alert_no_cooldown_skips_last_alert_query() -> None:
     run = _run(_ORG_ID, comparison=_COMPARISON)
     baseline = _run(_ORG_ID)
     suite = _suite(_ORG_ID)
-    session = _session(subscribers=[_Endpoint(["eval_regression"])])
+    session = _session(subscribers=[_Endpoint(["check_regression"])])
     session.execute = AsyncMock()
     notifier = AsyncMock()
-    out = await maybe_alert_eval_regression(session, run, suite, baseline, notifier)
+    out = await maybe_alert_check_regression(session, run, suite, baseline, notifier)
     assert out == "dispatched"
     session.execute.assert_not_awaited()
     session.scalars.assert_awaited_once()  # subscriber load only
 
 
-# ── Transport isolation: eval topic vs error-forwarder topic ────────────────
+# ── Transport isolation: check topic vs error-forwarder topic ────────────────
 
 
-def test_eval_event_family_disjoint_from_error_forwarders() -> None:
-    """The eval notifier topic namespace shares ZERO subscribers with the
+def test_check_event_family_disjoint_from_error_forwarders() -> None:
+    """The check notifier topic namespace shares ZERO subscribers with the
     production error-forwarder event family — the two sets are disjoint."""
-    assert not (_EVAL_EVENT_TYPES & _ERROR_FORWARDER_EVENT_TYPES)
-    assert _EVAL_EVENT_TYPES  # the eval namespace is non-empty
+    assert not (_CHECK_EVENT_TYPES & _ERROR_FORWARDER_EVENT_TYPES)
+    assert _CHECK_EVENT_TYPES  # the check namespace is non-empty
 
 
 def test_error_forwarder_leak_rejected_at_runtime_guard() -> None:
     """A subscriber bound to an error-forwarder event is rejected by the guard."""
     for forwarder_event in sorted(_ERROR_FORWARDER_EVENT_TYPES):
-        with pytest.raises(SuiteRunError, match="leaks to error-forwarder"):
-            assert_eval_notification_isolated(["eval_regression", forwarder_event])
-    # A pure eval subscriber (no forwarder overlap) is accepted.
-    assert_eval_notification_isolated(["eval_regression"])
-    assert_eval_notification_isolated(["eval_blocked"])
+        with pytest.raises(CheckSuiteRunError, match="leaks to error-forwarder"):
+            assert_check_notification_isolated(["check_regression", forwarder_event])
+    # A pure check subscriber (no forwarder overlap) is accepted.
+    assert_check_notification_isolated(["check_regression"])
+    assert_check_notification_isolated(["check_blocked"])

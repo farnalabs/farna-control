@@ -557,7 +557,7 @@ class Run(OrgScoped):
     # responses; a healthy overridden run must not carry a control-flow marker
     # on the wire). SINGLE WRITER: only ``recovery.guardrail_override``'s flip
     # sets it, and only for a node-started (``first_node_dispatched``)
-    # eval-blocked run — in the same atomic optimistic UPDATE that flips the
+    # check-blocked run — in the same atomic optimistic UPDATE that flips the
     # status. SINGLE CLEARER: the resume claim
     # (``pipeline_execution._RESUME_CLAIM_UPDATE_SQL`` / ``..._WITH_TOKEN``)
     # clears it in the same statement that stamps
@@ -674,7 +674,7 @@ class Run(OrgScoped):
     run_classification: Mapped[dict[str, Any] | None] = mapped_column(JSONB_COL)
     # FAR-213 blocked-partial summary (migration 0111) — structured
     # run-termination compensation record written when a run terminalizes
-    # ``eval_failed``/``eval_blocked`` from a guardrail block: executed nodes
+    # ``check_failed``/``check_blocked`` from a guardrail block: executed nodes
     # (in order), per-node publish status (published/compensated/
     # not-compensated), output references (never duplicated raw payloads), and
     # per-attempt compensation outcomes. JSONB in the 0111 migration;

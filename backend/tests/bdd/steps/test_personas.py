@@ -1499,7 +1499,7 @@ def elena_dashboard_shows_quality_dip(ctx):
     runs = []
     for i in range(5):
         run = make_mock_run(status="complete")
-        run.eval_scores = [
+        run.check_scores = [
             {"case_id": str(uuid.uuid4()), "score": 0.45 + i * 0.1},
             {"case_id": str(uuid.uuid4()), "score": 0.50 + i * 0.1},
         ]
@@ -1514,19 +1514,19 @@ def elena_click_affected_pipeline(ctx):
         {
             "run_id": str(r.id),
             "status": r.status,
-            "eval_scores": r.eval_scores,
-            "aggregate_score": (sum(s["score"] for s in r.eval_scores) / len(r.eval_scores) if r.eval_scores else 0),
+            "check_scores": r.check_scores,
+            "aggregate_score": (sum(s["score"] for s in r.check_scores) / len(r.check_scores) if r.check_scores else 0),
         }
         for r in runs
     ]
 
 
-@then("I see a list of recent runs with eval scores")
+@then("I see a list of recent runs with check scores")
 def elena_see_recent_runs_with_scores(ctx):
     visible = ctx.get("visible_runs", [])
     assert len(visible) > 0, "No runs visible"
     for run_view in visible:
-        assert "eval_scores" in run_view, "Run view missing eval_scores"
+        assert "check_scores" in run_view, "Run view missing check_scores"
         assert "aggregate_score" in run_view, "Run view missing aggregate_score"
 
 
@@ -1544,26 +1544,26 @@ def elena_click_specific_run(ctx):
             {
                 "node_id": "node-ingest",
                 "status": "completed",
-                "eval_result": {"score": 0.85, "passed": True},
+                "check_result": {"score": 0.85, "passed": True},
                 "agent_output": {"summary": "Ingested 3 documents"},
             },
             {
                 "node_id": "node-analyse",
                 "status": "completed",
-                "eval_result": {"score": 0.45, "passed": False},
+                "check_result": {"score": 0.45, "passed": False},
                 "agent_output": {"summary": "Analysis produced low-confidence results"},
             },
             {
                 "node_id": "node-format",
                 "status": "completed",
-                "eval_result": {"score": 0.88, "passed": True},
+                "check_result": {"score": 0.88, "passed": True},
                 "agent_output": {"summary": "Formatted output ready for review"},
             },
         ],
     }
 
 
-@then("I see per-node status and eval results")
+@then("I see per-node status and check results")
 def elena_see_per_node_status(ctx):
     detail = ctx.get("run_detail", {})
     nodes = detail.get("nodes", [])
@@ -1571,7 +1571,7 @@ def elena_see_per_node_status(ctx):
     for n in nodes:
         assert "node_id" in n, "Node missing node_id"
         assert "status" in n, "Node missing status"
-        assert "eval_result" in n, "Node missing eval_result"
+        assert "check_result" in n, "Node missing check_result"
 
 
 @then("I see the agent outputs for each node")
@@ -2513,28 +2513,28 @@ def existing_runs_snapshot_unaffected(request):
         assert existing_run.status != "affected"
 
 
-# Duncan: goal-solo-eval-gate
+# Duncan: goal-solo-check-gate
 # ===========================================================================
 
 
-@given(parsers.parse('pipeline "{name}" has an eval suite with pass_threshold {threshold:f}'))
-def pipeline_has_eval_suite(name: str, threshold: float, ctx):
+@given(parsers.parse('pipeline "{name}" has an check suite with pass_threshold {threshold:f}'))
+def pipeline_has_check_suite(name: str, threshold: float, ctx):
     ctx["pipeline_name"] = name
-    ctx["eval_pass_threshold"] = threshold
-    ctx["eval_results"] = {}
+    ctx["check_pass_threshold"] = threshold
+    ctx["check_results"] = {}
 
 
 @given(parsers.parse("a completed run scored {score:f}"))
 def completed_run_scored(score: float, ctx):
-    ctx["eval_score"] = score
+    ctx["check_score"] = score
 
 
-@when("the eval engine finishes")
-def eval_engine_finishes(ctx, request):
-    threshold = ctx.get("eval_pass_threshold", 0.0)
-    score = ctx.get("eval_score", 0.0)
+@when("the check engine finishes")
+def check_engine_finishes(ctx, request):
+    threshold = ctx.get("check_pass_threshold", 0.0)
+    score = ctx.get("check_score", 0.0)
     passed = score >= threshold
-    ctx["eval_passed"] = passed
+    ctx["check_passed"] = passed
     ctx["run_status"] = "complete" if passed else "failed"
     ctx["deploy_proceeded"] = passed
 

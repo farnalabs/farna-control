@@ -1391,14 +1391,14 @@ _ATTEMPT_WORKER_LOST_CODES: frozenset[str] = frozenset(
 
 #: Error codes / statuses that identify a GUARD CAP: a configured guard or
 #: ceiling ended the attempt (runaway protection, spend ceiling, retry-budget
-#: ceiling, or a guardrail eval block).
+#: ceiling, or a guardrail check block).
 _ATTEMPT_GUARD_CAP_CODES: frozenset[str] = frozenset(
     {
         "runaway",
         "node.runaway",
         "cost_ceiling_exceeded",
         "harness.retry_budget_exhausted",
-        "eval_blocked",
+        "check_blocked",
     }
 )
 
@@ -1411,7 +1411,7 @@ _ATTEMPT_GUARD_CAP_CODES: frozenset[str] = frozenset(
 _ATTEMPT_DELIBERATE_END_STATUSES: frozenset[str] = frozenset({"rejected", "router_no_match", "cancelled"})
 
 #: Terminal statuses whose ending is a configured cap rather than an error.
-_ATTEMPT_CAP_STATUSES: frozenset[str] = frozenset({"budget_exceeded", "cost_ceiling_exceeded", "eval_failed"})
+_ATTEMPT_CAP_STATUSES: frozenset[str] = frozenset({"budget_exceeded", "cost_ceiling_exceeded", "check_failed"})
 
 
 def attempt_terminal_reason(status: str | None, error_code: str | None) -> str | None:

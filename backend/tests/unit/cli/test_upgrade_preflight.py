@@ -49,7 +49,7 @@ def test_adjacent_upgrade_is_supported(tmp_path: Path) -> None:
     assert result.exit_code == 0
     assert "Verdict:           SUPPORTED" in result.output
     assert f"release {_release_for_revision(_CLEAN_REVISION)}" in result.output
-    assert "0375_eval_collection_pins" in result.output
+    assert "0375_check_collection_pins" in result.output
     assert "non-additive" in result.output
 
 

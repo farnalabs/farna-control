@@ -160,7 +160,7 @@ class AnalyticsStatus(StrEnum):
     COMPLETE = "complete"
     FAILED = "failed"
     CANCELLED = "cancelled"
-    EVAL_FAILED = "eval_failed"
+    CHECK_FAILED = "check_failed"
     STALLED = "stalled"
     BUDGET_EXCEEDED = "budget_exceeded"
     ROUTER_NO_MATCH = "router_no_match"

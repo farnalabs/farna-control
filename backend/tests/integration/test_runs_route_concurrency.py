@@ -133,7 +133,7 @@ async def _cleanup(db_engine: AsyncEngine, pipeline_id: uuid.UUID) -> None:
     """Remove the burst's rows (the DB is ephemeral, but keep it tidy).
 
     Runs reference the pipeline and its snapshots; dependent rows (node outputs,
-    evidence, eval results, ...) cascade or null-out, so deleting the runs first
+    evidence, check results, ...) cascade or null-out, so deleting the runs first
     is sufficient before the snapshot/pipeline parents go.
     """
     async with db_engine.connect() as conn, conn.begin():

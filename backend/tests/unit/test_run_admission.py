@@ -53,7 +53,7 @@ from farna.db.crud.run import (
     read_ci_failure_coalesce_key,
 )
 from farna.db.models.base import Base
-from farna.db.models.eval import Eval
+from farna.db.models.check import Check
 from farna.db.models.journey import Journey
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
@@ -595,7 +595,7 @@ class TestCiFailureInflightSuppression:
                 PipelineSnapshot.__table__,
                 Journey.__table__,
                 VariantGroup.__table__,
-                Eval.__table__,
+                Check.__table__,
                 SystemConfig.__table__,
             ]
             await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=tables))
