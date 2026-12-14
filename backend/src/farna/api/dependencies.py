@@ -57,12 +57,12 @@ from farna.auth.permissions import (
 from farna.auth.team_rbac import ORG_ROLE_HIERARCHY
 from farna.core.feature_flags import (
     HARD_DISABLED_FLAGS,
-    NON_ORG_OVERRIDABLE_FLAGS,
     TIER_RANK,
     FlagResolution,
     PlanContext,
     feature_overrides_from_settings,
     resolve_flag_layers,
+    resolve_flag_state,
     system_override_for,
 )
 from farna.db.models.organisation import SYSTEM_ORG_ID, Organisation
@@ -966,31 +966,38 @@ def require_feature_anonymous(
 
 
 def _plan_only_flag_resolution(feature_name: str, ctx: PlanContext) -> FlagResolution:
-    """Compose the INSTANCE layer for a plan-only gate — as a one-way kill switch.
+    """Compose the INSTANCE layer for a plan-only gate.
 
     ``require_feature`` is deliberately the tier/licence gate: the plan context
-    is the authority on whether the feature is available (it applies the
-    entitlements, the ``DEFAULT_OFF_FLAGS`` / ``HARD_DISABLED_FLAGS`` rules and,
-    for a real registry, the system override), and there is no organisation
-    position — an organisation that needs one uses :func:`require_org_feature`,
-    which passes ``org_override=None`` here.
+    is the authority on whether the feature is AVAILABLE (it applies the
+    entitlements and the ``DEFAULT_OFF_FLAGS`` / ``HARD_DISABLED_FLAGS`` rules,
+    so a real registry reports a hard-disabled flag off), and there is no
+    organisation position — an organisation that needs one uses
+    :func:`require_org_feature`, which passes an ``org_override`` here.
 
-    So the instance layer enters through the shared resolver
-    (:func:`resolve_flag_layers`) as a VETO only: a live system kill switch
-    (``system_override is False``) closes the gate even for a plan context that
-    does not fold the override itself, which is the FAR-3322 divergence —
-    ``LicenseKeyTier.feature_enabled`` ORs the licence feature list over the
-    registry state, so a licence naming a system-killed flag used to open the
-    gate. A system force-ON is deliberately NOT passed in: the plan layer is
-    authoritative for availability, and letting the override force a flag the
-    plan reports off would re-enable a ``HARD_DISABLED_FLAGS`` member for Alpha
-    (the plan contexts all report those off).
+    On top of that availability answer the live SYSTEM layer is composed through
+    the shared resolver (:func:`resolve_flag_layers`), exactly as
+    ``resolve_flag_state`` / ``FeatureFlagRegistry.resolve_flag`` do: a kill
+    switch (``system_override is False``) closes the gate even for a plan
+    context that does not fold the override itself, and a force-ON
+    (``system_override is True``) opens it even for a plan context that reports
+    the flag off. Passing only the kill switch here was a confirmed disagreement
+    with those readers — 402 from this gate where they resolved active from the
+    instance layer.
+
+    One case keeps the Alpha invariant the engine also enforces: a force-ON
+    cannot re-enable a ``HARD_DISABLED_FLAGS`` member the plan reports off,
+    because ``HARD_DISABLED_FLAGS`` wins over every override. The plan context
+    already applies that rule, so it is only re-asserted where a force-ON could
+    otherwise bypass it.
     """
+    instance_active = ctx.feature_enabled(feature_name)
     system_override = system_override_for(feature_name)
     return resolve_flag_layers(
-        instance_active=ctx.feature_enabled(feature_name),
-        system_override=False if system_override is False else None,
+        instance_active=instance_active,
+        system_override=system_override,
         org_override=None,
+        hard_disabled=system_override is True and feature_name in HARD_DISABLED_FLAGS,
     )
 
 
@@ -1011,9 +1018,10 @@ def require_feature(feature_name: str) -> DependsParameter:
     otherwise an admin's org toggle (which ``GET /api/v1/plan`` DOES apply)
     would show the feature in the UI while the API still answers 402.
 
-    The plan state is composed through :func:`_plan_only_flag_resolution` (the
-    shared flag resolver), so a system-level kill switch is honoured even by a
-    plan context that does not fold it into ``feature_enabled`` itself.
+    The plan state is composed with the live system layer through
+    :func:`_plan_only_flag_resolution` (the shared flag resolver), so a system
+    kill switch closes the gate and a system force-ON opens it even for a plan
+    context that does not fold the override into ``feature_enabled`` itself.
     """
 
     def _check(ctx: PlanContext = Depends(get_plan_context)) -> None:
@@ -1181,12 +1189,13 @@ async def _org_feature_resolution(
     """Compose BOTH flag layers for an org-aware gate; ``None`` means deny.
 
     The single decision body of :func:`require_org_feature` and its
-    any-credential variant. Both layers go through the one resolver
-    (:func:`resolve_flag_layers`) exactly as ``FeatureFlagRegistry.resolve_flag``
-    does — the instance layer is a gate (a system kill switch turns the flag off
-    for everyone) and the org ``feature_overrides`` position decides within it
-    — so this gate cannot disagree with the engine or with ``GET /api/v1/plan``
-    when a system override and an organisation override conflict.
+    any-credential variant. The composition is the SHARED reader
+    :func:`farna.core.feature_flags.resolve_flag_state` — the same call the
+    system-admin list, the MCP gate and the plan payload make — so there is one
+    composition, not a second copy of the layer order here: the instance layer
+    is a gate (a system kill switch turns the flag off for everyone) and the org
+    ``feature_overrides`` position decides within it, with
+    ``HARD_DISABLED_FLAGS`` / ``NON_ORG_OVERRIDABLE_FLAGS`` applied identically.
 
     Returns the :class:`FlagResolution` so the provenance is observable; the
     caller denies unless ``active`` is true. A failed override read returns
@@ -1209,13 +1218,7 @@ async def _org_feature_resolution(
             )
             return None
         org_override = feature_overrides_from_settings(getattr(org, "settings_json", None)).get(feature_name)
-    return resolve_flag_layers(
-        instance_active=ctx.feature_enabled(feature_name),
-        system_override=system_override_for(feature_name),
-        org_override=org_override,
-        hard_disabled=feature_name in HARD_DISABLED_FLAGS,
-        org_overridable=feature_name not in NON_ORG_OVERRIDABLE_FLAGS,
-    )
+    return resolve_flag_state(feature_name, ctx.feature_enabled(feature_name), org_override)
 
 
 async def _enforce_org_feature(

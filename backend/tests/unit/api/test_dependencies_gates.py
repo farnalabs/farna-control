@@ -22,6 +22,7 @@ from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 
 from farna.api.dependencies import (
+    _plan_only_flag_resolution,
     require_feature,
     require_feature_any_credential,
     require_permission_any_credential,
@@ -279,12 +280,34 @@ class TestRequireFeature:
         finally:
             FeatureFlagRegistry._overrides.pop("team_rbac", None)
 
-    def test_system_force_on_cannot_open_a_plan_disabled_flag(self) -> None:
-        """The plan layer stays authoritative for the plan-only gate.
+    def test_system_force_on_opens_a_plan_disabled_flag(self) -> None:
+        """A live system force-ON is the instance position, so it OPENS the
+        plan-only gate even when the plan context reports the flag disabled —
+        the same verdict ``resolve_flag_state`` and the engine reach.
 
-        A system force-ON is not a way around the plan, so it cannot re-enable a
-        ``HARD_DISABLED_FLAGS`` member (``assistant``) that every plan context
-        reports off — the one-way guard is the kill switch, not the force-on."""
+        ``web_vitals_analytics`` is a normal Community flag (not default-off and
+        not hard-disabled), so this pins the force-ON path itself: on the
+        previous code, which only passed the kill switch, the raw
+        ``ctx.feature_enabled`` (False) answered 402 here.
+        """
+        from farna.core.feature_flags import FLAG_SOURCE_INSTANCE, FeatureFlagRegistry
+
+        FeatureFlagRegistry._overrides["web_vitals_analytics"] = True
+        try:
+            ctx = MagicMock()
+            ctx.feature_enabled.return_value = False
+            resolution = _plan_only_flag_resolution("web_vitals_analytics", ctx)
+            assert resolution.active is True
+            assert resolution.source == FLAG_SOURCE_INSTANCE
+            dep = require_feature("web_vitals_analytics")
+            assert dep.dependency(ctx=ctx) is None
+        finally:
+            FeatureFlagRegistry._overrides.pop("web_vitals_analytics", None)
+
+    def test_system_force_on_cannot_reenable_a_hard_disabled_flag(self) -> None:
+        """A force-ON cannot re-enable a ``HARD_DISABLED_FLAGS`` member (the
+        Alpha-scope assistant) that the plan reports off — the engine applies the
+        same rule, and ``HARD_DISABLED_FLAGS`` wins over every override."""
         from farna.core.feature_flags import FeatureFlagRegistry
 
         FeatureFlagRegistry._overrides["assistant"] = True
