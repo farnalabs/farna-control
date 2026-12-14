@@ -199,7 +199,12 @@ jobs:
         if: matrix.smoke == 'windows-processcontainer'
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
+          # Native tools write diagnostics to stderr; with 'Stop' a redirected
+          # stderr stream raises a terminating error. Assert explicitly instead.
+          $ErrorActionPreference = 'Continue'
+          if (Get-Variable PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) {
+            $PSNativeCommandUseErrorActionPreference = $false
+          }
           $out = Join-Path (Get-Location) ('out/' + $env:PLATFORM)
           $exe = Join-Path $out 'wxc-exec.exe'
           $work = Join-Path $env:RUNNER_TEMP ('mxc-smoke-' + [guid]::NewGuid().ToString('N'))
@@ -302,11 +307,18 @@ jobs:
             Record 'egress=unverified (the host control could not reach the network, so denial cannot be proven)'
           } else {
             $egressPolicy = Join-Path $work 'egress.json'
+            # `ui.disable` defaults to true (Win32k system calls blocked + atom
+            # isolation), which stops a Win32k-dependent probe such as
+            # powershell.exe at StatusDllInitFailed before it can attempt a
+            # connection. Allow the GUI subsystem for this probe only: it grants
+            # no network capability, so a connection attempt still proves the
+            # egress denial.
             $egress = [ordered]@{
               version = '0.9.0-alpha'
               containment = 'processcontainer'
               process = [ordered]@{ cwd = $ws }
               filesystem = [ordered]@{ readwritePaths = @($ws) }
+              ui = [ordered]@{ disable = $false }
             }
             Write-Utf8 $egressPolicy ($egress | ConvertTo-Json -Depth 6)
             $egressRun = Invoke-Mxc $egressPolicy @('powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $egressScript)
@@ -355,6 +367,10 @@ jobs:
           # end from the recorded outcomes. A runner that cannot run the backend
           # tier reports backend_unavailable with its probe output - never a
           # silent skip.
+          # GitHub's bash template injects -e; turn it back OFF so every probe
+          # is recorded and the verdict is decided at the end, not at the first
+          # non-zero exit.
+          set +e
           set -uo pipefail
           out="out/${PLATFORM}"
           exe="$(pwd)/${out}/${PLATFORM_EXECUTOR}"
