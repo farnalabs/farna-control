@@ -141,7 +141,7 @@ class _SnapshotStatementCounter:
     """Count SQL statements touching ``pipeline_snapshots`` in a window.
 
     ``full_row_only`` keeps only the FULL-ROW snapshot load — the shape
-    ``_create_rerun_run`` issues to re-validate the pinned graph — identified
+    ``create_rerun_run`` (the run-start facade) issues to re-validate the pinned graph — identified
     by ``connector_bindings_json``, a column no narrow projection selects.
     """
 
@@ -309,7 +309,7 @@ async def test_rerun_reuses_the_source_snapshot_already_loaded(
 ) -> None:
     """A rerun response surfaces the version WITHOUT re-fetching the snapshot.
 
-    ``_create_rerun_run`` already loads the source snapshot to re-validate the
+    ``create_rerun_run`` (the run-start facade) already loads the source snapshot to re-validate the
     pinned graph — the response must reuse that object (the attach pattern),
     so exactly ONE FULL-ROW snapshot SELECT happens per rerun request. (The
     run-start path also issues narrow column projections — the dispatch-node
