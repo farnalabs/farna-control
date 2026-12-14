@@ -21,14 +21,17 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.api.middleware.sensitive_mask import (
+    CORRUPTED_MASK_ISSUE_CODE,
     SENSITIVE_VALUE_MASK,
     mask_pipeline_graph_node,
     merge_masked_graph_nodes,
+    resolve_and_reject_mask_sentinels,
 )
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
@@ -240,6 +243,263 @@ def test_merge_leaves_non_dict_entries_untouched() -> None:
     merged = merge_masked_graph_nodes(["oops"], [])  # type: ignore[list-item]
 
     assert merged == ["oops"]
+
+
+# ---------------------------------------------------------------------------
+# FAR-3206: a CORRUPTED credential mask is rejected, never persisted
+#
+# The mask detector is the exact canonical substring, so a mask whose codepoints
+# changed in transit (truncation / altered codepoint / U+FFFD / mojibake) would
+# otherwise be accepted as a GENUINE caller value and, under full-replace
+# semantics, overwrite the stored secret with garbage. The merge now fails
+# closed on that class BEFORE any resolve/replace decision. A bullet-free value
+# is still a legitimate new secret; the canonical sentinel still resolves to the
+# identical stored secret.
+# ---------------------------------------------------------------------------
+
+_BULLET = "\u2022"
+_STORED_SECRET = "ghp_" + "e" * 40
+
+
+def _cp1252_mojibake(run: str) -> str:
+    return run.encode("utf-8").decode("cp1252")
+
+
+def _latin1_mojibake(run: str) -> str:
+    return run.encode("utf-8").decode("latin-1")
+
+
+# One row per corruption class the ticket names (canonical and empty are the
+# NON-corrupted controls, exercised by their own tests below).
+CORRUPTED_MASK_VALUES = [
+    pytest.param(_BULLET * 5, id="five-bullets"),
+    pytest.param(_BULLET * 5 + "\u00b7", id="wrong-codepoint"),
+    pytest.param("\ufffd" * 6, id="u-fffd-run"),
+    pytest.param(_BULLET * 5 + "\ufffd", id="u-fffd-substitution"),
+    pytest.param(_cp1252_mojibake(_BULLET * 6), id="cp1252-mojibake"),
+    pytest.param(_latin1_mojibake(_BULLET * 6), id="latin1-mojibake"),
+]
+
+
+@pytest.mark.parametrize("corrupted", CORRUPTED_MASK_VALUES)
+def test_merge_rejects_a_corrupted_mask_instead_of_persisting_it(corrupted: str) -> None:
+    """Each corrupted rendering is refused 422, never returned as a stored value.
+
+    This is the test that FAILS without the guard: without it the corrupted value
+    would be treated as a new secret and returned in ``merged`` (persisted).
+    """
+    stored = [{"id": "n1", "env_vars": {"GITHUB_TOKEN": _STORED_SECRET}}]
+    incoming = [{"id": "n1", "env_vars": {"GITHUB_TOKEN": corrupted}}]
+
+    with pytest.raises(HTTPException) as excinfo:
+        merge_masked_graph_nodes(incoming, stored)
+
+    assert excinfo.value.status_code == 422
+    assert CORRUPTED_MASK_ISSUE_CODE in excinfo.value.detail
+
+
+@pytest.mark.parametrize("corrupted", CORRUPTED_MASK_VALUES)
+def test_composite_write_entry_rejects_a_corrupted_mask(corrupted: str) -> None:
+    """The composite-template/library write entry refuses the same class too."""
+    incoming = [{"id": "n1", "env_vars": {"GITHUB_TOKEN": corrupted}}]
+    stored = [{"id": "n1", "env_vars": {"GITHUB_TOKEN": _STORED_SECRET}}]
+
+    with pytest.raises(HTTPException) as excinfo:
+        resolve_and_reject_mask_sentinels(incoming, stored)
+
+    assert excinfo.value.status_code == 422
+    assert CORRUPTED_MASK_ISSUE_CODE in excinfo.value.detail
+
+
+def test_canonical_mask_still_resolves_to_the_identical_stored_secret() -> None:
+    """Do not break FAR-3197's identity property: the canonical sentinel resolves."""
+    stored = [{"id": "n1", "env_vars": {"GITHUB_TOKEN": _STORED_SECRET}}]
+    incoming = [{"id": "n1", "env_vars": {"GITHUB_TOKEN": SENSITIVE_VALUE_MASK}}]
+
+    merged = merge_masked_graph_nodes(incoming, stored)
+
+    assert merged[0]["env_vars"]["GITHUB_TOKEN"] == _STORED_SECRET
+
+
+def test_masked_read_to_write_round_trip_is_identity_under_the_guard() -> None:
+    """A masked read re-sent verbatim still resolves to the identical node."""
+    node = {
+        "id": "n1",
+        "env_vars": {"GITHUB_TOKEN": _STORED_SECRET, "APP_URL": "https://example.com"},
+        "context_files": {"/tmp/notes.md": "plain notes"},
+        "composite_parameter_values": {"cfg": {"api_key": "sk_live_" + "f" * 24}},
+    }
+    masked = mask_pipeline_graph_node(node)
+
+    resolved = merge_masked_graph_nodes([masked], [node])
+
+    assert resolved == [node]
+
+
+def test_legitimate_new_secret_without_bullets_still_writes() -> None:
+    """A bullet-free value is a genuine new credential and replaces the stored one."""
+    stored = [{"id": "n1", "env_vars": {"GITHUB_TOKEN": "old-" + "a" * 36}}]
+    incoming = [{"id": "n1", "env_vars": {"GITHUB_TOKEN": _STORED_SECRET}}]
+
+    merged = merge_masked_graph_nodes(incoming, stored)
+
+    assert merged[0]["env_vars"]["GITHUB_TOKEN"] == _STORED_SECRET
+
+
+def test_empty_secret_value_round_trips_and_is_not_a_corrupted_mask() -> None:
+    """The empty string carries no mask glyph: it is a genuine (empty) value."""
+    node = {"id": "n1", "env_vars": {"EMPTY": ""}}
+    masked = mask_pipeline_graph_node(node)
+
+    merged = merge_masked_graph_nodes([masked], [node])
+
+    assert not merged[0]["env_vars"]["EMPTY"]
+
+
+def test_seven_bullet_run_never_persists_the_run_itself() -> None:
+    """A seven-bullet run contains the sentinel: it resolves to the stored secret.
+
+    With no stored counterpart it is dropped. Either way the seven-bullet string
+    is never what gets persisted.
+    """
+    stored = [{"id": "n1", "env_vars": {"GITHUB_TOKEN": _STORED_SECRET}}]
+    incoming = [{"id": "n1", "env_vars": {"GITHUB_TOKEN": _BULLET * 7}}]
+
+    merged = merge_masked_graph_nodes(incoming, stored)
+    assert merged[0]["env_vars"]["GITHUB_TOKEN"] == _STORED_SECRET
+
+    dropped = merge_masked_graph_nodes([{"id": "n1", "env_vars": {"GITHUB_TOKEN": _BULLET * 7}}], [])
+    assert "GITHUB_TOKEN" not in dropped[0]["env_vars"]
+
+
+def test_corrupted_mask_in_a_deep_parameter_field_is_rejected() -> None:
+    incoming = [{"id": "n1", "composite_parameter_values": {"cfg": {"api_key": _BULLET * 5}}}]
+    stored = [{"id": "n1", "composite_parameter_values": {"cfg": {"api_key": _STORED_SECRET}}}]
+
+    with pytest.raises(HTTPException) as excinfo:
+        merge_masked_graph_nodes(incoming, stored)
+
+    assert "composite_parameter_values" in excinfo.value.detail
+
+
+def test_corrupted_mask_in_context_files_is_rejected() -> None:
+    """Proves the detector scans context_files, not only env_vars."""
+    incoming = [{"id": "n1", "context_files": {"/tmp/x": _BULLET * 5}}]
+
+    with pytest.raises(HTTPException) as excinfo:
+        merge_masked_graph_nodes(incoming, [{"id": "n1"}])
+
+    assert "context_files" in excinfo.value.detail
+
+
+@pytest.mark.parametrize(
+    ("field", "key"),
+    [("context_files", "/tmp/notes.md"), ("env_vars", "NOTES")],
+)
+def test_prose_bullet_run_round_trips(field: str, key: str) -> None:
+    """A legitimate bullet run inside prose survives a read -> write round-trip.
+
+    Regression for the over-broad guard: ``mask_pipeline_graph_node`` returns
+    this text verbatim (no secret pattern matches it), so re-saving the masked
+    read must resolve to the identical node, never be rejected 422. Covers both
+    a context file and a non-sensitive value (which are value-scanned, not
+    masked whole), the exact false-positive the FAR-3206 guard introduced.
+    """
+    prose = "Intro\n\u2022\u2022\u2022\nOutro"
+    node = {"id": "n1", field: {key: prose}}
+
+    masked = mask_pipeline_graph_node(node)
+    assert masked[field][key] == prose
+
+    resolved = merge_masked_graph_nodes([masked], [node])
+
+    assert resolved == [node]
+
+
+def test_corrupted_mask_nested_in_a_list_is_rejected() -> None:
+    """Proves the detector walks list elements too, and reports the index."""
+    incoming = [{"id": "n1", "parameter_overrides": {"items": ["ok", _BULLET * 5]}}]
+
+    with pytest.raises(HTTPException) as excinfo:
+        merge_masked_graph_nodes(incoming, [{"id": "n1"}])
+
+    assert "parameter_overrides" in excinfo.value.detail
+    # The corrupted element is at index 1; the rendered path includes it.
+    assert "[1]" in excinfo.value.detail
+
+
+def test_corrupted_mask_on_a_non_secret_field_is_not_rejected() -> None:
+    """The scan is limited to the four credential-bearing fields, not every key."""
+    incoming = [{"id": "n1", "label": _BULLET * 5, "position": {"x": 0, "y": 0}}]
+
+    merged = merge_masked_graph_nodes(incoming, [])
+
+    assert merged[0]["label"] == _BULLET * 5
+
+
+def test_corrupted_bare_field_value_is_rejected_with_a_value_label() -> None:
+    """A non-container field value carrying a corrupted mask is still rejected."""
+    incoming = [{"id": "n1", "composite_parameter_values": _BULLET * 5}]
+
+    with pytest.raises(HTTPException) as excinfo:
+        merge_masked_graph_nodes(incoming, [{"id": "n1"}])
+
+    assert "value" in excinfo.value.detail
+
+
+def test_multiple_corrupted_masks_are_all_named_in_the_error() -> None:
+    incoming = [{"id": "n1", "env_vars": {"ALPHA": _BULLET * 5, "BETA": _BULLET * 5}}]
+    stored = [{"id": "n1", "env_vars": {"ALPHA": "a", "BETA": "b"}}]
+
+    with pytest.raises(HTTPException) as excinfo:
+        merge_masked_graph_nodes(incoming, stored)
+
+    assert "ALPHA" in excinfo.value.detail
+    assert "BETA" in excinfo.value.detail
+
+
+def test_corrupted_mask_error_bounds_the_named_list() -> None:
+    """More than five findings are summarised, not rendered as a wall of text."""
+    incoming = [{"id": "n1", "env_vars": {f"K{i}": _BULLET * 5 for i in range(7)}}]
+    stored = [{"id": "n1", "env_vars": {f"K{i}": "x" for i in range(7)}}]
+
+    with pytest.raises(HTTPException) as excinfo:
+        merge_masked_graph_nodes(incoming, stored)
+
+    # Only the first five names are rendered; the two beyond the cap are not.
+    assert "K0" in excinfo.value.detail
+    assert "K4" in excinfo.value.detail
+    assert "K5" not in excinfo.value.detail
+    assert "K6" not in excinfo.value.detail
+    assert "(+2 more)" in excinfo.value.detail
+
+
+def test_corrupted_mask_error_has_no_more_marker_at_the_limit() -> None:
+    """Exactly the render limit produces no truncation marker."""
+    incoming = [{"id": "n1", "env_vars": {f"K{i}": _BULLET * 5 for i in range(5)}}]
+    stored = [{"id": "n1", "env_vars": {f"K{i}": "x" for i in range(5)}}]
+
+    with pytest.raises(HTTPException) as excinfo:
+        merge_masked_graph_nodes(incoming, stored)
+
+    assert "(+" not in excinfo.value.detail
+
+
+def test_bare_graph_write_drops_fresh_sentinel_while_composite_rejects() -> None:
+    """Pins the real entry-point asymmetry established before this change.
+
+    The bare graph write (``merge_masked_graph_nodes`` only) silently DROPS a
+    fresh canonical sentinel with no stored counterpart; the composite/library
+    write (``resolve_and_reject_mask_sentinels``) refuses the same payload 422.
+    """
+    incoming = [{"id": "n1", "env_vars": {"NEW": SENSITIVE_VALUE_MASK}}]
+
+    merged = merge_masked_graph_nodes(incoming, [])
+    assert "NEW" not in merged[0]["env_vars"]
+
+    with pytest.raises(HTTPException) as excinfo:
+        resolve_and_reject_mask_sentinels(incoming, [])
+    assert excinfo.value.status_code == 422
 
 
 # ---------------------------------------------------------------------------

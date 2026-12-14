@@ -19,11 +19,16 @@ would silently leak secrets on every read surface.
 
 from farna.core.secret_patterns import (
     CONNECTION_STRING_PATTERN,
+    CORRUPTED_MASK_RUN_FLOOR,
+    MASK_BULLET,
+    MASK_MOJIBAKE_SEQUENCES,
+    MASK_REPLACEMENT_CHAR,
     PRIVATE_KEY_PATTERN,
     SECRET_VALUE_PATTERNS,
     SECRET_VALUE_REDACT_CHAR_CAP,
     SENSITIVE_VALUE_MASK,
     _close_marker_end,
+    is_corrupted_mask_echo,
     mask_secret_values_in_text,
 )
 
@@ -298,3 +303,100 @@ class TestMaskValue:
 
     def test_redact_cap_is_positive(self) -> None:
         assert SECRET_VALUE_REDACT_CHAR_CAP > 0
+
+
+def _cp1252_mojibake(run: str) -> str:
+    """Reproduce the classic corruption: UTF-8 bytes read back through cp1252."""
+    return run.encode("utf-8").decode("cp1252")
+
+
+def _latin1_mojibake(run: str) -> str:
+    """The same corruption through latin-1 (0x80 stays a C1 control byte)."""
+    return run.encode("utf-8").decode("latin-1")
+
+
+class TestCorruptedMaskEcho:
+    """FAR-3206: recognise a corrupted credential mask without accepting garbage.
+
+    The predicate must flag a value that is recognisably the mask but is not the
+    exact six-bullet sentinel, while leaving the canonical sentinel, an embedded
+    echo, and any bullet-free genuine value alone.
+    """
+
+    def test_mojibake_constants_match_the_real_decode(self) -> None:
+        # The detection constants are the ACTUAL codepoints a legacy-code-page
+        # re-decode of U+2022 produces, not hand-copied look-alikes.
+        cp1252_run = _cp1252_mojibake(MASK_BULLET * 6)
+        latin1_run = _latin1_mojibake(MASK_BULLET * 6)
+        assert MASK_MOJIBAKE_SEQUENCES[0] in cp1252_run
+        assert MASK_MOJIBAKE_SEQUENCES[1] in latin1_run
+
+    def test_canonical_sentinel_is_not_corrupted(self) -> None:
+        assert not is_corrupted_mask_echo(MASK)
+
+    def test_embedded_canonical_sentinel_is_not_corrupted(self) -> None:
+        # The masker embeds the sentinel in wider strings (e.g. ``Bearer ......``);
+        # a value carrying the EXACT sentinel is a legitimate echo, not corruption.
+        assert not is_corrupted_mask_echo(f"Bearer {MASK}")
+
+    def test_five_bullets_is_corrupted(self) -> None:
+        assert is_corrupted_mask_echo(MASK_BULLET * 5)
+
+    def test_seven_bullets_contains_the_sentinel_so_is_not_corrupted(self) -> None:
+        # A seven-bullet run still contains the canonical six, so it resolves as an
+        # echo (the resolve path drops/restores it) rather than being rejected.
+        assert not is_corrupted_mask_echo(MASK_BULLET * 7)
+
+    def test_wrong_codepoint_in_a_bullet_run_is_corrupted(self) -> None:
+        # Five bullets then a MIDDLE DOT (U+00B7) — a run with one altered glyph.
+        assert is_corrupted_mask_echo(MASK_BULLET * 5 + "\u00b7")
+
+    def test_u_fffd_substitution_run_is_corrupted(self) -> None:
+        assert is_corrupted_mask_echo(MASK_REPLACEMENT_CHAR * 6)
+        assert is_corrupted_mask_echo(MASK_BULLET * 5 + MASK_REPLACEMENT_CHAR)
+
+    def test_cp1252_mojibake_is_corrupted(self) -> None:
+        assert is_corrupted_mask_echo(_cp1252_mojibake(MASK_BULLET * 6))
+
+    def test_latin1_mojibake_is_corrupted(self) -> None:
+        assert is_corrupted_mask_echo(_latin1_mojibake(MASK_BULLET * 6))
+
+    def test_empty_string_is_a_genuine_value_not_a_mask(self) -> None:
+        # Empty carries no mask glyph; it round-trips as a legitimate (empty) value.
+        assert not is_corrupted_mask_echo("")
+
+    def test_single_and_double_bullets_are_not_corrupted(self) -> None:
+        # Below the run floor: ordinary prose (a markdown list marker) is preserved.
+        assert not is_corrupted_mask_echo(MASK_BULLET)
+        assert not is_corrupted_mask_echo(MASK_BULLET * 2)
+
+    def test_run_floor_boundary_is_exact(self) -> None:
+        assert CORRUPTED_MASK_RUN_FLOOR == 3
+        assert is_corrupted_mask_echo(MASK_BULLET * CORRUPTED_MASK_RUN_FLOOR)
+        assert not is_corrupted_mask_echo(MASK_BULLET * (CORRUPTED_MASK_RUN_FLOOR - 1))
+
+    def test_single_u_fffd_is_not_a_corrupted_mask(self) -> None:
+        # One replacement char is not a corrupted six-glyph mask (run floor).
+        assert not is_corrupted_mask_echo(MASK_REPLACEMENT_CHAR)
+
+    def test_markdown_bullet_list_is_not_corrupted(self) -> None:
+        text = "\u2022 item one\n\u2022 item two\n\u2022 item three"
+        assert not is_corrupted_mask_echo(text)
+
+    def test_bullet_run_inside_prose_is_not_corrupted(self) -> None:
+        # A legitimate contiguous run inside surrounding text (a context file) is
+        # a text value, not a WHOLE-value mask, and must be preserved - the guard
+        # must never break a read -> write round-trip of an ordinary field.
+        assert not is_corrupted_mask_echo("Intro\n\u2022\u2022\u2022\nOutro")
+
+    def test_replacement_char_run_inside_prose_is_not_corrupted(self) -> None:
+        # The same whole-value rule applies to a U+FFFD run embedded in prose.
+        assert not is_corrupted_mask_echo("Intro\n\ufffd\ufffd\ufffd\nOutro")
+
+    def test_bullet_free_secret_is_not_corrupted(self) -> None:
+        assert not is_corrupted_mask_echo("ghp_" + "a" * 40)
+
+    def test_non_string_is_not_corrupted(self) -> None:
+        assert not is_corrupted_mask_echo(123)
+        assert not is_corrupted_mask_echo(None)
+        assert not is_corrupted_mask_echo([MASK_BULLET * 5])
