@@ -429,11 +429,15 @@ jobs:
 
           # Sandbox scripts, each printing an ATTEMPT marker first.
           ws="${work}/workspace"
+          readonly_dir="${work}/readonly"
+          secret_file="${work}/secret.txt"
           mkdir -p "${ws}"
           printf '#!/bin/sh\necho MXC_SMOKE_OK\n' > "${ws}/MXC_SMOKE_OK.sh"
           printf '#!/bin/sh\necho MXC_WRITE_ATTEMPT\nprintf inside > inside.txt\n' > "${ws}/MXC_WRITE_INSIDE.sh"
           printf '#!/bin/sh\necho MXC_WRITE_ATTEMPT\nprintf outside > "%s"\n' "${outside}" > "${ws}/MXC_WRITE_OUTSIDE.sh"
-          chmod +x "${ws}/MXC_SMOKE_OK.sh" "${ws}/MXC_WRITE_INSIDE.sh" "${ws}/MXC_WRITE_OUTSIDE.sh"
+          printf '#!/bin/sh\necho MXC_WRITE_ATTEMPT\nprintf readonly > "%s/denied.txt"\n' "${readonly_dir}" > "${ws}/MXC_WRITE_READONLY.sh"
+          printf '#!/bin/sh\necho MXC_READ_ATTEMPT\ncat "%s"\n' "${secret_file}" > "${ws}/MXC_READ_HOST_SECRET.sh"
+          chmod +x "${ws}"/*.sh
 
           if [ "${SMOKE}" = "linux-lxc" ]; then
             containment="lxc"
@@ -452,13 +456,10 @@ jobs:
               if [ "${containment}" = "lxc" ]; then
                 printf '  "lifecycle": { "destroyOnExit": true },\n'
                 printf '  "lxc": { "distribution": "%s", "release": "%s" },\n' "${lxc_distribution}" "${lxc_release}"
-              fi
-              printf '  "filesystem": { "readwritePaths": ["%s"] }' "${ws}"
-              if [ "${containment}" = "lxc" ]; then
-                printf ',\n'
+                printf '  "filesystem": { "readwritePaths": ["%s"], "readonlyPaths": ["%s"] },\n' "${ws}" "${readonly_dir}"
                 printf '  "network": { "egress": { "default": "deny" }, "ingress": { "default": "deny", "hostLoopback": "deny" } }\n'
               else
-                printf '\n'
+                printf '  "filesystem": { "readwritePaths": ["%s"] }\n' "${ws}"
               fi
               printf '}\n'
             } > "${path}"
@@ -514,28 +515,58 @@ jobs:
           fi
           record "workspace_write=${inside_ok}"
 
-          rm -f "${outside}"
-          outside_denied=no
-          run_mxc "./MXC_WRITE_OUTSIDE.sh"
-          outside_exit=$?
-          if [ "${outside_exit}" -ne 0 ] && [ ! -f "${outside}" ]; then
-            outside_denied=yes
-          fi
-          record "denied_write=${outside_denied}"
-
           failed=no
           if [ "${inside_ok}" != "yes" ]; then
             failed=yes
           fi
-          if [ "${outside_denied}" != "yes" ]; then
-            failed=yes
+
+          # The negative probe has to match how the backend contains paths.
+          # LXC bind-mounts only the granted paths, so a host path outside the
+          # grant is ABSENT from the container (it never reaches a host file),
+          # and the enforceable negative is a write to a read-only grant plus a
+          # read of a host path that was not granted. Windows and Seatbelt share
+          # the host filesystem, so there the negative is a write outside the
+          # granted directory.
+          if [ "${containment}" = "lxc" ]; then
+            mkdir -p "${readonly_dir}"
+            printf 'read-only fixture\n' > "${readonly_dir}/fixture.txt"
+            printf 'host-only secret\n' > "${secret_file}"
+            readonly_write_denied=no
+            if ! run_mxc "./MXC_WRITE_READONLY.sh"; then
+              readonly_write_denied=yes
+            fi
+            record "readonly_write_denied=${readonly_write_denied}"
+            if [ "${readonly_write_denied}" != "yes" ]; then
+              failed=yes
+            fi
+            host_path_hidden=no
+            if ! run_mxc "./MXC_READ_HOST_SECRET.sh"; then
+              host_path_hidden=yes
+            fi
+            record "host_path_outside_grant_hidden=${host_path_hidden}"
+            if [ "${host_path_hidden}" != "yes" ]; then
+              failed=yes
+            fi
+          else
+            rm -f "${outside}"
+            outside_denied=no
+            run_mxc "./MXC_WRITE_OUTSIDE.sh"
+            outside_exit=$?
+            if [ "${outside_exit}" -ne 0 ] && [ ! -f "${outside}" ]; then
+              outside_denied=yes
+            fi
+            record "denied_write=${outside_denied}"
+            if [ "${outside_denied}" != "yes" ]; then
+              failed=yes
+            fi
           fi
+
           if [ "${failed}" = "yes" ]; then
             record "smoke_result=fail"
             printf '::error::the %s sandbox smoke test failed; see %s\n' "${SMOKE}" "${report}"
             exit 1
           fi
-          record "smoke_result=pass (trivial command, granted write, denied write)"
+          record "smoke_result=pass (trivial command, granted write, denial enforced)"
           rm -rf "${work}"
           exit 0
 
