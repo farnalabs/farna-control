@@ -2751,13 +2751,63 @@ def test_held_publication_changelog_base_selects_previous_ga_tag(tmp_path: Path)
         assert result.stdout.strip() == "v0.4.9", site
 
 
+def _changelog_generation_invocations(text: str | None = None) -> list[str]:
+    """Return every ``generate_changelog.py`` invocation as one joined command.
+
+    Each invocation starts on the line containing the script path and continues
+    across backslash line-continuations until the terminating (non-continued)
+    line. Comment lines are skipped.
+    """
+    lines = (_release_workflow_text() if text is None else text).splitlines()
+    invocations: list[str] = []
+    idx = 0
+    while idx < len(lines):
+        if "scripts/generate_changelog.py" in lines[idx] and not lines[idx].lstrip().startswith("#"):
+            parts = [lines[idx].strip()]
+            while parts[-1].endswith("\\") and idx + 1 < len(lines):
+                idx += 1
+                parts.append(lines[idx].strip())
+            invocations.append(" ".join(part.rstrip("\\").strip() for part in parts))
+        idx += 1
+    return invocations
+
+
+def test_every_changelog_generation_guards_against_duplicate_prs() -> None:
+    # FAR-3276: a generated section that re-lists a PR already published in an
+    # earlier CHANGELOG section (the observable symptom of a wrong changelog
+    # base) must be refused at every generation site. The --body-only
+    # expected-section calls carry --guard-against explicitly; the write calls
+    # pass --output, which the generator self-guards. A site with neither would
+    # publish a duplicate silently.
+    invocations = _changelog_generation_invocations()
+    assert len(invocations) >= 5, invocations
+    for command in invocations:
+        guarded = "--guard-against" in command or "--output" in command
+        assert guarded, command
+    body_only = [command for command in invocations if "--body-only" in command]
+    assert len(body_only) >= 2, body_only
+    for command in body_only:
+        assert "--guard-against" in command, command
+
+
+def test_changelog_guard_compares_against_the_validated_rc_changelog() -> None:
+    # The --guard-against input must be the validated RC's published CHANGELOG,
+    # read from the RC commit (not the mutating working tree). That excludes the
+    # same-version section added at promote, so a regeneration is idempotent
+    # while an earlier section's PR still fails the guard.
+    text = _release_workflow_text()
+    guard_assignments = [line for line in text.splitlines() if "RC_CHANGELOG=" in line]
+    assert len(guard_assignments) >= 2, guard_assignments
+    show_lines = [line for line in text.splitlines() if 'git show "${RC_SHA}:CHANGELOG.md"' in line]
+    assert len(show_lines) >= 2, show_lines
+
+
 # ---------------------------------------------------------------------------
 # FAR-2577: a notarization still PENDING at build time is HELD and handed to
 # macos-staple-retry.yml. A submission Apple later REJECTS must fail that retry
 # loudly and stop the held-publication re-dispatch, not be retried as a
 # "missing ticket" until the 24h deadline.
 # ---------------------------------------------------------------------------
-
 _VERDICT_STEP = "Check Apple's verdict on the recorded notarization submissions"
 _HELD_RETRY_STEP = "Re-dispatch the held publication while its notarization ticket propagates"
 
