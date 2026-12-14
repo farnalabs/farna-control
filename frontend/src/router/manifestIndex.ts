@@ -20,7 +20,7 @@ export interface ManifestEntry {
   required_entitlement: string | null
   required_permissions: string[] | null
   feature_flag: string | null
-  visibility?: 'public' | 'public_preview' | 'private_preview' | 'in_dev'
+  visibility?: 'public' | 'public_preview' | 'unreleased'
   system_admin_only?: boolean
   sidebar_group?: string | null
 }

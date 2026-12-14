@@ -58,7 +58,7 @@ export interface RoleTierMeta {
   requiresSystemAdmin?: boolean
   requiredRoles?: readonly string[]
   requiredEntitlement?: string
-  visibility?: 'public' | 'public_preview' | 'private_preview' | 'in_dev'
+  visibility?: 'public' | 'public_preview' | 'unreleased'
 }
 
 /**
@@ -84,9 +84,9 @@ export interface RoleTierFacts {
   plan: RoleTierPlanFacts | null
 }
 
-/** A preview surface that is only reachable while developer mode is on. */
+/** An unreleased surface that is only reachable while developer mode is on. */
 export function isHiddenSurface(meta: RoleTierMeta | undefined): boolean {
-  return meta?.visibility === 'private_preview' || meta?.visibility === 'in_dev'
+  return meta?.visibility === 'unreleased'
 }
 
 /**
@@ -126,7 +126,7 @@ export function roleTierFacts(
  * one is indistinguishable from a bug, so the cause is named.
  */
 export function hiddenSurfaceWarning(routeName: unknown, visibility: unknown): string {
-  return `[router] ${String(routeName)} is a ${String(visibility)} surface and dev mode is off; redirecting to the dashboard`
+  return `[router] ${String(routeName)} is an ${String(visibility)} surface and dev mode is off; redirecting to the dashboard`
 }
 
 /**
@@ -209,9 +209,9 @@ export function decideRoleTierVisibility(facts: RoleTierFacts): RoleTierDecision
   }
 
   if (isHiddenSurface(meta) && !plan.devMode) {
-    // FAR-2248: a hidden preview surface bounces to the dashboard by design.
+    // FAR-2248: a hidden unreleased surface bounces to the dashboard by design.
     // The devMode/visibility branch is deliberately NOT flipped the way the
-    // entitlement gate is: a private_preview surface stays hidden when dev
+    // entitlement gate is: an unreleased surface stays hidden when dev
     // mode is unknown, which is the safe default for a hidden surface.
     return { outcome: 'dashboard', reason: 'hidden_surface' }
   }

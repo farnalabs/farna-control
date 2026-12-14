@@ -25,7 +25,7 @@ test.describe('Settings Email', { tag: "@regression" }, () => {
 
 test.describe('Settings Error Forwarders', { tag: "@regression" }, () => {
   test('renders the Error Forwarders page', { tag: "@regression" }, async ({ page, env }) => {
-    test.skip(!isDevModeTarget(env), 'Route is dev-mode-gated (private_preview); only runs on a dev-mode target')
+    test.skip(!isDevModeTarget(env), 'Route is dev-mode-gated (unreleased); only runs on a dev-mode target')
     await loginForSystemRoute(page, env)
     await page.goto('/settings/error-forwarders')
     await expect(page.locator('h1')).toContainText('Error Forwarders')

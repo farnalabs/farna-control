@@ -172,7 +172,7 @@ describe('demo-ended tombstone (qa iter 1)', () => {
   it('clears a stale demo marker when a real login stores a token (two-tab race)', () => {
     // qa iter 1: a real token must never carry the demo flag — previously only
     // clearAccessToken removed the marker, so a two-tab race left a real admin
-    // token flagged as demo (demo banner, hidden private_preview nav).
+    // token flagged as demo (demo banner, hidden unreleased nav).
     setDemoSession(true)
     setAccessToken('real-jwt-token')
 

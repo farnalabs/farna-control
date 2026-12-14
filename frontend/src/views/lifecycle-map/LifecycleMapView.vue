@@ -375,7 +375,7 @@ const planStore = usePlanStore()
 const { t } = useI18n()
 
 // Lifecycle Map journeys are retained for the internal dogfood route only. The
-// route itself is `in_dev`-gated, so use the server-resolved dev-mode signal
+// route itself is `unreleased`-gated, so use the server-resolved dev-mode signal
 // rather than the retired customer-configurable feature flag. FAR-742 adds a
 // second, per-visit gate: the "Show work items" checkbox (default OFF).
 const journeysEnabled = computed(() => planStore.devMode)

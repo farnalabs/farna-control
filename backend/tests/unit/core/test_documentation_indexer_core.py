@@ -30,7 +30,7 @@ routes:
         name: run-detail
         breadcrumb: Run Detail
         type: detail_page
-        visibility: private_preview
+        visibility: unreleased
         deprecated: false
     /analytics:
         name: analytics
@@ -223,7 +223,7 @@ class TestBuild:
         assert by_path["/pipelines"].heading == "Pipelines"
         assert by_path["/pipelines"].first_paragraph == "pipeline-list · type=list_page · sidebar_group=build"
         assert by_path["/runs/:id"].heading == "Run Detail"
-        assert by_path["/runs/:id"].first_paragraph == "run-detail · type=detail_page · visibility=private_preview (dev-mode preview)"
+        assert by_path["/runs/:id"].first_paragraph == "run-detail · type=detail_page · visibility=unreleased (dev-mode preview)"
         assert by_path["/analytics"].heading == "Analytics"
         assert by_path["/analytics"].first_paragraph == "analytics · type=page · required_permissions=analytics.query"
         assert by_path["/oauth/authorize"].heading == "oauth-authorize"

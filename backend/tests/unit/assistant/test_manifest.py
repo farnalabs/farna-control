@@ -148,9 +148,9 @@ class TestManifestLoad:
         preserves admin-only navigation while the route stays free. Any
         explicit list is constrained to exactly ["admin"], or to the
         operator+admin dev-gated set when the route is hidden behind a
-        dev-only visibility gate paired with its own grant — `in_dev` +
+        dev-only visibility gate paired with its own grant — `unreleased` +
         `library.search.in_dev` (FAR-2200 internal lifecycle-map surfaces) or
-        `private_preview` + `system_maps_access` (FAR-2288 System Maps
+        `unreleased` + `system_maps_access` (FAR-2288 System Maps
         authoring surfaces) — by test_free_routes_roles_are_admin_only.
         """
         _reset_manifest()
@@ -171,19 +171,19 @@ class TestManifestLoad:
         A widened free route is permitted only by an explicit policy
         exception:
 
-        - ``in_dev`` + ``library.search.in_dev`` - the retained internal
+        - ``unreleased`` + ``library.search.in_dev`` - the retained internal
           lifecycle-map surfaces (FAR-2200);
-        - ``private_preview`` + ``system_maps_access`` - the System Maps
+        - ``unreleased`` + ``system_maps_access`` - the System Maps
           authoring surfaces (FAR-2288), which deliberately use their own grant
           separate from the lifecycle-map one; or
-        - ``private_preview`` + ``system_maps.read`` - the System Maps read
+        - ``unreleased`` + ``system_maps.read`` - the System Maps read
           surfaces (``/system-maps`` and ``/system-maps/:id`` only), which stay
           authenticated viewer routes behind the dedicated ``system_maps.read``
           permission. FAR-2363 originally made these published reads ``public``
           in manifest vocabulary; **FAR-2638 reverses that**: System Maps now
           ships at Beta and is no longer a published surface, so both the list
           and the detail route are hidden from customers and the read-only demo
-          as ``private_preview``. The viewer role and the permission gate are
+          as ``unreleased``. The viewer role and the permission gate are
           unchanged, and the reversal is deliberate here - not a regression.
           Drafts still 404 for any caller without the internal gate; the
           backend's published-only filter remains pinned by
@@ -197,14 +197,17 @@ class TestManifestLoad:
         _reset_manifest()
         from farna.core.manifest import load_manifest
 
+        # FAR-3326: route visibility has one release-gated value (`unreleased`),
+        # so the widening is now discriminated by the route's own permission
+        # grant rather than by two visibility spellings.
         dev_gate_permissions = {
-            "in_dev": "library.search.in_dev",
-            "private_preview": "system_maps_access",
+            "library.search.in_dev",
+            "system_maps_access",
         }
         # Deliberately viewer-readable FREE routes (FAR-2363): the System Maps
         # read surfaces for every authenticated principal, gated by the
         # dedicated system_maps.read permission. FAR-2638 moved System Maps to
-        # Beta, so these are `private_preview` now - hidden from customers and
+        # Beta, so these are `unreleased` now - hidden from customers and
         # the read-only demo - while the viewer role and the permission gate
         # stay required, so the surface can never become effectively public
         # without a permission gate. The set must be fully present (non-vacuity
@@ -235,16 +238,16 @@ class TestManifestLoad:
             if path in viewer_readable_system_map_routes:
                 read_permission = viewer_readable_system_map_routes[path]
                 seen_system_map_routes.add(path)
-                assert route.get("visibility") == "private_preview", f"Viewer-readable free route {path} must be private_preview (FAR-2638 hides System Maps until Beta)"
+                assert route.get("visibility") == "unreleased", f"Viewer-readable free route {path} must be unreleased (FAR-2638 hides System Maps until Beta)"
                 assert "viewer" in route["required_roles"], f"Viewer-readable free route {path} must include the viewer role"
                 assert route.get("required_permissions") == [read_permission], f"Viewer-readable free route {path} must require only {read_permission}"
                 continue
             visibility = route.get("visibility")
-            assert visibility in dev_gate_permissions, f"Free route {path} may only widen roles to ['operator', 'admin'] behind a dev-only visibility gate (in_dev or private_preview)"
-            gate_permission = dev_gate_permissions[visibility]
-            assert gate_permission in (route.get("required_permissions") or []), f"Free route {path} widened roles without the {gate_permission} permission gate"
+            assert visibility == "unreleased", f"Free route {path} may only widen roles to ['operator', 'admin'] behind the dev-only `unreleased` visibility gate"
+            granted = set(route.get("required_permissions") or [])
+            assert granted & dev_gate_permissions, f"Free route {path} widened roles without one of the dev-gate permissions {sorted(dev_gate_permissions)}"
             assert route["required_roles"] == ["operator", "admin"], f"Free route {path} with explicit roles must require exactly ['admin'] or the dev-gated ['operator', 'admin'] set"
-        assert seen_system_map_routes == set(viewer_readable_system_map_routes), f"Both System Maps read routes must exist as viewer-readable private_preview routes; expected {sorted(viewer_readable_system_map_routes)}, saw {sorted(seen_system_map_routes)}"
+        assert seen_system_map_routes == set(viewer_readable_system_map_routes), f"Both System Maps read routes must exist as viewer-readable unreleased routes; expected {sorted(viewer_readable_system_map_routes)}, saw {sorted(seen_system_map_routes)}"
 
     def test_admin_routes_require_admin_role(self):
         """Admin /admin routes require the admin org-role, except system_admin_only routes.

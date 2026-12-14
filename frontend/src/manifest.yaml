@@ -222,7 +222,7 @@ routes:
         sidebar_order: 80
         type: page
         <<: *community
-        visibility: private_preview
+        visibility: unreleased
         deprecated: false
 
     /determination:
@@ -234,7 +234,7 @@ routes:
         sidebar_order: 80
         type: page
         <<: *community
-        visibility: private_preview
+        visibility: unreleased
         required_permissions: [determination.scan]
         deprecated: false
         exact: true
@@ -248,7 +248,7 @@ routes:
         sidebar_order: 100
         type: page
         <<: *community
-        visibility: private_preview
+        visibility: unreleased
         deprecated: false
 
     /pipelines/:id/editor:
@@ -452,7 +452,7 @@ routes:
         feature_flag: assistant
         type: form_page
         <<: *admin
-        visibility: private_preview
+        visibility: unreleased
         deprecated: false
 
     /settings/assistant:
@@ -465,7 +465,7 @@ routes:
         feature_flag: assistant
         type: form_page
         <<: *community
-        visibility: private_preview
+        visibility: unreleased
         deprecated: false
 
     /settings/teams:
@@ -554,7 +554,7 @@ routes:
         sidebar_group: system
         sidebar_order: 10
         type: form_page
-        visibility: private_preview
+        visibility: unreleased
         deprecated: false
 
         <<: *admin
@@ -566,7 +566,7 @@ routes:
         sidebar_group: system
         sidebar_order: 20
         type: form_page
-        visibility: private_preview
+        visibility: unreleased
         deprecated: false
 
         <<: *admin
@@ -590,7 +590,7 @@ routes:
         sidebar_group: system
         sidebar_order: 40
         type: form_page
-        visibility: private_preview
+        visibility: unreleased
         deprecated: false
 
         required_permissions:
@@ -602,7 +602,7 @@ routes:
         sidebar_group: system
         sidebar_order: 50
         type: form_page
-        visibility: private_preview
+        visibility: unreleased
         deprecated: false
 
         <<: *admin
@@ -652,7 +652,7 @@ routes:
         sidebar_order: 80
         type: form_page
         <<: *community
-        visibility: private_preview
+        visibility: unreleased
         deprecated: false
 
     /admin/users:
@@ -839,12 +839,12 @@ routes:
         # permission. The SYSTEM group is system_admin_only, so placing it there
         # made the router redirect an ordinary org admin to / and hid the page.
         # CONFIGURATION is the nearest non-system-admin settings group (it
-        # already carries a private_preview page, /admin/plugins).
+        # already carries an unreleased page, /admin/plugins).
         sidebar_group: configuration
         sidebar_order: 80
         type: list_page
         <<: *admin
-        visibility: private_preview
+        visibility: unreleased
         deprecated: false
 
     /admin/feature-flags:
@@ -855,7 +855,7 @@ routes:
         sidebar_group: system
         sidebar_order: 30
         type: list_page
-        visibility: private_preview
+        visibility: unreleased
         deprecated: false
 
         <<: *admin
@@ -949,7 +949,7 @@ routes:
         sidebar_order: 90
         type: page
         <<: *community
-        visibility: private_preview
+        visibility: unreleased
         required_permissions: [compliance.evidence_index.read]
         deprecated: false
 
@@ -1054,7 +1054,7 @@ routes:
         sidebar_order: 50
         type: list_page
         <<: *admin
-        visibility: private_preview
+        visibility: unreleased
         deprecated: false
 
     /lifecycle-maps:
@@ -1067,7 +1067,7 @@ routes:
         type: list_page
         pattern: /lifecycle-maps
         exact: true
-        visibility: in_dev
+        visibility: unreleased
         <<: *community
         required_roles: [operator, admin]
         required_permissions: [library.search.in_dev]
@@ -1084,7 +1084,7 @@ routes:
         pattern: /lifecycle-maps/:id/editor
         dynamic_params:
           - id
-        visibility: in_dev
+        visibility: unreleased
         <<: *community
         required_roles: [operator, admin]
         required_permissions: [library.search.in_dev]
@@ -1099,7 +1099,7 @@ routes:
         sidebar_order: 120
         type: list_page
         <<: *community
-        visibility: private_preview
+        visibility: unreleased
         deprecated: false
 
     /lifecycle-maps/:id:
@@ -1113,7 +1113,7 @@ routes:
         pattern: /lifecycle-maps/:id
         dynamic_params:
           - id
-        visibility: in_dev
+        visibility: unreleased
         <<: *community
         required_roles: [operator, admin]
         required_permissions: [library.search.in_dev]
@@ -1129,7 +1129,7 @@ routes:
         type: list_page
         pattern: /system-maps
         exact: true
-        visibility: private_preview
+        visibility: unreleased
         <<: *community
         required_roles: [viewer, operator, admin]
         required_permissions: [system_maps.read]
@@ -1146,7 +1146,7 @@ routes:
         pattern: /system-maps/:id
         dynamic_params:
           - id
-        visibility: private_preview
+        visibility: unreleased
         <<: *community
         required_roles: [viewer, operator, admin]
         required_permissions: [system_maps.read]
@@ -1224,7 +1224,7 @@ routes:
         feature_flag: assistant
         type: page
         <<: *community
-        visibility: private_preview
+        visibility: unreleased
         deprecated: false
         exact: true
 
@@ -8335,7 +8335,7 @@ features:
         description: Internal lifecycle maps and stage workflows (dogfood only)
         status: covered
         behaviours:
-            - "[x] Lifecycle Maps are not exposed in the Alpha sidebar, library catalogue, pipeline editor, global search, audit search, or ordinary feature-flag surfaces (FAR-2200): the routes are registered with `visibility: in_dev` and an empty `sidebar_group`, and the API router is gated by `require_in_dev_operator` (developer mode AND the `library.search.in_dev` operator grant); an operator with developer mode OFF is refused with 403 before any handler runs"
+            - "[x] Lifecycle Maps are not exposed in the Alpha sidebar, library catalogue, pipeline editor, global search, audit search, or ordinary feature-flag surfaces (FAR-2200): the routes are registered with `visibility: unreleased` and an empty `sidebar_group`, and the API router is gated by `require_in_dev_operator` (developer mode AND the `library.search.in_dev` operator grant); an operator with developer mode OFF is refused with 403 before any handler runs"
             - "[x] Detail page delete: DELETE /api/v1/lifecycle-maps/{id} soft-deletes the map (204) and frees its stage pipelines; the detail page offers a Delete button behind a confirmation dialog and navigates back to the list on success"
             - "[x] Auto-layout is layered: linear chains render left-to-right, split sources and their branches share a column, and rejoin targets cluster — computed from stage/transition topology, not array index"
 
@@ -8523,7 +8523,7 @@ features:
             - "[x] Plugin discovery fails soft when the metadata provider or an individual entry-point object raises: the error is logged, the broken plugin is represented as unhealthy, and healthy siblings remain discoverable (core/plugin_registry.py)"
             - "[ ] Plugin lifecycle management (install, enable, disable, uninstall) is not exposed through the registry API — the registry is read-only (importlib.metadata discovery at startup) and plugin installation/removal/upgrade is deliberately left to pip"
         deferrals:
-            - "Plugin lifecycle management via the registry API is tracked under feat-plugins (install/enable/disable/uninstall stay pip-managed today); the /admin/plugins UI is a private_preview surface"
+            - "Plugin lifecycle management via the registry API is tracked under feat-plugins (install/enable/disable/uninstall stay pip-managed today); the /admin/plugins UI is an unreleased surface"
     feat-product-analytics:
         description: Product usage and adoption analytics for system administrators
         status: partial
@@ -8764,7 +8764,7 @@ features:
             - "[x] Operators can compare a historical revision with the published revision from the revision sidebar; the view calls POST /api/v1/system-maps/{map_id}/revisions/{rev_id}/diff and renders changed node, relationship, loop-config, and content counts (frontend/src/components/system-maps/SystemMapRevisionSidebar.vue, frontend/src/views/SystemMapDetailView.vue, frontend/src/stores/systemMaps.ts)"
             - "[ ] Re-scan existing organisation resources into existing draft with added/removed/ambiguous diff and operator edit preservation (deferred: discovery can be re-run and an unchanged inventory resolves to the same revision identity, but there is no re-scan-into-existing-draft endpoint reporting an added/removed/ambiguous diff while preserving operator edits)"
             - "[x] No auto-publish — operator must explicitly publish"
-            - "[x] Published reads are gated by system_maps_read + system_maps.read; REST authoring, discovery, publish, archive, restore, apply and loop dispatch are gated by the org-aware default-OFF system_maps flag (org feature_overrides applied) + operator/admin role + system_maps_access, and MCP discovery applies the same predicate. That predicate is API-only: developer mode is not required to call the API (FAR-2595), while the /system-maps and /system-maps/:id UI routes are private_preview and release-gated behind developer mode until Beta ships (FAR-2638)"
+            - "[x] Published reads are gated by system_maps_read + system_maps.read; REST authoring, discovery, publish, archive, restore, apply and loop dispatch are gated by the org-aware default-OFF system_maps flag (org feature_overrides applied) + operator/admin role + system_maps_access, and MCP discovery applies the same predicate. That predicate is API-only: developer mode is not required to call the API (FAR-2595), while the /system-maps and /system-maps/:id UI routes are unreleased and release-gated behind developer mode until Beta ships (FAR-2638)"
             - "[x] The AI-assisted discovery options panel decides availability only from what the caller can read (FAR-2612): an ordinary org admin is offered AI discovery whenever the organisation has an org-visible model backend and a model_judge eval, and is told exactly what is missing with a link to Model Backends or Evals when one is absent; the eligibility signal is the org-aware authoring gate (system_maps flag with org overrides + operator/admin role + system_maps_access) and the system-admin-only /admin/feature-flags probe is gone, so no backend permission is broadened (frontend/src/components/system-maps/SystemMapDiscoveryConfigPanel.vue, frontend/src/views/SystemMapDetailView.vue; systemMapsAuthoring.spec.ts)"
             - "[x] i18n keys and product-map test IDs registered"
             - "[x] Accessibility: STATE-1/2/6, A11Y-1/2/4, I18N-1, TYPE-1, VIS-4"
