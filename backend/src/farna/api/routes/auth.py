@@ -1147,7 +1147,15 @@ def _invite_validation_state(invitation: Invitation | None) -> Literal["valid", 
     return "valid"
 
 
-@router.post("/accept-invite/validate", response_model_exclude_none=True)
+@router.post(
+    "/accept-invite/validate",
+    response_model_exclude_none=True,
+    dependencies=[
+        Depends(
+            audited_system("invite_validate_attempted", "invitation", actor_source="pre_auth"),
+        )
+    ],
+)
 @handle_db_errors(_CODE_AUTH_ACCEPT_INVITE_VALIDATE)
 async def accept_invite_validate(
     req: AcceptInviteValidateRequest,
@@ -1159,9 +1167,11 @@ async def accept_invite_validate(
 
     Unauthenticated by design — the token IS the credential, so this route must
     never depend on an authenticated principal and never answers 401. It is
-    READ-ONLY: it neither consumes the invitation, nor extends ``expires_at``,
-    nor writes anything, so the accept page can report a problem the moment it
-    opens.
+    READ-ONLY for business state: it neither consumes the invitation, nor
+    extends ``expires_at``, nor mutates any row. Its only side effects are the
+    coarse ``audited_system`` event (the pre-auth probe is a security event, like
+    ``login_attempted``) and, for an unusable token, a rate-limit failure — so
+    the accept page can report a problem the moment it opens.
 
     ``state`` is one of ``valid`` / ``expired`` / ``used`` / ``revoked`` /
     ``not_found``, resolved in that precedence (used before revoked before
@@ -1180,6 +1190,9 @@ async def accept_invite_validate(
     """
     ip = _client_ip(request)
     limiter = get_auth_rate_limiter(settings)
+    # Pre-auth: no tenant is known yet, so attribute the audited_system event to
+    # the unattributed sentinel org (mirrors the login/demo/refresh paths).
+    bind_audit_org(request, SYSTEM_ORG_ID)
 
     # Pre-auth: no principal and no org context exist yet. The grant is scoped
     # to this one pinned lookup and cleared as the bootstrap_read block exits.
