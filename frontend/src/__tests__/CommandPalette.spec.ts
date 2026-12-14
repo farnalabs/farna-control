@@ -9,19 +9,25 @@ import yaml from 'js-yaml'
 import CommandPalette from '../components/CommandPalette.vue'
 import { getNavGroups } from '../config/navigation'
 import { api } from '../lib/api/client'
+import { setDemoSession } from '../lib/api/auth'
+import { usePlanStore } from '../stores/planStore'
 
 // The palette gates its results with the nav visibility context, which reads
 // the decoded access token. Mock that one seam so the system-admin gate and the
 // permission-gated agent entries can be exercised with a claim present and
 // absent; the defaults reproduce an unauthenticated session, so every other
 // test is unaffected.
-const authState = vi.hoisted(() => ({ isSystemAdmin: false, permissions: [] as string[] }))
+const authState = vi.hoisted(() => ({
+  isSystemAdmin: false,
+  orgRole: null as string | null,
+  permissions: [] as string[],
+}))
 
 vi.mock('../composables/useCurrentUser', () => ({
   useCurrentUser: () => ({
     jwtPayload: computed(() => ({
       is_system_admin: authState.isSystemAdmin,
-      org_role: null,
+      org_role: authState.orgRole,
       permissions: authState.permissions,
     })),
   }),
@@ -118,7 +124,9 @@ describe('CommandPalette', () => {
     while (mounted.length) mounted.pop()?.unmount()
     document.body.innerHTML = ''
     authState.isSystemAdmin = false
+    authState.orgRole = null
     authState.permissions = []
+    setDemoSession(false)
     vi.restoreAllMocks()
   })
 
@@ -189,6 +197,191 @@ describe('CommandPalette', () => {
     // The /agents/new route requires agent.create, so the palette must not
     // offer a link the router guard would bounce.
     expect(resultLabels()).not.toContain('New Agent')
+  })
+
+  it('keeps a route removed from the sidebar searchable when the guards allow it', async () => {
+    // /notifications has sidebar_group: null, so it is not a sidebar row any
+    // more — but the manifest still routes it and its guards allow this caller.
+    expect(getNavGroups().flatMap((group) => group.items).some((item) => item.to === '/notifications')).toBe(false)
+
+    await openPalette()
+    const labels = resultLabels()
+    const option = resultOptions()[labels.indexOf('Notifications')]
+    expect(option, 'a route removed from the sidebar should stay searchable').toBeDefined()
+
+    const push = useRouter().push as unknown as ReturnType<typeof vi.fn>
+    push.mockClear()
+    option.click()
+    await nextTick()
+    expect(push).toHaveBeenCalledWith('/notifications')
+  })
+
+  it('falls back to the breadcrumb when a manifest route has no labelKey or icon', async () => {
+    // /admin/my-profile has no routeConfigMap entry (no labelKey, no icon).
+    await openPalette()
+    const labels = resultLabels()
+    expect(labels).toContain('My Profile')
+    const option = resultOptions()[labels.indexOf('My Profile')]
+    expect(option?.textContent?.trim()).toBeTruthy()
+  })
+
+  it('excludes a route its role guard refuses', async () => {
+    authState.orgRole = null
+    await openPalette()
+    // /admin/users requires the admin role.
+    expect(resultLabels()).not.toContain('Users')
+  })
+
+  it('includes an admin-only route for a principal with the role', async () => {
+    authState.orgRole = 'admin'
+    await openPalette()
+    expect(resultLabels()).toContain('Users')
+  })
+
+  it('excludes a route whose permission the caller does not hold', async () => {
+    await openPalette()
+    // /settings/license requires org.license.manage.
+    expect(resultLabels()).not.toContain('License')
+  })
+
+  it('includes a permission-gated route when the caller holds the permission', async () => {
+    authState.permissions = ['org.license.manage']
+    await openPalette()
+    expect(resultLabels()).toContain('License')
+  })
+
+  it('excludes an entitlement-gated route while the plan is unresolved', async () => {
+    authState.orgRole = 'admin'
+    // A failed plan fetch settles without a payload (`loaded` stays false):
+    // the sidebar hides paid items until the licence answer is known, and the
+    // palette is a nav surface so it must not flash Costs either.
+    usePlanStore().$patch({ flagsSource: 'unavailable' })
+
+    await openPalette()
+    expect(resultLabels()).not.toContain('Costs')
+  })
+
+  it('excludes an entitlement-gated route until the licence grants it', async () => {
+    authState.orgRole = 'admin'
+    const planStore = usePlanStore()
+    planStore.$patch({ loaded: true })
+
+    await openPalette()
+    // /admin/costs needs cost_governance; the plan is known and does not grant it.
+    expect(resultLabels()).not.toContain('Costs')
+  })
+
+  it('includes an entitlement-gated route once the licence grants it', async () => {
+    authState.orgRole = 'admin'
+    const planStore = usePlanStore()
+    planStore.$patch({
+      loaded: true,
+      entitlements: [
+        { key: 'cost_governance', name: 'Cost governance', description: '', granted: true, flags: [] },
+      ],
+    })
+
+    await openPalette()
+    expect(resultLabels()).toContain('Costs')
+  })
+
+  it('excludes an unreleased route while dev mode is off', async () => {
+    await openPalette()
+    // /risk-assessment is visibility: unreleased.
+    expect(resultLabels()).not.toContain('Risk Assessment')
+  })
+
+  it('includes an unreleased route while dev mode is on', async () => {
+    usePlanStore().$patch({ devMode: true })
+    await openPalette()
+    expect(resultLabels()).toContain('Risk Assessment')
+  })
+
+  it('excludes an unreleased route in a demo session even while dev mode is on', async () => {
+    usePlanStore().$patch({ devMode: true })
+    setDemoSession(true)
+    await openPalette()
+    expect(resultLabels()).not.toContain('Risk Assessment')
+    // The rest of the palette still renders: the demo session only loses the
+    // unreleased surface.
+    expect(resultLabels()).toContain('Pipelines')
+  })
+
+  it('shows a flag-disabled route with the organisation-disabled reason', async () => {
+    authState.orgRole = 'admin'
+    const planStore = usePlanStore()
+    planStore.orgOverrides.webhook_notification_log = false
+
+    await openPalette()
+    const labels = resultLabels()
+    const option = resultOptions()[labels.indexOf('Webhook Deliveries')]
+    expect(option, 'a flag-disabled route should stay searchable, not disappear').toBeDefined()
+    expect(option.textContent).toContain('Disabled for your organization')
+    expect(option.querySelector('[data-locked-reason]')?.getAttribute('data-locked-reason')).toBe(
+      'feature_organisation',
+    )
+  })
+
+  it('shows a flag-disabled route with the instance-disabled reason', async () => {
+    authState.orgRole = 'admin'
+    const planStore = usePlanStore()
+    planStore.$patch({
+      loaded: true,
+      flagsSource: 'server',
+      features: { webhook_notification_log: false },
+    })
+
+    await openPalette()
+    const labels = resultLabels()
+    const option = resultOptions()[labels.indexOf('Webhook Deliveries')]
+    expect(option).toBeDefined()
+    expect(option.textContent).toContain('Disabled')
+    expect(option.querySelector('[data-locked-reason]')?.getAttribute('data-locked-reason')).toBe(
+      'feature_instance',
+    )
+  })
+
+  it('shows a flag-disabled route with the unknown reason when the plan never resolved', async () => {
+    authState.orgRole = 'admin'
+    await openPalette()
+    const labels = resultLabels()
+    const option = resultOptions()[labels.indexOf('Webhook Deliveries')]
+    expect(option).toBeDefined()
+    expect(option.textContent).toContain('Availability unknown')
+    expect(option.querySelector('[data-locked-reason]')?.getAttribute('data-locked-reason')).toBe(
+      'feature_unknown',
+    )
+  })
+
+  it('maps an inconsistent entitled-but-disabled flag resolution to the unknown reason', async () => {
+    authState.orgRole = 'admin'
+    const planStore = usePlanStore()
+    vi.spyOn(planStore, 'resolveFeatureFlag').mockReturnValue({
+      name: 'webhook_notification_log',
+      enabled: false,
+      reason: 'entitled',
+    })
+
+    await openPalette()
+    const labels = resultLabels()
+    const option = resultOptions()[labels.indexOf('Webhook Deliveries')]
+    expect(option).toBeDefined()
+    expect(option.textContent).toContain('Availability unknown')
+    expect(option.querySelector('[data-locked-reason]')?.getAttribute('data-locked-reason')).toBe(
+      'feature_unknown',
+    )
+  })
+
+  it('shows a flag-enabled route without a lock reason', async () => {
+    authState.orgRole = 'admin'
+    const planStore = usePlanStore()
+    planStore.orgOverrides.webhook_notification_log = true
+
+    await openPalette()
+    const labels = resultLabels()
+    const option = resultOptions()[labels.indexOf('Webhook Deliveries')]
+    expect(option).toBeDefined()
+    expect(option.querySelector('[data-locked-reason]')).toBeNull()
   })
 
   it('lists every editable agent with agent.update and navigates to its editor', async () => {
