@@ -226,4 +226,138 @@ describe('useModelBackendForm', () => {
     expect(form.formData.allow_insecure_http).toBe(true)
     expect(form.formData.api_key).toBe('')
   })
+
+  it('falls back to an empty preset list when the catalogue reports no items', async () => {
+    mockGet.mockResolvedValue({ data: { base_url_providers: ['openai'] }, error: undefined })
+    const form = await mountForm()
+
+    expect(form.presets.value).toEqual([])
+  })
+
+  it('falls back to an empty preset list when the catalogue returns no payload at all', async () => {
+    mockGet.mockResolvedValue({ data: null, error: undefined })
+    const form = await mountForm()
+
+    expect(form.presets.value).toEqual([])
+  })
+
+  it('uses the raw provider value as its label when no translation key exists', async () => {
+    const form = await mountForm()
+    form.openEditForm(backend({ provider: 'custom-provider' }))
+
+    const appended = form.providerOptions.value.find((option) => option.value === 'custom-provider')
+    expect(appended?.label).toBe('custom-provider')
+  })
+
+  it('translates the label of a held provider that is missing from the supplied list', async () => {
+    const form = await mountForm([{ value: 'openai', label: 'OpenAI' }])
+    form.openEditForm(backend({ provider: 'anthropic' }))
+
+    const appended = form.providerOptions.value.find((option) => option.value === 'anthropic')
+    expect(appended?.label).toBe('Anthropic')
+  })
+
+  it('resolves no selected preset when the selected id is not in the catalogue', async () => {
+    const form = await mountForm()
+    form.selectedPresetId.value = 'not-in-catalogue'
+
+    expect(form.selectedPreset.value).toBeNull()
+  })
+
+  it('treats a backend with no default_params object as having an empty params map', async () => {
+    const form = await mountForm()
+    form.openEditForm(backend({ default_params: null as unknown as Record<string, unknown> }))
+
+    expect(form.formData.default_params).toBe('{}')
+  })
+
+  it('refuses to create when required fields are missing', async () => {
+    const form = await mountForm()
+    form.openAddForm()
+
+    const created = await form.createBackend()
+
+    expect(created).toBeNull()
+    expect(mockPost).not.toHaveBeenCalled()
+  })
+
+  it('returns null when a create succeeds with no response body', async () => {
+    const form = await mountForm()
+    form.openAddForm()
+    form.patchForm({
+      name: 'gw',
+      display_name: 'Gateway',
+      provider: 'openai',
+      model_id: 'm',
+      api_key: 'sk-1',
+    })
+    mockPost.mockResolvedValue({ data: null, error: undefined })
+
+    const created = await form.createBackend()
+
+    expect(created).toBeNull()
+    expect(form.mode.value).toBe('create')
+  })
+
+  it('surfaces a thrown create failure as a form error', async () => {
+    const form = await mountForm()
+    form.openAddForm()
+    form.patchForm({
+      name: 'gw',
+      display_name: 'Gateway',
+      provider: 'openai',
+      model_id: 'm',
+      api_key: 'sk-1',
+    })
+    mockPost.mockRejectedValue(new Error('boom'))
+
+    const created = await form.createBackend()
+
+    expect(created).toBeNull()
+    expect(form.formError.value).toBeTruthy()
+    expect(form.saving.value).toBe(false)
+  })
+
+  it('refuses to update when no backend is being edited', async () => {
+    const form = await mountForm()
+
+    const updated = await form.updateBackend()
+
+    expect(updated).toBeNull()
+    expect(mockPatch).not.toHaveBeenCalled()
+  })
+
+  it('refuses to update when required fields are missing', async () => {
+    const form = await mountForm()
+    form.openEditForm(backend())
+    form.patchForm({ display_name: '' })
+
+    const updated = await form.updateBackend()
+
+    expect(updated).toBeNull()
+    expect(mockPatch).not.toHaveBeenCalled()
+  })
+
+  it('returns null when an update succeeds with no response body', async () => {
+    const form = await mountForm()
+    form.openEditForm(backend())
+    mockPatch.mockResolvedValue({ data: null, error: undefined })
+
+    const updated = await form.updateBackend()
+
+    expect(updated).toBeNull()
+    expect(form.editBackendId.value).toBe('mb-1')
+  })
+
+  it('surfaces a thrown update failure as a form error', async () => {
+    const form = await mountForm()
+    form.openEditForm(backend())
+    mockPatch.mockRejectedValue(new Error('boom'))
+
+    const updated = await form.updateBackend()
+
+    expect(updated).toBeNull()
+    expect(form.formError.value).toBeTruthy()
+    expect(form.saving.value).toBe(false)
+  })
 })

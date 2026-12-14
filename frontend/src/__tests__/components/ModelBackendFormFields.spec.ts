@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest'
 import { mount } from '@vue/test-utils'
 import ModelBackendFormFields from '../../components/model-backends/ModelBackendFormFields.vue'
 import AppSelect from '../../components/shared/AppSelect.vue'
+import Input from '../../components/ui/Input.vue'
+import Textarea from '../../components/ui/Textarea.vue'
 import type {
   ModelBackendFormMode,
   ModelBackendFormState,
@@ -102,6 +104,33 @@ describe('ModelBackendFormFields', () => {
     selects[1].vm.$emit('update:modelValue', 'private')
 
     expect(wrapper.emitted('update')).toEqual([[{ provider: 'anthropic' }], [{ visibility: 'private' }]])
+  })
+
+  it('coerces a cleared control value to an empty string rather than the literal null', async () => {
+    const wrapper = mountFields({ showBaseUrl: true })
+
+    for (const input of wrapper.findAllComponents(Input)) {
+      input.vm.$emit('update:modelValue', null)
+    }
+    for (const textarea of wrapper.findAllComponents(Textarea)) {
+      textarea.vm.$emit('update:modelValue', null)
+    }
+    for (const select of wrapper.findAllComponents(AppSelect)) {
+      select.vm.$emit('update:modelValue', null)
+    }
+
+    const patches = wrapper.emitted('update') as Array<[Record<string, unknown>]>
+    const merged = Object.assign({}, ...patches.map(([patch]) => patch))
+    expect(merged).toMatchObject({
+      name: '',
+      display_name: '',
+      provider: '',
+      model_id: '',
+      base_url: '',
+      api_key: '',
+      default_params: '',
+      visibility: '',
+    })
   })
 
   it('offers the provider control only while creating, because a provider is immutable on update', () => {

@@ -630,6 +630,17 @@ describe('AdminUpdateCheckView', () => {
     expect(wrapper.find('[data-testid="update-check-permission-denied"]').exists()).toBe(false)
   })
 
+  it('derives a neutral, empty state badge before any status is loaded', async () => {
+    getMock().mockResolvedValue({ data: undefined, error: undefined })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as { stateLabel: string; stateVariant: string }
+    expect(vm.stateLabel).toBe('')
+    expect(vm.stateVariant).toBe('neutral')
+  })
+
   it('surfaces a failed settings save (non-permission) in the assertive live region', async () => {
     resolveGet(statusPayload())
     putMock().mockResolvedValue({
