@@ -269,8 +269,10 @@ def _run_auditor(verify_dir: Path, run: RunCommand) -> None:
     """Run the shipped auditor script over the downloaded bytes, fail closed.
 
     This is the SAME script an offline auditor runs (the signature over
-    SHA256SUMS first, then every checksum), so the recovery proves the published
-    bytes verifiable exactly as the workflow's ``mode: verify`` does. It needs
+    SHA256SUMS first, then every checksum), and the publishers run the same trust
+    order over their published bytes in the inlined
+    ``# >>> far-3268 verify published bytes`` block, so the recovery, CI and an
+    offline auditor cannot disagree. It needs
     ``minisign`` (>= 2.0.0) on PATH, which that script reads and reports itself
     (its exit 3 names a too-old/missing minisign rather than misreporting a
     valid release as tampered).
