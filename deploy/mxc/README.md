@@ -161,9 +161,15 @@ The gates that enforce this, all failing the build:
    target directory (any crate path, not only `mxc-sdk` paths) must contain the
    three lines above and must not contain `group_id(`. No generated file at all
    is a failure, not a pass.
-2. `stage` — no entry ANYWHERE in the output tree, at any depth, may carry a
-   forbidden component name fragment from the pin (`telemetry` plus known
-   telemetry component names such as `diagtrack`, `onecollector` and `vortex`).
+2. `stage` — no output entry anywhere in the release tree, at any depth, may
+   carry a forbidden component name fragment from the pin (`telemetry` plus
+   known telemetry component names such as `diagtrack`, `onecollector` and
+   `vortex`). Cargo's intermediate trees (`build/`, `deps/`, `examples/`,
+   `incremental/`, `.fingerprint/`) are compiler bookkeeping, not output
+   components, and are skipped below their own name; mxc-sdk's build script
+   legitimately generates `telemetry_consent_resource.rs` in `build/`. The
+   downloaded-artefact scan has no such intermediates and recurses over the
+   whole artefact tree.
 3. `stage` — no built binary may contain `vortex`,
    `events.data.microsoft.com`, `self.events.data.microsoft.com`,
    `settings-win.data.microsoft.com` or `watson.telemetry`. The scan decodes the
