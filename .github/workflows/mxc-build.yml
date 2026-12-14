@@ -347,7 +347,10 @@ jobs:
           # 3. Sandbox scripts, each printing an ATTEMPT marker first.
           Write-Utf8 (Join-Path $ws 'MXC_SMOKE_OK.cmd') "@echo off`r`necho MXC_SMOKE_OK`r`n"
           Write-Utf8 (Join-Path $ws 'MXC_WRITE_INSIDE.cmd') "@echo off`r`necho MXC_WRITE_ATTEMPT`r`necho inside> inside.txt`r`necho MXC_WRITE_DONE`r`n"
-          Write-Utf8 (Join-Path $ws 'MXC_WRITE_OUTSIDE.cmd') ('@echo off' + "`r`n" + 'echo MXC_WRITE_OUTSIDE_ATTEMPT' + "`r`n" + 'echo outside>"' + $outsideFile + '"' + "`r`n" + 'exit /b %ERRORLEVEL%' + "`r`n")
+          # The refused write is deliberately the LAST line: cmd.exe leaves its
+          # failed redirection as the process exit code, whereas %ERRORLEVEL%
+          # is not updated by a redirection failure.
+          Write-Utf8 (Join-Path $ws 'MXC_WRITE_OUTSIDE.cmd') ('@echo off' + "`r`n" + 'echo MXC_WRITE_OUTSIDE_ATTEMPT' + "`r`n" + 'echo outside>"' + $outsideFile + '"' + "`r`n")
           Write-Utf8 (Join-Path $ws 'MXC_EGRESS.cmd') (@(
             '@echo off',
             'echo MXC_EGRESS_ATTEMPT',
@@ -510,6 +513,18 @@ jobs:
           record "containment=${PLATFORM_CONTAINMENT}"
           record "uname=$(uname -a)"
 
+          # Prefer the OS-shipped curl: on an Intel macOS runner a Homebrew curl
+          # sits first on PATH and dyld aborts when its /usr/local dylib is
+          # blocked by the sandbox, which would look like an egress denial.
+          curl_bin="/usr/bin/curl"
+          if [ ! -x "${curl_bin}" ]; then
+            curl_bin="$(command -v curl || true)"
+          fi
+          record "curl_bin=${curl_bin}"
+          if [ -z "${curl_bin}" ]; then
+            mark_failed "curl_binary_missing"
+          fi
+
           ws="${work}/workspace"
           ro="${work}/readonly"
           outside="${work}/outside.txt"
@@ -529,7 +544,7 @@ jobs:
           printf '%s\n' \
             '#!/bin/sh' \
             'echo MXC_EGRESS_ATTEMPT' \
-            'curl --silent --show-error --max-time 5 --head https://1.1.1.1/ -o /dev/null 2> egress-err.txt' \
+            "\"${curl_bin}\" --silent --show-error --max-time 5 --head https://1.1.1.1/ -o /dev/null 2> egress-err.txt" \
             'curl_exit=$?' \
             'cat egress-err.txt' \
             'echo "MXC_EGRESS_CURL_EXIT=${curl_exit}"' \
@@ -610,7 +625,7 @@ jobs:
             mark_failed "host_control_write"
           fi
 
-          curl --silent --show-error --max-time 10 --head https://1.1.1.1/ > "${work}/host-egress.txt" 2>&1
+          "${curl_bin}" --silent --show-error --max-time 10 --head https://1.1.1.1/ > "${work}/host-egress.txt" 2>&1
           host_egress_exit=$?
           record "host_control_egress_exit=${host_egress_exit}"
           record "host_control_egress_output=$(tr '\n' ' ' < "${work}/host-egress.txt" | cut -c1-500)"
