@@ -168,3 +168,16 @@ loudly rather than silently slowing the architecture job.
 No workflow change is needed: the existing backend architecture job already runs
 `tests/architecture/` on every PR, so both files are picked up automatically with no
 `ci.yml` edit.
+
+## 9. The fleet-level complement
+
+This model proves that a SINGLE run cannot strand. It deliberately excludes the
+fleet-level machinery — the enqueue, the claim, the capacity demote, the queue
+reaper, the reserved sandbox lease and the at-most-once ownership of one attempt.
+Those are proven separately by the run-admission fleet model in
+`docs/architecture/run-admission-fleet-model.md` (properties P1–P5: ownership,
+totality and liveness, supersession, lease and reservation), whose
+`backend/tests/architecture/test_run_admission_fleet_model.py` is the exhaustive
+complement to this file. Read the two together: this document owns the per-run
+transition relation; the fleet document owns how many runs may sit in it and which
+one is allowed to execute.
