@@ -1483,6 +1483,10 @@ jobs:
         run: |
           # >>> far-3268 sign and verify
           set -euo pipefail
+          # Resolve the (relative) SIGN_CHECKSUMS against the workspace root, not
+          # whatever directory the caller happened to be in, so every copy signs
+          # the same file.
+          cd "$GITHUB_WORKSPACE"
           # The file to sign is supplied by the step; the block body is identical
           # at every call site so the drift test can pin it byte for byte.
           checksums="${SIGN_CHECKSUMS:?the sign step must set SIGN_CHECKSUMS to the file to sign}"
@@ -1637,8 +1641,8 @@ jobs:
             --pattern RELEASE_MANIFEST.json \
             --pattern RELEASE_MANIFEST.json.sig
           # FAR-3268: when the release is signed, fetch the checksum signature and the
-          # key it verifies under so the shared action's verify mode below can run the
-          # shipped auditor script over the published bytes.
+          # key it verifies under so the inlined trust-ordered verification step
+          # below can run the shipped auditor's order over the published bytes.
           if [ -f release-artefacts/minisign.pub ]; then
             gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$DEST" --clobber \
               --pattern SHA256SUMS.minisig \
@@ -1665,21 +1669,63 @@ jobs:
         shell: bash
         env:
           VERIFY_DIR: ${{ runner.temp }}/released-bundle
+          RELEASE_TAG: bundle-v${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
+          # FAR-3268: signedness comes from the release's OWN asset list, never
+          # from the directory downloaded below - a signed release whose signature
+          # did not land in the directory must fail, not silently skip.
+          RELEASE_SIGNED="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '[.assets[].name] | (index("SHA256SUMS.minisig") != null) and (index("minisign.pub") != null)')"
+          case "$RELEASE_SIGNED" in
+            true|false) ;;
+            *) echo "::error::could not determine whether ${RELEASE_TAG} is signed (gh said '${RELEASE_SIGNED}')"; exit 1 ;;
+          esac
+          export RELEASE_SIGNED
           # >>> far-3268 verify published bytes
           set -euo pipefail
           # The directory of published bytes is supplied by the step; the block
           # body is identical at every call site so the drift test can pin it byte
           # for byte.
           verify_dir="${VERIFY_DIR:?the verify step must set VERIFY_DIR to the published release directory}"
+          # Whether the release SHOULD be signed is derived by the caller from the
+          # release's OWN asset list (gh release view <tag> --json assets). It is
+          # NEVER inferred from this directory: doing that fails open, because a
+          # signed release whose pair did not land in the directory would look
+          # unsigned and skip, while the recovery route rejects that exact case.
+          release_signed="${RELEASE_SIGNED:?the verify step must set RELEASE_SIGNED to true or false from the published release asset list}"
           cd "$verify_dir"
-          # A pre-FAR-3268 release published neither a signature nor a key, so
-          # there is nothing to verify and nothing to fail on: skip LOUDLY, never
-          # pass silently.
-          if [ ! -f SHA256SUMS.minisig ] || [ ! -f minisign.pub ]; then
-            echo "::warning::${verify_dir} carries no SHA256SUMS.minisig and minisign.pub pair, so this release predates minisign signing; skipping the published-bytes verification."
-            exit 0
-          fi
+          has_sig=0
+          has_key=0
+          if [ -f SHA256SUMS.minisig ]; then has_sig=1; fi
+          if [ -f minisign.pub ]; then has_key=1; fi
+          case "$release_signed" in
+            true)
+              # A signed release must carry BOTH the signature and the key it
+              # verifies under. Either one landing without the other is a broken,
+              # half-signed set, so fail rather than skip.
+              if [ "$has_sig" -ne 1 ] || [ "$has_key" -ne 1 ]; then
+                echo "::error::${verify_dir} should be a signed release but SHA256SUMS.minisig/minisign.pub did not both land here (minisig=${has_sig}, key=${has_key}); refusing to accept it."
+                exit 1
+              fi
+              ;;
+            false)
+              # An unsigned (pre-FAR-3268) release carries neither. A stray
+              # signature or key is an unexplained artefact, never something to
+              # skip past silently.
+              if [ "$has_sig" -ne 0 ] || [ "$has_key" -ne 0 ]; then
+                echo "::error::${verify_dir} should be an unsigned release but carries SHA256SUMS.minisig/minisign.pub (minisig=${has_sig}, key=${has_key}); refusing to accept an unexplained signature."
+                exit 1
+              fi
+              echo "::warning::${verify_dir} is an unsigned pre-FAR-3268 release (RELEASE_SIGNED=false); skipping the published-bytes verification."
+              exit 0
+              ;;
+            *)
+              echo "::error::RELEASE_SIGNED must be 'true' or 'false', got '${release_signed}'."
+              exit 1
+              ;;
+          esac
           # TRUST ORDER IS LOAD-BEARING: the detached signature over SHA256SUMS is
           # proven FIRST and only then is the (now authentic) list used to check
           # every file. This matches scripts/verify_release_checksums.sh exactly, so
