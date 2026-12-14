@@ -531,7 +531,7 @@ def module_subtree_prefixes(module: str) -> tuple[str, ...]:
 
     The weekly trend's unit is the module as a reviewer thinks of it: the
     package ``farna.core.graph_validator`` includes ``.mask_sentinel``,
-    ``.category_validator`` and the rest, not only its ``__init__``.
+    ``._types`` and the rest, not only its ``__init__``.
     """
     return (f"{module}.",)
 
