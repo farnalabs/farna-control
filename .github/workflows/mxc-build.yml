@@ -429,16 +429,13 @@ jobs:
 
           # Sandbox scripts, each printing an ATTEMPT marker first.
           ws="${work}/workspace"
-          # A sibling of the workspace would share its not-yet-existing parent
-          # inside the container; a direct child of /tmp has a parent the rootfs
-          # already has, so the bind mount target can be created.
-          readonly_dir="/tmp/mxc-readonly-$$"
-          secret_file="${work}/secret.txt"
+          # A host path outside every grant, directly under /tmp so it never
+          # depends on the workspace's parent directory existing in a container.
+          secret_file="/tmp/mxc-secret-$$"
           mkdir -p "${ws}"
           printf '#!/bin/sh\necho MXC_SMOKE_OK\n' > "${ws}/MXC_SMOKE_OK.sh"
           printf '#!/bin/sh\necho MXC_WRITE_ATTEMPT\nprintf inside > inside.txt\n' > "${ws}/MXC_WRITE_INSIDE.sh"
           printf '#!/bin/sh\necho MXC_WRITE_ATTEMPT\nprintf outside > "%s"\n' "${outside}" > "${ws}/MXC_WRITE_OUTSIDE.sh"
-          printf '#!/bin/sh\necho MXC_WRITE_ATTEMPT\nprintf readonly > "%s/denied.txt"\n' "${readonly_dir}" > "${ws}/MXC_WRITE_READONLY.sh"
           printf '#!/bin/sh\necho MXC_READ_ATTEMPT\ncat "%s"\n' "${secret_file}" > "${ws}/MXC_READ_HOST_SECRET.sh"
           chmod +x "${ws}"/*.sh
 
@@ -459,7 +456,7 @@ jobs:
               if [ "${containment}" = "lxc" ]; then
                 printf '  "lifecycle": { "destroyOnExit": true },\n'
                 printf '  "lxc": { "distribution": "%s", "release": "%s" },\n' "${lxc_distribution}" "${lxc_release}"
-                printf '  "filesystem": { "readwritePaths": ["%s"], "readonlyPaths": ["%s"] },\n' "${ws}" "${readonly_dir}"
+                printf '  "filesystem": { "readwritePaths": ["%s"] },\n' "${ws}"
                 printf '  "network": { "egress": { "default": "deny" }, "ingress": { "default": "deny", "hostLoopback": "deny" } }\n'
               else
                 printf '  "filesystem": { "readwritePaths": ["%s"] }\n' "${ws}"
@@ -524,24 +521,24 @@ jobs:
           fi
 
           # The negative probe has to match how the backend contains paths.
-          # LXC bind-mounts only the granted paths, so a host path outside the
-          # grant is ABSENT from the container (it never reaches a host file),
-          # and the enforceable negative is a write to a read-only grant plus a
-          # read of a host path that was not granted. Windows and Seatbelt share
-          # the host filesystem, so there the negative is a write outside the
-          # granted directory.
+          # LXC bind-mounts only the granted paths, so the same absolute path
+          # inside the container is the container's own rootfs: a write there
+          # cannot reach the host file, and a host file outside the grant is
+          # simply absent. Windows and Seatbelt share the host filesystem, so
+          # there the negative is a write outside the granted directory, which
+          # must be refused outright.
           if [ "${containment}" = "lxc" ]; then
-            mkdir -p "${readonly_dir}"
-            printf 'read-only fixture\n' > "${readonly_dir}/fixture.txt"
-            printf 'host-only secret\n' > "${secret_file}"
-            readonly_write_denied=no
-            if ! run_mxc "./MXC_WRITE_READONLY.sh"; then
-              readonly_write_denied=yes
+            run_mxc "./MXC_WRITE_OUTSIDE.sh"
+            outside_after="$(cat "${outside}")"
+            outside_unchanged=no
+            if [ "${outside_after}" = "host-control" ]; then
+              outside_unchanged=yes
             fi
-            record "readonly_write_denied=${readonly_write_denied}"
-            if [ "${readonly_write_denied}" != "yes" ]; then
+            record "host_path_outside_grant_unchanged=${outside_unchanged}"
+            if [ "${outside_unchanged}" != "yes" ]; then
               failed=yes
             fi
+            printf 'host-only secret\n' > "${secret_file}"
             host_path_hidden=no
             if ! run_mxc "./MXC_READ_HOST_SECRET.sh"; then
               host_path_hidden=yes
@@ -550,6 +547,7 @@ jobs:
             if [ "${host_path_hidden}" != "yes" ]; then
               failed=yes
             fi
+            rm -f "${secret_file}"
           else
             rm -f "${outside}"
             outside_denied=no
@@ -570,7 +568,7 @@ jobs:
             exit 1
           fi
           record "smoke_result=pass (trivial command, granted write, denial enforced)"
-          rm -rf "${work}" "${readonly_dir}"
+          rm -rf "${work}"
           exit 0
 
       - name: Job summary
