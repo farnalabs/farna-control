@@ -11,6 +11,10 @@ These are structural checks over the workflow YAML and script text. They are
 deliberately substring/structure based rather than whitespace-exact, so a
 reindent does not masquerade as a contract change, while dropping the verifier
 from any half of the canonical set fails loudly.
+
+FAR-3258 extends the contract to ``bundle-release.yml``'s promote/recovery
+publication path, which publishes the same asset conditionally from a
+release-side copy beside the tarball.
 """
 
 from __future__ import annotations
@@ -46,6 +50,16 @@ STAPLE_PUBLISH_STEP = "Publish the stapled DMG(s) and refreshed manifest"
 BUNDLE_STAGE_STEP = "Stage the standalone evidence verifier into the bundle"
 BUNDLE_SUMS_STEP = "Generate SHA256SUMS over every shipped file"
 BUNDLE_TARBALL_STEP = "Create tar.gz and its release checksum"
+BUNDLE_MANIFEST_STEP = "Generate and sign the SIGNED release manifest"
+BUNDLE_UPLOAD_STEP = "Upload bundle artefacts as workflow outputs"
+BUNDLE_CREATE_RELEASE_STEP = "Create the bundle release and push its tag"
+BUNDLE_VERIFY_RELEASE_STEP = "Verify the published bundle release"
+PUBLISHED_DOWNLOAD_STEP = "Download the published bundle assets"
+PUBLISHED_VERIFY_STEP = "Verify the published tarball, checksums and signed manifest"
+#: The release-side copy of the verifier, staged beside the tarball in ``build``.
+RELEASE_SIDE_VERIFIER = f"build/{ASSET}"
+#: The same copy once ``publish-release`` unpacks the build artefact.
+STAGED_RELEASE_ASSET = f"release-artefacts/{ASSET}"
 
 
 def _workflow(path: Path) -> dict:
@@ -265,3 +279,109 @@ def test_the_bundle_ships_the_verifier_inside_the_tarball() -> None:
 
     sums = _run(_step_named(job, BUNDLE_SUMS_STEP))
     assert "find . -type f" in sums, "the bundle SHA256SUMS must hash every shipped file, including the verifier"
+
+
+def test_the_promote_and_recovery_paths_publish_the_release_side_verifier() -> None:
+    """FAR-3258: the promote/recovery publication path carries the verifier too.
+
+    A release created by ``bundle-release.yml`` with ``publish_release: true``
+    (promote, or the documented dispatch recovery) must publish the same
+    auditor-facing asset as the cut path: a copy beside the tarball, covered by
+    the release ``SHA256SUMS`` and the SIGNED manifest, uploaded, and re-verified
+    after publication. The asset stays conditional so a release built from an RC
+    that predates the verifier still publishes and still verifies.
+    """
+    workflow = _workflow(BUNDLE_RELEASE_WORKFLOW)
+    build = workflow["jobs"]["bundle"]
+    names = [str(step.get("name")) for step in _steps(build)]
+    assert BUNDLE_STAGE_STEP in names, "bundle-release.yml no longer stages the verifier"
+    assert BUNDLE_MANIFEST_STEP in names, "bundle-release.yml no longer builds the signed manifest"
+    assert names.index(BUNDLE_STAGE_STEP) < names.index(BUNDLE_TARBALL_STEP), "the release-side verifier must be staged before the tarball checksum is written"
+    assert names.index(BUNDLE_STAGE_STEP) < names.index(BUNDLE_MANIFEST_STEP), "the release-side verifier must be staged before the manifest hashes it"
+
+    # 3a. The stage keeps the bundle-internal copy AND writes the release-side one.
+    stage = _run(_step_named(build, BUNDLE_STAGE_STEP))
+    guard = f"if [ -f scripts/{ASSET} ]; then"
+    bundle_install = f'install -m 0755 scripts/{ASSET} "build/${{BUNDLE_ROOT}}/{ASSET}"'
+    release_install = f"install -m 0755 scripts/{ASSET} {RELEASE_SIDE_VERIFIER}"
+    assert guard in stage, "the release-side copy must be guarded for a pre-change RC tag"
+    assert bundle_install in stage, "the bundle-internal copy must survive the release-side staging"
+    assert release_install in stage, "the release-side verifier must be staged beside the tarball"
+    assert stage.index(guard) < stage.index(release_install), "the release-side install must run inside the presence guard"
+    assert f"test -s {RELEASE_SIDE_VERIFIER}" in stage, "the release-side verifier must be proved non-empty before it is hashed"
+    assert "this RC predates the standalone evidence verifier; the release will not carry it" in stage, "an absent verifier must warn about the release too"
+
+    # 3b(i). The release SHA256SUMS covers the verifier when it is staged.
+    tarball = _run(_step_named(build, BUNDLE_TARBALL_STEP))
+    conditional_sums = f"if [ -f {ASSET} ]; then"
+    sums_with_verifier = f'sha256sum "${{TARBALL_NAME}}" {ASSET} > SHA256SUMS'
+    sums_without = 'sha256sum "${TARBALL_NAME}" > SHA256SUMS'
+    assert conditional_sums in tarball, "the release SHA256SUMS must be conditional on the staged verifier"
+    assert sums_with_verifier in tarball, "the release SHA256SUMS no longer covers the verifier"
+    assert sums_without in tarball, "a pre-change build must still write a tarball-only SHA256SUMS"
+    assert tarball.index(conditional_sums) < tarball.index(sums_with_verifier), "the verifier checksum must sit inside its presence guard"
+
+    # 3b(ii). The SIGNED manifest appends the verifier, after the tarball entry.
+    manifest = _run(_step_named(build, BUNDLE_MANIFEST_STEP))
+    tarball_entry = '"name": tarball_name'
+    verifier_path_line = f'verifier_path = os.path.join(build_root, "{ASSET}")'
+    presence = "if os.path.isfile(verifier_path):"
+    append = f'artifacts.append({{"name": "{ASSET}", "sha256": digest_for(verifier_path), "version": version}})'
+    assert verifier_path_line in manifest, "the manifest builder no longer looks for the release-side verifier"
+    assert presence in manifest, "the manifest must cover the verifier only when it was staged"
+    assert append in manifest, "the signed manifest no longer covers the release-side verifier"
+    assert manifest.index(tarball_entry) < manifest.index(verifier_path_line), "the verifier artifact must be appended after the tarball artifact"
+    assert manifest.index(presence) < manifest.index(append), "the verifier append must sit inside its presence guard"
+
+    # 3b(iii). The workflow artefact carries the release-side copy to publish-release.
+    upload = _step_named(build, BUNDLE_UPLOAD_STEP)
+    uploaded_paths = str(upload["with"]["path"]).split()
+    assert f"build/{ASSET}" in uploaded_paths, "the upload artefact no longer carries the release-side verifier"
+
+    # 3c(i). publish-release builds the asset set conditionally and passes the array.
+    publish = workflow["jobs"]["publish-release"]
+    create = _run(_step_named(publish, BUNDLE_CREATE_RELEASE_STEP))
+    assets_start = create.index("ASSETS=(")
+    assets_block = create[assets_start : create.index(")", assets_start)]
+    assert f'"{STAGED_RELEASE_ASSET}"' not in assets_block, "a pre-change build has no verifier, so it cannot be an unconditional asset"
+    release_guard = f'if [ -f "{STAGED_RELEASE_ASSET}" ]; then'
+    release_append = f'ASSETS+=("{STAGED_RELEASE_ASSET}")'
+    assert release_guard in create, "the verifier must join the publish asset set only when it was staged"
+    assert release_append in create, "the staged verifier must join the publish asset set"
+    assert create.index(release_guard) < create.index(release_append), "the append must sit inside its presence guard"
+    assert 'for asset in "${ASSETS[@]}"; do' in create, "the presence check must iterate the assembled asset set"
+    release_create = create[create.index('gh release create "$TAG"') :]
+    assert '"${ASSETS[@]}"' in release_create, "gh release create must consume the assembled asset set"
+    assert '"release-artefacts/${TARBALL}"' not in release_create, "the tarball must not remain a separately-listed literal asset"
+
+    # 3c(ii). The post-publication check verifies the verifier when it was built.
+    release_verify = _run(_step_named(publish, BUNDLE_VERIFY_RELEASE_STEP))
+    assert f"--pattern {ASSET}" in release_verify, "the published-asset download must fetch the verifier"
+    assert f'cmp --silent "$DEST/{ASSET}" "{STAGED_RELEASE_ASSET}"' in release_verify, "a published verifier must match the built bytes"
+    assert f'awk -v name="{ASSET}"' in release_verify, "a published verifier must be checked against its SHA256SUMS entry"
+    assert f'if [ -f "{STAGED_RELEASE_ASSET}" ]; then' in release_verify, "the verifier verification must be conditional on the built asset"
+
+    # 3d(i). The already-published path decides from the SIGNED manifest.
+    verify_job = workflow["jobs"]["verify-published-release"]
+    download = _run(_step_named(verify_job, PUBLISHED_DOWNLOAD_STEP))
+    assert 'for asset in "$TARBALL" SHA256SUMS RELEASE_MANIFEST.json RELEASE_MANIFEST.json.sig; do' in download, "the four mandatory assets must stay mandatory"
+    assert f"--pattern {ASSET}" in download, "the published-asset download must ask for the verifier"
+    assert '"$(python3 - "$DEST/RELEASE_MANIFEST.json"' in download, "the verifier decision must be parsed from the downloaded signed manifest"
+    assert 'body.get("artifacts", [])' in download, "the decision must read the manifest's artifacts list"
+    declared_guard = 'if [ "$verifier_declared" = "true" ]; then'
+    assert declared_guard in download, "the verifier asset must only be required when the signed manifest declares it"
+    assert f'grep -qxF "{ASSET}" "$RUNNER_TEMP/published-assets.txt"' in download, "a declared verifier must be present in the published asset list"
+    assert download.index("verifier_declared=") < download.index(declared_guard), "the declaration must be parsed before it is acted on"
+
+    # 3d(ii). The published bytes and their SHA256SUMS entry are verified when covered.
+    published = _run(_step_named(verify_job, PUBLISHED_VERIFY_STEP))
+    verifier_entry = 'verifier_entry = next((a for a in body.get("artifacts", []) if a.get("name") == "verify_evidence_pack.py"), None)'
+    entry_guard = "if verifier_entry is not None:"
+    verifier_file = f'verifier_file = root / "{ASSET}"'
+    assert verifier_entry in published, "the published verification no longer looks for the verifier in the signed manifest"
+    assert entry_guard in published, "an older release without the verifier must still verify"
+    assert verifier_file in published, "a covered verifier must be required in the downloaded set"
+    assert "published manifest covers verify_evidence_pack.py but the asset is missing" in published, "a covered but absent verifier must fail closed"
+    assert "published verify_evidence_pack.py digest does not match the signed manifest" in published, "a tampered verifier must fail closed"
+    assert "published SHA256SUMS does not cover verify_evidence_pack.py although the signed manifest does" in published, "a declared-but-uncovered verifier must fail closed"
+    assert published.index(entry_guard) < published.index(verifier_file), "the verifier checks must sit inside the manifest-declared guard"

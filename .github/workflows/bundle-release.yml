@@ -892,14 +892,20 @@ jobs:
       # runs the old version-delimited check, so it treats the unversioned name
       # as a bundle member - a same-named bundle file lets that older binary
       # verify it instead of failing with "missing from the bundle".
+      # FAR-3258: the release-side copy (build/verify_evidence_pack.py, beside
+      # the tarball) is what the promote/recovery publication path attaches, so
+      # the release SHA256SUMS and the signed manifest cover it too.
       - name: Stage the standalone evidence verifier into the bundle
         run: |
           set -euo pipefail
           if [ -f scripts/verify_evidence_pack.py ]; then
             install -m 0755 scripts/verify_evidence_pack.py "build/${BUNDLE_ROOT}/verify_evidence_pack.py"
             test -s "build/${BUNDLE_ROOT}/verify_evidence_pack.py"
+            install -m 0755 scripts/verify_evidence_pack.py build/verify_evidence_pack.py
+            test -s build/verify_evidence_pack.py
           else
             echo "::warning::this RC predates the standalone evidence verifier; the bundle will not carry it"
+            echo "::warning::this RC predates the standalone evidence verifier; the release will not carry it"
           fi
 
       - name: Generate SHA256SUMS over every shipped file
@@ -916,7 +922,11 @@ jobs:
           set -euo pipefail
           cd build
           tar -czf "${TARBALL_NAME}" "${BUNDLE_ROOT}"
-          sha256sum "${TARBALL_NAME}" > SHA256SUMS
+          if [ -f verify_evidence_pack.py ]; then
+            sha256sum "${TARBALL_NAME}" verify_evidence_pack.py > SHA256SUMS
+          else
+            sha256sum "${TARBALL_NAME}" > SHA256SUMS
+          fi
           cat SHA256SUMS
           ls -lh "${TARBALL_NAME}"
 
@@ -1115,6 +1125,13 @@ jobs:
                   return hashlib.sha256(handle.read()).hexdigest()
 
           artifacts = [{"name": tarball_name, "sha256": digest_for(os.path.join(build_root, tarball_name)), "version": version}]
+          # FAR-3258: a release built here also publishes the standalone verifier
+          # beside the tarball. Cover it in the signed manifest only when it is
+          # actually present, so a pre-change RC (which never staged it) still
+          # produces a valid manifest without the asset.
+          verifier_path = os.path.join(build_root, "verify_evidence_pack.py")
+          if os.path.isfile(verifier_path):
+              artifacts.append({"name": "verify_evidence_pack.py", "sha256": digest_for(verifier_path), "version": version})
           for shipped, component in (("pg/bin/postgres", pg_version), ("pg/bin/pg_dump", pg_version), ("redis/redis-server", redis_version)):
               shipped_path = os.path.join(build_root, bundle_dirname, shipped)
               if os.path.isfile(shipped_path):
@@ -1170,6 +1187,7 @@ jobs:
             build/SHA256SUMS
             build/RELEASE_MANIFEST.json
             build/RELEASE_MANIFEST.json.sig
+            build/verify_evidence_pack.py
           if-no-files-found: error
           retention-days: 30
 
@@ -1291,7 +1309,30 @@ jobs:
             --pattern "$TARBALL" \
             --pattern SHA256SUMS \
             --pattern RELEASE_MANIFEST.json \
-            --pattern RELEASE_MANIFEST.json.sig
+            --pattern RELEASE_MANIFEST.json.sig \
+            --pattern verify_evidence_pack.py
+          # FAR-3258: verify_evidence_pack.py is OPTIONAL — a release created
+          # before it existed still verifies. The SIGNED manifest is the
+          # authority: when it covers the verifier the asset must be published
+          # as well, so a release that declares it can never omit the bytes.
+          verifier_declared="$(python3 - "$DEST/RELEASE_MANIFEST.json" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              body = json.load(handle)
+          declared = any(entry.get("name") == "verify_evidence_pack.py" for entry in body.get("artifacts", []))
+          print("true" if declared else "false")
+          PY
+          )"
+          if [ "$verifier_declared" = "true" ]; then
+            if ! grep -qxF "verify_evidence_pack.py" "$RUNNER_TEMP/published-assets.txt"; then
+              echo "::error::${TAG} signed manifest declares verify_evidence_pack.py but the release does not publish it."
+              exit 1
+            fi
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$DEST" --clobber \
+              --pattern verify_evidence_pack.py
+          fi
 
       - name: Verify the published tarball, checksums and signed manifest
         working-directory: backend
@@ -1353,6 +1394,29 @@ jobs:
               raise SystemExit(f"published manifest does not cover {tarball_name}")
           if entry.get("sha256") != actual:
               raise SystemExit("published manifest tarball digest does not match the published bytes")
+
+          # 3. FAR-3258: when the signed manifest covers the standalone evidence
+          # verifier, the published bytes must match it AND its SHA256SUMS entry.
+          # An older release whose manifest predates the asset has nothing to
+          # check here and still verifies.
+          verifier_entry = next((a for a in body.get("artifacts", []) if a.get("name") == "verify_evidence_pack.py"), None)
+          if verifier_entry is not None:
+              verifier_file = root / "verify_evidence_pack.py"
+              if not verifier_file.is_file():
+                  raise SystemExit("published manifest covers verify_evidence_pack.py but the asset is missing")
+              verifier_actual = hashlib.sha256(verifier_file.read_bytes()).hexdigest()
+              if verifier_entry.get("sha256") != verifier_actual:
+                  raise SystemExit("published verify_evidence_pack.py digest does not match the signed manifest")
+              verifier_sums = None
+              for line in (root / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+                  digest, _, name = line.partition("  ")
+                  if name.strip() == "verify_evidence_pack.py":
+                      verifier_sums = digest
+                      break
+              if verifier_sums is None:
+                  raise SystemExit("published SHA256SUMS does not cover verify_evidence_pack.py although the signed manifest does")
+              if verifier_sums != verifier_actual:
+                  raise SystemExit("published verify_evidence_pack.py does not match its SHA256SUMS entry")
           print(f"bundle-v{version}: published tarball, checksum and signed manifest verified")
           PY
 
@@ -1419,9 +1483,11 @@ jobs:
           # separate copy.
           subject-path: release-artefacts/farna-control-${{ inputs.version }}-linux-amd64.tar.gz
 
-      # FAR-3216: this promote/recovery publication path does not carry the
-      # standalone evidence verifier asset yet; tracked as FAR-3258. Do not add
-      # it here without extending this step's asset set and manifest together.
+      # FAR-3258: the promote/recovery publication path attaches the standalone
+      # evidence verifier whenever the build staged it, so a release created here
+      # carries the same auditor-facing asset as the cut path. It joins the asset
+      # set only when present, so a pre-change RC still publishes its four
+      # mandatory assets.
       - name: Create the bundle release and push its tag
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1441,8 +1507,11 @@ jobs:
             exit 1
           fi
 
-          for asset in "release-artefacts/${TARBALL}" release-artefacts/SHA256SUMS \
-            release-artefacts/RELEASE_MANIFEST.json release-artefacts/RELEASE_MANIFEST.json.sig; do
+          ASSETS=("release-artefacts/${TARBALL}" release-artefacts/SHA256SUMS release-artefacts/RELEASE_MANIFEST.json release-artefacts/RELEASE_MANIFEST.json.sig)
+          if [ -f "release-artefacts/verify_evidence_pack.py" ]; then
+            ASSETS+=("release-artefacts/verify_evidence_pack.py")
+          fi
+          for asset in "${ASSETS[@]}"; do
             test -s "$asset" || { echo "::error::expected bundle asset ${asset} is missing"; exit 1; }
           done
 
@@ -1474,10 +1543,7 @@ jobs:
             --notes-file "$NOTES_FILE" \
             --target "$RELEASE_SHA" \
             "${PUBLISH_ARGS[@]}" \
-            "release-artefacts/${TARBALL}" \
-            release-artefacts/SHA256SUMS \
-            release-artefacts/RELEASE_MANIFEST.json \
-            release-artefacts/RELEASE_MANIFEST.json.sig
+            "${ASSETS[@]}"
 
       - name: Verify the published bundle release
         env:
@@ -1505,16 +1571,31 @@ jobs:
             --pattern "$TARBALL" \
             --pattern SHA256SUMS \
             --pattern RELEASE_MANIFEST.json \
-            --pattern RELEASE_MANIFEST.json.sig
+            --pattern RELEASE_MANIFEST.json.sig \
+            --pattern verify_evidence_pack.py
           for asset in "$TARBALL" SHA256SUMS RELEASE_MANIFEST.json RELEASE_MANIFEST.json.sig; do
             cmp --silent "$DEST/${asset}" "release-artefacts/${asset}" \
               || { echo "::error::published ${asset} differs from the built asset"; exit 1; }
           done
+          # FAR-3258: when the build staged the standalone evidence verifier, it
+          # must be published byte-for-byte and covered by the release SHA256SUMS.
+          if [ -f "release-artefacts/verify_evidence_pack.py" ]; then
+            cmp --silent "$DEST/verify_evidence_pack.py" "release-artefacts/verify_evidence_pack.py" \
+              || { echo "::error::published verify_evidence_pack.py differs from the built asset"; exit 1; }
+          fi
           # 3. The tarball matches the published SHA256SUMS.
           expected="$(awk -v name="$TARBALL" '$2 == name {print $1}' "$DEST/SHA256SUMS")"
           actual="$(sha256sum "$DEST/${TARBALL}" | awk '{print $1}')"
           if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
             echo "::error::published ${TARBALL} does not match its SHA256SUMS entry."
             exit 1
+          fi
+          if [ -f "release-artefacts/verify_evidence_pack.py" ]; then
+            verifier_expected="$(awk -v name="verify_evidence_pack.py" '$2 == name {print $1}' "$DEST/SHA256SUMS")"
+            verifier_actual="$(sha256sum "$DEST/verify_evidence_pack.py" | awk '{print $1}')"
+            if [ -z "$verifier_expected" ] || [ "$verifier_expected" != "$verifier_actual" ]; then
+              echo "::error::published verify_evidence_pack.py does not match its SHA256SUMS entry."
+              exit 1
+            fi
           fi
           echo "::notice::bundle-v${VERSION} published from $(git rev-parse HEAD) and verified."
