@@ -269,12 +269,11 @@ def test_list_agents_unauthenticated_returns_4xx(unauth_client: TestClient) -> N
 def _agent_with_parameter_schema(parameter_schema_id: uuid.UUID | None) -> Any:
     """A real ``Agent`` row so the response field's SOURCE is explicit.
 
-    ``Agent.parameter_schema_id`` is an Agent-authoritative column that no REST
-    create/update path writes (``create_agent``/``CreateAgentOptions`` and
-    ``AgentCreate``/``AgentUpdate`` omit it; it is populated outside the generic
-    CRUD helpers). The response can therefore only echo the persisted column, so
-    the fixture seeds the actual ORM model with the value under test. Delete
-    ``parameter_schema_id`` from ``AgentResponse`` and the assertions below fail.
+    ``Agent.parameter_schema_id`` is an Agent-authoritative column written by
+    the REST create/update path (FAR-3313) and by ``CreateAgentOptions``. The
+    list response can only echo the persisted column, so the fixture seeds the
+    actual ORM model with the value under test. Delete ``parameter_schema_id``
+    from ``AgentResponse`` and the assertions below fail.
     """
     from farna.db.models.agent import Agent
 
@@ -542,6 +541,239 @@ def test_update_agent_patch_returns_200_and_reflects_update(client: TestClient) 
 
     assert resp.status_code == 200, resp.text
     assert resp.json()["name"] == "Updated"
+
+
+# ── FAR-3313: parameter_schema_id write path (create / update / clear) ──────
+
+
+def _parameter_schema_row(schema_id: uuid.UUID, org_id: uuid.UUID, name: str) -> Any:
+    """A persistable ``ParameterSchema`` row for the SQLite round-trip test."""
+    from farna.db.models.parameter_schema import ParameterSchema
+
+    return ParameterSchema(
+        id=schema_id,
+        organisation_id=org_id,
+        name=name,
+        description=None,
+        version=1,
+        parameters=[],
+        account_id=uuid.UUID("00000000-0000-0000-0000-000000000002"),
+    )
+
+
+def _run_async(coro: Any) -> Any:
+    import asyncio
+
+    return asyncio.run(coro)
+
+
+def _real_get_agent() -> Any:
+    """The real CRUD ``get_agent`` (overrides the autouse ownership stub).
+
+    ``_stub_get_agent`` patches the route's ``get_agent`` for the whole module
+    so the write-path unit cases can skip a real row. The real-DB round-trip
+    tests need the genuine lookup so reads reflect what was persisted.
+    """
+    from farna.db.crud.agent import get_agent as _crud_get_agent
+
+    return _crud_get_agent
+
+
+def _seed_parameter_schema_db(engine: Any, rows: list[Any]) -> None:
+    """Create the Agent + ParameterSchema tables and seed the given schema rows."""
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from farna.db.models.agent import Agent
+    from farna.db.models.parameter_schema import ParameterSchema
+
+    async def _setup() -> None:
+        async with engine.begin() as conn:
+            await conn.run_sync(Agent.__table__.create, checkfirst=True)
+            await conn.run_sync(ParameterSchema.__table__.create, checkfirst=True)
+        factory = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
+        async with factory() as session, session.begin():
+            for row in rows:
+                session.add(row)
+
+    _run_async(_setup())
+
+
+def test_parameter_schema_id_create_read_update_clear_roundtrip(client: TestClient, tmp_path: Any) -> None:
+    """POST → GET → PATCH (reassign) → PATCH (clear) persist through the real
+    route and real CRUD against a real (SQLite) database.
+
+    This exercises the whole write path end-to-end rather than mocking the CRUD:
+    a value that only round-trips through a mock proves nothing about
+    persistence. ``set_rls_org`` is stubbed only because SQLite has no RLS.
+    """
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{tmp_path / 'agents_param_schema.db'}",
+        connect_args={"check_same_thread": False},
+    )
+    schema_one = uuid.uuid4()
+    schema_two = uuid.uuid4()
+    _seed_parameter_schema_db(engine, [_parameter_schema_row(schema_one, _ORG_ID, "one"), _parameter_schema_row(schema_two, _ORG_ID, "two")])
+    factory = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
+
+    async def override_session() -> AsyncGenerator[AsyncSession, None]:
+        async with factory() as session:
+            yield session
+
+    client.app.dependency_overrides[get_db_session] = override_session
+    try:
+        with (
+            patch("farna.api.routes.agents.set_rls_org"),
+            patch("farna.api.routes.agents.get_agent", new=_real_get_agent()),
+        ):
+            create_resp = client.post("/api/v1/agents", json={**_AGENT_BODY, "parameter_schema_id": str(schema_one)})
+            assert create_resp.status_code == 201, create_resp.text
+            assert create_resp.json()["parameter_schema_id"] == str(schema_one)
+            agent_id = create_resp.json()["id"]
+
+            # Read back: the persisted column (not just the create echo).
+            get_resp = client.get(f"/api/v1/agents/{agent_id}")
+            assert get_resp.status_code == 200, get_resp.text
+            assert get_resp.json()["parameter_schema_id"] == str(schema_one)
+
+            # Reassign to a second org-owned schema.
+            reassign_resp = client.patch(f"/api/v1/agents/{agent_id}", json={**_UPDATE_BODY, "parameter_schema_id": str(schema_two)})
+            assert reassign_resp.status_code == 200, reassign_resp.text
+            assert reassign_resp.json()["parameter_schema_id"] == str(schema_two)
+            get_after_reassign = client.get(f"/api/v1/agents/{agent_id}")
+            assert get_after_reassign.json()["parameter_schema_id"] == str(schema_two)
+
+            # An omitted key leaves the stored value unchanged.
+            omit_resp = client.patch(f"/api/v1/agents/{agent_id}", json={**_UPDATE_BODY, "name": "Renamed"})
+            assert omit_resp.status_code == 200, omit_resp.text
+            assert omit_resp.json()["parameter_schema_id"] == str(schema_two)
+
+            # An explicit null clears it.
+            clear_resp = client.patch(f"/api/v1/agents/{agent_id}", json={**_UPDATE_BODY, "parameter_schema_id": None})
+            assert clear_resp.status_code == 200, clear_resp.text
+            assert clear_resp.json()["parameter_schema_id"] is None
+            get_after_clear = client.get(f"/api/v1/agents/{agent_id}")
+            assert get_after_clear.json()["parameter_schema_id"] is None
+    finally:
+        _run_async(engine.dispose())
+
+
+def test_create_agent_rejects_missing_parameter_schema(client: TestClient, tmp_path: Any) -> None:
+    """A create whose parameter schema is not usable in this org is refused 422.
+
+    Covers a schema id that does not exist, one that belongs to a different
+    organisation, and one that is soft-deleted in this org: none may be bound to
+    the caller's agent, and the refusal must be a validation error before any
+    agent row is written.
+    """
+    from sqlalchemy import func, select
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from farna.db.models.agent import Agent
+
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{tmp_path / 'agents_param_schema_reject.db'}",
+        connect_args={"check_same_thread": False},
+    )
+    foreign_schema_id = uuid.uuid4()
+    soft_deleted_schema = _parameter_schema_row(uuid.uuid4(), _ORG_ID, "deleted")
+    soft_deleted_schema.deleted_at = _NOW
+    _seed_parameter_schema_db(engine, [_parameter_schema_row(foreign_schema_id, uuid.uuid4(), "foreign"), soft_deleted_schema])
+    factory = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
+
+    async def override_session() -> AsyncGenerator[AsyncSession, None]:
+        async with factory() as session:
+            yield session
+
+    async def _agent_count() -> int:
+        async with factory() as session, session.begin():
+            return (await session.execute(select(func.count()).select_from(Agent))).scalar_one()
+
+    client.app.dependency_overrides[get_db_session] = override_session
+    try:
+        with patch("farna.api.routes.agents.set_rls_org"):
+            missing = client.post("/api/v1/agents", json={**_AGENT_BODY, "parameter_schema_id": str(uuid.uuid4())})
+            assert missing.status_code == 422, missing.text
+            assert "Referenced parameter schema not found" in missing.json()["detail"]
+
+            foreign = client.post("/api/v1/agents", json={**_AGENT_BODY, "parameter_schema_id": str(foreign_schema_id)})
+            assert foreign.status_code == 422, foreign.text
+            assert "Referenced parameter schema not found" in foreign.json()["detail"]
+
+            deleted = client.post("/api/v1/agents", json={**_AGENT_BODY, "parameter_schema_id": str(soft_deleted_schema.id)})
+            assert deleted.status_code == 422, deleted.text
+            assert "Referenced parameter schema not found" in deleted.json()["detail"]
+
+        assert _run_async(_agent_count()) == 0
+    finally:
+        _run_async(engine.dispose())
+
+
+def test_update_agent_rejects_foreign_parameter_schema(client: TestClient, tmp_path: Any) -> None:
+    """PATCH refuses a foreign-org parameter schema before the write."""
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from farna.db.models.agent import Agent
+
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{tmp_path / 'agents_param_schema_update_reject.db'}",
+        connect_args={"check_same_thread": False},
+    )
+    agent_id = uuid.uuid4()
+    foreign_schema_id = uuid.uuid4()
+    _seed_parameter_schema_db(engine, [_parameter_schema_row(foreign_schema_id, uuid.uuid4(), "foreign")])
+    factory = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
+
+    async def _seed_agent() -> None:
+        async with factory() as session, session.begin():
+            session.add(
+                Agent(
+                    id=agent_id,
+                    organisation_id=_ORG_ID,
+                    name="Param Agent",
+                    account_id=uuid.UUID("00000000-0000-0000-0000-000000000002"),
+                    is_executable=True,
+                    input_schema_id=_SCHEMA_ID,
+                    input_schema_version="1.0",
+                    output_schema_id=_SCHEMA_ID,
+                    output_schema_version="1.0",
+                    prompt_template="Hello",
+                    model_backend_id=_BACKEND_ID,
+                    description="Agent to rebind",
+                    connector_type_refs=[],
+                    evals=[],
+                    retry_policy={},
+                    prompt_always_visible=False,
+                    required_environment_capabilities=[],
+                )
+            )
+
+    _run_async(_seed_agent())
+
+    async def override_session() -> AsyncGenerator[AsyncSession, None]:
+        async with factory() as session:
+            yield session
+
+    async def _stored_parameter_schema_id() -> uuid.UUID | None:
+        async with factory() as session, session.begin():
+            return (await session.execute(select(Agent.parameter_schema_id).where(Agent.id == agent_id))).scalar_one()
+
+    client.app.dependency_overrides[get_db_session] = override_session
+    try:
+        with (
+            patch("farna.api.routes.agents.set_rls_org"),
+            patch("farna.api.routes.agents.get_agent", new=_real_get_agent()),
+        ):
+            resp = client.patch(f"/api/v1/agents/{agent_id}", json={**_UPDATE_BODY, "parameter_schema_id": str(foreign_schema_id)})
+            assert resp.status_code == 422, resp.text
+            assert "Referenced parameter schema not found" in resp.json()["detail"]
+
+        # The rejected binding must not have been persisted.
+        assert _run_async(_stored_parameter_schema_id()) is None
+    finally:
+        _run_async(engine.dispose())
 
 
 # ── Generic agent criteria validation tests ──────────────────────────────
