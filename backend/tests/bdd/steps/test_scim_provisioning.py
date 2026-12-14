@@ -249,8 +249,6 @@ def scim_client() -> Generator[TestClient, None, None]:
 
     from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
     from farna.api.main import app
-    from farna.api.routes.scim import get_scim_audit_principal
-    from farna.auth.jwt import TenantPrincipal
     from farna.auth.scim_auth import get_scim_plan_context
     from farna.core.audit_coverage import audit_session
     from farna.core.feature_flags import DbPlanContext, FeatureFlagRegistry, LicenseData, LicenseKeyTier, PlanContext
@@ -269,14 +267,6 @@ def scim_client() -> Generator[TestClient, None, None]:
     async def override_audit_session() -> AsyncGenerator[AsyncMock, None]:
         yield _make_audit_session()
 
-    async def override_audit_principal() -> TenantPrincipal:
-        return TenantPrincipal(
-            username="scim",
-            organisation_id=_ORG_ID,
-            account_id=_USER_ID,
-            org_role="admin",
-        )
-
     app.dependency_overrides[get_settings] = _make_scim_settings
     app.dependency_overrides[get_db_session] = override_session
     app.dependency_overrides[_get_engine] = lambda: MagicMock()
@@ -284,7 +274,6 @@ def scim_client() -> Generator[TestClient, None, None]:
     app.dependency_overrides[get_plan_context] = lambda: _plan
     app.dependency_overrides[get_scim_plan_context] = lambda: DbPlanContext(FeatureFlagRegistry(current_tier="team"))
     app.dependency_overrides[audit_session] = override_audit_session
-    app.dependency_overrides[get_scim_audit_principal] = override_audit_principal
     yield TestClient(app)
     app.dependency_overrides.clear()
 
@@ -358,7 +347,7 @@ def _when_post_user(email: str, scim_client: Any, request: Any, ctx: dict[str, A
     mock_user.password_hash = None
 
     with (
-        patch("farna.db.crud.account.get_account_by_email", return_value=None),
+        patch("farna.api.routes.scim.get_account_by_email", new_callable=AsyncMock, return_value=None),
         patch("farna.api.routes.scim.scim_create_user", return_value=mock_user) as mock_create,
         patch("farna.api.routes.scim.set_rls_org"),
     ):
