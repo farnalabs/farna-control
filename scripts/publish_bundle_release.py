@@ -68,6 +68,12 @@ from scripts.bundle_release_state import (
 _BUNDLE_TARBALL = "farna-control-{version}-linux-amd64.tar.gz"
 _BUNDLE_WORKFLOW = "bundle-release.yml"
 _MANIFEST_ASSETS = ("SHA256SUMS", "RELEASE_MANIFEST.json", "RELEASE_MANIFEST.json.sig")
+# FAR-3258: the standalone evidence verifier is published only by a bundle built
+# after it existed. It is downloaded as an OPTIONAL pattern (an unmatched pattern
+# alongside matched ones is tolerated by gh) and verified only when the SIGNED
+# manifest declares it, so an older release still verifies unchanged.
+_VERIFIER_ASSET = "verify_evidence_pack.py"
+_OPTIONAL_ASSETS = (_VERIFIER_ASSET,)
 
 RunCommand = Callable[..., subprocess.CompletedProcess[str]]
 
@@ -123,7 +129,7 @@ def _load_manifest_module() -> Any:
 def _download_published_assets(repo: str, tag: str, dest: Path, tarball_name: str, run: RunCommand) -> None:
     """Download the release's bundle assets into ``dest``, failing closed."""
     patterns: list[str] = []
-    for pattern in (tarball_name, *_MANIFEST_ASSETS):
+    for pattern in (tarball_name, *_MANIFEST_ASSETS, *_OPTIONAL_ASSETS):
         patterns.extend(["--pattern", pattern])
     download = run(
         ["gh", "release", "download", tag, "--repo", repo, "--dir", str(dest), "--clobber", *patterns],
@@ -141,11 +147,11 @@ def _require_published_assets(tag: str, *assets: Path) -> None:
             raise BundleStateError(f"{tag} is missing required asset {required.name}")
 
 
-def _expected_tarball_digest(sums: Path, tarball_name: str) -> str | None:
-    """Return the tarball's digest from SHA256SUMS, or None when it is not covered."""
+def _expected_asset_digest(sums: Path, name: str) -> str | None:
+    """Return an asset's digest from SHA256SUMS, or None when it is not covered."""
     for line in sums.read_text(encoding="utf-8").splitlines():
-        digest, _, name = line.partition("  ")
-        if name.strip() == tarball_name:
+        digest, _, covered = line.partition("  ")
+        if covered.strip() == name:
             return digest
     return None
 
@@ -157,6 +163,30 @@ def _verify_manifest_body(body: dict[str, Any], tag: str, tarball_name: str, act
     entry = next((item for item in body.get("artifacts", []) if item.get("name") == tarball_name), None)
     if entry is None or entry.get("sha256") != actual:
         raise BundleStateError(f"published signed manifest does not cover {tarball_name} with its published digest")
+
+
+def _verify_declared_verifier(dest: Path, tag: str, sums: Path, body: dict[str, Any]) -> None:
+    """Fail closed on the OPTIONAL release-side verifier when the manifest declares it.
+
+    This mirrors the workflow's ``verify-published-release`` job, so the two
+    verifiers of a published release can never disagree: the SIGNED manifest is
+    the authority, and a release whose manifest predates the asset has nothing to
+    check here and still verifies.
+    """
+    entry = next((item for item in body.get("artifacts", []) if item.get("name") == _VERIFIER_ASSET), None)
+    if entry is None:
+        return
+    verifier = dest / _VERIFIER_ASSET
+    if not verifier.is_file():
+        raise BundleStateError(f"{tag} signed manifest declares {_VERIFIER_ASSET} but the release does not publish it")
+    actual = _sha256(verifier)
+    if entry.get("sha256") != actual:
+        raise BundleStateError(f"{tag} published {_VERIFIER_ASSET} sha256 {actual} does not match the signed manifest entry {entry.get('sha256')}")
+    expected = _expected_asset_digest(sums, _VERIFIER_ASSET)
+    if expected is None:
+        raise BundleStateError(f"{tag} SHA256SUMS does not cover {_VERIFIER_ASSET} although the signed manifest declares it")
+    if expected != actual:
+        raise BundleStateError(f"{tag} published {_VERIFIER_ASSET} sha256 {actual} does not match its SHA256SUMS entry {expected}")
 
 
 def _verify_attestation(repo: str, tarball: Path, tarball_name: str, run: RunCommand) -> None:
@@ -193,7 +223,7 @@ def verify_published_bundle(
     signature_path = dest / "RELEASE_MANIFEST.json.sig"
     _require_published_assets(tag, tarball, sums, manifest_path, signature_path)
 
-    expected = _expected_tarball_digest(sums, tarball_name)
+    expected = _expected_asset_digest(sums, tarball_name)
     actual = _sha256(tarball)
     if expected is None or expected != actual:
         raise BundleStateError(f"{tarball_name} on {tag} does not match its SHA256SUMS entry")
@@ -216,6 +246,7 @@ def verify_published_bundle(
 
     body = json.loads(payload)
     _verify_manifest_body(body, tag, tarball_name, actual)
+    _verify_declared_verifier(dest, tag, sums, body)
     _verify_attestation(repo, tarball, tarball_name, run)
 
 
