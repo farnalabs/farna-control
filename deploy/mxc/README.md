@@ -250,16 +250,30 @@ third-party licence aggregation to attach it to yet.
 - `permissions: contents: read`; no secrets are referenced.
 - One job per platform, `fail-fast: false`, so a single-platform failure still
   leaves the other four's evidence intact.
-- Smoke tests run on the built binaries before upload. `windows-x64` proves a
-  trivial command, a granted write and a denied write, plus denied egress when
-  the host control can reach the network. `linux-x64` and `linux-arm64` prove a
-  trivial command and the write pair when the LXC backend can run on the runner;
-  otherwise the job records `backend_unavailable` with the probe output, emits a
-  warning and stays green, because a runner limitation is not a product defect.
-  macOS runs the same checks when Seatbelt is usable.
+- Smoke tests run on the built binaries before upload, and the negative probe
+  matches how each backend contains paths:
+  - `windows-x64` (AppContainer + DACL): a trivial command succeeds, a write
+    inside the granted workspace succeeds, a write outside it is refused
+    (`Access is denied.`), and egress without `internetClient` is refused. Both
+    denials are asserted against a host control that first proves the same
+    operation succeeds outside the sandbox.
+  - `linux-x64` and `linux-arm64` (LXC, run through `sudo`): a trivial command
+    succeeds, a write to the read-write grant succeeds, a write to a read-only
+    grant is refused, and a host file outside the grant is absent from the
+    container. LXC mounts only the granted paths, so a write to an ungranted
+    host path would land in the container's own rootfs rather than being denied;
+    the read-only grant and the missing host path are the enforceable negatives.
+  - `macos-arm64` and `macos-x64` (Seatbelt): a trivial command succeeds, a
+    write inside the grant succeeds, and a write outside it is refused
+    (`Operation not permitted`).
+  - A smoke that cannot run the backend tier on its runner records
+    `backend_unavailable` with the probe and the backend's own error, emits a
+    warning and stays green, because a runner limitation is not a product
+    defect. It never reports a pass.
 - The final `artefacts` job downloads every artefact and re-verifies it against
   the pin (names, sizes, digests, commit), so the uploaded bytes - not the build
-  log - are what the contract is checked against.
+  log - are what the contract is checked against. It runs even when a platform
+  failed.
 
 ## Bumping MXC
 
