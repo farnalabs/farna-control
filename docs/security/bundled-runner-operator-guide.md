@@ -542,3 +542,54 @@ engine's reported `/info` resources (1.0 CPU / 1 GiB per container, worst
 across machines): a cap whose `limit × 1 GiB` exceeds reported memory
 surfaces `exceeds_mem` (analogous for CPU). `uncapped` = no cap set;
 `unknown` = no recent probe result (no engine info cached yet).
+
+## 12. OS-sandboxed local runner (no Docker engine)
+
+A native install without a Docker engine can still dispatch a `sandbox_agent`
+node on the **Local Runner (OS sandbox)** tier. It is OS-process isolation via
+Microsoft Execution Containers (MXC, MIT, v1.0.0), with no VM or hypervisor.
+Docker and E2B remain the recommended defaults for untrusted agent code; the
+local OS sandbox exists for a Docker-less evaluation or workstation install.
+
+### What it enforces and what it does not
+
+- **Filesystem:** only the workspace directory (read-write), a temp directory
+  (read-write), and any explicitly configured read-only tool paths are granted.
+  A write outside those grants is denied by the OS. A file created before the
+  grant (for example the node's `prompt.md`) is readable inside the sandbox —
+  proven against the real executor (FAR-3279).
+- **Network:** denied by default via capability-based controls (an empty
+  `processContainer.capabilities`, so no `internetClient`). A profile whose
+  network policy is `outbound` opts institutionally in; policy `selected`
+  (a selective allowlist) is **refused** on this tier, never silently dropped.
+- **Environment:** the child receives an explicit allowlist (PATH, HOME,
+  TEMP/TMP, LANG, and on Windows `SYSTEMROOT`/`LOCALAPPDATA`). It never inherits
+  `FERNET_KEY`, `SECRET_KEY`, `DATABASE_URL` or connector/model secrets.
+- **Not a VM boundary:** the agent shares the host kernel. Use Docker or E2B
+  when the isolation requirement is a VM or a separate kernel.
+
+### Platform prerequisites
+
+| Host | Prerequisite / caveat |
+|---|---|
+| Windows 11 24H2 (build 26100) | Minimum. The executor selects the `appcontainer-dacl` tier. Run the **one-time, elevated** `wxc-host-prep prepare-system-drive` and `wxc-host-prep prepare-null-device` to grant system-drive metadata and the NUL device; without it, heavier child binaries (e.g. `python.exe`) can fail with `STATUS_DLL_INIT_FAILED`. `cmd.exe` runs without it. Never run host-prep automatically. |
+| Linux | Unprivileged user namespaces (Bubblewrap). Ubuntu 24.04 restricts them via an AppArmor profile that must be relaxed for the executor. |
+| macOS | Seatbelt only (macOS 15+). |
+
+### Executor resolution and fail-closed behaviour
+
+The executor is resolved in this order (shared with the packaging work):
+`FARNA_CONTROL_MXC_EXECUTOR` → `<install_root>/mxc/<platform binary>` → `PATH`,
+where the platform binary is `wxc-exec.exe` (Windows), `lxc-exec` (Linux) or
+`mxc-exec-mac` (macOS). A `local` profile must declare
+`config_json.sandbox.engine = "mxc"`; a profile without one cannot be created
+or saved. At dispatch the executor is discovered with `<binary> --probe`; if it
+is missing or unusable the run **fails closed** with a typed error naming the
+binary and the remediation (`SandboxDispatchUnboundError`). There is no
+unsandboxed fallback. `farna-control doctor` reports the local-runner state
+(available / executor missing / executor unusable), and the Runners status
+carries an `execution_path` so the UI distinguishes a proven local sandbox from
+"resolver present but unproven" and from "no execution path at all".
+
+Packaging the executor binaries into releases is tracked separately (FAR-3318);
+this tier never downloads them at runtime.
