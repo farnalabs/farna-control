@@ -3,11 +3,13 @@ import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 
+const mockPost = vi.fn()
+const mockApiPost = vi.fn()
+
 vi.mock('../lib/api/client', () => ({
   getAccessToken: vi.fn().mockReturnValue(null),
+  api: { POST: (...args: unknown[]) => mockApiPost(...(args as [])) },
 }))
-
-const mockPost = vi.fn()
 
 vi.mock('../composables/useApi', () => ({
   useApi: () => ({
@@ -29,13 +31,14 @@ describe('AcceptInviteView', () => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
     // Every mount with a token validates on mount, so the default routes the
-    // validate call to a usable invitation and the submit call to a success.
+    // validate call (typed client) to a usable invitation and the submit call
+    // (useApi) to a success.
+    mockApiPost.mockReset()
+    mockApiPost.mockResolvedValue({
+      data: { state: 'valid', email: 'invitee@example.com', organisation_name: 'Acme' },
+    })
     mockPost.mockReset()
-    mockPost.mockImplementation((path: string) =>
-      path === VALIDATE_PATH
-        ? Promise.resolve({ state: 'valid', email: 'invitee@example.com', organisation_name: 'Acme' })
-        : Promise.resolve({ detail: 'Invitation accepted', existing_account: false }),
-    )
+    mockPost.mockResolvedValue({ detail: 'Invitation accepted', existing_account: false })
     window.history.replaceState({}, '', '/accept-invite')
   })
 
@@ -55,11 +58,7 @@ describe('AcceptInviteView', () => {
   }
 
   function mockValidate(response: unknown) {
-    mockPost.mockImplementation((path: string) =>
-      path === VALIDATE_PATH
-        ? Promise.resolve(response)
-        : Promise.resolve({ detail: 'Invitation accepted', existing_account: false }),
-    )
+    mockApiPost.mockResolvedValue({ data: response })
   }
 
   // Calls that actually attempted the invite acceptance, ignoring the
@@ -99,20 +98,19 @@ describe('AcceptInviteView', () => {
     expect(alert.attributes('role')).toBe('alert')
     expect(alert.find('[data-testid="error-alert-retry"]').exists()).toBe(false)
     // A tokenless link never reaches the validate call.
+    expect(mockApiPost).not.toHaveBeenCalled()
     expect(mockPost).not.toHaveBeenCalled()
   })
 
   it('checks the invitation before showing the password form', async () => {
     window.history.replaceState({}, '', '/accept-invite#token=tok-123')
-    mockPost.mockImplementation((path: string) =>
-      path === VALIDATE_PATH ? new Promise(() => {}) : Promise.resolve({}),
-    )
+    mockApiPost.mockReturnValue(new Promise(() => {}))
     const wrapper = mountView()
     await nextTick()
     expect(wrapper.find('[data-testid="accept-invite-checking"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="accept-invite-password"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="accept-invite-submit"]').exists()).toBe(false)
-    expect(mockPost).toHaveBeenCalledWith(VALIDATE_PATH, { token: 'tok-123' })
+    expect(mockApiPost).toHaveBeenCalledWith(VALIDATE_PATH, { body: { token: 'tok-123' } })
   })
 
   it('shows the expired state instead of the password form', async () => {
@@ -186,17 +184,25 @@ describe('AcceptInviteView', () => {
 
   it('still shows the password form when the validate call rejects', async () => {
     window.history.replaceState({}, '', '/accept-invite#token=tok-123')
-    // A transient failure (network, timeout, 5xx) must never lock a valid
+    // A transient failure (network, timeout) must never lock a valid
     // invitation out, and must not be rendered as a page error.
-    mockPost.mockImplementation((path: string) =>
-      path === VALIDATE_PATH
-        ? Promise.reject(new Error('network unavailable'))
-        : Promise.resolve({ detail: 'Invitation accepted', existing_account: false }),
-    )
+    mockApiPost.mockRejectedValue(new Error('network unavailable'))
     const wrapper = await mountAndWaitForSubmit()
     expect(wrapper.find('[data-testid="accept-invite-password"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="accept-invite-error"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('network unavailable')
+    expect(wrapper.find('[data-testid="accept-invite-checking"]').exists()).toBe(false)
+  })
+
+  it('still shows the password form when the validate call returns an error body', async () => {
+    window.history.replaceState({}, '', '/accept-invite#token=tok-123')
+    // openapi-fetch does not throw on a non-2xx: it yields `error` with no
+    // `data`. A 5xx probe must degrade to the password form, never a terminal
+    // state or a page error.
+    mockApiPost.mockResolvedValue({ error: { detail: 'boom' }, response: { status: 503 } })
+    const wrapper = await mountAndWaitForSubmit()
+    expect(wrapper.find('[data-testid="accept-invite-password"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="accept-invite-error"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="accept-invite-checking"]').exists()).toBe(false)
   })
 
@@ -244,11 +250,7 @@ describe('AcceptInviteView', () => {
   it('falls back to the invalid-token message when the submit rejection has no message', async () => {
     window.history.replaceState({}, '', '/accept-invite#token=tok-123')
     // Validate passes, then the token expires before the user submits.
-    mockPost.mockImplementation((path: string) =>
-      path === VALIDATE_PATH
-        ? Promise.resolve({ state: 'valid', email: 'invitee@example.com', organisation_name: 'Acme' })
-        : Promise.reject({}),
-    )
+    mockPost.mockRejectedValue({})
     const wrapper = await mountAndWaitForSubmit()
     await fillAndSubmit(wrapper)
     await vi.waitFor(() => {

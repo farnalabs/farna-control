@@ -156,6 +156,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useApi } from '../composables/useApi'
+import { api } from '../lib/api/client'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import Notice from '../components/shared/Notice.vue'
 import Field from '../components/ui/Field.vue'
@@ -198,12 +199,6 @@ const missingToken = computed(() => inviteToken.value === '')
 // (see checkInvite) so a transient failure never locks a valid invite out.
 type InviteState = 'checking' | 'valid' | 'expired' | 'used' | 'revoked' | 'not_found'
 
-interface InviteValidateResponse {
-  state?: string
-  email?: string
-  organisation_name?: string
-}
-
 const inviteState = ref<InviteState>('checking')
 const invitedEmail = ref('')
 const invitedOrganisation = ref('')
@@ -220,28 +215,33 @@ const invitedSummary = computed(() =>
 async function checkInvite() {
   if (missingToken.value) return
   try {
-    const resp = await post<InviteValidateResponse>('/api/v1/auth/accept-invite/validate', {
-      token: inviteToken.value,
+    // Typed against the generated OpenAPI schema, so a wire-shape drift
+    // (`organisation_name` vs camelCase) fails at compile time rather than at
+    // runtime.
+    const { data } = await api.POST('/api/v1/auth/accept-invite/validate', {
+      body: { token: inviteToken.value },
     })
-    switch (resp.state) {
+    if (!data) {
+      // A non-2xx (e.g. 5xx) leaves `data` undefined; treat it as inconclusive
+      // and fall through to the password form rather than inventing a state.
+      inviteState.value = 'valid'
+      return
+    }
+    switch (data.state) {
       case 'expired':
       case 'used':
       case 'revoked':
       case 'not_found':
-        inviteState.value = resp.state
+        inviteState.value = data.state
         break
       case 'valid':
-        invitedEmail.value = resp.email ?? ''
-        invitedOrganisation.value = resp.organisation_name ?? ''
+        invitedEmail.value = data.email ?? ''
+        invitedOrganisation.value = data.organisation_name ?? ''
         inviteState.value = 'valid'
         break
-      default:
-        // Missing or unexpected body: inconclusive, so fall through to the
-        // password form rather than inventing a terminal state.
-        inviteState.value = 'valid'
     }
   } catch {
-    // Network error, timeout, 5xx or a rejected call: show the password form.
+    // Network error, timeout or a rejected call: show the password form.
     // A transient failure must never lock someone out of a valid invitation,
     // and it is not a page error, so nothing is surfaced here.
     inviteState.value = 'valid'
