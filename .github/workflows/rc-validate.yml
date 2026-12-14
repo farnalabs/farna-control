@@ -629,7 +629,7 @@ jobs:
       # assertion meaningful: a system admin legitimately reaches any org, so it
       # cannot prove that a foreign org id is refused. Both accounts share the
       # per-run password, so no second secret is created.
-      FUZZ_ISOLATION_EMAIL: admin@modulo.run
+      FUZZ_ISOLATION_EMAIL: admin@farna.dev
       # An organisation that exists and that neither seeded account belongs to:
       # the "Orphan (unattributed errors)" org, seeded by migration 0353 (the
       # ...0000 row; the ...0001 row is the _modulo_sentinel org). A REAL row is
@@ -1305,7 +1305,7 @@ jobs:
       - name: Configure git
         run: |
           git config user.name "modulo-release-bot"
-          git config user.email "bot@modulo.run"
+          git config user.email "bot@farna.dev"
 
       - name: Record validation success (validated/<rc_tag> marker)
         run: |

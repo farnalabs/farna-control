@@ -10,7 +10,7 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 697 of 948 ticked behaviours (311 node, 149 feature, 237 module strength).
+Bound today: 705 of 948 ticked behaviours (319 node, 149 feature, 237 module strength).
 Weak bindings (module-only): 237. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/product-analytics.md
@@ -525,27 +525,11 @@ Derived status: `partial`
 
 Derived status: `partial`
 
-- `pipeline-diff-rollback-01` - Snapshot created automatically when a run is triggered and on every
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `pipeline-diff-rollback-02` - List snapshots for a pipeline, ordered by version descending, with total count
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `pipeline-diff-rollback-03` - Get snapshot detail by id (full snapshot graph and metadata)
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `pipeline-diff-rollback-04` - Tag and annotate a snapshot via PATCH (custom tag + notes)
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `pipeline-diff-rollback-05` - Rollback to a previous snapshot creates a NEW live-edit snapshot tagged
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
 - `pipeline-diff-rollback-06` - The editor's restore flow is ONE shared FormDialog opened from the
   - why: behaviour text cites a test artefact that does not resolve to a proving test
 - `pipeline-diff-rollback-07` - The historic version view and the restore flow are reachable from the
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `pipeline-diff-rollback-11` - Rollback runs the connector-team gate under the same row lock via the
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
 - `pipeline-diff-rollback-19` - Non-existent snapshot or pipeline id → 404; invalid UUID → 422
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `pipeline-diff-rollback-20` - Delete snapshot (versioned) is supported
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `pipeline-diff-rollback-21` - Backward compatibility for pre-versioning snapshot records
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `pipeline-diff-rollback-22` - Snapshot authorization re-reads the live role under the pipeline row lock
   - why: behaviour text names no test; only code paths (or nothing) are cited
@@ -703,7 +687,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 311  Feature: 149  Module (weak): 237
+Node: 319  Feature: 149  Module (weak): 237
 
 ### Weak (module-only) bindings
 

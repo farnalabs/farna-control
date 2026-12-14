@@ -97,7 +97,7 @@ def _bot_identity() -> tuple[str, str]:
     """
     return (
         os.environ.get("MERGE_BOT_GIT_NAME", "modulo-merge-bot"),
-        os.environ.get("MERGE_BOT_GIT_EMAIL", "bot@modulo.run"),
+        os.environ.get("MERGE_BOT_GIT_EMAIL", "bot@farna.dev"),
     )
 
 

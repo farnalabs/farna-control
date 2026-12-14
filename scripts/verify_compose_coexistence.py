@@ -1191,7 +1191,7 @@ def _write_env_file(
     fernet_key = os.environ.get("FERNET_KEY") or _generate_fernet_key()
     saq_user = os.environ.get("SAQ_AUTH_USERNAME") or "rehearsal"
     saq_password = os.environ.get("SAQ_AUTH_PASSWORD") or uuid.uuid4().hex
-    admin_email = "admin@modulo.run"
+    admin_email = "admin@farna.dev"
     admin_password = os.environ.get("REHEARSAL_ADMIN_PASSWORD") or f"Rehearsal-{uuid.uuid4().hex}"
     values = {
         "FARNA_CONTROL_DB_PASSWORD": db_password,

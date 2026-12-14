@@ -20,7 +20,7 @@ description = "Agent governance for your agentic SDLC"
 license = "BUSL-1.1"
 license-files = ["LICENSE"]
 authors = [
-    { name = "Duncan Tait", email = "admin@modulo.run" },
+    { name = "Duncan Tait", email = "admin@farna.dev" },
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",

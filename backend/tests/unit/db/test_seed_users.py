@@ -321,7 +321,7 @@ async def test_second_human_admin_email_is_admin_but_not_system_admin(monkeypatc
     session = _creation_session(human_count=1)
     monkeypatch.setattr("farna.auth.passwords.hash_password", lambda pw: "$2b$12$fakehash")
 
-    await _seed_user(session, org, "admin@modulo.run:secret1")
+    await _seed_user(session, org, "admin@farna.dev:secret1")
 
     account = session.add.call_args_list[0].args[0]
     assert account.is_system_admin is False
@@ -611,7 +611,7 @@ async def test_rehash_existing_user_creates_admin_membership_records_role_grante
     existing = SimpleNamespace(id=uuid.uuid4(), password_hash=None)
     session = _mock_session(_result(scalar_one_or_none=None))
 
-    await rehash_existing_user(session, org, existing, "admin@modulo.run", "$2b$12$newhash")
+    await rehash_existing_user(session, org, existing, "admin@farna.dev", "$2b$12$newhash")
 
     payload = audit_append_spy.await_args.kwargs["payload_json"]
     assert session.add.call_args_list[0].args[0].role == "admin"

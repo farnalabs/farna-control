@@ -55,7 +55,7 @@ When assessing severity, consider:
 | `#security-alert` (Slack) | Automated alerts from monitoring + initial human triage chat | All severities |
 | `#security-on-call` (Slack) | Dedicated incident channel (created per incident) | Critical, High |
 | PagerDuty | Phone/SMS push notification for on-call engineer | Critical, High |
-| `security@modulo.run` | Email archive, compliance trail | All severities (CC on closure) |
+| `security@farna.dev` | Email archive, compliance trail | All severities (CC on closure) |
 | Signal / phone tree | Out-of-band contact when Slack is down | Critical only |
 
 ### 2.2 Response SLAs
@@ -461,7 +461,7 @@ We have:
 
 A detailed post-mortem will be available at <link> within 5 business days.
 
-If you have questions, contact security@modulo.run.
+If you have questions, contact security@farna.dev.
 ```
 
 ### 5.6 Legal / Compliance Notification (Email)
@@ -481,7 +481,7 @@ Affected entities: <orgs / users / data classifications>
 Regulatory jurisdiction: <GDPR / SOC2 / HIPAA / ...>
 
 A full incident report will follow within 72 hours.
-For immediate questions, contact security@modulo.run.
+For immediate questions, contact security@farna.dev.
 ```
 
 ---
@@ -641,7 +641,7 @@ re-enable it, please:
 3. Confirm the allowed callback URLs include only:
    https://<modulo-instance>/auth/callback
 
-Once confirmed, contact security@modulo.run to re-enable SSO.
+Once confirmed, contact security@farna.dev to re-enable SSO.
 ```
 
 ### 8.2 Key Rotation Procedure (Post-Leak)

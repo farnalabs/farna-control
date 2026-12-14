@@ -264,7 +264,17 @@ class TestScimRouteDispatch:
         )
         session = _session()
         _install_scim_overrides(session)
-        with patch("farna.api.routes.scim.scim_list_users", new_callable=AsyncMock, return_value=([account], 3)) as listing:
+        # FAR-3228: the list route resolves the membership-scoped ``active`` for
+        # the whole page via ``scim_user_active_map`` after fetching the page.
+        # Stub it so the strict mock session does not reject the extra SELECT.
+        with (
+            patch("farna.api.routes.scim.scim_list_users", new_callable=AsyncMock, return_value=([account], 3)) as listing,
+            patch(
+                "farna.api.routes.scim.scim_user_active_map",
+                new_callable=AsyncMock,
+                return_value={_USER_ID: True},
+            ),
+        ):
             response = TestClient(app).get(
                 "/scim/v2/Users?filter=userName%20eq%20%5C%22user@example.com%5C%22&startIndex=2&count=1",
                 headers={"Authorization": f"Bearer {_SCIM_TOKEN}"},
@@ -272,6 +282,7 @@ class TestScimRouteDispatch:
         assert response.status_code == 200
         assert response.json()["startIndex"] == 2
         assert response.json()["totalResults"] == 3
+        assert response.json()["Resources"][0]["active"] is True
         assert listing.await_args.kwargs["start_index"] == 2
         assert listing.await_args.kwargs["count"] == 1
 
@@ -293,7 +304,13 @@ class TestScimRouteDispatch:
         service = MagicMock(id=_USER_ID, kind="service")
         session = _session()
         _install_scim_overrides(session)
-        with patch("farna.api.routes.scim.scim_get_user", new_callable=AsyncMock, return_value=service):
+        # FAR-3228: get_user resolves the membership-scoped ``active`` before
+        # rejecting a non-human row, so the strict mock session needs the
+        # membership lookup stubbed even though this path 404s.
+        with (
+            patch("farna.api.routes.scim.scim_get_user", new_callable=AsyncMock, return_value=service),
+            patch("farna.api.routes.scim.scim_user_active", new_callable=AsyncMock, return_value=True),
+        ):
             response = TestClient(app).get(f"/scim/v2/Users/{_USER_ID}", headers={"Authorization": f"Bearer {_SCIM_TOKEN}"})
         assert response.status_code == 404
 

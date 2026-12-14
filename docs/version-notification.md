@@ -35,7 +35,8 @@ on. The frontend half is a separate follow-up; this is the browser contract.
 The signed release manifest (`RELEASE_MANIFEST.json`) moved from schema v1 to
 schema v2. Schema v1 manifests still **verify** unchanged (the parser accepts
 both), so an N-1 published release upgrades and installs exactly as before.
-`minimum_upgrade_from` is the one skew number from ADR 072.
+`minimum_upgrade_from` is the release fact ADR 072 defines; it describes a
+supported upgrade path, never a boot gate.
 
 Schema v2 adds these top-level fields (all covered by the ed25519 signature):
 
@@ -44,7 +45,7 @@ Schema v2 adds these top-level fields (all covered by the ed25519 signature):
 | `manifest_version` | int | `2` for new manifests; `1` is still accepted. |
 | `latest_version` | string | The release's plain version, e.g. `0.4.7`. |
 | `channel` | string | Release channel, e.g. `stable`. |
-| `minimum_upgrade_from` | string | Minimum release permitted to run against the schema (ADR 072). Empty string means "no declared floor". |
+| `minimum_upgrade_from` | string | The release a direct upgrade into this release is supported from, published as a release fact (ADR 072, *Schema/release skew is never a boot refusal*). It does not gate a boot and does not restrict which release may run against the schema. Empty string means "no declared floor". |
 | `release_date` | string | ISO date the release was cut, e.g. `2026-12-10`. |
 | `notes_url` | string | Where the operator reads the release notes. |
 | `advisories` | list | Security advisories (see below). |
