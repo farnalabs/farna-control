@@ -390,6 +390,17 @@ jobs:
             "${exe}" --available-backends > "${out}/probe.json" 2>&1
             record "probe_exit=$?"
             record "probe=$(tr -d '\n' < "${out}/probe.json" | cut -c1-2000)"
+            # A backend_unavailable verdict is only useful with the reason. MXC
+            # reports "Failed to create container from template" without the
+            # template's own error, so reproduce its lxc-create call here and
+            # keep the whole output.
+            arch="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
+            record "lxc-create=$(command -v lxc-create || echo missing)"
+            record "lxc-templates=$(find /usr/share/lxc/templates -maxdepth 1 -type f -printf '%f ' 2>/dev/null | cut -c1-1000)"
+            diag_name="mxc-diag-$$"
+            diag="$(timeout 300 sudo lxc-create -n "${diag_name}" -t download -- -d alpine -r 3.20 -a "${arch}" 2>&1 | tr '\n' ' ' | cut -c1-2000)"
+            record "lxc-create-download-probe=${diag}"
+            sudo lxc-destroy -n "${diag_name}" >/dev/null 2>&1 || true
           else
             file "${exe}" > "${out}/probe.json" 2>&1 || true
             record "probe=$(tr -d '\n' < "${out}/probe.json")"
