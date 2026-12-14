@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.db_error_handling import handle_db_errors
@@ -17,7 +18,7 @@ from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.bundled_runner.health_probe import docker_engine_configured
-from farna.core.first_run import FirstRunReadiness, build_first_run_readiness
+from farna.core.first_run import FirstRunReadiness, build_first_run_readiness, read_onboarding_dismissed
 from farna.db.crud.agent import create_agent
 from farna.db.crud.pipeline import GraphWriteActor, create_pipeline, replace_pipeline_graph
 from farna.db.crud.schema import create_schema, create_schema_version
@@ -157,29 +158,26 @@ async def _get_or_create_progress(
     return progress
 
 
-async def _caller_dismissed(
-    session: AsyncSession,
-    org_id: uuid.UUID,
-    account_id: uuid.UUID,
-) -> bool:
-    result = await session.execute(
-        select(OnboardingDismissal.id).where(
-            OnboardingDismissal.organisation_id == org_id,
-            OnboardingDismissal.account_id == account_id,
-        )
-    )
-    return result.first() is not None
-
-
 async def _record_dismissal(
     session: AsyncSession,
     org_id: uuid.UUID,
     account_id: uuid.UUID,
 ) -> None:
-    if await _caller_dismissed(session, org_id, account_id):
-        return
-    session.add(OnboardingDismissal(organisation_id=org_id, account_id=account_id))
-    await session.flush()
+    """Record the caller's dismissal, idempotent under concurrent requests.
+
+    Savepoint + ``IntegrityError`` recovery on the (org, account) unique key,
+    matching ``seed_demo``: a concurrent POST /dismiss that loses the insert
+    race rolls back only its own savepoint, then confirms the winning row is
+    present (re-raising if the violation was some other integrity failure).
+    """
+    dismissal = OnboardingDismissal(organisation_id=org_id, account_id=account_id)
+    try:
+        async with session.begin_nested():
+            session.add(dismissal)
+            await session.flush()
+    except IntegrityError:
+        if not await read_onboarding_dismissed(session, org_id, account_id):
+            raise
 
 
 def _compute_progress_pct(completed: list[str], skipped: list[str]) -> float:
@@ -260,7 +258,7 @@ async def get_onboarding_status(
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
         progress = await _get_or_create_progress(session, principal.organisation_id)
-        dismissed = await _caller_dismissed(session, principal.organisation_id, principal.account_id)
+        dismissed = await read_onboarding_dismissed(session, principal.organisation_id, principal.account_id)
         auto_completed = await _check_auto_completion(session, principal.organisation_id)
 
     is_first_run = not progress.completed_actions and not progress.skipped_actions and not dismissed

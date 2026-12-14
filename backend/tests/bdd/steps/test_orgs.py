@@ -239,7 +239,7 @@ def _onboarding_seams():
     async def fake_get_or_create(session, org_id):
         return state
 
-    async def fake_caller_dismissed(session, org_id, account_id):
+    async def fake_read_onboarding_dismissed(session, org_id, account_id):
         _ = session, org_id, account_id
         return False
 
@@ -249,7 +249,7 @@ def _onboarding_seams():
 
     return (
         patch("farna.api.routes.onboarding._get_or_create_progress", new=fake_get_or_create),
-        patch("farna.api.routes.onboarding._caller_dismissed", new=fake_caller_dismissed),
+        patch("farna.api.routes.onboarding.read_onboarding_dismissed", new=fake_read_onboarding_dismissed),
         patch("farna.api.routes.onboarding._check_auto_completion", new=fake_check_auto_completion),
     )
 

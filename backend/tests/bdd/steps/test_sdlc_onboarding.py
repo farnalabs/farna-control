@@ -86,7 +86,7 @@ def _status_patches(request):
     auto = getattr(request.node, "_onboarding_auto", {"login"})
     patches = [
         _progress_patch(request),
-        patch("farna.api.routes.onboarding._caller_dismissed", new=AsyncMock(side_effect=lambda *args, **kwargs: _dismissal(request))),
+        patch("farna.api.routes.onboarding.read_onboarding_dismissed", new=AsyncMock(side_effect=lambda *args, **kwargs: _dismissal(request))),
     ]
     if not getattr(request.node, "_onboarding_real_detection", False):
         patches.append(patch("farna.api.routes.onboarding._check_auto_completion", new=AsyncMock(return_value=auto)))
