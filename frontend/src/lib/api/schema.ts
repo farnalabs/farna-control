@@ -1648,10 +1648,11 @@ export interface paths {
          *     ``app.bootstrap_context`` grant ADR 070 §2 requires for the ``invitations``
          *     RLS policy (migration 0368) — because no organisation context exists yet.
          *     Unlike the accept path it uses neither the live-only read nor a row lock: a
-         *     probe must not lock the row it only inspects. Unusable tokens record an
-         *     IP-based rate-limit failure, mirroring the accept path; a valid probe
-         *     records nothing and clears nothing. The token is taken in the body and is
-         *     never logged.
+         *     probe must not lock the row it only inspects. Only a ``not_found`` token
+         *     records an IP-based rate-limit failure; ``expired`` / ``used`` / ``revoked``
+         *     links and valid probes record nothing, so a passive reload never poisons the
+         *     shared login-lockout counter. Nothing clears the limiter either. The token
+         *     is taken in the body and is never logged.
          */
         post: operations["accept_invite_validate_api_v1_auth_accept_invite_validate_post"];
         delete?: never;
