@@ -473,7 +473,7 @@ def _run_gate_fn(
         raise GraphInterrupt((Interrupt(value=value),))
 
     try:
-        with patch("farna.core.pipeline_engine.node_runner.interrupt", _raise_interrupt):
+        with patch("farna.core.pipeline_engine.node_hitl.interrupt", _raise_interrupt):
             result = asyncio.run(_run())
         ctx["_gate_result"] = result
         ctx["_interrupt_raised"] = False
