@@ -1026,6 +1026,22 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "get_feature_flag_api_v1_admin_feature_flags__flag_name__get",
     },
     {
+        # FAR-3341 changed ``get_org_mcp_authority`` to compose the flag through
+        # the single resolver. Its response shape is deterministic
+        # (``McpAuthorityResponse``), so pin it here against the named model.
+        "path": "/api/v1/admin/org/mcp-human-linked-hitl-authority",
+        "method": "get",
+        "operation_id": "get_org_mcp_authority_api_v1_admin_org_mcp_human_linked_hitl_authority_get",
+    },
+    {
+        # FAR-3341 changed ``set_org_mcp_authority`` to resolve the PUT response
+        # through the single resolver. Its response shape is deterministic
+        # (``McpAuthorityResponse``), so pin it here against the named model.
+        "path": "/api/v1/admin/org/mcp-human-linked-hitl-authority",
+        "method": "put",
+        "operation_id": "set_org_mcp_authority_api_v1_admin_org_mcp_human_linked_hitl_authority_put",
+    },
+    {
         "path": "/api/v1/plan",
         "method": "get",
         "operation_id": "plan_bootstrap_api_v1_plan_get",
@@ -2168,6 +2184,17 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "enabled": True,
         "overridden": True,
         "default": True,
+    },
+    # FAR-3341 changed the human-linked MCP HITL authority read and write to
+    # resolve the flag through the single resolver; the wire shape is
+    # ``McpAuthorityResponse``.
+    "/api/v1/admin/org/mcp-human-linked-hitl-authority": {
+        "enabled": False,
+        "overridden": False,
+    },
+    "put /api/v1/admin/org/mcp-human-linked-hitl-authority": {
+        "enabled": True,
+        "overridden": True,
     },
     # The system-admin flag readers. Both serve an inline ``dict[str, Any]``
     # body (no named schema), so the contract-only sample pins the shape the
