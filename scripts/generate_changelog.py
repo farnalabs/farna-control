@@ -16,6 +16,14 @@ Sections render in the fixed order Breaking Changes, Features, Fixes.
 PRs that are excluded or unlabelled are never listed individually; they are
 summarised in a single italic "Other" line.
 
+A duplication guard (``--guard-against <CHANGELOG.md>``, and always against
+``--output``) refuses to render a section whose PR numbers already appear in an
+earlier published section: that overlap is the observable symptom of a wrong
+changelog base, and it must fail loudly rather than publish the duplicate. The
+section for the version being written is excluded, so regenerating or replacing
+the same version stays idempotent. A ``--guard-against`` file that does not
+exist fails closed — skipping the guard would defeat the safety net.
+
 Data collection walks ``git log <from>..<to>`` subjects for PR numbers
 (``(#1234)`` suffix and ``Merge pull request #N`` subjects), falling back to
 ``gh pr list --state merged`` when the range yields none. Per-PR metadata
@@ -65,6 +73,9 @@ _MERGE_SUBJECT_RE = re.compile(r"\bMerge pull request #(\d+)\b")
 
 _UNRELEASED_HEADING_RE = re.compile(r"^## \[Unreleased\]")
 _SECTION_HEADING_PREFIX = "## ["
+
+# One rendered PR line: "- [#123](url) — title" or "- #123 — title".
+_CHANGELOG_PR_LINE_RE = re.compile(r"^-\s+\[?#(?P<number>\d+)\]?")
 
 
 @dataclass(frozen=True)
@@ -120,6 +131,48 @@ def extract_pr_numbers(subjects: Sequence[str]) -> list[int]:
         seen.add(number)
         numbers.append(number)
     return numbers
+
+
+def extract_changelog_pr_numbers(text: str) -> set[int]:
+    """Return every PR number rendered as a changelog entry line in *text*."""
+    numbers: set[int] = set()
+    for line in text.splitlines():
+        match = _CHANGELOG_PR_LINE_RE.match(line)
+        if match is not None:
+            numbers.add(int(match.group("number")))
+    return numbers
+
+
+def extract_section(doc: str, version: str) -> str:
+    """Return the ``## [version]`` section of *doc*, or an empty string."""
+    heading = f"{_SECTION_HEADING_PREFIX}{version}]"
+    collected: list[str] = []
+    inside = False
+    for line in doc.splitlines():
+        if line.startswith(_SECTION_HEADING_PREFIX):
+            if line.startswith(heading):
+                inside = True
+                continue
+            if inside:
+                break
+            continue
+        if inside:
+            collected.append(line)
+    return "\n".join(collected)
+
+
+def find_duplicate_pr_numbers(new_section: str, existing_doc: str, version: str) -> list[int]:
+    """Return PR numbers the new section shares with an EARLIER published section.
+
+    The section for *version* itself is excluded, so regenerating or replacing
+    the same version is idempotent. Any overlap with another version's section
+    means the changelog base reached back past a release that was already
+    published — the defect this guard exists to catch.
+    """
+    new_numbers = extract_changelog_pr_numbers(new_section)
+    own_numbers = extract_changelog_pr_numbers(extract_section(existing_doc, version))
+    prior_numbers = extract_changelog_pr_numbers(existing_doc) - own_numbers
+    return sorted(new_numbers & prior_numbers)
 
 
 def classify_prs(prs: Sequence[PrInfo]) -> tuple[dict[str, list[PrInfo]], int]:
@@ -341,6 +394,15 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--summary", default="", metavar="<prose>", help="high-level narrative for the version section")
     parser.add_argument("--body-only", action="store_true", help="print markdown only; do not touch any file")
     parser.add_argument(
+        "--guard-against",
+        type=Path,
+        metavar="<path>",
+        help=(
+            "existing CHANGELOG.md to check the generated section against for PR numbers already "
+            "published in an earlier section; refuses to render on any overlap"
+        ),
+    )
+    parser.add_argument(
         "--pr-limit",
         type=int,
         default=200,
@@ -350,17 +412,47 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _guard_document(args: argparse.Namespace, existing: str) -> str | None:
+    """Pick the CHANGELOG.md the generated section is checked against.
+
+    ``--guard-against`` wins when given; otherwise the ``--output`` file itself
+    is the guard, so writing a changelog can never publish a duplicated section.
+    A named guard file that does not exist fails closed: silently skipping the
+    guard would defeat the one safety net that catches a wrong base.
+    """
+    if args.guard_against is not None:
+        if not args.guard_against.exists():
+            _warn(f"--guard-against file {args.guard_against} does not exist; refusing to skip the duplication guard")
+            raise SystemExit(1)
+        return args.guard_against.read_text(encoding="utf-8")
+    if args.output is not None:
+        return existing
+    return None
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     args = _build_parser().parse_args(argv)
     prs = collect_prs(args.from_ref, args.to_ref, args.pr_limit)
     groups, other_count = classify_prs(prs)
     section = render_release_section(args.version, groups, other_count, args.summary, datetime.now(UTC).date())
+
+    existing = ""
+    if args.output is not None and args.output.exists():
+        existing = args.output.read_text(encoding="utf-8")
+    guard_doc = _guard_document(args, existing)
+    if guard_doc is not None:
+        duplicates = find_duplicate_pr_numbers(section, guard_doc, args.version)
+        if duplicates:
+            listed = ", ".join(f"#{number}" for number in duplicates)
+            _warn(
+                f"refusing to render {args.version}: the generated section re-lists PR(s) {listed} "
+                "already published in an earlier CHANGELOG section. The changelog base is probably wrong."
+            )
+            raise SystemExit(1)
+
     sys.stdout.write(section)
     if args.body_only or args.output is None:
         return
-    existing = ""
-    if args.output.exists():
-        existing = args.output.read_text(encoding="utf-8")
     updated = upsert_section(existing, section, args.version)
     with args.output.open("w", encoding="utf-8", newline="\n") as handle:
         handle.write(updated)
