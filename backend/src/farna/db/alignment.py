@@ -265,7 +265,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     the real command line (``python -m farna.db.alignment --report``) must be
     read from ``sys.argv``.  Defaulting to an empty list here silently ignored
     ``--report`` and made the report-mode entrypoints crash-loop on an ahead
-    database (FAR-3132).
+    database.
     """
     args = list(sys.argv[1:] if argv is None else argv)
     report = "--report" in args

@@ -4,6 +4,27 @@ set -e
 echo "=== Bootstrapping the runtime DB roles (farna_control_app, farna_control_migrate, farna_control_breakglass, farna_control_system) ==="
 python -m farna.db.bootstrap_role
 
+# FAR-2911: a container install must be able to sign one run's evidence pack
+# with no manual key handling, exactly like the native launcher. The compose and
+# Helm surfaces mount a persistent directory at /var/lib/farna/evidence (a named
+# volume / a PVC), so the minted key survives a restart and is shared by every
+# process that signs; the mint itself is the SAME load_or_create_evidence_signing_key
+# the launcher uses (exclusive create, 0600, adopt-on-race, never regenerate).
+# An operator inline key or key file wins and nothing is minted. A mint that
+# cannot write exits non-zero, and the `|| exit 1` below stops the container
+# rather than letting it start unable to sign. Never prints key material.
+EVIDENCE_KEY_DIR="${FARNA_CONTROL_EVIDENCE_KEY_DIR:-/var/lib/farna/evidence}"
+EVIDENCE_KEY_FILE="$(python -m farna.launcher.evidence_key --key-dir "$EVIDENCE_KEY_DIR")" || {
+  echo "FATAL: evidence signing key could not be prepared (see the FATAL line above); refusing to start unable to sign evidence." >&2
+  exit 1
+}
+if [ -n "$EVIDENCE_KEY_FILE" ]; then
+  export FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE="$EVIDENCE_KEY_FILE"
+  echo "Evidence signing key ready: $EVIDENCE_KEY_FILE"
+fi
+
+echo "Running database migrations..."
+
 # FAR-3132 / ADR 072 Decision 3: a pod whose database is AHEAD of its own head
 # must SKIP its migration and serve, never crash-loop one step later. Ask the
 # shared alignment module for the verdict in REPORT mode (one token on stdout,
@@ -31,25 +52,6 @@ case "${FARNA_CONTROL_SKIP_BOOT_MIGRATION:-}" in
     # Unset/anything else: this pod keeps ownership and migrates on boot.
     : ;;
 esac
-
-# FAR-2911: a container install must be able to sign one run's evidence pack
-# with no manual key handling, exactly like the native launcher. The compose and
-# Helm surfaces mount a persistent directory at /var/lib/farna/evidence (a named
-# volume / a PVC), so the minted key survives a restart and is shared by every
-# process that signs; the mint itself is the SAME load_or_create_evidence_signing_key
-# the launcher uses (exclusive create, 0600, adopt-on-race, never regenerate).
-# An operator inline key or key file wins and nothing is minted. A mint that
-# cannot write exits non-zero, and the `|| exit 1` below stops the container
-# rather than letting it start unable to sign. Never prints key material.
-EVIDENCE_KEY_DIR="${FARNA_CONTROL_EVIDENCE_KEY_DIR:-/var/lib/farna/evidence}"
-EVIDENCE_KEY_FILE="$(python -m farna.launcher.evidence_key --key-dir "$EVIDENCE_KEY_DIR")" || {
-  echo "FATAL: evidence signing key could not be prepared (see the FATAL line above); refusing to start unable to sign evidence." >&2
-  exit 1
-}
-if [ -n "$EVIDENCE_KEY_FILE" ]; then
-  export FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE="$EVIDENCE_KEY_FILE"
-  echo "Evidence signing key ready: $EVIDENCE_KEY_FILE"
-fi
 
 # FAR-3132: the whole migration step (snapshot + migrate) runs ONLY when this
 # pod owns the migration. It is skipped when the database is ahead of this image
@@ -92,8 +94,6 @@ if [ "$SKIP_MIGRATION" -eq 0 ]; then
       echo "No pre-upgrade snapshot was needed (fresh database or no migration pending) — see the line above."
     fi
   fi
-
-  echo "Running database migrations..."
 
   # One `alembic upgrade heads` is the whole migration step: 0350_baseline_schema
   # is the root of the chain, so there is no separate bootstrap revision to apply
