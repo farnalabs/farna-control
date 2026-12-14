@@ -50,7 +50,9 @@ A gate that can be deleted silently is not a gate. These tests pin:
   the gate cannot protect); the gated tier is pinned explicitly - the
   ``two-worker-capacity`` job and its module must sit behind a job-level ``if:``
   naming the declared ``two_worker_capacity`` opt-in (default false) as an
-  un-negated disjunct of ``needs.harness.outputs.capacity_changed``;
+  un-negated, genuinely independent disjunct of
+  ``needs.harness.outputs.capacity_changed`` - not conjoined with a redundant
+  ``force`` / ``changed`` clause that would nullify the opt-in;
 - EVERY pytest invocation in ``.github/scripts/coverage-thresholds.sh`` still
   carries the byte-identical escalation. The unit suite is a single run over
   ``tests/unit/``; the guard locates the invocation(s) by the ``pytest``
@@ -70,7 +72,9 @@ deleting the ``-W`` flag from any pytest invocation in the coverage script makes
 module that no command in the runner-ci workflow names (or dropping one from
 every command), deleting the capacity job's job-level ``if:``, dropping its
 ``two_worker_capacity`` opt-in or the ``capacity_changed`` disjunct from that
-condition, flipping the opt-in input's default to true, or negating the opt-in
+condition, conjoining the opt-in with a redundant ``inputs.force`` /
+``needs.harness.outputs.changed`` clause (which nullifies it), flipping the
+opt-in input's default to true, or negating the opt-in
 all make ``test_runner_ci_command_runs_every_docker_test_module`` fail.
 """
 
@@ -420,7 +424,12 @@ def test_runner_ci_command_runs_every_docker_test_module() -> None:
     and flipping the default fails. It must not NEGATE that opt-in, and it must
     keep ``needs.harness.outputs.capacity_changed`` as a disjunct of the opt-in,
     so the proof still runs on a proof-input change without the caller opt-in
-    and the gate is satisfiable without the unrelated ``force`` flag.
+    and the gate is satisfiable without the unrelated ``force`` flag. The opt-in
+    must be a GENUINELY INDEPENDENT trigger: the condition must not conjoin it
+    with a redundant ``inputs.force`` / ``needs.harness.outputs.changed`` clause,
+    which would silently nullify the opt-in (opt-in true, force false, no
+    runner-surface change -> skip) - force already arrives via
+    ``capacity_changed`` and ``capacity_changed`` already implies ``changed``.
     """
     workflow = yaml.safe_load(RUNNER_CI_WORKFLOW.read_text(encoding="utf-8"))
     declared_inputs = _declared_call_inputs(workflow)
@@ -473,6 +482,21 @@ def test_runner_ci_command_runs_every_docker_test_module() -> None:
     assert _GATED_CHANGED_OUTPUT in condition, f"job {_GATED_JOB_NAME!r} must keep {_GATED_CHANGED_OUTPUT!r} so the proof runs on a proof-input change without the opt-in; its condition is: {condition}"
     assert not _NEGATED_CHANGED_OUTPUT.search(condition), f"job {_GATED_JOB_NAME!r} negates {_GATED_CHANGED_OUTPUT!r}: {condition}"
     assert _OPT_IN_OR_CHANGED.search(condition), f"job {_GATED_JOB_NAME!r} must OR the changed-output path with the opt-in ({_GATED_OPT_IN_REF!r} || {_GATED_CHANGED_OUTPUT!r}) so it runs without the unrelated ``force`` flag; its condition is: {condition}"
+
+    # The opt-in must be a GENUINELY INDEPENDENT trigger, not conjoined with a
+    # redundant clause that can nullify it. A trailing
+    # ``&& (inputs.force || needs.harness.outputs.changed == 'true')`` would AND
+    # the opt-in away: ``two_worker_capacity: true`` with force=false and no
+    # runner-surface change would then silently skip the proof, contradicting
+    # the input description and the job comment. Both operands are provably
+    # redundant - ``force`` already sets ``capacity_changed`` (mark_forced_changed)
+    # and ``capacity_changed`` already implies ``changed`` - so their presence
+    # can only subtract from the opt-in. This pin is what turns the stated
+    # "opt-in is a real trigger" invariant into an enforced one (the FAR-3278
+    # review finding: the textual OR was pinned but the extra conjunct was not
+    # rejected, so the opt-in was a no-op).
+    assert "inputs.force" not in condition, f"job {_GATED_JOB_NAME!r} conjoins the opt-in with `inputs.force`, which can nullify it (force's effect already arrives via capacity_changed): {condition}"
+    assert "needs.harness.outputs.changed" not in condition, f"job {_GATED_JOB_NAME!r} conjoins the opt-in with the broad `needs.harness.outputs.changed`, which can nullify it (capacity_changed already implies changed): {condition}"
 
 
 def _without_shell_comments(command: str) -> str:
