@@ -45,8 +45,14 @@ A gate that can be deleted silently is not a gate. These tests pin:
   product-map steps, the merge train's delegated unit run in merge-validate.yml,
   schemathesis and Tier 1b nightly runs, both conformance-suite commands
   in the k8s-conformance workflow, and the runner-ci docker harness suite);
-- the runner-ci harness command runs EVERY module in ``tests/docker`` (a gated
-  test that no CI job runs is a test the gate cannot protect);
+- every module in ``tests/docker`` is run by some job of the runner-ci harness
+  workflow, across its two tiers (a gated test that no CI job runs is a test
+  the gate cannot protect); the gated tier is pinned explicitly - the
+  ``two-worker-capacity`` job and its module must sit behind a job-level ``if:``
+  naming the declared ``two_worker_capacity`` opt-in (default false) as an
+  un-negated, genuinely independent disjunct of
+  ``needs.harness.outputs.capacity_changed`` - not conjoined with a redundant
+  ``force`` / ``changed`` clause that would nullify the opt-in;
 - EVERY pytest invocation in ``.github/scripts/coverage-thresholds.sh`` still
   carries the byte-identical escalation. The unit suite is a single run over
   ``tests/unit/``; the guard locates the invocation(s) by the ``pytest``
@@ -62,7 +68,14 @@ Prove-it-fails: deleting the ``warnings.filterwarnings(...)`` line from
 from any pinned CI command makes its command test fail, and adding a new
 gated-suite command without the flag fails the exhaustive workflow scan;
 deleting the ``-W`` flag from any pytest invocation in the coverage script makes
-``test_ci_unit_command_carries_the_escalation`` fail.
+``test_ci_unit_command_carries_the_escalation`` fail; adding a ``tests/docker``
+module that no command in the runner-ci workflow names (or dropping one from
+every command), deleting the capacity job's job-level ``if:``, dropping its
+``two_worker_capacity`` opt-in or the ``capacity_changed`` disjunct from that
+condition, conjoining the opt-in with a redundant ``inputs.force`` /
+``needs.harness.outputs.changed`` clause (which nullifies it), flipping the
+opt-in input's default to true, or negating the opt-in
+all make ``test_runner_ci_command_runs_every_docker_test_module`` fail.
 """
 
 from __future__ import annotations
@@ -315,20 +328,175 @@ def test_merge_train_delegates_unit_validation_to_the_gated_workflow() -> None:
     assert validate.get("uses") == "./.github/workflows/merge-validate.yml"
 
 
-def test_runner_ci_command_runs_every_docker_test_module() -> None:
-    """The harness job runs EVERY docker module, not only the rig-backed one.
+#: An ``inputs.<name>`` reference in a job-level ``if:`` of a reusable workflow.
+_INPUT_REFERENCE = re.compile(r"inputs\.(\w+)")
 
-    The `docker` tree is gated in-process, but a docker test that no CI job
-    runs is a test the gate cannot protect (the gap this closes: two of the
-    four modules were gated yet never executed in CI). Pinning the file list
-    against the tree itself means adding a module without wiring it into the
-    command fails here, and dropping one fails too.
+#: The docker tier that runs ONLY behind a caller opt-in. Pinned by job name and
+#: module so a job that loses its job-level ``if:`` (which would silently
+#: reclassify it as ungated) or a rename fails the invariant.
+_GATED_JOB_NAME = "two-worker-capacity"
+_GATED_MODULE = "test_two_runners_capacity_e2e.py"
+#: The declared ``workflow_call`` input the gated tier opts in on, pinned BY NAME
+#: so an unrelated boolean (``inputs.force``) can never stand in for it.
+_GATED_OPT_IN_INPUT = "two_worker_capacity"
+_GATED_OPT_IN_REF = f"inputs.{_GATED_OPT_IN_INPUT}"
+#: The harness output that lets the gated proof run WITHOUT the caller opt-in (a
+#: change to the proof's own inputs). The condition must keep this as a disjunct
+#: of the opt-in, so the proof still runs on a proof-input change and the gate is
+#: satisfiable without the unrelated ``force`` flag.
+_GATED_CHANGED_OUTPUT = "needs.harness.outputs.capacity_changed"
+#: A ``!`` applied to the pinned opt-in input, i.e. an inverted gate.
+_NEGATED_OPT_IN = re.compile(r"!\s*" + re.escape(_GATED_OPT_IN_REF) + r"\b")
+#: A ``!`` applied to the changed-output path.
+_NEGATED_CHANGED_OUTPUT = re.compile(r"!\s*" + re.escape(_GATED_CHANGED_OUTPUT) + r"\b")
+#: The opt-in OR changed-output disjunction (either order, with an optional
+#: ``== 'true'`` comparison on the output) - what makes the gated proof run on a
+#: proof-input change without the caller opt-in.
+_OPT_IN_OR_CHANGED = re.compile(
+    rf"{re.escape(_GATED_OPT_IN_REF)}\s*\|\|\s*{re.escape(_GATED_CHANGED_OUTPUT)}(?:\s*==\s*['\"]true['\"])?"
+    rf"|{re.escape(_GATED_CHANGED_OUTPUT)}(?:\s*==\s*['\"]true['\"])?\s*\|\|\s*{re.escape(_GATED_OPT_IN_REF)}"
+)
+
+
+def _declared_call_inputs(workflow: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The ``workflow_call`` input declarations of this reusable workflow.
+
+    Keyed by input name, mapped to its declaration mapping. A gated docker job
+    must gate on these, so the opt-in is a declared, discoverable trigger rather
+    than an unnamed condition that could silently never be true. PyYAML parses
+    YAML 1.1, where a bare ``on:`` key resolves to the boolean ``True``, so both
+    spellings are read.
     """
-    commands = [command for command in _workflow_run_commands(RUNNER_CI_WORKFLOW) if "pytest tests/docker/" in command]
-    assert len(commands) == 1, f"expected exactly one docker pytest command, found {len(commands)}"
-    wired = set(re.findall(r"tests/docker/(\w+\.py)", commands[0]))
+    triggers = workflow.get("on") or workflow.get(True) or {}
+    call_trigger = triggers.get("workflow_call") or {}
+    inputs = call_trigger.get("inputs") or {}
+    return {name: declaration or {} for name, declaration in inputs.items()}
+
+
+def _docker_pytest_jobs(workflow: dict[str, Any]) -> list[tuple[str, dict[str, Any], set[str]]]:
+    """Every workflow job that runs a ``pytest tests/docker/`` command.
+
+    Returns ``(job_name, job, modules)`` per job, where *modules* is the union of
+    the ``tests/docker/*.py`` names its commands pass as arguments. A job whose
+    only docker-path mentions are prose or path-filter lists (the Detect step)
+    runs no docker pytest, so it contributes nothing.
+    """
+    docker_jobs: list[tuple[str, dict[str, Any], set[str]]] = []
+    for name, job in workflow.get("jobs", {}).items():
+        modules: set[str] = set()
+        for step in job.get("steps", []):
+            if not isinstance(step, dict) or not isinstance(step.get("run"), str):
+                continue
+            command = step["run"]
+            if "pytest tests/docker/" in command:
+                modules |= set(re.findall(r"tests/docker/(\w+\.py)", command))
+        if modules:
+            docker_jobs.append((name, job, modules))
+    return docker_jobs
+
+
+def test_runner_ci_command_runs_every_docker_test_module() -> None:
+    """Every ``tests/docker`` module is run by some job of the harness workflow.
+
+    The workflow runs docker modules in two tiers, and the invariant covers
+    their UNION:
+
+    - the harness job names a fixed list of modules and carries no job-level
+      ``if:`` - its steps are suppressed only by the shared ``steps.changed``
+      path filter that gates the whole harness;
+    - the two-worker capacity job runs the one proof that needs minutes of real
+      work against a plain host engine, behind a job-level ``if:`` that names
+      the caller's opt-in.
+
+    Asserting the union against the tree keeps the gate's teeth: a docker module
+    that no job wires in fails here (the gap this closes: two of the four
+    modules were gated yet never executed in CI), and a module dropped from
+    every command fails too.
+
+    The gated tier is then pinned EXPLICITLY rather than inferred. The
+    ``two-worker-capacity`` job and the ``test_two_runners_capacity_e2e.py``
+    module it runs must BE the opt-in tier, so deleting the job-level ``if:``
+    (which would silently reclassify the job as ungated) or renaming either
+    fails. Its condition must name the pinned opt-in input
+    ``two_worker_capacity`` - a declared boolean defaulting to false - rather
+    than merely "some boolean defaulting to false", so the unrelated
+    ``inputs.force`` (also a boolean defaulting to false) cannot stand in for it
+    and flipping the default fails. It must not NEGATE that opt-in, and it must
+    keep ``needs.harness.outputs.capacity_changed`` as a disjunct of the opt-in,
+    so the proof still runs on a proof-input change without the caller opt-in
+    and the gate is satisfiable without the unrelated ``force`` flag. The opt-in
+    must be a GENUINELY INDEPENDENT trigger: the condition must not conjoin it
+    with a redundant ``inputs.force`` / ``needs.harness.outputs.changed`` clause,
+    which would silently nullify the opt-in (opt-in true, force false, no
+    runner-surface change -> skip) - force already arrives via
+    ``capacity_changed`` and ``capacity_changed`` already implies ``changed``.
+    """
+    workflow = yaml.safe_load(RUNNER_CI_WORKFLOW.read_text(encoding="utf-8"))
+    declared_inputs = _declared_call_inputs(workflow)
+
+    ungated: set[str] = set()
+    gated: dict[str, tuple[dict[str, Any], set[str]]] = {}
+    for job_name, job, modules in _docker_pytest_jobs(workflow):
+        condition = job.get("if")
+        if condition is None:
+            ungated |= modules
+            continue
+        assert isinstance(condition, str), f"job {job_name!r} carries a non-string `if:`: {condition!r}"
+        referenced = sorted(set(_INPUT_REFERENCE.findall(condition)))
+        assert referenced, f"job {job_name!r} runs docker module(s) {sorted(modules)} behind an `if:` that names no workflow_call input, so the opt-in is not recorded: {condition}"
+        undeclared = [name for name in referenced if name not in declared_inputs]
+        assert not undeclared, f"job {job_name!r} gates docker module(s) {sorted(modules)} on undeclared workflow_call input(s) {undeclared}: {condition}"
+        gated[job_name] = (job, modules)
+
+    gated_modules: set[str] = set()
+    for _job, _modules in gated.values():
+        gated_modules |= _modules
+
+    assert ungated, "no job runs a tests/docker module without a job-level condition"
+    assert not ungated & gated_modules, f"module(s) run by both an ungated job and a gated job: {sorted(ungated & gated_modules)}"
     on_disk = {path.name for path in (TESTS / "docker").glob("test_*.py")}
-    assert wired == on_disk, f"the runner-ci docker command does not run every tests/docker module: missing={sorted(on_disk - wired)} extra={sorted(wired - on_disk)}"
+    wired = ungated | gated_modules
+    assert wired == on_disk, f"the runner-ci docker commands do not run every tests/docker module: missing={sorted(on_disk - wired)} extra={sorted(wired - on_disk)}"
+
+    # The gated tier is pinned by job name and module: a job that loses its
+    # job-level ``if:`` is caught here instead of being silently reclassified as
+    # ungated above.
+    assert _GATED_JOB_NAME in gated, f"job {_GATED_JOB_NAME!r} no longer runs a tests/docker module behind a job-level `if:`; it must stay the opt-in tier, not be reclassified as ungated"
+    gated_job, gated_job_modules = gated[_GATED_JOB_NAME]
+    assert _GATED_MODULE in gated_job_modules, f"job {_GATED_JOB_NAME!r} no longer runs {_GATED_MODULE} (it runs {sorted(gated_job_modules)})"
+    condition = gated_job["if"]
+    assert isinstance(condition, str)  # validated in the loop above; narrowed for type checkers
+
+    # The opt-in input is pinned BY NAME, not inferred as "some boolean
+    # defaulting to false": ``inputs.force`` defaults to false too, so an
+    # inferred check would let it stand in for the real opt-in.
+    assert _GATED_OPT_IN_REF in condition, f"job {_GATED_JOB_NAME!r} must gate on the pinned opt-in {_GATED_OPT_IN_REF!r}; its condition is: {condition}"
+    assert not _NEGATED_OPT_IN.search(condition), f"job {_GATED_JOB_NAME!r} NEGATES the opt-in {_GATED_OPT_IN_REF!r}, so the gate is inverted: {condition}"
+    declaration = declared_inputs.get(_GATED_OPT_IN_INPUT, {})
+    assert declaration.get("type") == "boolean", f"the {_GATED_OPT_IN_INPUT!r} workflow_call input must stay a boolean, got {declaration.get('type')!r}"
+    assert declaration.get("default") is False, f"the {_GATED_OPT_IN_INPUT!r} workflow_call input must default to false (opt-in), got {declaration.get('default')!r}"
+
+    # The proof must still run on a proof-input change without the caller opt-in,
+    # and be satisfiable without the unrelated ``force`` flag: the changed-output
+    # path must be an un-negated disjunct of the opt-in, not dropped.
+    assert _GATED_CHANGED_OUTPUT in condition, f"job {_GATED_JOB_NAME!r} must keep {_GATED_CHANGED_OUTPUT!r} so the proof runs on a proof-input change without the opt-in; its condition is: {condition}"
+    assert not _NEGATED_CHANGED_OUTPUT.search(condition), f"job {_GATED_JOB_NAME!r} negates {_GATED_CHANGED_OUTPUT!r}: {condition}"
+    assert _OPT_IN_OR_CHANGED.search(condition), f"job {_GATED_JOB_NAME!r} must OR the changed-output path with the opt-in ({_GATED_OPT_IN_REF!r} || {_GATED_CHANGED_OUTPUT!r}) so it runs without the unrelated ``force`` flag; its condition is: {condition}"
+
+    # The opt-in must be a GENUINELY INDEPENDENT trigger, not conjoined with a
+    # redundant clause that can nullify it. A trailing
+    # ``&& (inputs.force || needs.harness.outputs.changed == 'true')`` would AND
+    # the opt-in away: ``two_worker_capacity: true`` with force=false and no
+    # runner-surface change would then silently skip the proof, contradicting
+    # the input description and the job comment. Both operands are provably
+    # redundant - ``force`` already sets ``capacity_changed`` (mark_forced_changed)
+    # and ``capacity_changed`` already implies ``changed`` - so their presence
+    # can only subtract from the opt-in. This pin is what turns the stated
+    # "opt-in is a real trigger" invariant into an enforced one (the FAR-3278
+    # review finding: the textual OR was pinned but the extra conjunct was not
+    # rejected, so the opt-in was a no-op).
+    assert "inputs.force" not in condition, f"job {_GATED_JOB_NAME!r} conjoins the opt-in with `inputs.force`, which can nullify it (force's effect already arrives via capacity_changed): {condition}"
+    assert "needs.harness.outputs.changed" not in condition, f"job {_GATED_JOB_NAME!r} conjoins the opt-in with the broad `needs.harness.outputs.changed`, which can nullify it (capacity_changed already implies changed): {condition}"
 
 
 def _without_shell_comments(command: str) -> str:
