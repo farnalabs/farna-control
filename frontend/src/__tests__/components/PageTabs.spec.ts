@@ -411,9 +411,9 @@ describe('PageTabs', () => {
       expect(locked.find('[data-testid="lock-icon"]').exists()).toBe(true)
       expect(links[0].classes()).toContain('locked')
       expect(links[0].attributes('href')).toBe('https://farna.dev/control/pricing/')
-      // FAR-3324: an external upgrade link is a plain anchor, not a router-link.
-      expect(locked.attributes('data-testid')).not.toBe('router-link-stub')
-      expect(links[0].attributes('data-testid')).not.toBe('router-link-stub')
+      // FAR-3324: a validated external upgrade link renders as a plain anchor.
+      expect(locked.element.tagName).toBe('A')
+      expect(links[0].element.tagName).toBe('A')
 
       // …while the community-tier sibling keeps its own destination, unlocked.
       expect(links[2].classes()).not.toContain('locked')

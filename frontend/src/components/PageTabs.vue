@@ -6,7 +6,7 @@
   >
     <div class="page-tabs-scroll">
       <component
-        :is="entry.external ? 'a' : 'router-link'"
+        :is="entry.externalHref ? 'a' : 'router-link'"
         v-for="entry in renderedTabs"
         :key="entry.tab.to"
         v-bind="tabLinkAttrs(entry)"
@@ -47,6 +47,8 @@ import type { Component } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getActivePinia } from 'pinia'
 import { usePlanStore } from '../stores/planStore'
+import { PRICING_URL } from '../lib/pricing'
+import { safeExternalUrl } from '../lib/safeUrl'
 import LockIcon from './LockIcon.vue'
 import manifest from '@/manifest.yaml'
 
@@ -83,13 +85,6 @@ interface TabLock {
   aria: string
 }
 
-/**
- * Where a plan-locked tab sends the user (mirrors FeatureGate's pricingUrl).
- * FAR-3324: the canonical PUBLIC pricing page — the old in-app
- * /settings/license target bounced an administrator who could not reach it.
- */
-const UPGRADE_PATH = 'https://farna.dev/control/pricing/'
-
 interface ManifestRouteEntry {
   required_entitlement?: string | null
 }
@@ -118,12 +113,12 @@ interface RenderedTab {
   tab: Tab
   lock: TabLock | null
   href: string
-  /** An absolute http(s) destination renders as a plain anchor, never a RouterLink. */
-  external: boolean
-}
-
-function isExternalUrl(target: string): boolean {
-  return /^https?:\/\//i.test(target)
+  /**
+   * The destination when the shared `safeExternalUrl` guard classifies it as a
+   * validated absolute http(s) URL; `null` means it is not an external sink and
+   * must be routed by RouterLink.
+   */
+  externalHref: string | null
 }
 
 /**
@@ -133,22 +128,28 @@ function isExternalUrl(target: string): boolean {
  * `required_entitlement` and the plan payload's entitlement grant (the same
  * source the router guard and sidebar use), so every PageTabs consumer gets it
  * without per-view wiring.
+ *
+ * FAR-3324: a locked tab links to the PUBLIC pricing page (PRICING_URL), and
+ * the destination is classified by `safeExternalUrl` — the mandatory guard for
+ * every value reaching an `:href` sink — so a tab `to` that is not a validated
+ * absolute http(s) URL is still routed internally rather than handed to a raw
+ * anchor.
  */
 const renderedTabs = computed<RenderedTab[]>(() =>
   props.tabs.map((tab) => {
     const lock = lockFor(tab)
-    const href = lock ? UPGRADE_PATH : tab.to
-    return { tab, lock, href, external: isExternalUrl(href) }
+    const href = lock ? PRICING_URL : tab.to
+    return { tab, lock, href, externalHref: safeExternalUrl(href) }
   }),
 )
 
 /**
- * Link attributes for one tab. An external destination opens in a new tab
- * with `noopener noreferrer`; an internal one is routed by RouterLink.
+ * Link attributes for one tab. A value `safeExternalUrl` accepted opens in a
+ * new tab with `noopener noreferrer`; anything else is routed by RouterLink.
  */
 function tabLinkAttrs(entry: RenderedTab): Record<string, string> {
-  const link: Record<string, string> = entry.external
-    ? { href: entry.href, target: '_blank', rel: 'noopener noreferrer' }
+  const link: Record<string, string> = entry.externalHref
+    ? { href: entry.externalHref, target: '_blank', rel: 'noopener noreferrer' }
     : { to: entry.href }
   const testId = entry.lock ? 'page-tab-locked' : entry.tab.dataTestId
   if (testId) link['data-testid'] = testId
