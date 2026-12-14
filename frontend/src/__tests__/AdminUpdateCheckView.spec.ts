@@ -543,4 +543,425 @@ describe('AdminUpdateCheckView', () => {
     expect((body.get('manifest') as File).name).toBe('RELEASE_MANIFEST.json')
     expect((body.get('signature') as File).name).toBe('RELEASE_MANIFEST.json.sig')
   })
+
+  it('sends the edited feed URL and interval when saving settings', async () => {
+    resolveGet(statusPayload())
+    putMock().mockResolvedValue({ data: statusPayload(), error: undefined })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="update-check-feed-url-input"]').setValue(
+      'https://updates.example.com/release.json',
+    )
+    await wrapper.get('[data-testid="update-check-interval-input"]').setValue('7200')
+
+    await wrapper.findAll('form')[0].trigger('submit')
+    await flushPromises()
+
+    expect(putMock()).toHaveBeenCalledWith('/api/v1/admin/update-check/config', {
+      body: {
+        enabled: false,
+        feed_url: 'https://updates.example.com/release.json',
+        interval_seconds: 7200,
+      },
+    })
+  })
+
+  it('renders a load-error region and retries the status read after a non-permission failure', async () => {
+    getMock()
+      .mockResolvedValueOnce({
+        data: undefined,
+        error: { status: 500, detail: 'upstream unavailable' },
+        response: { status: 500 },
+      })
+      .mockResolvedValueOnce({ data: statusPayload(), error: undefined })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const region = wrapper.get('[data-testid="update-check-load-error-region"]')
+    expect(region.text()).toContain('Could not load update check status')
+    expect(region.text()).toContain('upstream unavailable')
+    expect(wrapper.find('[data-testid="update-check-permission-denied"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="update-check-retry"]').trigger('click')
+    await flushPromises()
+
+    expect(getMock()).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Disabled')
+    expect(wrapper.find('[data-testid="update-check-load-error-region"]').exists()).toBe(false)
+  })
+
+  it('renders a load-error region when the status read throws (network failure)', async () => {
+    getMock().mockRejectedValue(new Error('network down'))
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const region = wrapper.get('[data-testid="update-check-load-error-region"]')
+    expect(region.text()).toContain('network down')
+    expect(wrapper.find('[data-testid="update-check-state"]').exists()).toBe(false)
+  })
+
+  it('treats a non-object error as a generic load failure, not a permission refusal', async () => {
+    getMock().mockResolvedValue({
+      data: undefined,
+      error: 'gateway exploded',
+      response: { status: 500 },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const region = wrapper.get('[data-testid="update-check-load-error-region"]')
+    expect(region.text()).toContain('gateway exploded')
+    expect(wrapper.find('[data-testid="update-check-permission-denied"]').exists()).toBe(false)
+  })
+
+  it('renders nothing beyond the shell when the status read returns no data and no error', async () => {
+    getMock().mockResolvedValue({ data: undefined, error: undefined })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="update-check-state"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="update-check-load-error-region"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="update-check-permission-denied"]').exists()).toBe(false)
+  })
+
+  it('surfaces a failed settings save (non-permission) in the assertive live region', async () => {
+    resolveGet(statusPayload())
+    putMock().mockResolvedValue({
+      data: undefined,
+      error: { status: 400, detail: 'interval too small' },
+      response: { status: 400 },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.findAll('form')[0].trigger('submit')
+    await flushPromises()
+
+    const errorRegion = wrapper.get('[data-testid="update-check-error-live"]')
+    expect(errorRegion.text()).toContain('Action failed:')
+    expect(errorRegion.text()).toContain('interval too small')
+    expect(wrapper.find('[data-testid="update-check-action-permission-denied"]').exists()).toBe(false)
+  })
+
+  it('surfaces a thrown settings-save error in the assertive live region', async () => {
+    resolveGet(statusPayload())
+    putMock().mockRejectedValue(new Error('offline'))
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.findAll('form')[0].trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="update-check-error-live"]').text()).toContain('offline')
+  })
+
+  it('leaves the status unchanged when a settings save returns no data and no error', async () => {
+    resolveGet(statusPayload())
+    putMock().mockResolvedValue({ data: undefined, error: undefined })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.findAll('form')[0].trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="update-check-status-live"]').text()).toBe('')
+    expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Disabled')
+  })
+
+  it('ignores a second settings save while one is already in flight', async () => {
+    resolveGet(statusPayload())
+    putMock().mockResolvedValue({ data: statusPayload(), error: undefined })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const form = wrapper.findAll('form')[0]
+    await Promise.all([form.trigger('submit'), form.trigger('submit')])
+    await flushPromises()
+
+    expect(putMock()).toHaveBeenCalledTimes(1)
+  })
+
+  it('surfaces a failed run-check (non-permission) in the assertive live region', async () => {
+    resolveGet(statusPayload())
+    postMock().mockResolvedValue({
+      data: undefined,
+      error: { status: 500, detail: 'feed unreachable' },
+      response: { status: 500 },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="update-check-run"]').trigger('click')
+    await flushPromises()
+
+    const errorRegion = wrapper.get('[data-testid="update-check-error-live"]')
+    expect(errorRegion.text()).toContain('Action failed:')
+    expect(errorRegion.text()).toContain('feed unreachable')
+    expect(wrapper.find('[data-testid="update-check-action-permission-denied"]').exists()).toBe(false)
+  })
+
+  it('renders the permission state when a run-check action is refused 403', async () => {
+    resolveGet(statusPayload())
+    postMock().mockResolvedValue({
+      data: undefined,
+      error: { status: 403, detail: 'forbidden' },
+      response: { status: 403 },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="update-check-run"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="update-check-action-permission-denied"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="update-check-error-live"]').text()).toContain(
+      'You do not have permission',
+    )
+  })
+
+  it('surfaces a thrown run-check error in the assertive live region', async () => {
+    resolveGet(statusPayload())
+    postMock().mockRejectedValue(new Error('socket closed'))
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="update-check-run"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="update-check-error-live"]').text()).toContain('socket closed')
+  })
+
+  it('leaves the status unchanged when a run-check returns no data and no error', async () => {
+    resolveGet(statusPayload())
+    postMock().mockResolvedValue({ data: undefined, error: undefined })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="update-check-run"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="update-check-status-live"]').text()).toBe('')
+    expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Disabled')
+  })
+
+  it('ignores a second run-check while one is already in flight', async () => {
+    resolveGet(statusPayload())
+    postMock().mockResolvedValue({ data: statusPayload(), error: undefined })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const runButton = wrapper.get('[data-testid="update-check-run"]')
+    await Promise.all([runButton.trigger('click'), runButton.trigger('click')])
+    await flushPromises()
+
+    expect(postMock()).toHaveBeenCalledTimes(1)
+  })
+
+  it('falls back to the server message when a failed check carries no error detail', async () => {
+    resolveGet(statusPayload())
+    postMock().mockResolvedValue({
+      data: statusPayload({
+        enabled: true,
+        state: 'unknown',
+        last_check_result: 'failed',
+        last_check_error: null,
+        message: 'feed timed out',
+      }),
+      error: undefined,
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="update-check-run"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="update-check-error-live"]').text()).toContain('feed timed out')
+  })
+
+  it('renders the permission state when an import is refused 403', async () => {
+    resolveGet(statusPayload())
+    postMock().mockResolvedValue({
+      data: undefined,
+      error: { status: 403, detail: 'forbidden' },
+      response: { status: 403 },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await setFiles(wrapper.get('[data-testid="update-check-import-manifest-input"]'), [
+      makeFile('RELEASE_MANIFEST.json', '{}'),
+    ])
+    await setFiles(wrapper.get('[data-testid="update-check-import-signature-input"]'), [
+      makeFile('RELEASE_MANIFEST.json.sig', '{"key_id":"k","signature":"s"}'),
+    ])
+    await wrapper.findAll('form')[1].trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="update-check-action-permission-denied"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="update-check-error-live"]').text()).toContain(
+      'You do not have permission',
+    )
+  })
+
+  it('surfaces a thrown import error in the assertive live region', async () => {
+    resolveGet(statusPayload())
+    postMock().mockRejectedValue(new Error('upload aborted'))
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await setFiles(wrapper.get('[data-testid="update-check-import-manifest-input"]'), [
+      makeFile('RELEASE_MANIFEST.json', '{}'),
+    ])
+    await setFiles(wrapper.get('[data-testid="update-check-import-signature-input"]'), [
+      makeFile('RELEASE_MANIFEST.json.sig', '{"key_id":"k","signature":"s"}'),
+    ])
+    await wrapper.findAll('form')[1].trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="update-check-error-live"]').text()).toContain('upload aborted')
+  })
+
+  it('leaves the status unchanged when an import returns no data and no error', async () => {
+    resolveGet(statusPayload())
+    postMock().mockResolvedValue({ data: undefined, error: undefined })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await setFiles(wrapper.get('[data-testid="update-check-import-manifest-input"]'), [
+      makeFile('RELEASE_MANIFEST.json', '{}'),
+    ])
+    await setFiles(wrapper.get('[data-testid="update-check-import-signature-input"]'), [
+      makeFile('RELEASE_MANIFEST.json.sig', '{"key_id":"k","signature":"s"}'),
+    ])
+    await wrapper.findAll('form')[1].trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="update-check-status-live"]').text()).toBe('')
+    expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Disabled')
+  })
+
+  it('ignores a second import while one is already in flight', async () => {
+    resolveGet(statusPayload())
+    postMock().mockResolvedValue({ data: statusPayload(), error: undefined })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await setFiles(wrapper.get('[data-testid="update-check-import-manifest-input"]'), [
+      makeFile('RELEASE_MANIFEST.json', '{}'),
+    ])
+    await setFiles(wrapper.get('[data-testid="update-check-import-signature-input"]'), [
+      makeFile('RELEASE_MANIFEST.json.sig', '{"key_id":"k","signature":"s"}'),
+    ])
+
+    const form = wrapper.findAll('form')[1]
+    await Promise.all([form.trigger('submit'), form.trigger('submit')])
+    await flushPromises()
+
+    expect(postMock()).toHaveBeenCalledTimes(1)
+  })
+
+  it('handles file inputs with an empty or null selection without throwing', async () => {
+    resolveGet(statusPayload())
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const manifest = wrapper.get('[data-testid="update-check-import-manifest-input"]')
+    Object.defineProperty(manifest.element, 'files', { value: [], configurable: true })
+    await manifest.trigger('change')
+
+    const signature = wrapper.get('[data-testid="update-check-import-signature-input"]')
+    Object.defineProperty(signature.element, 'files', { value: [], configurable: true })
+    await signature.trigger('change')
+
+    const artifacts = wrapper.get('[data-testid="update-check-import-artifacts-input"]')
+    Object.defineProperty(artifacts.element, 'files', { value: null, configurable: true })
+    await artifacts.trigger('change')
+
+    await wrapper.findAll('form')[1].trigger('submit')
+    await flushPromises()
+
+    expect(postMock()).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-testid="update-check-error-live"]').text()).toContain(
+      'Select both the manifest',
+    )
+  })
+
+  it('labels an unknown severity and falls back for an empty severity', async () => {
+    resolveGet(
+      statusPayload({
+        enabled: true,
+        state: 'update_available',
+        last_check_result: 'ok',
+        latest_version: '0.4.7',
+        update_available: true,
+        message: 'A newer version (0.4.7) is available.',
+        advisories: [
+          {
+            identifier: 'CVE-2026-0010',
+            severity: 'unrated',
+            fixed_in: '0.4.8',
+            summary: 'Advisory with an unrecognised severity.',
+            url: 'https://example.com/unrated',
+            affected: true,
+          },
+          {
+            identifier: 'CVE-2026-0011',
+            severity: '',
+            fixed_in: '0.4.9',
+            summary: 'Advisory with a blank severity.',
+            url: null,
+            affected: false,
+          },
+        ],
+      }),
+    )
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const severities = wrapper.findAll('[data-testid="update-check-advisory-severity"]')
+    expect(severities).toHaveLength(2)
+    expect(severities[0].text()).toBe('unrated')
+    expect(severities[1].text()).toBe('Unknown')
+  })
+
+  it('renders the never-run result and empty advisories when those fields are null', async () => {
+    resolveGet(
+      statusPayload({
+        enabled: true,
+        state: 'unknown',
+        last_check_result: null,
+        last_check_error: null,
+        message: 'Update check enabled but no verified latest version is known',
+        advisories: null,
+      }),
+    )
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="update-check-last-check-result"]').text()).toBe('Never run')
+    expect(wrapper.find('[data-testid="update-check-advisories-empty"]').exists()).toBe(true)
+  })
 })
