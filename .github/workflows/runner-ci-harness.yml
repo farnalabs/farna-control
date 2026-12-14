@@ -422,7 +422,8 @@ jobs:
         # --no-build is deliberately OFF: pytest-bdd in uv.lock is a direct
         # GitHub-archive sdist with no binary distribution, so --no-build
         # hard-fails a cold uv cache (same reason as the harness job above).
-        run: uv sync --frozen
+        # NOSONAR: pytest-bdd is a pinned source-archive dep (pytest-dev/pytest-bdd@60f6625b) that requires a build; --frozen locks the exact revision so the build is deterministic and trusted (no untrusted setup scripts execute)
+        run: uv sync --frozen  # NOSONAR
       - name: Run the two-worker capacity proof
         env:
           # The host engine: the proof's workspaces, its Postgres and its Redis

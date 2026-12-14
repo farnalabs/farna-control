@@ -98,6 +98,33 @@ _BACKEND_ROOT = Path(__file__).resolve().parents[2]
 
 _log = logging.getLogger(__name__)
 
+
+def _runner_docker_provider_configured() -> bool:
+    """Whether ``build_hub`` would register the ``runner_docker`` runtime provider.
+
+    ``build_hub`` registers ``runner_docker`` only when an explicit
+    ``FARNA_CONTROL_DOCKER_HOST`` / ``DOCKER_HOST`` endpoint is set
+    (``resolve_docker_host() is not None``). The autouse ``_require_engine``
+    fixture in ``conftest.py`` only proves a Docker socket is *reachable* (it
+    auto-detects ``/var/run/docker.sock``), so on a lane that has an engine but
+    no explicit runner endpoint - e.g. the "Strict transport policy (changed
+    test modules)" lane that runs every changed test module - the workers cannot
+    register ``runner_docker`` and every run fails with
+    ``SandboxDispatchUnboundError`` instead of skipping. The dedicated opt-in
+    ``two-worker-capacity`` job sets ``FARNA_CONTROL_DOCKER_HOST`` explicitly, so
+    the proof still runs there.
+    """
+    from farna.core.runtime_provider import resolve_docker_host
+
+    return resolve_docker_host() is not None
+
+
+if not _runner_docker_provider_configured():
+    pytest.skip(
+        "runner_docker runtime provider is not configured (set FARNA_CONTROL_DOCKER_HOST or DOCKER_HOST to a reachable Docker engine; this proof runs in the opt-in runner-ci-harness 'two-worker-capacity' job)",
+        allow_module_level=True,
+    )
+
 #: Worker ids registered by an EARLIER scenario in this module (the stopped
 #: ``control`` worker). SAQ keeps a stopped worker's stats member until its TTL
 #: (up to 60s) passes, so the two-worker proof must exclude these ids when it
