@@ -574,4 +574,9 @@ def assert_renderers(attributes: Sequence[ScimAttribute], renderers: Mapping[str
         raise RuntimeError(f"SCIM attribute(s) {missing!r} are declared implemented but register no renderer")
 
 
-assert_renderers(GROUP_SCHEMA.find("members").sub_attributes, _MEMBER_REF_RENDERERS)
+def _validate_renderer_coverage() -> None:
+    """Fail loudly at import when a declared-implemented sub-attribute has no renderer."""
+    assert_renderers(GROUP_SCHEMA.find("members").sub_attributes, _MEMBER_REF_RENDERERS)
+
+
+_validate_renderer_coverage()

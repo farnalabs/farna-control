@@ -373,8 +373,13 @@ _GROUP_VALUE_RENDERERS: Mapping[str, Callable[[Any], object]] = MappingProxyType
 )
 
 
-assert_renderers(USER_SCHEMA.attributes, _USER_VALUE_RENDERERS)
-assert_renderers(GROUP_SCHEMA.attributes, _GROUP_VALUE_RENDERERS)
+def _validate_renderer_coverage() -> None:
+    """Fail loudly at import when a declared-implemented attribute has no renderer."""
+    assert_renderers(USER_SCHEMA.attributes, _USER_VALUE_RENDERERS)
+    assert_renderers(GROUP_SCHEMA.attributes, _GROUP_VALUE_RENDERERS)
+
+
+_validate_renderer_coverage()
 
 
 def _render_attributes(schema: ScimSchema, context: Any, renderers: Mapping[str, Callable[[Any], object]]) -> dict[str, object]:
