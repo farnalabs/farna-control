@@ -158,6 +158,14 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
     {"path": "/api/v1/auth/me", "method": "get", "operation_id": "me_api_v1_auth_me_get"},
     {"path": "/api/v1/me/settings", "method": "get", "operation_id": "get_user_settings_api_v1_me_settings_get"},
     {
+        # FAR-3283 added ``get_first_run_readiness``. A fresh org answers 200
+        # with an honest not-ready readiness body, so the live case needs no
+        # seeding beyond the shared admin principal.
+        "path": "/api/v1/onboarding/first-run",
+        "method": "get",
+        "operation_id": "get_first_run_readiness_api_v1_onboarding_first_run_get",
+    },
+    {
         "path": "/api/v1/admin/audit/evidence-pack",
         "method": "get",
         "operation_id": "evidence_pack_endpoint_api_v1_admin_audit_evidence_pack_get",
@@ -1105,6 +1113,24 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "default_autonomy_level": None,
         "max_autonomy_level": None,
         "run_context_defaults": None,
+    },
+    # FAR-3283 ``get_first_run_readiness`` returns every required
+    # ``FirstRunReadiness`` key: a fresh org with no Docker engine reads an
+    # honest ``not_ready`` runner answer and no completed step.
+    "/api/v1/onboarding/first-run": {
+        "model_backend_configured": False,
+        "pipeline_exists": False,
+        "successful_terminal_run_exists": False,
+        "runner_readiness": {
+            "state": "not_ready",
+            "runner": None,
+            "reason": "No Docker engine endpoint is configured on this deployment, so the bundled runner cannot dispatch.",
+            "fix": "Point FARNA_CONTROL_DOCKER_HOST (or DOCKER_HOST) at a reachable Docker engine, then re-check the Runners page.",
+            "required_for_first_run": False,
+        },
+        "actionable_steps": ["model_backend", "pipeline", "first_run"],
+        "dismissed": False,
+        "should_show": True,
     },
     "/api/v1/me": {
         "user": {"username": "someone"},
