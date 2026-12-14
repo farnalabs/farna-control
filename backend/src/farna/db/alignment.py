@@ -34,6 +34,8 @@ from dataclasses import dataclass
 __all__ = [
     "EXIT_DATABASE_AHEAD",
     "RECOVERY_COMMAND",
+    "STATE_AHEAD",
+    "STATE_OK",
     "AlignmentCheckError",
     "AlignmentResult",
     "DatabaseAheadError",
@@ -51,6 +53,16 @@ __all__ = [
 #: so a supervisor/orchestrator can tell "this pairing is invalid" apart from a
 #: crash.  Every other outcome is 0 (proceed).
 EXIT_DATABASE_AHEAD = 78
+
+#: Report-mode verdicts (``python -m farna.db.alignment --report``).  The report
+#: mode never exits 78: it prints one verdict token on stdout and returns 0, so
+#: a caller that OWNS the migration decision (the container entrypoints) can
+#: branch on it - skip the migration when the database is ahead of this image,
+#: and migrate otherwise (ADR 072 Decision 3: migration has a single owner and a
+#: pod whose database is ahead skips it and serves).  The default mode keeps the
+#: refusal for every other caller (the Fly release command, the launcher).
+STATE_AHEAD = "ahead"
+STATE_OK = "ok"
 
 #: The recovery command named in the refusal.  Rolling a database backwards is
 #: not supported, so the way out is restoring the last pre-upgrade snapshot
@@ -217,15 +229,56 @@ def ensure_release_aligned(database_url: str) -> AlignmentResult:
     return result
 
 
+def _evaluate(database_url: str | None) -> tuple[str, str | None]:
+    """Return ``(state, reason)`` for a database URL.
+
+    ``reason`` is the loud human explanation when the verdict needs one (ahead,
+    or unreadable), else ``None``.  A missing URL or an unreadable database is
+    :data:`STATE_OK` (fail open, ADR 072 Decision 6): :class:`AlignmentCheckError`
+    is caught and turned into that verdict. Other exceptions are NOT caught here,
+    so a programming error still surfaces instead of being masked as "ok".
+    """
+    if database_url is None:
+        return STATE_OK, None
+    try:
+        result = check_alignment(read_database_revisions(database_url), release_revision_ids())
+    except AlignmentCheckError as exc:
+        return STATE_OK, f"WARNING: database/app release alignment check skipped ({exc})"
+    if result.aligned:
+        return STATE_OK, None
+    return STATE_AHEAD, format_refusal(result)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Entrypoint for ``python -m farna.db.alignment``.
 
     Returns :data:`EXIT_DATABASE_AHEAD` when the database is ahead, else 0.
     A check that cannot run warns and returns 0 so a normal forward upgrade is
     never blocked by a transient database problem.
+
+    ``--report`` switches to report mode: one verdict token (:data:`STATE_AHEAD`
+    or :data:`STATE_OK`) on stdout, the loud human reason on stderr, and always
+    a 0 return - the caller owns the migration decision.  The default (no flag)
+    keeps the refusal for every caller that does not branch on the verdict.
+
+    ``__main__`` calls ``main()`` with no argument, so ``argv`` is ``None`` and
+    the real command line (``python -m farna.db.alignment --report``) must be
+    read from ``sys.argv``.  Defaulting to an empty list here silently ignored
+    ``--report`` and made the report-mode entrypoints crash-loop on an ahead
+    database (FAR-3132).
     """
-    del argv  # no arguments: the environment carries the target
+    args = list(sys.argv[1:] if argv is None else argv)
+    report = "--report" in args
     database_url = database_url_from_env()
+    if report:
+        if database_url is None:
+            sys.stderr.write("WARNING: no DATABASE_ADMIN_URL/DATABASE_URL set; the database/app release alignment check could not run (treating as ok)\n")
+        state, reason = _evaluate(database_url)
+        if reason is not None:
+            sys.stderr.write(f"{reason}\n")
+        sys.stdout.write(f"{state}\n")
+        sys.stdout.flush()
+        return 0
     if database_url is None:
         sys.stderr.write("WARNING: no DATABASE_ADMIN_URL/DATABASE_URL set; skipping the database/app release alignment check\n")
         return 0

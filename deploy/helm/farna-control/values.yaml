@@ -293,6 +293,24 @@ backend:
   #   FARNA_CONTROL_LOG_LEVEL: debug
   #   FARNA_CONTROL_DEV_MODE: "true"
 
+  # -- Rollout / drain (FAR-3132) -----------------------------------------
+  # terminationGracePeriodSeconds is uvicorn's own graceful shutdown
+  # (--timeout-graceful-shutdown 30) plus a preStop hold and teardown. preStop
+  # is a short sleep so the kubelet Endpoints removal propagates before uvicorn
+  # stops accepting: without it a fast SIGTERM can drop in-flight requests.
+  # minReadySeconds keeps a freshly-Ready pod in Service endpoints for this long
+  # before it counts as available, so a rollout never shifts traffic to a pod
+  # that dies immediately.
+  terminationGracePeriodSeconds: 60
+  minReadySeconds: 10
+  preStop:
+    exec:
+      command: ["sleep", "10"]
+  # Optional command/args override (empty keeps the image entrypoint). A test
+  # overlay uses it to swap in a stub server; production leaves it empty.
+  command: []
+  args: []
+
   nodeSelector: {}
   tolerations: []
   affinity: {}
@@ -301,6 +319,15 @@ backend:
 # -- SAQ Runner (runs pipeline jobs) ----------------------------------------
 saqRunner:
   replicaCount: 1
+
+  # FAR-3132: the SAQ worker's own bounded shutdown is a 30s job-drain grace
+  # plus up to a 60s cancellation hard deadline (90s ceiling) and then the
+  # FAR-1627 handback. The grace must outlast that ceiling with headroom, or
+  # the kubelet SIGKILLs the worker mid-handback and orphans in-flight runs.
+  # This mirrors the Fly shape (WORKER_DRAIN_DEADLINE_S=140 s against
+  # kill_timeout 180 s): 180 s here, above the 90 s ceiling + 30 s handback.
+  terminationGracePeriodSeconds: 180
+  minReadySeconds: 0
 
   image:
     repository: ghcr.io/farnalabs/farna-control/backend
@@ -334,6 +361,21 @@ saqRunner:
 # -- SAQ System (scheduler + reconcile + system crons) ----------------------
 saqSystem:
   replicaCount: 1
+
+  # FAR-3132: the system worker owns the scheduler (fire_due_triggers), the
+  # reconciler and every system cron. Two of them running at once means two
+  # schedulers and double crons, so a rollout must never overlap old and new
+  # pods. `Recreate` terminates the old pod before starting the new one - an
+  # explicit single-writer guarantee. Never raise replicaCount above 1 without
+  # a leader-election guarantee; this strategy protects the replacement
+  # ordering, not concurrency.
+  strategy:
+    type: Recreate
+
+  # FAR-3132: same SAQ shutdown ceiling as the runner (90 s) plus handback, so
+  # the scheduler is never SIGKILLed mid-handback on a rollout.
+  terminationGracePeriodSeconds: 180
+  minReadySeconds: 0
 
   image:
     repository: ghcr.io/farnalabs/farna-control/backend
@@ -406,11 +448,85 @@ frontend:
     initialDelaySeconds: 5
     periodSeconds: 10
 
+  # FAR-3132: the frontend is a static nginx SPA - its drain is just the
+  # in-flight request window, so a shorter grace than the backend is enough.
+  terminationGracePeriodSeconds: 30
+  minReadySeconds: 5
+  preStop:
+    exec:
+      command: ["sleep", "5"]
+  # Optional command/args override (empty keeps the image's nginx command).
+  command: []
+  args: []
+
   env: {}
   nodeSelector: {}
   tolerations: []
   affinity: {}
   podAnnotations: {}
+
+# -- Migration Job (FAR-3132 / ADR 072 Decision 3) ---------------------------
+# The chart runs migrations ONCE, from a Helm pre-install/pre-upgrade hook Job,
+# before any workload rolls. When enabled, every workload sets
+# FARNA_CONTROL_SKIP_BOOT_MIGRATION=1 so the Job is the only Alembic migrator
+# (ADR 072 Decision 3: migration has a single owner). Set enabled=false only if
+# you migrate externally; the backend then migrates on boot as before.
+migration:
+  enabled: true
+  # Hook delete policy for the pre-install/pre-upgrade Job. A fresh-install Job
+  # spec carries the DB URL in plaintext (the release Secret does not exist yet
+  # at pre-install time), so it must not linger for a reader who can `get jobs`
+  # but not `get secrets`. The default deletes the Job on BOTH outcomes -
+  # `hook-succeeded` when the migration completes and `hook-failed` when it
+  # fails - so neither a successful nor a failed fresh-install Job is left behind
+  # with the plaintext DB owner password in its pod spec. before-hook-creation
+  # still removes the previous run before a new one starts. The chart's kind
+  # lifecycle test overrides this to before-hook-creation alone so it can read
+  # the completed Job's completionTime and prove the hook ran before the
+  # workloads.
+  hookDeletePolicy: "before-hook-creation,hook-succeeded,hook-failed"
+  # Image for the Job. An empty tag resolves to the chart appVersion (the same
+  # backend image the pods run - it ships alembic and the migration tree).
+  image:
+    repository: ghcr.io/farnalabs/farna-control/backend
+    digest: ""
+    tag: ""
+    pullPolicy: IfNotPresent
+  # Postgres SET options applied to the migration's libpq connections via
+  # PGOPTIONS (-c lock_timeout / -c statement_timeout). lock_timeout bounds a
+  # statement's wait for a competing lock (so a wedged lock holder surfaces as a
+  # fast, legible failure instead of a Job that hangs the rollout);
+  # statement_timeout bounds a runaway statement. statement_timeout MUST stay
+  # below activeDeadlineSeconds (below), otherwise Kubernetes kills the Job
+  # before Postgres can fail the statement with a legible timeout error - the
+  # guarantee would never fire. Both are generous enough for a real migration;
+  # tighten them if your migrations are small and fast.
+  lockTimeoutSeconds: 60
+  statementTimeoutSeconds: 1500
+  # Retries a transient connection failure at Job start without looping into a
+  # half-applied schema (each migration revision is transactional).
+  backoffLimit: 2
+  activeDeadlineSeconds: 1800
+  # Optional command override (mainly for the chart's own kind lifecycle test,
+  # which stubs the run for speed/hermeticity). Empty keeps the real runner.
+  command: []
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+# -- PodDisruptionBudget (FAR-3132) -----------------------------------------
+# One PDB per workload is rendered ONLY when that workload's replicaCount is at
+# least 2. A single-replica PDB protects nothing real and blocks every node
+# drain (minAvailable 1 == the only replica, so an eviction can never proceed),
+# so it is deliberately ABSENT at one replica.
+pdb:
+  enabled: true
+  # Used verbatim for each workload's PDB when it renders.
+  minAvailable: 1
 
 # -- Evidence signing key (FAR-2911) -----------------------------------------
 # The backend mints an Ed25519 key on first boot (through the shared launcher
