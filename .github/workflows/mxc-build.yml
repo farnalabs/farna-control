@@ -241,21 +241,15 @@ jobs:
           Write-Utf8 $outsideFile "host-control`n"
           Record ('host_control_write=' + (Test-Path -LiteralPath $outsideFile))
 
-          $egressScript = Join-Path $work 'MXC_EGRESS.ps1'
-          Write-Utf8 $egressScript @'
-          Write-Host 'MXC_EGRESS_ATTEMPT'
-          try {
-              $client = New-Object System.Net.Sockets.TcpClient
-              $client.Connect('1.1.1.1', 443)
-              $client.Close()
-              Write-Host 'MXC_EGRESS_CONNECTED'
-              exit 0
-          } catch {
-              Write-Host 'MXC_EGRESS_DENIED'
-              exit 3
-          }
-          '@
-          $hostEgress = (& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $egressScript 2>&1 | Out-String)
+          $egressScript = Join-Path $ws 'MXC_EGRESS.cmd'
+          Write-Utf8 $egressScript (@(
+            '@echo off',
+            'echo MXC_EGRESS_ATTEMPT',
+            'curl.exe --silent --show-error --max-time 5 --head https://1.1.1.1/ > egress-out.txt 2>&1',
+            'echo MXC_EGRESS_CURL_EXIT=%ERRORLEVEL%',
+            'echo MXC_EGRESS_DONE'
+          ) -join "`r`n")
+          $hostEgress = (& cmd.exe /c $egressScript 2>&1 | Out-String)
           $hostEgressCode = $LASTEXITCODE
           Record ('host_control_egress_exit=' + $hostEgressCode)
           Record ('host_control_egress_output=' + $hostEgress.Trim())
@@ -301,34 +295,34 @@ jobs:
           $outsideDenied = $outsideRan -and (-not $outsideWrote) -and ($outside.Code -ne 0)
 
           # 7. Egress without the internetClient capability must be DENIED.
+          #    The probe is cmd.exe + curl.exe, which needs no Win32k: a workload
+          #    that does (powershell.exe) hits STATUS_DLL_INIT_FAILED under the
+          #    default ui.disable lockdown before it can attempt a connection.
           $egressDenied = 'not_run'
           if ($hostEgressCode -ne 0) {
             $egressDenied = 'unverified'
             Record 'egress=unverified (the host control could not reach the network, so denial cannot be proven)'
+          } elseif (-not $hostEgress.Contains('MXC_EGRESS_CURL_EXIT=0')) {
+            $egressDenied = 'unverified'
+            Record 'egress=unverified (the host control curl did not succeed, so a sandbox denial cannot be told from a broken network)'
           } else {
             $egressPolicy = Join-Path $work 'egress.json'
-            # `ui.disable` defaults to true (Win32k system calls blocked + atom
-            # isolation), which stops a Win32k-dependent probe such as
-            # powershell.exe at StatusDllInitFailed before it can attempt a
-            # connection. Allow the GUI subsystem for this probe only: it grants
-            # no network capability, so a connection attempt still proves the
-            # egress denial.
             $egress = [ordered]@{
               version = '0.9.0-alpha'
               containment = 'processcontainer'
               process = [ordered]@{ cwd = $ws }
               filesystem = [ordered]@{ readwritePaths = @($ws) }
-              ui = [ordered]@{ disable = $false }
             }
             Write-Utf8 $egressPolicy ($egress | ConvertTo-Json -Depth 6)
-            $egressRun = Invoke-Mxc $egressPolicy @('powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $egressScript)
+            $egressRun = Invoke-Mxc $egressPolicy @('cmd.exe', '/c', 'MXC_EGRESS.cmd')
             Record ('sandbox_egress_exit=' + $egressRun.Code)
             Record ('sandbox_egress_output=' + $egressRun.Output.Trim())
             $egressRan = $egressRun.Output.Contains('MXC_EGRESS_ATTEMPT')
-            $egressConnected = $egressRun.Output.Contains('MXC_EGRESS_CONNECTED')
-            if (-not $egressRan) {
+            $egressDone = $egressRun.Output.Contains('MXC_EGRESS_DONE')
+            $curlMatch = [regex]::Match($egressRun.Output, 'MXC_EGRESS_CURL_EXIT=(-?\d+)')
+            if (-not $egressRan -or -not $egressDone -or -not $curlMatch.Success) {
               $egressDenied = 'unverified'
-            } elseif ($egressConnected) {
+            } elseif ($curlMatch.Groups[1].Value -eq '0') {
               $egressDenied = 'no'
             } else {
               $egressDenied = 'yes'
@@ -358,18 +352,19 @@ jobs:
             exit 1
           }
           Write-Host 'Windows sandbox smoke test passed'
+          # End with an explicit 0: GitHub's pwsh wrapper exits with the stale
+          # $LASTEXITCODE left by the last native command otherwise.
+          exit 0
 
       - name: Smoke test (Linux LXC / macOS Seatbelt)
         if: matrix.smoke != 'windows-processcontainer'
         shell: bash
         run: |
-          # No `set -e`: every probe is recorded and the verdict is decided at the
-          # end from the recorded outcomes. A runner that cannot run the backend
-          # tier reports backend_unavailable with its probe output - never a
-          # silent skip.
-          # GitHub's bash template injects -e; turn it back OFF so every probe
-          # is recorded and the verdict is decided at the end, not at the first
-          # non-zero exit.
+          # Every probe is recorded and the verdict is decided at the end, so
+          # GitHub's bash template (-e) is turned back OFF: otherwise the first
+          # non-zero probe aborts the step before it can be reported. A runner
+          # that cannot run the backend tier reports backend_unavailable with
+          # its probe output - never a silent skip.
           set +e
           set -uo pipefail
           out="out/${PLATFORM}"
@@ -503,6 +498,7 @@ jobs:
           fi
           record "smoke_result=pass (trivial command, granted write, denied write)"
           rm -rf "${work}"
+          exit 0
 
       - name: Job summary
         if: always()
@@ -536,6 +532,9 @@ jobs:
   artefacts:
     name: Verify the downloaded artefacts
     needs: build
+    # Run even when a platform failed: verifying what did upload is what says
+    # whether the failure was that platform's or a contract break.
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
