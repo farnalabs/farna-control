@@ -115,7 +115,15 @@ The demo must not show the onboarding checklist. The backend computes `is_first_
 
 The org override is a boolean today, stored in the organisation settings feature overrides. It becomes a three-value enum. Legacy mapping is total and lossless: `true` maps to On, `false` maps to Off, absent means inherit the registry default. Reads accept both shapes during the changeover and writes emit only the enum. No data migration is required; the mapping is applied at read.
 
-Three readers currently answer the same question differently and must be reconciled in this change. The runtime resolver returns a system override immediately and never reads the organisation override. The org flags list computes the effective value from the organisation override falling back to the registry flag. The plan payload overlays the organisation override on the registry state. When a system override is set and an organisation also has an override, the admin page and the navigation report the organisation value while the engine enforces the system value. This work must leave exactly one resolver, and the kill switch must become a gate that composes with the organisation position rather than replacing it.
+Several readers answer this question today and they do not agree, so this change must name each one and reconcile them explicitly. The inventory FAR-3312 depends on:
+
+- `resolve_flag` (`backend/src/farna/core/feature_flags.py`) resolves system override > org override > tier default. It returns a system override when one is set, otherwise it reads the organisation override, otherwise it falls through to the registry default. A hard-disabled flag short-circuits to false before any override is read.
+- `PlanContext.feature_enabled`, used by `require_feature` (`backend/src/farna/api/dependencies.py`), reads the plan state only and ignores the organisation override entirely, so an organisation toggle is invisible to it.
+- `require_org_feature` and its shared body `_enforce_org_feature` (same module) start from that plan value and then let an explicit organisation override win over it. This is the opposite precedence to `resolve_flag`: the organisation override beats the system value here, rather than losing to it.
+- The org-flags admin list (`backend/src/farna/api/routes/admin_org_feature_flags.py`) and the feature-flag admin list (`admin_feature_flags.py` in the same package) report the organisation override falling back to the registry state (`org_overrides.get(name, flag.currently_active)`).
+- The plan payload, `effective_feature_flags` (`backend/src/farna/core/feature_flags.py`, served by `viewmodel.py`), overlays the organisation override on the registry state, so the organisation value wins over a system override except for a `NON_ORG_OVERRIDABLE_FLAGS` member, which keeps its default.
+
+The precedence is therefore not uniform. `resolve_flag` ranks the system override above the organisation override; `require_org_feature`, both admin lists and the plan payload rank the organisation override above the system value; `require_feature` ignores the organisation override. This work must leave exactly one resolver, and the kill switch must become a gate that composes with the organisation position rather than replacing it.
 
 ## 9. Known gaps this design does not close
 
