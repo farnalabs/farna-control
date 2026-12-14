@@ -23,4 +23,8 @@ jobs:
     uses: ./.github/workflows/runner-ci-harness.yml
     with:
       force: true
+      # FAR-3278: the weekly backstop is also where the two-worker capacity
+      # proof runs on a schedule. It is opt-in (default false) so the per-PR
+      # merge train never pays for it.
+      two_worker_capacity: true
     secrets: inherit
