@@ -185,6 +185,14 @@ get an executor is refused, not downgraded to unsandboxed execution.
   never elevates itself, so an install must either run the prep as an
   administrator during setup or surface the probe's recommendation to the
   operator.
+- **The UI subsystem is locked down by default.** `ui.disable` defaults to
+  `true`, which blocks Win32k system calls and isolates the atom table, so a
+  program that needs the GUI subsystem fails to initialise inside the sandbox:
+  `powershell.exe` exits with `STATUS_DLL_INIT_FAILED (0xC0000142)` before it can
+  run a single statement (observed on the CI runner). A policy that needs such a
+  program sets `ui: { "disable": false }`, which grants no network capability and
+  does not widen file access. The CI egress probe avoids the issue by using
+  `cmd.exe` and `curl.exe` rather than PowerShell.
 
 ### Linux
 
