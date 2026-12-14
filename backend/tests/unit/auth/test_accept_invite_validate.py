@@ -237,7 +237,7 @@ class TestValidateNaiveExpiry:
 
     def test_naive_future_expires_at_reports_valid(self, client: TestClient) -> None:
         invitation = _make_invitation()
-        invitation.expires_at = datetime.now() + timedelta(days=1)
+        invitation.expires_at = datetime.now(UTC).replace(tzinfo=None) + timedelta(days=1)
         with patch.dict(
             "farna.api.routes.auth.__dict__",
             _validate_patches(invitation, organisation=_make_organisation()),
@@ -249,7 +249,7 @@ class TestValidateNaiveExpiry:
 
     def test_naive_past_expires_at_reports_expired(self, client: TestClient) -> None:
         invitation = _make_invitation()
-        invitation.expires_at = datetime.now() - timedelta(seconds=60)
+        invitation.expires_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=60)
         with patch.dict(
             "farna.api.routes.auth.__dict__",
             _validate_patches(invitation, organisation=_make_organisation()),
