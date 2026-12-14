@@ -168,10 +168,11 @@ class RunnersStatusResponse(BaseModel):
     #: FAR-3279: the OS-sandboxed local runner's execution-path state, so the
     #: UI can distinguish "local sandbox proven", "resolved but unproven",
     #: "Docker engine only" and "no execution path at all" without claiming a
-    #: tier is available when it is not.
-    execution_path: LocalExecutionPath = "engine_configured"
+    #: tier is available when it is not. Optional so older fixtures / clients
+    #: that predate the field keep type-checking; the route always populates it.
+    execution_path: LocalExecutionPath | None = None
     #: True only when an MXC host probe actually succeeded (never an inference).
-    local_runner_proven: bool = False
+    local_runner_proven: bool | None = None
 
 
 def _preflight(limit_cap: int | None, engine_infos: list[dict[str, Any]]) -> ConcurrencyPreflightResponse:
