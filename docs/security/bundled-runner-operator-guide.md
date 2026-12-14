@@ -558,13 +558,28 @@ local OS sandbox exists for a Docker-less evaluation or workstation install.
   A write outside those grants is denied by the OS. A file created before the
   grant (for example the node's `prompt.md`) is readable inside the sandbox —
   proven against the real executor (FAR-3279).
-- **Network:** denied by default via capability-based controls (an empty
-  `processContainer.capabilities`, so no `internetClient`). A profile whose
-  network policy is `outbound` opts institutionally in; policy `selected`
-  (a selective allowlist) is **refused** on this tier, never silently dropped.
+- **Network:** **denied by default** via capability-based controls (an empty
+  `processContainer.capabilities`, so no `internetClient`). A profile must set
+  `network_policy: outbound` as an **explicit opt-in** to allow egress; a
+  `none` (or unset) policy is denied and is a supported, dispatchable state.
+  Policy `selected` (a selective allowlist) is **refused** on this tier, never
+  silently dropped. Any unrecognised egress value fails closed.
 - **Environment:** the child receives an explicit allowlist (PATH, HOME,
   TEMP/TMP, LANG, and on Windows `SYSTEMROOT`/`LOCALAPPDATA`). It never inherits
-  `FERNET_KEY`, `SECRET_KEY`, `DATABASE_URL` or connector/model secrets.
+  `FERNET_KEY`, `SECRET_KEY`, `DATABASE_URL` or connector/model secrets. The
+  executor process itself (including its `--probe`) gets the same scrubbed
+  launcher environment.
+- **Commands:** node_runner asks the provider how to wrap the command and where
+  its log goes. The provider maps the workspace paths (`/home/user/...`) and
+  the log file into the workspace grant and runs the command in a shell the
+  host actually ships: on Windows a generated `.cmd` wrapper under `cmd.exe
+  /d /c`; on POSIX `bash -c` (falling back to `/bin/sh -c`). **On Windows the
+  node's `agent_command` must be platform-native** (`cmd.exe`/PowerShell
+  syntax) — POSIX-shell-only commands and the Python-based loop-intercept
+  bridge are not available on the Windows local runner.
+- **Path confinement:** every file primitive and the command wrapper confines
+  paths to the workspace root: `..` traversal, absolute host paths and
+  symlinks/junctions resolving outside the workspace are refused.
 - **Not a VM boundary:** the agent shares the host kernel. Use Docker or E2B
   when the isolation requirement is a VM or a separate kernel.
 
@@ -586,10 +601,14 @@ where the platform binary is `wxc-exec.exe` (Windows), `lxc-exec` (Linux) or
 or saved. At dispatch the executor is discovered with `<binary> --probe`; if it
 is missing or unusable the run **fails closed** with a typed error naming the
 binary and the remediation (`SandboxDispatchUnboundError`). There is no
-unsandboxed fallback. `farna-control doctor` reports the local-runner state
-(available / executor missing / executor unusable), and the Runners status
-carries an `execution_path` so the UI distinguishes a proven local sandbox from
-"resolver present but unproven" and from "no execution path at all".
+unsandboxed fallback. `farna-control doctor` and the Runners status route both
+consume the same shared local-runner status vocabulary: **available** (the
+current executor's `--probe` succeeded, within the discovery TTL),
+**executor missing**, or **executor unusable**. The Runners status carries an
+`execution_path` derived from that status so the UI distinguishes a proven
+local sandbox from an executor that failed its probe ("unproven") and from "no
+execution path at all"; availability/proven is never reported without a
+successful probe of the current executor (resolved path + mtime + size).
 
 Packaging the executor binaries into releases is tracked separately (FAR-3318);
 this tier never downloads them at runtime.

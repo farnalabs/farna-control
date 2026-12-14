@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+import pytest
+
 from farna.launcher.doctor import CheckResult, DoctorProbes, check_local_runner
 
 
@@ -60,3 +62,43 @@ def test_unwired_probe_is_an_honest_skip(tmp_path: Path) -> None:
     result = check_local_runner(tmp_path, None, _probes(None))
     assert result.ok
     assert "skipped" in result.detail
+
+
+def test_probe_exception_becomes_failed_check(tmp_path: Path) -> None:
+    def _raising() -> object:
+        raise RuntimeError("probe exploded")
+
+    probes = _probes(None)
+    probes.local_runner_status = _raising
+    result = check_local_runner(tmp_path, None, probes)
+    assert not result.ok
+    assert "RuntimeError" in result.detail
+
+
+def test_probe_cancellation_propagates(tmp_path: Path) -> None:
+    import asyncio
+
+    def _cancelled() -> object:
+        raise asyncio.CancelledError
+
+    probes = _probes(None)
+    probes.local_runner_status = _cancelled
+    with pytest.raises(asyncio.CancelledError):
+        check_local_runner(tmp_path, None, probes)
+
+
+def test_default_probe_uses_shared_live_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Doctor consumes the same shared local_runner_status as the route, live."""
+    from farna.core.runtime_provider import process_sandbox
+    from farna.launcher import doctor
+
+    captured: dict[str, object] = {}
+    expected = _Status("available", "tier=appcontainer-dacl")
+
+    async def _status(**kwargs: object) -> object:
+        captured.update(kwargs)
+        return expected
+
+    monkeypatch.setattr(process_sandbox, "local_runner_status", _status)
+    assert doctor._local_runner_status_probe() is expected
+    assert captured.get("use_cache") is False

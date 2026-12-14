@@ -216,6 +216,25 @@ describe('EnvironmentProfileForm — create mode', () => {
     ])
   })
 
+  it('local provider defaults network_policy to none (deny-by-default) and posts the mxc sandbox', async () => {
+    postMock.mockResolvedValue(fullProfile({ name: 'local-runner', provider_type: 'local' }))
+    const wrapper = mountForm()
+    await flush()
+
+    const vm = wrapper.vm as unknown as { form: { provider_type: string; network_policy: string } }
+    vm.form.provider_type = 'local'
+    await nextTick()
+    expect(vm.form.network_policy).toBe('none')
+
+    await wrapper.find('[data-testid="envprofile-form-name"]').setValue('local-runner')
+    await wrapper.find('form').trigger('submit')
+    await flush()
+
+    const [, payload] = postMock.mock.calls[0]
+    expect(payload.network_policy).toBe('none')
+    expect(payload.config_json).toEqual({ sandbox: { engine: 'mxc' } })
+  })
+
   it('labels the provider select and links its dynamic tier hint via aria-describedby', async () => {
     const wrapper = mountForm()
     await flush()
@@ -388,6 +407,31 @@ describe('EnvironmentProfileForm — edit mode', () => {
     expect(payload.name).toBe('Renamed')
     expect(payload.provider_type).toBe('e2b')
     expect(routerPush).toHaveBeenCalledWith('/environment-profiles')
+  })
+
+  it('edit: local save merges the sandbox engine and preserves stored config_json keys', async () => {
+    const localProfile = fullProfile({
+      provider_type: 'local',
+      image_ref: null,
+      network_policy: 'none',
+      config_json: { timeout_seconds: 900, memory_mb: 2048, sandbox: { engine: 'mxc', extra_option: true } },
+    })
+    getMock.mockResolvedValue(localProfile)
+    putMock.mockResolvedValue(localProfile)
+    const wrapper = mountForm()
+    await flush()
+
+    await wrapper.find('[data-testid="envprofile-form-name"]').setValue('Local Renamed')
+    await wrapper.find('form').trigger('submit')
+    await flush()
+
+    const [, payload] = putMock.mock.calls[0]
+    expect(payload.network_policy).toBe('none')
+    expect(payload.config_json).toEqual({
+      timeout_seconds: 900,
+      memory_mb: 2048,
+      sandbox: { engine: 'mxc', extra_option: true },
+    })
   })
 
   it('edit: echoes the loaded team-scoped visibility instead of flipping it to org', async () => {

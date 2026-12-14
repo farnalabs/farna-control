@@ -222,6 +222,73 @@ async def test_local_with_discovered_executor_resolves_local_route(monkeypatch: 
     await route.hub.aclose()
 
 
+@pytest.mark.parametrize(
+    ("network_policy", "expected_policy", "expect_allow"),
+    [
+        pytest.param("none", "deny_all", False, id="none-denied-by-default"),
+        pytest.param(None, "deny_all", False, id="unset-defaults-to-deny"),
+        pytest.param("outbound", None, True, id="outbound-explicit-opt-in"),
+    ],
+)
+async def test_local_dispatch_egress_posture(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: object,
+    network_policy: str | None,
+    expected_policy: str | None,
+    expect_allow: bool,
+) -> None:
+    """Dispatch-level: local `none`/unset is denied by default and dispatchable;
+    `outbound` allows only as an explicit opt-in."""
+    import sys
+
+    from farna.core.pipeline_engine.egress import spec_egress_for_canonical
+    from farna.core.runtime_provider import WorkspaceSpec, process_sandbox
+    from farna.core.runtime_provider.local import _config_from_spec
+    from farna.core.runtime_provider.process_sandbox import SandboxPolicy, build_sandbox_request
+
+    async def _fake_discover(**kwargs: object) -> process_sandbox.SandboxExecutorInfo:
+        return process_sandbox.SandboxExecutorInfo(path="wxc-exec.exe", tier="fake", needs_dacl_augmentation=False)
+
+    monkeypatch.setattr(process_sandbox, "discover_executor", _fake_discover)
+    profile = _profile("local", config_json={"sandbox": {"engine": "mxc"}}, network_policy=network_policy)
+    route = await resolve_sandbox_dispatch_route(_session_factory_returning(profile), _ORG, _PROFILE_ID)
+    try:
+        assert route.provider_type == "local"
+        metadata, egress_resolved = node_runner._sandbox_build_dispatch_metadata(
+            resource_limits=None,
+            egress_policy=None,
+            egress_allowlist=None,
+            _profile_net_policy=network_policy,
+            _resolved_provider="local",
+            node_id="n1",
+            run_id="",
+            org_id="",
+        )
+        assert egress_resolved.refusal is None
+        assert egress_resolved.policy == expected_policy
+        spec = WorkspaceSpec(
+            environment_profile_id=_PROFILE_ID,
+            organisation_id=_ORG,
+            image_ref="local",
+            timeout_seconds=30,
+            egress_policy=spec_egress_for_canonical(egress_resolved.policy),
+            workspace_metadata=metadata,
+        )
+        config = _config_from_spec(spec)
+        assert config.allow_network is expect_allow
+        request = build_sandbox_request(
+            SandboxPolicy(workspace_dir=str(tmp_path), allow_network=config.allow_network),
+            ["cmd", "/c", "echo hi"],
+            container_id="c",
+        )
+        if sys.platform == "win32":
+            assert ("internetClient" in request["processContainer"]["capabilities"]) is expect_allow
+        else:
+            assert (request["network"]["egress"]["default"] == "allow") is expect_allow
+    finally:
+        await route.hub.aclose()
+
+
 async def test_legacy_inert_local_docker_provider_is_dispatch_unbound() -> None:
     """D4 upgrade rule: `local_docker` under its old inert (conformance-only)
     semantics is dispatch-unbound — typed config error at dispatch only."""
