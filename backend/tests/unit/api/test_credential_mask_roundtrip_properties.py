@@ -24,18 +24,20 @@ examples:
 3. A mask is scoped to its owning node - a re-identified node's echo never
    resolves against another node's secret.
 4. Encoding stability - the mask is a fixed six-codepoint sequence that survives
-   UTF-8 read paths, and ANY corrupted rendering (a non-UTF-8 code-page decode,
-   truncation, an altered codepoint) never matches the sentinel and so never
-   resolves to the stored secret.
+   UTF-8 read paths, and every corrupted rendering (a non-UTF-8 code-page decode,
+   truncation, an altered codepoint, U+FFFD substitution) is REFUSED by the
+   server-side corrupted-mask guard (FAR-3206, ``_reject_corrupted_mask_echoes``)
+   rather than persisted over the stored secret.
 
-Boundary note (not a guarantee this suite weakens, but the truth of the shipped
-code): the resolve detector is the EXACT canonical substring
-(``SENSITIVE_VALUE_MASK in value``). A value that no longer contains the exact
-sentinel is not recognised as a mask and is treated as a genuine caller value.
-The mojibake control for that class is the CLIENT-side shape assertion documented
-in the workspace AGENTS.md ("assert the exact shape ... before the round-trip
-write"), not server-side heuristics. These tests pin the real invariants; they
-never assert a safety guarantee the code does not provide.
+Contract note (FAR-3206): the resolve detector is still the EXACT canonical
+substring (``SENSITIVE_VALUE_MASK in value``); on its own it would treat a
+corrupted mask as a genuine caller value and overwrite the stored secret. The
+corrupted-mask guard closes that gap: a value on a credential-bearing field that
+is recognisably the mask (a U+2022 / U+FFFD run, or a U+2022 mojibake decode) but
+is NOT the exact sentinel is rejected with HTTP 422 and never persisted. A
+bullet-free value - including the connector redactor's ``******`` mask, which is
+a DIFFERENT mask carrying no U+2022 bullet - is a genuine new credential and
+still writes. These tests pin the real invariants of the shipped code.
 """
 
 from __future__ import annotations
@@ -288,51 +290,98 @@ def _mojibake(mask: str, encoding: str) -> str:
     return mask.encode("utf-8").decode(encoding, errors="replace")
 
 
+#: Renderings of the six-bullet mask that are RECOGNISABLY the mask but NOT the
+#: exact canonical sentinel: a truncated / altered run, a U+FFFD substitution, or
+#: a UTF-8 -> legacy code-page mojibake decode. FAR-3206 makes the server REFUSE
+#: every one of these (HTTP 422) instead of accepting it as a new credential.
+_RECOGNISED_CORRUPTED_MASKS: tuple[str, ...] = (
+    "\u2022" * 5,  # one bullet short
+    "\u2022" * 5 + "x",  # trailing non-bullet
+    "x" + "\u2022" * 5,  # leading non-bullet
+    "\u2022" + "x" + "\u2022" * 4,  # interior non-bullet breaks the run
+    "\u2022\u2022\u2022\u2022\u2022\u00b7",  # last char is MIDDLE DOT (not BULLET)
+    "\ufffd" * 6,  # replacement characters (lossy decode)
+    _mojibake("\u2022" * 6, "cp1252"),
+    _mojibake("\u2022" * 6, "latin-1"),
+)
+
+#: Genuine values that carry NO mask glyph (no U+2022, U+FFFD, or mojibake) and
+#: so are NOT corrupted mask echoes: a new credential must still WRITE. The
+#: connector redactor's ``"******"`` is a DIFFERENT mask (asterisks, not bullets),
+#: so it too is an ordinary caller value on the graph mask's field.
+_BULLET_FREE_VALUES: tuple[str, ...] = (
+    "******",
+    "sk_live_" + "e" * 24,
+    "plain-value-no-bullets",
+    "Bearer abcdefABCDEF0123456789",
+)
+
+
 def _corrupted_masks() -> st.SearchStrategy[str]:
     """Non-canonical renderings that provably do NOT contain the six-bullet sentinel."""
-    bullet = "\u2022"
-    return st.sampled_from(
-        [
-            bullet * 5,  # one bullet short
-            bullet * 5 + "x",  # trailing non-bullet
-            "x" + bullet * 5,  # leading non-bullet
-            bullet + "x" + bullet * 4,  # interior non-bullet breaks the run
-            "\u2022\u2022\u2022\u2022\u2022\u00b7",  # last char is MIDDLE DOT (not BULLET)
-            "******",  # asterisks (the connector redactor's mask, NOT the graph mask)
-            "\ufffd" * 6,  # replacement characters (lossy decode)
-            _mojibake(bullet * 6, "cp1252"),
-            _mojibake(bullet * 6, "latin-1"),
-            "",  # empty
-        ]
-    )
+    return st.sampled_from([*_RECOGNISED_CORRUPTED_MASKS, "******", ""])
 
 
 @given(corrupted=_corrupted_masks())
 @settings(deadline=None, max_examples=40)
 def test_corrupted_mask_never_matches_the_sentinel(corrupted: str) -> None:
-    """A non-canonical rendering is never detected as the mask.
+    """A non-canonical rendering is never detected by the EXACT-sentinel detector.
 
-    Detection is the EXACT canonical substring, so none of these carry it - the
-    mojibake class (a U+2022 sequence decoded through a non-UTF-8 code page)
-    in particular is not the sentinel and is never treated as a mask.
+    Detection on the resolve path is the EXACT canonical substring, so none of
+    these carry it - the mojibake class (a U+2022 sequence decoded through a
+    non-UTF-8 code page) in particular is not the sentinel and is never resolved
+    as a mask. That very blindness is why the separate corrupted-mask guard
+    (FAR-3206, ``_reject_corrupted_mask_echoes`` / ``is_corrupted_mask_echo``)
+    exists: it refuses the recognisable corrupted renderings BEFORE the
+    exact-sentinel resolve ever sees them (pinned by the two tests below).
     """
     assert SENSITIVE_VALUE_MASK not in corrupted
     assert not _is_masked_echo(corrupted)
     assert not find_mask_sentinel_values([{"id": "n1", "env_vars": {"K": corrupted}}])
 
 
-@given(corrupted=_corrupted_masks())
+@given(corrupted=st.sampled_from(_RECOGNISED_CORRUPTED_MASKS))
 @settings(deadline=None, max_examples=40)
 def test_corrupted_mask_never_resolves_to_the_real_secret(corrupted: str) -> None:
-    """A corrupted mask never resolves against the stored secret (it is not a mask)."""
+    """A recognised corrupted mask is REFUSED (422), never persisted or resolved.
+
+    FAR-3206 inverts the earlier contract: under it a corrupted mask was taken as
+    a genuine new value and overwrote the stored secret with garbage. The server
+    now fails CLOSED on a value that looks like the read-side mask but is not the
+    exact six-bullet sentinel, so the corrupted value is rejected outright and
+    the stored secret is never replaced or leaked through it. This is the
+    regression guard - without ``_reject_corrupted_mask_echoes`` the merge would
+    return instead of raise and this test fails.
+    """
     stored_secret = "ghp_" + "d" * 40
     stored = [{"id": "n1", "env_vars": {"GITHUB_TOKEN": stored_secret}}]
     incoming = [{"id": "n1", "env_vars": {"GITHUB_TOKEN": corrupted}}]
 
+    with pytest.raises(HTTPException) as excinfo:
+        merge_masked_graph_nodes(incoming, stored)
+
+    assert excinfo.value.status_code == 422
+    assert "CORRUPTED_CREDENTIAL_MASK" in excinfo.value.detail
+    assert stored_secret not in repr(excinfo.value.detail)
+
+
+@given(secret=st.sampled_from(_BULLET_FREE_VALUES))
+@settings(deadline=None, max_examples=40)
+def test_bullet_free_value_still_writes(secret: str) -> None:
+    """A genuine new credential with no mask glyph still writes (never a mask).
+
+    The corrupted-mask guard must not block a legitimate change: a value carrying
+    no U+2022 / U+FFFD / mojibake sequence is a new credential, so it replaces the
+    stored secret exactly as supplied (full-replace), and it never resolves to the
+    OLD stored secret - resolving to it would silently leak the previous value.
+    """
+    stored_secret = "ghp_" + "d" * 40
+    stored = [{"id": "n1", "env_vars": {"GITHUB_TOKEN": stored_secret}}]
+    incoming = [{"id": "n1", "env_vars": {"GITHUB_TOKEN": secret}}]
+
     resolved = merge_masked_graph_nodes(incoming, stored)
 
-    # The corrupted value is not the mask, so it cannot resolve to the real
-    # secret: the stored credential is never silently substituted through it.
+    assert resolved[0]["env_vars"]["GITHUB_TOKEN"] == secret
     assert resolved[0]["env_vars"]["GITHUB_TOKEN"] != stored_secret
 
 

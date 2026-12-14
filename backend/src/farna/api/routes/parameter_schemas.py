@@ -29,6 +29,7 @@ from farna.db.crud.parameter_schema import (
     get_schema_references,
     list_schemas,
     restore_schema,
+    schema_is_owned_by,
     soft_delete_schema,
     update_schema,
 )
@@ -80,7 +81,7 @@ async def _assert_owns_parameter_schema(session: AsyncSession, schema_id: uuid.U
     leaking existence.
     """
     schema = await get_schema(session, schema_id)
-    if schema is None or schema.organisation_id != principal.organisation_id:
+    if not schema_is_owned_by(schema, principal.organisation_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_PARAMETER_SCHEMA_NOT_FOUND)
     return schema
 

@@ -12277,6 +12277,8 @@ export interface components {
             agent_commands?: string[] | null;
             /** Schema Profile */
             schema_profile?: ("verbatim" | "provider-strict" | "runtime-sdk") | null;
+            /** Parameter Schema Id */
+            parameter_schema_id?: string | null;
         };
         /** AgentListResponse */
         AgentListResponse: {
@@ -12415,6 +12417,8 @@ export interface components {
             output_schema_id?: string | null;
             /** Output Schema Version */
             output_schema_version?: string | null;
+            /** Parameter Schema Id */
+            parameter_schema_id?: string | null;
         };
         /**
          * AirGapCategoryReadiness
