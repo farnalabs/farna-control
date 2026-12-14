@@ -547,9 +547,13 @@ def _signed_release(
     return assets, _FakeGh(assets, failing=failing), trust_store
 
 
-def _drive_recovery(run: _FakeGh, trust_store: dict[str, Any]) -> int:
+def _drive_recovery(run: _FakeGh, trust_store: dict[str, Any], *, committed_key_root: Path | None = None) -> int:
     """Run the real ``publish()`` down its idempotent (already published) path."""
     module = _publish_module()
+    if committed_key_root is not None:
+        # Simulate a checkout that predates the committed key, which is what makes
+        # a release expected-unsigned.
+        module._REPO_ROOT = committed_key_root
     return module.publish(
         _VERSION,
         repo="farnalabs/farna-control",
@@ -610,24 +614,47 @@ def test_the_recovery_refuses_a_half_signed_release(tmp_path: Path) -> None:
 
 
 def test_the_recovery_still_verifies_a_pre_far_3268_unsigned_release(tmp_path: Path) -> None:
-    """An unsigned release has no signature, no key, and no auditor run.
+    """An unsigned ref has no committed key, no signature and no auditor run.
 
     Every release published before FAR-3268 is in this state, so the recovery must
     keep working for it: the tarball digest, the signed manifest and the
     attestation are the whole proof, and the unsigned verdict is reported, never
-    assumed from a missing file.
+    assumed from a missing file. The checkout is checked out BEFORE the committed
+    key, which is what makes the release expected-unsigned.
     """
     assets, run, trust_store = _signed_release(tmp_path)
     for name in ("SHA256SUMS.minisig", "minisign.pub"):
         del assets[name]
     # An unsigned release's list covers only what it shipped; keep it honest.
     assets["SHA256SUMS"] = f"{hashlib.sha256(assets[_TARBALL]).hexdigest()}  {_TARBALL}\n".encode()
+    keyless = tmp_path / "pre-far-3268-checkout"
+    keyless.mkdir()
 
-    assert _drive_recovery(run, trust_store) == 0
+    assert _drive_recovery(run, trust_store, committed_key_root=keyless) == 0
 
     assert not run.auditor_calls, "an unsigned release has no checksum signature for the auditor to verify"
     assert "SHA256SUMS.minisig" not in run.downloads
     assert "minisign.pub" not in run.downloads
+
+
+def test_the_recovery_fails_when_a_signed_release_lost_its_signature_pair(tmp_path: Path) -> None:
+    """The committed key defines signedness: a deleted pair FAILS, it never skips.
+
+    The asset inventory can never decide this: deleting SHA256SUMS.minisig and
+    minisign.pub from a signed release removes them from the inventory too, so an
+    inventory-driven check read it as pre-FAR-3268 and skipped, failing open. The
+    committed release/minisign.pub in the checkout is the definition, so the
+    disagreement is a hard failure.
+    """
+    assets, run, trust_store = _signed_release(tmp_path)
+    for name in ("SHA256SUMS.minisig", "minisign.pub"):
+        del assets[name]
+    module = _publish_module()
+
+    with pytest.raises(module.BundleStateError, match="disagrees with the committed"):
+        _drive_recovery(run, trust_store)
+
+    assert not run.auditor_calls, "the auditor must never run over a signed release that lost its signature"
 
 
 def test_the_recovery_verifies_a_signed_release_covering_only_the_tarball(tmp_path: Path) -> None:

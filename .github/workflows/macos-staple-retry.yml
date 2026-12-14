@@ -1504,77 +1504,77 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # FAR-3268: signedness comes from the release's OWN asset list, never
-          # from the directory downloaded below - a signed release whose signature
-          # did not land in the directory must fail, not silently skip.
-          RELEASE_SIGNED="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+          # FAR-3268: expected signedness is the TRUSTED committed key in this
+          # checkout - exactly the predicate the sign block uses. The release's
+          # asset list is the untrusted object under verification, so a deleted
+          # signature/key pair is absent from it too and must not demote a signed
+          # release to "unsigned". The inventory is kept as a CROSS-CHECK.
+          if [ -f "${GITHUB_WORKSPACE}/release/minisign.pub" ]; then release_signed=true; else release_signed=false; fi
+          RELEASE_SIGNED="$release_signed"
+          RELEASE_INVENTORY_SIGNED="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets \
             --jq '[.assets[].name] | (index("SHA256SUMS.minisig") != null) and (index("minisign.pub") != null)')"
-          case "$RELEASE_SIGNED" in
+          case "$RELEASE_INVENTORY_SIGNED" in
             true|false) ;;
-            *) echo "::error::could not determine whether ${RELEASE_TAG} is signed (gh said '${RELEASE_SIGNED}')"; exit 1 ;;
+            *) echo "::error::could not determine whether ${RELEASE_TAG} is signed (gh said '${RELEASE_INVENTORY_SIGNED}')"; exit 1 ;;
           esac
-          export RELEASE_SIGNED
+          export RELEASE_SIGNED RELEASE_INVENTORY_SIGNED
           # >>> far-3268 verify published bytes
           set -euo pipefail
           # The directory of published bytes is supplied by the step; the block
           # body is identical at every call site so the drift test can pin it byte
           # for byte.
           verify_dir="${VERIFY_DIR:?the verify step must set VERIFY_DIR to the published release directory}"
-          # Whether the release SHOULD be signed is derived by the caller from the
-          # release's OWN asset list (gh release view <tag> --json assets). It is
-          # NEVER inferred from this directory: doing that fails open, because a
-          # signed release whose pair did not land in the directory would look
-          # unsigned and skip, while the recovery route rejects that exact case.
-          release_signed="${RELEASE_SIGNED:?the verify step must set RELEASE_SIGNED to true or false from the published release asset list}"
+          # Expected signedness is the TRUSTED committed key in THIS checkout (the
+          # sign block's own predicate), never the release's asset list - the list
+          # is the untrusted object under verification. Re-derive it here, refuse a
+          # caller value that disagrees, and treat the asset inventory as a
+          # CROSS-CHECK that must agree or the release is broken.
+          if [ -f "${GITHUB_WORKSPACE}/release/minisign.pub" ]; then release_signed=true; else release_signed=false; fi
+          if [ "${RELEASE_SIGNED:-}" != "$release_signed" ]; then
+            echo "::error::RELEASE_SIGNED ('${RELEASE_SIGNED:-}') disagrees with the committed release/minisign.pub in this checkout (expected '${release_signed}'); refusing to certify it."
+            exit 1
+          fi
+          inventory_signed="${RELEASE_INVENTORY_SIGNED:?the verify step must set RELEASE_INVENTORY_SIGNED from gh release view --json assets}"
+          if [ "$inventory_signed" != "$release_signed" ]; then
+            echo "::error::the ${RELEASE_TAG:-release} asset inventory (signed=${inventory_signed}) disagrees with the committed-key expectation (signed=${release_signed}); refusing to certify it."
+            exit 1
+          fi
           cd "$verify_dir"
           has_sig=0
           has_key=0
           if [ -f SHA256SUMS.minisig ]; then has_sig=1; fi
           if [ -f minisign.pub ]; then has_key=1; fi
-          case "$release_signed" in
-            true)
-              # A signed release must carry BOTH the signature and the key it
-              # verifies under. Either one landing without the other is a broken,
-              # half-signed set, so fail rather than skip.
-              if [ "$has_sig" -ne 1 ] || [ "$has_key" -ne 1 ]; then
-                echo "::error::${verify_dir} should be a signed release but SHA256SUMS.minisig/minisign.pub did not both land here (minisig=${has_sig}, key=${has_key}); refusing to accept it."
-                exit 1
-              fi
-              ;;
-            false)
-              # An unsigned (pre-FAR-3268) release carries neither. A stray
-              # signature or key is an unexplained artefact, never something to
-              # skip past silently.
-              if [ "$has_sig" -ne 0 ] || [ "$has_key" -ne 0 ]; then
-                echo "::error::${verify_dir} should be an unsigned release but carries SHA256SUMS.minisig/minisign.pub (minisig=${has_sig}, key=${has_key}); refusing to accept an unexplained signature."
-                exit 1
-              fi
-              echo "::warning::${verify_dir} is an unsigned pre-FAR-3268 release (RELEASE_SIGNED=false); skipping the published-bytes verification."
-              exit 0
-              ;;
-            *)
-              echo "::error::RELEASE_SIGNED must be 'true' or 'false', got '${release_signed}'."
+          if [ "$release_signed" = true ]; then
+            # A key-bearing ref must publish a signed release carrying BOTH the
+            # signature and the key it verifies under; either one missing is a
+            # broken, half-signed set, never a pre-FAR-3268 release.
+            if [ "$has_sig" -ne 1 ] || [ "$has_key" -ne 1 ]; then
+              echo "::error::${verify_dir} must be a signed release (this ref commits release/minisign.pub) but SHA256SUMS.minisig/minisign.pub did not both land here (minisig=${has_sig}, key=${has_key}); refusing to accept it."
               exit 1
-              ;;
-          esac
-          # TRUST ORDER IS LOAD-BEARING: the detached signature over SHA256SUMS is
-          # proven FIRST and only then is the (now authentic) list used to check
-          # every file. This matches scripts/verify_release_checksums.sh exactly, so
-          # a CI verdict and an offline auditor's verdict cannot disagree.
-          key="minisign.pub"
-          if [ -f "${GITHUB_WORKSPACE}/release/minisign.pub" ]; then
-            # The repo's committed key is the authority. A release whose published
-            # key differs from it is a swapped key, which a signature check alone
-            # cannot catch, so compare the key bytes too.
+            fi
+            # Verify ONLY under the key we committed. A swapped key verifies under
+            # itself, so compare the bytes and never fall back to the release's own.
             if ! cmp -s "${GITHUB_WORKSPACE}/release/minisign.pub" minisign.pub; then
               echo "::error::the published minisign.pub does not match the committed release/minisign.pub"
               exit 1
             fi
-            key="${GITHUB_WORKSPACE}/release/minisign.pub"
+          else
+            # A keyless ref must NOT publish a signed release; a stray signature or
+            # key is an unexplained artefact, never something to skip past silently.
+            if [ "$has_sig" -ne 0 ] || [ "$has_key" -ne 0 ]; then
+              echo "::error::${verify_dir} must be unsigned (this ref commits no release/minisign.pub) but carries SHA256SUMS.minisig/minisign.pub (minisig=${has_sig}, key=${has_key}); refusing to accept an unexplained signature."
+              exit 1
+            fi
+            echo "::warning::${verify_dir} is an unsigned pre-FAR-3268 release (no committed release/minisign.pub); skipping the published-bytes verification."
+            exit 0
           fi
-          minisign -V -p "$key" -m SHA256SUMS -x SHA256SUMS.minisig < /dev/null
+          # TRUST ORDER IS LOAD-BEARING: the detached signature over SHA256SUMS is
+          # proven FIRST and only then is the (now authentic) list used to check
+          # every file. This matches scripts/verify_release_checksums.sh exactly, so
+          # a CI verdict and an offline auditor's verdict cannot disagree.
+          minisign -V -p "${GITHUB_WORKSPACE}/release/minisign.pub" -m SHA256SUMS -x SHA256SUMS.minisig < /dev/null
           sha256sum --check --strict SHA256SUMS
-          echo "verified the published signature over SHA256SUMS under ${key}, then every checksum it lists"
+          echo "verified the published signature over SHA256SUMS under the committed release/minisign.pub, then every checksum it lists"
           # <<< far-3268 verify published bytes
 
       # Records which DMGs are staple-verified, per artefact, so the 3-hourly

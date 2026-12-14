@@ -6475,6 +6475,14 @@ def _write_bundle_release_fixtures(tmp_path: Path, version: str = "0.4.7") -> tu
     )
     (fixtures / "RELEASE_MANIFEST.json").write_bytes(manifest_payload)
     (fixtures / "RELEASE_MANIFEST.json.sig").write_text(json.dumps(signature), encoding="utf-8")
+    # FAR-3268: the recovery now derives a release's expected signedness from this
+    # checkout's committed release/minisign.pub (the release inventory is only a
+    # cross-check), so an existing-release fixture must be a SIGNED release - the
+    # real ones in this repository's line are. The checksum signature's contents
+    # are only needed to exist; the auditor that would verify them is faked by the
+    # recording ``run`` below.
+    (fixtures / "minisign.pub").write_bytes((REPO_ROOT / "release" / "minisign.pub").read_bytes())
+    (fixtures / "SHA256SUMS.minisig").write_text("untrusted comment: signature\nTEST-SIGNATURE\n", encoding="utf-8")
     return fixtures, tarball_name
 
 
@@ -6517,9 +6525,9 @@ def _recording_run(calls: list[list[str]], *, release_exists: bool, fixtures: Pa
                 return subprocess.CompletedProcess(command, 0, "", "")
             return subprocess.CompletedProcess(command, 1, "", "gh: Not Found (HTTP 404)")
         if command[:3] == ["gh", "release", "view"]:
-            # The release INVENTORY, which is what decides signedness: the fixtures
-            # that carry no SHA256SUMS.minisig / minisign.pub are an unsigned
-            # (pre-FAR-3268) release and are verified without the auditor.
+            # The release INVENTORY, which the recovery only CROSS-CHECKS: the
+            # expected signedness comes from this checkout's committed key, and the
+            # fixtures above carry the signature and key so it agrees.
             names = sorted(item.name for item in fixtures.iterdir())
             return subprocess.CompletedProcess(command, 0, json.dumps({"assets": [{"name": name} for name in names]}), "")
         if command[:3] == ["gh", "release", "download"]:

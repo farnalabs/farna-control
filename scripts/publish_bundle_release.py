@@ -26,6 +26,11 @@ backend environment (the verify path needs the checked-in trust store,
 
     uv run --project backend python scripts/publish_bundle_release.py --version 0.4.7
 
+A published release is expected to be signed exactly when the CHECKOUT commits
+``release/minisign.pub`` - the same predicate every CI verification uses - with
+the release's asset inventory cross-checked against it. So verify a pre-FAR-3268
+(unsigned) release from a checkout that predates the committed key.
+
 Add ``--dry-run`` to print the resolved refs and the dispatch command without
 touching GitHub.
 """
@@ -73,10 +78,13 @@ _BUNDLE_WORKFLOW = "bundle-release.yml"
 # workflow's own MANIFEST_ASSETS: the checksum list, its detached minisign
 # signature, the signed manifest and its signature (FAR-3268).
 _MANIFEST_ASSETS = ("SHA256SUMS", "SHA256SUMS.minisig", "RELEASE_MANIFEST.json", "RELEASE_MANIFEST.json.sig")
-# The detached checksum signature and the public key it verifies under. Their
-# PRESENCE IN THE RELEASE INVENTORY is what makes a release "signed": a
-# pre-FAR-3268 release carries neither, and is verified by the tarball digest,
-# the signed manifest and the attestation instead of the auditor.
+# The detached checksum signature and the public key it verifies under. They make
+# a release "signed" when the release's OWN ref commits ``release/minisign.pub``
+# (read from this checkout), with their presence in the release INVENTORY used as
+# a cross-check: a signed release whose pair was deleted from the release is
+# absent from the inventory too, so the inventory cannot be the definition. A
+# pre-FAR-3268 ref carries neither and is verified by the tarball digest, the
+# signed manifest and the attestation instead of the auditor.
 _SIGNED_ONLY_ASSETS = ("SHA256SUMS.minisig", "minisign.pub")
 # The manifest assets that are always present (an unsigned release still ships
 # these), so a missing one is a hard failure.
@@ -116,6 +124,16 @@ def resolve_runner_image_ref(version: str, explicit: str | None, run: RunCommand
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _committed_key_path() -> Path:
+    """The checked-out ref's committed trust anchor, the signedness predicate.
+
+    Exactly the key every CI verification anchors on (the workflow's sign/verify
+    blocks test ``[ -f "${GITHUB_WORKSPACE}/release/minisign.pub" ]``), so this is
+    read from the checkout, never from the release being verified.
+    """
+    return _REPO_ROOT / "release" / "minisign.pub"
 
 
 def _load_manifest_module() -> Any:
@@ -211,13 +229,20 @@ def _listed_assets(sums: Path) -> list[str]:
 def _download_published_assets(repo: str, tag: str, dest: Path, tarball_name: str, run: RunCommand) -> bool:
     """Download the published assets and report whether the release is SIGNED.
 
-    A signed release (it carries ``SHA256SUMS.minisig`` and ``minisign.pub``)
-    downloads EVERY file its ``SHA256SUMS`` names before the auditor runs:
-    ``sha256sum --check --strict`` fails on a single missing entry, and a real
-    bundle release lists five files (the tarball, both DMGs, the compose tarball
-    and the .deb), so downloading only the manifest set rejected a good release.
-    A pre-FAR-3268 release carries neither signature nor key; it is verified by
-    the tarball digest, the signed manifest and the attestation instead.
+    Signedness is decided from the TRUSTED committed key in this checkout (the
+    same predicate the sign block uses), never from the release's asset list: the
+    list is the untrusted object under verification, so a signature/key pair
+    DELETED from a signed release is absent from the inventory too and must not
+    demote it to "unsigned". The inventory is a CROSS-CHECK - a disagreement is a
+    broken release and fails, it is never followed or skipped.
+
+    A signed release downloads EVERY file its ``SHA256SUMS`` names before the
+    auditor runs: ``sha256sum --check --strict`` fails on a single missing entry,
+    and a real bundle release lists five files (the tarball, both DMGs, the
+    compose tarball and the .deb), so downloading only the manifest set rejected a
+    good release. A pre-FAR-3268 ref (no committed key) carries neither signature
+    nor key; it is verified by the tarball digest, the signed manifest and the
+    attestation instead.
     """
     inventory = _release_asset_inventory(repo, tag, run)
     required = [tarball_name, *_ALWAYS_PRESENT_ASSETS]
@@ -227,7 +252,14 @@ def _download_published_assets(repo: str, tag: str, dest: Path, tarball_name: st
     for name in required:
         _gh_release_download(repo, tag, dest, name, run)
 
-    if not any(name in inventory for name in _SIGNED_ONLY_ASSETS):
+    expected_signed = _committed_key_path().is_file()
+    inventory_signed = all(name in inventory for name in _SIGNED_ONLY_ASSETS)
+    if any(name in inventory for name in _SIGNED_ONLY_ASSETS) and not inventory_signed:
+        raise BundleStateError(f"{tag} publishes only one of SHA256SUMS.minisig and minisign.pub; refusing a half-signed release")
+    if inventory_signed != expected_signed:
+        raise BundleStateError(f"{tag} asset inventory (signed={inventory_signed}) disagrees with the committed release/minisign.pub in this checkout (signed={expected_signed}); refusing to certify it")
+
+    if not expected_signed:
         print(
             f"{tag} is a pre-FAR-3268 (unsigned) release: verifying the tarball digest, the signed manifest and the attestation only.",
             file=sys.stderr,
@@ -235,8 +267,6 @@ def _download_published_assets(repo: str, tag: str, dest: Path, tarball_name: st
         return False
 
     for name in _SIGNED_ONLY_ASSETS:
-        if name not in inventory:
-            raise BundleStateError(f"{tag} publishes only one of SHA256SUMS.minisig and minisign.pub; refusing a half-signed release")
         _gh_release_download(repo, tag, dest, name, run)
 
     for name in _listed_assets(dest / "SHA256SUMS"):
@@ -298,7 +328,7 @@ def _verify_published_key_matches_committed(tag: str, published_key: Path) -> No
     ``release/minisign.pub`` - rejects it. Compare the bytes BEFORE the auditor
     runs, so the recovery cannot certify a swapped-key release.
     """
-    committed = _REPO_ROOT / "release" / "minisign.pub"
+    committed = _committed_key_path()
     if not committed.is_file():
         raise BundleStateError(f"the repository has no committed release/minisign.pub to trust; refusing to verify {tag}")
     if published_key.read_bytes() != committed.read_bytes():
@@ -373,9 +403,10 @@ def verify_published_bundle(
 
     # FAR-3268: a signed release additionally runs the shipped auditor over the
     # published bytes, so it is proven exactly as the workflow's verification step
-    # proves it. The signedness was decided from the release INVENTORY and every
-    # asset the list covers was downloaded above; a pre-FAR-3268 release was
-    # reported as unsigned and is proven by the checks above alone.
+    # proves it. The signedness was decided from the committed key in this
+    # checkout (the release inventory cross-checked it) and every asset the list
+    # covers was downloaded above; a pre-FAR-3268 ref was reported as unsigned and
+    # is proven by the checks above alone.
     if signed:
         # The auditor trusts the published key, so prove that key is the committed
         # one first: a re-signed-with-a-throwaway-key release passes the auditor but

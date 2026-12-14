@@ -4606,6 +4606,58 @@ def test_the_published_bytes_block_proves_the_signature_before_it_trusts_the_che
         assert "exit 0" in text, f"{location}: the unsigned-release case must exit cleanly, with the warning above"
 
 
+_VERIFY_MARKER = f"# >>> {_BLOCK_MARKERS[2]}"
+
+
+def _verify_caller_regions() -> list[tuple[str, str]]:
+    """Every verify site's caller text: the script BEFORE the block opener."""
+    regions: list[tuple[str, str]] = []
+    for file, job in sorted(_VERIFY_SITES):
+        document = yaml.safe_load((REPO_ROOT / file).read_text(encoding="utf-8"))
+        for index, step in enumerate(_job_steps(document["jobs"][job])):
+            run = step.get("run")
+            if not isinstance(run, str) or _VERIFY_MARKER not in run:
+                continue
+            regions.append((f"{file} ({job} step{index})", run[: run.index(_VERIFY_MARKER)]))
+    return regions
+
+
+def test_every_verify_site_derives_signedness_from_the_committed_key_not_the_inventory() -> None:
+    """The release asset list is the UNTRUSTED object being verified, never the definition.
+
+    A signed release whose signature and key were deleted from the release has the
+    pair absent from the inventory too, so deriving expected signedness from the
+    inventory misclassifies it as "pre-FAR-3268 unsigned" and SKIPS - failing open.
+    The caller must derive it from the checked-out ref's committed key (the sign
+    block's own predicate) immediately before the marker, keep the inventory only
+    as a cross-check, and never pass a literal.
+    """
+    regions = _verify_caller_regions()
+    assert {location.split(" (")[0] for location, _ in regions} == {file for file, _ in _VERIFY_SITES}, "every verify site must carry a caller derivation"
+    for location, caller in regions:
+        assert '[ -f "${GITHUB_WORKSPACE}/release/minisign.pub" ]' in caller, f"{location}: expected signedness must come from the committed release/minisign.pub, not the release inventory"
+        assert "gh release view" in caller, f"{location}: the release asset inventory must still be read as a cross-check"
+        assert "--json assets" in caller, f"{location}: the inventory must be read from the release asset list (--json assets)"
+        assert not re.search(r"RELEASE_SIGNED=(?:true|false)\b", caller), f"{location}: RELEASE_SIGNED must be derived, never a literal"
+        assert not re.search(r"RELEASE_INVENTORY_SIGNED=(?:true|false)\b", caller), f"{location}: RELEASE_INVENTORY_SIGNED must be derived, never a literal"
+
+
+def test_the_published_bytes_block_cross_checks_the_release_inventory() -> None:
+    """The inventory is a cross-check, never the definition: disagreement FAILS.
+
+    Signedness is defined by the committed key, but a release whose inventory
+    disagrees with it - a signature pair deleted from, or added to, the release -
+    is itself broken and must fail, not be followed or silently skipped.
+    """
+    for file, where, text in _marked_blocks(_BLOCK_MARKERS[2]):
+        location = f"{file} ({where})"
+        assert "${RELEASE_INVENTORY_SIGNED:?" in text, f"{location}: the block must require the inventory cross-check value"
+        assert 'if [ -f "${GITHUB_WORKSPACE}/release/minisign.pub" ]; then release_signed=true; else release_signed=false; fi' in text, f"{location}: the block must derive expected signedness from the committed key"
+        guard = text.index('if [ "$inventory_signed" != "$release_signed" ]')
+        tail = text[guard : text.index('cd "$verify_dir"')]
+        assert "exit 1" in tail, f"{location}: an inventory that disagrees with the committed-key expectation must FAIL (not skip)"
+
+
 def test_every_attestation_use_is_pinned_to_one_commit_sha() -> None:
     """The attestation steps stay inline (their subject-path differs per site), so
     the ACTION VERSION is pinned here instead: one full commit SHA repo-wide."""
