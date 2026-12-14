@@ -72,9 +72,10 @@ _BUNDLE_WORKFLOW = "bundle-release.yml"
 # workflow's own MANIFEST_ASSETS: the checksum list, its detached minisign
 # signature, the signed manifest and its signature (FAR-3268).
 _MANIFEST_ASSETS = ("SHA256SUMS", "SHA256SUMS.minisig", "RELEASE_MANIFEST.json", "RELEASE_MANIFEST.json.sig")
-# The detached checksum signature and the public key it verifies under are
-# ABSENT from a pre-FAR-3268 (unsigned) release, so they are downloaded
-# best-effort and the auditor only runs when both are present.
+# The detached checksum signature and the public key it verifies under. Their
+# PRESENCE IN THE RELEASE INVENTORY is what makes a release "signed": a
+# pre-FAR-3268 release carries neither, and is verified by the tarball digest,
+# the signed manifest and the attestation instead of the auditor.
 _SIGNED_ONLY_ASSETS = ("SHA256SUMS.minisig", "minisign.pub")
 # The manifest assets that are always present (an unsigned release still ships
 # these), so a missing one is a hard failure.
@@ -131,28 +132,101 @@ def _load_manifest_module() -> Any:
     return manifest_module
 
 
-def _gh_release_download(repo: str, tag: str, dest: Path, patterns: list[str], run: RunCommand, *, required: bool) -> None:
-    """Download release assets matching ``patterns`` into ``dest``.
+def _gh_release_download(repo: str, tag: str, dest: Path, name: str, run: RunCommand) -> None:
+    """Download ONE named release asset into ``dest``, failing closed.
 
-    ``required`` downloads fail closed; a best-effort download (the signed-only
-    set) tolerates a real release that predates the minisign key, so a missing
-    pattern does not fail an unsigned recovery.
+    One asset per call, never one call with several ``--pattern`` values: an asset
+    the release inventory says exists must either land or fail the recovery, and a
+    single multi-pattern call reports only that *something* did not match.
     """
-    argv: list[str] = ["gh", "release", "download", tag, "--repo", repo, "--dir", str(dest), "--clobber"]
-    for pattern in patterns:
-        argv.extend(["--pattern", pattern])
-    download = run(argv, capture_output=True, text=True)
-    if required and download.returncode != 0:
-        raise BundleStateError(f"could not download {tag} assets: {download.stderr.strip()}")
+    download = run(
+        ["gh", "release", "download", tag, "--repo", repo, "--dir", str(dest), "--clobber", "--pattern", name],
+        capture_output=True,
+        text=True,
+    )
+    if download.returncode != 0:
+        raise BundleStateError(f"could not download {tag} asset {name}: {download.stderr.strip()}")
 
 
-def _download_published_assets(repo: str, tag: str, dest: Path, tarball_name: str, run: RunCommand) -> None:
-    """Download the release's bundle assets into ``dest``, failing closed."""
-    # The tarball and the always-present manifest assets must be there.
-    _gh_release_download(repo, tag, dest, [tarball_name, *_ALWAYS_PRESENT_ASSETS], run, required=True)
-    # FAR-3268: the detached checksum signature and the key it verifies under,
-    # best-effort. A pre-FAR-3268 release is unsigned and has neither.
-    _gh_release_download(repo, tag, dest, list(_SIGNED_ONLY_ASSETS), run, required=False)
+def _release_asset_inventory(repo: str, tag: str, run: RunCommand) -> set[str]:
+    """The asset NAMES the release actually carries.
+
+    The signedness decision is made from this inventory, never from what happens
+    to be on disk: a best-effort download leaves no file for a missing asset, so a
+    disk check cannot tell "this release is unsigned" (a pre-FAR-3268 release)
+    from "the download failed" - and the second must never be read as the first.
+    """
+    listing = run(
+        ["gh", "release", "view", tag, "--repo", repo, "--json", "assets"],
+        capture_output=True,
+        text=True,
+    )
+    if listing.returncode != 0:
+        raise BundleStateError(f"could not read the {tag} release inventory: {listing.stderr.strip()}")
+    try:
+        payload = json.loads(listing.stdout or "{}")
+    except json.JSONDecodeError as exc:
+        raise BundleStateError(f"the {tag} release inventory is not valid JSON: {exc}") from exc
+    assets = payload.get("assets") if isinstance(payload, dict) else None
+    if not isinstance(assets, list):
+        raise BundleStateError(f"the {tag} release inventory carries no asset list")
+    return {str(asset["name"]) for asset in assets if isinstance(asset, dict) and asset.get("name")}
+
+
+def _listed_assets(sums: Path) -> list[str]:
+    """Every file name the ``SHA256SUMS`` list covers, in order."""
+    names: list[str] = []
+    for line in sums.read_text(encoding="utf-8").splitlines():
+        _digest, separator, name = line.partition("  ")
+        if separator and name.strip():
+            names.append(name.strip())
+    return names
+
+
+def _download_published_assets(repo: str, tag: str, dest: Path, tarball_name: str, run: RunCommand) -> bool:
+    """Download the published assets and report whether the release is SIGNED.
+
+    A signed release (it carries ``SHA256SUMS.minisig`` and ``minisign.pub``)
+    downloads EVERY file its ``SHA256SUMS`` names before the auditor runs:
+    ``sha256sum --check --strict`` fails on a single missing entry, and a real
+    bundle release lists five files (the tarball, both DMGs, the compose tarball
+    and the .deb), so downloading only the manifest set rejected a good release.
+    A pre-FAR-3268 release carries neither signature nor key; it is verified by
+    the tarball digest, the signed manifest and the attestation instead.
+    """
+    inventory = _release_asset_inventory(repo, tag, run)
+    required = [tarball_name, *_ALWAYS_PRESENT_ASSETS]
+    missing = [name for name in required if name not in inventory]
+    if missing:
+        raise BundleStateError(f"{tag} does not publish {', '.join(missing)}")
+    for name in required:
+        _gh_release_download(repo, tag, dest, name, run)
+
+    if not any(name in inventory for name in _SIGNED_ONLY_ASSETS):
+        print(
+            f"{tag} is a pre-FAR-3268 (unsigned) release: verifying the tarball digest, the signed manifest and the attestation only.",
+            file=sys.stderr,
+        )
+        return False
+
+    for name in _SIGNED_ONLY_ASSETS:
+        if name not in inventory:
+            raise BundleStateError(f"{tag} publishes only one of SHA256SUMS.minisig and minisign.pub; refusing a half-signed release")
+        _gh_release_download(repo, tag, dest, name, run)
+
+    for name in _listed_assets(dest / "SHA256SUMS"):
+        if name in required or name in _SIGNED_ONLY_ASSETS:
+            continue
+        if name not in inventory:
+            # Not fatal here: a list naming an asset the release does not carry is
+            # a broken release, and the auditor reports it precisely (a missing
+            # file it was told to check), which is the honest verdict.
+            print(f"{tag} SHA256SUMS names {name}, which the release does not publish; the auditor will reject it.", file=sys.stderr)
+            continue
+        _gh_release_download(repo, tag, dest, name, run)
+
+    print(f"{tag} is a signed release: downloaded every asset its SHA256SUMS covers for the auditor.", file=sys.stderr)
+    return True
 
 
 def _require_published_assets(tag: str, *assets: Path) -> None:
@@ -222,7 +296,7 @@ def verify_published_bundle(
     dest = workdir / "published-bundle"
     dest.mkdir(parents=True, exist_ok=True)
 
-    _download_published_assets(repo, tag, dest, tarball_name, run)
+    signed = _download_published_assets(repo, tag, dest, tarball_name, run)
 
     tarball = dest / tarball_name
     sums = dest / "SHA256SUMS"
@@ -255,16 +329,12 @@ def verify_published_bundle(
     _verify_manifest_body(body, tag, tarball_name, actual)
     _verify_attestation(repo, tarball, tarball_name, run)
 
-    # FAR-3268: when the release carries the detached checksum signature and the
-    # key it verifies under, run the shipped auditor over the published bytes, so
-    # a signed bundle is proven exactly as the workflow's mode: verify proves it.
-    # A pre-FAR-3268 release is unsigned (neither file is present) and is skipped;
-    # one of the pair without the other is an inconsistent, half-signed release.
-    sums_sig = dest / "SHA256SUMS.minisig"
-    minisign_pub = dest / "minisign.pub"
-    if sums_sig.is_file() != minisign_pub.is_file():
-        raise BundleStateError(f"{tag} carries only one of SHA256SUMS.minisig and minisign.pub; refusing a half-signed release")
-    if sums_sig.is_file() and minisign_pub.is_file():
+    # FAR-3268: a signed release additionally runs the shipped auditor over the
+    # published bytes, so it is proven exactly as the workflow's verification step
+    # proves it. The signedness was decided from the release INVENTORY and every
+    # asset the list covers was downloaded above; a pre-FAR-3268 release was
+    # reported as unsigned and is proven by the checks above alone.
+    if signed:
         _run_auditor(dest, run)
 
 
