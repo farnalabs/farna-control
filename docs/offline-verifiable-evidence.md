@@ -905,10 +905,18 @@ Three workflows publish these file artefacts, and every one of them signs: the
 (`bundle-release.yml`), and - for a release whose macOS notarization tickets only
 arrive after publication - the staple backstop (`macos-staple-retry.yml`), which
 regenerates `SHA256SUMS` and the manifest over the stapled DMGs and re-signs them.
-One shared action (`.github/actions/sign-release-checksums`) does the install,
-sign, verify and attest for all three, so the signer and every verifier run the
-same pinned minisign. The signer named in a build attestation is therefore
-whichever workflow produced that exact file; the commands below name all three.
+All three install the same pinned minisign 2.0.1 (hash-verified, Linux-only) and
+sign the same way. That signing logic is **inlined** in each workflow as a marked
+shell block (`# >>> far-3268 minisign install`, `# >>> far-3268 sign and verify`,
+`# >>> far-3268 verify published bytes`), not delivered through a shared action:
+each publisher checks out a historical tag, and a local action resolves from that
+tag's tree, which may predate the action or lack it entirely. The copies are held
+identical by a structural test, and the small shared action
+(`.github/actions/sign-release-checksums`) carries the same install step for the
+jobs that run on the current commit (CI and the merge train) - so the signer and
+every verifier still run the same pinned binary. The signer named in a build
+attestation is therefore whichever workflow produced that exact file; the commands
+below name all three.
 
 ### What each anchor actually covers
 
