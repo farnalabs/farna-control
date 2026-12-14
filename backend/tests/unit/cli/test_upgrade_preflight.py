@@ -42,7 +42,7 @@ def _run(db: Path, *args: str) -> object:
     return CliRunner().invoke(cli, ["upgrade", "preflight", "--db-url", f"sqlite:///{db}", *args])
 
 
-def test_clean_upgrade_inside_the_window_is_supported(tmp_path: Path) -> None:
+def test_adjacent_upgrade_is_supported(tmp_path: Path) -> None:
     db = tmp_path / "clean.db"
     _make_db(db, _CLEAN_REVISION)
     result = _run(db, "--target-release", "0.4.0")
@@ -53,24 +53,44 @@ def test_clean_upgrade_inside_the_window_is_supported(tmp_path: Path) -> None:
     assert "non-additive" in result.output
 
 
-def test_database_ahead_beyond_the_window_exits_with_its_own_code(tmp_path: Path) -> None:
+def test_database_beyond_supported_warns_and_exits_zero_by_default(tmp_path: Path) -> None:
     db = tmp_path / "ahead.db"
     _make_db(db, _CLEAN_REVISION)
     result = _run(db, "--target-release", "0.3.330")
+    assert result.exit_code == 0
+    assert "Verdict:           BEYOND SUPPORTED" in result.output
+    assert "beyond the supported adjacent-release rollover (best effort)" in result.output
+    assert "Gating:            advisory" in result.output
+    assert "must not serve" not in result.output
+
+
+def test_database_beyond_supported_gates_under_strict(tmp_path: Path) -> None:
+    db = tmp_path / "ahead-strict.db"
+    _make_db(db, _CLEAN_REVISION)
+    result = _run(db, "--target-release", "0.3.330", "--strict")
     assert result.exit_code == 3
-    assert "Verdict:           OUTSIDE THE WINDOW" in result.output
-    assert "must not serve it" in result.output
+    assert "Verdict:           BEYOND SUPPORTED" in result.output
+    assert "Gating:            advisory" not in result.output
 
 
-def test_a_jump_crossing_a_stop_reports_the_ordered_steps_from_the_record(tmp_path: Path) -> None:
+def test_a_jump_crossing_a_stop_warns_and_reports_steps_by_default(tmp_path: Path) -> None:
     db = tmp_path / "stop.db"
     _make_db(db, _STOP_REVISION)
     result = _run(db, "--target-release", "0.4.0")
-    assert result.exit_code == 4
+    assert result.exit_code == 0
     assert "Verdict:           NEEDS STEP-THROUGH" in result.output
+    assert "Gating:            advisory" in result.output
     expected_steps = check_upgrade(_release_for_revision(_STOP_REVISION), "0.4.0").steps
     assert expected_steps
     assert " -> ".join(expected_steps) in result.output
+
+
+def test_a_jump_crossing_a_stop_gates_under_strict(tmp_path: Path) -> None:
+    db = tmp_path / "stop-strict.db"
+    _make_db(db, _STOP_REVISION)
+    result = _run(db, "--target-release", "0.4.0", "--strict")
+    assert result.exit_code == 4
+    assert "Verdict:           NEEDS STEP-THROUGH" in result.output
 
 
 def test_unknown_target_release_exits_unknown(tmp_path: Path) -> None:
@@ -146,7 +166,11 @@ def test_json_output_is_stable(tmp_path: Path) -> None:
     assert payload["exit_code"] == 0
     assert payload["target_release"] == "0.4.0"
     assert payload["current_release"] == _release_for_revision(_CLEAN_REVISION)
-    assert payload["window"]["inside"] is True
+    assert payload["skew"]["supported"] is True
+    assert payload["skew"]["direction"] == "behind"
+    assert payload["skew"]["releases_apart"] == 1
+    assert payload["strict"] is False
+    assert payload["gating_advisory"] is False
     for migration in payload["migrations"]:
         assert set(migration) == {"revision", "additive", "reason"}
 
@@ -174,7 +198,7 @@ def _schema_snapshot(db: Path) -> dict[str, object]:
 def test_real_historical_case_is_asserted_against_the_record(tmp_path: Path) -> None:
     db = tmp_path / "historical.db"
     _make_db(db, _STOP_REVISION)
-    result = _run(db, "--target-release", "0.4.0")
+    result = _run(db, "--target-release", "0.4.0", "--strict")
     assert result.exit_code == 4
     # The stop migrations named for the target come from the record, not a literal.
     for stop in RELEASE_STOPS:

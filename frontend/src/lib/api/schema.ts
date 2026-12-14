@@ -10818,6 +10818,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/onboarding/first-run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get First Run Readiness
+         * @description Per-step readiness for the first-run setup wizard.
+         *
+         *     Reports whether an active model backend, a runnable pipeline and a
+         *     successful run exist, plus the bundled runner's readiness as an explicit
+         *     ``ready`` / ``not_ready`` / ``unknown`` (never an invented green) and a
+         *     per-caller ``should_show`` that is true only when this caller can complete
+         *     at least one outstanding step and has not dismissed the wizard. The first
+         *     run is the in-process workflow, so runner readiness is reported but is not
+         *     required to complete it. Every action behind these steps stays authorised
+         *     by its own route.
+         */
+        get: operations["get_first_run_readiness_api_v1_onboarding_first_run_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/onboarding/actions/{action_id}/complete": {
         parameters: {
             query?: never;
@@ -12177,6 +12206,8 @@ export interface components {
             agent_commands?: string[] | null;
             /** Schema Profile */
             schema_profile?: ("verbatim" | "provider-strict" | "runtime-sdk") | null;
+            /** Parameter Schema Id */
+            parameter_schema_id?: string | null;
         };
         /** AgentListResponse */
         AgentListResponse: {
@@ -12249,6 +12280,8 @@ export interface components {
             template_id: string | null;
             /** Agent Commands */
             agent_commands: string[] | null;
+            /** Parameter Schema Id */
+            parameter_schema_id?: string | null;
             /** Schema Profile */
             schema_profile?: string | null;
             /**
@@ -12313,6 +12346,8 @@ export interface components {
             output_schema_id?: string | null;
             /** Output Schema Version */
             output_schema_version?: string | null;
+            /** Parameter Schema Id */
+            parameter_schema_id?: string | null;
         };
         /**
          * AirGapCategoryReadiness
@@ -16336,6 +16371,25 @@ export interface components {
             /** Related Connector */
             related_connector?: string | null;
         };
+        /**
+         * FirstRunReadiness
+         * @description Per-step readiness for the first-run wizard.
+         */
+        FirstRunReadiness: {
+            /** Model Backend Configured */
+            model_backend_configured: boolean;
+            /** Pipeline Exists */
+            pipeline_exists: boolean;
+            /** Successful Terminal Run Exists */
+            successful_terminal_run_exists: boolean;
+            runner_readiness: components["schemas"]["RunnerReadiness"];
+            /** Actionable Steps */
+            actionable_steps?: string[];
+            /** Dismissed */
+            dismissed: boolean;
+            /** Should Show */
+            should_show: boolean;
+        };
         /** FixtureExportResponse */
         FixtureExportResponse: {
             /** Fixture Name */
@@ -20307,6 +20361,14 @@ export interface components {
          *     Mirrors the admin feature-flag list's ``flags[]`` vocabulary
          *     (``currently_active`` / ``depends_on`` included) so a client reading
          *     either endpoint maps the same field names.
+         *
+         *     FAR-3311: ``source`` records WHERE the effective ``currently_active`` came
+         *     from — ``instance`` (a system-level override decided it), ``organisation``
+         *     (an org ``feature_overrides`` entry decided it) or ``default`` (the
+         *     tier/entitlement/default state stands). ``currently_active`` folds the org
+         *     override in, so without ``source`` a client could not tell "disabled on this
+         *     instance" from "disabled for this organisation"; the remedies differ. It is
+         *     derived from the same single resolver that produces ``currently_active``.
          */
         PlanFlagInfo: {
             /** Name */
@@ -20319,6 +20381,8 @@ export interface components {
             currently_active: boolean;
             /** Depends On */
             depends_on?: string[] | null;
+            /** Source */
+            source: string;
         };
         /** PlanInfo */
         PlanInfo: {
@@ -22334,6 +22398,28 @@ export interface components {
             merged_payload: {
                 [key: string]: unknown;
             };
+        };
+        /**
+         * RunnerReadiness
+         * @description Honest runner answer: ``ready``, ``not_ready`` (with a reason and fix) or ``unknown``.
+         */
+        RunnerReadiness: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "ready" | "not_ready" | "unknown";
+            /** Runner */
+            runner?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /** Fix */
+            fix?: string | null;
+            /**
+             * Required For First Run
+             * @default false
+             */
+            required_for_first_run: boolean;
         };
         /** RunnersStatusResponse */
         RunnersStatusResponse: {
@@ -48874,6 +48960,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OnboardingStatusResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_first_run_readiness_api_v1_onboarding_first_run_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FirstRunReadiness"];
                 };
             };
             /** @description Validation Error */

@@ -36,6 +36,20 @@ PATCH_USER_BODY = {
     "Operations": [{"op": "replace", "path": "active", "value": False}],
 }
 
+#: A re-enable PATCH: an explicit ``active=true`` must revive a suspended
+#: membership rather than no-op and echo ``active=false`` (FAR-3229).
+PATCH_USER_ACTIVATE_BODY = {
+    "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+    "Operations": [{"op": "replace", "path": "active", "value": True}],
+}
+
+#: A PATCH that touches no active attribute: only identity fields change, and
+#: the route must flush without reviving or tombstoning the membership.
+PATCH_USER_RENAME_BODY = {
+    "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+    "Operations": [{"op": "replace", "value": {"userName": "renamed@example.com"}}],
+}
+
 PATCH_GROUP_ADD_MEMBER = {
     "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
     "Operations": [{"op": "add", "path": "members", "value": [{"value": str(USER_ID)}]}],
@@ -75,9 +89,16 @@ def make_mock_session() -> MagicMock:
 
 
 def make_user(**overrides: object) -> MagicMock:
-    """Build a user row double; any column can be overridden via kwargs."""
+    """Build a user row double; any column can be overridden via kwargs.
+
+    ``kind`` / ``is_break_glass`` are set EXPLICITLY: a bare ``MagicMock``
+    attribute is truthy, so an unset break-glass flag would make every double
+    look like a break-glass account (FAR-3231).
+    """
     user = MagicMock()
     user.id = overrides.get("id", USER_ID)
+    user.kind = overrides.get("kind", "human")
+    user.is_break_glass = overrides.get("is_break_glass", False)
     user.organisation_id = overrides.get("organisation_id", ORG_ID)
     user.email = overrides.get("email", "jane@example.com")
     user.display_name = overrides.get("display_name", "Jane Doe")
@@ -108,7 +129,9 @@ def make_membership(**overrides: object) -> MagicMock:
     membership.id = overrides.get("id", uuid.uuid4())
     membership.team_id = overrides.get("team_id", TEAM_ID)
     membership.user_id = overrides.get("user_id", USER_ID)
-    membership.role = overrides.get("role", "member")
+    # FAR-3230: a team membership role must be one ck_team_memberships_role
+    # accepts (viewer | runner | operator) — "member" violates the CHECK.
+    membership.role = overrides.get("role", "viewer")
     membership.created_at = overrides.get("created_at", NOW)
     return membership
 

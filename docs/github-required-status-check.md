@@ -241,9 +241,33 @@ explains why the existing `pipeline_template` library materialiser cannot yet
 carry connector bindings, conditional expressions, or triggers, so the
 `farna-control apply` form is the runnable form today.
 
+## Where the state appears
+
+The connector result is not the only place an operator meets the enforcement
+state. The run detail view (`/runs/:id`, `frontend/src/views/RunDetailView.vue`)
+reads the `enforcement` block out of the run's node outputs — the
+`branch_protection` query node, or a publish result that supplied `branch` — and
+shows it above the execution trace (`frontend/src/components/runs/ForgeEnforcementNotice.vue`).
+
+- **Enforced** — a green "Required forge check enforced" notice names the merge
+  target branch the check is required on.
+- **Advisory** — a warning names the reason in plain words (`not_required`,
+  `status_checks_not_required`, `branch_not_protected`) and states the exact fix:
+  mark the `farna-control/verdict` status check as required on the merge target
+  branch, and enable `enforce_admins` so repository owners cannot bypass it.
+- **`required_by_app_only`** — its own "pinned to another app" state, never
+  flattened into advisory: the context is required only through a GitHub App
+  pin that a plain commit status cannot satisfy.
+- **`protection_unreadable`** — its own "could not be read" state, never
+  flattened into advisory: the branch protection could not be interpreted until
+  the token can read it.
+
+The mapping from each connector `reason` to the displayed state is pinned for
+every reason value by `frontend/src/__tests__/ForgeEnforcement.spec.ts`.
+
 ## Scope
 
 - GitHub only (Gitea/Forgejo and GitLab are out of scope for this slice).
 - No merge is performed or invoked. The connector's merge resource is untouched.
-- This slice is the connector capability only; wiring it into the run surface and
-  UI is a later slice.
+- This document is the read/publish contract; the run detail view displays the
+  resulting enforcement state (see "Where the state appears" above).

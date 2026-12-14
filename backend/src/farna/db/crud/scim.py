@@ -2,9 +2,25 @@
 
 Users  → Account + OrgMembership
 Groups → internal Team, with members → TeamMembership
+
+FAR-3229 (account-global vs membership-scoped state)
+----------------------------------------------------
+SCIM deactivation/activation is MEMBERSHIP-scoped: ``accounts.active`` is an
+operator-only global ban (ADR / FAR-533 deliberate tombstone model), so no SCIM
+path here writes it. An IdP-driven suspend or re-enable tombstones or revives
+the org membership (``org_memberships.deactivated_at``) and never touches the
+global account flag — otherwise SCIM could lift an operator ban, or globally
+suspend an account that is live in another organisation.
+
+For the single-organisation Beta, ``accounts.email`` and
+``accounts.display_name`` remain account-global and are still updated by SCIM
+(email is the SCIM ``userName`` identity); that is a deliberate, tracked scope
+boundary, not an oversight.
 """
 
+import logging
 import uuid
+from datetime import UTC, datetime
 
 from sqlalchemy import func, or_, select, text
 from sqlalchemy import update as sa_update
@@ -13,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.db.crud.account import get_account_by_email, get_account_by_id
 from farna.db.crud.base import apply_updates
-from farna.db.crud.org_membership import create_membership, get_membership_by_account_and_org
+from farna.db.crud.org_membership import create_membership, get_membership_by_account_and_org, reactivate_membership
 from farna.db.crud.team import create_team, delete_team, get_team, update_team
 from farna.db.crud.team_membership import (
     add_team_member,
@@ -24,6 +40,50 @@ from farna.db.models.account import Account
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
+
+_log = logging.getLogger(__name__)
+
+
+class ScimBreakGlassRefusedError(Exception):
+    """The data-layer refusal of a SCIM operation targeting a break-glass account.
+
+    FAR-3231 second line of defence: the route already answers a break-glass id
+    as 404 before any CRUD call. This exception fires if a path is missed or a
+    caller reaches the CRUD layer directly, so the destructive
+    ``deactivate_break_glass`` break-glass branch can never be reached through
+    SCIM. No route catches it: a missed guard therefore surfaces as an
+    unhandled 500 (fail-loud, and it never discloses the account), which is the
+    intended outcome for a guard that should be unreachable - not a mapped
+    404.
+    """
+
+    def __init__(self, account_id: uuid.UUID, operation: str) -> None:
+        super().__init__(f"SCIM {operation} refused for break-glass account {account_id}")
+        self.account_id = account_id
+        self.operation = operation
+
+
+def _is_break_glass(account: Account) -> bool:
+    return getattr(account, "is_break_glass", False) is True
+
+
+def _refuse_if_break_glass(account: Account, operation: str) -> None:
+    """Refuse (and log) a SCIM mutation that targets a break-glass account.
+
+    The refusal is a structured log, not a chained audit event: it happens
+    before the mutation transaction commits, so a chained event written here
+    would roll back with it. The route's ``audited()`` dependency records the
+    failed attempt (with the resource id and ``reason=break_glass_protected``)
+    on a fresh transaction after the rollback.
+    """
+    if _is_break_glass(account):
+        _log.warning(
+            "SCIM %s refused: break-glass account is not SCIM-addressable",
+            operation,
+            extra={"account_id": str(account.id), "operation": operation},
+        )
+        raise ScimBreakGlassRefusedError(account.id, operation)
+
 
 # ── User provisioning ─────────────────────────────────────────────────
 
@@ -39,9 +99,13 @@ async def scim_create_user(
 ) -> Account:
     existing = await get_account_by_email(session, email)
     if existing is not None:
+        # FAR-3231: a break-glass target is not SCIM-addressable. Refusing here
+        # means the re-create branch below can never clear its tombstone or
+        # reset its password.
+        _refuse_if_break_glass(existing, "create")
         membership = await get_membership_by_account_and_org(session, existing.id, org_id)
         if membership is None:
-            await create_membership(
+            membership = await create_membership(
                 session,
                 account_id=existing.id,
                 org_id=org_id,
@@ -50,31 +114,39 @@ async def scim_create_user(
         elif membership.deactivated_at is not None:
             # Re-create reversibility: an IdP delete-then-recreate must not 409
             # forever. The membership is tombstoned (deactivated_at set), so
-            # clear the tombstone, re-activate the account, and reset the hash
-            # (SCIM-managed accounts authenticate via the IdP/SSO flow — a
-            # password login on a NULL-hash SCIM account is 401 by design).
+            # clear the tombstone and reset the hash (SCIM-managed accounts
+            # authenticate via the IdP/SSO flow — a password login on a
+            # NULL-hash SCIM account is 401 by design).
             membership.deactivated_at = None
             existing.password_hash = None
-        existing.active = active
+        # Never write ``accounts.active``. Per-org deactivation is the
+        # membership tombstone; a global ban is operator-only.
+        if not active:
+            membership.deactivated_at = datetime.now(UTC)
         await session.flush()
         return existing
 
+    # A fresh SCIM-managed account is globally active; ``req.active=False`` is
+    # expressed as a tombstoned membership, never ``accounts.active=False``.
     account = Account(
         email=email,
         display_name=display_name,
-        active=active,
+        active=True,
         auth_provider="scim",
         password_hash=None,
     )
     session.add(account)
     await session.flush()
 
-    await create_membership(
+    membership = await create_membership(
         session,
         account_id=account.id,
         org_id=org_id,
         role=org_role,
     )
+    if not active:
+        membership.deactivated_at = datetime.now(UTC)
+        await session.flush()
     return account
 
 
@@ -88,6 +160,71 @@ async def scim_get_user(session: AsyncSession, org_id: uuid.UUID, user_id: uuid.
     return account
 
 
+async def scim_user_active(session: AsyncSession, org_id: uuid.UUID, account_id: uuid.UUID) -> bool:
+    """The EFFECTIVE SCIM ``active`` value for a user in this organisation.
+
+    FAR-3229: SCIM deactivation is MEMBERSHIP-scoped (``deactivated_at``), not
+    the global ``accounts.active`` operator ban, so a SCIM resource's ``active``
+    must report whether the account is provisioned-and-live IN THIS ORG. A
+    mutation response (create / replace / patch) echoes this rather than the
+    account-global flag, which the SCIM channel never writes. A missing
+    membership is treated as inactive (the account is not provisioned here).
+
+    The membership is re-read with ``populate_existing`` so the identity-mapped
+    object is repopulated from the database. A deactivation runs the
+    ``deactivate_break_glass`` SECURITY DEFINER as raw ``text()`` SQL, which
+    does not notify the ORM identity map, so the membership object loaded at
+    the start of the request still carries the pre-deactivation
+    ``deactivated_at = None``. Without the repopulating read a PUT/PATCH
+    ``active=false`` echo would report the stale ``active=true``.
+    """
+    stmt = (
+        select(OrgMembership)
+        .where(
+            OrgMembership.account_id == account_id,
+            OrgMembership.organisation_id == org_id,
+        )
+        .execution_options(populate_existing=True)
+    )
+    membership = (await session.execute(stmt)).scalar_one_or_none()
+    return membership is not None and membership.deactivated_at is None
+
+
+async def scim_user_active_map(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    account_ids: list[uuid.UUID],
+) -> dict[uuid.UUID, bool]:
+    """Bulk form of :func:`scim_user_active` for a page of users.
+
+    FAR-3228: the SCIM list response must project the same membership-scoped
+    ``active`` state as a single GET or a mutation, but a per-row membership
+    lookup would run one query per account. This resolves the whole page in a
+    single query and returns ``account_id -> active``.
+
+    Only accounts with a membership in this org appear in the map; a missing
+    membership (the account is not provisioned here) is absent, and the caller
+    treats an absent id as inactive, matching :func:`scim_user_active`.
+
+    The query projects the columns straight from the database (it does not read
+    identity-mapped entities), and it carries ``populate_existing`` so it stays
+    a current-state read if it is ever widened to load the entity — a raw
+    ``deactivate_break_glass`` UPDATE must never leave this map stale.
+    """
+    if not account_ids:
+        return {}
+    stmt = (
+        select(OrgMembership.account_id, OrgMembership.deactivated_at)
+        .where(
+            OrgMembership.organisation_id == org_id,
+            OrgMembership.account_id.in_(account_ids),
+        )
+        .execution_options(populate_existing=True)
+    )
+    rows = (await session.execute(stmt)).all()
+    return {account_id: deactivated_at is None for account_id, deactivated_at in rows}
+
+
 async def scim_update_user(
     session: AsyncSession,
     account: Account,
@@ -98,13 +235,33 @@ async def scim_update_user(
     active: bool | None = None,
     org_role: str | None = None,
 ) -> Account:
+    """Apply a SCIM user PUT to account identity fields and revive the membership.
+
+    ``active=True`` is honoured as a MEMBERSHIP-scoped re-enable, never as a
+    write to ``accounts.active`` (the operator-only global ban; see the module
+    docstring): a tombstoned org membership is revived in place through
+    :func:`reactivate_membership`, preserving its current role, so a PUT/PATCH
+    ``active=true`` against a suspended membership is a real re-enable instead
+    of a no-op that still echoed ``active=false``.
+
+    ``active=False`` is REFUSED here rather than silently ignored. Deactivation
+    is SECURITY-CRITICAL (last-admin lockout guard + credential-family
+    revocation) and must run through :func:`scim_deactivate_user` /
+    ``deactivate_break_glass``; a direct tombstone write from this function
+    would bypass both. The routes already send every ``active=false`` down that
+    guarded path.
+
+    ``email`` and ``display_name`` remain account-global for the
+    single-organisation Beta.
+    """
+    _refuse_if_break_glass(account, "update")
+    if active is False:
+        raise ValueError("scim_update_user cannot deactivate a membership: deactivation must run through scim_deactivate_user (last-admin guard and credential revocation live there)")
     updates: dict[str, object] = {}
     if email is not None:
         updates["email"] = email
     if display_name is not None:
         updates["display_name"] = display_name
-    if active is not None:
-        updates["active"] = active
     apply_updates(account, updates)
     if org_role is not None:
         await session.execute(
@@ -115,7 +272,21 @@ async def scim_update_user(
             )
             .values(role=org_role)
         )
+    if active is True:
+        membership = await get_membership_by_account_and_org(session, account.id, org_id)
+        if membership is None:
+            # Unreachable through the routes (scim_get_user guarantees a
+            # membership) — fail loud rather than echo a false re-enable.
+            raise ValueError(f"SCIM update for account {account.id} has no membership in organisation {org_id}")
+        if membership.deactivated_at is not None:
+            await reactivate_membership(session, membership, membership.role)
     await session.flush()
+    # Populate the server-generated columns (``updated_at`` is ``onupdate``)
+    # while the transaction is open. Without this a backend that does not
+    # return the onupdate column from the UPDATE leaves it expired, so the
+    # route's post-commit response build would trigger a lazy load — which an
+    # AsyncSession (autobegin disabled) cannot service.
+    await session.refresh(account)
     return account
 
 
@@ -138,6 +309,7 @@ async def scim_deactivate_user(
     account = await scim_get_user(session, org_id, user_id)
     if account is None:
         return None
+    _refuse_if_break_glass(account, "deactivate")
     await session.execute(
         text("SELECT public.deactivate_break_glass(:caller, :target, false)"),
         {"caller": caller_account_id, "target": user_id},
@@ -162,6 +334,7 @@ async def scim_delete_user_by_id(
     account = await scim_get_user(session, org_id, user_id)
     if account is None:
         return False
+    _refuse_if_break_glass(account, "delete")
     await session.execute(
         text("SELECT public.deactivate_break_glass(:caller, :target, false)"),
         {"caller": caller_account_id, "target": user_id},
@@ -190,7 +363,11 @@ async def scim_list_users(
         result = await session.execute(query)
         items = list(result.scalars().all())
     except ProgrammingError:
-        return [], 0
+        # FAR-3244: never answer a broken/unmigrated database with an empty
+        # collection. Log at the boundary and let the route taxonomy apply
+        # (501 for a missing migration, 503 for other database failures).
+        _log.warning("SCIM list_users: schema not migrated", exc_info=True)
+        raise
     return items, total
 
 
@@ -262,7 +439,9 @@ async def scim_list_groups(
         result = await session.execute(query)
         items = list(result.scalars().all())
     except ProgrammingError:
-        return [], 0
+        # FAR-3244: fail loud, not empty — see scim_list_users.
+        _log.warning("SCIM list_groups: schema not migrated", exc_info=True)
+        raise
     return items, total
 
 
@@ -275,8 +454,17 @@ async def scim_add_group_member(
     org_id: uuid.UUID,
     team_id: uuid.UUID,
     user_id: uuid.UUID,
-    role: str = "member",
+    role: str = "viewer",
 ) -> TeamMembership:
+    """Add a SCIM group member as a team membership.
+
+    FAR-3230: the default role must be a value ``ck_team_memberships_role``
+    accepts (viewer | runner | operator). It was ``"member"``, which the CHECK
+    constraint rejects on Postgres — every group-member add then failed with an
+    IntegrityError mapped to 409. ``viewer`` is the least-privileged valid role
+    and matches ``add_team_member``'s own default; no SCIM caller supplies a
+    role (it is never taken from the IdP payload).
+    """
     existing = await get_membership_by_team_and_account(session, team_id, user_id)
     if existing is not None:
         return existing

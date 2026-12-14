@@ -525,6 +525,16 @@ Treat `unknown` as not enforced and fix the read; it is deliberately distinct
 from advisory. The full reason table and error semantics are in
 `docs/github-required-status-check.md`.
 
+The run detail view (`/runs/:id`) shows the same block above the execution trace,
+read from the enforcement node's output or the publish result. It renders a green
+enforced notice, or a warning that names the advisory reason in plain words and
+the exact remediation: mark the `farna-control/verdict` status check as required
+on the merge target branch, and enable `enforce_admins` so repository owners
+cannot bypass it. `required_by_app_only` and `protection_unreadable` render as
+their own states (an App pin and an unreadable configuration), never as an
+unexplained advisory. The mapping is pinned for every reason value by
+`frontend/src/__tests__/ForgeEnforcement.spec.ts`.
+
 ## Failure behaviour
 
 - **A failing verdict publishes `failure`.** The gate always writes its verdict

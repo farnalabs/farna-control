@@ -1,9 +1,9 @@
-"""``farna-control upgrade preflight`` - report an upgrade before committing (FAR-3138).
+"""``farna-control upgrade preflight`` - report an upgrade before committing.
 
 This module owns only the ``preflight`` subcommand; the ``upgrade`` group itself
 lives in :mod:`farna.cli.main` (it also carries the native bundle upgrade). It is
 READ-ONLY by design: it reports what an upgrade will do (the database's schema
-revision and release, the supported skew window, upgrade stops, the migrations
+revision and release, the skew direction and release distance, upgrade stops, the migrations
 that would run, and the backup on disk) and never migrates, never writes, and
 never needs the application to be running.
 
@@ -14,9 +14,15 @@ disk::
     # from the new release, before it serves:
     farna-control upgrade preflight --db-url "$DATABASE_ADMIN_URL"
 
+The report informs; it does not block by default. A database beyond the
+supported rollover, and a jump that crosses a declared stop, are reported as
+unsupported but exit 0. Pass ``--strict`` for scripted gating: those cases then
+return a distinct non-zero code. The command only exits non-zero by default when
+it cannot answer (unreadable database) or the release/revision is unknown.
+
 Exit codes (see ``docs/upgrade-process.md``):
-0 supported, 2 usage/environment, 3 outside the window, 4 needs step-through,
-5 unknown.
+0 supported or warned, 2 usage/environment, 3 beyond supported (--strict),
+4 needs step-through (--strict), 5 unknown.
 
 IMPORT HYGIENE: module scope is click + stdlib only; the schema-release modules
 are imported lazily inside the command, so loading the command never pulls in
@@ -48,6 +54,13 @@ _BACKUP_DIR_ENV = "FARNA_CONTROL_BACKUP_DIR"
 @click.option("--data-dir", "data_dir", type=click.Path(file_okay=False, path_type=Path), default=None, help="Native data dir; its pre-upgrade snapshots live at its root.")
 @click.option("--fresh-hours", "fresh_hours", type=float, default=24.0, show_default=True, help="Advisory age threshold for a pre-upgrade backup; it never changes the verdict.")
 @click.option("--json", "as_json", is_flag=True, default=False, help="Emit a stable JSON object instead of text.")
+@click.option(
+    "--strict",
+    "strict",
+    is_flag=True,
+    default=False,
+    help="Return a non-zero exit for an unsupported rollover or a stop-crossing jump (for scripted gating). Without it those are warned and exit 0.",
+)
 @click.pass_context
 def preflight(
     ctx: click.Context,
@@ -58,6 +71,7 @@ def preflight(
     data_dir: Path | None,
     fresh_hours: float,
     as_json: bool,
+    strict: bool,
 ) -> None:
     """Report what an upgrade will do before the operator commits (read-only)."""
     from farna.schema_release.db_reader import database_url_from_env
@@ -96,6 +110,7 @@ def preflight(
         migrations=migrations,
         migrations_note=migrations_note,
         backup=backup,
+        strict=strict,
         unclassified=unclassified,
         classifier_note=classifier_note,
     )
@@ -258,11 +273,11 @@ def _as_dict(report: PreflightReport, revision_note: str) -> dict[str, object]:
         "current_revision": report.current_revision,
         "current_release": report.current_release,
         "current_release_source": report.current_release_source,
-        "window": {
-            "inside": report.window.inside,
-            "direction": report.window.direction,
-            "releases_apart": report.window.releases_apart,
-            "detail": report.window.detail,
+        "skew": {
+            "direction": report.skew.direction,
+            "releases_apart": report.skew.releases_apart,
+            "supported": report.skew.supported,
+            "detail": report.skew.detail,
         },
         "upgrade_stop": {
             "declared": bool(report.target_stops),
@@ -280,5 +295,7 @@ def _as_dict(report: PreflightReport, revision_note: str) -> dict[str, object]:
         "verdict": report.verdict,
         "verdict_detail": report.verdict_detail,
         "revision_note": revision_note,
+        "strict": report.strict,
+        "gating_advisory": report.is_warning and not report.strict,
         "exit_code": report.exit_code,
     }

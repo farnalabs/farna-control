@@ -1295,7 +1295,7 @@ jobs:
       - name: Configure git
         run: |
           git config user.name "modulo-release-bot"
-          git config user.email "bot@modulo.run"
+          git config user.email "bot@farna.dev"
 
       - name: Set up uv
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
@@ -2873,13 +2873,27 @@ jobs:
           marker_git push "$MARKER_REMOTE" --delete refs/heads/release-freeze
           echo "Swapped release-freeze for release-publication-hold while the promote PR merges."
           git fetch origin --tags
-          PREV_FILE="$(mktemp)"
           PREV=""
-          # --match 'v*' pins the changelog base to release tags only: a leaked
-          # ci-verify-* helper tag (FAR-2484) must never become PREV.
-          if git describe --tags --match 'v*' --exclude 'v*-rc*' --abbrev=0 "${RC_SHA}^" > "$PREV_FILE" 2>/dev/null; then
-            PREV="$(cat "$PREV_FILE")"
-          fi
+          # Resolve the changelog base by version order, not ancestry: the
+          # v0.4.8 / v0.4.9 GA tags sit on the release-metadata line and are
+          # NOT ancestors of main, so `git describe` skipped them and returned
+          # an older tag, re-including already-shipped entries in the generated
+          # section. Pick the highest published GA tag (vX.Y.Z) strictly below
+          # the version being released; -rc, bundle-v* and ci-verify-* helper
+          # tags (FAR-2484) can never match.
+          while IFS= read -r cand; do
+            if [[ "$cand" == v*-rc* ]]; then
+              continue
+            fi
+            candver="${cand#v}"
+            if [ "$candver" = "$VERSION" ]; then
+              continue
+            fi
+            if [ "$(printf '%s\n%s\n' "$candver" "$VERSION" | sort -V | tail -n1)" = "$VERSION" ]; then
+              PREV="$cand"
+              break
+            fi
+          done < <(git tag --list 'v[0-9]*' --sort=-v:refname)
           if [ -z "$PREV" ]; then
             PREV="$(git rev-list --max-parents=0 "$RC_SHA" | tail -n1)"
           fi
@@ -2983,10 +2997,16 @@ jobs:
              fi
              if [ "$RETRY_MERGED" != "true" ]; then
               git checkout -B "$BRANCH" "$RC_SHA"
+              # The duplication guard compares the generated section with the
+              # sections already published at the validated RC, so a wrong base
+              # that re-lists a shipped PR fails loudly here instead of
+              # publishing the duplicate.
+              RC_CHANGELOG="$(mktemp)"
+              git show "${RC_SHA}:CHANGELOG.md" > "$RC_CHANGELOG"
               EXPECTED_CHANGELOG="$(mktemp)"
               python3 scripts/generate_changelog.py \
                 --from "$PREV" --to "$RC_SHA" \
-                --version "$VERSION" --body-only > "$EXPECTED_CHANGELOG"
+                --version "$VERSION" --body-only --guard-against "$RC_CHANGELOG" > "$EXPECTED_CHANGELOG"
               RELEASE_NOTES="$(mktemp)"
               python3 scripts/generate_changelog.py \
                 --from "$PREV" --to "$RC_SHA" \
@@ -3067,10 +3087,15 @@ jobs:
             fi
             PR_CHANGELOG="$(mktemp)"
             git show "${PR_SHA}:CHANGELOG.md" > "$PR_CHANGELOG"
+            # Guard the expected section against the sections published at the
+            # validated RC: a reused PR that carries a duplicated section must
+            # be refused, not published.
+            RC_CHANGELOG="$(mktemp)"
+            git show "${RC_SHA}:CHANGELOG.md" > "$RC_CHANGELOG"
             EXPECTED_CHANGELOG="$(mktemp)"
             python3 scripts/generate_changelog.py \
               --from "$PREV" --to "$RC_SHA" \
-              --version "$VERSION" --body-only > "$EXPECTED_CHANGELOG"
+              --version "$VERSION" --body-only --guard-against "$RC_CHANGELOG" > "$EXPECTED_CHANGELOG"
             EXPECTED_SECTION="$(awk -v version="$VERSION" 'BEGIN { heading = "## [" version "] — " } index($0, heading) == 1 { found=1 } found && NR > 1 && index($0, "## [") == 1 && index($0, heading) != 1 { exit } found { print }' "$EXPECTED_CHANGELOG")"
             ACTUAL_SECTION="$(awk -v version="$VERSION" 'BEGIN { heading = "## [" version "] — " } index($0, heading) == 1 { found=1 } found && NR > 1 && index($0, "## [") == 1 && index($0, heading) != 1 { exit } found { print }' "$PR_CHANGELOG")"
             EXPECTED_SECTION="$(printf '%s\\n' "$EXPECTED_SECTION" | sed -E '1s/ — [0-9]{4}-[0-9]{2}-[0-9]{2}//')"
@@ -3755,13 +3780,26 @@ jobs:
             exit 1
           fi
 
-          PREV_FILE="$(mktemp)"
           PREV=""
-          # --match 'v*' pins the changelog base to release tags only: a leaked
-          # ci-verify-* helper tag (FAR-2484) must never become PREV.
-          if git describe --tags --match 'v*' --exclude 'v*-rc*' --abbrev=0 "${GA_TAG}^" > "$PREV_FILE" 2>/dev/null; then
-            PREV="$(cat "$PREV_FILE")"
-          fi
+          # Resolve the changelog base by version order, not ancestry: the GA
+          # tags v0.4.8 / v0.4.9 sit on the release-metadata line and are NOT
+          # ancestors of main, so `git describe` skipped them and the GA
+          # Release notes re-listed already-shipped entries. Pick the highest
+          # published GA tag (vX.Y.Z) strictly below the version being
+          # released; -rc, bundle-v* and ci-verify-* helper tags never match.
+          while IFS= read -r cand; do
+            if [[ "$cand" == v*-rc* ]]; then
+              continue
+            fi
+            candver="${cand#v}"
+            if [ "$candver" = "$VERSION" ]; then
+              continue
+            fi
+            if [ "$(printf '%s\n%s\n' "$candver" "$VERSION" | sort -V | tail -n1)" = "$VERSION" ]; then
+              PREV="$cand"
+              break
+            fi
+          done < <(git tag --list 'v[0-9]*' --sort=-v:refname)
           if [ -z "$PREV" ]; then
             PREV="$(git rev-list --max-parents=0 "$GA_TAG" | tail -n1)"
           fi
@@ -4164,6 +4202,13 @@ jobs:
               --repo farnalabs/farna-control \
               --signer-workflow farnalabs/farna-control/.github/workflows/release-unified.yml
           done
+          # FAR-3214/FAR-3216: a post-change release's verifier is attested with
+          # the rest of the set; a pre-change RC tag has none.
+          if [ -f "release-final-artefacts/verify_evidence_pack.py" ]; then
+            gh attestation verify "release-final-artefacts/verify_evidence_pack.py" \
+              --repo farnalabs/farna-control \
+              --signer-workflow farnalabs/farna-control/.github/workflows/release-unified.yml
+          fi
 
       # The .deb is re-packaged beside its own checksum for linux-deb.yml's
       # consumers; the final set stores only the package itself. Re-derive the
@@ -4238,6 +4283,11 @@ jobs:
             RELEASE_MANIFEST.json.sig; do
             test -s "release-final-artefacts/${artefact}"
           done
+          # FAR-3214/FAR-3216: present only on a release cut since the verifier
+          # landed, so completeness must not demand it from an older cache.
+          if [ -f "release-final-artefacts/verify_evidence_pack.py" ]; then
+            test -s "release-final-artefacts/verify_evidence_pack.py"
+          fi
           echo "proven_hit=true" >> "$GITHUB_OUTPUT"
 
   # ---------------------------------------------------------------------------
@@ -4339,6 +4389,7 @@ jobs:
     uses: ./.github/workflows/windows-artifacts.yml
     with:
       ref: ${{ needs.release.outputs.rc_tag }}
+      runner_image_ref: ${{ needs.release.outputs.runner_image_ref }}
 
   # ---------------------------------------------------------------------------
   # Build Windows installer (cut and recut)
@@ -4537,6 +4588,39 @@ jobs:
             --output-dir release-artefacts
           test -s "release-artefacts/farna-control-${VERSION}-compose.tar.gz"
           tar -tzf "release-artefacts/farna-control-${VERSION}-compose.tar.gz"
+      # FAR-3216: the standalone evidence verifier is a first-class release
+      # asset, so it joins SHA256SUMS and the signed manifest like every other
+      # artefact. It is staged from the checked-out RC tag - the same source
+      # every other release file comes from - so the published bytes are
+      # provably the tagged ones. `install -m 0755` FORCES mode 0755 (it does
+      # not preserve a downloaded mode), so the published copy is executable.
+      #
+      # FAR-3214 / pre-branch cache: the tag CAN carry the script while the
+      # SHIPPED tarball does not. A resume restores the bundle tarball from the
+      # immutable cache, so an RC cut after FAR-3214 but before the bundle
+      # started carrying the member yields a tarball without it. Declaring the
+      # asset then would make an older binary's upgrade expect the member and
+      # fail with "missing from the bundle", so the stage requires BOTH the tag
+      # script AND the member inside the shipped tarball.
+      - name: Stage the standalone evidence verifier
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          TARBALL="release-artefacts/farna-control-${VERSION}-linux-amd64.tar.gz"
+          if [ -f scripts/verify_evidence_pack.py ] && [ -f "$TARBALL" ]; then
+            MEMBERS="$(mktemp)"
+            tar -tzf "$TARBALL" > "$MEMBERS"
+            if grep -qE '(^|/)verify_evidence_pack\.py$' "$MEMBERS"; then
+              install -m 0755 scripts/verify_evidence_pack.py release-artefacts/verify_evidence_pack.py
+              test -s release-artefacts/verify_evidence_pack.py
+            else
+              echo "::warning::the shipped bundle does not carry the standalone evidence verifier (pre-change RC or restored cache); the release will not declare it"
+            fi
+            rm -f "$MEMBERS"
+          else
+            echo "::warning::this RC predates the standalone evidence verifier (FAR-3214); the release will not carry it"
+          fi
       # Windows is Beta scope (FAR-2338) and included only via the Beta-only
       # opt-in: the signed installer is included in SHA256SUMS and the manifest
       # `names`/`components` only when include_windows is explicitly true. The
@@ -4556,14 +4640,20 @@ jobs:
           export SOURCE_COMMIT
           [[ -n "$MANIFEST_SIGNING_KEY" ]] || { echo '::error::manifest signing key is required'; exit 1; }
           cd release-artefacts
+          # FAR-3214/FAR-3216: the standalone verifier is covered whenever the
+          # staged set carries it; a pre-change RC tag has none.
+          verifier_asset=()
+          if [ -f "verify_evidence_pack.py" ]; then
+            verifier_asset=("verify_evidence_pack.py")
+          fi
           if [ "$INCLUDE_WINDOWS" = "true" ]; then
             if [ ! -f "farna-control-${VERSION}-windows-amd64.exe" ]; then
               echo "::error::include_windows=true but windows-installer-${VERSION} artifact is missing"
               exit 1
             fi
-            sha256sum "farna-control-${VERSION}-linux-amd64.tar.gz" "FarnaControl-${VERSION}-macos-arm64.dmg" "FarnaControl-${VERSION}-macos-x86_64.dmg" "farna-control-${VERSION}-windows-amd64.exe" "farna-control-${VERSION}-compose.tar.gz" "farna-control_${VERSION}_amd64.deb" > SHA256SUMS
+            sha256sum "farna-control-${VERSION}-linux-amd64.tar.gz" "FarnaControl-${VERSION}-macos-arm64.dmg" "FarnaControl-${VERSION}-macos-x86_64.dmg" "farna-control-${VERSION}-windows-amd64.exe" "farna-control-${VERSION}-compose.tar.gz" "farna-control_${VERSION}_amd64.deb" "${verifier_asset[@]}" > SHA256SUMS
           else
-            sha256sum "farna-control-${VERSION}-linux-amd64.tar.gz" "FarnaControl-${VERSION}-macos-arm64.dmg" "FarnaControl-${VERSION}-macos-x86_64.dmg" "farna-control-${VERSION}-compose.tar.gz" "farna-control_${VERSION}_amd64.deb" > SHA256SUMS
+            sha256sum "farna-control-${VERSION}-linux-amd64.tar.gz" "FarnaControl-${VERSION}-macos-arm64.dmg" "FarnaControl-${VERSION}-macos-x86_64.dmg" "farna-control-${VERSION}-compose.tar.gz" "farna-control_${VERSION}_amd64.deb" "${verifier_asset[@]}" > SHA256SUMS
           fi
           cd ..
           uv run --no-project --no-sync --no-build python - <<'PY'
@@ -4584,6 +4674,11 @@ jobs:
           names.append(f"farna-control-{version}-compose.tar.gz")
           # FAR-2579: the validated apt package is a mandatory release artefact.
           names.append(f"farna-control_{version}_amd64.deb")
+          # FAR-3216: the standalone evidence verifier ships as a release asset,
+          # so the signed manifest covers it whenever the staged set carries it
+          # (a pre-change RC tag has none).
+          if (root / "verify_evidence_pack.py").is_file():
+            names.append("verify_evidence_pack.py")
           def digest(path: Path) -> str:
               # Stream the hash instead of reading each ~400 MB DMG into memory:
               # hashing every artefact one at a time keeps peak memory bounded to
@@ -4869,6 +4964,11 @@ jobs:
           if [ "$INCLUDE_WINDOWS" = "true" ]; then
             test -s "release-artefacts/farna-control-${VERSION}-windows-amd64.exe"
           fi
+          # FAR-3214/FAR-3216: the standalone verifier is present only on a
+          # release cut since it landed; a pre-change RC tag carries none.
+          if [ -f "release-artefacts/verify_evidence_pack.py" ]; then
+            test -s "release-artefacts/verify_evidence_pack.py"
+          fi
           (cd release-artefacts && sha256sum --check SHA256SUMS)
           if [ "$INCLUDE_WINDOWS" = "true" ]; then
              echo "Final signed manifest and SHA256SUMS cover Linux amd64, macOS arm64 and x86_64, Windows amd64 artifacts and the self-hosted compose bundle."
@@ -5033,9 +5133,26 @@ jobs:
 
           # Generate changelog and release notes
           NOTES_FILE="$(mktemp)"
-          # --match 'v*' pins the changelog base to release tags only: a leaked
-          # ci-verify-* helper tag (FAR-2484) must never become PREV.
-          PREV="$(git describe --tags --match 'v*' --abbrev=0 "${RC_TAG}^" 2>/dev/null || true)"
+          PREV=""
+          # Resolve the changelog base by version order, not ancestry: prior GA
+          # tags sit on the release-metadata line and are not always ancestors
+          # of the RC, so `git describe` can skip them and re-list shipped
+          # entries. Pick the highest published GA tag (vX.Y.Z) strictly below
+          # the version being released; -rc, bundle-v* and ci-verify-* helper
+          # tags never match.
+          while IFS= read -r cand; do
+            if [[ "$cand" == v*-rc* ]]; then
+              continue
+            fi
+            candver="${cand#v}"
+            if [ "$candver" = "$VERSION" ]; then
+              continue
+            fi
+            if [ "$(printf '%s\n%s\n' "$candver" "$VERSION" | sort -V | tail -n1)" = "$VERSION" ]; then
+              PREV="$cand"
+              break
+            fi
+          done < <(git tag --list 'v[0-9]*' --sort=-v:refname)
           if [ -z "$PREV" ]; then
             PREV="$(git rev-list --max-parents=0 "$RC_TAG" | tail -n1)"
           fi
@@ -5083,6 +5200,11 @@ jobs:
           # (canary workflow) which verifies the signed manifest against the tarball.
           if [ "$INCLUDE_WINDOWS" = "true" ]; then
             ASSETS+=("release-artefacts/farna-control-${VERSION}-windows-amd64.exe")
+          fi
+          # FAR-3214/FAR-3216: the standalone verifier rides with a post-change
+          # release only; a pre-change RC tag stages none, so it is not required.
+          if [ -f "release-artefacts/verify_evidence_pack.py" ]; then
+            ASSETS+=("release-artefacts/verify_evidence_pack.py")
           fi
           MANIFEST_ASSETS=(
             "release-artefacts/SHA256SUMS"
@@ -6674,6 +6796,14 @@ jobs:
             test -s "release-artefacts/${artefact}"
             cp -- "release-artefacts/${artefact}" "release-final-artefacts/${artefact}"
           done
+          # FAR-3214/FAR-3216: a release cut since the standalone verifier
+          # landed carries it, so the cache set must hold every artefact the
+          # signed manifest covers (a resume proves the cache against it). A
+          # pre-change RC tag carries none, so this is conditional.
+          if [ -f "release-artefacts/verify_evidence_pack.py" ]; then
+            test -s "release-artefacts/verify_evidence_pack.py"
+            cp -- "release-artefacts/verify_evidence_pack.py" "release-final-artefacts/verify_evidence_pack.py"
+          fi
 
       - name: Probe for an existing immutable artefact cache entry
         id: cache-probe

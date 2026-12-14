@@ -1531,7 +1531,8 @@
                   <textarea
                     v-if="paramDefByKey(pkey)?.type === 'string' && paramDefByKey(pkey)?.multiline"
                     :id="'pipelineeditorview-override-' + pkey"
-                    v-model="selectedNodeOverrides[pkey]"
+                    :value="textValue(selectedNodeOverrides[pkey])"
+                    @input="onTextInput(selectedNodeOverrides, pkey, $event)"
                     :readonly="graphReadOnly"
                     class="w-full rounded-lg border border-input bg-background px-2 py-1 text-xs"
                     rows="2"
@@ -1539,7 +1540,8 @@
                   <Input
                     v-else-if="paramDefByKey(pkey)?.type === 'string'"
                     :id="'pipelineeditorview-override-' + pkey"
-                    v-model="selectedNodeOverrides[pkey]"
+                    :model-value="textValue(selectedNodeOverrides[pkey])"
+                    @update:model-value="(value) => setOverride(pkey, value)"
                     type="text"
                     :readonly="graphReadOnly"
                     class="w-full rounded-lg border border-input bg-background px-2 py-1 text-xs"
@@ -1547,7 +1549,8 @@
                   <Input
                     v-else-if="paramDefByKey(pkey)?.type === 'number'"
                     :id="'pipelineeditorview-override-' + pkey"
-                    v-model.number="selectedNodeOverrides[pkey]"
+                    :model-value="textValue(selectedNodeOverrides[pkey])"
+                    @update:model-value="(value) => setOverride(pkey, value)"
                     type="number"
                     :disabled="graphReadOnly"
                     class="w-full rounded-lg border border-input bg-background px-2 py-1 text-xs"
@@ -2530,7 +2533,7 @@ import DispatchNode from '../components/pipeline/nodes/DispatchNode.vue'
 import ConnectorNode from '../components/pipeline/nodes/ConnectorNode.vue'
 import PipelineEdge from '../components/pipeline/edges/PipelineEdge.vue'
 import { NODE_REGISTRY, PIPELINE_CONNECTORS_KEY, PIPELINE_TEAM_NAMES_KEY } from '../components/pipeline/nodes/NodeRegistry'
-import { projectCanvasEdge, projectGraphNode } from '../types/pipeline-graph-projection'
+import type { CanvasFlowEdge, CanvasNodeProjection } from '../types/pipeline-graph-projection'
 import { shortId } from '../utils/format'
 import { AGENT_REQUIRED_MESSAGE, defaultEdgeForm } from './pipelineEditorConstants'
 import { doesNodeHaveCapabilityScope } from '../utils/pipeline-graph'
@@ -2566,6 +2569,14 @@ import CheckboxGroup from '../components/ui/CheckboxGroup.vue'
 import Input from '../components/ui/Input.vue'
 import { Pencil as PencilIcon, LoaderCircle as LoaderCircleIcon, Download as DownloadIcon, Play as PlayIcon, Plus as PlusIcon, Maximize2 as Maximize2Icon, X as XIcon } from '@lucide/vue'
 import PipelineGovernanceVisibility from '../components/pipeline/PipelineGovernanceVisibility.vue'
+import {
+  isPlainRecord, type AgentRecord, type CanvasEdgeClickEvent, type CanvasNodeClickEvent, type ConnectorRecord,
+  type EditableConnectorBinding, type EditorEdge, type EditorNode, type HitlReviewConfigWire, type ModelBackendRecord, type ParameterDefinition,
+  type ParameterSchemaRecord, type ParameterSetRecord, type PipelineRecord, type SchemaRecord, type SnapshotRecord,
+} from './pipelineEditorTypes'
+import { convertBackendEdge, convertBackendNode } from './pipelineEditorGraph'
+import { narrowValueMap, onTextInput, setValue, textValue, type ParameterValueMap } from './parameterValues'
+defineExpose({ convertBackendNode, convertBackendEdge })
 
 // `AppSelect` and the PrimeVue-shaped `Select` are the SAME component. It is
 // imported once, then aliased, rather than imported twice: the template keeps
@@ -2588,7 +2599,7 @@ const TOGGLE_REQUEST_TIMEOUT_MS = 30000
 const { t } = useI18n()
 const { track } = useProductAnalytics()
 
-function nodeTypeBadgeClass(nodeType: string): string {
+function nodeTypeBadgeClass(nodeType: string | undefined): string {
   if (nodeType === 'manual') return 'badge badge-status-warning'
   if (nodeType === 'router') return 'badge bg-node-router/10 text-node-router-text dark:bg-node-router-surface'
   if (nodeType === 'hitl') return 'badge bg-rose-500/10 text-rose-600 dark:bg-rose-900 dark:text-rose-300'
@@ -2597,7 +2608,7 @@ function nodeTypeBadgeClass(nodeType: string): string {
   return 'badge badge-status-primary'
 }
 
-function nodeTypeLabel(nodeType: string): string {
+function nodeTypeLabel(nodeType: string | undefined): string {
   if (nodeType === 'manual') return t('views.PipelineEditorView.manual')
   if (nodeType === 'sandbox_agent') return t('views.PipelineEditorView.sandbox_agent')
   if (nodeType === 'router') return t('views.PipelineEditorView.node_router_label')
@@ -2615,12 +2626,12 @@ const route = useRoute()
 const router = useRouter()
 const pipelineId = route.params.id as string
 
-const rawNodes = ref<any[]>([])
-const rawEdges = ref<any[]>([])
-const flowNodes = ref<any[]>([])
-const flowEdges = ref<any[]>([])
+const rawNodes = ref<EditorNode[]>([])
+const rawEdges = ref<EditorEdge[]>([])
+const flowNodes = ref<CanvasNodeProjection[]>([])
+const flowEdges = ref<CanvasFlowEdge[]>([])
 
-const selectedNodeData = ref<any>(null)
+const selectedNodeData = ref<EditorNode | null>(null)
 // FAR-1273: explicit one-PR-per-run guard flag for sandbox_agent nodes. The
 // raw node value may be absent on legacy graphs, so the getter normalises to a
 // boolean for the checkbox while the setter writes the field back onto the raw
@@ -2632,7 +2643,7 @@ const singlePrPerRun = computed<boolean>({
     if (selectedNodeData.value) selectedNodeData.value.single_pr_per_run = value
   },
 })
-const selectedEdgeData = ref<any>(null)
+const selectedEdgeData = ref<EditorEdge | null>(null)
 const canvasPaletteOpen = ref(false)
 const canvasPaletteQuery = ref('')
 const canvasPaletteIndex = ref(0)
@@ -2838,17 +2849,17 @@ watch(() => flowNodes.value.length, (len) => {
   }
 })
 
-const agents = ref<any[]>([])
+const agents = ref<AgentRecord[]>([])
 const agentCatalogLoaded = ref(false)
-const connectors = ref<any[]>([])
-const modelBackends = ref<any[]>([])
+const connectors = ref<ConnectorRecord[]>([])
+const modelBackends = ref<ModelBackendRecord[]>([])
 // FAR-2891: whether the model-backend list was actually READ (not merely
 // empty). The model-backend PREREQUISITE is only claimed from an observed
 // empty list, never from a request that failed — a false "no model backend"
 // would send an operator to fix something that is already configured.
 const modelBackendsLoaded = ref(false)
-const schemas = ref<any[]>([])
-const snapshots = ref<any[]>([])
+const schemas = ref<SchemaRecord[]>([])
+const snapshots = ref<SnapshotRecord[]>([])
 // FAR-1895: the newest SUBSTANTIVE version, resolved by a server-filtered
 // query (`exclude_created_kind=<NON_VERSION_CREATED_KINDS>` + `exclude_drafts`,
 // enough rows to survive the version-0 post-filter). Deliberately separate from
@@ -2861,7 +2872,7 @@ const snapshots = ref<any[]>([])
 // first page has no substantive version, the chip is hidden and the failure is
 // surfaced via `versionChipError` / retry. It never serves a STALE version (the
 // loader clears `currentVersionSnapshots` on every failure).
-const currentVersionSnapshots = ref<any[]>([])
+const currentVersionSnapshots = ref<SnapshotRecord[]>([])
 const versionChipError = ref<string | null>(null)
 // Monotonic token: loadCatalog re-runs on mount and after a rollback, so a
 // stale in-flight filtered response must never overwrite a newer one (same
@@ -2928,8 +2939,8 @@ const saveAsSelectedNodeIds = ref<string[]>([])
 
 /** The save-as node picker as CheckboxGroup options (FAR-2909). */
 const saveAsNodeOptions = computed(() =>
-  rawNodes.value.map((node: any) => ({
-    value: node.id as string,
+  rawNodes.value.map((node) => ({
+    value: node.id,
     label: node.label || t('views.PipelineEditorView.node_fallback_label', { id: shortId(node.id) }),
   })),
 )
@@ -2939,7 +2950,9 @@ const saving = ref(false)
 const savingEdge = ref(false)
 const edgeSaveError = ref<string | null>(null)
 
-const pipeline = ref<any>(null)
+// `undefined` is a real state: the typed client resolves a body-less response
+// with `data: undefined`, which every reader tests by truthiness.
+const pipeline = ref<PipelineRecord | null | undefined>(null)
 const showRenameDialog = ref(false)
 const renameName = ref('')
 const renameError = ref<string | null>(null)
@@ -3535,10 +3548,12 @@ const folderError = ref<string | null>(null)
 
 const folderPath = computed(() => {
   const path: { name: string; id: string }[] = []
-  let current: any = folders.value.find((f: any) => f.id === pipeline.value?.folder_id)
+  let current: FolderItem | undefined = folders.value.find((f) => f.id === pipeline.value?.folder_id)
   while (current) {
     path.unshift({ name: current.name, id: current.id })
-    current = current.parent_id ? folders.value.find((f: any) => f.id === current.parent_id) : null
+    // Bind the parent id before the next lookup: `current` is reassigned by it.
+    const parentId = current.parent_id
+    current = parentId ? folders.value.find((f) => f.id === parentId) : undefined
   }
   return path
 })
@@ -3574,59 +3589,61 @@ const selectedAgent = computed(() => agents.value.find(a => a.id === pickerAgent
 const showModelBackendPrerequisite = computed(() => modelBackendsLoaded.value && modelBackends.value.length === 0)
 
 const eligibleConnectors = computed(() => {
-  if (!selectedAgent.value) return []
-  const refs: Array<{ connector_type: string }> = selectedAgent.value.connector_type_refs || []
-  const allowedTypes = new Set(refs.map(r => r.connector_type))
+  const agent = selectedAgent.value
+  if (!agent) return []
+  const allowedTypes = new Set(agent.connector_type_refs.map((r) => r.connector_type))
   return connectors.value.filter(c => allowedTypes.has(c.connector_type_id))
 })
 
 const modelBackendName = computed(() => {
-  if (!selectedAgent.value) return ''
-  const mb = modelBackends.value.find(b => b.id === selectedAgent.value.model_backend_id)
+  const agent = selectedAgent.value
+  if (!agent) return ''
+  const mb = modelBackends.value.find(b => b.id === agent.model_backend_id)
   return mb ? `${mb.display_name} (${mb.provider})` : 'Unknown'
 })
 
-function agentSchemaName(agent: any, dir: 'input' | 'output') {
-  const s = schemas.value.find(s => s.id === agent[`${dir}_schema_id`])
+function agentSchemaName(agent: AgentRecord, dir: 'input' | 'output') {
+  const schemaId = dir === 'input' ? agent.input_schema_id : agent.output_schema_id
+  const s = schemas.value.find((candidate) => candidate.id === schemaId)
   return s ? s.name : `${dir}_schema_id`
 }
 
 const isWebhookTriggered = computed(() => pipeline.value?.trigger_type === 'webhook')
 
 function agentName(agentId: string): string | undefined {
-  return agents.value.find((a: any) => a.id === agentId)?.name
+  return agents.value.find((a) => a.id === agentId)?.name
 }
 
 function agentModelBackendId(agentId: string): string | undefined {
-  const agent = agents.value.find((a: any) => a.id === agentId)
-  return agent?.model_backend_id
+  const agent = agents.value.find((a) => a.id === agentId)
+  return agent?.model_backend_id ?? undefined
 }
 
 function agentModelBackendName(agentId: string): string | undefined {
-  const agent = agents.value.find((a: any) => a.id === agentId)
+  const agent = agents.value.find((a) => a.id === agentId)
   if (!agent?.model_backend_id) return undefined
-  const mb = modelBackends.value.find((b: any) => b.id === agent.model_backend_id)
+  const mb = modelBackends.value.find((b) => b.id === agent.model_backend_id)
   return mb?.display_name
 }
 
 function agentInputSchemaId(agentId: string): string | undefined {
-  const agent = agents.value.find((a: any) => a.id === agentId)
-  return agent?.input_schema_id
+  const agent = agents.value.find((a) => a.id === agentId)
+  return agent?.input_schema_id ?? undefined
 }
 
 function agentOutputSchemaId(agentId: string): string | undefined {
-  const agent = agents.value.find((a: any) => a.id === agentId)
-  return agent?.output_schema_id
+  const agent = agents.value.find((a) => a.id === agentId)
+  return agent?.output_schema_id ?? undefined
 }
 
 function schemaName(schemaId: string): string | undefined {
-  const s = schemas.value.find((s: any) => s.id === schemaId)
+  const s = schemas.value.find((candidate) => candidate.id === schemaId)
   return s?.name
 }
 
-function connectorName(binding: any): string {
+function connectorName(binding: { type: string; instance_id: string } | null | undefined): string {
   if (!binding) return '-'
-  const conn = connectors.value.find((c: any) => c.id === binding.instance_id)
+  const conn = connectors.value.find((c) => c.id === binding.instance_id)
   if (conn) return `${conn.name} (${binding.type})`
   return binding.instance_id ? `${binding.type} / ${shortId(binding.instance_id)}` : binding.type
 }
@@ -3643,22 +3660,10 @@ const connectorNodeDataText = ref('')
 const connectorNodeJsonError = ref<string | null>(null)
 
 /**
- * The connector binding as this editor mutates it, rather than the generated
- * wire type: a draft can exist before `dispatch_action` is chosen, and both
- * query payloads stay `unknown` because they are edited as unvalidated JSON
- * text until they parse. Typed so these helpers stop widening to `any | null`
- * (which is just `any`).
+ * The connector binding helpers below mutate `EditableConnectorBinding` (typed
+ * at the top of this script) rather than the generated wire type, so these
+ * helpers cannot widen to `any | null`.
  */
-interface EditableConnectorBinding {
-  type?: string
-  instance_id?: string
-  operation?: 'query' | 'write' | 'dispatch'
-  dispatch_action?: string
-  resource?: string
-  filters?: unknown
-  data?: unknown
-}
-
 function loadConnectorNodeFields(
   node: { connector_binding?: EditableConnectorBinding | null } | null,
 ): void {
@@ -3681,7 +3686,7 @@ function ensureConnectorNodeBinding(): EditableConnectorBinding | null {
 // native <select> elements).
 const connectorNodeInstanceOptions = computed(() => [
   { value: '', label: t('views.PipelineEditorView.connector_node_select_connector') },
-  ...connectors.value.map((c: any) => ({
+  ...connectors.value.map((c) => ({
     value: c.id,
     label: `${c.name} (${c.connector_type_id})`,
   })),
@@ -3697,7 +3702,7 @@ function onConnectorNodeInstanceChange(value: unknown): void {
   const id = String(value)
   const binding = ensureConnectorNodeBinding()
   if (!binding) return
-  const connector = connectors.value.find((c: any) => c.id === id)
+  const connector = connectors.value.find((c) => c.id === id)
   binding.instance_id = id
   binding.type = connector?.connector_type_id ?? ''
   connectorNodeJsonError.value = null
@@ -3731,7 +3736,7 @@ function onConnectorNodeJsonInput(field: 'filters' | 'data', event: Event): void
     connectorNodeJsonError.value = t('views.PipelineEditorView.connector_node_json_invalid', { field })
     return
   }
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+  if (!isPlainRecord(parsed)) {
     connectorNodeJsonError.value = t('views.PipelineEditorView.connector_node_json_must_be_object', { field })
     return
   }
@@ -3750,12 +3755,13 @@ const nodeCapabilityScope = reactive<{ allowed_connectors: string[]; allowed_too
 const capabilityToolInput = ref('')
 const capabilityContextInput = ref('')
 
-function nodeAgent(node: any): any {
-  return agents.value.find((a: any) => a.id === node?.agent_id)
+function nodeAgent(node: EditorNode | null): AgentRecord | undefined {
+  return agents.value.find((a) => a.id === node?.agent_id)
 }
 
-function agentConnectorTypes(agent: any): Set<string> {
-  const refs: Array<{ connector_type: string }> = agent?.connector_type_refs || []
+/** The connector TYPES an agent may bind, from its free-form `connector_type_refs`. */
+function agentConnectorTypes(agent: AgentRecord | undefined): Set<unknown> {
+  const refs = agent?.connector_type_refs ?? []
   return new Set(refs.map((r) => r.connector_type))
 }
 
@@ -3763,11 +3769,11 @@ const availableConnectorsForNode = computed(() => {
   const agent = nodeAgent(selectedNodeData.value)
   const types = agentConnectorTypes(agent)
   if (types.size === 0) return []
-  return connectors.value.filter((c: any) => types.has(c.connector_type_id))
+  return connectors.value.filter((c) => types.has(c.connector_type_id))
 })
 
 const outOfScopeConnectors = computed(() => {
-  const available = new Set(availableConnectorsForNode.value.map((c: any) => c.id))
+  const available = new Set(availableConnectorsForNode.value.map((c) => c.id))
   return nodeCapabilityScope.allowed_connectors.filter((v) => !available.has(v))
 })
 
@@ -3784,7 +3790,7 @@ function syncCapabilityScopeToNode() {
       }
     : null
   selectedNodeData.value.capability_scope = capability_scope
-  const fn = flowNodes.value.find((n: any) => n.id === selectedNodeData.value.id)
+  const fn = flowNodes.value.find((n) => n.id === selectedNodeData.value?.id)
   if (fn) {
     fn.data = { ...fn.data, hasCapabilityScope: hasAny }
   }
@@ -3815,16 +3821,11 @@ function resetCapabilityScope() {
 }
 
 function syncNodeToFlow() {
-  if (graphReadOnly.value) return
-  if (!selectedNodeData.value) return
-  const fn = flowNodes.value.find((n: any) => n.id === selectedNodeData.value.id)
+  const selected = selectedNodeData.value
+  if (graphReadOnly.value || !selected) return
+  const fn = flowNodes.value.find((n) => n.id === selected.id)
   if (fn) {
-    fn.data = {
-      ...fn.data,
-      label: selectedNodeData.value.label,
-      description: selectedNodeData.value.description || '',
-      hasCapabilityScope: doesNodeHaveCapabilityScope(selectedNodeData.value),
-    }
+    fn.data = { ...fn.data, label: selected.label ?? '', description: selected.description || '', hasCapabilityScope: doesNodeHaveCapabilityScope(selected) }
   }
 }
 
@@ -3856,20 +3857,27 @@ function bindAgentToSelectedNode(agentId: unknown): void {
  */
 function unboundAgentNodeLabels(): string[] {
   return rawNodes.value
-    .filter((n: any) => n.node_type === 'agent' && !n.agent_id)
-    .map((n: any) => n.label || n.id)
+    .filter((n) => n.node_type === 'agent' && !n.agent_id)
+    .map((n) => n.label || n.id)
 }
 
 // Parameter schema + set support
-const paramSchemas = ref<any[]>([])
-const paramSets = ref<any[]>([])
+const paramSchemas = ref<ParameterSchemaRecord[]>([])
+const paramSets = ref<ParameterSetRecord[]>([])
 const selectedNodeParamSetId = ref<string | undefined>(undefined)
-const selectedNodeOverrides = ref<Record<string, any>>({})
 
-function agentParamSchema(agentId: string): any {
-  const agent = agents.value.find((a: any) => a.id === agentId)
+/**
+ * Per-key node parameter overrides; `undefined` is the "no override" sentinel.
+ * The narrowing accessors live in the shared `parameterValues` module so the
+ * pipeline editor and the parameter-schema editor bind the same union type
+ * through one implementation.
+ */
+const selectedNodeOverrides = ref<ParameterValueMap>({})
+
+function agentParamSchema(agentId: string | null | undefined): ParameterSchemaRecord | undefined {
+  const agent = agents.value.find((a) => a.id === agentId)
   if (!agent?.parameter_schema_id) return undefined
-  return paramSchemas.value.find((ps: any) => ps.id === agent.parameter_schema_id)
+  return paramSchemas.value.find((ps) => ps.id === agent.parameter_schema_id)
 }
 
 function agentParamSchemaName(agentId: string): string | undefined {
@@ -3879,14 +3887,15 @@ function agentParamSchemaName(agentId: string): string | undefined {
 const availableParamSets = computed(() => {
   const schema = agentParamSchema(selectedNodeData.value?.agent_id)
   if (!schema) return []
-  return paramSets.value.filter((ps: any) => ps.parameter_schema_id === schema.id)
+  return paramSets.value.filter((ps) => ps.parameter_schema_id === schema.id)
 })
 
 const paramSetOverridesKeys = computed(() => Object.keys(selectedNodeOverrides.value))
 
-function paramDefByKey(key: string): any {
+function paramDefByKey(key: string): ParameterDefinition | undefined {
+  // `parameters` is free-form on the wire; the route stores `ParameterDef` models.
   const schema = agentParamSchema(selectedNodeData.value?.agent_id)
-  return schema?.parameters?.find((p: any) => p.name === key)
+  return (schema?.parameters ?? []).find((p) => p.name === key) as ParameterDefinition | undefined
 }
 
 function paramDefLabel(key: string): string {
@@ -3902,7 +3911,7 @@ function paramDefLabel(key: string): string {
 // node payload shape is unchanged.
 const paramSetOptions = computed(() => [
   { value: null, label: t('views.PipelineEditorView.no_set') },
-  ...availableParamSets.value.map((ps: any) => ({ value: ps.id, label: ps.name })),
+  ...availableParamSets.value.map((ps) => ({ value: ps.id, label: ps.name })),
 ])
 
 const BOOLEAN_OVERRIDE_OPTIONS = [
@@ -3913,12 +3922,12 @@ const BOOLEAN_OVERRIDE_OPTIONS = [
 
 function selectOverrideOptions(key: string) {
   const options = paramDefByKey(key)?.options || []
-  return [{ value: null, label: '' }, ...options.map((opt: string) => ({ value: opt, label: opt }))]
+  return [{ value: null, label: '' }, ...options.map((opt) => ({ value: opt, label: opt }))]
 }
 
 const modelBackendOverrideOptions = computed(() => [
   { value: null, label: '' },
-  ...modelBackends.value.map((mb: any) => ({
+  ...modelBackends.value.map((mb) => ({
     value: mb.id,
     label: mb.display_name || mb.name || shortId(mb.id),
   })),
@@ -3926,11 +3935,11 @@ const modelBackendOverrideOptions = computed(() => [
 
 const schemaOverrideOptions = computed(() => [
   { value: null, label: '' },
-  ...schemas.value.map((sch: any) => ({ value: sch.id, label: sch.name || shortId(sch.id) })),
+  ...schemas.value.map((sch) => ({ value: sch.id, label: sch.name || shortId(sch.id) })),
 ])
 
 function setOverride(key: string, value: unknown) {
-  selectedNodeOverrides.value[key] = value === null ? undefined : value
+  setValue(selectedNodeOverrides.value, key, value === null ? undefined : value)
 }
 
 function onParamSetChange(value?: unknown) {
@@ -3944,8 +3953,8 @@ function onParamSetChange(value?: unknown) {
     selectedNodeOverrides.value = {}
     return
   }
-  const set = paramSets.value.find((ps: any) => ps.id === selectedNodeParamSetId.value)
-  selectedNodeOverrides.value = { ...set?.values }
+  const set = paramSets.value.find((ps) => ps.id === selectedNodeParamSetId.value)
+  selectedNodeOverrides.value = narrowValueMap(set?.values)
   // Also update the backend node data
   if (selectedNodeData.value) {
     selectedNodeData.value.parameter_set_id = selectedNodeParamSetId.value
@@ -3982,8 +3991,9 @@ async function loadParamSets() {
       params: { path: { schema_id: schema.id } },
     })
     if (resp.data) {
-      const data = resp.data as any
-      paramSets.value = Array.isArray(data) ? data : (data.items ?? [])
+      // A bare list is the contract; an `{ items }` envelope is also tolerated.
+      const payload: { items?: ParameterSetRecord[] } = Array.isArray(resp.data) ? { items: resp.data } : resp.data
+      paramSets.value = payload.items ?? []
     }
   } catch (e) {
     console.warn('Failed to load param sets:', e)
@@ -3991,34 +4001,6 @@ async function loadParamSets() {
 }
 
 const canConvert = computed(() => pickerAgentId.value !== '__all__' && pickerConnectorId.value !== '__all__')
-
-// Backend node types map onto their canvas card through the shared projection
-// adapter (FAR-2475/FAR-2481) - the adapter delegates to the editor's node
-// registry, where dispatch (FAR-1141) and connector (FAR-2089) are first-class
-// card types that must never collapse into a generic agent node. Every canvas
-// node originates here - both loadGraph() and loadViewedSnapshot() map through
-// convertBackendNode.
-function convertBackendNode(n: any): any {
-  // The adapter consumes the typed wire contract; `n` is untyped at this
-  // boundary, so normalise the fields it reads strictly onto this view's
-  // long-standing fallbacks: a missing position defaults to the origin, and an
-  // empty-string label/description falls back exactly as it always has.
-  return projectGraphNode({
-    ...n,
-    position: n.position ?? { x: 0, y: 0 },
-    label: n.label || undefined,
-    description: n.description || undefined,
-  })
-}
-
-// Backend edges map onto their Vue Flow edge entirely through the shared
-// projection adapter (FAR-2482): projectCanvasEdge owns the variant stroke
-// table and the `data` wrapper the canvas edge (PipelineEdge) consumes. Every canvas
-// edge originates here - both loadGraph() and loadViewedSnapshot() map through
-// convertBackendEdge.
-function convertBackendEdge(e: any, i: number): any {
-  return projectCanvasEdge(e, i)
-}
 
 function cacheLayoutOwnership(ownership: LayoutOwnership | undefined): void {
   if (ownership) {
@@ -4075,7 +4057,10 @@ function handleLayoutOwnershipStorage(event: StorageEvent): void {
   layoutUserOwned.value = userOwnedLayoutPipelines.get(pipelineId) === true
 }
 
-function snapshotPositions(nodes: any[]): Record<string, PositionSnapshot> {
+/** Anything the editor snapshots or re-positions: a raw node or a canvas node. */
+interface PositionedItem { id: string; position?: { x: number; y: number } | null }
+
+function snapshotPositions<T extends PositionedItem>(nodes: T[]): Record<string, PositionSnapshot> {
   const snapshot: Record<string, PositionSnapshot> = {}
   for (const node of nodes) {
     if (node?.id && node.position) {
@@ -4085,10 +4070,7 @@ function snapshotPositions(nodes: any[]): Record<string, PositionSnapshot> {
   return snapshot
 }
 
-function restorePositions(
-  nodes: any[],
-  snapshot: Record<string, PositionSnapshot>,
-): any[] {
+function restorePositions<T extends PositionedItem>(nodes: T[], snapshot: Record<string, PositionSnapshot>): T[] {
   return nodes.map((node) => {
     const position = snapshot[node.id]
     return position ? { ...node, position: { ...position } } : node
@@ -4096,7 +4078,7 @@ function restorePositions(
 }
 
 /** True when the graph already carries a meaningful saved arrangement. */
-function hasPlacedPositions(nodes: any[]): boolean {
+function hasPlacedPositions(nodes: PositionedItem[]): boolean {
   return nodes.some((node) => {
     const x = Number(node?.position?.x)
     const y = Number(node?.position?.y)
@@ -4128,16 +4110,16 @@ function measuredNodeSize(id: string): { width?: number; height?: number } {
  * Layout input for every node: measured canvas size when known, otherwise the
  * node's own (usually absent) dimensions so graph-layout applies its defaults.
  */
-function layoutNodeInputs(nodes: any[]): GraphNodeInput[] {
+function layoutNodeInputs(nodes: EditorNode[]): GraphNodeInput[] {
   return nodes.map((node) => {
     const measured = measuredNodeSize(node.id)
     return {
       id: node.id,
       node_type: node.node_type,
-      label: node.label,
+      label: node.label ?? undefined,
       width: measured.width ?? node.width,
       height: measured.height ?? node.height,
-      position: node.position,
+      position: node.position ?? undefined,
     }
   })
 }
@@ -4151,7 +4133,7 @@ function computeGraphLayout(): Record<string, PositionSnapshot> {
   })
   const laidOut = layoutNodes(
     layoutNodeInputs(rawNodes.value),
-    rawEdges.value.map((edge: any) => ({
+    rawEdges.value.map((edge) => ({
       source: edge.source_node_id,
       target: edge.target_node_id,
       edge_type: edge.edge_type,
@@ -4164,13 +4146,13 @@ function computeGraphLayout(): Record<string, PositionSnapshot> {
 function rebindSelectedNode(): void {
   const selected = selectedNodeData.value
   if (!selected) return
-  const replacement = rawNodes.value.find((node: any) => node.id === selected.id)
+  const replacement = rawNodes.value.find((node) => node.id === selected.id)
   if (replacement) selectedNodeData.value = replacement
 }
 
 /** Position-only update: every non-position node field is preserved. */
 function applyGraphPositions(positions: Record<string, PositionSnapshot>): void {
-  const apply = (nodes: any[]): any[] =>
+  const apply = <T extends PositionedItem>(nodes: T[]): T[] =>
     nodes.map((node) => {
       const position = positions[node.id]
       return position ? { ...node, position: { ...position } } : node
@@ -4204,7 +4186,7 @@ function applyGeneratedLayoutIfUnplaced(): void {
   // Store the generated layout and mark all nodes as generated provenance
   lastGeneratedLayout.value = generatedPositions
   nodeProvenance.value = Object.fromEntries(
-    rawNodes.value.map((node: any) => [node.id, 'generated' as const]),
+    rawNodes.value.map((node) => [node.id, 'generated' as const]),
   )
   layoutUserOwned.value = false
   setDraftLayoutOwnership('generated')
@@ -4228,7 +4210,7 @@ function arrangeGraph(): void {
   // included (FAR-2815): without them the layout spaces ranks and rows for its
   // 200x100 defaults and a real, wider card overlaps its neighbour.
   const nodesInput = layoutNodeInputs(rawNodes.value)
-  const edgesInput = rawEdges.value.map((edge: any) => ({
+  const edgesInput = rawEdges.value.map((edge) => ({
     source: edge.source_node_id,
     target: edge.target_node_id,
     edge_type: edge.edge_type,
@@ -4276,8 +4258,8 @@ function undoArrangeGraph(): void {
 /** Copy Vue Flow's live drag positions into the graph payload. */
 function syncNodePositionsFromFlow(): void {
   if (graphReadOnly.value) return
-  const flowById = new Map(flowNodes.value.map((node: any) => [node.id, node]))
-  rawNodes.value = rawNodes.value.map((node: any) => {
+  const flowById = new Map(flowNodes.value.map((node) => [node.id, node]))
+  rawNodes.value = rawNodes.value.map((node) => {
     const flowNode = flowById.get(node.id)
     if (!flowNode?.position) return node
     return { ...node, position: { x: flowNode.position.x, y: flowNode.position.y } }
@@ -4312,7 +4294,7 @@ async function loadGraph(preserveDraftOwnership = false): Promise<boolean> {
       pageError.value = t('views.PipelineEditorView.failed_to_load_graph', { error: formatApiError(graphError) })
       return false
     }
-    const result = data as any
+    const result = data
     if (!result) {
       rawNodes.value = []
       rawEdges.value = []
@@ -4378,23 +4360,23 @@ async function loadCatalog() {
     const [agentsResult, c, mb, s, snaps, ps] = await Promise.all([
       withTimeout((signal) => api.GET('/api/v1/agents', { signal }).then((r) => {
         if (r.error) throw new Error('agents request failed')
-        return { loaded: true, items: (r.data as any)?.items ?? [] as any[] }
-      })).catch(() => ({ loaded: false, items: [] as any[] })),
-      withTimeout((signal) => api.GET('/api/v1/connectors', { signal }).then(r => (r.data as any)?.items ?? [])).catch(() => [] as any[]),
+        return { loaded: true, items: r.data?.items ?? [] }
+      })).catch(() => ({ loaded: false, items: [] })),
+      withTimeout((signal) => api.GET('/api/v1/connectors', { signal }).then(r => r.data?.items ?? [])).catch(() => []),
       withTimeout((signal) => api.GET('/api/v1/model-backends', { signal })
         .then((r) => {
           if (!r.error && r.response?.ok) {
             modelBackendsLoaded.value = true
           }
-          return (r.data as any)?.items ?? []
+          return r.data?.items ?? []
         })
-        .catch(() => [] as any[])),
-      withTimeout((signal) => api.GET('/api/v1/schemas', { signal }).then(r => (r.data as any)?.items ?? [])).catch(() => [] as any[]),
+        .catch(() => [])),
+      withTimeout((signal) => api.GET('/api/v1/schemas', { signal }).then(r => r.data?.items ?? [])).catch(() => []),
       withTimeout((signal) => api.GET('/api/v1/pipelines/{pipeline_id}/snapshots', {
         params: { path: { pipeline_id: pipelineId }, query: { page_size: SNAPSHOT_PAGE_SIZE } },
         signal,
-      }).then(r => (r.data as any)?.items ?? [])).catch(() => [] as any[]),
-      withTimeout((signal) => api.GET('/api/v1/parameter-schemas', { signal }).then(r => (r.data as any)?.items ?? [])).catch(() => [] as any[]),
+      }).then(r => r.data?.items ?? [])).catch(() => []),
+      withTimeout((signal) => api.GET('/api/v1/parameter-schemas', { signal }).then(r => r.data?.items ?? [])).catch(() => []),
     ])
     agents.value = agentsResult.items
     // FAR-2901: gate the "no agents yet - create one" empty-state on the
@@ -4405,7 +4387,7 @@ async function loadCatalog() {
     connectors.value = c
     modelBackends.value = mb
     schemas.value = s
-    snapshots.value = (snaps as any[]).filter((sn: any) => sn.snapshot_version > 0)
+    snapshots.value = snaps.filter((sn) => sn.snapshot_version > 0)
     paramSchemas.value = ps
   } catch (e) {
     console.warn('Failed to load pipeline data', e)
@@ -4460,7 +4442,7 @@ async function loadCurrentVersionSnapshot() {
       versionChipError.value = formatApiError(error)
       return
     }
-    currentVersionSnapshots.value = ((data as any)?.items ?? []).filter((sn: any) => sn.snapshot_version > 0)
+    currentVersionSnapshots.value = (data?.items ?? []).filter((sn) => sn.snapshot_version > 0)
   } catch (e: unknown) {
     if (token !== versionChipToken) return
     console.warn('Failed to resolve the pipeline version chip', e)
@@ -4469,7 +4451,7 @@ async function loadCurrentVersionSnapshot() {
   }
 }
 
-function onNodeClick(event: any) {
+function onNodeClick(event: CanvasNodeClickEvent) {
   selectedEdgeData.value = null
   connectionAnnouncement.value = ''
   const node = event.node
@@ -4480,7 +4462,7 @@ function onNodeClick(event: any) {
   }
   // FAR-1812: the inspector reads the graph the canvas is SHOWING — the
   // frozen snapshot while viewing, the live graph otherwise.
-  const backendNode = inspectSourceNodes.value.find((n: any) => n.id === node.id)
+  const backendNode = inspectSourceNodes.value.find((n) => n.id === node.id)
   selectedNodeData.value = backendNode || null
   loadConnectorNodeFields(backendNode || null)
   // Populate capability scope (narrow-not-widen)
@@ -4491,7 +4473,7 @@ function onNodeClick(event: any) {
   // Populate parameter set + overrides
   if (backendNode?.parameter_set_id) {
     selectedNodeParamSetId.value = backendNode.parameter_set_id
-    selectedNodeOverrides.value = { ...backendNode.parameter_overrides }
+    selectedNodeOverrides.value = narrowValueMap(backendNode.parameter_overrides)
     void loadParamSets()
   } else {
     selectedNodeParamSetId.value = undefined
@@ -4499,16 +4481,16 @@ function onNodeClick(event: any) {
   }
 }
 
-function onEdgeClick(event: any) {
+function onEdgeClick(event: CanvasEdgeClickEvent) {
   selectedNodeData.value = null
   const edge = event.edge
   if (!edge) return
-  const backendEdge = inspectSourceEdges.value.find((e: any) => e.id === edge.id)
+  const backendEdge = inspectSourceEdges.value.find((e) => e.id === edge.id)
   if (backendEdge) {
     selectedEdgeData.value = backendEdge
     populateEdgeForm(backendEdge)
     const labelFor = (id: string): string =>
-      inspectSourceNodes.value.find((node: any) => node.id === id)?.label || id
+      inspectSourceNodes.value.find((node) => node.id === id)?.label || id
     connectionAnnouncement.value = t('views.PipelineEditorView.connection_selected', {
       source: labelFor(backendEdge.source_node_id),
       target: labelFor(backendEdge.target_node_id),
@@ -4517,7 +4499,7 @@ function onEdgeClick(event: any) {
   }
 }
 
-function populateEdgeForm(edge: any) {
+function populateEdgeForm(edge: EditorEdge) {
   // Reset to defaults FIRST, then apply the edge's own values. Resetting in
   // the gate-less branch instead would wipe edge_type / condition_expression /
   // max_iterations / routing_label with defaults: a loop/llm edge without a
@@ -4559,9 +4541,9 @@ function populateEdgeForm(edge: any) {
   }
 }
 
-function buildHitlReviewConfig(): any {
+function buildHitlReviewConfig(): HitlReviewConfigWire | null {
   if (!edgeForm.hitl_enabled) return null
-  const config: any = {
+  const config: HitlReviewConfigWire = {
     label: edgeForm.label || t('views.PipelineEditorView.review_gate'),
     description: edgeForm.description || '',
     reject_target: selectedEdgeData.value?.hitl_review_config?.reject_target || null,
@@ -4602,8 +4584,9 @@ async function saveEdgeConfig() {
   savingEdge.value = true
   edgeSaveError.value = null
 
-  const updatedEdges = rawEdges.value.map((e: any) => {
-    if (e.id === selectedEdgeData.value.id) {
+  const selectedEdgeId = selectedEdgeData.value.id
+  const updatedEdges = rawEdges.value.map((e) => {
+    if (e.id === selectedEdgeId) {
       return {
         ...buildEdgePayload(e),
         edge_type: edgeForm.edge_type,
@@ -4631,7 +4614,7 @@ async function saveEdgeConfig() {
       signal,
     }))
     await loadGraph()
-    const updatedEdge = rawEdges.value.find((e: any) => e.id === selectedEdgeData.value.id)
+    const updatedEdge = rawEdges.value.find((e) => e.id === selectedEdgeId)
     if (updatedEdge) {
       selectedEdgeData.value = updatedEdge
       populateEdgeForm(updatedEdge)
@@ -4707,12 +4690,12 @@ function focusGraphNode(id: string): void {
 /** Nearest node in the pressed direction, by flow position (geometry only). */
 function nodeIdInDirection(fromId: string, key: string): string | null {
   const nodes = displayNodes.value
-  const from = nodes.find((node: any) => node.id === fromId)
+  const from = nodes.find((node) => node.id === fromId)
   if (!from?.position) return null
   const dx = arrowAxisDelta(key, 'ArrowRight', 'ArrowLeft')
   const dy = arrowAxisDelta(key, 'ArrowDown', 'ArrowUp')
   let best: { id: string; distance: number } | null = null
-  for (const node of nodes as any[]) {
+  for (const node of nodes) {
     if (node.id === fromId || !node.position) continue
     const nx = node.position.x - from.position.x
     const ny = node.position.y - from.position.y
@@ -4751,7 +4734,7 @@ function onConnect(connection: Connection): void {
 function connectNodes(sourceId: string, targetId: string): void {
   if (graphReadOnly.value || sourceId === targetId) return
   const duplicate = rawEdges.value.some(
-    (edge: any) => edge.source_node_id === sourceId && edge.target_node_id === targetId,
+    (edge) => edge.source_node_id === sourceId && edge.target_node_id === targetId,
   )
   if (duplicate) {
     announceCanvas(t('views.PipelineEditorView.canvas_connect_duplicate'))
@@ -4774,7 +4757,7 @@ function connectNodes(sourceId: string, targetId: string): void {
   // The canvas edge is projected from the backend edge so it carries the same
   // id and data; one created by Vue Flow's `addEdges` has neither, and its
   // properties panel then never opens (FAR-2855).
-  flowEdges.value = flowEdges.value.some((flowEdge: any) => flowEdge.source === sourceId && flowEdge.target === targetId)
+  flowEdges.value = flowEdges.value.some((flowEdge) => flowEdge.source === sourceId && flowEdge.target === targetId)
     ? flowEdges.value
     : [...flowEdges.value, convertBackendEdge(edge, flowEdges.value.length)]
   announceCanvas(t('views.PipelineEditorView.canvas_connect_done'))
@@ -4788,7 +4771,7 @@ function nudgeFocusedNode(key: string): void {
   const dx = arrowAxisDelta(key, 'ArrowRight', 'ArrowLeft')
   const dy = arrowAxisDelta(key, 'ArrowDown', 'ArrowUp')
   let movedAny = false
-  const nudge = (nodes: any[]): any[] =>
+  const nudge = <T extends PositionedItem>(nodes: T[]): T[] =>
     nodes.map((node) => {
       if (node.id !== id || !node.position) return node
       movedAny = true
@@ -4946,7 +4929,7 @@ function activateFocusedCanvasEdge(event: KeyboardEvent): boolean {
   // carries `.dataset` just like HTMLElement does).
   const edgeId = target?.closest<SVGElement>('.vue-flow__edge')?.dataset.id
   if (!edgeId) return false
-  if (!inspectSourceEdges.value.some((edge: any) => edge.id === edgeId)) return false
+  if (!inspectSourceEdges.value.some((edge) => edge.id === edgeId)) return false
   event.preventDefault()
   onEdgeClick({ edge: { id: edgeId } })
   return true
@@ -5242,14 +5225,12 @@ function openTemplateLibrary() {
 function addNode(nodeType: 'agent' | 'router' | 'hitl' | 'connector' = newNodeType.value) {
   if (graphReadOnly.value) return
   const id = randomUuid()
-  const newNode = {
-    id,
-    type: nodeType,
-    position: { x: 250, y: 100 },
-    data: { label: t('views.PipelineEditorView.new_node_label'), description: '', node_type: nodeType },
+  const newNode: CanvasNodeProjection = {
+    id, type: nodeType, position: { x: 250, y: 100 },
+    data: { label: t('views.PipelineEditorView.new_node_label'), description: '', node_type: nodeType, hitl_config: null, policy_gate: null, parameter_set_id: null, parameter_overrides: null, hasCapabilityScope: false, connector_binding: null, router_config: null },
   }
   flowNodes.value = [...flowNodes.value, newNode]
-  const rawNode: any = {
+  const rawNode: EditorNode = {
     id,
     node_type: nodeType,
     label: t('views.PipelineEditorView.new_node_label'),
@@ -5283,7 +5264,7 @@ function openSaveAsComposite() {
   showSaveAsDropdown.value = false
   saveAsName.value = ''
   saveAsDescription.value = ''
-  saveAsSelectedNodeIds.value = rawNodes.value.map((n: any) => n.id)
+  saveAsSelectedNodeIds.value = rawNodes.value.map((n) => n.id)
   saveAsError.value = null
   showSaveAsComposite.value = true
 }
@@ -5337,13 +5318,14 @@ async function convertToAgent() {
           operation: 'query' as const,
           dispatch_action: 'trigger_run' as const,
         },
-        model_backend_id: selectedAgent.value?.model_backend_id,
+        // The contract requires a model backend; an agent without one cannot convert.
+        model_backend_id: selectedAgent.value?.model_backend_id ?? '',
       },
       signal,
     }))
     showAgentPicker.value = false
     await loadGraph()
-    selectedNodeData.value = rawNodes.value.find((n: any) => n.id === nodeId) || null
+    selectedNodeData.value = rawNodes.value.find((n) => n.id === nodeId) || null
   } catch (e: unknown) {
     convertError.value = formatApiError(e)
   }
@@ -5365,7 +5347,7 @@ async function revertToManual() {
     }))
     showRevertDialog.value = false
     await loadGraph()
-    selectedNodeData.value = rawNodes.value.find((n: any) => n.id === nodeId) || null
+    selectedNodeData.value = rawNodes.value.find((n) => n.id === nodeId) || null
   } catch (e: unknown) {
     revertError.value = formatApiError(e)
   } finally {
@@ -5389,10 +5371,10 @@ async function loadPipeline() {
       pipelineLoadError.value = t('views.PipelineEditorView.failed_to_load_pipeline', { error: formatApiError(pipelineError) })
       return
     }
-    pipeline.value = data as any
-    maxDurationInput.value = (data as any)?.max_duration_seconds ?? undefined
+    pipeline.value = data
+    maxDurationInput.value = data?.max_duration_seconds ?? undefined
     circuitBreakerInput.value = data?.circuit_breaker_threshold ?? ''
-    maxAutonomyInput.value = (data as any)?.max_autonomy_level ?? null
+    maxAutonomyInput.value = data?.max_autonomy_level ?? null
     syncHitlReviewWindowFromPipeline()
     syncQueueTimeoutFromPipeline()
     syncEnvironmentProfileFromPipeline()
@@ -5420,7 +5402,7 @@ async function handleRename() {
       body: { name: renameName.value.trim() },
       signal,
     }))
-    pipeline.value = data as any
+    pipeline.value = data
     showRenameDialog.value = false
   } catch (e: unknown) {
     renameError.value = formatApiError(e)
@@ -5892,7 +5874,7 @@ function commandRowText(command: unknown): string {
   return JSON.stringify(command)
 }
 
-function nodeCommandFields(n: any): {
+function nodeCommandFields(n: EditorNode): {
   agent_commands?: string[] | null
   commands_concatenation_string?: string | null
 } {
@@ -5901,7 +5883,7 @@ function nodeCommandFields(n: any): {
   }
   const rows = (Array.isArray(n.agent_commands) ? n.agent_commands : [])
     .map(commandRowText)
-    .filter((c: string) => c.trim() !== '')
+    .filter((c) => c.trim() !== '')
   if (rows.length === 0) {
     return { agent_commands: null, commands_concatenation_string: null }
   }
@@ -5939,9 +5921,9 @@ const VIEW_ONLY_NODE_KEYS = new Set([
 // save — then layering the command normalisation on top. Position flows
 // through the spread exactly as the previous hand-maintained map sent it
 // (n.position, the graph's {x, y} — VueFlow drag state is not synced).
-// Return is `any` because the payload is dynamically spread from the (any)
-// raw node data; the generated client's node body type cannot express that.
-function buildNodePayload(n: any): any {
+// The payload is a plain record: it is spread from the raw node and validated
+// against the canonical graph, not against the generated client's body type.
+function buildNodePayload(n: EditorNode): Record<string, unknown> {
   const payload: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(n)) {
     if (!VIEW_ONLY_NODE_KEYS.has(key)) payload[key] = value
@@ -5951,13 +5933,13 @@ function buildNodePayload(n: any): any {
   return payload
 }
 
-function buildEdgePayload(e: any): any {
+function buildEdgePayload(e: EditorEdge): Record<string, unknown> {
   // Start from the backend edge object so fields added to the graph contract
   // (including masked HITL config) survive an editor round-trip. Only VueFlow
   // coordinates/aliases are normalised here; routing metadata must not be
   // reconstructed from edge_type because imported snapshots can carry it on
   // any edge kind.
-  const payload = { ...e }
+  const payload: Record<string, unknown> = { ...e }
   delete payload.source
   delete payload.target
   delete payload.type
@@ -6173,10 +6155,10 @@ const viewSnapshotId = ref<string | null>(null)
 
 // The frozen graph the historic view renders. NEVER assigned to rawNodes/
 // rawEdges/flowNodes/flowEdges — see the block comment above.
-const viewRawNodes = ref<any[]>([])
-const viewRawEdges = ref<any[]>([])
-const viewFlowNodes = ref<any[]>([])
-const viewFlowEdges = ref<any[]>([])
+const viewRawNodes = ref<EditorNode[]>([])
+const viewRawEdges = ref<EditorEdge[]>([])
+const viewFlowNodes = ref<CanvasNodeProjection[]>([])
+const viewFlowEdges = ref<CanvasFlowEdge[]>([])
 
 const HISTORIC_SECRET_FIELDS = [
   'env_vars',
@@ -6185,51 +6167,39 @@ const HISTORIC_SECRET_FIELDS = [
   'parameter_overrides',
 ] as const
 
-function stripHistoricNodeSecrets(node: any): any {
-  if (!node || typeof node !== 'object') return node
-  const stripped = { ...node }
-  for (const field of HISTORIC_SECRET_FIELDS) delete stripped[field]
-  if (stripped.data && typeof stripped.data === 'object') {
-    stripped.data = { ...stripped.data }
-    for (const field of HISTORIC_SECRET_FIELDS) delete stripped.data[field]
-  }
-  return stripped
-}
-
-function stripHistoricEdgeSecrets(edge: any): any {
-  if (!edge || typeof edge !== 'object') return edge
-  const stripped = { ...edge }
-  for (const field of HISTORIC_SECRET_FIELDS) delete stripped[field]
-  if (stripped.data && typeof stripped.data === 'object') {
-    stripped.data = { ...stripped.data }
-    for (const field of HISTORIC_SECRET_FIELDS) delete stripped.data[field]
-  }
+/** Strip the credential-bearing fields from a frozen node/edge and its `data` wrapper. */
+function stripHistoricSecrets<T extends object>(value: T): T {
+  if (!value || typeof value !== 'object') return value
+  const stripped = { ...value }
+  const record = stripped as Record<string, unknown>
+  for (const field of HISTORIC_SECRET_FIELDS) delete record[field]
+  if (isPlainRecord(record.data)) record.data = Object.fromEntries(Object.entries(record.data).filter(([key]) => !(HISTORIC_SECRET_FIELDS as readonly string[]).includes(key)))
   return stripped
 }
 
 /** VueFlow's v-model: the frozen snapshot graph while viewing, live otherwise. */
-const displayNodes = computed<any[]>({
-  get: () => (isViewing.value ? viewFlowNodes.value.map(stripHistoricNodeSecrets) : flowNodes.value),
-  set: (value: any[]) => {
-    if (isViewing.value) viewFlowNodes.value = value.map(stripHistoricNodeSecrets)
+const displayNodes = computed<CanvasNodeProjection[]>({
+  get: () => (isViewing.value ? viewFlowNodes.value.map((n) => stripHistoricSecrets(n)) : flowNodes.value),
+  set: (value) => {
+    if (isViewing.value) viewFlowNodes.value = value.map((n) => stripHistoricSecrets(n))
     else flowNodes.value = value
   },
 })
 
-const displayEdges = computed<any[]>({
-  get: () => (isViewing.value ? viewFlowEdges.value.map(stripHistoricEdgeSecrets) : flowEdges.value),
-  set: (value: any[]) => {
-    if (isViewing.value) viewFlowEdges.value = value.map(stripHistoricEdgeSecrets)
+const displayEdges = computed<CanvasFlowEdge[]>({
+  get: () => (isViewing.value ? viewFlowEdges.value.map((e) => stripHistoricSecrets(e)) : flowEdges.value),
+  set: (value) => {
+    if (isViewing.value) viewFlowEdges.value = value.map((e) => stripHistoricSecrets(e))
     else flowEdges.value = value
   },
 })
 
 /** What the inspector reads: the graph the canvas is showing. */
-const inspectSourceNodes = computed(() =>
-  isViewing.value ? viewRawNodes.value.map(stripHistoricNodeSecrets) : rawNodes.value,
+const inspectSourceNodes = computed<EditorNode[]>(() =>
+  isViewing.value ? viewRawNodes.value.map((n) => stripHistoricSecrets(n)) : rawNodes.value,
 )
-const inspectSourceEdges = computed(() =>
-  isViewing.value ? viewRawEdges.value.map(stripHistoricEdgeSecrets) : rawEdges.value,
+const inspectSourceEdges = computed<EditorEdge[]>(() =>
+  isViewing.value ? viewRawEdges.value.map((e) => stripHistoricSecrets(e)) : rawEdges.value,
 )
 
 const isViewing = computed(
@@ -6314,18 +6284,15 @@ const viewedVersionAuthor = computed(() => {
   return createdBy ? shortId(createdBy) : t('views.PipelineEditorView.historic_unknown_author')
 })
 
-/**
- * Parse a snapshot's frozen graph payload. A response WITHOUT a graph object
- * means we were not given this version's graph — render the graceful miss
- * rather than an empty canvas that would claim the version had no nodes.
- */
-function readHistoricGraph(value: unknown): { nodes: unknown[]; edges: unknown[] } | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  const record = value as Record<string, unknown>
-  return {
-    nodes: Array.isArray(record.nodes) ? record.nodes : [],
-    edges: Array.isArray(record.edges) ? record.edges : [],
-  }
+/** The recorded graph entries as the editor's node/edge shapes (the recorder
+ *  writes the same contract `GET /graph` returns); a non-array carries none. */
+function historicItems<T>(value: unknown): T[] { return Array.isArray(value) ? (value as T[]) : [] }
+
+/** Parse a snapshot's frozen graph payload; a response without a graph object
+ *  means this version's graph was not supplied, so render the graceful miss. */
+function readHistoricGraph(value: unknown): { nodes: EditorNode[]; edges: EditorEdge[] } | null {
+  if (!isPlainRecord(value)) return null
+  return { nodes: historicItems<EditorNode>(value.nodes), edges: historicItems<EditorEdge>(value.edges) }
 }
 
 async function loadViewedSnapshot(id: string): Promise<void> {

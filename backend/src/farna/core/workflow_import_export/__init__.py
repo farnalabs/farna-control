@@ -35,6 +35,7 @@ from farna.core.graph_validator import (
 )
 from farna.core.graph_validator._types import ValidationResult
 from farna.core.pipeline_engine.git_content import GitContentRefError, validate_agent_git_content_values
+from farna.core.pipeline_engine.graph_node_fields import _GRAPH_NODE_FIELDS
 from farna.core.runner_bindings import BindingValidationError, validate_binding_pair
 from farna.core.secret_patterns import is_sensitive_env_key, is_sensitive_key, mask_secret_values_in_text
 from farna.core.team_visibility import extract_connector_bindings
@@ -1666,7 +1667,7 @@ async def _materialize_pipeline_and_edges(
     # pre-existing Agent is evaluated against that live row — which is exactly
     # what the run snapshot materialises. The helper is the SHARED
     # ``validate_sandbox_command_overlay`` (never a copy of the rule); this is
-    # deliberately not the full ``validate_definition`` (FAR-688).
+    # deliberately not the full ``validate_definition``.
     #
     # Behaviour when the source Agent rows changed since export: REFUSE with
     # the shared clear message rather than reconcile. Rewriting a shared,
@@ -1676,7 +1677,7 @@ async def _materialize_pipeline_and_edges(
     # State. A legitimate, internally consistent bundle (script node with
     # script_command bound to an Agent without commands, or matching commands)
     # passes unaffected.
-    sandbox_overlay = await validate_sandbox_command_overlay({"nodes": graph_nodes}, ctx.session)
+    sandbox_overlay = await validate_sandbox_command_overlay({"nodes": graph_nodes}, ctx.session, name_bound_agent=True)
     if not sandbox_overlay.is_valid:
         first_error = next(issue for issue in sandbox_overlay.issues if issue.severity == "error")
         raise ValueError(first_error.message)
@@ -1782,12 +1783,55 @@ def _resolve_bundle_sections(
 
 
 def _normalize_graph_nodes(pipeline_info: dict[str, Any], warnings: list[str]) -> list[dict[str, Any]]:
-    """Return the graph nodes list, warning and defaulting to empty on non-list input."""
+    """Return the graph nodes list, warning and defaulting to empty on non-list input.
+
+    The import path bypasses ``PipelineGraphNode`` (the REST/MCP write model),
+    so unlike those writers it would otherwise persist any node key the bundle
+    carries verbatim. Unknown node fields are therefore stripped here: every
+    key is dropped unless it is in the canonical runtime node field set or is an
+    underscore-prefixed engine-internal key -- the same contract the runtime
+    compiler enforces via ``graph_cache._reject_unknown_graph_fields``. This is
+    what makes a retired field such as ``node_category_id`` unable to reach
+    storage through ANY write path, rather than only being rejected later at
+    compile time. Each dropped field is disclosed in ``warnings`` so the import
+    stays tolerant (the node is kept) but the loss is never silent.
+    """
     raw_graph_nodes = pipeline_info.get("graph_nodes_json")
-    if isinstance(raw_graph_nodes, list):
-        return raw_graph_nodes
-    warnings.append("Pipeline 'graph_nodes_json' is not a list; nodes will be empty.")
-    return []
+    if not isinstance(raw_graph_nodes, list):
+        warnings.append("Pipeline 'graph_nodes_json' is not a list; nodes will be empty.")
+        return []
+    return _strip_unknown_node_fields(raw_graph_nodes, warnings)
+
+
+def _strip_unknown_node_fields(nodes: list[Any], warnings: list[str]) -> list[dict[str, Any]]:
+    """Drop node fields outside the canonical runtime node field set.
+
+    Mirrors :func:`farna.core.pipeline_engine.graph_cache._reject_unknown_graph_fields`:
+    underscore-prefixed keys are the engine's internal namespace
+    (``_resolved_model``, ``_composite_parent_id``, ...) and are preserved;
+    every other key must be in ``_GRAPH_NODE_FIELDS``. The caller's nodes are
+    never mutated: a node carrying an unknown field is shallow-copied without
+    it, and every other node (and any non-dict entry, left for downstream
+    validation) passes through untouched. Every dropped ``node <id>: <field>``
+    is reported in one warning so a bundle that carried retired or typo'd
+    fields fails visibly in the import warnings rather than at run time.
+    """
+    cleaned: list[Any] = []
+    dropped: list[str] = []
+    for node in nodes:
+        if not isinstance(node, dict):
+            cleaned.append(node)
+            continue
+        unknown = {key for key in node if not key.startswith("_") and key not in _GRAPH_NODE_FIELDS}
+        if not unknown:
+            cleaned.append(node)
+            continue
+        cleaned.append({key: value for key, value in node.items() if key not in unknown})
+        node_id = str(node.get("id") or "?")
+        dropped.extend(f"node {node_id}: {name}" for name in sorted(unknown))
+    if dropped:
+        warnings.append("Imported graph node fields outside the supported node contract were stripped (the node is kept): " + ", ".join(dropped))
+    return cleaned
 
 
 # Cap the paths listed in the credential-redaction warning so a graph with

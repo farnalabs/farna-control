@@ -35,6 +35,7 @@ from farna.db.models.account import ACCOUNT_KINDS, KIND_HUMAN, KIND_SERVICE
 
 __all__ = [
     "KIND_HUMAN",
+    "KIND_MACHINE",
     "KIND_SERVICE",
     "SERVICE_ROLE_CEILING",
     "account_kind",
@@ -47,6 +48,15 @@ __all__ = [
 #: Service principals hold team roles with a ceiling of ``operator`` (ADR 058:
 #: org-owned, never a super-principal).
 SERVICE_ROLE_CEILING = "operator"
+
+#: FAR-3232: the AUDIT principal kind for a machine credential that acts on
+#: behalf of no human account — e.g. the SCIM shared-secret provisioning
+#: channel. This is deliberately NOT an ``Account.kind`` value (``ACCOUNT_KINDS``
+#: stays ``human``/``service``, pinned by the DB CHECK): a machine audit
+#: principal has no account row, so it may never be stamped as a human and may
+#: never be fabricated as one. It exists only in the ``principal_kind`` payload
+#: of an audit event.
+KIND_MACHINE = "machine"
 
 #: Alias used for the human kind's unset/transient default.
 _DEFAULT_KIND = KIND_HUMAN

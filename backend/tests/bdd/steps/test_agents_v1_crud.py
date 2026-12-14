@@ -48,6 +48,7 @@ def _make_mock_agent(name: str = "test") -> MagicMock:
     a.required_environment_capabilities = []
     a.template_id = None
     a.agent_commands = None
+    a.parameter_schema_id = None
     a.prompt_always_visible = False
     a.account_id = uuid.uuid4()
     a.prompt_version_history = []

@@ -814,6 +814,10 @@ jobs:
           # and the signed manifest; older releases have none.
           if (root / f"farna-control_{version}_amd64.deb").is_file():
               required.append(f"farna-control_{version}_amd64.deb")
+          # FAR-3216: releases cut since the standalone verifier landed carry it
+          # in SHA256SUMS and the signed manifest; older releases have none.
+          if (root / "verify_evidence_pack.py").is_file():
+              required.append("verify_evidence_pack.py")
 
           problems: list[str] = []
           actual: dict[str, str] = {}
@@ -844,6 +848,7 @@ jobs:
 
           manifest_path = root / "RELEASE_MANIFEST.json"
           sig_path = root / "RELEASE_MANIFEST.json.sig"
+          artefacts: dict[str, str] = {}
           if not manifest_path.is_file():
               problems.append("RELEASE_MANIFEST.json is missing from the release")
           elif not sig_path.is_file():
@@ -865,6 +870,15 @@ jobs:
                   for name, digest in artefacts.items():
                       if name in actual and actual[name] != digest:
                           problems.append(f"manifest hash for {name} does not match the asset bytes")
+
+          # FAR-3216: the metadata is a published signed promise, so the repair
+          # path must never erase it. If either source declares the standalone
+          # verifier but the asset is gone, fail closed instead of regenerating
+          # metadata that silently drops it.
+          if ("verify_evidence_pack.py" in declared or "verify_evidence_pack.py" in artefacts) and not (root / "verify_evidence_pack.py").is_file():
+              raise SystemExit(
+                  "the release metadata declares verify_evidence_pack.py but the asset is missing; refusing to regenerate metadata that would drop it"
+              )
 
           republish = "true" if problems else "false"
           reason = "; ".join(problems)
@@ -898,10 +912,16 @@ jobs:
           if [ -f "farna-control_${VERSION}_amd64.deb" ]; then
             deb_asset=("farna-control_${VERSION}_amd64.deb")
           fi
+          # FAR-3216: the standalone verifier is covered whenever the release
+          # carries it (older releases predate the asset).
+          verifier_asset=()
+          if [ -f "verify_evidence_pack.py" ]; then
+            verifier_asset=("verify_evidence_pack.py")
+          fi
           if [ -f "farna-control-${VERSION}-windows-amd64.exe" ]; then
-            sha256sum "farna-control-${VERSION}-linux-amd64.tar.gz" "FarnaControl-${VERSION}-macos-arm64.dmg" "FarnaControl-${VERSION}-macos-x86_64.dmg" "farna-control-${VERSION}-windows-amd64.exe" "farna-control-${VERSION}-compose.tar.gz" "${deb_asset[@]}" > SHA256SUMS
+            sha256sum "farna-control-${VERSION}-linux-amd64.tar.gz" "FarnaControl-${VERSION}-macos-arm64.dmg" "FarnaControl-${VERSION}-macos-x86_64.dmg" "farna-control-${VERSION}-windows-amd64.exe" "farna-control-${VERSION}-compose.tar.gz" "${deb_asset[@]}" "${verifier_asset[@]}" > SHA256SUMS
           else
-            sha256sum "farna-control-${VERSION}-linux-amd64.tar.gz" "FarnaControl-${VERSION}-macos-arm64.dmg" "FarnaControl-${VERSION}-macos-x86_64.dmg" "farna-control-${VERSION}-compose.tar.gz" "${deb_asset[@]}" > SHA256SUMS
+            sha256sum "farna-control-${VERSION}-linux-amd64.tar.gz" "FarnaControl-${VERSION}-macos-arm64.dmg" "FarnaControl-${VERSION}-macos-x86_64.dmg" "farna-control-${VERSION}-compose.tar.gz" "${deb_asset[@]}" "${verifier_asset[@]}" > SHA256SUMS
           fi
           cd ..
 
@@ -930,6 +950,10 @@ jobs:
           names.append(f"farna-control-{version}-compose.tar.gz")
           if (root / f"farna-control_{version}_amd64.deb").is_file():
               names.append(f"farna-control_{version}_amd64.deb")
+          # FAR-3216: cover the standalone verifier whenever the release carries
+          # it, so a regenerated manifest never silently drops the asset.
+          if (root / "verify_evidence_pack.py").is_file():
+              names.append("verify_evidence_pack.py")
           body = m.build_release_manifest(
               release=f"bundle-v{version}",
               platform="multi-platform",
@@ -1060,6 +1084,10 @@ jobs:
             if [[ -f "release-assets/farna-control_${VERSION}_amd64.deb" ]]; then
               ASSETS+=("release-assets/farna-control_${VERSION}_amd64.deb")
             fi
+            # FAR-3216: the standalone verifier rides with a post-change release.
+            if [[ -f "release-assets/verify_evidence_pack.py" ]]; then
+              ASSETS+=("release-assets/verify_evidence_pack.py")
+            fi
             for asset in "${ASSETS[@]}"; do
               if [[ ! -s "$asset" ]]; then
                 echo "::error::held publication is missing ${asset} - refusing to create an incomplete release."
@@ -1068,10 +1096,27 @@ jobs:
             done
 
             NOTES_FILE="$(mktemp)"
-            # Mirror release-unified.yml exactly: --match 'v*' keeps a leaked
-            # ci-verify-* helper tag from becoming the changelog base.
-            PREV="$(git describe --tags --match 'v*' --abbrev=0 "${RC_TAG}^" 2>/dev/null || true)"
-            if [[ -z "$PREV" ]]; then
+            PREV=""
+            # Mirror release-unified.yml exactly: resolve the changelog base by
+            # version order, not ancestry. Prior GA tags sit on the
+            # release-metadata line and are not always ancestors of the RC, so
+            # `git describe` can skip them and re-list shipped entries. Pick the
+            # highest published GA tag (vX.Y.Z) strictly below the version being
+            # released; -rc, bundle-v* and ci-verify-* helper tags never match.
+            while IFS= read -r cand; do
+              if [[ "$cand" == v*-rc* ]]; then
+                continue
+              fi
+              candver="${cand#v}"
+              if [ "$candver" = "$VERSION" ]; then
+                continue
+              fi
+              if [ "$(printf '%s\n%s\n' "$candver" "$VERSION" | sort -V | tail -n1)" = "$VERSION" ]; then
+                PREV="$cand"
+                break
+              fi
+            done < <(git tag --list 'v[0-9]*' --sort=-v:refname)
+            if [ -z "$PREV" ]; then
               PREV="$(git rev-list --max-parents=0 "$RC_TAG" | tail -n1)"
             fi
             python3 scripts/generate_changelog.py \

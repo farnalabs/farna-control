@@ -249,18 +249,18 @@ Fresh entries for these features are added to the graph below as behavior tracke
 
 ### Build
 - **feat-dashboard** - Home dashboard and metrics overview - routes: `/`
-- **feat-pipelines** - Visual pipeline editor and composite editor (Node Categories deferred from the MVP nav – hidden via private_preview; see FAR-545) - routes: `/library/:id/create-pipeline`, `/pipelines`, `/pipelines/copy`, `/pipelines/:id/editor`, `/composites/:id/editor`, `/agents/new`, `/agents/:id/edit`
+- **feat-pipelines** - Visual pipeline editor and composite editor (Node Categories deferred from the MVP nav – hidden via unreleased; see FAR-545) - routes: `/library/:id/create-pipeline`, `/pipelines`, `/pipelines/copy`, `/pipelines/:id/editor`, `/composites/:id/editor`, `/agents/new`, `/agents/:id/edit`
 - **feat-router** - Router decision nodes and branching in the execution graph (FAR-402 P1 / F2-A) - routes: `/pipelines`
 - **feat-library** - Reusable pipeline templates and library collections (collection authoring/publishing is flag-gated behind `library_collection`; see FAR-760) - routes: `/library/:id/create-pipeline`, `/library`, `/library/collections/new`, `/library/collections/:id`
 - **feat-library-collections** - Install, uninstall, and manage library collection installs into runnable org entities; install, uninstall, the install reads and the update preview/upgrade are ungated (a default organisation can consume a shipped collection), while collection authoring is gated behind `library_collection` (see FAR-760 / FAR-762 / FAR-764 / FAR-2839) - routes: `/library/collections/new`, `/library/collections/:id`
-- **feat-runs** - Run execution, history, and detail (Output Diff deferred from the MVP nav – hidden via private_preview; see FAR-542) - routes: `/runs`, `/runs/:id`
+- **feat-runs** - Run execution, history, and detail (Output Diff deferred from the MVP nav – hidden via unreleased; see FAR-542) - routes: `/runs`, `/runs/:id`
 - **feat-lifecycle-maps** - Internal lifecycle maps and stage workflows (dev-mode dogfood only; not Alpha-facing) - routes: `/lifecycle-maps`, `/lifecycle-maps/:id/editor`, `/lifecycle-maps/:id`
-- **feat-system-maps** - Bounded visual authoring of delivery system maps (ships at Beta; release-gated behind developer mode until then – `/system-maps` and `/system-maps/:id` are `private_preview`, visible only in developer mode; inside that gate authoring requires the org-aware default-OFF `system_maps` flag plus the operator/admin role and `system_maps_access` grant, and published maps stay viewer-readable via `system_maps_read` + `system_maps.read`) - routes: `/system-maps`, `/system-maps/:id`
+- **feat-system-maps** - Bounded visual authoring of delivery system maps (ships at Beta; release-gated behind developer mode until then – `/system-maps` and `/system-maps/:id` are `unreleased`, visible only in developer mode; inside that gate authoring requires the org-aware default-OFF `system_maps` flag plus the operator/admin role and `system_maps_access` grant, and published maps stay viewer-readable via `system_maps_read` + `system_maps.read`) - routes: `/system-maps`, `/system-maps/:id`
 - **feat-governance-stack** - Read-only governance-hierarchy taxonomy readout over existing list APIs - routes: `/governance`
 - **feat-determination** - Read-only SDLC determination scan, evidence-backed proposal review, and a recorded review decision that never activates a pipeline - routes: `/determination`
 
 ### Monitor
-- **feat-observability** - Error dashboard and observability exports (Error Forwarders and Browser Monitoring deferred from the MVP nav – hidden via private_preview; see FAR-547 / FAR-543) - routes: `/settings/observability`, `/admin/errors`, `/admin/errors/:id`
+- **feat-observability** - Error dashboard and observability exports (Error Forwarders and Browser Monitoring deferred from the MVP nav – hidden via unreleased; see FAR-547 / FAR-543) - routes: `/settings/observability`, `/admin/errors`, `/admin/errors/:id`
 - **feat-notifications** - Notifications, email delivery, and notification logs - routes: `/notifications`, `/settings/email`, `/admin/notification-delivery`, `/settings/notifications`
 - **feat-costs** - Cost tracking, spend limits, cost controls, and cost components - routes: `/admin/costs`, `/admin/costs/limits`, `/admin/costs/controls`, `/admin/costs/components`
 - **feat-hitl** - Human-in-the-loop approval gates and review - routes: `/settings/hitl-review`
@@ -285,17 +285,18 @@ Fresh entries for these features are added to the graph below as behavior tracke
 
 ### Admin
 - **feat-teams** - Users, teams, and role-based access - routes: `/settings/teams`, `/admin/users`
-- **feat-org** - Organization settings (Feature Flags deferred from the MVP nav – hidden via private_preview; see FAR-548) - routes: `/admin/org`
+- **feat-org** - Organization settings (Feature Flags deferred from the MVP nav – hidden via unreleased; see FAR-548) - routes: `/admin/org`
 - **feat-air-gap** - Read-only air-gap readiness report over the curated in-perimeter registry - routes: `/admin/air-gap`
+- **feat-update-check** - Opt-in version-notification update check admin surface (running version, latest known release and security advisories, plus the enable/feed/interval/run/import controls) - routes: `/admin/update-check`
 - **feat-sso** - Single sign-on (SSO) - routes: `/settings/sso`
-- **feat-plugins** - Plugin registry (deferred from the MVP nav – hidden via private_preview; see FAR-544). Supports connector, model-backend, eval, and schema-type entry point groups via `farna.connectors`, `farna.model_backends`, `modulo.evals`, and `modulo.schema_types` - routes: `/admin/plugins`
+- **feat-plugins** - Plugin registry (deferred from the MVP nav – hidden via unreleased; see FAR-544). Supports connector, model-backend, eval, and schema-type entry point groups via `farna.connectors`, `farna.model_backends`, `modulo.evals`, and `modulo.schema_types` - routes: `/admin/plugins`
 - **feat-audit** - Audit trail and audit log - routes: `/admin/audit`
 - **feat-feedback** - Feedback inbox - routes: `/feedback/inbox`
 - **feat-support** - Canonical support references and redacted, bounded support bundles - routes: `/runs/:id`, `/admin/errors`, `/admin/errors/:id`
 
 ### System
 - **feat-license** - Feature licensing and plan tiers - routes: `/settings/license`
-- **feat-runtime** - Runtime configuration, rate limits, retention, and sandbox concurrency on the Runners page (Runtime Config and Rate Limits deferred from the MVP nav – hidden via private_preview; see FAR-549 / FAR-550) - routes: `/admin/housekeeping`, `/admin/run-retention`, `/admin/runners/profiles`, `/admin/runners/concurrency`
+- **feat-runtime** - Runtime configuration, rate limits, retention, and sandbox concurrency on the Runners page (Runtime Config and Rate Limits deferred from the MVP nav – hidden via unreleased; see FAR-549 / FAR-550) - routes: `/admin/housekeeping`, `/admin/run-retention`, `/admin/runners/profiles`, `/admin/runners/concurrency`
 - **feat-system-config** - System-level configuration administration - routes: `/admin/system/config`
 - **feat-system-orgs** - System-level organization administration - routes: `/admin/system/orgs`
 - **feat-product-analytics** - Product usage and adoption analytics for system administrators - routes: `/admin/product-analytics`
@@ -1488,6 +1489,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 - [feat-product-analytics](admin/product-analytics.md) => PRD N/A
 - [feat-plugins](admin/plugins.md) => PRD N/A
 - [feat-air-gap](admin/air-gap.md) => PRD N/A
+- [feat-update-check](admin/update-check.md) => PRD N/A
 
 ### Analytics
 - [feat-analytics](analytics/analytics.md) => PRD N/A

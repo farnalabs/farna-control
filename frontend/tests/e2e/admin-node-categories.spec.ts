@@ -2,7 +2,7 @@ import { test, expect, loginAsAdmin, isDevModeTarget, systemAdminJwt } from './s
 
 test.describe('Admin Node Categories', { tag: "@regression" }, () => {
   test('renders the Node Categories page', { tag: "@regression" }, async ({ page, env }) => {
-    test.skip(!isDevModeTarget(env), 'Route is dev-mode-gated (private_preview); only runs on a dev-mode target')
+    test.skip(!isDevModeTarget(env), 'Route is dev-mode-gated (unreleased); only runs on a dev-mode target')
     await loginAsAdmin(page, env)
     if (env.name === 'local') {
       // The mock login token is not a JWT, so the manifest's *team role gate

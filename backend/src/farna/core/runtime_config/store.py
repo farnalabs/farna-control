@@ -59,6 +59,13 @@ _KEY_CONFIG: dict[str, _KeyConfig] = {
     "FARNA_CONTROL_SAML_IDP_METADATA_XML": _KeyConfig(default="", boot_reason=_REASON_STARTUP),
     "FARNA_CONTROL_SAML_ENTITY_ID": _KeyConfig(default="farna-control", boot_reason=_REASON_STARTUP),
     "FARNA_CONTROL_SAML_SP_PRIVATE_KEY": _KeyConfig(default="", boot_reason=_REASON_SECRET),
+    # FAR-3233: the SCIM shared bearer is boot-only secret material. It used to
+    # be classified hot-reloadable, but the override lived only in memory while
+    # the consumer fell back to the boot-time Settings value — so an operator
+    # who rotated a leaked token through the admin UI lost the rotation on the
+    # next restart and the leaked env value returned. Rotation is now an
+    # environment change plus a restart, which cannot silently revert.
+    "FARNA_CONTROL_SCIM_TOKEN": _KeyConfig(default="", boot_reason=_REASON_SECRET),
     "FARNA_CONTROL_SAML_SP_X509_CERT": _KeyConfig(default="", boot_reason=_REASON_STARTUP),
     "FARNA_CONTROL_SSO_DEFAULT_ROLE": _KeyConfig(default="runner", boot_reason=_REASON_STARTUP),
     # ── Hot-reloadable: every entry names its store-reading consumer(s) ──────
@@ -122,11 +129,6 @@ _KEY_CONFIG: dict[str, _KeyConfig] = {
     "AWS_ACCESS_KEY_ID": _KeyConfig(default="", boot_reason=_REASON_SECRET),
     "AWS_SECRET_ACCESS_KEY": _KeyConfig(default="", boot_reason=_REASON_SECRET),
     "AWS_REGION": _KeyConfig(default="us-east-1", boot_reason=_REASON_ENV_BOOT),
-    "FARNA_CONTROL_SCIM_TOKEN": _KeyConfig(
-        default="",
-        hot_reloadable=True,
-        consumers=("farna.auth.scim_auth:get_scim_principal",),
-    ),
     "FARNA_CONTROL_SCIM_DEFAULT_ORG_ID": _KeyConfig(
         default="",
         hot_reloadable=True,

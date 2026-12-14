@@ -733,8 +733,12 @@ def test_rc_validation_evidence_upload_tolerates_a_missing_directory() -> None:
 # ---------------------------------------------------------------------------
 
 
+def _staple_retry_workflow_text() -> str:
+    return STAPLE_RETRY_WORKFLOW.read_text(encoding="utf-8")
+
+
 def _staple_retry_workflow() -> dict[str, Any]:
-    return yaml.safe_load(STAPLE_RETRY_WORKFLOW.read_text(encoding="utf-8"))
+    return yaml.safe_load(_staple_retry_workflow_text())
 
 
 def _workflow_triggers(workflow: dict[str, Any]) -> dict[Any, Any]:
@@ -1747,7 +1751,13 @@ def test_held_publication_checkout_fetches_full_history_for_the_changelog() -> N
     assert checkout["with"]["ref"] == "${{ needs.resolve-target.outputs.rc_tag || needs.resolve-target.outputs.release_tag }}"
 
     publish = _step(workflow, "publish-stapled", "Publish the stapled DMG(s) and refreshed manifest")["run"]
-    assert "git describe --tags --match 'v*'" in publish
+    # The held publication must mirror release-unified.yml: resolve the changelog
+    # base by version order, not ancestry. `git describe` skipped the side-line
+    # v0.4.8 / v0.4.9 GA tags and re-listed shipped entries; the version-ordered
+    # selector is the only accepted derivation.
+    assert "git describe --tags" not in publish
+    assert "git tag --list 'v[0-9]*'" in publish
+    assert 'PREV=""' in publish
     assert "git rev-list --max-parents=0" in publish
     assert "scripts/generate_changelog.py" in publish
 
@@ -2551,12 +2561,245 @@ def test_release_schema_gate_cleanup_reclaims_this_runs_tags(tmp_path: Path, mon
     assert sorted(deleted) == ["ci-verify-aaaaaaaaaaaa-4242", "ci-verify-bbbbbbbbbbbb-4242"]
 
 
-def test_changelog_base_resolution_ignores_helper_tags() -> None:
-    # A leaked ci-verify-* helper tag must never become the changelog base.
-    describes = [line for line in _release_workflow_text().splitlines() if "git describe --tags" in line and not line.lstrip().startswith("#")]
-    assert len(describes) >= 3
-    for line in describes:
-        assert "--match 'v*'" in line, line
+def test_changelog_base_resolution_uses_previous_ga_release() -> None:
+    # The changelog base must be the highest published GA release below the
+    # version being released, resolved by version order. Ancestry-based
+    # `git describe` skipped the side-line v0.4.8 / v0.4.9 GA tags and returned
+    # an older tag, re-listing already-shipped entries in the generated section
+    # and the published Release notes. Every changelog base site (promote
+    # reuse/create, GA publish, RC publish) must use the version-ordered
+    # selection, and it must only accept bare vX.Y.Z tags - so a leaked
+    # ci-verify-* helper tag or a v*-rc* tag can never become the base.
+    text = _release_workflow_text()
+    selectors = [line for line in text.splitlines() if "git tag --list 'v[0-9]*'" in line and not line.lstrip().startswith("#")]
+    assert len(selectors) >= 3, selectors
+    # No changelog-base site may still derive the base from ancestry.
+    describes = [line for line in text.splitlines() if "git describe --tags" in line and not line.lstrip().startswith("#")]
+    assert describes == [], describes
+
+
+def _changelog_base_selector_sites(text: str | None = None) -> list[str]:
+    """Extract every inline PREV-resolution site from a release workflow.
+
+    Each changelog-base selector is a ``while ... done`` loop over
+    ``git tag --list 'v[0-9]*'``. The statement immediately preceding the loop
+    (ignoring blank lines and comments) must initialise ``PREV``: under
+    ``set -euo pipefail`` a selector that sets nothing leaves ``PREV`` unset,
+    so the ``[ -z "$PREV" ]`` fallback aborts with "PREV: unbound variable".
+    The extracted block starts at that preceding statement so each test
+    exercises the real initialiser at *every* site rather than injecting one.
+    Defaults to release-unified.yml; pass another workflow's text (e.g. the
+    held staple-retry publication path) to exercise its mirrored site.
+    """
+    lines = (_release_workflow_text() if text is None else text).splitlines()
+    sites: list[str] = []
+    for loop_idx, line in enumerate(lines):
+        if line.strip() != "while IFS= read -r cand; do":
+            continue
+        init_idx = loop_idx - 1
+        while init_idx >= 0 and (not lines[init_idx].strip() or lines[init_idx].lstrip().startswith("#")):
+            init_idx -= 1
+        assert init_idx >= 0, "selector loop has no preceding statement"
+        end_idx = next(i for i in range(loop_idx, len(lines)) if "done < <(git tag --list 'v[0-9]*'" in lines[i])
+        block = lines[init_idx : end_idx + 1]
+        indent = len(block[0]) - len(block[0].lstrip())
+        sites.append("\n".join(line[indent:] if line.strip() else "" for line in block))
+    return sites
+
+
+def test_every_changelog_base_site_initialises_prev() -> None:
+    # Regression: the "Create GitHub Release with assets" selector (RC publish)
+    # once omitted the ``PREV=""`` initialiser the other two sites carry, so its
+    # fallback path aborted with "PREV: unbound variable" whenever no published
+    # GA tag sat strictly below VERSION. Every site must initialise PREV before
+    # its loop.
+    sites = _changelog_base_selector_sites()
+    assert len(sites) >= 3, sites
+    for site in sites:
+        first_statement = site.splitlines()[0].strip()
+        assert first_statement == 'PREV=""', first_statement
+
+
+def _git_executable() -> str:
+    found = shutil.which("git")
+    if found is None:
+        pytest.skip("git is required to exercise the changelog base selector")
+    return found
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(  # noqa: S603 - fixed interpreter running repository-owned workflow text
+        [_git_executable(), *args],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={
+            **os.environ,
+            "GIT_AUTHOR_NAME": "t",
+            "GIT_AUTHOR_EMAIL": "t@example.com",
+            "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@example.com",
+        },
+    ).stdout.strip()
+
+
+def _tag(repo: Path, tag: str) -> None:
+    _git(repo, "tag", tag)
+
+
+def test_changelog_base_selects_previous_ga_tag_across_side_line_tags(tmp_path: Path) -> None:
+    # Reproduce the observed topology: v0.4.7 is an ancestor of the release
+    # lineage, but v0.4.8 / v0.4.9 sit on a side branch and are NOT ancestors,
+    # so `git describe` returned v0.4.7. The selector must instead return
+    # v0.4.9 for a 0.4.10 release.
+    repo = tmp_path
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "root")
+    _tag(repo, "v0.4.7")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "main work")
+    # A side release-metadata line carrying v0.4.8 / v0.4.9, never merged back.
+    _git(repo, "checkout", "-q", "-b", "release-meta")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "metadata 0.4.8")
+    _tag(repo, "v0.4.8")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "metadata 0.4.9")
+    _tag(repo, "v0.4.9")
+    _git(repo, "checkout", "-q", "main")
+    # Sanity: describe cannot see the side-line tags.
+    described = subprocess.run(  # noqa: S603 - fixed interpreter running repository-owned workflow text
+        [_git_executable(), "describe", "--tags", "--match", "v*", "--exclude", "v*-rc*", "--abbrev=0"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    ).stdout.strip()
+    assert described == "v0.4.7"
+
+    sites = _changelog_base_selector_sites()
+    assert len(sites) >= 3, sites
+    for site in sites:
+        # Exercise the site's own initialiser, not an injected one.
+        script = "set -u\nVERSION='0.4.10'\n" + site + "\nprintf '%s' \"$PREV\"\n"
+        result = subprocess.run(  # noqa: S603 - fixed interpreter running repository-owned workflow text
+            [_bash_executable(), "-c", script],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+        )
+        assert result.stdout.strip() == "v0.4.9", site
+
+
+def test_changelog_base_selector_without_qualifying_tag_keeps_prev_defined(tmp_path: Path) -> None:
+    # When no published GA tag sits strictly below VERSION the loop sets
+    # nothing, so under `set -u` an uninitialised PREV would abort with
+    # "PREV: unbound variable" before the fallback could run. Every site's
+    # initialiser must leave PREV defined (empty) in that case.
+    repo = tmp_path
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "root")
+    _tag(repo, "v0.4.10")
+    for site in _changelog_base_selector_sites():
+        script = "set -u\nVERSION='0.4.10'\n" + site + "\nprintf '%s' \"x${PREV}\"\n"
+        result = subprocess.run(  # noqa: S603 - fixed interpreter running repository-owned workflow text
+            [_bash_executable(), "-c", script],
+            cwd=repo,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        # A missing initialiser makes `${PREV}` abort with "PREV: unbound
+        # variable"; a present one leaves PREV empty, so the output is exactly "x".
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "x", site
+
+
+def test_held_publication_changelog_base_selects_previous_ga_tag(tmp_path: Path) -> None:
+    # The held staple-retry publication mirrors release-unified.yml's changelog
+    # base resolution. It once still used ancestry-based `git describe`, which
+    # skipped the side-line v0.4.8 / v0.4.9 GA tags (not ancestors of the RC)
+    # and re-listed shipped entries in the bundle release notes. Exercise the
+    # mirrored site against that exact topology.
+    repo = tmp_path
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "root")
+    _tag(repo, "v0.4.7")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "main work")
+    _git(repo, "checkout", "-q", "-b", "release-meta")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "metadata 0.4.8")
+    _tag(repo, "v0.4.8")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "metadata 0.4.9")
+    _tag(repo, "v0.4.9")
+    _git(repo, "checkout", "-q", "main")
+
+    sites = _changelog_base_selector_sites(_staple_retry_workflow_text())
+    assert len(sites) >= 1, sites
+    for site in sites:
+        script = "set -u\nVERSION='0.4.10'\n" + site + "\nprintf '%s' \"$PREV\"\n"
+        result = subprocess.run(  # noqa: S603 - fixed interpreter running repository-owned workflow text
+            [_bash_executable(), "-c", script],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert result.stdout.strip() == "v0.4.9", site
+
+
+def _changelog_generation_invocations(text: str | None = None) -> list[str]:
+    """Return every ``generate_changelog.py`` invocation as one joined command.
+
+    Each invocation starts on the line containing the script path and continues
+    across backslash line-continuations until the terminating (non-continued)
+    line. Comment lines are skipped.
+    """
+    lines = (_release_workflow_text() if text is None else text).splitlines()
+    invocations: list[str] = []
+    idx = 0
+    while idx < len(lines):
+        if "scripts/generate_changelog.py" in lines[idx] and not lines[idx].lstrip().startswith("#"):
+            parts = [lines[idx].strip()]
+            while parts[-1].endswith("\\") and idx + 1 < len(lines):
+                idx += 1
+                parts.append(lines[idx].strip())
+            invocations.append(" ".join(part.rstrip("\\").strip() for part in parts))
+        idx += 1
+    return invocations
+
+
+def test_every_changelog_generation_guards_against_duplicate_prs() -> None:
+    # FAR-3276: a generated section that re-lists a PR already published in an
+    # earlier CHANGELOG section (the observable symptom of a wrong changelog
+    # base) must be refused at every generation site. The --body-only
+    # expected-section calls carry --guard-against explicitly; the write calls
+    # pass --output, which the generator self-guards. A site with neither would
+    # publish a duplicate silently.
+    invocations = _changelog_generation_invocations()
+    assert len(invocations) >= 5, invocations
+    for command in invocations:
+        guarded = "--guard-against" in command or "--output" in command
+        assert guarded, command
+    body_only = [command for command in invocations if "--body-only" in command]
+    assert len(body_only) >= 2, body_only
+    for command in body_only:
+        assert "--guard-against" in command, command
+
+
+def test_changelog_guard_compares_against_the_validated_rc_changelog() -> None:
+    # The --guard-against input must be the validated RC's published CHANGELOG,
+    # read from the RC commit (not the mutating working tree). That excludes the
+    # same-version section added at promote, so a regeneration is idempotent
+    # while an earlier section's PR still fails the guard.
+    text = _release_workflow_text()
+    guard_assignments = [line for line in text.splitlines() if "RC_CHANGELOG=" in line]
+    assert len(guard_assignments) >= 2, guard_assignments
+    show_lines = [line for line in text.splitlines() if 'git show "${RC_SHA}:CHANGELOG.md"' in line]
+    assert len(show_lines) >= 2, show_lines
 
 
 # ---------------------------------------------------------------------------
@@ -2565,7 +2808,6 @@ def test_changelog_base_resolution_ignores_helper_tags() -> None:
 # loudly and stop the held-publication re-dispatch, not be retried as a
 # "missing ticket" until the 24h deadline.
 # ---------------------------------------------------------------------------
-
 _VERDICT_STEP = "Check Apple's verdict on the recorded notarization submissions"
 _HELD_RETRY_STEP = "Re-dispatch the held publication while its notarization ticket propagates"
 

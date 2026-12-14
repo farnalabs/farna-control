@@ -291,7 +291,7 @@ const dashboardStore = useDashboardStore()
 /**
  * FAR-2638: System Maps ships at Beta, so its dashboard entry point obeys the
  * SAME release gate the sidebar and the router read from the manifest
- * (`systemMapsStore.systemMapsReleased` → `private_preview` needs developer
+ * (`systemMapsStore.systemMapsReleased` → `unreleased` needs developer
  * mode, never a demo session). `systemMapsEnabled` alone is not enough: it
  * derives from the viewer-floor `system_maps.read` permission, so on its own
  * it kept the card on an alpha dashboard while the route bounced back here.
