@@ -1632,9 +1632,11 @@ export interface paths {
          *
          *     Unauthenticated by design — the token IS the credential, so this route must
          *     never depend on an authenticated principal and never answers 401. It is
-         *     READ-ONLY: it neither consumes the invitation, nor extends ``expires_at``,
-         *     nor writes anything, so the accept page can report a problem the moment it
-         *     opens.
+         *     READ-ONLY for business state: it neither consumes the invitation, nor
+         *     extends ``expires_at``, nor mutates any row. Its only side effects are the
+         *     coarse ``audited_system`` event (the pre-auth probe is a security event, like
+         *     ``login_attempted``) and, for an unusable token, a rate-limit failure — so
+         *     the accept page can report a problem the moment it opens.
          *
          *     ``state`` is one of ``valid`` / ``expired`` / ``used`` / ``revoked`` /
          *     ``not_found``, resolved in that precedence (used before revoked before
