@@ -20357,6 +20357,14 @@ export interface components {
          *     Mirrors the admin feature-flag list's ``flags[]`` vocabulary
          *     (``currently_active`` / ``depends_on`` included) so a client reading
          *     either endpoint maps the same field names.
+         *
+         *     FAR-3311: ``source`` records WHERE the effective ``currently_active`` came
+         *     from — ``instance`` (a system-level override decided it), ``organisation``
+         *     (an org ``feature_overrides`` entry decided it) or ``default`` (the
+         *     tier/entitlement/default state stands). ``currently_active`` folds the org
+         *     override in, so without ``source`` a client could not tell "disabled on this
+         *     instance" from "disabled for this organisation"; the remedies differ. It is
+         *     derived from the same single resolver that produces ``currently_active``.
          */
         PlanFlagInfo: {
             /** Name */
@@ -20369,6 +20377,8 @@ export interface components {
             currently_active: boolean;
             /** Depends On */
             depends_on?: string[] | null;
+            /** Source */
+            source: string;
         };
         /** PlanInfo */
         PlanInfo: {
