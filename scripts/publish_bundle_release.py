@@ -11,8 +11,12 @@ validated RC tag and GA tag from origin, resolves the pinned runner-opencode
 digest the bundle must bake in, and then:
 
 * if ``bundle-v<version>`` already exists - verifies the published tarball,
-  SHA256SUMS, signed manifest and build-provenance attestation and exits 0,
-  WITHOUT rebuilding or overwriting the release;
+  SHA256SUMS, signed manifest, the optional standalone evidence verifier when
+  the signed manifest declares it, and the tarball's build-provenance
+  attestation, then exits 0 WITHOUT rebuilding or overwriting the release.
+  This is asset-set parity with the cut path; the attestation checked here
+  covers the tarball only, exactly as the workflow's published-release
+  verification does;
 * otherwise - dispatches ``bundle-release.yml`` with the resolved inputs. The
   workflow builds the bundle once and publishes it.
 
@@ -68,13 +72,12 @@ from scripts.bundle_release_state import (
 _BUNDLE_TARBALL = "farna-control-{version}-linux-amd64.tar.gz"
 _BUNDLE_WORKFLOW = "bundle-release.yml"
 _MANIFEST_ASSETS = ("SHA256SUMS", "RELEASE_MANIFEST.json", "RELEASE_MANIFEST.json.sig")
-# FAR-3258: the standalone evidence verifier is published only by a bundle built
-# after it existed. It is downloaded as an OPTIONAL pattern (an unmatched pattern
-# alongside matched ones is tolerated by gh) and verified only when the SIGNED
-# manifest declares it, so an older release still verifies unchanged.
+# FAR-3258: the standalone evidence verifier is an OPTIONAL release asset, and
+# the SIGNED manifest is the authority for whether a release carries it. It is
+# NOT part of the required initial download: it is fetched only when the manifest
+# declares it, and a published verifier the manifest does not declare is refused
+# rather than accepted unverified.
 _VERIFIER_ASSET = "verify_evidence_pack.py"
-_OPTIONAL_ASSETS = (_VERIFIER_ASSET,)
-
 RunCommand = Callable[..., subprocess.CompletedProcess[str]]
 
 
@@ -129,7 +132,7 @@ def _load_manifest_module() -> Any:
 def _download_published_assets(repo: str, tag: str, dest: Path, tarball_name: str, run: RunCommand) -> None:
     """Download the release's bundle assets into ``dest``, failing closed."""
     patterns: list[str] = []
-    for pattern in (tarball_name, *_MANIFEST_ASSETS, *_OPTIONAL_ASSETS):
+    for pattern in (tarball_name, *_MANIFEST_ASSETS):
         patterns.extend(["--pattern", pattern])
     download = run(
         ["gh", "release", "download", tag, "--repo", repo, "--dir", str(dest), "--clobber", *patterns],
@@ -138,6 +141,29 @@ def _download_published_assets(repo: str, tag: str, dest: Path, tarball_name: st
     )
     if download.returncode != 0:
         raise BundleStateError(f"could not download {tag} assets: {download.stderr.strip()}")
+
+
+def _published_asset_names(repo: str, tag: str, run: RunCommand) -> set[str]:
+    """Return the release's published asset names, failing closed on a lookup error."""
+    result = run(
+        ["gh", "release", "view", tag, "--repo", repo, "--json", "assets", "--jq", ".assets[].name"],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise BundleStateError(f"could not read {tag} asset list: {result.stderr.strip()}")
+    return {line.strip() for line in result.stdout.splitlines() if line.strip()}
+
+
+def _download_optional_asset(repo: str, tag: str, dest: Path, name: str, run: RunCommand) -> None:
+    """Download one optional asset, failing closed when gh will not supply it."""
+    download = run(
+        ["gh", "release", "download", tag, "--repo", repo, "--dir", str(dest), "--clobber", "--pattern", name],
+        capture_output=True,
+        text=True,
+    )
+    if download.returncode != 0:
+        raise BundleStateError(f"could not download {name} from {tag}: {download.stderr.strip()}")
 
 
 def _require_published_assets(tag: str, *assets: Path) -> None:
@@ -165,20 +191,36 @@ def _verify_manifest_body(body: dict[str, Any], tag: str, tarball_name: str, act
         raise BundleStateError(f"published signed manifest does not cover {tarball_name} with its published digest")
 
 
-def _verify_declared_verifier(dest: Path, tag: str, sums: Path, body: dict[str, Any]) -> None:
-    """Fail closed on the OPTIONAL release-side verifier when the manifest declares it.
+def _verify_declared_verifier(
+    dest: Path,
+    tag: str,
+    sums: Path,
+    body: dict[str, Any],
+    published: set[str],
+    repo: str,
+    run: RunCommand,
+) -> None:
+    """Fail closed on the OPTIONAL release-side verifier, keyed on the SIGNED manifest.
 
-    This mirrors the workflow's ``verify-published-release`` job, so the two
-    verifiers of a published release can never disagree: the SIGNED manifest is
-    the authority, and a release whose manifest predates the asset has nothing to
-    check here and still verifies.
+    This mirrors the workflow's ``verify-published-release`` job in both
+    directions, so the two verifiers of a published release can never disagree:
+    a manifest-declared verifier must be published and must match its manifest
+    digest and SHA256SUMS entry, and a published verifier the manifest does not
+    declare is refused rather than accepted unverified. A release whose manifest
+    predates the asset (and which does not publish it) has nothing to check here
+    and still verifies.
     """
     entry = next((item for item in body.get("artifacts", []) if item.get("name") == _VERIFIER_ASSET), None)
-    if entry is None:
-        return
     verifier = dest / _VERIFIER_ASSET
-    if not verifier.is_file():
+    if entry is None:
+        if _VERIFIER_ASSET in published or verifier.is_file():
+            raise BundleStateError(f"{tag} publishes {_VERIFIER_ASSET} but its signed manifest does not declare it")
+        return
+    if _VERIFIER_ASSET not in published:
         raise BundleStateError(f"{tag} signed manifest declares {_VERIFIER_ASSET} but the release does not publish it")
+    _download_optional_asset(repo, tag, dest, _VERIFIER_ASSET, run)
+    if not verifier.is_file():
+        raise BundleStateError(f"{tag} signed manifest declares {_VERIFIER_ASSET} but the download did not produce it")
     actual = _sha256(verifier)
     if entry.get("sha256") != actual:
         raise BundleStateError(f"{tag} published {_VERIFIER_ASSET} sha256 {actual} does not match the signed manifest entry {entry.get('sha256')}")
@@ -246,7 +288,8 @@ def verify_published_bundle(
 
     body = json.loads(payload)
     _verify_manifest_body(body, tag, tarball_name, actual)
-    _verify_declared_verifier(dest, tag, sums, body)
+    published = _published_asset_names(repo, tag, run)
+    _verify_declared_verifier(dest, tag, sums, body, published, repo, run)
     _verify_attestation(repo, tarball, tarball_name, run)
 
 

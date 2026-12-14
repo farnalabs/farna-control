@@ -7,6 +7,7 @@ pre-deploy wiring intact — the same reasoning as the sibling
 ``test_extract_machine_id.py`` for the machine-id parser.
 """
 
+import fnmatch
 import hashlib
 import importlib.util
 import io
@@ -6517,7 +6518,13 @@ def _import_recovery_module() -> Any:
 
 
 def _recording_run(calls: list[list[str]], *, release_exists: bool, fixtures: Path) -> Any:
-    """A ``run`` stub that answers the git/gh calls ``publish`` makes."""
+    """A ``run`` stub that answers the git/gh calls ``publish`` makes.
+
+    ``gh release download`` honours ``--pattern`` the way gh does: only matching
+    fixtures are copied, and the call fails when no requested pattern matches.
+    ``gh release view`` returns the fixture asset names, which is the published
+    asset record the verifier check keys on.
+    """
 
     def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         calls.append(list(command))
@@ -6529,9 +6536,16 @@ def _recording_run(calls: list[list[str]], *, release_exists: bool, fixtures: Pa
             if release_exists:
                 return subprocess.CompletedProcess(command, 0, "", "")
             return subprocess.CompletedProcess(command, 1, "", "gh: Not Found (HTTP 404)")
+        if command[:3] == ["gh", "release", "view"]:
+            names = sorted(item.name for item in fixtures.iterdir())
+            return subprocess.CompletedProcess(command, 0, "\n".join(names) + "\n", "")
         if command[:3] == ["gh", "release", "download"]:
             dest = Path(command[command.index("--dir") + 1])
-            for item in fixtures.iterdir():
+            patterns = [command[index + 1] for index, token in enumerate(command) if token == "--pattern"]
+            matches = [item for item in sorted(fixtures.iterdir()) if not patterns or any(fnmatch.fnmatch(item.name, pattern) for pattern in patterns)]
+            if not matches:
+                return subprocess.CompletedProcess(command, 1, "", "no assets match the file pattern")
+            for item in matches:
                 shutil.copy(item, dest / item.name)
             return subprocess.CompletedProcess(command, 0, "", "")
         return subprocess.CompletedProcess(command, 0, "", "")
@@ -6617,7 +6631,12 @@ def test_bundle_recovery_rejects_a_manifest_whose_signature_does_not_match(tmp_p
 
 
 def test_bundle_recovery_verifies_a_release_that_declares_the_verifier(tmp_path: Path) -> None:
-    """FAR-3258: a declared release-side verifier is downloaded and verified."""
+    """FAR-3258: a declared release-side verifier is downloaded in a SECOND phase and verified.
+
+    The first download must not request the optional verifier (it may not exist),
+    and the verifier is fetched exactly once, only after the signed manifest is
+    read and declares it.
+    """
     recovery = _import_recovery_module()
     fixtures, _ = _write_bundle_release_fixtures(tmp_path, include_verifier=True)
     workdir = tmp_path / "work"
@@ -6631,11 +6650,67 @@ def test_bundle_recovery_verifies_a_release_that_declares_the_verifier(tmp_path:
         trust_store=_bundle_test_trust_store(),
     )
 
-    download = next(call for call in calls if call[:3] == ["gh", "release", "download"])
-    assert _RELEASE_VERIFIER_ASSET in download, "the download must request the optional verifier asset"
+    downloads = [call for call in calls if call[:3] == ["gh", "release", "download"]]
+    assert downloads, "the published assets must be downloaded"
+    assert _RELEASE_VERIFIER_ASSET not in downloads[0], "the required first download must not request the optional verifier"
+    verifier_downloads = [call for call in downloads if _RELEASE_VERIFIER_ASSET in call]
+    assert len(verifier_downloads) == 1, "the declared verifier must be downloaded exactly once, after the manifest is read"
+    assert any(call[:3] == ["gh", "release", "view"] for call in calls), "the published asset list must be queried"
     published = workdir / "published-bundle" / _RELEASE_VERIFIER_ASSET
     assert published.is_file(), "a declared verifier must be present for verification"
     assert hashlib.sha256(published.read_bytes()).hexdigest() == hashlib.sha256(_RELEASE_VERIFIER_BYTES).hexdigest()
+
+
+def test_bundle_recovery_rejects_a_published_verifier_the_manifest_does_not_declare(tmp_path: Path) -> None:
+    """A published verifier the signed manifest omits must fail closed, never pass unverified."""
+    recovery = _import_recovery_module()
+    fixtures, _ = _write_bundle_release_fixtures(tmp_path)
+    (fixtures / _RELEASE_VERIFIER_ASSET).write_bytes(_RELEASE_VERIFIER_BYTES)
+    calls: list[list[str]] = []
+
+    with pytest.raises(recovery.BundleStateError, match=r"publishes verify_evidence_pack.py but its signed manifest does not declare it"):
+        recovery.publish(
+            "0.4.7",
+            repo="farnalabs/farna-control",
+            workflow_ref="main",
+            rc_tag=None,
+            ref=None,
+            runner_image_ref=None,
+            dry_run=False,
+            wait=False,
+            run=_recording_run(calls, release_exists=True, fixtures=fixtures),
+            trust_store=_bundle_test_trust_store(),
+        )
+
+    assert not any(_RELEASE_VERIFIER_ASSET in call for call in calls), "an undeclared verifier must never be downloaded or trusted"
+
+
+def test_bundle_recovery_rejects_a_declared_verifier_gh_did_not_deliver(tmp_path: Path) -> None:
+    """A declared verifier that the download does not produce must fail closed."""
+    recovery = _import_recovery_module()
+    fixtures, _ = _write_bundle_release_fixtures(tmp_path, include_verifier=True)
+    base_run = _recording_run([], release_exists=True, fixtures=fixtures)
+
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        result = base_run(command, **kwargs)
+        if command[:3] == ["gh", "release", "download"] and _RELEASE_VERIFIER_ASSET in command:
+            dest = Path(command[command.index("--dir") + 1])
+            (dest / _RELEASE_VERIFIER_ASSET).unlink()
+        return result
+
+    with pytest.raises(recovery.BundleStateError, match=r"declares verify_evidence_pack.py but the download did not produce it"):
+        recovery.publish(
+            "0.4.7",
+            repo="farnalabs/farna-control",
+            workflow_ref="main",
+            rc_tag=None,
+            ref=None,
+            runner_image_ref=None,
+            dry_run=False,
+            wait=False,
+            run=run,
+            trust_store=_bundle_test_trust_store(),
+        )
 
 
 def test_bundle_recovery_rejects_a_declared_verifier_that_is_not_published(tmp_path: Path) -> None:

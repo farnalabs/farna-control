@@ -1309,12 +1309,13 @@ jobs:
             --pattern "$TARBALL" \
             --pattern SHA256SUMS \
             --pattern RELEASE_MANIFEST.json \
-            --pattern RELEASE_MANIFEST.json.sig \
-            --pattern verify_evidence_pack.py
+            --pattern RELEASE_MANIFEST.json.sig
           # FAR-3258: verify_evidence_pack.py is OPTIONAL — a release created
           # before it existed still verifies. The SIGNED manifest is the
-          # authority: when it covers the verifier the asset must be published
-          # as well, so a release that declares it can never omit the bytes.
+          # authority in BOTH directions: a declared verifier must be published
+          # (and is downloaded here, in a second phase), and a published verifier
+          # the manifest does not declare is refused rather than accepted
+          # unverified.
           verifier_declared="$(python3 - "$DEST/RELEASE_MANIFEST.json" <<'PY'
           import json
           import sys
@@ -1332,6 +1333,9 @@ jobs:
             fi
             gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$DEST" --clobber \
               --pattern verify_evidence_pack.py
+          elif grep -qxF "verify_evidence_pack.py" "$RUNNER_TEMP/published-assets.txt"; then
+            echo "::error::${TAG} publishes verify_evidence_pack.py but its signed manifest does not declare it."
+            exit 1
           fi
 
       - name: Verify the published tarball, checksums and signed manifest
@@ -1398,10 +1402,11 @@ jobs:
           # 3. FAR-3258: when the signed manifest covers the standalone evidence
           # verifier, the published bytes must match it AND its SHA256SUMS entry.
           # An older release whose manifest predates the asset has nothing to
-          # check here and still verifies.
+          # check here and still verifies - UNLESS the verifier file is present,
+          # which would be an undeclared asset accepted unverified.
           verifier_entry = next((a for a in body.get("artifacts", []) if a.get("name") == "verify_evidence_pack.py"), None)
+          verifier_file = root / "verify_evidence_pack.py"
           if verifier_entry is not None:
-              verifier_file = root / "verify_evidence_pack.py"
               if not verifier_file.is_file():
                   raise SystemExit("published manifest covers verify_evidence_pack.py but the asset is missing")
               verifier_actual = hashlib.sha256(verifier_file.read_bytes()).hexdigest()
@@ -1417,6 +1422,8 @@ jobs:
                   raise SystemExit("published SHA256SUMS does not cover verify_evidence_pack.py although the signed manifest does")
               if verifier_sums != verifier_actual:
                   raise SystemExit("published verify_evidence_pack.py does not match its SHA256SUMS entry")
+          elif verifier_file.exists():
+              raise SystemExit("published verify_evidence_pack.py is present but the signed manifest does not declare it")
           print(f"bundle-v{version}: published tarball, checksum and signed manifest verified")
           PY
 
@@ -1483,11 +1490,13 @@ jobs:
           # separate copy.
           subject-path: release-artefacts/farna-control-${{ inputs.version }}-linux-amd64.tar.gz
 
-      # FAR-3258: the promote/recovery publication path attaches the standalone
-      # evidence verifier whenever the build staged it, so a release created here
-      # carries the same auditor-facing asset as the cut path. It joins the asset
-      # set only when present, so a pre-change RC still publishes its four
-      # mandatory assets.
+      # FAR-3258: the promote/recovery publication path publishes the same ASSET
+      # SET as the cut path — the tarball, the optional standalone evidence
+      # verifier, SHA256SUMS, and the signed manifest with its signature LAST.
+      # It does NOT extend the build-provenance attestation: on this path that
+      # still attests the tarball only (the cut path also attests the verifier).
+      # The signed RELEASE_MANIFEST.json is the authority for whether the
+      # verifier is part of the release.
       - name: Create the bundle release and push its tag
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1507,10 +1516,35 @@ jobs:
             exit 1
           fi
 
-          ASSETS=("release-artefacts/${TARBALL}" release-artefacts/SHA256SUMS release-artefacts/RELEASE_MANIFEST.json release-artefacts/RELEASE_MANIFEST.json.sig)
-          if [ -f "release-artefacts/verify_evidence_pack.py" ]; then
+          test -s "release-artefacts/RELEASE_MANIFEST.json" || { echo "::error::the signed release manifest is missing"; exit 1; }
+          # FAR-3258: the SIGNED manifest is the authority for the optional
+          # release-side verifier. A declaration with no local bytes, or local
+          # bytes the manifest does not cover, is a publishing error.
+          verifier_declared="$(python3 - "release-artefacts/RELEASE_MANIFEST.json" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              body = json.load(handle)
+          declared = any(entry.get("name") == "verify_evidence_pack.py" for entry in body.get("artifacts", []))
+          print("true" if declared else "false")
+          PY
+          )"
+          if [ "$verifier_declared" = "true" ]; then
+            test -s "release-artefacts/verify_evidence_pack.py" || { echo "::error::the signed manifest declares verify_evidence_pack.py but the built release does not carry it"; exit 1; }
+          elif [ -f "release-artefacts/verify_evidence_pack.py" ]; then
+            echo "::error::release-artefacts/verify_evidence_pack.py was built but the signed manifest does not declare it"
+            exit 1
+          fi
+
+          # Upload order keeps the signature LAST: an interrupted upload must
+          # never leave a signed manifest whose covered assets are missing. The
+          # verifier (when declared) is a binary asset and goes with the tarball.
+          ASSETS=("release-artefacts/${TARBALL}")
+          if [ "$verifier_declared" = "true" ]; then
             ASSETS+=("release-artefacts/verify_evidence_pack.py")
           fi
+          ASSETS+=(release-artefacts/SHA256SUMS release-artefacts/RELEASE_MANIFEST.json release-artefacts/RELEASE_MANIFEST.json.sig)
           for asset in "${ASSETS[@]}"; do
             test -s "$asset" || { echo "::error::expected bundle asset ${asset} is missing"; exit 1; }
           done
@@ -1567,21 +1601,39 @@ jobs:
           # 2. Every asset is present at its local byte size.
           DEST="$RUNNER_TEMP/released-bundle"
           mkdir -p "$DEST"
+          PUBLISHED_ASSETS="$RUNNER_TEMP/released-assets.txt"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > "$PUBLISHED_ASSETS"
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$DEST" --clobber \
             --pattern "$TARBALL" \
             --pattern SHA256SUMS \
             --pattern RELEASE_MANIFEST.json \
-            --pattern RELEASE_MANIFEST.json.sig \
-            --pattern verify_evidence_pack.py
+            --pattern RELEASE_MANIFEST.json.sig
           for asset in "$TARBALL" SHA256SUMS RELEASE_MANIFEST.json RELEASE_MANIFEST.json.sig; do
             cmp --silent "$DEST/${asset}" "release-artefacts/${asset}" \
               || { echo "::error::published ${asset} differs from the built asset"; exit 1; }
           done
-          # FAR-3258: when the build staged the standalone evidence verifier, it
-          # must be published byte-for-byte and covered by the release SHA256SUMS.
-          if [ -f "release-artefacts/verify_evidence_pack.py" ]; then
+          # FAR-3258: the PUBLISHED signed manifest is the authority for the
+          # optional release-side verifier - in both directions.
+          verifier_declared="$(python3 - "$DEST/RELEASE_MANIFEST.json" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              body = json.load(handle)
+          declared = any(entry.get("name") == "verify_evidence_pack.py" for entry in body.get("artifacts", []))
+          print("true" if declared else "false")
+          PY
+          )"
+          if [ "$verifier_declared" = "true" ]; then
+            grep -qxF "verify_evidence_pack.py" "$PUBLISHED_ASSETS" \
+              || { echo "::error::the signed manifest declares verify_evidence_pack.py but the release does not publish it"; exit 1; }
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$DEST" --clobber \
+              --pattern verify_evidence_pack.py
             cmp --silent "$DEST/verify_evidence_pack.py" "release-artefacts/verify_evidence_pack.py" \
               || { echo "::error::published verify_evidence_pack.py differs from the built asset"; exit 1; }
+          elif grep -qxF "verify_evidence_pack.py" "$PUBLISHED_ASSETS"; then
+            echo "::error::the release publishes verify_evidence_pack.py but its signed manifest does not declare it"
+            exit 1
           fi
           # 3. The tarball matches the published SHA256SUMS.
           expected="$(awk -v name="$TARBALL" '$2 == name {print $1}' "$DEST/SHA256SUMS")"
@@ -1590,7 +1642,7 @@ jobs:
             echo "::error::published ${TARBALL} does not match its SHA256SUMS entry."
             exit 1
           fi
-          if [ -f "release-artefacts/verify_evidence_pack.py" ]; then
+          if [ "$verifier_declared" = "true" ]; then
             verifier_expected="$(awk -v name="verify_evidence_pack.py" '$2 == name {print $1}' "$DEST/SHA256SUMS")"
             verifier_actual="$(sha256sum "$DEST/verify_evidence_pack.py" | awk '{print $1}')"
             if [ -z "$verifier_expected" ] || [ "$verifier_expected" != "$verifier_actual" ]; then
