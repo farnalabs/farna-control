@@ -366,7 +366,8 @@ async def _write_raw_output_marker(
             # the whole session body in ``asyncio.wait_for(...,
             # _RAW_OUTPUT_MARKER_PERSIST_TIMEOUT)`` (5 s), so a contended run
             # row can stall this persist for at most 5 s — never silently past
-            # the Fly HAProxy 30-minute session window (O11). A
+            # the Fly HAProxy 30-minute session window (a delivery-sentinel
+            # review item). A
             # server-side ``SET LOCAL lock_timeout`` was deliberately NOT
             # added: ``mutation_row_lock_timeout_ms`` (5000 ms) EQUALS that
             # client bound and its timer starts later (after pool checkout and

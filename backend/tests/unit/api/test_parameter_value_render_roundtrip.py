@@ -54,6 +54,7 @@ from farna.core.pipeline_engine.node_runner import (
 from farna.db.crud.pipeline_snapshot import _resolve_node_parameters
 from farna.db.models.parameter_schema import ParameterSchema
 from farna.db.models.parameter_set import ParameterSet
+from farna.util.sandbox_render import TemplateRenderError
 
 _SCHEMA_ID = uuid.UUID("00000000-0000-0000-0000-0000000000aa")
 _SET_ID = uuid.UUID("00000000-0000-0000-0000-0000000000bb")
@@ -267,11 +268,18 @@ def test_numeric_type_reaches_the_jinja_renderer(value: Any, expected: str) -> N
 def test_quoted_number_is_refused_at_dispatch() -> None:
     """The failure half of type fidelity: ``"42"`` for a ``number`` never renders.
 
-    The renderer would raise ``TypeError`` on ``"7" + 1``, but that is now
-    unreachable in production: the dispatch gate validates the resolved dict
-    against the declared type BEFORE the template runs, so the typed refusal is
-    the observable outcome and the post-fix anchor for this test.
+    ``"7" + 1`` raises ``TypeError`` rather than producing ``"71"``, because
+    Jinja refuses str/int addition; the agent-prompt path lets that propagate as
+    the typed ``TemplateRenderError`` (carrying the ``TypeError``) when no
+    declaration is supplied to gate it. When the parameter IS declared, the
+    dispatch gate validates the resolved dict against the declared type BEFORE
+    the template runs, so the typed ``ParameterValueValidationError`` refusal is
+    the observable outcome in production and the post-fix anchor for this test.
     """
+    with pytest.raises(TemplateRenderError) as raised:
+        _render_agent("{{ parameter.p + 1 }}", {"p": "7"})
+    assert isinstance(raised.value.cause, TypeError)
+
     with pytest.raises(ParameterValueValidationError) as excinfo:
         _render_agent("{{ parameter.p + 1 }}", {"p": "7"}, [{"name": "p", "type": "number"}])
     assert [violation.parameter for violation in excinfo.value.violations] == ["p"]
@@ -306,6 +314,10 @@ def test_a_rejected_value_is_refused_at_dispatch_from_every_layer() -> None:
     bare = ParameterSchema(id=_SCHEMA_ID, parameters=[{"name": "p", "type": "number"}])
     parameter_set = ParameterSet(id=_SET_ID, values={"p": quoted})
     set_bound = {"parameter_set_id": str(_SET_ID)}
+
+    with pytest.raises(TemplateRenderError) as raised:
+        _render_agent("{{ parameter.p + 1 }}", {"p": quoted})
+    assert isinstance(raised.value.cause, TypeError)
 
     resolved_by_layer = {
         "default": _resolve_node_parameters(defaulted, {}, {}),
