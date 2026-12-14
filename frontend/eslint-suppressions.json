@@ -434,16 +434,6 @@
       "count": 1
     }
   },
-  "src/views/ParameterSchemasView.vue": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 3
-    }
-  },
-  "src/views/PipelineEditorView.vue": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 130
-    }
-  },
   "tests/e2e/app-bootstrap.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 1

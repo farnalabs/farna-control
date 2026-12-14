@@ -724,6 +724,22 @@ def test_health_check_reports_bad_status_as_unok() -> None:
     assert health.ok is False
 
 
+def test_health_check_degrades_on_a_runtime_error_in_the_path_template() -> None:
+    """A runtime error in ``config['path']`` degrades to not-ok, never raises.
+
+    ``_build_health_request`` renders the configured path; ``{{ 1/0 }}`` raises a
+    ``ZeroDivisionError`` at render. The render boundary types it as a
+    ``TemplateRenderError`` (a ``ValueError``), which ``health_check`` catches, so
+    its documented never-raises-except-CancelledError contract holds.
+    """
+    c = _make_connector(
+        {"base_url": "https://api.example.com", "path": "{{ 1/0 }}"},
+        {"auth_mode": "bearer", "token": "t"},
+    )
+    health = asyncio_run(c.health_check())
+    assert health.ok is False
+
+
 def test_api_key_query_rendered_param_collision_rejected() -> None:
     """A rendered/config param must never shadow the api_key credential param."""
     c = _make_connector(

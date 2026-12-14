@@ -1,0 +1,111 @@
+name: "Helm chart lifecycle (kind)"
+
+# FAR-3132 - the Helm chart's install/upgrade/rollback/drain lifecycle.
+#
+# The k8s conformance gate (k8s-conformance.yml) validates the runtime provider
+# and runs `helm lint` for a chart change, but it never INSTALLS or UPGRADES the
+# chart - so a chart that lints but cannot install, upgrade, roll back or
+# survive a node drain went unexercised. This workflow runs
+# scripts/helm-lifecycle-test.sh in a throwaway 2-node kind cluster and asserts,
+# in order:
+#   * helm template: the migration Job is a pre-install/pre-upgrade hook running
+#     the real `alembic upgrade heads` runner with lock/statement timeouts; every
+#     workload sets FARNA_CONTROL_SKIP_BOOT_MIGRATION; a PodDisruptionBudget is
+#     ABSENT at one replica and PRESENT at two; saq-system uses Recreate; the
+#     per-workload drain settings are correct;
+#   * fresh install: the pre-install migration Job completes before the workloads
+#     are created;
+#   * upgrade: the pre-upgrade Job completes before the workloads roll;
+#   * rollback: the release returns to the previous revision and becomes Ready;
+#   * node drain: evacuating a node completes (no one-replica PDB can block it)
+#     and the workloads recover.
+#
+# Path-filtered so unrelated changes do not pay for a cluster. The migration
+# Job and the skip env also live in the backend/supervisor entrypoints and the
+# Fly release path, so a change there re-runs it too.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "deploy/helm/**"
+      - "deploy/supervisor/**"
+      - "deploy/fly/**"
+      - "backend/entrypoint.sh"
+      - "scripts/helm-lifecycle-test.sh"
+      - ".github/workflows/helm-lifecycle.yml"
+  push:
+    branches: [main]
+    paths:
+      - "deploy/helm/**"
+      - "deploy/supervisor/**"
+      - "deploy/fly/**"
+      - "backend/entrypoint.sh"
+      - "scripts/helm-lifecycle-test.sh"
+      - ".github/workflows/helm-lifecycle.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Superseded PR pushes cancel; every other event gets a unique group.
+concurrency:
+  group: helm-lifecycle-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Pinned tool versions, matching k8s-conformance.yml.
+  KIND_VERSION: v0.33.0
+  KUBECTL_VERSION: v1.36.0
+  HELM_VERSION: v3.21.4
+
+jobs:
+  lifecycle:
+    name: chart install / upgrade / rollback / drain
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install helm (pinned)
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          curl -fsSL --proto '=https' --proto-redir '=https' -o helm.tgz "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          tar -xzf helm.tgz
+          sudo mv linux-amd64/helm /usr/local/bin/helm
+          rm -rf helm.tgz linux-amd64
+          helm version
+
+      - name: Install kind and kubectl (pinned)
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          curl -fsSL --proto '=https' --proto-redir '=https' -o ./kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          chmod +x ./kind && sudo mv ./kind /usr/local/bin/kind
+          curl -fsSL --proto '=https' --proto-redir '=https' -o ./kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          chmod +x ./kubectl && sudo mv ./kubectl /usr/local/bin/kubectl
+          kind version
+          kubectl version --client=true
+
+      - name: Lint the chart
+        shell: bash
+        timeout-minutes: 3
+        run: helm lint deploy/helm/farna-control
+
+      - name: Run the chart lifecycle test
+        shell: bash
+        timeout-minutes: 30
+        # The script creates and deletes its own kind cluster (trap on EXIT), so
+        # a failure still cleans up on the runner.
+        run: bash scripts/helm-lifecycle-test.sh
+
+      - name: Cluster diagnostics (evidence dump, on failure)
+        if: failure()
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          kubectl get nodes -o wide || true
+          kubectl get pods -A -o wide || true
+          kubectl get events -A --sort-by=.lastTimestamp | tail -n 60 || true

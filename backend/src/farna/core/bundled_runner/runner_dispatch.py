@@ -80,6 +80,7 @@ from farna.core.runtime_provider.hub import RuntimeProviderHub
 from farna.core.workspace_labels import EGRESS_POSTURE, NODE_ID, ORG_ID, RUN_ID, stamp
 from farna.settings import MAX_NODE_TIMEOUT_SECONDS
 from farna.util import validate_workspace_network
+from farna.util.sandbox_render import TemplateRenderError, render_template
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -1029,6 +1030,32 @@ async def _check_idempotency_gate(
     return None
 
 
+def _apply_model_template_var(
+    template_vars: dict[str, Any],
+    node_def: dict[str, Any] | None,
+    state: dict[str, Any],
+    node_id: str,
+) -> None:
+    """Populate ``template_vars["model"]`` from the snapshot's baked model.
+
+    FAR-1743 / ADR 037 rev 2 (EXPERIMENTAL): the top-level ``{{ model }}``
+    template variable is the SNAPSHOT's baked ``_resolved_model`` with the run's
+    frozen ``_run_overrides.model`` folded in pre-dispatch (run override wins) -
+    the same interpolation the E2B node-runner path performs; never a registry
+    read and never a write to ``input.model``. Fail closed when an opted-in node
+    has no value. Lazy import keeps this module dependency-light (mirrors the
+    jinja helper).
+    """
+    from farna.core.model_class_registry import effective_model_template_value
+
+    _node_def = node_def or {}
+    _model_value = effective_model_template_value(_node_def, state.get("run_context") or {})
+    if _model_value is not None:
+        template_vars["model"] = _model_value
+    elif _node_def.get("model_class"):
+        raise ValueError(f"sandbox_agent node '{node_id}' declares model_class {_node_def.get('model_class')!r} but no model was resolved at snapshot mint (no baked _resolved_model and no run-override model) — refusing to dispatch pre-sandbox (ADR 037 D3)")
+
+
 def _render_agent_template(
     *,
     sandbox_mode: str,
@@ -1062,26 +1089,16 @@ def _render_agent_template(
         "run_context": scoped_run_context,
         "input": raw_input,
     }
-    # FAR-1743 / ADR 037 rev 2 (EXPERIMENTAL): the top-level `{{ model }}`
-    # template variable from the SNAPSHOT's baked `_resolved_model`, with the
-    # run's frozen `_run_overrides.model` folded in pre-dispatch (run override
-    # wins) — the same interpolation the E2B node-runner path performs; never a
-    # registry read and never a write to `input.model`. Reads the FULL
-    # run_context from state (not the context_scope-filtered view). Fail closed
-    # before any workspace provisioning when an opted-in node has no value.
-    # Lazy import: this module stays dependency-light (mirrors the jinja helper).
-    from farna.core.model_class_registry import effective_model_template_value
-
-    _node_def = node_def or {}
-    _model_value = effective_model_template_value(_node_def, state.get("run_context") or {})
-    if _model_value is not None:
-        template_vars["model"] = _model_value
-    elif _node_def.get("model_class"):
-        raise ValueError(f"sandbox_agent node '{node_id}' declares model_class {_node_def.get('model_class')!r} but no model was resolved at snapshot mint (no baked _resolved_model and no run-override model) — refusing to dispatch pre-sandbox (ADR 037 D3)")
+    # FAR-1743 / ADR 037 rev 2 (EXPERIMENTAL): resolve the top-level `{{ model }}`
+    # template variable (baked snapshot model with run override folded in). See
+    # ``_apply_model_template_var``. Fail closed before any workspace
+    # provisioning when an opted-in node has no value.
+    _apply_model_template_var(template_vars, node_def, state, node_id)
     try:
-        rendered_prompt = env.from_string(agent_prompt_template).render(**template_vars)
-        rendered_agent_command = env.from_string(agent_command).render(**template_vars)
-    except jinja2.UndefinedError as _exc:
+        rendered_prompt = render_template(env, agent_prompt_template, context=template_vars, label="Prompt template")
+    except TemplateRenderError as _exc:
+        if not isinstance(_exc.cause, jinja2.UndefinedError):
+            raise
         _log.warning("runner_dispatch.template_missing_input run=%s: %s", run_id, _exc)
         return {
             "status": "skipped",
@@ -1090,14 +1107,30 @@ def _render_agent_template(
             "agent_stderr": "",
             "exit_code": 0,
         }
-    except (TypeError, jinja2.TemplateSyntaxError) as _exc:
-        _log.warning(
-            "runner_dispatch.agent_command_not_template run=%s node=%s; verbatim: %s",
-            run_id,
-            node_id,
-            _exc,
-        )
-        rendered_agent_command = agent_command
+    try:
+        rendered_agent_command = render_template(env, agent_command, context=template_vars, label="agent_command template")
+    except TemplateRenderError as _exc:
+        if isinstance(_exc.cause, jinja2.UndefinedError):
+            _log.warning("runner_dispatch.template_missing_input run=%s: %s", run_id, _exc)
+            return {
+                "status": "skipped",
+                "summary": f"Skipped: prompt template references missing input fields ({_exc})",
+                "agent_stdout": "",
+                "agent_stderr": "",
+                "exit_code": 0,
+            }
+        if isinstance(_exc.cause, (TypeError, jinja2.TemplateSyntaxError)):
+            _log.warning(
+                "runner_dispatch.agent_command_not_template run=%s node=%s; verbatim: %s",
+                run_id,
+                node_id,
+                _exc,
+            )
+            rendered_agent_command = agent_command
+        else:
+            # A pathological template or a render that exceeded the output cap is
+            # a hard failure, never a silent skip/verbatim fallback.
+            raise
     if rendered_agent_command and not rendered_agent_command.strip():
         raise ValueError(f"sandbox_agent node '{node_id}' rendered agent_command is empty after template resolution — a sandbox agent cannot run an empty command") from None
     return (rendered_prompt, rendered_agent_command, json.dumps(raw_input))

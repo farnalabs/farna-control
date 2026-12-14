@@ -3436,6 +3436,9 @@ describe('PipelineEditorView — coverage: loading / error / edge cases', () => 
         { name: 'choice_empty', type: 'select' },
         { name: 'mb', type: 'model_backend_ref' },
         { name: 'out', type: 'schema_ref' },
+        { name: 'text', type: 'string', label: 'Text' },
+        { name: 'notes', type: 'string', label: 'Notes', multiline: true },
+        { name: 'count', type: 'number', label: 'Count' },
       ],
     }]
     vm.paramSets = [{ id: 'set-1', name: 'Set One', parameter_schema_id: 'pschema-1', values: {} }]
@@ -3459,7 +3462,18 @@ describe('PipelineEditorView — coverage: loading / error / edge cases', () => 
       description: '',
       position: { x: 0, y: 0 },
       parameter_set_id: 'set-1',
-      parameter_overrides: { flag: true, choice: 'a', choice_empty: 'b', mb: 'mb-display', out: 'schema-named' },
+      parameter_overrides: {
+        flag: true,
+        choice: 'a',
+        choice_empty: 'b',
+        mb: 'mb-display',
+        out: 'schema-named',
+        text: 'seed',
+        notes: 'seed notes',
+        count: 5,
+        // A non-storable wire entry must never reach the typed override map.
+        dropped: { nested: true },
+      },
     }]
     vm.flowNodes = [{ id: 'node-1', type: 'agent', data: { label: 'Agent', description: '' } }]
     vm.onNodeClick({ node: { id: 'node-1' } })
@@ -3504,6 +3518,52 @@ describe('PipelineEditorView — coverage: loading / error / edge cases', () => 
     overrideSelect('out')!.vm.$emit('update:modelValue', 'schema-named')
     await nextTick()
     expect(vm.selectedNodeOverrides.out).toBe('schema-named')
+
+    // A non-storable value emitted by a control is dropped, not stored.
+    overrideSelect('choice')!.vm.$emit('update:modelValue', { not: 'storable' })
+    await nextTick()
+    expect(vm.selectedNodeOverrides.choice).toBe('a')
+
+    // FAR-3175: the text and number controls write through typed accessors, so
+    // each keeps its own runtime kind and reads back without coercion.
+    await wrapper.find('#pipelineeditorview-override-text').setValue('typed text')
+    await nextTick()
+    expect(vm.selectedNodeOverrides.text).toBe('typed text')
+
+    const notesTextarea = wrapper.find('#pipelineeditorview-override-notes')
+    await notesTextarea.setValue('line one\nline two')
+    await nextTick()
+    expect(vm.selectedNodeOverrides.notes).toBe('line one\nline two')
+    expect((notesTextarea.element as HTMLTextAreaElement).value).toBe('line one\nline two')
+
+    const countInput = wrapper.find('#pipelineeditorview-override-count')
+    await countInput.setValue('12')
+    await nextTick()
+    expect(vm.selectedNodeOverrides.count).toBe(12)
+    expect((countInput.element as HTMLInputElement).value).toBe('12')
+
+    // A boolean in a text slot and an unset slot both read back as empty.
+    vm.selectedNodeOverrides = { ...vm.selectedNodeOverrides, text: true, count: undefined }
+    await nextTick()
+    expect((wrapper.find('#pipelineeditorview-override-text').element as HTMLInputElement).value).toBe('')
+    expect((wrapper.find('#pipelineeditorview-override-count').element as HTMLInputElement).value).toBe('')
+    vm.selectedNodeOverrides = { ...vm.selectedNodeOverrides, text: 'typed text', count: 5 }
+    await nextTick()
+
+    // The non-storable wire entry was dropped when the overrides were loaded.
+    expect(vm.selectedNodeOverrides.dropped).toBeUndefined()
+
+    // An input event whose target is not an element is ignored, never thrown.
+    const foreignEvent = new Event('input')
+    Object.defineProperty(foreignEvent, 'target', { value: document.createTextNode('x') })
+    ;(notesTextarea.element as HTMLTextAreaElement).dispatchEvent(foreignEvent)
+    await nextTick()
+    expect(vm.selectedNodeOverrides.notes).toBe('line one\nline two')
+
+    // Selecting a set id that no longer exists narrows an absent map to {}.
+    vm.selectedNodeParamSetId = 'missing-set'
+    vm.onParamSetChange()
+    expect(vm.selectedNodeOverrides).toEqual({})
 
     // Re-render with nullish override values so each `?? null` binding takes its
     // right-hand arm as well as the non-null left arm exercised above.
