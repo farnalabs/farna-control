@@ -55,9 +55,9 @@ from farna.db.crud.agent_runner_binding import (
     list_bindings_for_agent,
     replace_agent_bindings,
 )
+from farna.db.crud.parameter_schema import get_owned_schema
 from farna.db.models.agent import Agent
 from farna.db.models.model_backend import ModelBackend
-from farna.db.models.parameter_schema import ParameterSchema
 from farna.db.models.schema import SchemaVersion
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.settings import get_settings
@@ -335,16 +335,8 @@ async def _resolve_parameter_schema_ref(
     """
     if schema_id is None:
         return None
-    result = await session.execute(
-        select(ParameterSchema)
-        .where(
-            ParameterSchema.id == schema_id,
-            ParameterSchema.organisation_id == org_id,
-            ParameterSchema.deleted_at.is_(None),
-        )
-        .limit(1)
-    )
-    if result.scalar_one_or_none() is None:
+    schema = await get_owned_schema(session, schema_id, org_id)
+    if schema is None or schema.deleted_at is not None:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Referenced parameter schema not found. Verify the ID is correct.",
@@ -724,7 +716,7 @@ async def _write_agent_patch(
             # against this org before the write; an omitted key is absent from
             # ``updates`` and therefore leaves the stored value unchanged.
             if "parameter_schema_id" in updates:
-                await _resolve_parameter_schema_ref(
+                updates["parameter_schema_id"] = await _resolve_parameter_schema_ref(
                     session,
                     schema_id=updates["parameter_schema_id"],
                     org_id=principal.organisation_id,

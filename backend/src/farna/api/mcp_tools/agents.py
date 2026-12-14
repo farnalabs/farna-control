@@ -69,10 +69,10 @@ async def _parameter_schema_binding_error(
     if parsed_parameter_schema_id is None:
         return None
 
-    from farna.db.crud.parameter_schema import get_schema
+    from farna.db.crud.parameter_schema import get_owned_schema
 
-    parameter_schema = await get_schema(session, parsed_parameter_schema_id)
-    if parameter_schema is None or parameter_schema.organisation_id != org_id or parameter_schema.deleted_at is not None:
+    parameter_schema = await get_owned_schema(session, parsed_parameter_schema_id, org_id)
+    if parameter_schema is None or parameter_schema.deleted_at is not None:
         return {"error": "validation_failed", "detail": f"Referenced parameter schema not found: {parameter_schema_id}"}
     return None
 

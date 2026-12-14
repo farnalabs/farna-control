@@ -660,25 +660,35 @@ def test_parameter_schema_id_create_read_update_clear_roundtrip(client: TestClie
 
 
 def test_create_agent_rejects_missing_parameter_schema(client: TestClient, tmp_path: Any) -> None:
-    """A create whose parameter schema is not owned by this org is refused 422.
+    """A create whose parameter schema is not usable in this org is refused 422.
 
-    Covers both a schema id that does not exist and one that belongs to a
-    different organisation: neither may be bound to the caller's agent, and the
-    refusal must be a validation error before any agent row is written.
+    Covers a schema id that does not exist, one that belongs to a different
+    organisation, and one that is soft-deleted in this org: none may be bound to
+    the caller's agent, and the refusal must be a validation error before any
+    agent row is written.
     """
+    from sqlalchemy import func, select
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from farna.db.models.agent import Agent
 
     engine = create_async_engine(
         f"sqlite+aiosqlite:///{tmp_path / 'agents_param_schema_reject.db'}",
         connect_args={"check_same_thread": False},
     )
     foreign_schema_id = uuid.uuid4()
-    _seed_parameter_schema_db(engine, [_parameter_schema_row(foreign_schema_id, uuid.uuid4(), "foreign")])
+    soft_deleted_schema = _parameter_schema_row(uuid.uuid4(), _ORG_ID, "deleted")
+    soft_deleted_schema.deleted_at = _NOW
+    _seed_parameter_schema_db(engine, [_parameter_schema_row(foreign_schema_id, uuid.uuid4(), "foreign"), soft_deleted_schema])
     factory = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
 
     async def override_session() -> AsyncGenerator[AsyncSession, None]:
         async with factory() as session:
             yield session
+
+    async def _agent_count() -> int:
+        async with factory() as session, session.begin():
+            return (await session.execute(select(func.count()).select_from(Agent))).scalar_one()
 
     client.app.dependency_overrides[get_db_session] = override_session
     try:
@@ -690,12 +700,19 @@ def test_create_agent_rejects_missing_parameter_schema(client: TestClient, tmp_p
             foreign = client.post("/api/v1/agents", json={**_AGENT_BODY, "parameter_schema_id": str(foreign_schema_id)})
             assert foreign.status_code == 422, foreign.text
             assert "Referenced parameter schema not found" in foreign.json()["detail"]
+
+            deleted = client.post("/api/v1/agents", json={**_AGENT_BODY, "parameter_schema_id": str(soft_deleted_schema.id)})
+            assert deleted.status_code == 422, deleted.text
+            assert "Referenced parameter schema not found" in deleted.json()["detail"]
+
+        assert _run_async(_agent_count()) == 0
     finally:
         _run_async(engine.dispose())
 
 
 def test_update_agent_rejects_foreign_parameter_schema(client: TestClient, tmp_path: Any) -> None:
     """PATCH refuses a foreign-org parameter schema before the write."""
+    from sqlalchemy import select
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
     from farna.db.models.agent import Agent
@@ -739,6 +756,10 @@ def test_update_agent_rejects_foreign_parameter_schema(client: TestClient, tmp_p
         async with factory() as session:
             yield session
 
+    async def _stored_parameter_schema_id() -> uuid.UUID | None:
+        async with factory() as session, session.begin():
+            return (await session.execute(select(Agent.parameter_schema_id).where(Agent.id == agent_id))).scalar_one()
+
     client.app.dependency_overrides[get_db_session] = override_session
     try:
         with (
@@ -748,6 +769,9 @@ def test_update_agent_rejects_foreign_parameter_schema(client: TestClient, tmp_p
             resp = client.patch(f"/api/v1/agents/{agent_id}", json={**_UPDATE_BODY, "parameter_schema_id": str(foreign_schema_id)})
             assert resp.status_code == 422, resp.text
             assert "Referenced parameter schema not found" in resp.json()["detail"]
+
+        # The rejected binding must not have been persisted.
+        assert _run_async(_stored_parameter_schema_id()) is None
     finally:
         _run_async(engine.dispose())
 
