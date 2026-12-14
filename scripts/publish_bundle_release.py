@@ -11,8 +11,9 @@ validated RC tag and GA tag from origin, resolves the pinned runner-opencode
 digest the bundle must bake in, and then:
 
 * if ``bundle-v<version>`` already exists - verifies the published tarball,
-  SHA256SUMS, signed manifest and build-provenance attestation and exits 0,
-  WITHOUT rebuilding or overwriting the release;
+  SHA256SUMS, its detached minisign signature, the signed manifest and the
+  build-provenance attestation (running the shipped auditor script on the
+  published bytes) and exits 0, WITHOUT rebuilding or overwriting the release;
 * otherwise - dispatches ``bundle-release.yml`` with the resolved inputs. The
   workflow builds the bundle once and publishes it.
 
@@ -67,7 +68,17 @@ from scripts.bundle_release_state import (
 
 _BUNDLE_TARBALL = "farna-control-{version}-linux-amd64.tar.gz"
 _BUNDLE_WORKFLOW = "bundle-release.yml"
-_MANIFEST_ASSETS = ("SHA256SUMS", "RELEASE_MANIFEST.json", "RELEASE_MANIFEST.json.sig")
+# The four manifest assets every signed bundle release publishes, mirroring the
+# workflow's own MANIFEST_ASSETS: the checksum list, its detached minisign
+# signature, the signed manifest and its signature (FAR-3268).
+_MANIFEST_ASSETS = ("SHA256SUMS", "SHA256SUMS.minisig", "RELEASE_MANIFEST.json", "RELEASE_MANIFEST.json.sig")
+# The detached checksum signature and the public key it verifies under are
+# ABSENT from a pre-FAR-3268 (unsigned) release, so they are downloaded
+# best-effort and the auditor only runs when both are present.
+_SIGNED_ONLY_ASSETS = ("SHA256SUMS.minisig", "minisign.pub")
+# The manifest assets that are always present (an unsigned release still ships
+# these), so a missing one is a hard failure.
+_ALWAYS_PRESENT_ASSETS = tuple(asset for asset in _MANIFEST_ASSETS if asset not in _SIGNED_ONLY_ASSETS)
 
 RunCommand = Callable[..., subprocess.CompletedProcess[str]]
 
@@ -120,18 +131,28 @@ def _load_manifest_module() -> Any:
     return manifest_module
 
 
+def _gh_release_download(repo: str, tag: str, dest: Path, patterns: list[str], run: RunCommand, *, required: bool) -> None:
+    """Download release assets matching ``patterns`` into ``dest``.
+
+    ``required`` downloads fail closed; a best-effort download (the signed-only
+    set) tolerates a real release that predates the minisign key, so a missing
+    pattern does not fail an unsigned recovery.
+    """
+    argv: list[str] = ["gh", "release", "download", tag, "--repo", repo, "--dir", str(dest), "--clobber"]
+    for pattern in patterns:
+        argv.extend(["--pattern", pattern])
+    download = run(argv, capture_output=True, text=True)
+    if required and download.returncode != 0:
+        raise BundleStateError(f"could not download {tag} assets: {download.stderr.strip()}")
+
+
 def _download_published_assets(repo: str, tag: str, dest: Path, tarball_name: str, run: RunCommand) -> None:
     """Download the release's bundle assets into ``dest``, failing closed."""
-    patterns: list[str] = []
-    for pattern in (tarball_name, *_MANIFEST_ASSETS):
-        patterns.extend(["--pattern", pattern])
-    download = run(
-        ["gh", "release", "download", tag, "--repo", repo, "--dir", str(dest), "--clobber", *patterns],
-        capture_output=True,
-        text=True,
-    )
-    if download.returncode != 0:
-        raise BundleStateError(f"could not download {tag} assets: {download.stderr.strip()}")
+    # The tarball and the always-present manifest assets must be there.
+    _gh_release_download(repo, tag, dest, [tarball_name, *_ALWAYS_PRESENT_ASSETS], run, required=True)
+    # FAR-3268: the detached checksum signature and the key it verifies under,
+    # best-effort. A pre-FAR-3268 release is unsigned and has neither.
+    _gh_release_download(repo, tag, dest, list(_SIGNED_ONLY_ASSETS), run, required=False)
 
 
 def _require_published_assets(tag: str, *assets: Path) -> None:
@@ -168,6 +189,22 @@ def _verify_attestation(repo: str, tarball: Path, tarball_name: str, run: RunCom
     )
     if attestation.returncode != 0:
         raise BundleStateError(f"no verifiable build-provenance attestation for {tarball_name}: {attestation.stderr.strip()}")
+
+
+def _run_auditor(verify_dir: Path, run: RunCommand) -> None:
+    """Run the shipped auditor script over the downloaded bytes, fail closed.
+
+    This is the SAME script an offline auditor runs (the signature over
+    SHA256SUMS first, then every checksum), so the recovery proves the published
+    bytes verifiable exactly as the workflow's ``mode: verify`` does. It needs
+    ``minisign`` (>= 2.0.0) on PATH, which that script reads and reports itself
+    (its exit 3 names a too-old/missing minisign rather than misreporting a
+    valid release as tampered).
+    """
+    auditor = _REPO_ROOT / "scripts" / "verify_release_checksums.sh"
+    result = run(["bash", str(auditor), str(verify_dir)], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise BundleStateError(f"the shipped auditor script rejected {verify_dir.name} (exit {result.returncode}): {result.stderr.strip()}")
 
 
 def verify_published_bundle(
@@ -217,6 +254,18 @@ def verify_published_bundle(
     body = json.loads(payload)
     _verify_manifest_body(body, tag, tarball_name, actual)
     _verify_attestation(repo, tarball, tarball_name, run)
+
+    # FAR-3268: when the release carries the detached checksum signature and the
+    # key it verifies under, run the shipped auditor over the published bytes, so
+    # a signed bundle is proven exactly as the workflow's mode: verify proves it.
+    # A pre-FAR-3268 release is unsigned (neither file is present) and is skipped;
+    # one of the pair without the other is an inconsistent, half-signed release.
+    sums_sig = dest / "SHA256SUMS.minisig"
+    minisign_pub = dest / "minisign.pub"
+    if sums_sig.is_file() != minisign_pub.is_file():
+        raise BundleStateError(f"{tag} carries only one of SHA256SUMS.minisig and minisign.pub; refusing a half-signed release")
+    if sums_sig.is_file() and minisign_pub.is_file():
+        _run_auditor(dest, run)
 
 
 def build_dispatch_command(repo: str, workflow_ref: str, refs: ReleaseRefs, runner_image_ref: str) -> list[str]:

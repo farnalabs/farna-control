@@ -4202,6 +4202,25 @@ def test_bundle_release_is_dispatchable_and_verifies_an_existing_release() -> No
     assert publish["permissions"]["attestations"] == "write"
 
 
+def test_bundle_publish_script_verifies_the_signed_asset_set() -> None:
+    """The recovery CLI verifies the SAME signed set the publishers ship (FAR-3268).
+
+    The publishers now ship ``SHA256SUMS.minisig`` beside ``SHA256SUMS`` (and the
+    ``minisign.pub`` it verifies under) and prove the published bytes with the
+    shipped auditor script. The idempotent recovery must download and prove the
+    same bytes, or it would certify a release it did not actually verify.
+    """
+    source = BUNDLE_PUBLISH_SCRIPT.read_text(encoding="utf-8")
+
+    # The detached checksum signature is part of the downloaded manifest set.
+    manifest_line = next(line for line in source.splitlines() if line.startswith("_MANIFEST_ASSETS"))
+    assert "SHA256SUMS.minisig" in manifest_line
+    # The public key travels with the signature it verifies under.
+    assert '"minisign.pub"' in source
+    # The shipped auditor script is what proves the published bytes.
+    assert "verify_release_checksums.sh" in source
+
+
 # ---------------------------------------------------------------------------
 # FAR-3128: the apt repository refresh dispatch fails closed.
 #
