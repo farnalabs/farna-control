@@ -164,23 +164,27 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Any, Literal
 
 from fastapi import Depends, Request
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from farna.auth.jwt import CLIENT_KIND_BROWSER, TenantPrincipal
 from farna.core.audit_logger import append_audit_event, append_audit_event_isolated
 from farna.core.audit_logger.labels import SYSTEM_ACTOR
-from farna.core.principals import KIND_HUMAN, KIND_SERVICE
+from farna.core.principals import KIND_HUMAN, KIND_MACHINE, KIND_SERVICE
 from farna.db.rls import set_rls_org, set_rls_user_context
 
 _log = logging.getLogger(__name__)
 
 __all__ = [
     "SYSTEM_ACTOR",
+    "append_machine_audit_event",
     "audit_session",
     "audited",
     "audited_system",
     "bind_audit_actor_source",
     "bind_audit_org",
+    "bind_audit_reason",
+    "bind_audit_resource",
     "bind_principal_kind",
 ]
 
@@ -235,6 +239,7 @@ async def _append_isolated_or_raise(
     *,
     event_type: str,
     resource_type: str,
+    resource_id: uuid.UUID | None,
     payload: dict[str, Any],
 ) -> None:
     """Append one audit event in a fresh transaction, letting errors propagate.
@@ -243,17 +248,68 @@ async def _append_isolated_or_raise(
     log-and-swallow removed: a fresh transaction, RLS context re-established
     inside it (``SET LOCAL`` reverts on COMMIT), then the chained append. The
     shared helper hard-codes fail-open, so it cannot serve ``fail_closed=True``.
+
+    A MACHINE principal is written actor-less: it has no human
+    account, so ``actor_user_id`` is NULL and the payload's
+    ``principal_kind="machine"`` / ``channel`` carry the provenance. No user
+    RLS context is established for it — ``audit_events`` carries org-only RLS.
     """
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
-        await set_rls_user_context(session, principal.account_id, principal.org_role)
+        if not _is_machine(principal):
+            await set_rls_user_context(session, principal.account_id, principal.org_role)
         await append_audit_event(
             session,
             org_id=principal.organisation_id,
             event_type=event_type,
-            actor_user_id=principal.account_id,
+            actor_user_id=_audit_actor_id(principal),
             resource_type=resource_type,
+            resource_id=resource_id,
             payload_json=payload,
+        )
+
+
+async def _append_machine_isolated_lenient(
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    *,
+    event_type: str,
+    resource_type: str,
+    resource_id: uuid.UUID | None,
+    payload: dict[str, Any],
+    log_key: str,
+) -> None:
+    """Fail-open actor-less append for a MACHINE principal.
+
+    ``append_audit_event_isolated`` writes ``principal.account_id`` as the
+    actor and always sets a user RLS context; a machine principal has neither a
+    human account nor a user context, so its failed-attempt event is written
+    ``actor_user_id=NULL`` on an org-only RLS scope. Same contract otherwise:
+    a broken append is logged and never fails the request.
+    """
+    try:
+        async with session.begin():
+            await set_rls_org(session, principal.organisation_id)
+            await append_audit_event(
+                session,
+                org_id=principal.organisation_id,
+                event_type=event_type,
+                actor_user_id=None,
+                resource_type=resource_type,
+                resource_id=resource_id,
+                payload_json=payload,
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning(
+            log_key,
+            extra={
+                "org_id": str(principal.organisation_id),
+                "event_type": event_type,
+                "resource_type": resource_type,
+            },
+            exc_info=True,
         )
 
 
@@ -263,6 +319,7 @@ async def _emit(
     principal: TenantPrincipal,
     event_type: str,
     resource_type: str,
+    resource_id: uuid.UUID | None,
     payload: dict[str, Any],
     fail_closed: bool,
 ) -> None:
@@ -280,13 +337,25 @@ async def _emit(
                 principal,
                 event_type=event_type,
                 resource_type=resource_type,
+                resource_id=resource_id,
                 payload=payload,
+            )
+        elif _is_machine(principal):
+            await _append_machine_isolated_lenient(
+                session,
+                principal,
+                event_type=event_type,
+                resource_type=resource_type,
+                resource_id=resource_id,
+                payload=payload,
+                log_key=log_key,
             )
         else:
             await append_audit_event_isolated(
                 session,
                 principal,
                 resource_type=resource_type,
+                resource_id=resource_id,
                 event_type=event_type,
                 payload=payload,
                 log_key=log_key,
@@ -314,13 +383,73 @@ def bind_principal_kind(request: Request, kind: str) -> None:
     distinguish a human actor from a service principal. A resolver that has read
     the account row (and so knows its ``kind``) can publish the authoritative
     value here; :func:`_resolve_principal_kind` prefers it over the value derived
-    from the credential. Only the two known kinds are accepted so a typo cannot
-    poison the trail.
+    from the credential. Only the known kinds are accepted so a typo cannot
+    poison the trail — ``machine`` is the audit-only kind for a
+    credential that acts for no human account.
     """
-    if kind not in (KIND_HUMAN, KIND_SERVICE):
+    if kind not in (KIND_HUMAN, KIND_SERVICE, KIND_MACHINE):
         _log.warning("audit_coverage.invalid_principal_kind", extra={"kind": kind})
         return
     request.state.principal_kind = kind
+
+
+def bind_audit_resource(request: Request, resource_id: uuid.UUID | str | None) -> None:
+    """Publish the target resource id for the audit event.
+
+    Mutating routes that raise AFTER resolving their target (a refusal, a
+    conflict) publish the id here so the recorded attempt names the resource it
+    was about. ``None`` leaves any earlier value untouched.
+    """
+    if resource_id is None:
+        return
+    request.state.audit_resource_id = str(resource_id)
+
+
+def bind_audit_reason(request: Request, reason: str | None) -> None:
+    """Publish a machine-readable reason for a refused/failed mutation.
+
+    Recorded in the coarse event payload as ``reason`` (e.g.
+    ``break_glass_protected``). ``None`` leaves any earlier value untouched.
+    """
+    if not isinstance(reason, str) or not reason.strip():
+        return
+    request.state.audit_reason = reason
+
+
+def _resolve_audit_resource(request: Request) -> uuid.UUID | None:
+    """The resource id the route published, or ``None`` when it published none."""
+    raw = getattr(request.state, "audit_resource_id", None)
+    if isinstance(raw, uuid.UUID):
+        return raw
+    if not isinstance(raw, str):
+        return None
+    try:
+        return uuid.UUID(raw)
+    except ValueError:
+        _log.warning("audit_coverage: published audit resource is not a UUID: %r", raw)
+        return None
+
+
+def _resolve_audit_reason(request: Request) -> str | None:
+    """The refusal reason the route published, or ``None``."""
+    raw = getattr(request.state, "audit_reason", None)
+    if isinstance(raw, str) and raw.strip():
+        return raw
+    return None
+
+
+def _is_machine(principal: TenantPrincipal) -> bool:
+    """True when ``principal`` is the audit-only machine kind."""
+    return principal.principal_kind == KIND_MACHINE
+
+
+def _audit_actor_id(principal: TenantPrincipal) -> uuid.UUID | None:
+    """The ``audit_events.account_id`` to write for ``principal``.
+
+    A machine principal has no account, so its events are actor-less (NULL)
+    rather than attributed to any human or fabricated account.
+    """
+    return None if _is_machine(principal) else principal.account_id
 
 
 def _derive_principal_kind(principal: TenantPrincipal) -> str | None:
@@ -330,12 +459,16 @@ def _derive_principal_kind(principal: TenantPrincipal) -> str | None:
     the one credential class that authenticates a human account in this slice —
     OR for a user-scoped ``mk_`` key owned by a live human (the key acts as its
     owner, so the audit trail must show the human, not a generic ``api_key``
-    principal). Every other programmatic credential resolves to
+    principal). ``machine`` is stamped only for a principal whose resolver
+    explicitly classified it machine (the SCIM shared-secret channel), never
+    derived from a client field. Every other programmatic credential resolves to
     ``None``, leaving the stamp ABSENT rather than attributing a machine
     credential to a human: that is the exact fiction ADR 056 forbids.
     ``via_api_key`` marks an org ``mk_`` API key; a non-browser ``client_kind``
     marks any other automation-minted token.
     """
+    if _is_machine(principal):
+        return KIND_MACHINE
     if principal.via_api_key:
         # Only an auth path that verified the key's user scope AND its owner's
         # live human kind sets this; every other key leaves it None.
@@ -354,7 +487,7 @@ def _resolve_principal_kind(request: Request, principal: TenantPrincipal) -> str
     blanket default, which would stamp a machine credential as human.
     """
     raw = getattr(request.state, "principal_kind", None)
-    if isinstance(raw, str) and raw in (KIND_HUMAN, KIND_SERVICE):
+    if isinstance(raw, str) and raw in (KIND_HUMAN, KIND_SERVICE, KIND_MACHINE):
         return raw
     return _derive_principal_kind(principal)
 
@@ -368,7 +501,8 @@ def _coarse_payload(request: Request, outcome: AuditOutcome, principal: TenantPr
     for its own, richer event. ``principal_kind`` (ADR 058) is included only
     when it is an honest statement about the resolved credential: ``human`` for
     a browser-JWT principal, ABSENT for a programmatic one (see
-    :func:`_derive_principal_kind`), mirroring ``_system_payload``.
+    :func:`_derive_principal_kind`), mirroring ``_system_payload``. A
+    ``machine`` principal additionally carries its ``channel``.
     """
     payload: dict[str, Any] = {
         "http_method": request.method,
@@ -378,7 +512,63 @@ def _coarse_payload(request: Request, outcome: AuditOutcome, principal: TenantPr
     kind = _resolve_principal_kind(request, principal)
     if kind is not None:
         payload["principal_kind"] = kind
+    if kind == KIND_MACHINE and principal.client_kind != CLIENT_KIND_BROWSER:
+        payload["channel"] = principal.client_kind
+    reason = _resolve_audit_reason(request)
+    if reason is not None:
+        payload["reason"] = reason
     return payload
+
+
+async def append_machine_audit_event(
+    session: AsyncSession,
+    *,
+    request: Request,
+    organisation_id: uuid.UUID,
+    event_type: str,
+    resource_type: str,
+    resource_id: uuid.UUID | None,
+    channel: str,
+) -> None:
+    """Append a machine-principal SUCCESS event INSIDE the caller's transaction.
+
+    The SCIM provisioning channel has no authenticated human, so its mutation
+    events are actor-less machine events carrying ``principal_kind="machine"``
+    and the ``channel`` marker. This helper writes on the CALLER'S session
+    transaction (do not pass a post-commit session): it is called before the
+    handler's ``async with session.begin()`` exits, so an append failure raises,
+    the transaction rolls back, and the mutation is not committed. That is the
+    atomicity contract the retired post-commit ``audited()`` append could not
+    provide — a provisioning change must never persist without its evidence.
+
+    The route's ``audited(...)`` dependency is still attached for the failure
+    path (a refused or failed mutation is recorded best-effort AFTER its
+    transaction rolls back); it is constructed with ``success_event_inline=True``
+    so the successful event is never written twice.
+    """
+    payload: dict[str, Any] = {
+        "http_method": request.method,
+        "path": request.url.path,
+        "outcome": "success",
+        "principal_kind": KIND_MACHINE,
+        "channel": channel,
+    }
+    try:
+        await append_audit_event(
+            session,
+            org_id=organisation_id,
+            event_type=event_type,
+            actor_user_id=None,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            payload_json=payload,
+        )
+    except IntegrityError as exc:
+        # A constraint failure INSIDE the evidence append is a server fault, not
+        # the caller's duplicate-resource conflict. Re-raise it as the parent
+        # SQLAlchemyError so a route's ``except IntegrityError`` (which maps a
+        # duplicate resource to 409) does not mislabel a failed audit write.
+        raise SQLAlchemyError("SCIM audit evidence append failed") from exc
 
 
 def audited(
@@ -387,6 +577,7 @@ def audited(
     *,
     principal_dep: PrincipalResolver,
     fail_closed: bool = False,
+    success_event_inline: bool = False,
 ) -> Callable[..., AsyncGenerator[None, None]]:
     """Dependency factory: record one audit event after the handler runs.
 
@@ -406,6 +597,10 @@ def audited(
             match the route's own auth mode so FastAPI's dependency cache
             shares the resolution with the route's permission check.
         fail_closed: Re-raise an append failure instead of logging it.
+        success_event_inline: The handler records its OWN success event inside
+            its mutation transaction. This dependency then
+            ONLY records the failed-attempt event (post-rollback, best-effort) —
+            it must not append a second success event.
 
     Suppression (no-op writes): a handler that determines the request made NO
     state change may set ``request.state.audit_no_change = True`` before it
@@ -413,6 +608,9 @@ def audited(
     fires). Idempotent endpoints use this so replaying a PUT that changes
     nothing does not spam the audit chain. The flag is request-scoped and
     opt-in — every other route keeps the fire-always behaviour.
+
+    The target resource id is read from ``request.state.audit_resource_id``
+    (set by ``bind_audit_resource``) so an attempt event names its target.
 
     Returns:
         An async-generator dependency suitable for ``Depends(...)`` or a
@@ -445,6 +643,7 @@ def audited(
                 principal=principal,
                 event_type=event_type,
                 resource_type=resource_type,
+                resource_id=_resolve_audit_resource(request),
                 payload=_coarse_payload(request, "error", principal),
                 fail_closed=False,
             )
@@ -454,12 +653,17 @@ def audited(
             # a no-op write — skip the SUCCESS event, never the attempt. Strict
             # ``is True`` so only an explicit boolean suppresses (a truthy
             # non-bool must never silently mute the audit chain).
+            if success_event_inline:
+                # The handler already wrote the success event inside its own
+                # (now committed) mutation transaction.
+                return
             if getattr(request.state, "audit_no_change", None) is not True:
                 await _emit(
                     session=session,
                     principal=principal,
                     event_type=event_type,
                     resource_type=resource_type,
+                    resource_id=_resolve_audit_resource(request),
                     payload=_coarse_payload(request, "success", principal),
                     fail_closed=fail_closed,
                 )

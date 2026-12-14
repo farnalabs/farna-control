@@ -9,12 +9,12 @@ gets them exactly once.
 
 import os
 from collections.abc import AsyncGenerator, Callable, Generator
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.unit.scim.helpers import ORG_ID, USER_ID, make_mock_session, make_settings
+from tests.unit.scim.helpers import ORG_ID, make_mock_session, make_settings
 
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://localhost/test")
 os.environ.setdefault("SECRET_KEY", "a" * 32)
@@ -26,40 +26,29 @@ os.environ.setdefault("FARNA_CONTROL_CSRF_ENABLED", "false")
 
 @pytest.fixture(autouse=True)
 def stub_scim_audit() -> Generator[None, None, None]:
-    """FAR-1472: stub the two seams the fail-closed ``audited(...)`` dependency
-    needs — the fresh ``audit_session`` (a real engine; the unit tier has no
-    database) and the SCIM actor resolver, whose admin-caller query runs on the
-    route session these tests replace with a bare double. The dependency itself
-    (and its fail-closed policy) still runs. Covered end-to-end for the real
-    resolver by ``TestScimAuditPrincipal``."""
+    """Stub the two audit seams the SCIM routes need in a unit tier without a DB.
+
+    FAR-1472/FAR-3232: the success event is written INSIDE the mutation
+    transaction via ``append_machine_audit_event`` (atomicity), and the
+    ``audited(...)`` dependency still writes the FAILED-attempt event on a fresh
+    ``audit_session``. Both need a database; the unit tier has none, so the
+    route-session success append is replaced with an ``AsyncMock`` and the
+    fresh audit session with a configured double. The audit-specific tests patch
+    ``append_machine_audit_event`` themselves to assert its call.
+    """
 
     from farna.api.main import app
-    from farna.api.routes.scim import get_scim_audit_principal
-    from farna.auth.jwt import TenantPrincipal
     from farna.core.audit_coverage import audit_session
     from tests.unit.api.mock_session import configure_mock_session
 
     async def _audit_session() -> AsyncGenerator[AsyncMock, None]:
         session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
-        begin_cm = AsyncMock()
-        begin_cm.__aenter__ = AsyncMock(return_value=None)
-        begin_cm.__aexit__ = AsyncMock(return_value=False)
-        session.begin = MagicMock(return_value=begin_cm)
         yield session
 
-    async def _audit_principal() -> TenantPrincipal:
-        return TenantPrincipal(
-            username="scim",
-            organisation_id=ORG_ID,
-            account_id=USER_ID,
-            org_role="admin",
-        )
-
     app.dependency_overrides[audit_session] = _audit_session
-    app.dependency_overrides[get_scim_audit_principal] = _audit_principal
-    yield
+    with patch("farna.api.routes.scim.append_machine_audit_event", new=AsyncMock()):
+        yield
     app.dependency_overrides.pop(audit_session, None)
-    app.dependency_overrides.pop(get_scim_audit_principal, None)
 
 
 @pytest.fixture

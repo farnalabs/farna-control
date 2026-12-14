@@ -1232,6 +1232,21 @@ def test_excludes_repo_test_and_generated_paths():
     assert mod._is_excluded("frontend/src/components/variants/Foo.vue") is False
 
 
+def test_docs_example_scripts_are_excluded_from_the_gate():
+    """Docs example scripts are illustrations, never instrumented by the scan.
+
+    Regression for PR #4282: ``docs/examples/evidence-pack/generate_sample.py``
+    added 120 executable lines the coverage scan (``pytest --cov=src/farna``)
+    never instruments, so the merge train charged them all as "0% unmeasured"
+    and failed the batch.  Docs examples are the same class as the already
+    excluded ``docs/api/examples/**``; runtime source elsewhere stays gated.
+    """
+    assert mod._is_excluded("docs/examples/evidence-pack/generate_sample.py") is True
+    assert mod._is_excluded("docs/api/examples/full-workflow.py") is True
+    # A production source file is still gated.
+    assert mod._is_excluded("backend/src/farna/api/main.py") is False
+
+
 # ---------------------------------------------------------------------------
 # Executable-line detection helpers (FAR-962)
 # ---------------------------------------------------------------------------

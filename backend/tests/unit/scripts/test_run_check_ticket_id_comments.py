@@ -9,6 +9,7 @@ appears in a production comment or docstring. These tests drive the real
 
 from __future__ import annotations
 
+import re
 import sys
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
@@ -48,18 +49,6 @@ def _point_at(tmp_path: Path, monkeypatch) -> Path:
 
 def _baseline(*entries: str) -> str:
     return "".join(f"{entry}\n" for entry in entries)
-
-
-def test_repository_tree_has_no_new_bracketed_ticket_ids(capsys):
-    """The real production tree carries no bracketed ticket id outside the baseline.
-
-    This is the pre-commit gate's own check run against the checked-out tree, so
-    a ``(FAR-nnnn)`` reintroduced into a production comment or docstring fails
-    here as well as in the hook. Pinning it in the suite stops the drifted ids
-    from silently re-accumulating.
-    """
-    assert mod.main([]) == 0
-    assert "no new bracketed ticket ids" in capsys.readouterr().err
 
 
 def test_clean_file_passes(tmp_path, monkeypatch, capsys):
@@ -235,6 +224,34 @@ def test_update_baseline_refuses_unparseable_source(tmp_path, monkeypatch, capsy
     assert "cannot parse" in capsys.readouterr().err
 
 
+def test_repository_tree_has_no_new_bracketed_ticket_ids(capsys):
+    """The real guard, over the real tree, reports no NEW bracketed ticket id.
+
+    End-to-end proof for the pre-commit gate: this runs the same ``main()`` path
+    the hook runs - the real ``backend/src`` and ``frontend/src`` trees against
+    the committed baseline, using the module's real defaults (no monkeypatch, no
+    re-pointed temp tree). If a bracketed ticket id is reintroduced into a
+    production comment or docstring it becomes a NEW ``(file, id)`` pair,
+    ``main`` returns 1, and this test fails.
+
+    The non-vacuous guards matter: an empty scan (wrong root or suffix set)
+    would return 0 without proving anything, so the production file set and the
+    reported occurrence count are asserted non-empty. The scan is the checker's
+    real cost (~1400 files), so ``main`` is invoked exactly once here.
+    """
+    files = mod.iter_scan_files()
+    assert files, "the ticket-id guard found no production source files to scan"
+    assert mod._load_baseline(mod.BASELINE_PATH), "the committed baseline is empty; the ratchet has nothing to compare"
+
+    assert mod.main([]) == 0
+
+    err = capsys.readouterr().err
+    assert "no new bracketed ticket ids" in err
+    occurrence_count = re.search(r"(\d+) occurrence\(s\)", err)
+    assert occurrence_count is not None
+    assert int(occurrence_count.group(1)) > 0
+
+
 def test_parse_baseline_rejects_malformed_entry():
     with pytest.raises(ValueError, match="malformed entry"):
         mod.parse_baseline("not a tab separated line\n", source="baseline.txt")
@@ -254,6 +271,21 @@ def test_graph_validator_comment_ids_are_all_baselined():
     id there becomes a pair the baseline does not hold, so this fails.
     """
     rel = "backend/src/farna/core/graph_validator/__init__.py"
+    path = Path(mod.REPO_ROOT) / rel
+    baselined = {ticket for relpath, ticket in mod._load_baseline(mod.BASELINE_PATH) if relpath == rel}
+    found = {occurrence.ticket for occurrence in mod.scan_file(path)}
+    assert found <= baselined, f"bracketed ticket id(s) outside the baseline in {rel}: {sorted(found - baselined)}"
+
+
+def test_launcher_entry_comment_ids_are_all_baselined():
+    """launcher/entry.py carries no bracketed ticket id outside the baseline.
+
+    Regression proof for de-bracketing the drifted ticket ids in this module: the
+    file is scanned through the checker's own file scanner and every id it finds
+    must already be frozen in the shrink-only baseline. Reintroducing a bracketed
+    id there becomes a pair the baseline does not hold, so this fails.
+    """
+    rel = "backend/src/farna/launcher/entry.py"
     path = Path(mod.REPO_ROOT) / rel
     baselined = {ticket for relpath, ticket in mod._load_baseline(mod.BASELINE_PATH) if relpath == rel}
     found = {occurrence.ticket for occurrence in mod.scan_file(path)}

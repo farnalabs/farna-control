@@ -209,7 +209,6 @@ __all__ = [
     "runs_settings",
     "staging_runs_settings",
     "staging_system_settings",
-    "validate_node_category",
     "verify_write_scopes",
     "_aggregate_sandbox_cost",
     "_compute_token_costs",

@@ -21,6 +21,8 @@ from farna.api.pagination_params import validate_page
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
+from farna.core.parameter_validation import ValidationErrorItem
+from farna.core.parameter_validation import validate_parameter_values as validate_parameter_values  # noqa: PLC0414 - explicit re-export for the MCP tool's import path
 from farna.db.crud.parameter_schema import (
     create_schema,
     get_schema,
@@ -198,122 +200,21 @@ class SetResponse(BaseModel):
 # ---------------------------------------------------------------------------
 # Validation models
 # ---------------------------------------------------------------------------
+#
+# The validator itself (``validate_parameter_values``) and its error model live
+# in ``farna.core.parameter_validation`` so the DISPATCH gate can share the ONE
+# validator - core may not import this API module. Re-exported here so the REST
+# endpoint (and the MCP tool, which imports it from this module) keep their
+# import path.
 
 
 class ValidateRequest(BaseModel):
     values: dict[str, Any]
 
 
-class ValidationErrorItem(BaseModel):
-    field: str
-    message: str
-
-
 class ValidateResponse(BaseModel):
     valid: bool
     errors: list[ValidationErrorItem] = Field(default_factory=list)
-
-
-def _validate_number_param(
-    p_name: str,
-    p_def: dict[str, Any],
-    value: Any,
-    errors: list[ValidationErrorItem],
-) -> None:
-    """Validate a ``number`` parameter: numeric type, then optional min/max bounds.
-
-    A non-numeric value reports the type error and skips the bounds checks, so
-    a mistyped value never also produces spurious range errors.
-    """
-    if not isinstance(value, (int, float)):
-        errors.append(ValidationErrorItem(field=p_name, message="Expected a numeric value."))
-        return
-    p_min = p_def.get("minimum")
-    p_max = p_def.get("maximum")
-    if p_min is not None and value < p_min:
-        errors.append(ValidationErrorItem(field=p_name, message=f"Value must be >= {p_min}."))
-    if p_max is not None and value > p_max:
-        errors.append(ValidationErrorItem(field=p_name, message=f"Value must be <= {p_max}."))
-
-
-def _validate_select_param(
-    p_name: str,
-    p_def: dict[str, Any],
-    value: Any,
-    errors: list[ValidationErrorItem],
-) -> None:
-    """Validate a ``select`` parameter's value against its declared options.
-
-    An empty/absent ``options`` list means "any value is acceptable" and is
-    never an error.
-    """
-    options = p_def.get("options", [])
-    if options and str(value) not in options:
-        errors.append(
-            ValidationErrorItem(
-                field=p_name,
-                message=f"Value must be one of: {', '.join(str(o) for o in options)}.",
-            )
-        )
-
-
-def _validate_one_param(
-    p_name: str,
-    p_def: dict[str, Any],
-    values: dict[str, Any],
-    errors: list[ValidationErrorItem],
-) -> None:
-    """Validate one declared parameter, appending any errors to ``errors``.
-
-    Required/absent handling short-circuits the remaining checks: a missing
-    required value reports "required" and stops; an absent optional value is
-    silently skipped. Everything else delegates to the per-type helper for that
-    parameter's declared ``type`` (an unknown type validates as acceptable).
-    Errors accumulate into the shared list in the order the parameters are
-    declared, so callers see a stable ordering.
-    """
-    p_type = p_def.get("type", "string")
-    p_required = p_def.get("required", False)
-    value = values.get(p_name)
-
-    if p_required and value is None:
-        errors.append(ValidationErrorItem(field=p_name, message="This field is required."))
-        return
-    if value is None:
-        return
-
-    if p_type == "string" and not isinstance(value, str):
-        errors.append(ValidationErrorItem(field=p_name, message="Expected a string value."))
-    elif p_type == "number":
-        _validate_number_param(p_name, p_def, value, errors)
-    elif p_type == "boolean" and not isinstance(value, bool):
-        errors.append(ValidationErrorItem(field=p_name, message="Expected a boolean value."))
-    elif p_type == "select":
-        _validate_select_param(p_name, p_def, value, errors)
-
-
-def validate_parameter_values(
-    parameters: Any,
-    values: dict[str, Any],
-) -> list[ValidationErrorItem]:
-    """Pure validation of parameter values against a schema definition.
-
-    Shared by the REST ``/validate`` endpoint and the MCP ``validate_parameter_schema``
-    tool so the validation rules (types, required, numeric bounds, select options) stay
-    in exactly one place and cannot drift between the two entry points.
-
-    ``parameters`` is the schema ``parameters`` field (expected to be a list of dicts);
-    any non-list is treated as empty. Only declared parameters are validated, so values
-    for unknown keys are silently ignored.
-    """
-    errors: list[ValidationErrorItem] = []
-    params = parameters if isinstance(parameters, list) else []
-    param_map = {p.get("name", ""): p for p in params if isinstance(p, dict)}
-
-    for p_name, p_def in param_map.items():
-        _validate_one_param(p_name, p_def, values, errors)
-
-    return errors
 
 
 # ---------------------------------------------------------------------------

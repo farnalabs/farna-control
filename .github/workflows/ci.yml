@@ -583,6 +583,29 @@ jobs:
         # ~13-minute `tests/architecture/` suite; the train still runs the whole
         # suite on the composed tree as the final proof.
         run: uv run --no-build --no-sync python -m pytest tests/architecture/test_brand_consistency.py -q --tb=short --timeout=120 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
+      - name: Ticket-id comment scanner (repo-wide)
+        # BLOCKING, and deliberately in the unconditional `backend-lint` job rather
+        # than in `backend-architecture`. The scanner's real-tree test walks BOTH
+        # `backend/src` and `frontend/src` comments/docstrings and fails on any NEW
+        # bracketed Linear ticket id, but `backend-architecture` is gated on
+        # `needs.changes.outputs.backend == 'true'`, which is FALSE for a PR whose
+        # every file is under `frontend/` or is markdown/docs. PR #4299 (a
+        # frontend-only change that added a bracketed id to
+        # `frontend/src/components/FeatureGate.vue`) and PR #4300 (the backend
+        # equivalent, in `backend/src/farna/api/middleware/sensitive_mask.py`)
+        # both passed every PR check and then failed the merge train at
+        # `tests/unit/scripts/test_run_check_ticket_id_comments.py::test_repository_tree_has_no_new_bracketed_ticket_ids`
+        # (train runs 49216830878, 49223255224), withholding the whole composed
+        # batch for a one-line comment. The pre-commit hook catches it only when a
+        # contributor has installed the hooks; this makes the PR itself the gate.
+        #
+        # This runs the ONE scanner file, never the whole `tests/unit/scripts/`
+        # directory (that is the merge train's `backend-unit` job): the sibling
+        # script tests are unrelated to this class and would add minutes to every
+        # PR. The real-tree scan is ~1400 files; it measured 57 s on a Windows
+        # workstation (antivirus-dominated) and is a few seconds on the Linux
+        # runner, so it is cheap beside the rest of this job.
+        run: uv run --no-build --no-sync python -m pytest tests/unit/scripts/test_run_check_ticket_id_comments.py -q --tb=short --timeout=300 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
       - name: Trivy filesystem scan (dependency CVEs + misconfigs)
         uses: aquasecurity/trivy-action@d2a0b60797ff03db6132bd4e2b293f9b37081297
         # Pin the vulnerability DB to the canonical GHCR repository instead of

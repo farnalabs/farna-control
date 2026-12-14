@@ -70,6 +70,13 @@ from typing import NamedTuple
 
 import yaml
 
+from tests.architecture._ci_gate_pins import (
+    NOOP_FALLBACK,
+    continue_on_error_enabled,
+    gate_step_violations,
+    shell_statements,
+)
+
 BACKEND = Path(__file__).resolve().parent.parent.parent
 REPO = BACKEND.parent
 WORKFLOWS = REPO / ".github" / "workflows"
@@ -1749,117 +1756,14 @@ _NOTIFICATION_COMMANDS = (
 #: them from the inferred repo, which needs a checkout or `--repo` / `GH_REPO`.
 _REPO_PLACEHOLDER = re.compile(r"\{owner\}|\{repo\}")
 
-#: A `||` arm that DISCARDS a step's exit status: `|| echo ...`, `|| true`,
-#: `|| /bin/true`, `|| (true)`, `|| exit 0`, `|| :`. Matched against the
-#: unquoted "code" view of a statement, so a `--body` that merely mentions
-#: `|| echo` cannot trigger it. Shared by the notification guard and the brand
-#: gate guard so the two patterns cannot drift (FAR-3202).
-_NOOP_FALLBACK = re.compile(
-    r"\|\|\s*(?:"
-    r"/bin/true\b"
-    r"|\(?\s*true\b"
-    r"|\(?\s*exit\s+0\b"
-    r"|\(?\s*:(?![\w:])"
-    r"|echo\b"
-    r")"
-)
-
-
-def _continue_on_error_enabled(value: object) -> bool:
-    """True when a `continue-on-error` value can make a step or job non-blocking.
-
-    GitHub accepts a boolean or an expression. Python ``True``, the string
-    ``"true"``, and any non-literal expression all *can* evaluate truthy, so a
-    blocking gate must reject them; only an explicit ``false`` / ``None`` (or
-    the string ``"false"``) is safe. Checking ``is True`` alone lets a
-    ``"true"``/expression value slip past the guard (FAR-3202).
-    """
-    if value is None or value is False:
-        return False
-    if isinstance(value, str):
-        return value.strip().lower() not in ("", "false")
-    return True
-
-
-def _shell_statements(run: str) -> list[tuple[str, str]]:
-    """Split a ``run`` block into top-level shell statements.
-
-    Returns ``(raw, code)`` pairs. ``code`` is the statement with quoted-string
-    contents blanked out, so flags like ``--repo`` and operators like ``||`` are
-    matched only where the shell would see them — a multi-line quoted
-    notification body cannot masquerade as shell code, and a body that mentions
-    ``|| echo`` cannot be mistaken for a fallback.
-
-    Statements are split on an UNQUOTED, UNESCAPED newline or ``;``. A
-    backslash-newline line continuation does not split; neither does a newline
-    inside a quoted string (the FAR-1997 ``--body "..."`` spans several lines).
-    """
-    statements: list[tuple[str, str]] = []
-    raw: list[str] = []
-    code: list[str] = []
-    in_single = False
-    in_double = False
-    in_comment = False
-    escaped = False
-    prev = "\n"
-
-    def flush() -> None:
-        statements.append(("".join(raw), "".join(code)))
-        raw.clear()
-        code.clear()
-
-    for ch in run:
-        if in_comment:
-            raw.append(ch)
-            if ch == "\n":
-                in_comment = False
-                flush()
-                prev = "\n"
-            continue
-        if escaped:
-            raw.append(ch)
-            escaped = False
-            prev = ch
-            continue
-        if ch == "\\" and not in_single:
-            raw.append(ch)
-            escaped = True
-            prev = ch
-            continue
-        if in_single:
-            raw.append(ch)
-            prev = ch
-            if ch == "'":
-                in_single = False
-            continue
-        if in_double:
-            raw.append(ch)
-            prev = ch
-            if ch == '"':
-                in_double = False
-            continue
-        if ch in ("'", '"'):
-            in_single = ch == "'"
-            in_double = ch == '"'
-            raw.append(ch)
-            code.append(" ")
-            prev = ch
-            continue
-        if ch == "#" and prev in (" ", "\t", "\n", ";"):
-            # A shell comment is not code — an apostrophe or quote inside it
-            # must not open a string that swallows the rest of the step.
-            in_comment = True
-            raw.append(ch)
-            continue
-        if ch in "\n;":
-            flush()
-            prev = "\n"
-            continue
-        raw.append(ch)
-        code.append(ch)
-        prev = ch
-    flush()
-    return statements
+#: The `||` no-op matcher and the shell-statement splitter live in
+#: ``tests/architecture/_ci_gate_pins.py`` so every CI gate-step pin shares one
+#: implementation (FAR-3257). The notification guard also uses them, so the
+#: patterns cannot drift (FAR-3202). The private aliases keep the call sites in
+#: this module unchanged.
+_NOOP_FALLBACK = NOOP_FALLBACK
+_continue_on_error_enabled = continue_on_error_enabled
+_shell_statements = shell_statements
 
 
 def _notification_command(raw: str, code: str) -> str | None:
@@ -3816,54 +3720,26 @@ def test_backend_architecture_suite_runs_on_every_backend_pr() -> None:
 # swallowed exit (`|| true` / `|| exit 0`), or that carries an `if:` that can be
 # false does not stop the regression it exists for (FAR-3202).
 
-#: The `||` no-op matcher is shared with the notification guard
-#: (`_NOOP_FALLBACK`) so the two cannot drift; it also catches `|| /bin/true`
-#: and `|| (true)`. Matched against the unquoted statement view, so a quoted
-#: string that merely mentions `|| true` cannot trigger it.
-
-
-def _brand_scan_step(job: dict) -> dict:
-    """The single ``backend-lint`` step that runs the brand scan."""
-    steps = [step for step in (job.get("steps") or []) if isinstance(step, dict)]
-    brand_steps = [step for step in steps if "tests/architecture/test_brand_consistency.py" in str(step.get("run") or "")]
-    assert len(brand_steps) == 1, f"ci.yml `Lint (Backend)` must run `tests/architecture/test_brand_consistency.py` exactly once on every PR, found {len(brand_steps)}"
-    return brand_steps[0]
-
 
 def _brand_scan_violations(job: dict) -> list[str]:
     """Every way the brand scan can be made non-blocking or unreachable.
 
     The step is only a gate while three things hold: the job cannot be skipped,
-    the step cannot be skipped, and a failing scan cannot be swallowed. Each is
-    checked here so a future edit that downgrades the gate fails loudly instead
-    of leaving a pin that still passes.
+    the step cannot be skipped, and a failing scan cannot be swallowed. The arms
+    live in ``gate_step_violations`` so this pin shares one implementation with
+    the behaviour-bindings, product-map and merge-train pins (FAR-3257); the
+    FAR-3202 synthetic-fixture tests below are this pin's regression proof.
     """
-    violations: list[str] = []
-    if "if" in job:
-        violations.append(f"  the `backend-lint` job carries an `if:` ({job.get('if')!r}) - a job-level condition stops the brand scan running on some PRs")
-    if "needs" in job:
-        violations.append("  the `backend-lint` job carries a `needs:` - a skipped dependency would skip the brand scan")
-    if _continue_on_error_enabled(job.get("continue-on-error")):
-        violations.append(f"  the `backend-lint` job is advisory (`continue-on-error: {job.get('continue-on-error')!r}`) - a failing brand scan would no longer fail the job")
-
-    step = _brand_scan_step(job)
-    if "if" in step:
-        violations.append(f"  the brand step carries an `if:` ({step.get('if')!r}) - any condition (including `if: false`) can skip the whole-tree scan on some PR; it must stay unconditional")
-    if _continue_on_error_enabled(step.get("continue-on-error")):
-        violations.append(f"  the brand step is advisory (`continue-on-error: {step.get('continue-on-error')!r}`) - a failing scan would no longer fail the job")
-    run = str(step.get("run") or "")
-    if "uv run --no-build --no-sync" not in run:
-        violations.append("  the brand scan does not run against the synced venv via `uv run --no-build --no-sync`")
-    tokens = run.split()
-    if "tests/architecture/test_brand_consistency.py" not in tokens:
-        violations.append("  the brand step does not name `tests/architecture/test_brand_consistency.py` explicitly")
-    if "tests/architecture/" in tokens:
-        violations.append("  the brand step runs the whole `tests/architecture/` suite, not the single brand file")
-    for _raw, code in _shell_statements(run):
-        fallback = _NOOP_FALLBACK.search(code)
-        if fallback is not None:
-            violations.append(f"  the brand step's run command can swallow a failure with a no-op fallback ({fallback.group(0)!r})")
-    return violations
+    return gate_step_violations(
+        job,
+        gate_label="brand",
+        token="tests/architecture/test_brand_consistency.py",
+        job_label="the `backend-lint` job",
+        step_condition_consequence="can skip the whole-tree scan on some PRs",
+        required_fragments=[("uv run --no-build --no-sync", "does not run against the synced venv via `uv run --no-build --no-sync`")],
+        required_run_tokens=[("tests/architecture/test_brand_consistency.py", "does not name `tests/architecture/test_brand_consistency.py` explicitly")],
+        forbidden_run_tokens=[("tests/architecture/", "runs the whole `tests/architecture/` suite, not the single brand file")],
+    )
 
 
 #: A blocking brand-scan step - passes every arm of ``_brand_scan_violations``.
@@ -3947,6 +3823,53 @@ def test_brand_guard_flags_swallowed_exit_via_subshell_true() -> None:
     assert any("no-op fallback" in violation for violation in violations), "guard did not flag a `|| (true)` no-op fallback:\n" + "\n".join(violations)
 
 
+def test_brand_guard_flags_a_commented_out_gate_command() -> None:
+    """Commenting out the gate is the most likely way it gets disabled (FAR-3257).
+
+    A comment is not a shell statement, so it must not satisfy the gate. The
+    reported violation must say the command is commented out/absent, not that
+    the step is missing (the step is still there).
+    """
+    violations = _brand_scan_violations(_synthetic_brand_job({"run": "# " + _BRAND_STEP_RUN}))
+    assert any("as a shell statement" in violation and "test_brand_consistency.py" in violation for violation in violations), "guard did not flag a commented-out brand gate:\n" + "\n".join(violations)
+
+
+def test_brand_guard_flags_swallowed_exit_on_a_brace_group_terminator() -> None:
+    """`{ gate; } || true` puts the no-op on the closing brace, not the gate."""
+    violations = _brand_scan_violations(_synthetic_brand_job({"run": f"{{ {_BRAND_STEP_RUN}; }} || true\n"}))
+    assert any("compound terminator" in violation and "'|| true'" in violation for violation in violations), "guard did not flag a `} || true` brace-group fallback:\n" + "\n".join(violations)
+
+
+def test_brand_guard_flags_swallowed_exit_on_a_for_loop_terminator() -> None:
+    """`for ...; do gate; done || true` puts the no-op on `done`."""
+    violations = _brand_scan_violations(_synthetic_brand_job({"run": f"for f in a b; do {_BRAND_STEP_RUN}; done || true\n"}))
+    assert any("compound terminator" in violation and "'|| true'" in violation for violation in violations), "guard did not flag a `done || true` for-loop fallback:\n" + "\n".join(violations)
+
+
+def test_brand_guard_flags_swallowed_exit_on_a_block_terminator() -> None:
+    """`if ...; then gate; fi || true` puts the no-op on `fi`."""
+    violations = _brand_scan_violations(_synthetic_brand_job({"run": f"if true; then\n  {_BRAND_STEP_RUN}\nfi || true\n"}))
+    assert any("compound terminator" in violation and "'|| true'" in violation for violation in violations), "guard did not flag a `fi || true` block fallback:\n" + "\n".join(violations)
+
+
+def test_brand_guard_flags_a_swallowing_group_fallback() -> None:
+    """`gate || { echo skipped; }` swallows the failure: the group exits 0."""
+    violations = _brand_scan_violations(_synthetic_brand_job({"run": "bash tests/architecture/test_brand_consistency.py || { echo skipped; }\n"}))
+    assert any("group fallback" in violation for violation in violations), "guard did not flag a swallowing `|| { echo; }` group fallback:\n" + "\n".join(violations)
+
+
+def test_brand_guard_allows_a_group_fallback_that_reraises() -> None:
+    """`gate || { echo failed; exit 1; }` propagates the failure and must not be flagged."""
+    violations = _brand_scan_violations(_synthetic_brand_job({"run": "bash tests/architecture/test_brand_consistency.py || { echo failed; exit 1; }\n"}))
+    assert not any("group fallback" in violation for violation in violations), "guard wrongly flagged a group fallback that re-raises:\n" + "\n".join(violations)
+
+
+def test_brand_guard_ignores_an_auxiliary_best_effort_fallback_before_the_gate() -> None:
+    """A `|| true` on an unrelated best-effort read BEFORE the gate must not be read as a swallowed gate."""
+    violations = _brand_scan_violations(_synthetic_brand_job({"run": f"git log --oneline 2>/dev/null || true\n{_BRAND_STEP_RUN}\n"}))
+    assert not violations, "an auxiliary best-effort fallback before the gate must not be flagged as a swallowed gate exit:\n" + "\n".join(violations)
+
+
 def test_brand_consistency_runs_on_every_pr_from_the_fast_lint_job() -> None:
     """The whole-tree brand scan must run as a blocking gate on every PR.
 
@@ -3967,6 +3890,110 @@ def test_brand_consistency_runs_on_every_pr_from_the_fast_lint_job() -> None:
     assert isinstance(job, dict), "ci.yml: `backend-lint` job missing - the whole-tree brand scan has no fast-tier home"
     violations = _brand_scan_violations(job)
     assert not violations, "ci.yml no longer runs the whole-tree brand scan as a blocking gate on every PR:\n" + "\n".join(violations)
+
+
+# --- The repo-wide ticket-id scanner must run on EVERY PR -------------------
+#
+# `scripts/run_check_ticket_id_comments.py` fails on a NEW bracketed Linear
+# ticket id in a production comment or docstring, and its real-tree test walks
+# BOTH `backend/src` and `frontend/src`. It lived only in the pre-commit hook
+# (which a contributor need not have installed) and in the merge train's
+# `backend-unit` job, so a bracketed id passed every PR check and failed a whole
+# ~45-minute composed batch: PR #4299 (a frontend-only change adding one to
+# `frontend/src/components/FeatureGate.vue`) and PR #4300 (a backend one, in
+# `backend/src/farna/api/middleware/sensitive_mask.py`) both died in train runs
+# 49216830878 and 49223255224. It must therefore run in the unconditional
+# `backend-lint` job, not in `backend-architecture` (that job's `if:` requires a
+# BACKEND change, and `backend` is false for a frontend-only PR - so #4299 would
+# still have skipped it). Same reasoning as the FAR-3187 brand scan above.
+
+
+def _ticket_id_scan_violations(job: dict) -> list[str]:
+    """Every way the repo-wide ticket-id scanner can be made non-blocking or unreachable.
+
+    Shares ``gate_step_violations`` with the brand, behaviour-bindings,
+    product-map and merge-train pins (FAR-3257), so a fix to one rejection arm
+    lands for all of them. The scanner must run the ONE file, never the whole
+    ``tests/unit/scripts/`` directory - that is the merge train's job, and
+    running it here would add minutes to every PR.
+    """
+    return gate_step_violations(
+        job,
+        gate_label="ticket-id scanner",
+        token="tests/unit/scripts/test_run_check_ticket_id_comments.py",
+        job_label="the `backend-lint` job",
+        step_condition_consequence="can skip the repo-wide ticket-id scan on some PRs",
+        required_fragments=[("uv run --no-build --no-sync", "does not run against the synced venv via `uv run --no-build --no-sync`")],
+        required_run_tokens=[("tests/unit/scripts/test_run_check_ticket_id_comments.py", "does not name `tests/unit/scripts/test_run_check_ticket_id_comments.py` explicitly")],
+        forbidden_run_tokens=[("tests/unit/scripts/", "runs the whole `tests/unit/scripts/` directory, not the single ticket-id scanner file")],
+    )
+
+
+#: A blocking ticket-id-scanner step - passes every arm of
+#: ``_ticket_id_scan_violations``.
+_TICKET_ID_STEP_RUN = "uv run --no-build --no-sync python -m pytest tests/unit/scripts/test_run_check_ticket_id_comments.py -q --timeout=300"
+
+
+def _synthetic_ticket_id_job(step_overrides: dict | None = None) -> dict:
+    """A minimal ``backend-lint``-shaped job carrying one ticket-id scanner step."""
+    step: dict = {"name": "Ticket-id comment scanner (repo-wide)", "run": _TICKET_ID_STEP_RUN}
+    step.update(step_overrides or {})
+    return {"steps": [step]}
+
+
+def test_ticket_id_scan_guard_flags_an_advisory_step() -> None:
+    """A scanner step whose failure cannot fail the job is not a gate."""
+    violations = _ticket_id_scan_violations(_synthetic_ticket_id_job({"continue-on-error": True}))
+    assert any("advisory" in violation and "continue-on-error" in violation for violation in violations), "guard did not flag an advisory ticket-id scanner step:\n" + "\n".join(violations)
+
+
+def test_ticket_id_scan_guard_flags_a_swallowed_exit() -> None:
+    """A `|| true` suffix discards the scanner's non-zero exit."""
+    violations = _ticket_id_scan_violations(_synthetic_ticket_id_job({"run": _TICKET_ID_STEP_RUN + " || true"}))
+    assert any("no-op fallback" in violation for violation in violations), "guard did not flag a `|| true` no-op fallback on the ticket-id scanner:\n" + "\n".join(violations)
+
+
+def test_ticket_id_scan_guard_flags_a_step_condition() -> None:
+    """A step-level `if:` can skip the repo-wide scan on some PRs."""
+    violations = _ticket_id_scan_violations(_synthetic_ticket_id_job({"if": "false"}))
+    assert any("step carries an `if:`" in violation for violation in violations), "guard did not flag a step-level `if:` on the ticket-id scanner:\n" + "\n".join(violations)
+
+
+def test_ticket_id_scan_guard_flags_a_commented_out_gate() -> None:
+    """Commenting out the scanner is the most likely way it gets disabled."""
+    violations = _ticket_id_scan_violations(_synthetic_ticket_id_job({"run": "# " + _TICKET_ID_STEP_RUN}))
+    assert any("as a shell statement" in violation for violation in violations), "guard did not flag a commented-out ticket-id scanner:\n" + "\n".join(violations)
+
+
+def test_ticket_id_scan_guard_flags_the_whole_scripts_directory() -> None:
+    """Running the whole `tests/unit/scripts/` directory is the merge train's job, not the PR tier's."""
+    violations = _ticket_id_scan_violations(_synthetic_ticket_id_job({"run": _TICKET_ID_STEP_RUN + " tests/unit/scripts/"}))
+    assert any("tests/unit/scripts/" in violation for violation in violations), "guard did not flag a whole-directory scan:\n" + "\n".join(violations)
+
+
+def test_ticket_id_scan_guard_accepts_a_clean_blocking_step() -> None:
+    """The blocking form passes: unconditional, non-advisory, single file, no swallowed exit."""
+    violations = _ticket_id_scan_violations(_synthetic_ticket_id_job())
+    assert not violations, "guard must pass on a clean blocking ticket-id scanner step:\n" + "\n".join(violations)
+
+
+def test_ticket_id_comment_scanner_runs_on_every_pr_from_the_fast_lint_job() -> None:
+    """The repo-wide ticket-id scan must run as a blocking gate on every PR.
+
+    ``test_repository_tree_has_no_new_bracketed_ticket_ids`` scans BOTH
+    ``backend/src`` and ``frontend/src``, so the backend-only
+    ``backend-architecture`` job would skip a frontend-only PR that adds a
+    bracketed id (PR #4299) while a backend one (PR #4300) was covered. Both
+    passed every PR check and failed train runs 49216830878 and 49223255224.
+    The unconditional ``backend-lint`` job is the fast-tier home, running the ONE
+    scanner file so every PR pays seconds while the merge train still runs the
+    whole ``tests/unit/scripts/`` package on the composed tree.
+    """
+    jobs = _load_yaml(CI_YML).get("jobs") or {}
+    job = jobs.get("backend-lint")
+    assert isinstance(job, dict), "ci.yml: `backend-lint` job missing - the repo-wide ticket-id scan has no fast-tier home"
+    violations = _ticket_id_scan_violations(job)
+    assert not violations, "ci.yml no longer runs the repo-wide ticket-id scanner as a blocking gate on every PR:\n" + "\n".join(violations)
 
 
 # --- FAR-2949: a coverage-only train failure holds ONLY the culprit PR ------
@@ -4099,3 +4126,109 @@ def test_generic_triage_is_skipped_when_the_coverage_culprit_path_handles_it() -
     if "!= 'true'" not in condition:
         violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: `if:` does not skip when handled == 'true'")
     assert not violations, "merge-queue.yml runs the whole-batch triage on a handled coverage failure (FAR-2949):\n" + "\n".join(violations)
+
+
+# --- FAR-3314: train changed-lines coverage advisory is safe and loud ---------
+#
+# Duncan asked for the train's changed-lines coverage gate to be ADVISORY so the
+# queue can drain, while the DEFAULT stays enforced and the downgrade can never
+# happen silently. These pins close the two review findings on the first attempt:
+# (1) the advisory lives at the *job* level (a step `continue-on-error`), so the
+# reusable validate workflow can actually conclude success and the train
+# proceeds - suppressing it in the summary job left `needs.validate.result ==
+# 'failure'` (the coverage job still failed) and every merge step gated on
+# `success`; and (2) the summary always reports coverage from the job result, so
+# a coverage-only failure names `coverage` and never empties `failed_jobs`
+# (which merge-queue.yml turns into a `build` misattribution via
+# `FAILING="${FAILED_JOBS:-build}"` and a degraded whole-batch hold).
+
+COVERAGE_ADVISORY_VAR = "COVERAGE_TRAIN_ADVISORY"
+COVERAGE_GATE_STEP_ID = "changed_lines_gate"
+
+
+def _one_line(value: object) -> str:
+    """Collapse whitespace so an expression matches regardless of spacing."""
+    return " ".join(str(value).split())
+
+
+def test_train_changed_lines_coverage_gate_is_advisory_only_behind_the_exact_variable() -> None:
+    """The changed-lines gate blocks by DEFAULT and only softens on the exact var.
+
+    ``continue-on-error`` must be the exact-string expression
+    ``${{ vars.COVERAGE_TRAIN_ADVISORY == 'true' }}``, so an absent, empty,
+    mistyped or ``false`` variable leaves the gate ENFORCED. A literal ``true``
+    (or any unconditional truthy) is rejected: it would make coverage advisory
+    for EVERY train and silently weaken the gate.
+    """
+    job = _coverage_job()
+    steps = [step for step in job.get("steps") or [] if isinstance(step, dict)]
+    gate = _step_with_run_prefix(steps, "run_coverage_gate.py")
+    violations: list[str] = []
+    if len(gate) != 1:
+        violations.append(f"  expected exactly one changed-lines gate step, found {len(gate)}")
+    else:
+        step = gate[0]
+        if step.get("id") != COVERAGE_GATE_STEP_ID:
+            violations.append(f"  gate step id is {step.get('id')!r}, expected {COVERAGE_GATE_STEP_ID!r} (the advisory reporter references it)")
+        coe = step.get("continue-on-error")
+        expr = _one_line(coe)
+        if coe is True or expr.lower() == "true":
+            violations.append(f"  gate step `continue-on-error` is an unconditional truthy ({coe!r}) - coverage would be advisory for EVERY train, not only when the operator opts in")
+        elif not (expr.startswith("${{") and COVERAGE_ADVISORY_VAR in expr and "== 'true'" in expr):
+            violations.append(f"  gate step `continue-on-error` is {coe!r}, expected the exact-variable expression `${{{{ vars.{COVERAGE_ADVISORY_VAR} == 'true' }}}}` so the default (unset) stays enforced")
+    assert not violations, "merge-validate.yml train changed-lines coverage advisory is not default-enforced on the exact variable (FAR-3314):\n" + "\n".join(violations)
+
+
+def test_train_coverage_advisory_is_loud_and_cannot_silently_downgrade() -> None:
+    """A downgraded coverage failure must emit a warning AND a run-summary block.
+
+    ``continue-on-error`` makes the job green, so without an explicit report the
+    train would proceed with the failure invisible. Pin a reporting step gated on
+    the SAME exact variable and on the gate step's real ``outcome == 'failure'``
+    that emits a ``::warning`` annotation and writes ``$GITHUB_STEP_SUMMARY``,
+    and states honestly that coverage is not enforced while the variable is set.
+    """
+    job = _coverage_job()
+    steps = [step for step in job.get("steps") or [] if isinstance(step, dict)]
+    violations: list[str] = []
+    reporters = [step for step in steps if COVERAGE_ADVISORY_VAR in _one_line(step.get("if")) and "outcome == 'failure'" in _one_line(step.get("if")) and f"steps.{COVERAGE_GATE_STEP_ID}" in _one_line(step.get("if"))]
+    if len(reporters) != 1:
+        violations.append(f"  expected exactly one advisory reporter gated on {COVERAGE_ADVISORY_VAR} == 'true' and steps.{COVERAGE_GATE_STEP_ID}.outcome == 'failure', found {len(reporters)}")
+    else:
+        run = str(reporters[0].get("run") or "")
+        if "::warning" not in run:
+            violations.append("  the advisory reporter does not emit a ::warning annotation - the downgrade would be silent")
+        if "GITHUB_STEP_SUMMARY" not in run:
+            violations.append("  the advisory reporter does not write $GITHUB_STEP_SUMMARY - the downgrade would not be in the run summary")
+        if "not enforced" not in run.lower():
+            violations.append("  the advisory reporter does not state honestly that coverage is not enforced while the variable is set")
+    assert not violations, "merge-validate.yml does not loudly report the coverage advisory downgrade (FAR-3314):\n" + "\n".join(violations)
+
+
+def test_summary_reports_coverage_from_the_job_result_and_never_empties_failed_jobs() -> None:
+    """The summary records coverage from the job result, never suppresses it.
+
+    Advisory lives at the coverage-job level now. If the summary instead skipped
+    ``record coverage`` on a coverage-only failure it would emit an empty
+    ``failed_jobs``; merge-queue.yml then falls back to
+    ``FAILING="${FAILED_JOBS:-build}"`` (misattributing to `build`) and the
+    FAR-2949 coverage-culprit step can no longer match, degrading to a
+    whole-batch hold.
+    """
+    summary_job = (_load_yaml(VALIDATE_YML).get("jobs") or {}).get("summary")
+    assert isinstance(summary_job, dict), "merge-validate.yml: `summary` job missing"
+    steps = [step for step in summary_job.get("steps") or [] if isinstance(step, dict)]
+    report_step = next((s for s in steps if s.get("id") == "report"), None)
+    violations: list[str] = []
+    if report_step is None:
+        violations.append("  the summary `Report failed jobs` step (id: report) is missing")
+    else:
+        run = str(report_step.get("run") or "")
+        if 'record coverage "$R_COVERAGE"' not in run:
+            violations.append("  the summary does not unconditionally record coverage from the job result - a coverage-only failure would empty failed_jobs")
+        if 'if [ "$R_COVERAGE"' in run:
+            violations.append("  the summary still special-cases coverage with a shell `if` guard - it can suppress coverage and empty failed_jobs")
+        env_blob = str(report_step.get("env") or "")
+        if COVERAGE_ADVISORY_VAR in env_blob or COVERAGE_ADVISORY_VAR in run:
+            violations.append("  the summary still consults the advisory variable - advisory belongs in the coverage job, not the summary")
+    assert not violations, "merge-validate.yml summary can empty failed_jobs or hide a coverage failure (FAR-3314):\n" + "\n".join(violations)

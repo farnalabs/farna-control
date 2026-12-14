@@ -1,13 +1,15 @@
 """Round-trip contract: every value the parameter validator accepts must render.
 
-The parameter validator (``api.routes.parameter_schemas.validate_parameter_values``)
-is a pure function over a flat ``{name: value}`` dict; it is shared by the REST
-``/validate`` endpoint and the MCP ``validate_parameter_schema`` tool. The
-renderer consumes the same values at execution time from three places: the
-per-node prompt template (``_render_agent_prompt``), the sandbox prompt and
-agent command (``_render_sandbox_prompt_and_command``), and composite parameter
-injection (``_inject_parameters``). The two components share no type system, so
-this module pins the contract between them.
+The parameter validator (``core.parameter_validation.validate_parameter_values``,
+re-exported by ``api.routes.parameter_schemas``) is a pure function over a flat
+``{name: value}`` dict; it is shared by the REST ``/validate`` endpoint, the MCP
+``validate_parameter_schema`` tool and the DISPATCH gate. The renderer consumes
+the same values at execution time from three places: the per-node prompt template
+(``_render_agent_prompt``), the sandbox prompt and agent command
+(``_render_sandbox_prompt_and_command``), and composite parameter injection
+(``_inject_parameters``). The two components share no type system, so this module
+pins the contract between them - including that the dispatch gate refuses a
+rejected value before the renderer sees it.
 
 Established facts (each observed against this tree; the tests below are the
 executable statement of them):
@@ -44,6 +46,7 @@ import pytest
 
 from farna.api.routes.parameter_schemas import validate_parameter_values
 from farna.core.composite_engine.expander import _inject_parameters
+from farna.core.parameter_validation import PARAMETER_DECLARATIONS_KEY, ParameterValueValidationError
 from farna.core.pipeline_engine.node_runner import (
     _render_agent_prompt,
     _render_sandbox_prompt_and_command,
@@ -51,6 +54,7 @@ from farna.core.pipeline_engine.node_runner import (
 from farna.db.crud.pipeline_snapshot import _resolve_node_parameters
 from farna.db.models.parameter_schema import ParameterSchema
 from farna.db.models.parameter_set import ParameterSet
+from farna.util.sandbox_render import TemplateRenderError
 
 _SCHEMA_ID = uuid.UUID("00000000-0000-0000-0000-0000000000aa")
 _SET_ID = uuid.UUID("00000000-0000-0000-0000-0000000000bb")
@@ -87,21 +91,27 @@ def _resolved_from_override(p_def: dict[str, Any], value: Any) -> dict[str, Any]
     return _resolve_node_parameters(schema, {}, {"parameter_overrides": {"p": value}})
 
 
-def _render_agent(prompt_template: str, resolved: dict[str, Any]) -> str:
+def _render_agent(prompt_template: str, resolved: dict[str, Any], declarations: list[dict[str, Any]] | None = None) -> str:
+    node_def: dict[str, Any] = {"id": "n1", "_resolved_parameters": resolved}
+    if declarations is not None:
+        node_def[PARAMETER_DECLARATIONS_KEY] = declarations
     rendered, _mode = _render_agent_prompt(
         state={},
         run_context={},
         raw_input=None,
         prompt_template=prompt_template,
-        node_def={"id": "n1", "_resolved_parameters": resolved},
+        node_def=node_def,
     )
     return rendered
 
 
-def _render_sandbox(prompt_template: str, command: str, resolved: dict[str, Any]) -> tuple[str, str] | dict[str, Any]:
+def _render_sandbox(prompt_template: str, command: str, resolved: dict[str, Any], declarations: list[dict[str, Any]] | None = None) -> tuple[str, str] | dict[str, Any]:
+    node_def: dict[str, Any] = {"id": "n1", "_resolved_parameters": resolved}
+    if declarations is not None:
+        node_def[PARAMETER_DECLARATIONS_KEY] = declarations
     return _render_sandbox_prompt_and_command(
         state={},
-        node_def={"id": "n1", "_resolved_parameters": resolved},
+        node_def=node_def,
         sandbox_mode="llm",
         agent_command=command,
         agent_prompt_template=prompt_template,
@@ -204,14 +214,15 @@ def test_accepted_value_always_renders_through_every_renderer() -> None:
     cases = list(_accepted_pairs())
     assert cases
     for case_id, p_def, value in cases:
-        assert not validate_parameter_values([{"name": "p", **p_def}], {"p": value}), case_id
+        declaration = {"name": "p", **p_def}
+        assert not validate_parameter_values([declaration], {"p": value}), case_id
 
         resolved = _resolved_from_override(p_def, value)
         assert resolved["p"] == value, case_id
 
-        assert _render_agent("v={{ parameter.p }}", resolved) == f"v={value}", case_id
+        assert _render_agent("v={{ parameter.p }}", resolved, [declaration]) == f"v={value}", case_id
 
-        sandbox_result = _render_sandbox("v={{ parameter.p }}", "echo {{ parameter.p }}", resolved)
+        sandbox_result = _render_sandbox("v={{ parameter.p }}", "echo {{ parameter.p }}", resolved, [declaration])
         assert isinstance(sandbox_result, tuple), case_id
         rendered_prompt, rendered_command = sandbox_result
         assert rendered_prompt == f"v={value}", case_id
@@ -251,56 +262,79 @@ def test_numeric_type_reaches_the_jinja_renderer(value: Any, expected: str) -> N
     concatenate - so the rendered sum is proof of the type, not of the value.
     """
     resolved = _resolved_from_override({"type": "number"}, value)
-    assert _render_agent("{{ parameter.p + 1 }}", resolved) == expected
+    assert _render_agent("{{ parameter.p + 1 }}", resolved, [{"name": "p", "type": "number"}]) == expected
 
 
-def test_quoted_number_is_a_string_to_the_renderer() -> None:
-    """The failure half of type fidelity: ``"7"`` concatenates, it does not add.
+def test_quoted_number_is_refused_at_dispatch() -> None:
+    """The failure half of type fidelity: ``"42"`` for a ``number`` never renders.
 
     ``"7" + 1`` raises ``TypeError`` rather than producing ``"71"``, because
-    Jinja refuses str/int addition; the agent-prompt path lets that propagate,
-    which is why the unchecked path pinned below is a dispatch failure and not
-    a silently wrong prompt.
+    Jinja refuses str/int addition; the agent-prompt path lets that propagate as
+    the typed ``TemplateRenderError`` (carrying the ``TypeError``) when no
+    declaration is supplied to gate it. When the parameter IS declared, the
+    dispatch gate validates the resolved dict against the declared type BEFORE
+    the template runs, so the typed ``ParameterValueValidationError`` refusal is
+    the observable outcome in production and the post-fix anchor for this test.
     """
-    with pytest.raises(TypeError):
+    with pytest.raises(TemplateRenderError) as raised:
         _render_agent("{{ parameter.p + 1 }}", {"p": "7"})
+    assert isinstance(raised.value.cause, TypeError)
+
+    with pytest.raises(ParameterValueValidationError) as excinfo:
+        _render_agent("{{ parameter.p + 1 }}", {"p": "7"}, [{"name": "p", "type": "number"}])
+    assert [violation.parameter for violation in excinfo.value.violations] == ["p"]
 
 
 # ---------------------------------------------------------------------------
-# The contract gap: the validator is not in the execution path
+# The contract gap, now closed: dispatch refuses what the validator rejects
 # ---------------------------------------------------------------------------
 
 
-def test_a_rejected_value_still_reaches_the_renderer_from_every_layer() -> None:
-    """Validator-rejects-but-executes: the class of bug only production shows.
+def test_a_rejected_value_is_refused_at_dispatch_from_every_layer() -> None:
+    """Validator-rejects-and-executes is closed: every supply layer is refused.
 
-    The validator refuses a quoted number for a ``number`` parameter, yet all
-    three supply layers (schema default, parameter-set value, node override)
-    carry it into the resolved dict unchanged, because neither resolution nor
-    dispatch consults the validator. The renderer then either raises (agent
-    path) or silently skips the node (sandbox path) - so the value the
-    validator rejected determines the run's behaviour.
+    The validator refuses a quoted number for a ``number`` parameter. All three
+    supply layers (schema default, parameter-set value, node override) still
+    resolve that quoted value into the node's merged dict - precedence and
+    resolution are unchanged - but the dispatch gate now rejects it before the
+    prompt is rendered, with the typed error naming the parameter, its declared
+    type and the class of the value that arrived. Both the agent path and the
+    sandbox path raise, so the sandbox "skipped, exit 0" escape no longer exists.
 
-    Pinned rather than fixed: closing the gap means validating the merged dict
-    at dispatch, which changes the precedence contract and is out of scope for
-    this proof. The test records the current behaviour so a future fix has a
-    red-to-green anchor.
+    Prove-the-fix: with the ``guard_resolved_parameters`` call removed from
+    either renderer this test fails - the agent renderer would return the
+    concatenated text and the sandbox renderer would return ``{"status":
+    "skipped"}`` instead of raising.
     """
     quoted = "42"
-    assert validate_parameter_values([{"name": "p", "type": "number"}], {"p": quoted})
+    number_declaration = {"name": "p", "type": "number"}
+    assert validate_parameter_values([number_declaration], {"p": quoted})
 
     defaulted = ParameterSchema(id=_SCHEMA_ID, parameters=[{"name": "p", "type": "number", "default": quoted}])
-    assert _resolve_node_parameters(defaulted, {}, {})["p"] == quoted
-
     bare = ParameterSchema(id=_SCHEMA_ID, parameters=[{"name": "p", "type": "number"}])
     parameter_set = ParameterSet(id=_SET_ID, values={"p": quoted})
     set_bound = {"parameter_set_id": str(_SET_ID)}
-    assert _resolve_node_parameters(bare, {_SET_ID: parameter_set}, set_bound)["p"] == quoted
-    assert _resolve_node_parameters(bare, {}, {"parameter_overrides": {"p": quoted}})["p"] == quoted
 
-    with pytest.raises(TypeError):
+    with pytest.raises(TemplateRenderError) as raised:
         _render_agent("{{ parameter.p + 1 }}", {"p": quoted})
+    assert isinstance(raised.value.cause, TypeError)
 
-    sandbox_result = _render_sandbox("{{ parameter.p + 1 }}", "echo hi", {"p": quoted})
-    assert isinstance(sandbox_result, dict)
-    assert sandbox_result["status"] == "skipped"
+    resolved_by_layer = {
+        "default": _resolve_node_parameters(defaulted, {}, {}),
+        "set": _resolve_node_parameters(bare, {_SET_ID: parameter_set}, set_bound),
+        "override": _resolve_node_parameters(bare, {}, {"parameter_overrides": {"p": quoted}}),
+    }
+
+    for layer, resolved in resolved_by_layer.items():
+        # Resolution is unchanged: the value the validator rejected still
+        # reaches the node's resolved dict from every layer.
+        assert resolved["p"] == quoted, layer
+
+        with pytest.raises(ParameterValueValidationError) as agent_exc:
+            _render_agent("{{ parameter.p + 1 }}", resolved, [number_declaration])
+        violation = agent_exc.value.violations[0]
+        assert (violation.parameter, violation.declared_type, violation.value_class) == ("p", "number", "str"), layer
+
+        with pytest.raises(ParameterValueValidationError) as sandbox_exc:
+            _render_sandbox("{{ parameter.p + 1 }}", "echo hi", resolved, [number_declaration])
+        assert sandbox_exc.value.violations[0].parameter == "p", layer

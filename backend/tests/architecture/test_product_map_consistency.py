@@ -39,6 +39,8 @@ from pathlib import Path
 
 import yaml
 
+from tests.architecture._ci_gate_pins import gate_step_violations
+
 try:
     # libyaml bindings: ~20x faster than the pure-Python SafeLoader on the
     # 128KB manifest these tests re-parse per assertion (the elements loop
@@ -562,6 +564,7 @@ OWNED_PAGES = {
         "frontend/src/components/shared/ErrorAlert.vue",
     ),
     "/admin/air-gap": "frontend/src/views/AdminAirGapView.vue",
+    "/admin/update-check": "frontend/src/views/AdminUpdateCheckView.vue",
     "/admin/audit": (
         "frontend/src/views/AdminAuditView.vue",
         "frontend/src/components/shared/PageHeader.vue",
@@ -1158,3 +1161,132 @@ def test_navigation_icons_resolve_in_svg_icon_map():
     icon_map = _svg_icon_map_keys()
     unknown = {name: icon for name, (icon, _label_key) in _route_config_entries().items() if icon not in icon_map}
     assert not unknown, "routeConfigMap icons missing from SvgIcon.vue's iconMap (the sidebar renders a generic placeholder for these):\n" + "\n".join(f"  {name} -> {icon}" for name, icon in sorted(unknown.items()))
+
+
+# --- FAR-3257: the product-map consistency gate must stay BLOCKING ----------
+#
+# This suite is the gate that catches a route/testid the manifest does not
+# declare. It runs as its own step in ci.yml's unconditional `backend-lint` job
+# so a PR gets immediate feedback instead of waiting a merge-train cycle. Until
+# now the ONLY pin on it was the `-W`-flag parametrisation in
+# `test_unit_unraisable_warning_gate.py`, which asserts the command carries the
+# escalation and nothing about whether the step is blocking - so a
+# `continue-on-error: true`, a `|| true` suffix, a step-level `if:` or a
+# job-level `if:`/`needs:` could downgrade the gate while every pin stayed green
+# (the same weakness FAR-3202 closed for the brand scan). The arm set lives in
+# `tests/architecture/_ci_gate_pins.py` so it cannot drift from its siblings.
+
+CI_YML = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+PRODUCT_MAP_CONSISTENCY_FILE = "tests/architecture/test_product_map_consistency.py"
+
+
+def _ci_backend_lint_job() -> dict:
+    """ci.yml's unconditional `Lint (Backend)` job."""
+    assert CI_YML.exists(), f"Workflow file missing: {CI_YML}"
+    workflow = yaml.safe_load(CI_YML.read_text(encoding="utf-8"))
+    assert isinstance(workflow, dict), "ci.yml did not parse to a mapping"
+    jobs = workflow.get("jobs")
+    assert isinstance(jobs, dict), "ci.yml declares no jobs mapping"
+    job = jobs.get("backend-lint")
+    assert isinstance(job, dict), "ci.yml has no `backend-lint` job - the product-map consistency scan has no fast-tier home"
+    return job
+
+
+def _product_map_gate_violations(job: dict) -> list[str]:
+    """Every way the product-map consistency gate can be made non-blocking or unreachable."""
+    return gate_step_violations(
+        job,
+        gate_label="product-map consistency",
+        token=PRODUCT_MAP_CONSISTENCY_FILE,
+        job_label="the `backend-lint` job",
+        step_condition_consequence="can skip the product-map scan on some PRs",
+    )
+
+
+def test_product_map_consistency_gate_is_blocking_on_every_pr() -> None:
+    """The declared-testid gate must be a blocking step of the unconditional lint job."""
+    violations = _product_map_gate_violations(_ci_backend_lint_job())
+    assert not violations, "ci.yml no longer runs the product-map consistency gate as a blocking gate on every PR:\n" + "\n".join(violations)
+
+
+#: A blocking product-map step - passes every arm of ``_product_map_gate_violations``.
+_PRODUCT_MAP_STEP_RUN = 'uv run --no-build --no-sync python -m pytest tests/architecture/test_product_map_consistency.py -q --tb=short -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings'
+
+
+def _synthetic_product_map_job(step_overrides: dict | None = None) -> dict:
+    """A minimal ``Lint (Backend)``-shaped job carrying one product-map step.
+
+    The base step is a valid blocking gate; ``step_overrides`` replaces/adds
+    fields to simulate the specific non-blocking shapes this pin guards against.
+    """
+    step: dict = {"name": "Product map consistency (declared data-testids)", "run": _PRODUCT_MAP_STEP_RUN}
+    step.update(step_overrides or {})
+    return {"steps": [step]}
+
+
+def test_product_map_guard_flags_a_missing_gate_step() -> None:
+    """A lint job with no product-map step has dropped the gate."""
+    violations = _product_map_gate_violations({"steps": [{"name": "Ruff", "run": "uv run --no-build --no-sync ruff check ."}]})
+    assert any("has no step running" in violation for violation in violations), "guard did not flag a missing product-map step:\n" + "\n".join(violations)
+
+
+def test_product_map_guard_flags_an_ambiguous_gate_step() -> None:
+    """Two matching steps make the blocking guard ambiguous."""
+    job = _synthetic_product_map_job()
+    job["steps"].append({"name": "Product map consistency duplicate", "run": _PRODUCT_MAP_STEP_RUN})
+    violations = _product_map_gate_violations(job)
+    assert any("has 2 steps running" in violation for violation in violations), "guard did not flag an ambiguous product-map step:\n" + "\n".join(violations)
+
+
+def test_product_map_guard_flags_an_advisory_step() -> None:
+    """A step-level `continue-on-error` makes a failing product-map scan non-blocking."""
+    violations = _product_map_gate_violations(_synthetic_product_map_job({"continue-on-error": True}))
+    assert any("advisory" in violation and "continue-on-error" in violation for violation in violations), "guard did not flag an advisory product-map step:\n" + "\n".join(violations)
+
+
+def test_product_map_guard_flags_a_step_condition() -> None:
+    """A step-level `if:` can skip the product-map scan on some PRs."""
+    violations = _product_map_gate_violations(_synthetic_product_map_job({"if": "false"}))
+    assert any("step carries an `if:`" in violation and "can skip the product-map scan" in violation for violation in violations), "guard did not flag a step-level `if:` on the product-map step:\n" + "\n".join(violations)
+
+
+def test_product_map_guard_flags_a_swallowed_exit() -> None:
+    """A `|| exit 0` suffix turns a failing scan into a green step."""
+    violations = _product_map_gate_violations(_synthetic_product_map_job({"run": _PRODUCT_MAP_STEP_RUN + " || exit 0"}))
+    assert any("no-op fallback" in violation and "'|| exit 0'" in violation for violation in violations), "guard did not flag a `|| exit 0` no-op fallback on the product-map step:\n" + "\n".join(violations)
+
+
+def test_product_map_guard_flags_a_commented_out_gate_command() -> None:
+    """A commented-out gate command is not a shell statement (FAR-3257)."""
+    violations = _product_map_gate_violations(_synthetic_product_map_job({"run": "# " + _PRODUCT_MAP_STEP_RUN}))
+    assert any("as a shell statement" in violation and "test_product_map_consistency.py" in violation for violation in violations), "guard did not flag a commented-out product-map gate:\n" + "\n".join(violations)
+
+
+def test_product_map_guard_flags_a_job_condition() -> None:
+    """A job-level `if:` stops the product-map scan running on some PRs."""
+    job = _synthetic_product_map_job()
+    job["if"] = "github.event_name == 'push'"
+    violations = _product_map_gate_violations(job)
+    assert any("job carries an `if:`" in violation for violation in violations), "guard did not flag a job-level `if:`:\n" + "\n".join(violations)
+
+
+def test_product_map_guard_flags_a_job_dependency() -> None:
+    """A job-level `needs:` means a skipped dependency skips the product-map scan."""
+    job = _synthetic_product_map_job()
+    job["needs"] = ["changes"]
+    violations = _product_map_gate_violations(job)
+    assert any("job carries a `needs:`" in violation for violation in violations), "guard did not flag a job-level `needs:`:\n" + "\n".join(violations)
+
+
+def test_product_map_guard_flags_a_job_level_advisory() -> None:
+    """A job-level `continue-on-error: true` makes a failing product-map scan non-blocking."""
+    job = _synthetic_product_map_job()
+    job["continue-on-error"] = True
+    violations = _product_map_gate_violations(job)
+    assert any("job is advisory" in violation for violation in violations), "guard did not flag a job-level advisory lint job:\n" + "\n".join(violations)
+
+
+def test_product_map_guard_accepts_a_clean_blocking_step() -> None:
+    """The blocking form passes: unconditional, non-advisory, no swallowed exit."""
+    violations = _product_map_gate_violations(_synthetic_product_map_job())
+    assert not violations, "guard must pass on a clean blocking product-map step:\n" + "\n".join(violations)

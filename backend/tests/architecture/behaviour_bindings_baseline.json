@@ -561,26 +561,6 @@
       "entry": "docs/product-map/teams/org-entity.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "pipeline-diff-rollback-01": {
-      "entry": "docs/product-map/pipelines/pipeline-diff-rollback.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "pipeline-diff-rollback-02": {
-      "entry": "docs/product-map/pipelines/pipeline-diff-rollback.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "pipeline-diff-rollback-03": {
-      "entry": "docs/product-map/pipelines/pipeline-diff-rollback.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "pipeline-diff-rollback-04": {
-      "entry": "docs/product-map/pipelines/pipeline-diff-rollback.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "pipeline-diff-rollback-05": {
-      "entry": "docs/product-map/pipelines/pipeline-diff-rollback.md",
-      "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
-    },
     "pipeline-diff-rollback-06": {
       "entry": "docs/product-map/pipelines/pipeline-diff-rollback.md",
       "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
@@ -589,19 +569,7 @@
       "entry": "docs/product-map/pipelines/pipeline-diff-rollback.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "pipeline-diff-rollback-11": {
-      "entry": "docs/product-map/pipelines/pipeline-diff-rollback.md",
-      "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
-    },
     "pipeline-diff-rollback-19": {
-      "entry": "docs/product-map/pipelines/pipeline-diff-rollback.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "pipeline-diff-rollback-20": {
-      "entry": "docs/product-map/pipelines/pipeline-diff-rollback.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "pipeline-diff-rollback-21": {
       "entry": "docs/product-map/pipelines/pipeline-diff-rollback.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
@@ -2196,6 +2164,8 @@
     "trigger-engine-23": "a94b08cb60121568",
     "trigger-engine-24": "8577af8edbeb261c",
     "trigger-engine-25": "40ab9cb2ce6c034d",
+    "update-check-01": "7e5cafcf845eb7ec",
+    "update-check-02": "24ba502917d49416",
     "variants-01": "055b5510384bf6ec",
     "variants-02": "56724bfac8732b92",
     "variants-03": "a167798de737175a",

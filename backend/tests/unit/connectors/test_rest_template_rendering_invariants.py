@@ -1,8 +1,11 @@
 """FAR-3250: template-rendering invariants for the REST connector's own environment.
 
 The generic REST connector does not use ``sandbox_mode.sandbox_jinja_environment``:
-it constructs its own ``SandboxedEnvironment`` (``RestConnector.__init__``) and
-renders configured URL/header/body templates through ``RestConnector._render``.
+it builds its own environment through the shared
+``farna.util.sandbox_render`` factory (``RestConnector.__init__``) and renders
+configured URL/header/body templates through ``RestConnector._render``, which
+routes every render through the shared typed, bounded guard
+(``TemplateRenderError``, a ``ValueError``).
 This module proves that second environment carries the same invariants the
 pipeline render paths are pinned to in
 ``tests/unit/core/test_template_rendering_invariants.py``:
@@ -12,7 +15,7 @@ pipeline render paths are pinned to in
 * a name is not ambient: it only resolves from the context dictionary passed
   into the render call, never from an earlier call's context;
 * undefined behaviour is the same lenient default (bare -> empty, chained ->
-  raise), surfaced here as the connector's documented ``ValueError`` wrapper.
+  raise), surfaced as the shared ``TemplateRenderError`` wrapper.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ from typing import Any
 import pytest
 
 from farna.connectors.rest import RestConnector
+from farna.util.sandbox_render import TemplateRenderError
 
 
 def _connector() -> RestConnector:
@@ -32,7 +36,7 @@ def _connector() -> RestConnector:
 def test_rest_render_refuses_unsafe_attribute_reach() -> None:
     """An unsafe walk raises (wrapped) and never evaluates to a value."""
     connector = _connector()
-    with pytest.raises(ValueError, match="unsafe"):
+    with pytest.raises(TemplateRenderError, match="unsafe"):
         connector._render("{{ ''.__class__.__mro__ }}", {})
 
 
@@ -63,8 +67,8 @@ def test_rest_render_does_not_resolve_a_name_absent_from_the_context() -> None:
     assert connector._render("[{{ secret }}]", {}) == "[]"
 
 
-def test_rest_render_nested_undefined_raises_the_documented_value_error() -> None:
-    """A chained reference to a missing name raises the connector's ValueError wrapper."""
+def test_rest_render_nested_undefined_raises_the_typed_render_error() -> None:
+    """A chained reference to a missing name raises the typed render error (a ValueError)."""
     connector = _connector()
-    with pytest.raises(ValueError, match="REST template error"):
+    with pytest.raises(TemplateRenderError, match="REST template error"):
         connector._render("{{ missing.field }}", {})

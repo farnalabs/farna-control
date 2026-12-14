@@ -188,7 +188,10 @@ then the tarball's sha256 against it (before extraction), then the bundle's own
 `SHA256SUMS`, then any manifest entry that names a file inside the bundle. The
 published manifest also lists the release's other downloads (DMGs, compose
 archive, `.deb`); the upgrade does not fetch those and does not expect them
-inside the bundle. When the manifest names no PostgreSQL version, the
+inside the bundle. The standalone `verify_evidence_pack.py` ships both as a
+release asset and inside the bundle, so an older binary - which has no
+exemption for an unversioned name - verifies it as a bundle member. When the
+manifest names no PostgreSQL version, the
 PostgreSQL major check reads it from the new bundle's own `pg_dump`.
 
 1. **Enforced pre-upgrade dump - only when a migration is pending.** The

@@ -82,6 +82,8 @@ def _make_agent() -> MagicMock:
     a.library_id = None
     a.template_id = None
     a.agent_commands = None
+    a.parameter_schema_id = None
+    a.schema_profile = None
     a.prompt_always_visible = False
     a.account_id = _USER_ID
     a.required_environment_capabilities = []

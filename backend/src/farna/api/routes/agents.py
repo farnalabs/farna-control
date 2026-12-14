@@ -180,6 +180,10 @@ class AgentResponse(BaseModel):
     required_environment_capabilities: list[str]
     template_id: uuid.UUID | None
     agent_commands: list[str] | None
+    # The parameter schema whose sets/overrides the pipeline editor offers for
+    # this agent (the Agent model already carries it). Optional on the wire so
+    # older pinned payloads that omit it still validate.
+    parameter_schema_id: uuid.UUID | None = None
     # FAR-900: Agent-level default schema_profile.  NULL = verbatim.
     schema_profile: str | None = None
     created_by: uuid.UUID = Field(validation_alias="account_id")

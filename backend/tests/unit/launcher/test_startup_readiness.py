@@ -285,6 +285,7 @@ async def test_lifespan_fires_the_startup_ready_signal_at_the_end_of_startup(mon
     main.set_startup_ready_callback(lambda: fired.append(True))
     try:
         monkeypatch.setattr(main, "get_settings", lambda: object())
+        monkeypatch.setattr(main, "validate_scim_boot_config", lambda settings: None)
         monkeypatch.setattr(main, "_configure_license_and_otel", lambda settings: None)
         monkeypatch.setattr(main, "_discover_plugins", lambda settings: None)
         monkeypatch.setattr(main, "_configure_capacity_platform_probe", lambda settings: None)
