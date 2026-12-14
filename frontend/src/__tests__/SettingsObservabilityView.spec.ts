@@ -43,6 +43,7 @@ vi.mock('../lib/api/client', () => ({
 import { api } from '../lib/api/client'
 import SettingsObservabilityView from '../views/SettingsObservabilityView.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
+import { usePlanStore } from '../stores/planStore'
 
 const DEFAULT_GET_RESPONSE = {
   data: {
@@ -88,12 +89,19 @@ describe('SettingsObservabilityView', () => {
 
   it('shows the behaviour-off lock when observability is disabled by plan', async () => {
     // Mount without the FeatureGate passthrough stub so the real gate renders
-    // its locked composition; the default GET mock returns no active flag.
-    // FAR-2665: `observability` is Community behaviour (no entitlement), so the
-    // lock must say the org switched it off — a "Team Feature" upgrade banner
-    // would be false and the pricing link could not change the answer.
+    // its locked composition. FAR-2665: `observability` is Community behaviour
+    // (no entitlement), so the lock must say the feature was switched off — a
+    // "Team Feature" upgrade banner would be false and the pricing link could
+    // not change the answer. FAR-3298: the gate now separates WHY it is off, so
+    // the org override is seeded explicitly to pin the organisation copy.
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    usePlanStore().$patch({
+      features: { observability: false },
+      orgOverrides: { observability: false },
+    })
     const wrapper = mount(SettingsObservabilityView, {
-      global: { plugins: [createPinia()] },
+      global: { plugins: [pinia] },
     })
     await nextTick()
     await nextTick()
