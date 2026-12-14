@@ -813,7 +813,7 @@ def test_reenabling_telemetry_binds_metrics_to_a_live_meter_provider(monkeypatch
 
 def test_run_outcome_normalisation_is_explicit() -> None:
     assert normalize_run_outcome("complete") == "ok"
-    for status in ("failed", "cancelled", "rejected", "eval_failed", "cost_ceiling_exceeded", None):
+    for status in ("failed", "cancelled", "rejected", "check_failed", "cost_ceiling_exceeded", None):
         assert normalize_run_outcome(status) == "error"
 
 

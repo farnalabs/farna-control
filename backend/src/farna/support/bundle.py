@@ -213,7 +213,7 @@ _TABLE_ROW_COUNT_QUERIES: dict[str, str] = {
 _FAILED_RUN_STATUSES: tuple[str, ...] = (
     "failed",
     "cancelled",
-    "eval_failed",
+    "check_failed",
     "stalled",
     "budget_exceeded",
     "router_no_match",

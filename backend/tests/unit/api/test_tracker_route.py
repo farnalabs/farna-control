@@ -328,7 +328,7 @@ async def test_route_promotes_on_authenticated_paused_delivery() -> None:
 
 async def test_route_answers_422_without_dispatch_for_guardrail_blocked_run() -> None:
     async def _intake(**kwargs: Any) -> None:
-        kwargs["state"].run = _run(error_code="eval_blocked")
+        kwargs["state"].run = _run(error_code="check_blocked")
         kwargs["state"].org_id = uuid.uuid4()
 
     with pytest.raises(webhooks.HTTPException) as excinfo:

@@ -2020,13 +2020,13 @@ def test_replace_pipeline_graph_blocks_undescribed_node_level_hitl_review_422(cl
 
 
 def _guardrail_row(node_id: uuid.UUID) -> SimpleNamespace:
-    """A node-bound guardrail eval row (``node_id`` set, org-level rows are
+    """A node-bound guardrail check row (``node_id`` set, org-level rows are
     ``node_id=None``)."""
     return SimpleNamespace(
         id=uuid.uuid4(),
         node_id=node_id,
         name="no-aws-keys",
-        eval_type="guardrail",
+        check_type="guardrail",
     )
 
 
@@ -3478,17 +3478,17 @@ class TestCompositeValidation:
         issues = self._run_check(None, {"max_validation_retries": 9})
         assert any(i["code"] == "COMPOSITE_VALIDATION_RETRIES_RANGE" for i in issues)
 
-    def test_invalid_eval_type_is_error(self) -> None:
+    def test_invalid_check_type_is_error(self) -> None:
         issues = self._run_check(
             None,
-            {"eval_definitions": [{"type": "made_up", "failure_behaviour": "block"}]},
+            {"check_definitions": [{"type": "made_up", "failure_behaviour": "block"}]},
         )
         assert any(i["code"] == "COMPOSITE_VALIDATION_INVALID_TYPE" for i in issues)
 
     def test_invalid_regex_pattern_is_error(self) -> None:
         issues = self._run_check(
             None,
-            {"eval_definitions": [{"type": "regex", "config": {"field": "x", "pattern": "("}, "failure_behaviour": "block"}]},
+            {"check_definitions": [{"type": "regex", "config": {"field": "x", "pattern": "("}, "failure_behaviour": "block"}]},
         )
         assert any(i["code"] == "COMPOSITE_VALIDATION_REGEX_INVALID" for i in issues)
 

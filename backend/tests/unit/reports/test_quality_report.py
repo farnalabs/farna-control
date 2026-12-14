@@ -21,7 +21,7 @@ from sqlalchemy.sql import operators
 
 from farna.core.reports.quality_report import (
     _fmt_delta,
-    _format_eval_breakdown,
+    _format_check_breakdown,
     _format_summary_block,
     _format_trend_block,
     _format_trend_section,
@@ -33,9 +33,9 @@ from farna.core.reports.quality_report import (
 )
 from farna.core.reports.scheduler import _REPORT_HTTP_TIMEOUT
 from farna.db.models.base import Base
+from farna.db.models.check import Check
+from farna.db.models.check_result import CheckResult
 from farna.db.models.daily_run_count import OrgDailyRunCount
-from farna.db.models.eval import Eval
-from farna.db.models.eval_result import EvalResult
 from tests.unit.reports.helpers import (
     SLACK_URL,
     SLACK_URL_2,
@@ -54,55 +54,55 @@ _ABSENT = object()
 
 _REPORT_WITH_DATA = {
     "period": {"start": "2026-06-25", "end": "2026-07-01"},
-    "summary": {"total_runs": 100, "avg_eval_pass_rate": 85.0, "total_cost_usd": 50.0},
+    "summary": {"total_runs": 100, "avg_check_pass_rate": 85.0, "total_cost_usd": 50.0},
     "week_over_week": {
         "runs_delta_pct": 10.0,
-        "eval_pass_rate_delta_pct": 5.0,
+        "check_pass_rate_delta_pct": 5.0,
         "cost_delta_pct": -3.0,
         "previous_week_runs": 90,
         "previous_week_avg_pass_rate": 80.0,
         "previous_week_cost_usd": 51.5,
     },
-    "trend": [{"date": "2026-07-01", "run_count": 10, "eval_pass_rate": 85.0, "token_spend_usd": 5.0}],
-    "eval_breakdown": {
-        "current_week": {"total_evals": 50, "passed_evals": 40, "pass_rate": 80.0},
-        "previous_week": {"total_evals": 40, "passed_evals": 30, "pass_rate": 75.0},
+    "trend": [{"date": "2026-07-01", "run_count": 10, "check_pass_rate": 85.0, "token_spend_usd": 5.0}],
+    "check_breakdown": {
+        "current_week": {"total_checks": 50, "passed_checks": 40, "pass_rate": 80.0},
+        "previous_week": {"total_checks": 40, "passed_checks": 30, "pass_rate": 75.0},
     },
 }
 
 _REPORT_EMPTY = {
     "period": {"start": "2026-06-25", "end": "2026-07-01"},
-    "summary": {"total_runs": 0, "avg_eval_pass_rate": None, "total_cost_usd": 0.0},
+    "summary": {"total_runs": 0, "avg_check_pass_rate": None, "total_cost_usd": 0.0},
     "week_over_week": {
         "runs_delta_pct": None,
-        "eval_pass_rate_delta_pct": None,
+        "check_pass_rate_delta_pct": None,
         "cost_delta_pct": None,
         "previous_week_runs": 0,
         "previous_week_avg_pass_rate": None,
         "previous_week_cost_usd": 0.0,
     },
     "trend": [],
-    "eval_breakdown": {
-        "current_week": {"total_evals": 0, "passed_evals": 0, "pass_rate": None},
-        "previous_week": {"total_evals": 0, "passed_evals": 0, "pass_rate": None},
+    "check_breakdown": {
+        "current_week": {"total_checks": 0, "passed_checks": 0, "pass_rate": None},
+        "previous_week": {"total_checks": 0, "passed_checks": 0, "pass_rate": None},
     },
 }
 
 _REPORT_DELIVERY = {
     "period": {"start": "2026-06-25", "end": "2026-07-01"},
-    "summary": {"total_runs": 10, "avg_eval_pass_rate": 90.0, "total_cost_usd": 5.0},
+    "summary": {"total_runs": 10, "avg_check_pass_rate": 90.0, "total_cost_usd": 5.0},
     "week_over_week": {
         "runs_delta_pct": None,
-        "eval_pass_rate_delta_pct": None,
+        "check_pass_rate_delta_pct": None,
         "cost_delta_pct": None,
         "previous_week_runs": 0,
         "previous_week_avg_pass_rate": None,
         "previous_week_cost_usd": 0.0,
     },
     "trend": [],
-    "eval_breakdown": {
-        "current_week": {"total_evals": 0, "passed_evals": 0, "pass_rate": None},
-        "previous_week": {"total_evals": 0, "passed_evals": 0, "pass_rate": None},
+    "check_breakdown": {
+        "current_week": {"total_checks": 0, "passed_checks": 0, "pass_rate": None},
+        "previous_week": {"total_checks": 0, "passed_checks": 0, "pass_rate": None},
     },
 }
 
@@ -202,46 +202,46 @@ class TestFmtDelta:
 
 class TestFormatSummaryBlock:
     def test_returns_section_block_structure(self) -> None:
-        summary = {"total_runs": 100, "avg_eval_pass_rate": 85.5, "total_cost_usd": 42.50}
+        summary = {"total_runs": 100, "avg_check_pass_rate": 85.5, "total_cost_usd": 42.50}
         block = _format_summary_block(summary)
         assert block["type"] == "section"
         assert len(block["fields"]) == 3
 
     def test_shows_em_dash_when_pass_rate_none(self) -> None:
-        summary = {"total_runs": 100, "avg_eval_pass_rate": None, "total_cost_usd": 42.50}
+        summary = {"total_runs": 100, "avg_check_pass_rate": None, "total_cost_usd": 42.50}
         block = _format_summary_block(summary)
         fields_text = [f["text"] for f in block["fields"]]
         assert any("\u2014" in t for t in fields_text)
 
     def test_shows_percentage_when_pass_rate_present(self) -> None:
-        summary = {"total_runs": 100, "avg_eval_pass_rate": 85.5, "total_cost_usd": 42.50}
+        summary = {"total_runs": 100, "avg_check_pass_rate": 85.5, "total_cost_usd": 42.50}
         block = _format_summary_block(summary)
         fields_text = [f["text"] for f in block["fields"]]
         assert any("85.5%" in t for t in fields_text)
 
 
 # ---------------------------------------------------------------------------
-# _format_eval_breakdown
+# _format_check_breakdown
 # ---------------------------------------------------------------------------
 
 
-class TestFormatEvalBreakdown:
+class TestFormatCheckBreakdown:
     def test_builds_section_with_this_and_last_week_counts(self) -> None:
-        eval_bd = {
-            "current_week": {"total_evals": 50, "passed_evals": 40, "pass_rate": 80.0},
-            "previous_week": {"total_evals": 40, "passed_evals": 30, "pass_rate": 75.0},
+        check_bd = {
+            "current_week": {"total_checks": 50, "passed_checks": 40, "pass_rate": 80.0},
+            "previous_week": {"total_checks": 40, "passed_checks": 30, "pass_rate": 75.0},
         }
-        block = _format_eval_breakdown(eval_bd)
+        block = _format_check_breakdown(check_bd)
         assert block["type"] == "section"
         assert "This week: 40/50" in block["text"]["text"]
         assert "Last week: 30/40" in block["text"]["text"]
 
     def test_renders_em_dash_for_none_pass_rate(self) -> None:
-        eval_bd = {
-            "current_week": {"total_evals": 50, "passed_evals": 40, "pass_rate": None},
-            "previous_week": {"total_evals": 0, "passed_evals": 0, "pass_rate": None},
+        check_bd = {
+            "current_week": {"total_checks": 50, "passed_checks": 40, "pass_rate": None},
+            "previous_week": {"total_checks": 0, "passed_checks": 0, "pass_rate": None},
         }
-        block = _format_eval_breakdown(eval_bd)
+        block = _format_check_breakdown(check_bd)
         assert "\u2014" in block["text"]["text"]
 
 
@@ -260,7 +260,7 @@ class TestFormatTrendBlock:
                 {
                     "date": d.isoformat(),
                     "run_count": i * 10,
-                    "eval_pass_rate": 80.0 + i,
+                    "check_pass_rate": 80.0 + i,
                     "token_spend_usd": float(i * 5),
                 }
             )
@@ -269,8 +269,8 @@ class TestFormatTrendBlock:
         for entry in trend:
             assert entry["date"] in block["text"]["text"]
 
-    def test_handles_none_eval_pass_rate(self) -> None:
-        trend = [{"date": "2026-07-01", "run_count": 10, "eval_pass_rate": None, "token_spend_usd": 5.0}]
+    def test_handles_none_check_pass_rate(self) -> None:
+        trend = [{"date": "2026-07-01", "run_count": 10, "check_pass_rate": None, "token_spend_usd": 5.0}]
         block = _format_trend_block(trend)
         assert "\u2014" in block["text"]["text"]
 
@@ -282,10 +282,10 @@ class TestFormatTrendBlock:
 
 class TestFormatTrendSection:
     def test_shows_all_three_metrics(self) -> None:
-        summary = {"total_runs": 100, "avg_eval_pass_rate": 85.0, "total_cost_usd": 50.0}
+        summary = {"total_runs": 100, "avg_check_pass_rate": 85.0, "total_cost_usd": 50.0}
         wow = {
             "runs_delta_pct": 10.0,
-            "eval_pass_rate_delta_pct": 5.0,
+            "check_pass_rate_delta_pct": 5.0,
             "cost_delta_pct": -3.0,
             "previous_week_runs": 90,
             "previous_week_avg_pass_rate": 80.0,
@@ -295,14 +295,14 @@ class TestFormatTrendSection:
         assert block["type"] == "section"
         text = block["text"]["text"]
         assert "*Runs*" in text
-        assert "*Eval Pass Rate*" in text
+        assert "*Check Pass Rate*" in text
         assert "*Cost*" in text
 
     def test_handles_none_prev_pass_rate(self) -> None:
-        summary = {"total_runs": 100, "avg_eval_pass_rate": 85.0, "total_cost_usd": 50.0}
+        summary = {"total_runs": 100, "avg_check_pass_rate": 85.0, "total_cost_usd": 50.0}
         wow = {
             "runs_delta_pct": 10.0,
-            "eval_pass_rate_delta_pct": 5.0,
+            "check_pass_rate_delta_pct": 5.0,
             "cost_delta_pct": -3.0,
             "previous_week_runs": 90,
             "previous_week_avg_pass_rate": None,
@@ -312,10 +312,10 @@ class TestFormatTrendSection:
         assert "\u2014" in block["text"]["text"]
 
     def test_cost_line_uses_inverted_trend_semantics(self) -> None:
-        summary = {"total_runs": 100, "avg_eval_pass_rate": 85.0, "total_cost_usd": 50.0}
+        summary = {"total_runs": 100, "avg_check_pass_rate": 85.0, "total_cost_usd": 50.0}
         wow = {
             "runs_delta_pct": -10.0,
-            "eval_pass_rate_delta_pct": 5.0,
+            "check_pass_rate_delta_pct": 5.0,
             "cost_delta_pct": 12.0,
             "previous_week_runs": 90,
             "previous_week_avg_pass_rate": 80.0,
@@ -327,10 +327,10 @@ class TestFormatTrendSection:
         assert cost_line.startswith("\u2193 *Cost*"), f"cost increase should render DOWN arrow: {cost_line}"
 
     def test_cost_decrease_renders_up_arrow(self) -> None:
-        summary = {"total_runs": 100, "avg_eval_pass_rate": 85.0, "total_cost_usd": 50.0}
+        summary = {"total_runs": 100, "avg_check_pass_rate": 85.0, "total_cost_usd": 50.0}
         wow = {
             "runs_delta_pct": 10.0,
-            "eval_pass_rate_delta_pct": 5.0,
+            "check_pass_rate_delta_pct": 5.0,
             "cost_delta_pct": -12.0,
             "previous_week_runs": 90,
             "previous_week_avg_pass_rate": 80.0,
@@ -675,20 +675,20 @@ class TestGenerateQualityReport:
     def _make_session(
         self,
         daily_rows: list,
-        daily_eval_rows: list,
+        daily_check_rows: list,
         weekly_row: dict,
-        eval_row: dict,
+        check_row: dict,
     ) -> SimpleNamespace:
         """Build a session whose six ``execute`` calls mirror the production
         read order in ``generate_quality_report``:
 
         1/2. ``_query_weekly_agg`` (current, then previous) — reads
              ``row.run_count`` / ``row.total_spend`` via ``.one()``
-        3/4. ``_query_eval_summary`` (current, then previous) — reads
-             ``row.total_evals`` / ``row.passed_evals`` via ``.one()``
+        3/4. ``_query_check_summary`` (current, then previous) — reads
+             ``row.total_checks`` / ``row.passed_checks`` via ``.one()``
         5.   daily run counts — reads ``row.run_date`` / ``run_count`` /
              ``total_spend`` via ``.all()``
-        6.   daily eval rates — reads ``row.eval_date`` / ``total`` / ``passed``
+        6.   daily check rates — reads ``row.check_date`` / ``total`` / ``passed``
              via ``.all()``
 
         Rows are ``SimpleNamespace`` rather than a bare ``MagicMock`` so that a
@@ -696,16 +696,16 @@ class TestGenerateQualityReport:
         of silently reading ``MagicMock.auto-spec`` style defaults.
         """
         weekly = SimpleNamespace(**weekly_row)
-        evals = SimpleNamespace(**eval_row)
+        checks = SimpleNamespace(**check_row)
         daily = [SimpleNamespace(**row) for row in daily_rows]
-        daily_eval = [SimpleNamespace(**row) for row in daily_eval_rows]
-        # Production read order: weekly .one() x2, eval .one() x2, then the
-        # two .all() queries (daily runs, daily eval rates).
+        daily_check = [SimpleNamespace(**row) for row in daily_check_rows]
+        # Production read order: weekly .one() x2, check .one() x2, then the
+        # two .all() queries (daily runs, daily check rates).
         one_results: list[MagicMock] = [
             MagicMock(one=lambda: weekly),
             MagicMock(one=lambda: weekly),
-            MagicMock(one=lambda: evals),
-            MagicMock(one=lambda: evals),
+            MagicMock(one=lambda: checks),
+            MagicMock(one=lambda: checks),
         ]
         calls: list[object] = []
 
@@ -716,18 +716,18 @@ class TestGenerateQualityReport:
             if len(calls) == 5:
                 return MagicMock(all=lambda: daily)
             if len(calls) == 6:
-                return MagicMock(all=lambda: daily_eval)
+                return MagicMock(all=lambda: daily_check)
             raise AssertionError(f"unexpected extra execute() call #{len(calls)}")
 
         return SimpleNamespace(execute=execute)
 
     def _empty_session(self) -> SimpleNamespace:
-        """Session for an org with no runs, evals or spend this week."""
+        """Session for an org with no runs, checks or spend this week."""
         return self._make_session(
             daily_rows=[],
-            daily_eval_rows=[],
+            daily_check_rows=[],
             weekly_row={"run_count": 0, "total_spend": 0.0},
-            eval_row={"total_evals": 0, "passed_evals": 0},
+            check_row={"total_checks": 0, "passed_checks": 0},
         )
 
     async def test_report_contains_all_expected_sections(self) -> None:
@@ -739,11 +739,11 @@ class TestGenerateQualityReport:
             daily_rows=[
                 {"run_date": current_start, "run_count": 10, "total_spend": 5.0},
             ],
-            daily_eval_rows=[
-                {"eval_date": current_start, "total": 10, "passed": 8},
+            daily_check_rows=[
+                {"check_date": current_start, "total": 10, "passed": 8},
             ],
             weekly_row={"run_count": 10, "total_spend": 5.0},
-            eval_row={"total_evals": 10, "passed_evals": 8},
+            check_row={"total_checks": 10, "passed_checks": 8},
         )
 
         report = await generate_quality_report(session, org_id)
@@ -752,7 +752,7 @@ class TestGenerateQualityReport:
         assert "summary" in report
         assert "week_over_week" in report
         assert "trend" in report
-        assert "eval_breakdown" in report
+        assert "check_breakdown" in report
         assert report["summary"]["total_runs"] == 10
 
     async def test_zero_runs_produces_runs_delta_pct_none(self) -> None:
@@ -764,19 +764,19 @@ class TestGenerateQualityReport:
         assert report["summary"]["total_runs"] == 0
         assert report["week_over_week"]["runs_delta_pct"] is None
 
-    async def test_zero_evals_produces_pass_rate_none(self) -> None:
+    async def test_zero_checks_produces_pass_rate_none(self) -> None:
         org_id = uuid.uuid4()
         session = self._make_session(
             daily_rows=[],
-            daily_eval_rows=[],
+            daily_check_rows=[],
             weekly_row={"run_count": 10, "total_spend": 5.0},
-            eval_row={"total_evals": 0, "passed_evals": 0},
+            check_row={"total_checks": 0, "passed_checks": 0},
         )
 
         report = await generate_quality_report(session, org_id)
 
-        assert report["summary"]["avg_eval_pass_rate"] is None
-        assert report["eval_breakdown"]["current_week"]["pass_rate"] is None
+        assert report["summary"]["avg_check_pass_rate"] is None
+        assert report["check_breakdown"]["current_week"]["pass_rate"] is None
 
     async def test_missing_dates_in_trend_produce_zero_runs_and_none_pass_rate(self) -> None:
         org_id = uuid.uuid4()
@@ -787,7 +787,7 @@ class TestGenerateQualityReport:
         assert len(report["trend"]) == 7
         for entry in report["trend"]:
             assert entry["run_count"] == 0
-            assert entry["eval_pass_rate"] is None
+            assert entry["check_pass_rate"] is None
 
     async def test_cost_defaults_to_zero(self) -> None:
         org_id = uuid.uuid4()
@@ -831,8 +831,8 @@ class TestQualityReportSqlPredicates:
         """Pin each statement's load-bearing predicates individually.
 
         Both weekly roll-ups must exclude team-scoped rows (``team_id IS
-        NULL``); both eval summaries and the daily eval rates must exclude
-        guardrail results (``eval_id NOT IN (...)``); and every statement must
+        NULL``); both check summaries and the daily check rates must exclude
+        guardrail results (``check_id NOT IN (...)``); and every statement must
         be tenant-scoped to the report's org. Asserting per recorded statement
         (not pooled across all six) means a filter dropped from one query
         cannot be masked by another query that still carries it. Dropping any
@@ -854,8 +854,8 @@ class TestQualityReportSqlPredicates:
         queue = [
             _one_result(run_count=0, total_spend=0.0),
             _one_result(run_count=0, total_spend=0.0),
-            _one_result(total_evals=0, passed_evals=0),
-            _one_result(total_evals=0, passed_evals=0),
+            _one_result(total_checks=0, passed_checks=0),
+            _one_result(total_checks=0, passed_checks=0),
             _all_result([]),
             _all_result([]),
         ]
@@ -872,9 +872,9 @@ class TestQualityReportSqlPredicates:
 
         # Verified execution order in generate_quality_report:
         #   0/1 current/previous weekly roll-up (_query_weekly_agg)
-        #   2/3 current/previous eval summary (_query_eval_summary)
+        #   2/3 current/previous check summary (_query_check_summary)
         #   4   daily run counts
-        #   5   daily eval rates (_query_daily_eval_rates)
+        #   5   daily check rates (_query_daily_check_rates)
         assert len(statements) == 6
 
         # Both weekly roll-ups exclude team-scoped rows.
@@ -886,9 +886,9 @@ class TestQualityReportSqlPredicates:
         # double-counts against the org-level-filtered summary.
         assert has_predicate(statements[4].whereclause, operators.is_, "team_id")
 
-        # Both eval summaries and the daily eval rates exclude guardrail results.
+        # Both check summaries and the daily check rates exclude guardrail results.
         for statement in (statements[2], statements[3], statements[5]):
-            assert has_predicate(statement.whereclause, operators.not_in_op, "eval_id")
+            assert has_predicate(statement.whereclause, operators.not_in_op, "check_id")
 
         # Every statement is tenant-scoped to the requested organisation.
         for statement in statements:
@@ -920,8 +920,8 @@ class TestDailyTrendOrgLevelScope:
                     sync_conn,
                     tables=[
                         OrgDailyRunCount.__table__,
-                        EvalResult.__table__,
-                        Eval.__table__,
+                        CheckResult.__table__,
+                        Check.__table__,
                     ],
                 )
             )

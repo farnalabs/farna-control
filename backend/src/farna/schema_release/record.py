@@ -156,8 +156,8 @@ RELEASE_STOPS: tuple[ReleaseStop, ...] = (
     ),
     ReleaseStop(
         version="0.4.0",
-        migration="0375_eval_collection_pins",
-        path="backend/src/farna/db/migrations/versions/0375_eval_collection_pins.py",
+        migration="0375_check_collection_pins",
+        path="backend/src/farna/db/migrations/versions/0375_check_collection_pins.py",
         kind="constraint-replacement, blocking-constraint",
         summary="drops and recreates a constraint, changing behaviour for the previous release; adds an immediately-valid constraint, scanning the table under a lock",
         minimum_upgrade_from="0.3.335",

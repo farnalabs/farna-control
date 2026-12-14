@@ -6,7 +6,7 @@ append-only: no UPDATE or DELETE operations are exposed.
 
 The ``value`` column is JSONB and carries boolean, number, or null
 (indeterminate) values.  ``producer_type`` is constrained by a CHECK
-to the five-value vocabulary (``eval``, ``policy_gate``, ``run``,
+to the five-value vocabulary (``check``, ``policy_gate``, ``run``,
 ``system_state``, ``derived``).
 
 RLS org-isolation is enforced by migration 0263_evidence_layer.
@@ -24,7 +24,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from farna.db.models.base import JSONB_COL, Base, TimestampMixin
 
 # Authoritative producer-type vocabulary — must match the CHECK constraint.
-PRODUCER_TYPES: frozenset[str] = frozenset({"eval", "policy_gate", "run", "system_state", "derived"})
+PRODUCER_TYPES: frozenset[str] = frozenset({"check", "policy_gate", "run", "system_state", "derived"})
 
 
 class Evidence(Base, TimestampMixin):
@@ -37,7 +37,7 @@ class Evidence(Base, TimestampMixin):
     __tablename__ = "evidence"
     __table_args__ = (
         CheckConstraint(
-            "producer_type IN ('eval','policy_gate','run','system_state','derived')",
+            "producer_type IN ('check','policy_gate','run','system_state','derived')",
             name="ck_evidence_producer_type",
         ),
         UniqueConstraint(

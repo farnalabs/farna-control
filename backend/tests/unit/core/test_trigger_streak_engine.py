@@ -310,7 +310,10 @@ class TestDeactivateSQL:
         drained (never counted, never breaking the walk; never cancelled). The
         status set is derived from TERMINAL_STATUSES (single source of truth)."""
         sql = ts._NO_DELIVERY_DEACTIVATE_SQL
-        _terminal = "'budget_exceeded','cancelled','compensation_failed','complete','cost_ceiling_exceeded','eval_failed','failed','rejected','router_no_match','stalled'"
+        # The SQL builder sorts TERMINAL_STATUSES, so the renamed ``check_failed``
+        # sits in the ``c`` group (before ``compensation_failed``), not where the
+        # old ``eval_failed`` sat.
+        _terminal = "'budget_exceeded','cancelled','check_failed','compensation_failed','complete','cost_ceiling_exceeded','failed','rejected','router_no_match','stalled'"
         assert f"r.status IN ({_terminal})" in sql
         assert f"r3.status IN ({_terminal})" in sql
         assert "pending" not in sql

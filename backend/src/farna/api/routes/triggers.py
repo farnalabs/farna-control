@@ -172,7 +172,7 @@ _RECOGNISED_TRIGGER_CONFIG_KEYS: frozenset[str] = frozenset(
         "cost_per_llm_case",
         "suite_ceiling",
         "entity_thresholds",
-        "eval_definition_version",
+        "check_definition_version",
         # No-delivery streak config (core/trigger_streak.py — FAR-190/FAR-1387)
         # threshold + legacy fallback + per-trigger min window + cron opt-in
         "max_no_delivery_streak",

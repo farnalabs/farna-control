@@ -468,7 +468,7 @@ __all__ = [
     "should_notify_terminal_failure",  # streaming.py run_failed gate
     "merge_recovered_token_usage",  # run_execute.py retry token merge
     "set_conformance_ctx",  # run_execute.py conformance context
-    "struct_hash_with_eval_defs",  # run_execute.py graph-cache key
+    "struct_hash_with_check_defs",  # run_execute.py graph-cache key
     "fire_agent_signal",  # run_execute.py agent_signal dispatch
     "_failure_build_sha",  # run_execute.py failure attribution
     "_failure_column",  # run_execute.py failure attribution

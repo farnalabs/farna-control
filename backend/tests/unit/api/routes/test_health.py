@@ -1038,7 +1038,7 @@ class TestCheckMigrationsImageRevisionLag:
         """DB one revision behind is the IMAGE being ahead — it must report the
         pending migration, never the lag branch (which is for a DB ahead)."""
         result = await self._run(
-            applied=("0332_eval_mute_policy",),
+            applied=("0332_check_mute_policy",),
             image_heads={"0333_trigger_event_findings"},
         )
         assert result.status == "degraded"

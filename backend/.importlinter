@@ -31,7 +31,7 @@ ignore_imports =
     # rather than every API entry path.
     farna.core.cron_helpers -> farna.core.pipeline_engine.executor
     # FAR-2950: an ingestion-edge guardrail block creates the run terminal
-    # (eval_failed / eval_blocked) and never dispatches it, so it never reaches
+    # (check_failed / check_blocked) and never dispatches it, so it never reaches
     # the executor's terminal tail and the pipeline's configured terminal_verdict
     # publisher would never fire. dispatch_run publishes the hard-stop verdict
     # itself, reusing the ONE publisher implementation on PipelineExecutor rather
@@ -91,7 +91,7 @@ source_modules =
 forbidden_modules =
     farna.core.pipeline_engine
     farna.core.hitl_manager
-    farna.core.eval_engine
+    farna.core.check_engine
 
 [importlinter:contract:core-does-not-import-api]
 name = Core layer never sees FastAPI
@@ -155,21 +155,21 @@ ignore_imports =
     # exemption above: db.crud.run only invokes the filter helper; all
     # guardrail logic stays in core.
     farna.db.crud.run -> farna.core.guardrails.output_intercept
-    farna.db.crud.run -> farna.core.eval_engine
+    farna.db.crud.run -> farna.core.check_engine
     # FAR-1293 — the evidence store's first production producer: the guardrail
-    # persist seam (db.crud.run._persist_guardrail_eval_results) appends one
-    # Evidence fact per guardrail eval decision via
-    # core.eval_engine.evidence_layer.append_evidence, the store's single
+    # persist seam (db.crud.run._persist_guardrail_check_results) appends one
+    # Evidence fact per guardrail check decision via
+    # core.check_engine.evidence_layer.append_evidence, the store's single
     # write path (it enforces the key-namespace ownership check before any
     # row is added). Same narrow cross-boundary category as the FAR-208
     # guardrail seam above: db.crud.run only invokes the write helper; all
     # evidence-layer semantics stay in core.
-    farna.db.crud.run -> farna.core.eval_engine.evidence_layer
+    farna.db.crud.run -> farna.core.check_engine.evidence_layer
     # FAR-967 chunk 10 — run-start verification loads policy-gate pins from
     # the snapshot, recomputes the fingerprint, and applies the operator
     # control (enabled/disabled re-check); same cross-boundary category as
     # the guardrail fingerprint verification exemption above.
-    farna.db.crud.run -> farna.core.eval_engine.policy_gate
+    farna.db.crud.run -> farna.core.check_engine.policy_gate
     # FAR-213 run-termination compensation: the guardrail-blocked terminalization
     # seam lives in create_run (it writes the blocked_partial summary AFTER the
     # terminal status write). Same cross-boundary category as the FAR-208
@@ -185,7 +185,7 @@ ignore_imports =
     # ``policy_gate_pins_json`` and computes the integrity fingerprint (thin
     # DTO conversion + deterministic hash); same cross-boundary category as
     # the guardrail pin exemption above.
-    farna.db.crud.pipeline_snapshot -> farna.core.eval_engine.policy_gate
+    farna.db.crud.pipeline_snapshot -> farna.core.check_engine.policy_gate
     # FAR-1743 / ADR 037 rev 2 — snapshot mint resolves each sandbox_agent
     # node's ``model_class`` registry class and bakes ``_resolved_model`` /
     # ``_model_origin`` (the pure decision function + registry read live in

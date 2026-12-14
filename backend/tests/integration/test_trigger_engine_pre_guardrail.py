@@ -37,7 +37,7 @@ from farna.core.trigger_engine.pre_guardrail import (
     run_pre_trigger_guardrail_pass,
 )
 from farna.db.rls import set_rls_org
-from tests.integration.conftest import EvalFixture, insert_eval
+from tests.integration.conftest import CheckFixture, insert_check
 
 pytestmark = pytest.mark.integration
 
@@ -131,16 +131,16 @@ async def _seed_guardrail(
         cfg.update(config)
     guardrail_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
-        # The intake seam's guardrail loader reads ``evals``; seed the row
-        # there directly before it can persist the guardrail's eval_result.
-        await insert_eval(
+        # The intake seam's guardrail loader reads ``checks``; seed the row
+        # there directly before it can persist the guardrail's check_result.
+        await insert_check(
             conn,
-            EvalFixture(
+            CheckFixture(
                 id=guardrail_id,
                 organisation_id=org_id,
                 pipeline_id=pipeline_id,
                 name=name,
-                eval_type="guardrail",
+                check_type="guardrail",
                 account_id=account_id,
                 config=cfg,
             ),
@@ -254,19 +254,19 @@ class TestGuardrailBlockAtIntake:
             stored = (await conn.execute(text("SELECT count(*) FROM webhook_payloads wp JOIN trigger_events te ON te.id = wp.trigger_event_id WHERE te.validation_result = 'guardrail_blocked'"))).scalar_one()
         assert stored == 1
 
-        # Intake has no Run, so it must not manufacture an EvalResult row:
-        # eval_results requires exactly one run_id or suite_run_id. The finding
+        # Intake has no Run, so it must not manufacture an CheckResult row:
+        # check_results requires exactly one run_id or suite_run_id. The finding
         # is represented by the committed TriggerEvent plus generic evidence
         # attached to that event.
         async with db_engine.connect() as conn:
-            eval_result_count = (
+            check_result_count = (
                 await conn.execute(
-                    text("SELECT count(*) FROM eval_results er JOIN evals e ON e.id = er.eval_id WHERE e.pipeline_id = :pid"),
+                    text("SELECT count(*) FROM check_results er JOIN checks e ON e.id = er.check_id WHERE e.pipeline_id = :pid"),
                     {"pid": str(intake_rig["pipeline_id"])},
                 )
             ).scalar_one()
             evidence = (await conn.execute(text("SELECT value, subject_type, subject_id FROM evidence WHERE subject_type = 'trigger_event'"))).fetchall()
-        assert eval_result_count == 0
+        assert check_result_count == 0
         assert len(evidence) == 1
         assert evidence[0].subject_type == "trigger_event"
         assert evidence[0].subject_id

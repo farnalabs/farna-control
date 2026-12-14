@@ -711,7 +711,7 @@ class TestTriggerEngineEvaluateCondition:
             patch("farna.settings.get_settings", return_value=settings),
             patch("farna.core.secrets_backend.create_secrets_backend") as mock_sb,
             patch("farna.core.trigger_engine.polling._build_polling_connector") as mock_build,
-            patch("farna.core.trigger_engine.polling.evaluate_condition") as mock_eval,
+            patch("farna.core.trigger_engine.polling.evaluate_condition") as mock_check,
         ):
             backend = AsyncMock()
             backend.get_secret.return_value = '{"token": "test-token"}'
@@ -725,8 +725,8 @@ class TestTriggerEngineEvaluateCondition:
             connector.close = AsyncMock()
             mock_build.return_value = connector
 
-            mock_eval.return_value = True
-            yield mock_sb, mock_eval, connector
+            mock_check.return_value = True
+            yield mock_sb, mock_check, connector
 
     @staticmethod
     def _session(instance: Any) -> AsyncMock:
@@ -770,15 +770,15 @@ class TestTriggerEngineEvaluateCondition:
         assert result["total"] == 1
 
     async def test_no_match_returns_records(self, polling_env) -> None:
-        _sb, mock_eval, _connector = polling_env
-        mock_eval.return_value = False
+        _sb, mock_check, _connector = polling_env
+        mock_check.return_value = False
         result = await self._run(self._session(MagicMock()), uuid.uuid4())
 
         assert result["status"] == "no_match"
         assert result["records"] == [{"number": 1}]
 
     async def test_connector_init_failed_returns_error(self, polling_env) -> None:
-        mock_sb, _eval, _connector = polling_env
+        mock_sb, _check, _connector = polling_env
         mock_sb.side_effect = RuntimeError("fernet key invalid")
         result = await self._run(self._session(MagicMock()), uuid.uuid4())
 
@@ -786,7 +786,7 @@ class TestTriggerEngineEvaluateCondition:
         assert "Connector init failed" in result["error"]
 
     async def test_query_failed_returns_error(self, polling_env) -> None:
-        _sb, _eval, connector = polling_env
+        _sb, _check, connector = polling_env
         connector.query.side_effect = RuntimeError("upstream 500")
         result = await self._run(self._session(MagicMock()), uuid.uuid4())
 
@@ -794,8 +794,8 @@ class TestTriggerEngineEvaluateCondition:
         assert "Query failed" in result["error"]
 
     async def test_condition_evaluation_failed_returns_error(self, polling_env) -> None:
-        _sb, mock_eval, _connector = polling_env
-        mock_eval.side_effect = ValueError("Invalid JMESPath expression")
+        _sb, mock_check, _connector = polling_env
+        mock_check.side_effect = ValueError("Invalid JMESPath expression")
         result = await self._run(self._session(MagicMock()), uuid.uuid4())
 
         assert result["status"] == "error"
@@ -803,16 +803,16 @@ class TestTriggerEngineEvaluateCondition:
 
     @pytest.mark.parametrize(
         "stage",
-        ["connector_init", "query", "condition_eval"],
+        ["connector_init", "query", "condition_check"],
     )
     async def test_cancelled_error_propagates(self, polling_env, stage: str) -> None:
-        mock_sb, mock_eval, connector = polling_env
+        mock_sb, mock_check, connector = polling_env
         if stage == "connector_init":
             mock_sb.side_effect = asyncio.CancelledError()
         elif stage == "query":
             connector.query.side_effect = asyncio.CancelledError()
         else:
-            mock_eval.side_effect = asyncio.CancelledError()
+            mock_check.side_effect = asyncio.CancelledError()
 
         with pytest.raises(asyncio.CancelledError):
             await self._run(self._session(MagicMock()), uuid.uuid4())

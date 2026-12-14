@@ -84,13 +84,13 @@ def _make_membership(**overrides: object) -> MagicMock:
 def _make_mock_plan_context() -> MagicMock:
     ctx = MagicMock()
     flag1 = MagicMock()
-    flag1.name = "eval_system"
-    flag1.description = "Built-in eval runner for LLM output quality gates"
+    flag1.name = "check_system"
+    flag1.description = "Built-in check runner for LLM output quality gates"
     flag1.tier = "community"
     flag1.currently_active = True
     flag2 = MagicMock()
-    flag2.name = "eval_system"
-    flag2.description = "Built-in eval runner for LLM output quality gates"
+    flag2.name = "check_system"
+    flag2.description = "Built-in check runner for LLM output quality gates"
     flag2.tier = "community"
     flag2.currently_active = True
     ctx.list_enabled_features = MagicMock(return_value=[flag1, flag2])
@@ -372,7 +372,7 @@ def test_viewmodel_current_includes_feature_flags(client: TestClient) -> None:
     assert "feature_flags" in body
     assert len(body["feature_flags"]) == 2
     flag_names = [f["name"] for f in body["feature_flags"]]
-    assert "eval_system" in flag_names
+    assert "check_system" in flag_names
     for flag in body["feature_flags"]:
         assert flag["active"] is True
         assert flag["tier"] == "community"
@@ -396,7 +396,7 @@ def test_viewmodel_current_feature_flags_full_set_with_org_overlay(client: TestC
     plan_ctx = MagicMock()
     plan_ctx.list_all_features = MagicMock(
         return_value=[
-            FeatureFlag(name="eval_system", description="d", currently_active=True),
+            FeatureFlag(name="check_system", description="d", currently_active=True),
             FeatureFlag(name="analytics_page", description="d", currently_active=True),
         ]
     )
@@ -419,7 +419,7 @@ def test_viewmodel_current_feature_flags_full_set_with_org_overlay(client: TestC
     # Org override applied on top of the registry state (was ignored before).
     assert by_name["analytics_page"]["active"] is False
     # Untouched default stays as the registry computed it.
-    assert by_name["eval_system"]["active"] is True
+    assert by_name["check_system"]["active"] is True
 
 
 def test_plan_bootstrap_ignores_org_override_for_assistant(client: TestClient) -> None:

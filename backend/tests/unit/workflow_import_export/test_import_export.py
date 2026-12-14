@@ -866,7 +866,7 @@ def _pipeline_fakes() -> dict[str, Any]:
         prompt_template="pt",
         model_backend_id=mb_id,
         connector_type_refs=[{"connector_type_id": "github"}],
-        evals=[{"name": "e"}],
+        checks=[{"name": "e"}],
         retry_policy={"on": ["failure"], "max_retries": 1},
         token_budget=100,
         template_id=None,
@@ -947,7 +947,7 @@ async def test_export_pipeline_bundle_builds_portable_zip(monkeypatch: pytest.Mo
             "prompt_template": "pt",
             "model_backend_id": str(fakes["backend"].id),
             "connector_type_refs": [{"connector_type_id": "github"}],
-            "evals": [{"name": "e"}],
+            "checks": [{"name": "e"}],
             "retry_policy": {"on": ["failure"], "max_retries": 1},
             "token_budget": 100,
         }
@@ -1069,7 +1069,7 @@ async def test_export_pipeline_bundle_agent_without_refs(monkeypatch: pytest.Mon
         prompt_template="",
         model_backend_id=None,
         connector_type_refs=[],
-        evals=[],
+        checks=[],
         retry_policy={},
         token_budget=None,
     )
@@ -1101,7 +1101,7 @@ async def test_export_pipeline_bundle_agent_without_refs(monkeypatch: pytest.Mon
             "prompt_template": "",
             "model_backend_id": None,
             "connector_type_refs": [],
-            "evals": [],
+            "checks": [],
             "retry_policy": {},
             "token_budget": None,
         }
@@ -1502,7 +1502,7 @@ async def test_export_pipeline_bundle_v2_agent_without_refs(monkeypatch: pytest.
         agent_commands=[None],
         model_backend_id=None,
         connector_type_refs=[],
-        evals=[],
+        checks=[],
         retry_policy={},
         token_budget=None,
     )
@@ -2153,7 +2153,7 @@ async def test_materialize_does_not_warn_on_manual_node_with_schema(monkeypatch:
 async def test_materialize_strips_declared_policy_gate_with_warning(monkeypatch: pytest.MonkeyPatch) -> None:
     """FAR-1666: a bundle cannot carry gate rows, so a declared block is stripped.
 
-    The bundle exports no ``policy_gates`` section and evals are not imported,
+    The bundle exports no ``policy_gates`` section and checks are not imported,
     so a declared ``policy_gate`` would persist INERT. The import path removes
     it (the shared strip helper) and discloses the drop in the import warnings.
     """
@@ -2163,7 +2163,7 @@ async def test_materialize_strips_declared_policy_gate_with_warning(monkeypatch:
         "node_type": "agent",
         "label": "Gated",
         "position": {"x": 0, "y": 0},
-        "policy_gate": {"eval_id": str(uuid.uuid4()), "action": "block"},
+        "policy_gate": {"check_id": str(uuid.uuid4()), "action": "block"},
     }
     bundle = _make_bundle()
     bundle["pipeline"]["graph_nodes_json"] = [gate_node]

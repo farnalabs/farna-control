@@ -173,7 +173,7 @@ async def test_gate_resume_approved_stamped_with_node_id_clears_marker(monkeypat
 async def test_gate_resume_rejected_fails_closed(monkeypatch: pytest.MonkeyPatch):
     """Rejecting THIS node's conformance block FAILS CLOSED: the node must not
     execute with the capability the guardrail protected, so the run is denied
-    (``GuardrailBlockedError`` -> terminal ``eval_failed``), never resumed."""
+    (``GuardrailBlockedError`` -> terminal ``check_failed``), never resumed."""
     import farna.core.guardrails as gr
 
     _set_ctx(monkeypatch)

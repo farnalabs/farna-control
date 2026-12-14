@@ -37,7 +37,7 @@ from farna.db.crud.run import _floor_work_item_id, create_run
 from farna.db.crud.variant_group import run_variant_weighted
 from farna.db.lifecycle_refs import canonical_work_item_id
 from farna.db.models.base import Base
-from farna.db.models.eval import Eval
+from farna.db.models.check import Check
 from farna.db.models.journey import Journey
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
@@ -64,7 +64,7 @@ _TABLES: list[Table] = cast(
         PipelineSnapshot.__table__,
         Journey.__table__,
         VariantGroup.__table__,
-        Eval.__table__,
+        Check.__table__,
         SystemConfig.__table__,
     ],
 )

@@ -79,7 +79,7 @@ PERMISSIONS: dict[str, str] = {
     "run.cancel": "runner",
     "run.list": "viewer",
     "run.output": "runner",
-    "run.evals": "runner",
+    "run.checks": "runner",
     "run.status": "viewer",
     # FAR-582: artifact side-car download — reading run-produced artifact content,
     # scoped like run.output (runner).
@@ -222,18 +222,18 @@ PERMISSIONS: dict[str, str] = {
     "library.copy": "runner",
     "library.search": "viewer",
     "library.write": "operator",
-    # evals
-    # Eval definitions and results are read-only governance records. Viewer access
+    # checks
+    # Check definitions and results are read-only governance records. Viewer access
     # is intentionally narrower than the runner's execution permissions; the
     # write operations below remain operator-scoped.
-    "eval.list": "viewer",
-    "eval.run": "operator",
-    "eval.definition.create": "operator",
-    "eval.definition.update": "operator",
-    "eval.definition.delete": "operator",
-    # PolicyGate authoring is separate from eval-definition permissions.  Gate
+    "check.list": "viewer",
+    "check.run": "operator",
+    "check.definition.create": "operator",
+    "check.definition.update": "operator",
+    "check.definition.delete": "operator",
+    # PolicyGate authoring is separate from check-definition permissions.  Gate
     # action changes are split so raising enforcement and weakening it can be
-    # granted independently from ordinary eval edits.
+    # granted independently from ordinary check edits.
     "gate.create": "operator",
     "gate.edit": "operator",
     "gate.enforcement.raise": "operator",
@@ -283,7 +283,7 @@ PERMISSIONS: dict[str, str] = {
     "evidence.redaction.manage": "admin",
     # The per-instance compliance evidence index (FAR-2036) is an org-wide
     # audit artefact: it aggregates the audit chain, every run snapshot, every
-    # HITL decision, eval results and autonomy changes for the whole
+    # HITL decision, check results and autonomy changes for the whole
     # organisation, so it is admin-only (like ``audit.manage`` and the signed
     # evidence-pack export, not like the viewer-level ``audit.list`` browse).
     # The key lives in its own ``compliance.`` namespace deliberately: it is

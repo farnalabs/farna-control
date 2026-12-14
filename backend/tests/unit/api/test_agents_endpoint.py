@@ -57,7 +57,7 @@ def _make_agent() -> MagicMock:
     a.prompt_template = "Hello"
     a.model_backend_id = _BACKEND_ID
     a.connector_type_refs = []
-    a.evals = []
+    a.checks = []
     a.retry_policy = {}
     a.token_budget = None
     a.library_id = None
@@ -510,7 +510,7 @@ def test_update_agent_patch_returns_200_and_reflects_update(client: TestClient) 
         model_backend_id=_BACKEND_ID,
         description="A test agent for unit tests",
         connector_type_refs=[],
-        evals=[],
+        checks=[],
         retry_policy={},
         token_budget=None,
         max_input_length=None,
@@ -1090,7 +1090,7 @@ def test_apply_optimized_prompt_with_unpinned_git_prompt_is_rejected(client: Tes
         f"/api/v1/agents/{_AGENT_ID}/prompts/v1/apply",
         json={
             "suggested_prompt": "git+https://github.com/example/repo@main#prompts/x.md",
-            "eval_result_ids": [str(uuid.uuid4())],
+            "check_result_ids": [str(uuid.uuid4())],
         },
     )
     assert resp.status_code == 422

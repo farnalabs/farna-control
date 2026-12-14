@@ -74,18 +74,18 @@ def _router_declares_default(ctx: dict[str, Any], node_id: str, target: str) -> 
 
 
 @given(parsers.parse('a router node "{node_id}" with first-match-wins rules'))
-def _router_eval_node(ctx: dict[str, Any], node_id: str) -> None:
+def _router_check_node(ctx: dict[str, Any], node_id: str) -> None:
     ctx["_router_rules"] = []
     ctx["_router_mode"] = None
 
 
 @given(parsers.parse('the router rule "{guard}" routes to "{target}"'))
-def _router_eval_rule(ctx: dict[str, Any], guard: str, target: str) -> None:
+def _router_check_rule(ctx: dict[str, Any], guard: str, target: str) -> None:
     ctx["_router_rules"].append({"guard": guard, "target": target})
 
 
 @given(parsers.parse('the router has a default rule routing to "{target}"'))
-def _router_eval_default(ctx: dict[str, Any], target: str) -> None:
+def _router_check_default(ctx: dict[str, Any], target: str) -> None:
     ctx["_router_rules"].append({"default": True, "target": target})
 
 
@@ -96,7 +96,7 @@ def _classifier_router_node(ctx: dict[str, Any], node_id: str) -> None:
 
 
 @given(parsers.parse('the router rule label "{label}" routes to "{target}"'))
-def _router_eval_label(ctx: dict[str, Any], label: str, target: str) -> None:
+def _router_check_label(ctx: dict[str, Any], label: str, target: str) -> None:
     ctx["_router_rules"].append({"label": label, "target": target})
 
 

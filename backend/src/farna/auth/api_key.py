@@ -10,9 +10,9 @@ permission's required level, so operator and runner each also hold the whole
 viewer floor of reads: audit.list, dashboard.*, analytics.query, ...):
   operator — everything runner can do, plus the management bundle: pipeline,
              connector, secret, model-backend and agent create/update/delete,
-             trigger create/update/delete, library.write, eval.run and the HITL
+             trigger create/update/delete, library.write, check.run and the HITL
              decisions (approve/reject/deliver_manual).
-  runner   — the viewer floor, plus run trigger/list/cancel/evals,
+  runner   — the viewer floor, plus run trigger/list/cancel/checks,
              api_key.create/update/revoke, hitl.claim/list and library.copy.
 
 The registry in ``farna.auth.permissions`` (``PERMISSIONS``) is the source of
@@ -301,7 +301,7 @@ async def mint_run_api_key(
 
     FAR-296 Phase 3b: the key gives the script a restricted identity to call
     the Modulo API. Runner is the tightest role that can trigger/list runs; it
-    also grants run.cancel, run.evals, api_key.create/update/revoke,
+    also grants run.cancel, run.checks, api_key.create/update/revoke,
     hitl.claim/list, and library.copy — NOT pipeline/connector/secret access,
     and NOT the admin-only housekeeping surface. Escalation risk from a leaked
     key (e.g. minting further runner-scope keys) is mitigated by the short TTL

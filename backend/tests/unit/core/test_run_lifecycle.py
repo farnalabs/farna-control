@@ -54,7 +54,7 @@ SHIPPED_PROJECTIONS: dict[str, frozenset[str]] = {
             "complete",
             "failed",
             "cancelled",
-            "eval_failed",
+            "check_failed",
             "stalled",
             "budget_exceeded",
             "router_no_match",
@@ -87,7 +87,7 @@ SHIPPED_VOCABULARY: frozenset[str] = frozenset(
         "complete",
         "failed",
         "cancelled",
-        "eval_failed",
+        "check_failed",
         "stalled",
         "budget_exceeded",
         "router_no_match",
@@ -214,8 +214,8 @@ class TestTableStructure:
         assert all(transition.from_status in lifecycle.TERMINAL_STATUSES for transition in recovery)
         assert {(transition.from_status, transition.to_status) for transition in recovery} == {
             (lifecycle.STATUS_FAILED, lifecycle.STATUS_RUNNING),
-            (lifecycle.STATUS_EVAL_FAILED, lifecycle.STATUS_RUNNING),
-            (lifecycle.STATUS_EVAL_FAILED, lifecycle.STATUS_PENDING),
+            (lifecycle.STATUS_CHECK_FAILED, lifecycle.STATUS_RUNNING),
+            (lifecycle.STATUS_CHECK_FAILED, lifecycle.STATUS_PENDING),
         }
 
     def test_a_recovery_edge_may_not_reopen_an_arbitrary_terminal_status(self) -> None:
@@ -225,7 +225,7 @@ class TestTableStructure:
         relation; if the flag were unconstrained, any ``cancelled -> ...`` (or
         ``complete -> ...``) edge could declare it and pass the structural pins.
         Both bounds are pinned: a recovery edge may only re-open
-        ``failed``/``eval_failed`` and may only re-enter ``running``/``pending``.
+        ``failed``/``check_failed`` and may only re-enter ``running``/``pending``.
         """
         injected = (
             *TRANSITIONS,
@@ -439,7 +439,7 @@ class TestWritersUseDeclaredEdges:
                 STATUS_HITL_PARKED,
                 # Operator recovery deliberately re-opens a terminal run.
                 lifecycle.STATUS_FAILED,
-                lifecycle.STATUS_EVAL_FAILED,
+                lifecycle.STATUS_CHECK_FAILED,
             }
         )
         assert allowed_from_for_target(lifecycle.STATUS_COMPLETE) == frozenset({STATUS_RUNNING, lifecycle.STATUS_UNKNOWN})

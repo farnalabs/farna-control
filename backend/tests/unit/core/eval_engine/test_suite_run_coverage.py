@@ -1,7 +1,7 @@
-"""Coverage-focused unit tests for ``farna.core.eval_engine.suite_run``.
+"""Coverage-focused unit tests for ``farna.core.check_engine.suite_run``.
 
-These complement the behaviour/API tests in ``test_eval_leaderboards.py`` and
-``test_eval_regression_alert.py`` by exercising the branches those files do not
+These complement the behaviour/API tests in ``test_check_leaderboards.py`` and
+``test_check_regression_alert.py`` by exercising the branches those files do not
 reach:
 
 * version resolution (pinned / resolved-from-DB / missing);
@@ -30,22 +30,22 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from farna.core.eval_engine.suite_run import (
-    SuiteRunError,
+from farna.core.check_engine.suite_run import (
+    CheckSuiteRunError,
     _strictly_prior,
     acquire_org_advisory_lock,
-    bucket_eval_timeseries,
+    bucket_check_timeseries,
     build_baseline_tuple,
-    build_eval_leaderboard_query,
+    build_check_leaderboard_query,
     claim_suite_run_cost,
     daily_spend_exceeded,
     is_suite_rate_limited,
-    load_eval_subscriber_events,
-    maybe_alert_eval_regression,
-    pass_rate_by_eval_type,
+    load_check_subscriber_events,
+    maybe_alert_check_regression,
+    pass_rate_by_check_type,
     record_completion,
     resolve_baseline_run,
-    resolve_eval_definition_version,
+    resolve_check_definition_version,
     run_suite_comparison,
     should_notify_regression,
     suite_alert_metrics,
@@ -53,7 +53,7 @@ from farna.core.eval_engine.suite_run import (
     suite_pass_rate,
     tuple_is_matching,
 )
-from farna.db.models.eval_suite_run import SuiteRun, SuiteRunState
+from farna.db.models.check_suite_run import CheckSuiteRun, CheckSuiteRunState
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _ORG_ID_2 = uuid.UUID("00000000-0000-0000-0000-000000000002")
@@ -65,13 +65,13 @@ _ORG_ID_2 = uuid.UUID("00000000-0000-0000-0000-000000000002")
 def _sr(
     *,
     org: uuid.UUID = _ORG_ID,
-    state: str = SuiteRunState.COMPLETED.value,
+    state: str = CheckSuiteRunState.COMPLETED.value,
     created_at: datetime | None = None,
     baseline_tuple: dict[str, Any] | None = None,
     run_id: uuid.UUID | None = None,
-) -> SuiteRun:
-    """Build a transient (unpersisted) SuiteRun for pure-function tests."""
-    run = SuiteRun(
+) -> CheckSuiteRun:
+    """Build a transient (unpersisted) CheckSuiteRun for pure-function tests."""
+    run = CheckSuiteRun(
         organisation_id=org,
         suite_id=uuid.uuid4(),
         dataset_id=uuid.uuid4(),
@@ -106,24 +106,24 @@ def _execute_session(scalar_one_or_none: Any) -> MagicMock:
 # --------------------------------------------------------------------------- #
 # Version resolution                                                          #
 # --------------------------------------------------------------------------- #
-class TestResolveEvalDefinitionVersion:
+class TestResolveCheckDefinitionVersion:
     async def test_pinned_version_returned_unchanged(self) -> None:
         session = MagicMock()
         session.execute = AsyncMock()
-        resolved = await resolve_eval_definition_version(session, _ORG_ID, uuid.uuid4(), pinned_version=7)
+        resolved = await resolve_check_definition_version(session, _ORG_ID, uuid.uuid4(), pinned_version=7)
         assert resolved == 7
         session.execute.assert_not_awaited()
 
     async def test_unpinned_resolves_current_version_from_db(self) -> None:
-        eval_id = uuid.uuid4()
+        check_id = uuid.uuid4()
         session = _execute_session(SimpleNamespace(version=4))
-        resolved = await resolve_eval_definition_version(session, _ORG_ID, eval_id)
+        resolved = await resolve_check_definition_version(session, _ORG_ID, check_id)
         assert resolved == 4
 
     async def test_missing_definition_raises(self) -> None:
         session = _execute_session(None)
-        with pytest.raises(SuiteRunError, match="not found while resolving version"):
-            await resolve_eval_definition_version(session, _ORG_ID, uuid.uuid4())
+        with pytest.raises(CheckSuiteRunError, match="not found while resolving version"):
+            await resolve_check_definition_version(session, _ORG_ID, uuid.uuid4())
 
 
 # --------------------------------------------------------------------------- #
@@ -140,7 +140,7 @@ def test_build_baseline_tuple_snapshots_and_sorts_definition_ids() -> None:
         suite_id=suite_id,
         dataset_id=dataset_id,
         dataset_version=3,
-        eval_definition_ids=[id_b, id_a],
+        check_definition_ids=[id_b, id_a],
         definition_checksum="c" * 64,
         model_backend_id=model_id,
         scenario_signature="sig",
@@ -149,7 +149,7 @@ def test_build_baseline_tuple_snapshots_and_sorts_definition_ids() -> None:
     assert snapshot["suite_id"] == str(suite_id)
     assert snapshot["dataset_id"] == str(dataset_id)
     assert snapshot["dataset_version"] == 3
-    assert snapshot["eval_definition_ids"] == [str(id_a), str(id_b)]
+    assert snapshot["check_definition_ids"] == [str(id_a), str(id_b)]
     assert snapshot["definition_checksum"] == "c" * 64
     assert snapshot["model_backend_id"] == str(model_id)
     assert snapshot["scenario_signature"] == "sig"
@@ -199,7 +199,7 @@ class TestResolveBaselineRun:
         matching = _sr(created_at=now - timedelta(minutes=5), baseline_tuple=tup)
         newer = _sr(created_at=now + timedelta(minutes=5), baseline_tuple=tup)
         other_org = _sr(org=_ORG_ID_2, created_at=now - timedelta(minutes=5), baseline_tuple=tup)
-        not_completed = _sr(state=SuiteRunState.PARTIAL.value, created_at=now - timedelta(minutes=5), baseline_tuple=tup)
+        not_completed = _sr(state=CheckSuiteRunState.PARTIAL.value, created_at=now - timedelta(minutes=5), baseline_tuple=tup)
         other_tuple = _sr(created_at=now - timedelta(minutes=5), baseline_tuple={"k": "other"})
         current = run
 
@@ -264,14 +264,14 @@ class TestAcquireOrgAdvisoryLock:
 # Aggregation edge cases                                                      #
 # --------------------------------------------------------------------------- #
 class TestPassRates:
-    def test_pass_rate_by_eval_type_partitions_and_rounds(self) -> None:
+    def test_pass_rate_by_check_type_partitions_and_rounds(self) -> None:
         rows = [("regex", True), ("regex", False), ("model_judge", True)]
-        result = pass_rate_by_eval_type(rows)
+        result = pass_rate_by_check_type(rows)
         assert result["regex"] == {"passed": 1, "total": 2, "pass_rate": 0.5}
         assert result["model_judge"] == {"passed": 1, "total": 1, "pass_rate": 1.0}
 
     def test_pass_rate_empty_returns_empty_mapping(self) -> None:
-        assert not pass_rate_by_eval_type([])
+        assert not pass_rate_by_check_type([])
 
     def test_suite_pass_rate_all_errored_reports_excluded_total(self) -> None:
         assert suite_pass_rate([], excluded_case_count=3) == {
@@ -292,7 +292,7 @@ class TestPassRates:
 
 def test_leaderboard_query_binds_model_backend_filter() -> None:
     model_id = uuid.uuid4()
-    statement, params = build_eval_leaderboard_query(org_id=_ORG_ID, group_by="agent", model_backend_id=model_id)
+    statement, params = build_check_leaderboard_query(org_id=_ORG_ID, group_by="agent", model_backend_id=model_id)
     assert "sr.model_backend_id = :model_backend_id" in statement
     assert params["model_backend_id"] == model_id
 
@@ -303,7 +303,7 @@ def test_bucket_timeseries_skips_rows_with_no_bucket() -> None:
         SimpleNamespace(bucket=None, passed_count=1, total_count=1, run_count=1),
         SimpleNamespace(bucket=datetime.now(UTC), passed_count=2, total_count=2, run_count=1),
     ]
-    buckets = bucket_eval_timeseries(rows, since=since)
+    buckets = bucket_check_timeseries(rows, since=since)
     assert sum(b["total"] for b in buckets) == 2
 
 
@@ -344,29 +344,29 @@ class TestSpend:
 # --------------------------------------------------------------------------- #
 # Subscriber-event normalisation                                              #
 # --------------------------------------------------------------------------- #
-class TestLoadEvalSubscriberEvents:
+class TestLoadCheckSubscriberEvents:
     async def test_merges_list_and_json_string_events(self) -> None:
         endpoints = [
-            SimpleNamespace(events=["eval_regression"]),
-            SimpleNamespace(events=json.dumps(["eval_blocked", "eval_regression"])),
+            SimpleNamespace(events=["check_regression"]),
+            SimpleNamespace(events=json.dumps(["check_blocked", "check_regression"])),
         ]
-        assert await load_eval_subscriber_events(_scalars_session(endpoints), _ORG_ID) == [
-            "eval_regression",
-            "eval_blocked",
-            "eval_regression",
+        assert await load_check_subscriber_events(_scalars_session(endpoints), _ORG_ID) == [
+            "check_regression",
+            "check_blocked",
+            "check_regression",
         ]
 
     async def test_malformed_json_is_skipped(self) -> None:
-        endpoints = [SimpleNamespace(events="{not json"), SimpleNamespace(events=["eval_blocked"])]
-        assert await load_eval_subscriber_events(_scalars_session(endpoints), _ORG_ID) == ["eval_blocked"]
+        endpoints = [SimpleNamespace(events="{not json"), SimpleNamespace(events=["check_blocked"])]
+        assert await load_check_subscriber_events(_scalars_session(endpoints), _ORG_ID) == ["check_blocked"]
 
     async def test_non_list_json_and_non_str_raw_are_ignored(self) -> None:
         endpoints = [
-            SimpleNamespace(events=json.dumps({"eval": "regression"})),
+            SimpleNamespace(events=json.dumps({"check": "regression"})),
             SimpleNamespace(events=None),
             SimpleNamespace(events=["ok", 123]),
         ]
-        assert await load_eval_subscriber_events(_scalars_session(endpoints), _ORG_ID) == ["ok"]
+        assert await load_check_subscriber_events(_scalars_session(endpoints), _ORG_ID) == ["ok"]
 
 
 # --------------------------------------------------------------------------- #
@@ -428,13 +428,13 @@ class TestRateLimitAndNotifyGuards:
 # --------------------------------------------------------------------------- #
 async def test_alert_proceeds_when_cooldown_elapsed() -> None:
     """A configured cooldown only suppresses a RECENT alert; an old one dispatches."""
-    from farna.db.models.eval_suite import EvalSuite
+    from farna.db.models.check_suite import CheckSuite
 
     run = _sr()
     run.regressed = True
     run.comparison_json = {"alerts": [{"prev_pass_rate": 0.9, "current_pass_rate": 0.3, "drop_pct": 0.6}]}
     baseline = _sr()
-    suite = EvalSuite(organisation_id=_ORG_ID, name="suite")
+    suite = CheckSuite(organisation_id=_ORG_ID, name="suite")
     suite.id = uuid.uuid4()
     suite.minimum_delta = None
     suite.cooldown = 60
@@ -445,12 +445,12 @@ async def test_alert_proceeds_when_cooldown_elapsed() -> None:
     result.scalar_one_or_none.return_value = old_alert
     session.execute = AsyncMock(return_value=result)
     scalars_result = MagicMock()
-    scalars_result.all.return_value = [SimpleNamespace(events=["eval_regression"])]
+    scalars_result.all.return_value = [SimpleNamespace(events=["check_regression"])]
     session.scalars = AsyncMock(return_value=scalars_result)
     session.flush = AsyncMock()
     notifier = AsyncMock()
 
-    outcome = await maybe_alert_eval_regression(session, run, suite, baseline, notifier)
+    outcome = await maybe_alert_check_regression(session, run, suite, baseline, notifier)
     assert outcome == "dispatched"
     notifier.dispatch_event.assert_awaited_once()
 
@@ -458,7 +458,7 @@ async def test_alert_proceeds_when_cooldown_elapsed() -> None:
 # --------------------------------------------------------------------------- #
 # Orchestration: run_suite_comparison / record_completion                    #
 # --------------------------------------------------------------------------- #
-def _prior_and_current() -> tuple[SuiteRun, SuiteRun]:
+def _prior_and_current() -> tuple[CheckSuiteRun, CheckSuiteRun]:
     tup = {"suite_id": "s"}
     now = datetime.now(UTC)
     baseline = _sr(created_at=now - timedelta(minutes=5), baseline_tuple=tup)
@@ -476,9 +476,9 @@ class TestRunSuiteComparison:
 
     async def test_regression_alerts_recorded_on_run(self) -> None:
         baseline, run = _prior_and_current()
-        alert = SimpleNamespace(eval_id=uuid.uuid4(), drop_pct=0.6)
+        alert = SimpleNamespace(check_id=uuid.uuid4(), drop_pct=0.6)
         with patch(
-            "farna.core.eval_engine.regression.detect_regressions",
+            "farna.core.check_engine.regression.detect_regressions",
             new=AsyncMock(return_value=[alert]),
         ):
             comparison = await run_suite_comparison(
@@ -496,7 +496,7 @@ class TestRunSuiteComparison:
     async def test_no_alerts_marks_not_regressed(self) -> None:
         baseline, run = _prior_and_current()
         with patch(
-            "farna.core.eval_engine.regression.detect_regressions",
+            "farna.core.check_engine.regression.detect_regressions",
             new=AsyncMock(return_value=[]),
         ):
             comparison = await run_suite_comparison(_scalars_session([baseline]), run, {})
@@ -510,7 +510,7 @@ class TestRunSuiteComparison:
         session.refresh = AsyncMock()
         session.flush = AsyncMock()
         with patch(
-            "farna.core.eval_engine.regression.detect_regressions",
+            "farna.core.check_engine.regression.detect_regressions",
             new=AsyncMock(return_value=[]),
         ):
             await record_completion(session, run, {})

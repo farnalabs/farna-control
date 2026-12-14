@@ -23,23 +23,23 @@ from langchain_core.messages import AIMessage, BaseMessage
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from farna.core.eval_engine import EvalDefinition, EvalType
-from farna.core.eval_engine.execute_suite_run import (
+from farna.core.check_engine import CheckDefinition, CheckType
+from farna.core.check_engine.execute_suite_run import (
     build_suite_run,
 )
-from farna.core.eval_engine.suite_run_judge import (
+from farna.core.check_engine.suite_run_judge import (
     build_org_model_backend_hub,
     build_suite_run_model_judge_callable,
 )
-from farna.core.eval_engine.typed_judge import JudgeErrorCode, JudgeExecutionError
+from farna.core.check_engine.typed_judge import JudgeErrorCode, JudgeExecutionError
 from farna.core.model_backend_hub import ModelBackendHub
 from farna.db.models import Base
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
-from farna.db.models.eval import Eval
-from farna.db.models.eval_dataset import EvalCase, EvalDataset
-from farna.db.models.eval_result import EvalResult
-from farna.db.models.eval_suite import EvalSuite
-from farna.db.models.eval_suite_run import SuiteRun, SuiteRunState
+from farna.db.models.check import Check
+from farna.db.models.check_dataset import CheckCase, CheckDataset
+from farna.db.models.check_result import CheckResult
+from farna.db.models.check_suite import CheckSuite
+from farna.db.models.check_suite_run import CheckSuiteRun, CheckSuiteRunState
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.run import Run
 from farna.db.models.trigger_event import TriggerEvent
@@ -48,12 +48,12 @@ from farna.model_backends.base import ModelBackendBase
 
 def _tables() -> list[Any]:
     return [
-        EvalSuite.__table__,
-        EvalDataset.__table__,
-        EvalCase.__table__,
-        Eval.__table__,
-        SuiteRun.__table__,
-        EvalResult.__table__,
+        CheckSuite.__table__,
+        CheckDataset.__table__,
+        CheckCase.__table__,
+        Check.__table__,
+        CheckSuiteRun.__table__,
+        CheckResult.__table__,
         ModelBackend.__table__,
         Run.__table__,
         TriggerEvent.__table__,
@@ -106,15 +106,15 @@ class _FixedJudgeAdapter(ModelBackendBase):
         return "stub-judge"
 
 
-def _judge_def(org: uuid.UUID, backend_id: str | None, *, field: str = "output") -> EvalDefinition:
+def _judge_def(org: uuid.UUID, backend_id: str | None, *, field: str = "output") -> CheckDefinition:
     config: dict[str, Any] = {"field": field}
     if backend_id is not None:
         config["model_backend_id"] = backend_id
-    return EvalDefinition(
+    return CheckDefinition(
         id=uuid.uuid4(),
         org_id=org,
         name="judge",
-        eval_type=EvalType.MODEL_JUDGE,
+        check_type=CheckType.MODEL_JUDGE,
         config=config,
     )
 
@@ -124,9 +124,9 @@ async def _seed_suite(
     org: uuid.UUID,
     *,
     subject_status: str = "active",
-) -> tuple[EvalSuite, EvalDataset, ModelBackend]:
-    suite = EvalSuite(organisation_id=org, name="suite", eval_definition_ids=[])
-    dataset = EvalDataset(organisation_id=org, name="ds", version=1)
+) -> tuple[CheckSuite, CheckDataset, ModelBackend]:
+    suite = CheckSuite(organisation_id=org, name="suite", check_definition_ids=[])
+    dataset = CheckDataset(organisation_id=org, name="ds", version=1)
     backend = ModelBackend(
         organisation_id=org,
         name="subject",
@@ -142,40 +142,40 @@ async def _seed_suite(
     return suite, dataset, backend
 
 
-async def _add_judge_def(session, org: uuid.UUID, suite: EvalSuite, config: dict[str, Any]) -> Eval:
-    row = Eval(
+async def _add_judge_def(session, org: uuid.UUID, suite: CheckSuite, config: dict[str, Any]) -> Check:
+    row = Check(
         organisation_id=org,
         pipeline_id=uuid.uuid4(),
         name="judge",
-        eval_type="model_judge",
+        check_type="model_judge",
         config_json=config,
-        eval_suite_id=suite.id,
+        check_suite_id=suite.id,
         account_id=org,
     )
     session.add(row)
     await session.flush()
-    suite.eval_definition_ids = [str(row.id)]
+    suite.check_definition_ids = [str(row.id)]
     return row
 
 
-async def _add_regex_def(session, org: uuid.UUID, suite: EvalSuite) -> Eval:
-    row = Eval(
+async def _add_regex_def(session, org: uuid.UUID, suite: CheckSuite) -> Check:
+    row = Check(
         organisation_id=org,
         pipeline_id=uuid.uuid4(),
         name="category-regex",
-        eval_type="regex",
+        check_type="regex",
         config_json={"pattern": "^billing$", "field": "output.category"},
-        eval_suite_id=suite.id,
+        check_suite_id=suite.id,
         account_id=org,
     )
     session.add(row)
     await session.flush()
-    suite.eval_definition_ids = [str(row.id)]
+    suite.check_definition_ids = [str(row.id)]
     return row
 
 
-async def _add_case(session, org: uuid.UUID, dataset: EvalDataset, payload: dict[str, Any]) -> EvalCase:
-    case = EvalCase(
+async def _add_case(session, org: uuid.UUID, dataset: CheckDataset, payload: dict[str, Any]) -> CheckCase:
+    case = CheckCase(
         organisation_id=org,
         dataset_id=dataset.id,
         input_payload=payload,
@@ -382,11 +382,11 @@ def test_judge_callable_typed_uses_only_the_backing_backend() -> None:
     hub.register(top_level_id, _FixedJudgeAdapter('{"answers": {"q": false}, "detail": "A"}'))
     hub.register(backing_id, _FixedJudgeAdapter('{"answers": {"q": true}, "detail": "B"}'))
     judge = build_suite_run_model_judge_callable(hub)
-    eval_def = EvalDefinition(
+    check_def = CheckDefinition(
         id=uuid.uuid4(),
         org_id=org,
         name="judge",
-        eval_type=EvalType.MODEL_JUDGE,
+        check_type=CheckType.MODEL_JUDGE,
         config={
             "field": "output",
             "answer_contract": "typed_questions",
@@ -397,7 +397,7 @@ def test_judge_callable_typed_uses_only_the_backing_backend() -> None:
         },
     )
 
-    result = judge({"output": "x"}, eval_def)
+    result = judge({"output": "x"}, check_def)
 
     assert result["outcome"] == "pass"
     assert result["detail"] == "B"
@@ -430,7 +430,7 @@ def test_judge_callable_caches_each_built_backend_across_calls() -> None:
 # --------------------------------------------------------------------------- #
 async def test_maybe_wire_no_judge_defs_builds_no_hub(session, monkeypatch) -> None:
     import farna.core.saq_worker as sw
-    from farna.core.eval_engine import suite_run_judge
+    from farna.core.check_engine import suite_run_judge
 
     org = uuid.uuid4()
     suite, dataset, backend = await _seed_suite(session, org)
@@ -456,7 +456,7 @@ async def test_maybe_wire_no_judge_defs_builds_no_hub(session, monkeypatch) -> N
 
 async def test_maybe_wire_judge_def_sets_callable_and_returns_hub(session, monkeypatch) -> None:
     import farna.core.saq_worker as sw
-    from farna.core.eval_engine import suite_run_judge
+    from farna.core.check_engine import suite_run_judge
 
     org = uuid.uuid4()
     suite, dataset, backend = await _seed_suite(session, org)
@@ -481,7 +481,7 @@ async def test_maybe_wire_judge_def_sets_callable_and_returns_hub(session, monke
 
 async def test_maybe_wire_no_active_backend_leaves_kwargs_untouched(session, monkeypatch) -> None:
     import farna.core.saq_worker as sw
-    from farna.core.eval_engine import suite_run_judge
+    from farna.core.check_engine import suite_run_judge
 
     org = uuid.uuid4()
     suite, dataset, backend = await _seed_suite(session, org, subject_status="inactive")
@@ -506,7 +506,7 @@ async def test_maybe_wire_no_active_backend_leaves_kwargs_untouched(session, mon
 # --------------------------------------------------------------------------- #
 async def test_saq_job_runs_judge_end_to_end_and_tears_down_hub(monkeypatch) -> None:
     import farna.core.saq_worker as sw
-    from farna.core.eval_engine import suite_run_judge
+    from farna.core.check_engine import suite_run_judge
 
     org = uuid.uuid4()
     engine = create_async_engine("sqlite+aiosqlite://")
@@ -535,7 +535,7 @@ async def test_saq_job_runs_judge_end_to_end_and_tears_down_hub(monkeypatch) -> 
 
     stats = await sw.execute_suite_run({}, suite_run_id=rid, org_id=oid)
 
-    assert stats["state"] == SuiteRunState.COMPLETED.value
+    assert stats["state"] == CheckSuiteRunState.COMPLETED.value
     assert stats["passed_cases"] == 1
     # The judge really ran (the adapter saw the rendered prompt)...
     assert adapter.calls
@@ -543,7 +543,7 @@ async def test_saq_job_runs_judge_end_to_end_and_tears_down_hub(monkeypatch) -> 
     assert not hub.backend_ids
 
     async with factory() as s:
-        rows = list((await s.execute(select(EvalResult).where(EvalResult.suite_run_id == uuid.UUID(rid)))).scalars())
+        rows = list((await s.execute(select(CheckResult).where(CheckResult.suite_run_id == uuid.UUID(rid)))).scalars())
     assert len(rows) == 1
     assert rows[0].score == pytest.approx(0.77)
     assert rows[0].passed is True
@@ -560,7 +560,7 @@ async def test_saq_job_missing_backend_id_persists_error_and_fails_run(monkeypat
     carrying the coded reason.
     """
     import farna.core.saq_worker as sw
-    from farna.core.eval_engine import suite_run_judge
+    from farna.core.check_engine import suite_run_judge
 
     org = uuid.uuid4()
     engine = create_async_engine("sqlite+aiosqlite://")
@@ -577,7 +577,7 @@ async def test_saq_job_missing_backend_id_persists_error_and_fails_run(monkeypat
         rid, oid = str(run.id), str(org)
 
     # A hub IS built (an active backend exists); the callable itself fails the
-    # eval closed on the missing id without raising.
+    # check closed on the missing id without raising.
     hub = ModelBackendHub()
     await hub.__aenter__()
 
@@ -589,12 +589,12 @@ async def test_saq_job_missing_backend_id_persists_error_and_fails_run(monkeypat
 
     stats = await sw.execute_suite_run({}, suite_run_id=rid, org_id=oid)
 
-    assert stats["state"] == SuiteRunState.FAILED.value
+    assert stats["state"] == CheckSuiteRunState.FAILED.value
     assert stats["failed_cases"] == 0
     assert stats["excluded_case_count"] == 1
 
     async with factory() as s:
-        rows = list((await s.execute(select(EvalResult).where(EvalResult.suite_run_id == uuid.UUID(rid)))).scalars())
+        rows = list((await s.execute(select(CheckResult).where(CheckResult.suite_run_id == uuid.UUID(rid)))).scalars())
     assert len(rows) == 1
     assert rows[0].outcome == "error"
     assert rows[0].score is None
@@ -614,7 +614,7 @@ async def test_saq_job_logs_and_continues_when_hub_teardown_fails(monkeypatch) -
     an orchestration failure.
     """
     import farna.core.saq_worker as sw
-    from farna.core.eval_engine import suite_run_judge
+    from farna.core.check_engine import suite_run_judge
 
     org = uuid.uuid4()
     engine = create_async_engine("sqlite+aiosqlite://")
@@ -624,7 +624,7 @@ async def test_saq_job_logs_and_continues_when_hub_teardown_fails(monkeypatch) -
 
     async with factory() as s, s.begin():
         suite, dataset, backend = await _seed_suite(s, org)
-        # No model_backend_id: the callable fails the eval closed without ever
+        # No model_backend_id: the callable fails the check closed without ever
         # dereferencing the (stub) hub, so only teardown remains to exercise.
         await _add_judge_def(s, org, suite, {"field": "output"})
         await _add_case(s, org, dataset, {"text": "hello"})
@@ -643,7 +643,7 @@ async def test_saq_job_logs_and_continues_when_hub_teardown_fails(monkeypatch) -
 
     stats = await sw.execute_suite_run({}, suite_run_id=rid, org_id=oid)
 
-    assert stats["state"] == SuiteRunState.FAILED.value
+    assert stats["state"] == CheckSuiteRunState.FAILED.value
     assert stats["excluded_case_count"] == 1
 
     await engine.dispose()
@@ -678,10 +678,10 @@ async def test_saq_job_judge_suite_without_active_backend_records_errors(monkeyp
     stats = await sw.execute_suite_run({}, suite_run_id=rid, org_id=oid)
 
     async with factory() as s:
-        fresh = await s.get(SuiteRun, uuid.UUID(rid))
-        rows = list((await s.execute(select(EvalResult).where(EvalResult.suite_run_id == uuid.UUID(rid)))).scalars())
+        fresh = await s.get(CheckSuiteRun, uuid.UUID(rid))
+        rows = list((await s.execute(select(CheckResult).where(CheckResult.suite_run_id == uuid.UUID(rid)))).scalars())
     assert fresh is not None
-    assert fresh.state == SuiteRunState.FAILED.value
+    assert fresh.state == CheckSuiteRunState.FAILED.value
     assert stats["excluded_case_count"] == 1
     assert len(rows) == 1
     assert rows[0].outcome == "error"
@@ -703,7 +703,7 @@ def test_a_raw_backend_not_found_from_a_judge_is_a_configuration_error(
     backend_id = uuid.uuid4()
 
     class _LeakingJudge:
-        def __call__(self, output: dict[str, Any], eval_def: EvalDefinition) -> dict[str, Any]:
+        def __call__(self, output: dict[str, Any], check_def: CheckDefinition) -> dict[str, Any]:
             raise BackendNotFoundError(backend_id)
 
     monkeypatch.setattr(

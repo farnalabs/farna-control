@@ -77,24 +77,24 @@ def _inject_node_parameters(node: dict[str, Any], parameter_values: dict[str, An
             node[field] = _inject_parameters(value, parameter_values)
 
 
-def _eval_fail(eval_name: str, msg: str) -> str:
-    return f"Eval '{eval_name}': {msg}"
+def _check_fail(check_name: str, msg: str) -> str:
+    return f"Check '{check_name}': {msg}"
 
 
 def _validate_validation_field(
     config: dict[str, Any],
-    eval_name: str,
+    check_name: str,
     failures: list[str],
     *,
     required: bool = True,
 ) -> str | None:
     field = config.get("field", "")
     if not isinstance(field, str):
-        failures.append(_eval_fail(eval_name, "'field' must be a string"))
+        failures.append(_check_fail(check_name, "'field' must be a string"))
         return None
     if not field:
         if required:
-            failures.append(_eval_fail(eval_name, "missing 'field' in config"))
+            failures.append(_check_fail(check_name, "missing 'field' in config"))
         return None
     return field
 
@@ -104,43 +104,43 @@ def run_output_validation(
     output_validation: OutputValidation,
     model_judge_callable: Any | None = None,
 ) -> ValidationResult:
-    """Run eval definitions against the mapped composite output.
+    """Run check definitions against the mapped composite output.
 
     Args:
         mapped_output: The output dict after field mapping.
-        output_validation: The OutputValidation config with eval definitions.
-        model_judge_callable: Optional callable for model_judge type evals.
-            Must accept ``(output: dict, eval_config: dict)`` and return
+        output_validation: The OutputValidation config with check definitions.
+        model_judge_callable: Optional callable for model_judge type checks.
+            Must accept ``(output: dict, check_config: dict)`` and return
             a dict with keys ``passed`` (bool) and ``detail`` (str).
 
     Returns:
         ValidationResult with pass/fail status and list of failure messages.
 
     Raises:
-        ValueError: If an eval definition has an unknown type.
+        ValueError: If an check definition has an unknown type.
 
     """
     failures: list[str] = []
-    for eval_def in output_validation.eval_definitions:
-        name = eval_def.name
-        config = eval_def.config
-        match eval_def.type:
+    for check_def in output_validation.check_definitions:
+        name = check_def.name
+        config = check_def.config
+        match check_def.type:
             case "regex":
-                _validate_regex_eval(name, config, mapped_output, failures)
+                _validate_regex_check(name, config, mapped_output, failures)
             case "json_schema":
-                _validate_json_schema_eval(name, config, mapped_output, failures)
+                _validate_json_schema_check(name, config, mapped_output, failures)
             case "model_judge":
                 # ADR 066 D11: the composite engine is an EXPLICIT named
                 # exclusion. The helper raises a loud NotImplementedError rather
-                # than silently treating the eval as absent or incomparable.
-                _validate_model_judge_eval(name, config, mapped_output, model_judge_callable, failures)
+                # than silently treating the check as absent or incomparable.
+                _validate_model_judge_check(name, config, mapped_output, model_judge_callable, failures)
             case _:
-                raise ValueError(f"Unknown eval type for output validation: {eval_def.type}")
+                raise ValueError(f"Unknown check type for output validation: {check_def.type}")
 
     return ValidationResult(passed=len(failures) == 0, failures=failures)
 
 
-def _validate_regex_eval(
+def _validate_regex_check(
     name: str,
     config: dict[str, Any],
     mapped_output: dict[str, Any],
@@ -148,10 +148,10 @@ def _validate_regex_eval(
 ) -> None:
     pattern = config.get("pattern", "")
     if not isinstance(pattern, str):
-        failures.append(_eval_fail(name, "'pattern' must be a string"))
+        failures.append(_check_fail(name, "'pattern' must be a string"))
         return
     if not pattern:
-        failures.append(_eval_fail(name, "missing 'pattern' in config"))
+        failures.append(_check_fail(name, "missing 'pattern' in config"))
         return
     field = _validate_validation_field(config, name, failures)
     if field is None:
@@ -164,12 +164,12 @@ def _validate_regex_eval(
         if isinstance(flags_str, str) and "i" in flags_str:
             flags |= re.IGNORECASE
         if not re.search(pattern, value, flags):
-            failures.append(_eval_fail(name, f"regex /{pattern}/ did not match field '{field}'"))
+            failures.append(_check_fail(name, f"regex /{pattern}/ did not match field '{field}'"))
     except re.error as exc:
-        failures.append(_eval_fail(name, f"regex error: {exc}"))
+        failures.append(_check_fail(name, f"regex error: {exc}"))
 
 
-def _validate_json_schema_eval(
+def _validate_json_schema_check(
     name: str,
     config: dict[str, Any],
     mapped_output: dict[str, Any],
@@ -177,22 +177,22 @@ def _validate_json_schema_eval(
 ) -> None:
     schema = config.get("schema", {})
     if not isinstance(schema, dict):
-        failures.append(_eval_fail(name, "'schema' must be a dict"))
+        failures.append(_check_fail(name, "'schema' must be a dict"))
         return
     field = _validate_validation_field(config, name, failures, required=False)
     if field is not None and field not in mapped_output:
-        failures.append(_eval_fail(name, f"configured field '{field}' not found in output"))
+        failures.append(_check_fail(name, f"configured field '{field}' not found in output"))
         return
     data = mapped_output[field] if field else mapped_output
     try:
         jsonschema.validate(data, schema)
     except jsonschema.ValidationError as exc:
-        failures.append(_eval_fail(name, f"JSON Schema validation failed: {exc.message}"))
+        failures.append(_check_fail(name, f"JSON Schema validation failed: {exc.message}"))
     except jsonschema.SchemaError as exc:
-        failures.append(_eval_fail(name, f"JSON Schema definition error: {exc.message}"))
+        failures.append(_check_fail(name, f"JSON Schema definition error: {exc.message}"))
 
 
-def _validate_model_judge_eval(
+def _validate_model_judge_check(
     name: str,
     config: dict[str, Any],
     mapped_output: dict[str, Any],
@@ -204,7 +204,7 @@ def _validate_model_judge_eval(
     Kept (rather than deleted) so a direct caller fails loudly too instead of
     resurrecting the silently-incomparable path.
     """
-    raise NotImplementedError(f"model_judge output validation ({name!r}) is not supported by the composite engine (ADR 066 D11: explicit named exclusion). Use a pipeline eval.")
+    raise NotImplementedError(f"model_judge output validation ({name!r}) is not supported by the composite engine (ADR 066 D11: explicit named exclusion). Use a pipeline check.")
 
 
 async def execute_composite_with_retry(
@@ -219,7 +219,7 @@ async def execute_composite_with_retry(
 
     Runs the composite sub-pipeline normally, applies output mapping,
     then validates the result. If validation fails with retry-eligible
-    evals and retries remain, the sub-pipeline is re-executed.
+    checks and retries remain, the sub-pipeline is re-executed.
 
     Args:
         node_def: The composite node definition.
@@ -228,14 +228,14 @@ async def execute_composite_with_retry(
         input_payload: The input payload to pass through to the sub-pipeline.
         output_validation: Output validation configuration. If None,
             validation is skipped and the output is returned directly.
-        model_judge_callable: Optional callable for model_judge type evals.
+        model_judge_callable: Optional callable for model_judge type checks.
 
     Returns:
         The validated mapped output dict.
 
     Raises:
         CompositeValidationError: If validation fails and retry budget
-            is exhausted, or if a blocking eval fails.
+            is exhausted, or if a blocking check fails.
 
     """
     if parameter_values is None:
@@ -256,7 +256,7 @@ async def execute_composite_with_retry(
         output_mapping = node_def.get("composite_output_mapping")
         mapped_output = apply_field_mapping(input_payload, output_mapping)
 
-        if not output_validation.eval_definitions:
+        if not output_validation.check_definitions:
             return mapped_output
 
         result = run_output_validation(mapped_output, output_validation, model_judge_callable)
@@ -288,7 +288,7 @@ def _classify_validation_failures(
     output_validation: OutputValidation,
     failures: list[str],
 ) -> tuple[list[str], list[str]]:
-    """Partition eval failures into retry-eligible and blocking buckets.
+    """Partition check failures into retry-eligible and blocking buckets.
 
     ``warn``-behaviour failures are logged and dropped from both buckets. The
     match on ``failure_behaviour`` is strict — only ``block`` and ``retry``
@@ -296,18 +296,18 @@ def _classify_validation_failures(
     """
     retry_eligible_failures: list[str] = []
     blocking_failures: list[str] = []
-    for eval_def in output_validation.eval_definitions:
-        eval_failures = [f for f in failures if f.startswith(f"Eval '{eval_def.name}':")]
-        if not eval_failures:
+    for check_def in output_validation.check_definitions:
+        check_failures = [f for f in failures if f.startswith(f"Check '{check_def.name}':")]
+        if not check_failures:
             continue
-        if eval_def.failure_behaviour == "block":
-            blocking_failures.extend(eval_failures)
-        elif eval_def.failure_behaviour == "retry":
-            retry_eligible_failures.extend(eval_failures)
-        elif eval_def.failure_behaviour == "warn":
+        if check_def.failure_behaviour == "block":
+            blocking_failures.extend(check_failures)
+        elif check_def.failure_behaviour == "retry":
+            retry_eligible_failures.extend(check_failures)
+        elif check_def.failure_behaviour == "warn":
             logger.warning(
                 "Composite output validation warn: %s",
-                "; ".join(eval_failures),
+                "; ".join(check_failures),
             )
     return retry_eligible_failures, blocking_failures
 

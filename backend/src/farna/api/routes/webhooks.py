@@ -117,10 +117,10 @@ _CODE_WEBHOOKS_CLEANUP_EXPIRED = "webhooks.cleanup_expired"
 # paths are separable in the logs and the event log.
 _CODE_TRACKER_RECEIVE = "webhooks.receive_tracker_event"
 
-# Shared 422 detail for a guardrail-blocked (``eval_blocked``) delivery refusal.
+# Shared 422 detail for a guardrail-blocked (``check_blocked``) delivery refusal.
 # Used by the generic receive, replay and tracker intake paths so the contract
 # text is defined once (SonarCloud python:S1192).
-_GUARDRAIL_BLOCKED_DETAIL = "Delivery rejected: payload violates a bound guardrail (run created as eval_failed for visibility)"
+_GUARDRAIL_BLOCKED_DETAIL = "Delivery rejected: payload violates a bound guardrail (run created as check_failed for visibility)"
 
 # Body-shape refusal shared by the generic webhook parse and the tracker parse.
 _MSG_BODY_MUST_BE_JSON_OBJECT = "Request body must be a JSON object"
@@ -508,7 +508,7 @@ def _dispatch_or_ack(
     * FAR-1034 CI-failure coalesce → 202 handled no-op ack (see
       ``CI_FAILURE_COALESCED_ACK`` for why this is not a 4xx);
     * event type not accepted → 400 reject-and-retry;
-    * FAR-213 guardrail-blocked run (terminal ``eval_blocked``) → 422, never a
+    * FAR-213 guardrail-blocked run (terminal ``check_blocked``) → 422, never a
       false ``accepted`` — the run + TriggerEvent rows stay committed so the
       blocked delivery is visible in the run list;
     * otherwise enqueue the background dispatch and ack 202.
@@ -544,12 +544,12 @@ def _dispatch_or_ack(
     run_id = run.id
     # FAR-213 webhook ack-after-validate semantics: the delivery is validated
     # (including the ingestion guardrail pass) BEFORE a success ack. A
-    # guardrail-blocked run (terminal eval_failed / eval_blocked) is created
+    # guardrail-blocked run (terminal check_failed / check_blocked) is created
     # only so the failure is visible in the run list — it is NEVER dispatched
     # and must not get a false "accepted" ack, so ack with a non-success 422.
     # The run + TriggerEvent rows stay committed (the trigger event records the
     # delivery attempt against the blocked run id).
-    if run.error_code == "eval_blocked":
+    if run.error_code == "check_blocked":
         _log.info("webhooks.receive_webhook.guardrail_blocked run=%s", run_id)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -756,7 +756,7 @@ def _replay_ack(
     # FAR-213 webhook ack-after-validate semantics (see _dispatch_or_ack): a
     # guardrail-blocked replayed delivery is acked with a non-success 422, never
     # a false "accepted" — the run + TriggerEvent rows stay committed.
-    if run.error_code == "eval_blocked":
+    if run.error_code == "check_blocked":
         _log.info("webhooks.replay_webhook.guardrail_blocked run=%s", run_id)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -1977,7 +1977,7 @@ def _finish_tracker_intake(
 ) -> TrackerIntakeResponse:
     """Answer a committed tracker delivery: paused, refusal, duplicate or run.
 
-    A guardrail-blocked run (terminal ``eval_failed`` / ``eval_blocked``) is
+    A guardrail-blocked run (terminal ``check_failed`` / ``check_blocked``) is
     created only for visibility: it is never dispatched and never gets a false
     "accepted" ack, mirroring the generic receive path's 422. Provenance
     promotion for authenticated deliveries stays in the route, which has the
@@ -2000,7 +2000,7 @@ def _finish_tracker_intake(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Tracker intake produced no run and no recorded outcome",
         )
-    if state.run.error_code == "eval_blocked":
+    if state.run.error_code == "check_blocked":
         _log.info("webhooks.receive_tracker_event.guardrail_blocked run=%s", state.run.id)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,

@@ -1485,7 +1485,7 @@ _REPORT = {
     "summary": {"pass_rate": 0.9},
     "week_over_week": {"delta": 0.1},
     "trend": [{"week": "1", "pass_rate": 0.9}],
-    "eval_breakdown": {"by_eval": {}},
+    "check_breakdown": {"by_check": {}},
 }
 
 

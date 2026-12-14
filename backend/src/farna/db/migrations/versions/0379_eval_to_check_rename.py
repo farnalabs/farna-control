@@ -1,0 +1,305 @@
+"""Rename the Eval per-run-assertion entity to Check (ADR 075).
+
+This is the schema half of the Eval->Check rename. The per-run assertion
+(pass/fail with a threshold) is renamed ``Check``; ``Eval`` is freed for the
+study evaluator (ADR 074). Policy Gate is untouched, and the check *type*
+values (``model_judge``, ``regex``, ``json_schema``, ``custom_function``,
+``guardrail``, ``human_set``) are unchanged - only the entity vocabulary moves.
+
+What this migration does
+------------------------
+1. Renames the seven tables: ``evals``->``checks``, ``eval_suites``->
+   ``check_suites``, ``eval_datasets``->``check_datasets``,
+   ``eval_cases``->``check_cases``, ``eval_results``->``check_results``,
+   ``eval_backfill_violations``->``check_backfill_violations``, and
+   ``suite_runs``->``check_suite_runs`` (D3: a run of a check suite).
+2. Renames every ``eval_*`` column on those and the referencing tables
+   (``policy_gates``, ``policy_gate_decisions``, ``trigger_event_findings``,
+   ``system_map_nodes``, ``feedback_records``, ``triggers``) plus the two
+   non-prefixed holders ``agents.evals`` and ``variant_groups.degraded_evals``.
+   ``evaluated_at`` is deliberately KEPT - it names the scoring act (D6).
+3. Renames every constraint and index whose name contains ``eval`` (so
+   ``ck_evals_type``->``ck_checks_type``, ``fk_eval_results_eval_org``->
+   ``fk_check_results_check_org``, ``ix_eval_results_*``->``ix_check_results_*``,
+   etc.). Constraint-backed indexes follow their constraint; standalone indexes
+   are renamed in a second pass.
+4. Swaps the CHECK *values* that named the entity: ``'eval_failed'``->
+   ``'check_failed'`` in ``ck_runs_status`` and ``ck_run_daily_facts_status``;
+   the ``'eval'`` primitive type in ``ck_library_primitives_type``; the
+   ``'eval'`` evidence producer in ``ck_evidence_producer_type``.
+5. Data backfills (bounded, pre-alpha scale): the terminal run status
+   ``eval_failed``->``check_failed`` on ``runs`` and ``run_daily_facts``; the
+   library primitive type and evidence producer/subject/key-prefix vocabulary;
+   and the serialized JSON keys ``eval_definitions``/``eval_condition``/
+   ``eval_name``/``eval_before_interrupt`` on ``pipelines.graph_nodes_json``,
+   ``pipeline_snapshots.graph_json``, ``pipeline_edges.hitl_review_config`` and
+   ``library_primitives.content_json``.
+
+In-flight run state
+-------------------
+The fired-gate stamp (``gated_eval_modes`` and its ``eval_id`` entry key) lives
+in each run's CHECKPOINT state, which this migration cannot rewrite. A run can
+wait days at a HITL gate. The state reader (``run_shape.py``) therefore ships a
+14-day read-both shim (mirrors FAR-1104) that reads ``gated_check_modes`` first
+and falls back to ``gated_eval_modes``, and ``check_id`` then ``eval_id``. The
+graph/snapshot reader likewise accepts both JSON key spellings. Both the shim
+and this backfill are required; either alone is insufficient (ADR 075 risk 2/3).
+
+Safety
+------
+Table and column renames take ACCESS EXCLUSIVE but are metadata-only and
+instant. The JSON backfills are ``replace()`` casts on small pre-alpha tables;
+re-validate at scale before this is used on a large database. CHECK swaps are
+drop+recreate and validate against existing rows (which the data update makes
+satisfiable first). The migration runs on its own bind connection because a
+fresh install creates these tables earlier in the same upgrade chain, so a
+second connection cannot see them.
+
+Downgrade
+---------
+Reverses every rename and data update. Run the reverse migration BEFORE
+reverting the application code (the old code references the old names); the
+read-both shim keeps a reverse migration safe while old-key runs may still
+exist.
+"""
+
+from __future__ import annotations
+
+import re
+
+import sqlalchemy as sa
+from alembic import op
+
+#: Identifier guard for the DDL built below (FAR-915 migration-fstring convention):
+#: every interpolated table/column/constraint name must match this before it is
+#: spliced into raw DDL. op.execute cannot bind parameters, so this is the guard.
+_IDENTIFIER_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
+
+
+def _validate_identifier(name: str) -> str:
+    """Return *name* if it is a safe SQL identifier, else raise.
+
+    All names in this migration are internal constants, but this guard keeps the
+    interpolation safe-by-construction and satisfies the migration-fstring rule.
+    """
+    if not _IDENTIFIER_RE.match(name):
+        raise ValueError(f"unsafe SQL identifier in rename migration: {name!r}")
+    return name
+
+
+revision: str = "0379_eval_to_check_rename"
+down_revision: str | None = "0378_hitl_claims_pending_expiry_redrive"
+branch_labels: tuple[str, ...] | None = None
+depends_on: tuple[str, ...] | None = None
+
+
+# ---------------------------------------------------------------------------
+# Rename plans (old -> new). Only entity-bearing ``eval`` names move; the six
+# check-type values and ``evaluated_at`` are deliberately excluded.
+# ---------------------------------------------------------------------------
+
+_TABLE_RENAMES = (
+    ("evals", "checks"),
+    ("eval_suites", "check_suites"),
+    ("eval_datasets", "check_datasets"),
+    ("eval_cases", "check_cases"),
+    ("eval_results", "check_results"),
+    ("eval_backfill_violations", "check_backfill_violations"),
+    ("suite_runs", "check_suite_runs"),
+)
+
+# (table, old_column, new_column) - table is the POST-rename name for the
+# renamed tables, the original name for the referencing tables.
+_COLUMN_RENAMES = (
+    ("checks", "eval_suite_id", "check_suite_id"),
+    ("checks", "eval_type", "check_type"),
+    ("check_suites", "eval_definition_ids", "check_definition_ids"),
+    ("check_results", "eval_id", "check_id"),
+    ("check_results", "eval_definition_version", "check_definition_version"),
+    ("check_backfill_violations", "eval_definition_id", "check_definition_id"),
+    ("check_backfill_violations", "eval_name", "check_name"),
+    ("check_backfill_violations", "eval_type", "check_type"),
+    ("policy_gates", "eval_id", "check_id"),
+    ("policy_gate_decisions", "eval_id", "check_id"),
+    ("policy_gate_decisions", "eval_result_id", "check_result_id"),
+    ("trigger_event_findings", "eval_id", "check_id"),
+    ("system_map_nodes", "eval_id", "check_id"),
+    ("feedback_records", "eval_gap", "check_gap"),
+    ("triggers", "eval_suite_id", "check_suite_id"),
+    ("agents", "evals", "checks"),
+    ("variant_groups", "degraded_evals", "degraded_checks"),
+)
+
+
+def _column_exists(conn: sa.Connection, table: str, column: str) -> bool:
+    return bool(
+        conn.execute(
+            sa.text("SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name=:t AND column_name=:c"),
+            {"t": table, "c": column},
+        ).first()
+    )
+
+
+def _rename_tables(conn: sa.Connection, mapping: tuple[tuple[str, str], ...]) -> None:
+    for old, new in mapping:
+        conn.execute(
+            sa.text(
+                "DO $$ BEGIN "  # nosec B608 - identifiers are internal constants, guarded by to_regclass
+                f"IF to_regclass('public.{old}') IS NOT NULL "
+                f"AND to_regclass('public.{new}') IS NULL THEN "
+                f"ALTER TABLE public.{old} RENAME TO {new}; "
+                "END IF; END $$;"
+            )
+        )
+
+
+def _rename_columns(conn: sa.Connection, mapping: tuple[tuple[str, str, str], ...]) -> None:
+    for table, old, new in mapping:
+        if _column_exists(conn, table, old) and not _column_exists(conn, table, new):
+            conn.execute(
+                sa.text(
+                    "ALTER TABLE public."  # nosec B608 - identifiers validated below
+                    f"{_validate_identifier(table)} RENAME COLUMN "
+                    f"{_validate_identifier(old)} TO {_validate_identifier(new)}"
+                )
+            )
+
+
+def _rename_named_objects(conn: sa.Connection, src: str, dst: str) -> None:
+    """Rename every constraint and index whose name contains ``src`` -> ``dst``.
+
+    Constraints first (this also renames constraint-backed indexes), then any
+    remaining standalone index still carrying the old token.
+    """
+    conn.execute(
+        sa.text(
+            "DO $$ DECLARE r record; nn text; BEGIN "  # nosec B608 - internal rename constants only
+            "FOR r IN SELECT conrelid::regclass::text AS tbl, conname FROM pg_constraint "
+            f"WHERE connamespace='public'::regnamespace AND position('{src}' in conname) > 0 "
+            "LOOP "
+            f"nn := replace(r.conname, '{src}', '{dst}'); "
+            "IF nn <> r.conname THEN "
+            "EXECUTE 'ALTER TABLE ' || r.tbl || ' RENAME CONSTRAINT ' || "
+            "quote_ident(r.conname) || ' TO ' || quote_ident(nn); "
+            "END IF; END LOOP; END $$;"
+        )
+    )
+    conn.execute(
+        sa.text(
+            "DO $$ DECLARE r record; nn text; BEGIN "  # nosec B608 - internal rename constants only
+            "FOR r IN SELECT c.relname FROM pg_class c "
+            "JOIN pg_namespace n ON n.oid = c.relnamespace "
+            f"WHERE n.nspname='public' AND c.relkind='i' AND position('{src}' in c.relname) > 0 "
+            "LOOP "
+            f"nn := replace(r.relname, '{src}', '{dst}'); "
+            "IF nn <> r.relname THEN "
+            "EXECUTE 'ALTER INDEX ' || quote_ident(r.relname) || ' RENAME TO ' || quote_ident(nn); "
+            "END IF; END LOOP; END $$;"
+        )
+    )
+
+
+def _replace_check_value(conn: sa.Connection, table: str, constraint: str, old: str, new: str) -> None:
+    """Drop+recreate a CHECK, rewriting ``old`` -> ``new`` in its definition.
+
+    ``old``/``new`` are plain tokens (e.g. ``eval_failed`` or ``eval``) inlined
+    into the PL/pgSQL body - bind parameters cannot appear inside ``DO $$``.
+    """
+    conn.execute(
+        sa.text(
+            "DO $$ DECLARE d text; BEGIN "  # nosec B608 - internal rename constants only
+            "SELECT pg_get_constraintdef(oid) INTO d FROM pg_constraint "
+            f"WHERE conrelid='{table}'::regclass AND conname='{constraint}'; "
+            f"IF d IS NOT NULL AND position('{old}' in d) > 0 THEN "
+            f"ALTER TABLE {table} DROP CONSTRAINT {constraint}; "
+            f"EXECUTE 'ALTER TABLE {table} ADD CONSTRAINT {constraint} ' "
+            f"|| replace(d, '{old}', '{new}'); "
+            "END IF; END $$;"
+        )
+    )
+
+
+def _rename_json_keys(conn: sa.Connection, table: str, column: str, src: str, dst: str, keys: tuple[str, ...]) -> None:
+    """Rename quoted JSON object keys ``keys`` from old to new spelling."""
+    tbl = _validate_identifier(table)
+    col = _validate_identifier(column)
+    cast = column_type(column)
+    for key in keys:
+        conn.execute(
+            sa.text(
+                "UPDATE public."  # nosec B608 - identifiers validated, :old/:new bound
+                f"{tbl} SET {col} = replace({col}::text, :old, :new)::{cast} "
+                f"WHERE {col} IS NOT NULL AND position(:old in {col}::text) > 0"
+            ),
+            {"old": f'"{key}"', "new": f'"{key.replace(src, dst, 1)}"'},
+        )
+
+
+def column_type(column: str) -> str:  # pragma: no cover - constant helper
+    return "jsonb" if column != "hitl_review_config" else "json"
+
+
+_GRAPH_KEYS = ("eval_definitions", "eval_condition", "eval_name", "eval_before_interrupt")
+
+
+def upgrade() -> None:
+    conn = op.get_bind()
+
+    _rename_tables(conn, _TABLE_RENAMES)
+    _rename_columns(conn, _COLUMN_RENAMES)
+    _rename_named_objects(conn, "eval", "check")
+
+    # CHECK *values* (the names may not contain ``eval``, so they need an
+    # explicit definition rewrite).
+    _replace_check_value(conn, "runs", "ck_runs_status", "eval_failed", "check_failed")
+    _replace_check_value(conn, "run_daily_facts", "ck_run_daily_facts_status", "eval_failed", "check_failed")
+    _replace_check_value(conn, "library_primitives", "ck_library_primitives_type", "eval", "check")
+    _replace_check_value(conn, "evidence", "ck_evidence_producer_type", "eval", "check")
+
+    # Terminal run-status data (terminal-only; no in-flight run is mid-transition).
+    conn.execute(sa.text("UPDATE public.runs SET status='check_failed' WHERE status='eval_failed'"))
+    conn.execute(sa.text("UPDATE public.run_daily_facts SET status='check_failed' WHERE status='eval_failed'"))
+
+    # Library primitive type and evidence producer vocabulary.
+    conn.execute(sa.text("UPDATE public.library_primitives SET primitive_type='check' WHERE primitive_type='eval'"))
+    conn.execute(sa.text("UPDATE public.evidence SET producer_type='check' WHERE producer_type='eval'"))
+    conn.execute(sa.text("UPDATE public.evidence SET subject_type='check' WHERE subject_type='eval'"))
+    conn.execute(sa.text("UPDATE public.evidence SET key = 'check_' || substr(key, 6) WHERE key LIKE 'eval!_%' ESCAPE '!'"))
+
+    # Serialized graph / snapshot / edge / library JSON keys.
+    _rename_json_keys(conn, "pipelines", "graph_nodes_json", "eval", "check", _GRAPH_KEYS)
+    _rename_json_keys(conn, "pipeline_snapshots", "graph_json", "eval", "check", _GRAPH_KEYS)
+    _rename_json_keys(conn, "pipeline_edges", "hitl_review_config", "eval", "check", _GRAPH_KEYS)
+    _rename_json_keys(conn, "library_primitives", "content_json", "eval", "check", ("eval_definitions",))
+
+
+def downgrade() -> None:
+    conn = op.get_bind()
+
+    # Reverse the JSON key backfills first (tables still carry their new names).
+    _rename_json_keys(conn, "pipelines", "graph_nodes_json", "check", "eval", _GRAPH_KEYS)
+    _rename_json_keys(conn, "pipeline_snapshots", "graph_json", "check", "eval", _GRAPH_KEYS)
+    _rename_json_keys(conn, "pipeline_edges", "hitl_review_config", "check", "eval", _GRAPH_KEYS)
+    _rename_json_keys(conn, "library_primitives", "content_json", "check", "eval", ("eval_definitions",))
+
+    # Reverse the evidence key prefix and producer/subject vocabulary.
+    conn.execute(sa.text("UPDATE public.evidence SET key = 'eval_' || substr(key, 7) WHERE key LIKE 'check!_%' ESCAPE '!'"))
+    conn.execute(sa.text("UPDATE public.evidence SET producer_type='eval' WHERE producer_type='check'"))
+    conn.execute(sa.text("UPDATE public.evidence SET subject_type='eval' WHERE subject_type='check'"))
+    conn.execute(sa.text("UPDATE public.library_primitives SET primitive_type='eval' WHERE primitive_type='check'"))
+    conn.execute(sa.text("UPDATE public.run_daily_facts SET status='eval_failed' WHERE status='check_failed'"))
+    conn.execute(sa.text("UPDATE public.runs SET status='eval_failed' WHERE status='check_failed'"))
+
+    # Reverse the CHECK *value* rewrites.
+    _replace_check_value(conn, "runs", "ck_runs_status", "check_failed", "eval_failed")
+    _replace_check_value(conn, "run_daily_facts", "ck_run_daily_facts_status", "check_failed", "eval_failed")
+    _replace_check_value(conn, "library_primitives", "ck_library_primitives_type", "check", "eval")
+    _replace_check_value(conn, "evidence", "ck_evidence_producer_type", "check", "eval")
+
+    # Reverse the identifier renames.
+    _rename_named_objects(conn, "check", "eval")
+    _rename_columns(
+        conn,
+        tuple((table, new, old) for table, old, new in _COLUMN_RENAMES),
+    )
+    _rename_tables(conn, tuple((new, old) for old, new in _TABLE_RENAMES))

@@ -30,6 +30,17 @@ _BASELINE_PRIVILEGES = (_VERSIONS / "0352_baseline_privileges.py").read_text(enc
 #: coverage check asserting that the baseline protects the table.
 _BASELINE_TABLE_NAMES: dict[str, str] = {
     "farna_journey_facts": "modulo_journey_facts",
+    # Eval->Check rename (ADR 075, migration 0379). The frozen baseline creates
+    # and RLS-protects the pre-rename names; 0379 renames each table, and a
+    # metadata-only ALTER ... RENAME carries the RLS posture, policy, grants and
+    # constraints with it. Mapping back keeps this gate asserting that the
+    # baseline protects each table.
+    "checks": "evals",
+    "check_suites": "eval_suites",
+    "check_datasets": "eval_datasets",
+    "check_cases": "eval_cases",
+    "check_results": "eval_results",
+    "check_suite_runs": "suite_runs",
 }
 
 
@@ -47,6 +58,10 @@ def _load_version_module(filename: str) -> ModuleType:
 #: The rename migration is loaded so the guard test below can prove the mapping
 #: above tracks a real rename rather than a stray string.
 _RENAME_MIGRATION = _load_version_module("0362_rename_legacy_db_objects.py")
+#: The Eval->Check table renames (ADR 075). A second post-baseline rename
+#: migration; the guard below proves each ``_BASELINE_TABLE_NAMES`` entry is a
+#: rename that actually happens in ONE of the two rename migrations.
+_EVAL_TO_CHECK_MIGRATION = _load_version_module("0379_eval_to_check_rename.py")
 
 
 def _org_scoped_tables() -> set[str]:
@@ -69,8 +84,10 @@ def test_baseline_preserves_org_isolation_and_force_rls() -> None:
     policy_tables = {line.split("public.", 1)[1].split(" ", 1)[0] for line in _BASELINE_RLS.splitlines() if "CREATE POLICY rls_org_isolation ON public." in line}
     assert {"agents", "runs"} <= policy_tables
     assert "CREATE POLICY rls_org_isolation ON public.pipelines" in _BASELINE_RLS or "pipelines" in _BASELINE_RLS
+    # The baseline names the PRE-rename table; org_tables uses the current ORM
+    # name, while the baseline-text (policy/force) assertions use the old name.
     assert "CREATE POLICY rls_org_isolation ON public.eval_datasets" in _BASELINE_RLS or "eval_datasets" in _BASELINE_RLS
-    assert {"agents", "eval_datasets", "pipelines", "runs"} <= org_tables
+    assert {"agents", "check_datasets", "pipelines", "runs"} <= org_tables
     assert {"agents", "runs"} <= policy_tables
     assert {"agents", "eval_datasets"} <= force_tables
     assert "pipelines" in _BASELINE_RLS
@@ -86,14 +103,17 @@ def test_rename_map_covers_exactly_the_post_baseline_renamed_tables() -> None:
     renames that table. Anything else would be a table whose RLS the gate
     silently stopped checking.
     """
+    eval_renames = set(_EVAL_TO_CHECK_MIGRATION._TABLE_RENAMES)
     for new_name, old_name in _BASELINE_TABLE_NAMES.items():
         assert new_name in _org_scoped_tables(), f"{new_name} is not an org-scoped ORM table"
         assert f"ALTER TABLE public.{old_name} ENABLE ROW LEVEL SECURITY;" in _BASELINE_RLS
         # Prove the map is needed: the baseline does not name the new table.
         assert f"ALTER TABLE public.{new_name} ENABLE ROW LEVEL SECURITY;" not in _BASELINE_RLS
-        # Prove the map is bound to a real table rename in the migration.
-        assert old_name == _RENAME_MIGRATION._OLD_TABLE
-        assert new_name == _RENAME_MIGRATION._NEW_TABLE
+        # Prove the map is bound to a real table rename in one of the two
+        # post-baseline rename migrations.
+        is_legacy_rename = old_name == _RENAME_MIGRATION._OLD_TABLE and new_name == _RENAME_MIGRATION._NEW_TABLE
+        is_eval_to_check = (old_name, new_name) in eval_renames
+        assert is_legacy_rename or is_eval_to_check
 
 
 def test_baseline_preserves_database_role_posture() -> None:

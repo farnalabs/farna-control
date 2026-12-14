@@ -31,7 +31,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
-from farna.core.eval_engine.evidence_layer import fetch
+from farna.core.check_engine.evidence_layer import fetch
 
 pytestmark = pytest.mark.integration
 
@@ -41,7 +41,7 @@ _SUBJECT = "node_execution"
 _EVIDENCE_INSERT = "INSERT INTO evidence (id, organisation_id, key, subject_type, subject_id, value, producer_type, created_at, observed_at) VALUES (:id, :org, :key, :stype, :sid, CAST(:value AS jsonb), :producer, :created, :observed)"
 
 
-def _unique_key(prefix: str = "eval_") -> str:
+def _unique_key(prefix: str = "check_") -> str:
     return f"{prefix}{uuid.uuid4().hex[:8]}"
 
 
@@ -52,7 +52,7 @@ def _seed(
     subject_id: str,
     value: bool,
     created_at: datetime,
-    producer_type: str = "eval",
+    producer_type: str = "check",
 ) -> dict[str, object]:
     # asyncpg binds by native type: the JSONB parameter must be TEXT payloads
     # (a bare Python bool fails with "'bool' object has no attribute 'encode'").
@@ -408,7 +408,7 @@ async def test_e9_every_valid_producer_type_is_accepted(db_engine: AsyncEngine, 
     key = _unique_key()
     inserted_ids: list[str] = []
     try:
-        for producer_type in ("eval", "policy_gate", "run", "system_state", "derived"):
+        for producer_type in ("check", "policy_gate", "run", "system_state", "derived"):
             evidence_id = uuid.uuid4()
             inserted_ids.append(str(evidence_id))
             params = _seed(evidence_id, test_org, key, subject_id, True, _BASE)
@@ -438,7 +438,7 @@ class TestPolicyGateKeyNamespace:
     exactly the ``gate_`` prefix (the human-decision grounding rows)."""
 
     def test_gate_decision_keys_are_authorised(self) -> None:
-        from farna.core.eval_engine.evidence_layer import assert_write_authorisation
+        from farna.core.check_engine.evidence_layer import assert_write_authorisation
 
         gate_id = uuid.uuid4()
         assert_write_authorisation("policy_gate", f"gate_decision_{gate_id}")
@@ -446,16 +446,16 @@ class TestPolicyGateKeyNamespace:
     def test_non_prefixed_keys_are_refused(self) -> None:
         """A policy_gate producer writing outside the ``gate_`` namespace
         fails CLOSED (EvidenceWriteAuthorisationError)."""
-        from farna.core.eval_engine.evidence_layer import (
+        from farna.core.check_engine.evidence_layer import (
             EvidenceWriteAuthorisationError,
             assert_write_authorisation,
         )
 
         with pytest.raises(EvidenceWriteAuthorisationError):
-            assert_write_authorisation("policy_gate", f"eval_guardrail_{uuid.uuid4()}")
+            assert_write_authorisation("policy_gate", f"check_guardrail_{uuid.uuid4()}")
 
     def test_owned_prefixes_are_exactly_gate(self) -> None:
-        from farna.core.eval_engine.evidence_layer import KEY_NAMESPACE_OWNERSHIP
+        from farna.core.check_engine.evidence_layer import KEY_NAMESPACE_OWNERSHIP
 
         assert KEY_NAMESPACE_OWNERSHIP["policy_gate"] == {"gate_"}
 

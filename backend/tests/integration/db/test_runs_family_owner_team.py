@@ -3,7 +3,7 @@
 Proves, against a real database and the REAL Alembic chain:
 
 * **0365 upgrade** adds ``owner_team_id`` to the six runs-family child tables and
-  ``owner_unresolved`` to ``runs``/``suite_runs``;
+  ``owner_unresolved`` to ``runs``/``check_suite_runs``;
 * the **three-pass backfill** resolves the owner AT ``created_at`` from the
   pipeline's ownership audit-event chain - never from the live pipeline - so a
   reassigned pipeline does not move its historical runs to the new team;
@@ -311,17 +311,17 @@ def _seed(engine: sa.Engine) -> Seed:
             {"id": uuid.uuid4(), "org": seed.org, "run": run_id, "node": uuid.uuid4()},
         )
         conn.execute(
-            sa.text("INSERT INTO evidence (id, organisation_id, key, subject_type, subject_id, value, producer_type) VALUES (:id, :org, 'eval_guardrail_demo', 'run', :subject, 'true'::jsonb, 'eval')"),
+            sa.text("INSERT INTO evidence (id, organisation_id, key, subject_type, subject_id, value, producer_type) VALUES (:id, :org, 'check_guardrail_demo', 'run', :subject, 'true'::jsonb, 'check')"),
             {"id": uuid.uuid4(), "org": seed.org, "subject": str(run_id)},
         )
 
         # A suite run for the moved pipeline, created BEFORE the move: resolves to A.
         conn.execute(
-            sa.text("INSERT INTO eval_datasets (id, organisation_id, name) VALUES (:id, :org, 'Owner dataset')"),
+            sa.text("INSERT INTO check_datasets (id, organisation_id, name) VALUES (:id, :org, 'Owner dataset')"),
             {"id": seed.dataset, "org": seed.org},
         )
         conn.execute(
-            sa.text("INSERT INTO eval_suites (id, organisation_id, name) VALUES (:id, :org, 'Owner suite')"),
+            sa.text("INSERT INTO check_suites (id, organisation_id, name) VALUES (:id, :org, 'Owner suite')"),
             {"id": seed.suite, "org": seed.org},
         )
         conn.execute(
@@ -331,7 +331,9 @@ def _seed(engine: sa.Engine) -> Seed:
 
         def add_suite_run(suite_run_id: uuid.UUID, pipeline: str, created_at: datetime) -> None:
             conn.execute(
-                sa.text("INSERT INTO suite_runs (id, organisation_id, suite_id, dataset_id, model_backend_id, definition_checksum, state, extra, created_at) VALUES (:id, :org, :suite, :dataset, :backend, 'checksum', 'completed', jsonb_build_object('pipeline_id', CAST(:pid AS text)), :created_at)"),
+                sa.text(
+                    "INSERT INTO check_suite_runs (id, organisation_id, suite_id, dataset_id, model_backend_id, definition_checksum, state, extra, created_at) VALUES (:id, :org, :suite, :dataset, :backend, 'checksum', 'completed', jsonb_build_object('pipeline_id', CAST(:pid AS text)), :created_at)"
+                ),
                 {
                     "id": suite_run_id,
                     "org": seed.org,
@@ -396,18 +398,18 @@ def test_0365_backfill_resolves_owner_at_created_at_and_marks_legacy(pre_change_
             assert _scalar(engine, "SELECT owner_team_id FROM runs WHERE id = :r", r=seed.runs[name]) is None, name
             assert _scalar(engine, "SELECT owner_unresolved FROM runs WHERE id = :r", r=seed.runs[name]) is True, name
 
-        # suite_runs: the same three-pass rule, pipeline id read from ``extra``
-        assert _scalar(engine, "SELECT owner_team_id FROM suite_runs WHERE id = :r", r=seed.suite_run) == seed.team_a
+        # check_suite_runs: the same three-pass rule, pipeline id read from ``extra``
+        assert _scalar(engine, "SELECT owner_team_id FROM check_suite_runs WHERE id = :r", r=seed.suite_run) == seed.team_a
         # pass 2: a never-moved suite_run inherits the pipeline owner, not legacy
-        assert _scalar(engine, "SELECT owner_team_id FROM suite_runs WHERE id = :r", r=seed.suite_run_never_moved) == seed.team_a
-        assert _scalar(engine, "SELECT owner_unresolved FROM suite_runs WHERE id = :r", r=seed.suite_run_never_moved) is None
+        assert _scalar(engine, "SELECT owner_team_id FROM check_suite_runs WHERE id = :r", r=seed.suite_run_never_moved) == seed.team_a
+        assert _scalar(engine, "SELECT owner_unresolved FROM check_suite_runs WHERE id = :r", r=seed.suite_run_never_moved) is None
         # legacy arm 1: unowned and the pipeline is team-owned today
-        assert _scalar(engine, "SELECT owner_team_id FROM suite_runs WHERE id = :r", r=seed.suite_run_legacy) is None
-        assert _scalar(engine, "SELECT owner_unresolved FROM suite_runs WHERE id = :r", r=seed.suite_run_legacy) is True
+        assert _scalar(engine, "SELECT owner_team_id FROM check_suite_runs WHERE id = :r", r=seed.suite_run_legacy) is None
+        assert _scalar(engine, "SELECT owner_unresolved FROM check_suite_runs WHERE id = :r", r=seed.suite_run_legacy) is True
         # legacy arm 2: broken chain on an org-level pipeline - arm 1 cannot fire,
         # so this pins the broken-chain arm independently of arm 1
-        assert _scalar(engine, "SELECT owner_team_id FROM suite_runs WHERE id = :r", r=seed.suite_run_broken) is None
-        assert _scalar(engine, "SELECT owner_unresolved FROM suite_runs WHERE id = :r", r=seed.suite_run_broken) is True
+        assert _scalar(engine, "SELECT owner_team_id FROM check_suite_runs WHERE id = :r", r=seed.suite_run_broken) is None
+        assert _scalar(engine, "SELECT owner_unresolved FROM check_suite_runs WHERE id = :r", r=seed.suite_run_broken) is True
 
         # children inherit the resolved parent run (never the live pipeline)
         run_id = seed.runs["never_moved"]
@@ -435,7 +437,7 @@ def test_0365_downgrade_removes_every_added_column(pre_change_db) -> None:
         engine = sa.create_engine(sync_url)
         for table in _CHILD_TABLES:
             assert "owner_team_id" not in _column_names(engine, table), table
-        for table in ("runs", "suite_runs"):
+        for table in ("runs", "check_suite_runs"):
             assert "owner_unresolved" not in _column_names(engine, table), table
     finally:
         engine.dispose()

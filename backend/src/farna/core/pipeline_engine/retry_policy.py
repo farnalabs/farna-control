@@ -51,10 +51,10 @@ _log = logging.getLogger(__name__)
 #                 / "node.deadline_exceeded" / "node.runaway"
 #   - "failure":  any other "failed" terminal status (excluding sandbox-agent
 #                 hang deaths — error_code "node_cancelled" + "likely hung")
-#   - "eval_failed": run terminalized "eval_failed" / error_code "eval_blocked"
-#                 / "eval.blocked" — safe to re-dispatch because the FAR-228
+#   - "check_failed": run terminalized "check_failed" / error_code "check_blocked"
+#                 / "check.blocked" — safe to re-dispatch because the FAR-228
 #                 idempotency gate (guard A) skips an already-delivered node.
-_RETRY_POLICY_EVENTS = frozenset({"stall", "timeout", "failure", "eval_failed"})
+_RETRY_POLICY_EVENTS = frozenset({"stall", "timeout", "failure", "check_failed"})
 
 # ---------------------------------------------------------------------------
 # Backoff schedule for a retry_policy re-dispatch (FAR-136 / FAR-525).
@@ -89,7 +89,7 @@ _RETRY_BACKOFF_DEFAULT_MULTIPLIER = float(RETRY_SCHEDULE_DEFAULT_MULTIPLIER)
 _ERROR_CODE_AGENT_FAILED = "agent.failed"
 _ERROR_CODE_NODE_TIMEOUT = "node.timeout"
 _ERROR_CODE_NODE_DEADLINE_EXCEEDED = "node.deadline_exceeded"
-_ERROR_CODE_EVAL_BLOCKED = "eval.blocked"
+_ERROR_CODE_CHECK_BLOCKED = "check.blocked"
 _ERROR_CODE_SCRIPT_SIDE_EFFECT_UNKNOWN = "script.side_effect_unknown"
 _ERROR_CODE_HARNESS_IDEMPOTENCY_GATE = "harness.idempotency_gate"
 # FAR-592 (D6 F2): the Local-tier refusal is TERMINAL (deterministic config
@@ -225,14 +225,14 @@ def _timeout_event_matches(event_set: set[Any], code: str, mapped: str) -> bool:
     return "timeout" in event_set and (code in ("node_timeout", "TimeoutError") or mapped in (_ERROR_CODE_NODE_TIMEOUT, "node.runaway", _ERROR_CODE_NODE_DEADLINE_EXCEEDED))
 
 
-def _eval_failed_event_matches(event_set: set[Any], final_status: str, code: str, mapped: str) -> bool:
-    """``eval_failed`` event matches a guardrail/eval-blocked outcome.
+def _check_failed_event_matches(event_set: set[Any], final_status: str, code: str, mapped: str) -> bool:
+    """``check_failed`` event matches a guardrail/check-blocked outcome.
 
-    The executor terminalizes an ``EvalBlockedError`` as final_status
-    ``"eval_failed"`` with raw error_code ``"eval_blocked"`` (which maps to the
-    canonical ``eval.blocked``), so all three spellings match the event.
+    The executor terminalizes an ``CheckBlockedError`` as final_status
+    ``"check_failed"`` with raw error_code ``"check_blocked"`` (which maps to the
+    canonical ``check.blocked``), so all three spellings match the event.
     """
-    return "eval_failed" in event_set and (final_status == "eval_failed" or code == "eval_blocked" or mapped == _ERROR_CODE_EVAL_BLOCKED)
+    return "check_failed" in event_set and (final_status == "check_failed" or code == "check_blocked" or mapped == _ERROR_CODE_CHECK_BLOCKED)
 
 
 def _failure_event_matches(
@@ -299,8 +299,8 @@ def retry_after_policy(
                         and its dotted registry spelling both resolve to
                         ``node.deadline_exceeded``)
       - ``"failure"``:  ``final_status == "failed"`` and not a stall/timeout outcome
-      - ``"eval_failed"``: ``final_status == "eval_failed"`` or the code resolves
-                        to ``eval.blocked`` (legacy ``eval_blocked`` included).
+      - ``"check_failed"``: ``final_status == "check_failed"`` or the code resolves
+                        to ``check.blocked`` (legacy ``check_blocked`` included).
                         Re-dispatch is safe for delivery nodes: the FAR-228
                         idempotency gate (guard A) returns the skipped envelope
                         when a delivery_done-marked node re-executes.
@@ -373,7 +373,7 @@ def retry_after_policy(
         return max_retries
     if _timeout_event_matches(event_set, code, mapped):
         return max_retries
-    if _eval_failed_event_matches(event_set, final_status, code, mapped):
+    if _check_failed_event_matches(event_set, final_status, code, mapped):
         return max_retries
     if _failure_event_matches(event_set, final_status, code, mapped, error_detail):
         return max_retries
@@ -1246,7 +1246,7 @@ __all__ = [
     "NO_OUTPUT_TRANSIENT_MAX_BUDGET_FRACTION",
     "NO_OUTPUT_TRANSIENT_SIGNAL_ATTR",
     "_ERROR_CODE_AGENT_FAILED",
-    "_ERROR_CODE_EVAL_BLOCKED",
+    "_ERROR_CODE_CHECK_BLOCKED",
     "_ERROR_CODE_HARNESS_IDEMPOTENCY_GATE",
     "_ERROR_CODE_NODE_DEADLINE_EXCEEDED",
     "_ERROR_CODE_NODE_TIMEOUT",
@@ -1268,7 +1268,7 @@ __all__ = [
     "_attempt_elapsed_seconds",
     "_attempt_started_at",
     "_can_fenced_requeue",
-    "_eval_failed_event_matches",
+    "_check_failed_event_matches",
     "_failure_class_attempt_cap",
     "_failure_event_matches",
     "_graph_has_script_mode",

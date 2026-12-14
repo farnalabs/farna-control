@@ -10,8 +10,8 @@ Node types:
                         it, unless the effective autonomy level (from run_context
                         or pipeline default) bypasses the gate.  Also supports
                         conditional gating via a JMESPath ``condition`` on the
-                        gate config, and eval-before-interrupt for node-scoped
-                        eval definitions.
+                        gate config, and check-before-interrupt for node-scoped
+                        check definitions.
   - manual:            placeholder node for SDLC modeling.  No AI agent, no
                         connector binding, no model backend required.  The human
                         provides output directly via the HITL review UI.  Output
@@ -34,11 +34,11 @@ Conditional gating ((Section 8.17):
     against the current state (upstream node output).  If falsy the gate is
     skipped.  If truthy or absent the gate proceeds to autonomy checks.
 
-Eval-before-interrupt ((Section 8.17):
-  - ``eval_definitions``:  list of ``EvalDefinition`` DTOs scoped to the
+Check-before-interrupt ((Section 8.17):
+  - ``check_definitions``:  list of ``CheckDefinition`` DTOs scoped to the
     upstream node.  Evaluated *after* the condition check but *before* the
-    interrupt.  If any eval with ``failure_behaviour='block'`` fails, an
-    ``EvalBlockedError`` is raised instead of a ``GraphInterrupt``.
+    interrupt.  If any check with ``failure_behaviour='block'`` fails, an
+    ``CheckBlockedError`` is raised instead of a ``GraphInterrupt``.
 """
 
 import asyncio
@@ -79,12 +79,12 @@ import typing
 
 from farna.core.agent_event_evidence import _event_part
 from farna.core.capability_scope import filter_run_context_scope
+from farna.core.check_engine import CheckEngine, CheckResult
 from farna.core.credential_issuer import (
     RUN_CREDENTIAL_PROVENANCE_ENV,
     IssuedRunCredential,
     default_credential_issuer,
 )
-from farna.core.eval_engine import EvalEngine
 from farna.core.guardrails.loop_intercept import (
     BRIDGE_ESCALATED_EXIT_CODE,
     LoopInterceptConfig,
@@ -94,6 +94,7 @@ from farna.core.model_class_registry import effective_model_template_value
 from farna.core.parameter_validation import guard_resolved_parameters
 from farna.core.pipeline_engine import node_provider_seams as _provider_seams
 from farna.core.pipeline_engine.ancestor_refs import collect_injected_refs
+from farna.core.pipeline_engine.check_persist_order import CheckDefDTO, run_checks_persist_before_decide
 from farna.core.pipeline_engine.decorator import cancellable_node
 from farna.core.pipeline_engine.error_codes import (
     _CODE_CONNECTOR_FAILED,
@@ -2497,7 +2498,7 @@ async def _run_conformance_gate(
         trusted to skip the check): ``approved`` (or ``deliver_manual``) is
         the documented human override -> the markers are cleared and the node
         continues; ``rejected`` -> the node is DENIED and the run FAILS CLOSED
-        (raises ``GuardrailBlockedError`` -> terminal ``eval_failed``), never a
+        (raises ``GuardrailBlockedError`` -> terminal ``check_failed``), never a
         fail-open continuation. A foreign/mismatched decision leaves the block
         standing and re-interrupts. ``_hitl_decision`` persists in state for
         the whole run after ANY HITL resume, so a foreign decision must not
@@ -2580,7 +2581,7 @@ def _handle_conformance_resume(state: dict[str, Any], node_id: str) -> bool:
     On a STAMPED ``rejected`` the run FAILS CLOSED: the capability the block
     protected is still unavailable, so the node must NOT execute.
     ``GuardrailBlockedError`` is mapped by the executor to terminal
-    ``eval_failed``/``eval_blocked`` (never a resume).
+    ``check_failed``/``check_blocked`` (never a resume).
 
     The override action is restricted to a recognized allowlist (FAR-541
     iteration 3, fail-closed on garbage):
@@ -5958,7 +5959,7 @@ def _build_sandbox_node_envelope(
         This is NOT the split channel — it is the LangGraph state channel the
         ``_pipeline_state_reducer`` CONCATENATES into ``state["artifacts"]`` so
         the state readers that resolve a node by id keep working: HITL
-        gate-eval resolution (``_resolve_gate_eval_target`` / FAR-311),
+        gate-check resolution (``_resolve_gate_check_target`` / FAR-311),
         DAG-ancestor work-item-ref folding (``_fold_ancestor_emission_refs`` /
         FAR-795) and the evidence probes. Dropping it from the return silently
         emptied those for every graph downstream of a sandbox node (FAR-130).
@@ -6077,7 +6078,7 @@ def _build_sandbox_node_envelope(
 
     # New split format: {output: pure_return, telemetry: telemetry}. The
     # ``artifacts`` accumulator rides alongside so LangGraph's state reducer
-    # still concatenates this node into ``state["artifacts"]`` (gate-eval
+    # still concatenates this node into ``state["artifacts"]`` (gate-check
     # resolution, ancestor ref folding, evidence probes) — see the docstring.
     return {
         "output": pure_return,
@@ -8440,7 +8441,7 @@ async def _sandbox_wrap_command_with_bridge(
                 )
                 if bridge_defs:
                     _bridge_server = LoopInterceptCallbackServer(
-                        engine=EvalEngine(),
+                        engine=CheckEngine(),
                         definitions=bridge_defs,
                         config=loop_intercept_config,
                         audit_sink=partial(
@@ -9836,8 +9837,8 @@ async def _sandbox_fail_schema_validation(
         # must fail RETRYABLY so runtime_retry re-dispatches the node
         # in a fresh sandbox. The previous synthetic ``status="failed"``
         # envelope (modulo_synthetic_failure=True) completed the node
-        # non-retryably: the run proceeded to a blocking eval
-        # (eval.blocked) with the sandbox destroyed and tokens burned,
+        # non-retryably: the run proceeded to a blocking check
+        # (check.blocked) with the sandbox destroyed and tokens burned,
         # and the retryable ``sandbox.no_output_json`` path never
         # fired. The raw agent evidence is retained via the raw-output
         # marker exactly as the no-output path above (the union of the

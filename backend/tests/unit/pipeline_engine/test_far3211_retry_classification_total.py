@@ -256,7 +256,7 @@ EXPECTED_DECISION_PAIRS: frozenset[tuple[str, bool]] = frozenset(
         ("connector", False),
         ("connector", True),
         ("contract", False),
-        ("eval", False),
+        ("check", False),
         ("harness", False),
         ("harness", True),
         ("hitl", False),
