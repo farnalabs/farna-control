@@ -8,7 +8,6 @@ Checks:
 4. Model backend health: pinned model backends exist and are active
 5. Environment capability: bound EnvironmentProfile declares all agent required capabilities
 6. Pre-run input payload compatibility with entry node schema
-7. Node category: ``node_category_id`` references exist and are compatible with node type
 """
 
 import logging
@@ -41,7 +40,6 @@ from farna.core.graph_validator._types import (
     try_parse_uuid,
     try_parse_uuids,
 )
-from farna.core.graph_validator.category_validator import validate_node_categories
 from farna.core.graph_validator.mask_sentinel import (
     MASK_SENTINEL_ISSUE_CODE,
     find_mask_sentinel_values,
@@ -1897,7 +1895,6 @@ class GraphValidator:
             result,
         )
 
-        await self._check_node_categories(graph_json, session, result)
         await self._check_composite_nodes(graph_json, session, result)
         await self._check_parameter_references(graph_json, session, result)
         self._check_guardrail_caps(guardrail_definitions or [], result)
@@ -2015,9 +2012,6 @@ class GraphValidator:
             session,
             result,
         )
-
-        # Node category check.
-        await self._check_node_categories(snapshot.graph_json, session, result)
 
         # Composite node validation.
         await self._check_composite_nodes(snapshot.graph_json, session, result)
@@ -3207,24 +3201,6 @@ class GraphValidator:
             if node.get("node_type") != "sandbox_agent":
                 continue
             _check_sandbox_timeout_cap(node, _string_or_default(node.get("id")), result, max_node_seconds)
-
-    # ------------------------------------------------------------------
-    # Node categories
-    # ------------------------------------------------------------------
-
-    async def _check_node_categories(
-        self,
-        graph_json: dict[str, Any],
-        session: AsyncSession,
-        result: ValidationResult,
-    ) -> None:
-        """Check that all ``node_category_id`` references are valid.
-
-        Delegates to ``validate_node_categories`` for the actual check
-        and merges results into the running result.
-        """
-        cat_result = await validate_node_categories(graph_json, session)
-        result.issues.extend(cat_result.issues)
 
     # ------------------------------------------------------------------
     # Guardrail per-node cap (FAR-223 item 7)
