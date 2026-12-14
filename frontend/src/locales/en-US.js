@@ -4682,7 +4682,14 @@ export default {
       "submitting_button": "Setting password...",
       "success_message": "Your account is ready! Redirecting you to sign in...",
       "existing_success_message": "Membership added. Use your existing password to sign in.",
-      "invalid_token_error": "Invalid or expired invitation."
+      "invalid_token_error": "Invalid or expired invitation.",
+      "checking": "Checking your invitation...",
+      "valid_summary": "You were invited as {email} to {organisation}.",
+      "expired": "This invitation link has expired. Ask your administrator for a fresh one.",
+      "used": "This invitation has already been used. Sign in instead.",
+      "sign_in": "Sign in",
+      "revoked": "This invitation has been revoked. Ask your administrator for a fresh one.",
+      "not_found": "This invitation link is not valid. Ask your administrator for a fresh link."
     },
     "SettingsTeamsView": {
       "page_title": "Teams",

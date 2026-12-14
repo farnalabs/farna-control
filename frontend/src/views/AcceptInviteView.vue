@@ -17,7 +17,81 @@
         data-testid="accept-invite-missing-token"
       />
 
-      <form v-else-if="!success" class="mt-5 space-y-4" novalidate @submit.prevent="submit">
+      <Notice
+        v-else-if="success"
+        variant="success"
+        live="polite"
+        :icon="false"
+        data-testid="accept-invite-success"
+        class="mt-5 text-sm"
+      >
+        {{ successMessage }}
+      </Notice>
+
+      <!--
+        The link carried a token: ask the server whether it is still usable
+        before showing a password form the user cannot submit. The reserved
+        height keeps the common valid case from jumping the layout.
+      -->
+      <div
+        v-else-if="inviteState === 'checking'"
+        class="mt-5 min-h-[20rem] flex items-center justify-center text-sm text-muted-foreground animate-pulse"
+        aria-live="polite"
+        aria-busy="true"
+        data-testid="accept-invite-checking"
+      >
+        {{ $t('views.AcceptInviteView.checking') }}
+      </div>
+
+      <!-- Terminal states: the link cannot be used, so no password form. -->
+      <ErrorAlert
+        v-else-if="inviteState === 'expired'"
+        :message="$t('views.AcceptInviteView.expired')"
+        :retryable="false"
+        class="mt-4"
+        role="alert"
+        data-testid="accept-invite-expired"
+      />
+
+      <ErrorAlert
+        v-else-if="inviteState === 'used'"
+        :retryable="false"
+        class="mt-4"
+        role="alert"
+        data-testid="accept-invite-used"
+      >
+        <p>{{ $t('views.AcceptInviteView.used') }}</p>
+        <router-link to="/login" class="mt-2 inline-block underline">
+          {{ $t('views.AcceptInviteView.sign_in') }}
+        </router-link>
+      </ErrorAlert>
+
+      <ErrorAlert
+        v-else-if="inviteState === 'revoked'"
+        :message="$t('views.AcceptInviteView.revoked')"
+        :retryable="false"
+        class="mt-4"
+        role="alert"
+        data-testid="accept-invite-revoked"
+      />
+
+      <ErrorAlert
+        v-else-if="inviteState === 'not_found'"
+        :message="$t('views.AcceptInviteView.not_found')"
+        :retryable="false"
+        class="mt-4"
+        role="alert"
+        data-testid="accept-invite-not-found"
+      />
+
+      <form v-else class="mt-5 space-y-4" novalidate @submit.prevent="submit">
+        <p
+          v-if="invitedSummary"
+          class="text-sm text-muted-foreground"
+          data-testid="accept-invite-valid-summary"
+        >
+          {{ invitedSummary }}
+        </p>
         <Field
           id="accept-invite-password"
           :label="$t('views.AcceptInviteView.password_label')"
@@ -73,23 +147,12 @@
           {{ loading ? $t('views.AcceptInviteView.submitting_button') : $t('views.AcceptInviteView.submit_button') }}
         </Button>
       </form>
-
-      <Notice
-        v-else
-        variant="success"
-        live="polite"
-        :icon="false"
-        data-testid="accept-invite-success"
-        class="mt-5 text-sm"
-      >
-        {{ successMessage }}
-      </Notice>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useApi } from '../composables/useApi'
@@ -128,6 +191,65 @@ function readFragmentToken(): string {
 }
 
 const missingToken = computed(() => inviteToken.value === '')
+
+// The link's usability is decided by the server, not by the presence of a
+// token: an invite can be expired, already used, revoked or unknown. 'checking'
+// is the in-flight state; 'valid' also covers an inconclusive validate response
+// (see checkInvite) so a transient failure never locks a valid invite out.
+type InviteState = 'checking' | 'valid' | 'expired' | 'used' | 'revoked' | 'not_found'
+
+interface InviteValidateResponse {
+  state?: string
+  email?: string
+  organisation_name?: string
+}
+
+const inviteState = ref<InviteState>('checking')
+const invitedEmail = ref('')
+const invitedOrganisation = ref('')
+
+const invitedSummary = computed(() =>
+  invitedEmail.value && invitedOrganisation.value
+    ? t('views.AcceptInviteView.valid_summary', {
+        email: invitedEmail.value,
+        organisation: invitedOrganisation.value,
+      })
+    : '',
+)
+
+async function checkInvite() {
+  if (missingToken.value) return
+  try {
+    const resp = await post<InviteValidateResponse>('/api/v1/auth/accept-invite/validate', {
+      token: inviteToken.value,
+    })
+    switch (resp.state) {
+      case 'expired':
+      case 'used':
+      case 'revoked':
+      case 'not_found':
+        inviteState.value = resp.state
+        break
+      case 'valid':
+        invitedEmail.value = resp.email ?? ''
+        invitedOrganisation.value = resp.organisation_name ?? ''
+        inviteState.value = 'valid'
+        break
+      default:
+        // Missing or unexpected body: inconclusive, so fall through to the
+        // password form rather than inventing a terminal state.
+        inviteState.value = 'valid'
+    }
+  } catch {
+    // Network error, timeout, 5xx or a rejected call: show the password form.
+    // A transient failure must never lock someone out of a valid invitation,
+    // and it is not a page error, so nothing is surfaced here.
+    inviteState.value = 'valid'
+  }
+}
+
+onMounted(checkInvite)
+
 const successMessage = computed(() =>
   usedExistingAccount.value ? t('views.AcceptInviteView.existing_success_message') : t('views.AcceptInviteView.success_message'),
 )

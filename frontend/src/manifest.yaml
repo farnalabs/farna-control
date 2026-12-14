@@ -1654,6 +1654,24 @@ elements:
       - testid: accept-invite-missing-token
         type: element
         dynamic_testid: false
+      - testid: accept-invite-checking
+        type: element
+        dynamic_testid: false
+      - testid: accept-invite-expired
+        type: element
+        dynamic_testid: false
+      - testid: accept-invite-used
+        type: element
+        dynamic_testid: false
+      - testid: accept-invite-revoked
+        type: element
+        dynamic_testid: false
+      - testid: accept-invite-not-found
+        type: element
+        dynamic_testid: false
+      - testid: accept-invite-valid-summary
+        type: element
+        dynamic_testid: false
       - testid: accept-invite-password
         type: input
         dynamic_testid: false
