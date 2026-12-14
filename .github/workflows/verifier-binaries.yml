@@ -45,6 +45,10 @@ env:
   # Bump deliberately together with the pinned versions used by the build.
   PYINSTALLER_VERSION: "6.22.3"
   CRYPTOGRAPHY_VERSION: "51.0.1"
+  # cryptography 49+ no longer publishes a macOS x86_64 wheel; 48.0.1 is the
+  # last release with a universal2 wheel that the macos-15-intel runner can
+  # install under --only-binary :all:.
+  CRYPTOGRAPHY_VERSION_MACOS_X64: "48.0.1"
 
 jobs:
   build-and-smoke:
@@ -88,9 +92,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          cryptography_version="${CRYPTOGRAPHY_VERSION}"
+          if [ "${ASSET_OS}" = "macos" ] && [ "${ASSET_ARCH}" = "x64" ]; then
+            cryptography_version="${CRYPTOGRAPHY_VERSION_MACOS_X64}"
+          fi
           python -m pip install --disable-pip-version-check --only-binary :all: \
             "pyinstaller==${PYINSTALLER_VERSION}" \
-            "cryptography==${CRYPTOGRAPHY_VERSION}"
+            "cryptography==${cryptography_version}"
           python -c 'import PyInstaller, cryptography; print("PyInstaller", PyInstaller.__version__, "cryptography", cryptography.__version__)'
 
       - name: Resolve the verifier version
