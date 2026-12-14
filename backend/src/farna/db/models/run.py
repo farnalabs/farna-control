@@ -332,18 +332,6 @@ class Run(OrgScoped):
             postgresql_where=text("trigger_type = 'webhook' AND status IN (" + TERMINAL_STATUS_SQL + ")"),
             sqlite_where=text("trigger_type = 'webhook' AND status IN (" + TERMINAL_STATUS_SQL + ")"),
         ),
-        # FAR-3135 (migration 0379) — the deploy-drain deferred-admission
-        # population. The only reader is the operator visibility count on
-        # ``GET /api/v1/deployment`` (``count_admission_deferred_runs``, a
-        # ``WHERE admission_deferred_at IS NOT NULL`` aggregate). Partial, so
-        # the index holds only the (rare, short-lived) deferred set and every
-        # normal run writes nothing to it.
-        Index(
-            "ix_runs_admission_deferred",
-            "admission_deferred_at",
-            postgresql_where=text("admission_deferred_at IS NOT NULL"),
-            sqlite_where=text("admission_deferred_at IS NOT NULL"),
-        ),
         # FAR-153 / §15.1 — the two partial unique indexes that REPLACE the
         # former global UNIQUE(langgraph_thread_id) (dropped by migration
         # 0302_runs_run_grouping):
