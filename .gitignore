@@ -93,11 +93,6 @@ stryker.log
 # Agent worktrees (created by automated delivery workflows)
 .agents/worktrees/
 
-# FAR-3268: the workflow-commit checkout of the release-signing action. A job
-# checks the action out here (actions/checkout with path: .actions-src) so a
-# historical tag's tree never resolves it; it is never committed.
-.actions-src/
-
 # Local — machine-local tooling, scripts, resources.
 local/
 .local/

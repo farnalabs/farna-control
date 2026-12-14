@@ -212,16 +212,6 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      # FAR-3268: `inputs.ref` is the merge-train branch checked out above; check
-      # the release-signing action out from THIS workflow's own commit (workflow_call
-      # target, so job.workflow_sha - not github.workflow_sha, which is the caller's)
-      # and use it from there, matching every publisher.
-      - name: Check out the release-signing action from the workflow commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ job.workflow_sha }}
-          path: .actions-src
-          persist-credentials: false
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
         with:
           python-version: "3.12"
@@ -230,10 +220,13 @@ jobs:
       # tests/unit/scripts/test_verify_release_checksums.py, which runs the shipped
       # release-checksum verifier and FAILS (never skips) in CI when minisign is
       # absent. Install the pinned binary so the merge train proves it too.
+      #
+      # A local action is safe HERE because the checkout above is the merge-train
+      # branch, i.e. the current commit: only a job that checks out a HISTORICAL
+      # tag (a resumable RC, a re-promoted GA, a repaired release) needs the
+      # inlined block, since it cannot resolve a local action from that tag's tree.
       - name: Install the pinned minisign verifier
-        uses: ./.actions-src/.github/actions/sign-release-checksums
-        with:
-          mode: install
+        uses: ./.github/actions/sign-release-checksums
       - run: bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR githubactions:S8541: the lockfile pins source-archive deps (pytest-bdd, ibm-cos-sdk); --frozen pins exact revisions so builds are deterministic.
       - name: Select this shard's test files
         shell: bash

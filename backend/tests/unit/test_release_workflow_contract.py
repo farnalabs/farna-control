@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
@@ -4288,53 +4289,34 @@ def test_every_release_triggered_workflow_also_declares_workflow_dispatch() -> N
 
 
 # ---------------------------------------------------------------------------
-# FAR-3268: the release-signing action must be resolved from the commit of the
-# workflow file that DEFINES the job, never from the tree the job checks out.
+# FAR-3268: the release-signing steps are INLINED in every workflow that checks
+# out a historical ref, because such a job cannot resolve a LOCAL action from
+# that tree - a tag cut before this support existed carries no
+# .github/actions/sign-release-checksums at all, and resolving a second checkout
+# of the job's own workflow commit dragged in repo-walking tests, tag heuristics,
+# checkout ordering and Docker build-context questions. The action is kept ONLY
+# for jobs whose checkout is the current commit (ci.yml, merge-validate.yml).
 #
-# A job that checks out a tag (a release being repaired, an RC resumed, a GA
-# re-run, a manual RC deploy) has that tag's tree in the workspace, and a tag
-# cut before the action existed has no
-# .github/actions/sign-release-checksums at all. A second checkout of the job's
-# own workflow commit into .actions-src, used as ./.actions-src/..., makes the
-# action available whatever the checked-out tree is. Deleting those second
-# checkouts, or resolving the action from the workspace again, must fail here.
+# The cost of inlining is duplication, so the duplication is pinned here: every
+# copy of a marked block must be BYTE-IDENTICAL, the pinned minisign version and
+# digest must appear exactly once in each install block with the expected values,
+# the attest action must be pinned to one commit SHA repo-wide, the
+# published-bytes verification must prove the signature BEFORE it trusts the
+# checksum list, and only the two current-commit jobs may use the action.
 # ---------------------------------------------------------------------------
-_SRC_ACTION = "sign-release-checksums"
-_SIGNING_ACTION_USES = f"./.actions-src/.github/actions/{_SRC_ACTION}"
-_WORKSPACE_ACTION_USES = f"./.github/actions/{_SRC_ACTION}"
-_WORKFLOW_SHA_REF = "${{ job.workflow_sha }}"
-
-# Actions that predate every release tag, so a tag job may still resolve them
-# from its checked-out tree: they are never absent from a tag, and moving them
-# into .actions-src would add a full checkout to the deploy Docker build
-# context (.actions-src is not excluded by .dockerignore). The FAR-3268 signing
-# action is deliberately NOT here.
-_TAG_TREE_SAFE_ACTIONS = frozenset({"capture-git-metadata", "verify-deployment"})
-
-# The workflows whose jobs must obey the invariant.
-_SIGNING_WORKFLOW_FILES = (
-    "release-unified.yml",
-    "macos-staple-retry.yml",
-    "bundle-release.yml",
-    "deploy.yml",
-    "ci.yml",
-    "merge-validate.yml",
+_BLOCK_MARKERS = (
+    "far-3268 minisign install",
+    "far-3268 sign and verify",
+    "far-3268 verify published bytes",
 )
-
-# A checkout ref is historical (may be a release tag) when it can resolve to a
-# tag: an rc/ga/release tag output, the release event's tag_name, a caller's
-# inputs.ref, or deploy's requested_ref.
-_TAG_REF_PATTERN = re.compile(r"(?:\w+_tag\b|github\.event\.release\.tag_name|\binputs\.ref\b|requested_ref)")
-
-_ACTION_FILE = REPO_ROOT / ".github" / "actions" / _SRC_ACTION / "action.yml"
-
-
-def _signing_workflows() -> list[tuple[str, dict[str, Any]]]:
-    loaded: list[tuple[str, dict[str, Any]]] = []
-    for name in _SIGNING_WORKFLOW_FILES:
-        path = WORKFLOWS_DIR / name
-        loaded.append((name, yaml.safe_load(path.read_text(encoding="utf-8"))))
-    return loaded
+_PINNED_MINISIGN_VERSION = "2.0.1"
+_PINNED_MINISIGN_SHA256 = "a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d"
+_SIGNING_ACTION = "sign-release-checksums"
+#: The only jobs allowed to use the local action: their checkout is the commit
+#: under test, so the action is the version they are running.
+_CURRENT_COMMIT_ACTION_CALLERS = frozenset({"ci.yml", "merge-validate.yml"})
+_ACTION_FILE = REPO_ROOT / ".github" / "actions" / _SIGNING_ACTION / "action.yml"
+_ATTEST_ACTION = "actions/attest-build-provenance"
 
 
 def _job_steps(job: dict[str, Any]) -> list[dict[str, Any]]:
@@ -4346,98 +4328,182 @@ def _uses_of(step: dict[str, Any]) -> str:
     return str(step.get("uses", ""))
 
 
-def _checkout_ref(step: dict[str, Any]) -> str:
-    return str((step.get("with") or {}).get("ref", "")).strip()
+def _workflow_files() -> list[Path]:
+    """Every workflow, by glob - a workflow added later is covered automatically."""
+    return sorted(WORKFLOWS_DIR.glob("*.yml"))
 
 
-def _checkout_path(step: dict[str, Any]) -> str:
-    return str((step.get("with") or {}).get("path", "")).strip()
+def _run_scripts(path: Path) -> list[tuple[str, str]]:
+    """Every ``run:`` script of a workflow (or composite action), with a location."""
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(document, dict):
+        raise AssertionError(f"{path} did not parse as a mapping")
+    scripts: list[tuple[str, str]] = []
+    jobs = document.get("jobs")
+    if isinstance(jobs, dict):
+        for job_id, job in jobs.items():
+            for index, step in enumerate(_job_steps(job or {})):
+                if isinstance(step.get("run"), str):
+                    scripts.append((f"{job_id}:step{index}", step["run"]))
+    runs = document.get("runs")
+    if isinstance(runs, dict):
+        for index, step in enumerate(runs.get("steps") or []):
+            if isinstance(step, dict) and isinstance(step.get("run"), str):
+                scripts.append((f"action:step{index}", step["run"]))
+    return scripts
 
 
-def _is_actions_src_checkout(step: dict[str, Any]) -> bool:
-    return _uses_of(step).startswith("actions/checkout@") and _checkout_path(step) == ".actions-src"
-
-
-def _job_checks_out_a_tag(job: dict[str, Any]) -> bool:
-    return any(_uses_of(step).startswith("actions/checkout@") and _TAG_REF_PATTERN.search(_checkout_ref(step)) for step in _job_steps(job))
-
-
-def test_signing_action_is_loaded_from_a_job_workflow_sha_checkout() -> None:
-    """Bullet 1: every ./.actions-src signing use has a job.workflow_sha checkout before it.
-
-    The action is loaded from ./.actions-src, so the checkout that populates
-    .actions-src must exist earlier in the same job, and it must pin the job's own
-    workflow commit (ref: ${{ job.workflow_sha }}) - never github.workflow_sha,
-    which inside a reusable workflow is the CALLER's commit, not this file's.
-    """
-    global_checked = 0
-    for name, workflow in _signing_workflows():
-        for job_id, job in workflow.get("jobs", {}).items():
-            steps = _job_steps(job)
-            # Every .actions-src checkout pins the job's own workflow commit.
-            for step in steps:
-                if not _is_actions_src_checkout(step):
-                    continue
-                global_checked += 1
-                assert _checkout_ref(step) == _WORKFLOW_SHA_REF, f"{name}:{job_id} .actions-src checkout must use ref: {_WORKFLOW_SHA_REF}, got {_checkout_ref(step)!r}"
-            # A ./.actions-src signing use is preceded by an .actions-src checkout.
-            for index, step in enumerate(steps):
-                if _uses_of(step) != _SIGNING_ACTION_USES:
-                    continue
-                good = [prior for prior in steps[:index] if _is_actions_src_checkout(prior) and _checkout_ref(prior) == _WORKFLOW_SHA_REF]
-                assert good, f"{name}:{job_id} uses {_SIGNING_ACTION_USES} with no preceding actions/checkout (ref: {_WORKFLOW_SHA_REF}, path: .actions-src)"
-    assert global_checked >= 5, f"expected several .actions-src checkouts across the signing workflows, found {global_checked}"
-
-
-def test_historical_ref_jobs_do_not_resolve_the_signing_action_from_the_tag_tree() -> None:
-    """Bullet 2: a job on a historical (tag) tree must not use the workspace signing action.
-
-    A tag job resolves any ./.github/actions/... action from the checked-out tag,
-    which may predate it. The FAR-3268 signing action must be ./.actions-src; the
-    only workspace-local actions a tag job may keep are the fixed set that
-    predates every release tag (_TAG_TREE_SAFE_ACTIONS).
-    """
-    safe_use_count = 0
-    for name, workflow in _signing_workflows():
-        for job_id, job in workflow.get("jobs", {}).items():
-            if not _job_checks_out_a_tag(job):
+def _marked_blocks(marker: str) -> list[tuple[str, str, str]]:
+    """Every copy of one marked block as ``(file, location, dedented text)``."""
+    opener = f"# >>> {marker}"
+    closer = f"# <<< {marker}"
+    copies: list[tuple[str, str, str]] = []
+    for path in [*_workflow_files(), _ACTION_FILE]:
+        if not path.is_file():
+            continue
+        for location, script in _run_scripts(path):
+            if opener not in script:
                 continue
-            for step in _job_steps(job):
-                uses = _uses_of(step)
-                if not uses.startswith("./.github/actions/"):
-                    continue
-                action = uses.split("/")[3]
-                assert action in _TAG_TREE_SAFE_ACTIONS, f"{name}:{job_id} resolves local action {uses} from a historical tag tree; the FAR-3268 action must be {_SIGNING_ACTION_USES}, and only {sorted(_TAG_TREE_SAFE_ACTIONS)} may stay on the tag tree"
-                safe_use_count += 1
-    # Non-vacuous: the deploy tag jobs use the two safe actions, so a broken
-    # tag-detection (that found no tag job) would make this zero.
-    assert safe_use_count >= 2, f"expected tag jobs using the safe workspace actions, found {safe_use_count}"
+            body = script[script.index(opener) :]
+            assert closer in body, f"{path.name} {location}: the {marker!r} block has no closing marker"
+            body = body[: body.index(closer) + len(closer)]
+            copies.append((path.relative_to(REPO_ROOT).as_posix(), location, textwrap.dedent(body)))
+    return copies
 
 
-def test_verify_mode_derives_the_verifier_from_the_actions_own_tree() -> None:
-    """Bullet 3: mode: verify must never resolve the verifier from github.workspace.
+def test_every_inlined_signing_block_is_byte_identical_wherever_it_is_copied() -> None:
+    """The single anti-drift pin: one text per marker, in every copy.
 
-    A caller on a historical tag has that tag's tree in ${{ github.workspace }};
-    resolving the verifier there runs an old (or absent) scripts/ directory. The
-    one shared action must derive the repository root from $GITHUB_ACTION_PATH via
-    git (depth-independent), and at least one workflow must actually call it in
-    verify mode, so this proof is not vacuous.
+    A duplicated shell block is only safe while the copies cannot diverge, so a
+    whitespace change, a reordered command or a dropped guard in ANY one copy
+    must fail here rather than reach a release.
     """
-    action = yaml.safe_load(_ACTION_FILE.read_text(encoding="utf-8"))
-    verify_steps = [step for step in action["runs"]["steps"] if str(step.get("if", "")).strip() == "inputs.mode == 'verify'"]
-    assert len(verify_steps) == 1, f"expected exactly one mode: verify step, found {len(verify_steps)}"
-    script = verify_steps[0]["run"]
-    # Judge the COMMAND lines, not the prose: the comment above the command names
-    # ${{ github.workspace }} precisely to explain why it is NOT used.
-    command = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
-    assert "github.workspace" not in command
-    assert "GITHUB_ACTION_PATH" in command
-    assert "rev-parse --show-toplevel" in command
+    for marker in _BLOCK_MARKERS:
+        copies = _marked_blocks(marker)
+        assert copies, f"no copy of the {marker!r} block exists; the workflows lost it"
+        texts = {text for _file, _where, text in copies}
+        assert len(texts) == 1, f"the {marker!r} block drifted between {len(copies)} copies: " + ", ".join(f"{file} ({where})" for file, where, _text in copies)
 
-    verify_call_sites = 0
-    for _name, workflow in _signing_workflows():
-        for job in workflow.get("jobs", {}).values():
-            for step in _job_steps(job):
-                if _uses_of(step) in (_SIGNING_ACTION_USES, _WORKSPACE_ACTION_USES) and str((step.get("with") or {}).get("mode")) == "verify":
-                    verify_call_sites += 1
-    assert verify_call_sites >= 1, "no mode: verify call site found across the signing workflows"
+
+def test_the_install_block_is_inlined_in_every_job_that_needs_minisign() -> None:
+    """Non-vacuous placement: exactly the historical-checkout jobs, plus the action.
+
+    The three release-unified publishing jobs, the staple retry, the manual bundle
+    recovery and deploy's pre-deploy unit gate all check out something other than
+    the running commit, so all four files must carry the block. A new site that
+    forgets it, or a removed one, fails here.
+    """
+    expected = {
+        (".github/workflows/release-unified.yml", "final-release-manifest"),
+        (".github/workflows/release-unified.yml", "publish-release"),
+        (".github/workflows/release-unified.yml", "promote-compose"),
+        (".github/workflows/macos-staple-retry.yml", "publish-stapled"),
+        (".github/workflows/bundle-release.yml", "publish-release"),
+        (".github/workflows/deploy.yml", "backend-unit"),
+        (".github/actions/sign-release-checksums/action.yml", "action"),
+    }
+    found = {(file, where.split(":")[0]) for file, where, _text in _marked_blocks(_BLOCK_MARKERS[0])}
+    assert found == expected, f"the minisign install block is not in the right jobs: missing={sorted(expected - found)}, unexpected={sorted(found - expected)}"
+
+
+def test_the_install_block_pins_one_minisign_version_and_digest() -> None:
+    """Both pins, exactly once per copy, with the hash actually verified."""
+    for file, where, text in _marked_blocks(_BLOCK_MARKERS[0]):
+        location = f"{file} ({where})"
+        assert text.count("MINISIGN_VERSION=") == 1, f"{location}: MINISIGN_VERSION must be set exactly once"
+        assert f"MINISIGN_VERSION={_PINNED_MINISIGN_VERSION}\n" in text, f"{location}: the minisign version must be pinned to {_PINNED_MINISIGN_VERSION}"
+        assert text.count("MINISIGN_SHA256=") == 1, f"{location}: MINISIGN_SHA256 must be set exactly once"
+        assert f"MINISIGN_SHA256={_PINNED_MINISIGN_SHA256}\n" in text, f"{location}: the minisign digest must be pinned to the verified release archive"
+        # The digest is only a pin if it is checked against the downloaded bytes,
+        # and the archive is only usable if it is the right OS and architecture.
+        assert "sha256sum --check --strict -" in text, f"{location}: the pinned digest must be verified with sha256sum --check --strict"
+        assert 'if [ "$(uname -s)" != "Linux" ]' in text, f"{location}: the install must fail loudly off Linux"
+        assert 'case "$(uname -m)" in' in text, f"{location}: the install must select the architecture binary"
+
+
+def test_the_sign_block_fails_closed_and_proves_the_signature_it_makes() -> None:
+    """An empty secret is an error, the key file is private and short-lived, and
+    the new signature is checked against the COMMITTED key before it can ship."""
+    for file, where, text in _marked_blocks(_BLOCK_MARKERS[1]):
+        location = f"{file} ({where})"
+        # Fail closed: never publish an unsigned checksum list.
+        assert 'if [ -z "${MINISIGN_SECRET_KEY:-}" ]' in text, f"{location}: the sign step must fail closed on an empty secret"
+        assert "refusing to publish an unsigned SHA256SUMS" in text
+        # The secret is written to a private temp file and removed on exit.
+        assert 'keyfile="$(mktemp)"' in text, f"{location}: the secret must be written to a mktemp file"
+        assert "chmod 600" in text, f"{location}: the secret file must be mode 600"
+        assert "trap 'rm -f \"$keyfile\"' EXIT" in text, f"{location}: the secret file must be removed on exit, failure included"
+        # Sign, then verify the signature that was just made.
+        sign = text.index("minisign -S ")
+        verify = text.index("minisign -V ")
+        assert sign < verify, f"{location}: the sign step must verify the signature it just made"
+        # ...under the key committed in the repo, not the secret's own key.
+        assert 'public_key="${GITHUB_WORKSPACE}/release/minisign.pub"' in text, f"{location}: verify against the committed public key"
+        # A ref with no committed key is skipped LOUDLY, never silently passed.
+        assert "::warning::" in text, f"{location}: the skipped-unsigned case must be a loud warning"
+
+
+def test_the_published_bytes_block_proves_the_signature_before_it_trusts_the_checksums() -> None:
+    """Trust order: ``minisign -V`` FIRST, only then ``sha256sum --check``.
+
+    The checksum list is attacker-writable until the detached signature proves it,
+    so checking the files against an unproven list consumes exactly the bytes an
+    attacker would rewrite. This is the order the shipped auditor script uses, so
+    a CI verdict and an offline auditor's verdict cannot disagree.
+    """
+    for file, where, text in _marked_blocks(_BLOCK_MARKERS[2]):
+        location = f"{file} ({where})"
+        verify = text.index("minisign -V ")
+        checksums = text.index("sha256sum --check")
+        assert verify < checksums, f"{location}: the signature over SHA256SUMS must be verified BEFORE sha256sum trusts the list"
+        # The published key must also match the committed one when the checkout
+        # carries it, or a swapped key would verify under itself.
+        assert 'cmp -s "${GITHUB_WORKSPACE}/release/minisign.pub" minisign.pub' in text, f"{location}: the published key must be compared with the committed key"
+        # An unsigned (pre-FAR-3268) release is skipped LOUDLY, never passed.
+        assert "::warning::" in text, f"{location}: the unsigned-release case must be a loud warning"
+        assert "exit 0" in text, f"{location}: the unsigned-release case must exit cleanly, with the warning above"
+
+
+def test_every_attestation_use_is_pinned_to_one_commit_sha() -> None:
+    """The attestation steps stay inline (their subject-path differs per site), so
+    the ACTION VERSION is pinned here instead: one full commit SHA repo-wide."""
+    refs: dict[str, set[str]] = {}
+    for path in [*_workflow_files(), _ACTION_FILE]:
+        if not path.is_file():
+            continue
+        for ref in re.findall(rf"{re.escape(_ATTEST_ACTION)}@(\S+)", path.read_text(encoding="utf-8")):
+            refs.setdefault(ref, set()).add(path.name)
+    assert refs, f"no {_ATTEST_ACTION} use was found; this pin would be vacuous"
+    assert len(refs) == 1, f"{_ATTEST_ACTION} is pinned to more than one ref: " + json.dumps({ref: sorted(files) for ref, files in refs.items()}, sort_keys=True)
+    (ref,) = refs
+    assert re.fullmatch(r"[0-9a-f]{40}", ref), f"{_ATTEST_ACTION} must be pinned to a full commit SHA, not {ref!r}"
+
+
+def test_only_current_commit_jobs_use_the_local_signing_action() -> None:
+    """A historical-ref job must not resolve the signing action from its own tree.
+
+    The action is a LOCAL action, so it resolves from the checked-out tree - which
+    for a resumed RC, a re-promoted GA, a repaired tag or a manual RC deploy may
+    predate it, or lack it entirely. Only ci.yml and merge-validate.yml (whose
+    checkout IS the commit under test) may use it; every other job inlines the
+    marked blocks, and no workflow may resurrect the `.actions-src` checkout the
+    inlining replaced.
+    """
+    local_uses: list[tuple[str, str, str]] = []
+    for path in _workflow_files():
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for job_id, job in (document.get("jobs") or {}).items():
+            for step in _job_steps(job or {}):
+                target = _uses_of(step)
+                if target.startswith("./"):
+                    local_uses.append((path.name, job_id, target))
+
+    signing_callers = {name for name, _job, target in local_uses if target == f"./.github/actions/{_SIGNING_ACTION}"}
+    assert signing_callers == _CURRENT_COMMIT_ACTION_CALLERS, f"the local signing action must be used only by {sorted(_CURRENT_COMMIT_ACTION_CALLERS)}, found {sorted(signing_callers)}"
+
+    for path in [*_workflow_files(), _ACTION_FILE, REPO_ROOT / ".gitignore", REPO_ROOT / ".dockerignore"]:
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        assert ".actions-src" not in text, f"{path.name} still references the .actions-src checkout, which no longer exists"
+        assert "${{ job.workflow_sha }}" not in text, f"{path.name} still checks out its own workflow commit; the inlined blocks replaced that"
