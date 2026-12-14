@@ -20,6 +20,7 @@ from this module (the test suite's stated patch contract).
 from __future__ import annotations
 
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy.exc import ProgrammingError
 
@@ -49,6 +50,31 @@ from farna.api.mcp_tools._patch_surface import (
 )
 from farna.core.mcp.scope_validator import MCPAuthorizationError
 from farna.db.models.agent import Agent
+
+
+async def _parameter_schema_binding_error(
+    session: Any,
+    parsed_parameter_schema_id: UUID | None,
+    org_id: Any,
+    parameter_schema_id: str | None,
+) -> dict[str, Any] | None:
+    """Reject binding a parameter schema that is not usable in this org (FAR-3313).
+
+    A non-null parameter schema must exist in this org (and not be soft-deleted)
+    before it can be bound to an agent; returning a clear ``validation_failed``
+    here is preferable to surfacing a raw FK/tenant-trigger violation from the
+    insert. Returns ``None`` when the binding is acceptable, including when no
+    schema is being bound.
+    """
+    if parsed_parameter_schema_id is None:
+        return None
+
+    from farna.db.crud.parameter_schema import get_schema
+
+    parameter_schema = await get_schema(session, parsed_parameter_schema_id)
+    if parameter_schema is None or parameter_schema.organisation_id != org_id or parameter_schema.deleted_at is not None:
+        return {"error": "validation_failed", "detail": f"Referenced parameter schema not found: {parameter_schema_id}"}
+    return None
 
 
 @mcp.tool(description="Create a new agent. Returns the created agent details.")
@@ -115,16 +141,19 @@ async def create_agent(
             return template_err
 
         from farna.db.crud.agent import create_agent as db_create_agent
-        from farna.db.crud.parameter_schema import get_schema
 
         async with _session(org_id) as s:
             # FAR-3313: a non-null parameter schema must exist in this org (and
             # not be soft-deleted) before it can be bound; refuse clearly rather
             # than surfacing a raw FK/tenant-trigger violation.
-            if parsed_parameter_schema_id is not None:
-                parameter_schema = await get_schema(s, parsed_parameter_schema_id)
-                if parameter_schema is None or parameter_schema.organisation_id != org_id or parameter_schema.deleted_at is not None:
-                    return {"error": "validation_failed", "detail": f"Referenced parameter schema not found: {parameter_schema_id}"}
+            parameter_schema_error = await _parameter_schema_binding_error(
+                s,
+                parsed_parameter_schema_id,
+                org_id,
+                parameter_schema_id,
+            )
+            if parameter_schema_error is not None:
+                return parameter_schema_error
             agent = await db_create_agent(
                 s,
                 org_id=org_id,
