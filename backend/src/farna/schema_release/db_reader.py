@@ -1,11 +1,13 @@
 """Read-only database access for the upgrade preflight.
 
 The preflight never migrates and never writes. It reads the database's recorded
-schema revision from ``alembic_version`` and, where present, a stored running
-release from ``system_config``. Every statement this module issues is a
-``SELECT``; the engine additionally opens a PostgreSQL session read-only where
-the driver supports it, so a write would be refused by the server even if a
-future edit tried one.
+schema revision from ``alembic_version`` and the database's release identity: the
+dedicated single-row ``schema_release`` record the migration owner stamps
+falling back to an update-check ``running_version`` echo where the
+carrier is not present yet. Every statement this module issues is a ``SELECT``;
+the engine additionally opens a PostgreSQL session read-only where the driver
+supports it, so a write would be refused by the server even if a future edit
+tried one.
 
 The command never requires the application to be running: it opens its own
 connection from a database URL (``--db-url``, else ``DATABASE_ADMIN_URL``, else
@@ -24,19 +26,33 @@ from sqlalchemy.exc import SQLAlchemyError
 from farna.db.alignment import database_url_from_env
 
 __all__ = [
+    "SOURCE_ECHO",
+    "SOURCE_IDENTITY",
+    "SOURCE_UNRECORDED",
     "SchemaReadError",
     "database_url_from_env",
     "open_read_only_engine",
     "read_alembic_revisions",
+    "read_release_identity",
     "read_stored_release",
 ]
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Connection, Engine
 
+#: The dedicated single-row release-identity record, stamped by the
+#: migration owner. Absent on a database that has not yet applied migration 0379.
+_IDENTITY_ROW_ID = 1
+
 #: Keys under which the optional update-check surface may record a running
 #: version. Absent on a release without that surface; read defensively.
 _STORED_VERSION_KEYS = ("update_check.last_result", "update_check.config")
+
+#: Where a read release came from. The identity record is authoritative; the
+#: update-check echo is a best-effort fallback.
+SOURCE_IDENTITY = "schema_release"
+SOURCE_ECHO = "system_config"
+SOURCE_UNRECORDED = "unrecorded"
 
 #: Best-effort read-only session setting for PostgreSQL (psycopg connect arg).
 _PG_READ_ONLY_OPTIONS = "-c default_transaction_read_only=on"
@@ -98,14 +114,34 @@ def read_alembic_revisions(connection: Connection) -> frozenset[str] | None:
     return frozenset(str(row[0]) for row in rows)
 
 
-def read_stored_release(connection: Connection) -> str | None:
-    """A stored *running* release from ``system_config``, if this release records one.
+def _read_identity_release(connection: Connection) -> str | None:
+    """The stamped release from ``schema_release``, or ``None`` when absent/unreadable."""
+    from sqlalchemy import text
+
+    try:
+        row = connection.execute(
+            text("SELECT release FROM schema_release WHERE id = :id"),
+            {"id": _IDENTITY_ROW_ID},
+        ).fetchone()
+    except SQLAlchemyError:
+        # The carrier table is introduced by migration 0379; absent on an older
+        # database is a legitimate "identity not recorded yet", not a fault.
+        return None
+    if row is None:
+        return None
+    value = row[0]
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _read_update_check_echo(connection: Connection) -> str | None:
+    """A stored *running* release from the update-check surface, if it recorded one.
 
     Best-effort and read-only: any fault (no table, no row, unreadable JSON)
-    returns ``None`` rather than failing the preflight. Only a
-    ``running_version`` is accepted - a ``latest_version`` is the newest release
-    available, not the release that produced the schema, so using it here would
-    misreport the database's release.
+    returns ``None``. Only a ``running_version`` is accepted - a
+    ``latest_version`` is the newest release available, not the release that
+    produced the schema, so using it here would misreport the database's release.
     """
     from sqlalchemy import text
 
@@ -123,6 +159,33 @@ def read_stored_release(connection: Connection) -> str | None:
         if release is not None:
             return release
     return None
+
+
+def read_release_identity(connection: Connection) -> tuple[str | None, str]:
+    """The database's release identity and where it came from.
+
+    Reads the dedicated stamped record first (authoritative), then the
+    update-check echo as a best-effort fallback for a database that predates the
+    carrier. Returns ``(release, source)`` with source one of
+    :data:`SOURCE_IDENTITY`, :data:`SOURCE_ECHO` or :data:`SOURCE_UNRECORDED`.
+    """
+    identity = _read_identity_release(connection)
+    if identity is not None:
+        return identity, SOURCE_IDENTITY
+    echo = _read_update_check_echo(connection)
+    if echo is not None:
+        return echo, SOURCE_ECHO
+    return None, SOURCE_UNRECORDED
+
+
+def read_stored_release(connection: Connection) -> str | None:
+    """The database's recorded release, or ``None``.
+
+    Convenience wrapper over :func:`read_release_identity` for callers that only
+    need the release string. Identity first, update-check echo as a fallback.
+    """
+    release, _source = read_release_identity(connection)
+    return release
 
 
 def _running_release_from_value(value: object) -> str | None:

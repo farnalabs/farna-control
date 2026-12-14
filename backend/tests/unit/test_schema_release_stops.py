@@ -66,10 +66,22 @@ def generated_stops() -> tuple[ReleaseStop, ...]:
     return GENERATOR.build_stops()
 
 
+@pytest.fixture(scope="module")
+def generated_revision_releases() -> tuple[tuple[str, str], ...]:
+    if not _release_tags_available():
+        pytest.skip("bundle-vX.Y.Z tags are not available; run `git fetch --tags` to run the freshness test")
+    return GENERATOR.build_revision_releases()
+
+
 def test_committed_record_matches_generator(generated_versions: tuple[str, ...], generated_stops: tuple[ReleaseStop, ...]) -> None:
     """The committed record must equal a fresh run of the generator over real tags."""
     assert generated_versions == record.RELEASE_VERSIONS
     assert generated_stops == record.RELEASE_STOPS
+
+
+def test_committed_revision_map_matches_generator(generated_revision_releases: tuple[tuple[str, str], ...]) -> None:
+    """The total revision→release map is regenerated, never hand-edited (FAR-3204)."""
+    assert generated_revision_releases == record.REVISION_RELEASES
 
 
 def test_record_covers_every_genuine_gate_rejection(generated_versions: tuple[str, ...]) -> None:
@@ -230,3 +242,16 @@ def test_module_entry_point_runs(monkeypatch: pytest.MonkeyPatch, capsys: pytest
         runpy.run_module("farna.schema_release.report", run_name="__main__")
     assert raised.value.code == 0
     assert "supported:" in capsys.readouterr().out
+
+
+def test_migration_files_at_a_ref_lists_the_versions_directory() -> None:
+    """The total-map seed reads the on-chain files, not only the added ones."""
+    files = GENERATOR.migration_files_at("HEAD")
+    names = {Path(path).stem for path in files}
+    assert "0376_run_events" in names
+    assert all(path.startswith(GENERATOR.GATE.MIGRATIONS_DIR + "/") for path in files)
+
+
+def test_migration_files_at_an_unknown_ref_fails_loudly() -> None:
+    with pytest.raises(SystemExit):
+        GENERATOR.migration_files_at("no-such-ref-for-the-map")
