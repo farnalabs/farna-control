@@ -61,8 +61,8 @@ from farna.core.feature_flags import (
     FlagResolution,
     PlanContext,
     feature_overrides_from_settings,
+    resolve_flag_for_plan,
     resolve_flag_layers,
-    resolve_flag_state,
     system_override_for,
 )
 from farna.db.models.organisation import SYSTEM_ORG_ID, Organisation
@@ -1190,12 +1190,13 @@ async def _org_feature_resolution(
 
     The single decision body of :func:`require_org_feature` and its
     any-credential variant. The composition is the SHARED reader
-    :func:`farna.core.feature_flags.resolve_flag_state` — the same call the
-    system-admin list, the MCP gate and the plan payload make — so there is one
-    composition, not a second copy of the layer order here: the instance layer
-    is a gate (a system kill switch turns the flag off for everyone) and the org
-    ``feature_overrides`` position decides within it, with
-    ``HARD_DISABLED_FLAGS`` / ``NON_ORG_OVERRIDABLE_FLAGS`` applied identically.
+    :func:`farna.core.feature_flags.resolve_flag_for_plan` — which always reads
+    the instance layer from the plan context — so there is one composition, not
+    a second copy of the layer order here: the instance layer is a gate (a
+    system kill switch, or the catalog instance kill, turns the flag off for
+    everyone) and the org ``feature_overrides`` position decides within it,
+    with ``HARD_DISABLED_FLAGS`` / ``NON_ORG_OVERRIDABLE_FLAGS`` applied
+    identically.
 
     Returns the :class:`FlagResolution` so the provenance is observable; the
     caller denies unless ``active`` is true. A failed override read returns
@@ -1218,7 +1219,7 @@ async def _org_feature_resolution(
             )
             return None
         org_override = feature_overrides_from_settings(getattr(org, "settings_json", None)).get(feature_name)
-    return resolve_flag_state(feature_name, ctx.feature_enabled(feature_name), org_override)
+    return resolve_flag_for_plan(ctx, feature_name, org_override)
 
 
 async def _enforce_org_feature(
