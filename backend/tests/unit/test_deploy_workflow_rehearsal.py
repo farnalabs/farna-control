@@ -1445,6 +1445,10 @@ def test_bundle_release_scans_postgres_elf_paths_and_keeps_glibc_gate() -> None:
 _RUNPATH_PROBE = r"/\((RPATH|RUNPATH)\)/s/.*\[([^]]*)\].*/\1/p"
 
 
+#: Runs the probe through a real POSIX shell; on this project's Windows hosts
+#: `bash` resolves to the WSL stub, so the single platform gate in conftest.py
+#: owns the Windows skip instead of the ad-hoc `shutil.which` guard below.
+@pytest.mark.posix_only
 def test_bundle_release_runpath_probe_is_live_and_extracts_runtime_paths() -> None:
     workflow = yaml.safe_load(BUNDLE_WORKFLOW.read_text(encoding="utf-8"))
     steps = workflow["jobs"]["bundle"]["steps"]
@@ -4518,8 +4522,6 @@ def _run_rc_output_step(tmp_path: Path, *, cut: str, recut: str) -> tuple[dict[s
         "RECUT_RC_TAG": recut,
     }
     result = _run_bash(script, cwd=tmp_path, env=env)
-    if os.name == "nt" and result.returncode != 0 and "No such file or directory" in result.stderr:
-        pytest.skip("POSIX shell unavailable on Windows host")
     assert result.returncode == 0, result.stderr
 
     values: dict[str, str] = {}
@@ -4529,6 +4531,8 @@ def _run_rc_output_step(tmp_path: Path, *, cut: str, recut: str) -> tuple[dict[s
     return values, result.stdout
 
 
+#: Executes the workflow step's real `run:` block through a POSIX shell.
+@pytest.mark.posix_only
 @pytest.mark.parametrize(
     ("cut", "recut", "expected"),
     [
@@ -6471,6 +6475,14 @@ def _write_bundle_release_fixtures(tmp_path: Path, version: str = "0.4.7") -> tu
     )
     (fixtures / "RELEASE_MANIFEST.json").write_bytes(manifest_payload)
     (fixtures / "RELEASE_MANIFEST.json.sig").write_text(json.dumps(signature), encoding="utf-8")
+    # FAR-3268: the recovery now derives a release's expected signedness from this
+    # checkout's committed release/minisign.pub (the release inventory is only a
+    # cross-check), so an existing-release fixture must be a SIGNED release - the
+    # real ones in this repository's line are. The checksum signature's contents
+    # are only needed to exist; the auditor that would verify them is faked by the
+    # recording ``run`` below.
+    (fixtures / "minisign.pub").write_bytes((REPO_ROOT / "release" / "minisign.pub").read_bytes())
+    (fixtures / "SHA256SUMS.minisig").write_text("untrusted comment: signature\nTEST-SIGNATURE\n", encoding="utf-8")
     return fixtures, tarball_name
 
 
@@ -6512,16 +6524,27 @@ def _recording_run(calls: list[list[str]], *, release_exists: bool, fixtures: Pa
             if release_exists:
                 return subprocess.CompletedProcess(command, 0, "", "")
             return subprocess.CompletedProcess(command, 1, "", "gh: Not Found (HTTP 404)")
+        if command[:3] == ["gh", "release", "view"]:
+            # The release INVENTORY, which the recovery only CROSS-CHECKS: the
+            # expected signedness comes from this checkout's committed key, and the
+            # fixtures above carry the signature and key so it agrees.
+            names = sorted(item.name for item in fixtures.iterdir())
+            return subprocess.CompletedProcess(command, 0, json.dumps({"assets": [{"name": name} for name in names]}), "")
         if command[:3] == ["gh", "release", "download"]:
             dest = Path(command[command.index("--dir") + 1])
-            for item in fixtures.iterdir():
-                shutil.copy(item, dest / item.name)
+            name = command[command.index("--pattern") + 1]
+            source = fixtures / name
+            if not source.is_file():
+                return subprocess.CompletedProcess(command, 1, "", f"no such asset {name}")
+            shutil.copy(source, dest / name)
             return subprocess.CompletedProcess(command, 0, "", "")
         return subprocess.CompletedProcess(command, 0, "", "")
 
     return run
 
 
+#: Runs the CLI with executable-bit shell stubs on PATH (POSIX-only semantics).
+@pytest.mark.posix_only
 def test_bundle_recovery_resolves_the_promoted_rc_and_ga_refs(tmp_path: Path) -> None:
     bin_dir, calls = _stub_toolchain(tmp_path)
     env = _env_with_stubs(bin_dir, calls)
