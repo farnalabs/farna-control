@@ -17,6 +17,14 @@ totality, at every production render entry point:
 The REST connector builds its own ``SandboxedEnvironment``; it is proved in
 ``tests/unit/connectors/test_rest_template_rendering_invariants.py``.
 
+FAR-3275 made every render failure at these entry points uniformly typed: each
+below asserts ``TemplateRenderError`` (a ``ValueError``) and inspects its
+``cause`` for the specific error the environment raised, so the assertions still
+pin the same underlying behaviour. The helper in this module renders the
+environment DIRECTLY (no typed wrapper), which is deliberate: it pins the
+environment's own semantics rather than the entry-point guard, and the guard
+itself is pinned in ``test_template_render_bounds.py``.
+
 Observed byte-fidelity limits of the render step (pinned below, reported on the
 ticket): newline sequences in template source are canonicalised to ``\\n``
 (CRLF and lone CR included, inside raw blocks as well), and a template's own
@@ -39,6 +47,7 @@ from langchain_core.messages import AIMessage
 from farna.core.bundled_runner import runner_dispatch as rd
 from farna.core.pipeline_engine import node_runner as nr
 from farna.core.pipeline_engine.sandbox_mode import sandbox_jinja_environment
+from farna.util.sandbox_render import TemplateRenderError
 
 # ---------------------------------------------------------------------------
 # Helpers and grammar strategies
@@ -161,8 +170,9 @@ def test_agent_prompt_render_is_sandboxed() -> None:
     def render() -> None:
         nr._render_agent_prompt(state={}, run_context={}, raw_input={}, prompt_template=_UNSAFE_TEMPLATE, node_def={})
 
-    with pytest.raises(jinja2.exceptions.SecurityError):
+    with pytest.raises(TemplateRenderError) as raised:
         render()
+    assert isinstance(raised.value.cause, jinja2.exceptions.SecurityError)
 
 
 def test_sandbox_agent_prompt_and_command_render_is_sandboxed() -> None:
@@ -181,8 +191,9 @@ def test_sandbox_agent_prompt_and_command_render_is_sandboxed() -> None:
             node_id="n1",
         )
 
-    with pytest.raises(jinja2.exceptions.SecurityError):
+    with pytest.raises(TemplateRenderError) as raised:
         render()
+    assert isinstance(raised.value.cause, jinja2.exceptions.SecurityError)
 
 
 def test_bundled_runner_render_is_sandboxed() -> None:
@@ -200,8 +211,9 @@ def test_bundled_runner_render_is_sandboxed() -> None:
             node_id="n1",
         )
 
-    with pytest.raises(jinja2.exceptions.SecurityError):
+    with pytest.raises(TemplateRenderError) as raised:
         render()
+    assert isinstance(raised.value.cause, jinja2.exceptions.SecurityError)
 
 
 # ---------------------------------------------------------------------------
@@ -505,8 +517,9 @@ def test_agent_prompt_nested_undefined_raises_at_the_entry_point() -> None:
             node_def={},
         )
 
-    with pytest.raises(jinja2.UndefinedError):
+    with pytest.raises(TemplateRenderError) as raised:
         render()
+    assert isinstance(raised.value.cause, jinja2.UndefinedError)
 
 
 def test_sandbox_agent_nested_undefined_is_skipped_not_rendered_empty() -> None:

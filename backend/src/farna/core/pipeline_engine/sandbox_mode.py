@@ -20,8 +20,13 @@ import posixpath
 import re as _re
 from typing import Any
 
-import jinja2
 from jinja2.sandbox import SandboxedEnvironment as SandboxedEnvironment  # noqa: PLC0414 - explicit re-export
+
+from farna.util.sandbox_render import (
+    TemplateRenderError,
+    compile_template,
+    sandbox_environment,
+)
 
 _SANDBOX_MODES = frozenset({"llm", "script"})
 _SANDBOX_DEFAULT_MODE = "llm"
@@ -367,8 +372,13 @@ def sandbox_jinja_environment() -> SandboxedEnvironment:
     LENIENT (the sandbox default ``Undefined``) — exactly the run-time
     handling — so save-time validation checks only that a template can be
     parsed, never that its variables resolve.
+
+    The construction delegates to :func:`farna.util.sandbox_render.sandbox_environment`
+    so this helper and the REST connector's own environment are built in exactly
+    one place, and every render through them is typed and bounded by the same
+    guard.
     """
-    return SandboxedEnvironment()
+    return sandbox_environment()
 
 
 def validate_sandbox_agent_command_jinja(node_def: dict[str, Any]) -> str | None:
@@ -377,9 +387,13 @@ def validate_sandbox_agent_command_jinja(node_def: dict[str, Any]) -> str | None
     FAR-226: catch a broken ``agent_commands`` template at save time instead of
     letting it surface as an opaque instant-fail for every run of the pipeline.
 
-    Returns an error message when any command has invalid Jinja syntax
-    (``TemplateSyntaxError``), otherwise ``None``. Only llm mode is checked —
-    script mode runs ``script_command`` VERBATIM with no Jinja render.
+    Returns an error message when any command cannot be compiled, otherwise
+    ``None``. Every compile failure is one typed ``TemplateRenderError`` (invalid
+    syntax, and also the pathological templates whose generated Python is
+    rejected: ``RecursionError``, ``SyntaxError``, ``IndentationError``), so a
+    hostile template is a save-time config error rather than an unhandled
+    exception. Only llm mode is checked — script mode runs ``script_command``
+    VERBATIM with no Jinja render.
 
     Renders through :func:`sandbox_jinja_environment` — the SAME
     ``SandboxedEnvironment`` helper the node runner's E2B sandbox dispatch
@@ -399,8 +413,8 @@ def validate_sandbox_agent_command_jinja(node_def: dict[str, Any]) -> str | None
     command = node_def.get("commands_concatenation_string", " && ").join(str(c) for c in agent_commands)
     env = sandbox_jinja_environment()
     try:
-        env.from_string(str(command))
-    except jinja2.TemplateSyntaxError as exc:
+        compile_template(env, str(command), label="agent_commands template")
+    except TemplateRenderError as exc:
         return f"sandbox_agent node '{node_id}' agent_commands is not valid Jinja2: {exc}"
     return None
 
