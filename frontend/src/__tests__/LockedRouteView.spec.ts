@@ -238,6 +238,131 @@ describe('LockedRouteView', () => {
     expect(wrapper.get('[data-testid="locked-route-header"]').text()).toContain('Identity capability')
   })
 
+  // ---------------------------------------------------------------------
+  // FAR-3298: a route gated on a behaviour flag lands here with the reason it
+  // is off, instead of bouncing silently to the Dashboard. The body is the
+  // FeatureGate on the flag, so it resolves LIVE and a retry can flip the page
+  // to "available".
+  // ---------------------------------------------------------------------
+
+  it('explains a disabled flag without over-attributing the disable to the instance', () => {
+    seedPlan('community')
+    usePlanStore().$patch({ features: { observability: false } })
+    const wrapper = mountLocked({
+      from: '/settings/observability',
+      capability: 'Observability',
+      flag: 'observability',
+      reason: 'feature_instance',
+    })
+
+    // `feature_instance` covers the instance kill switch, a default-OFF flag
+    // and an org disable for a caller who never loaded overrides, so the copy
+    // names the capability but not a specific administrator (FAR-3298 review).
+    expect(wrapper.get('[data-testid="locked-route-header"]').text()).toContain(
+      'Observability is disabled',
+    )
+    const lock = wrapper.get('[data-testid^="feature-gate-lock-"]')
+    expect(lock.text()).toContain('Ask an administrator')
+    expect(lock.text()).not.toContain('Only a system administrator')
+    // No upgrade CTA: a purchase cannot re-enable a behaviour flag.
+    expect(lock.find('a').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="locked-route-dashboard"]').attributes('href')).toBe('/')
+  })
+
+  it('names the organisation when its own override disabled the flag', () => {
+    seedPlan('community')
+    usePlanStore().$patch({
+      features: { observability: true },
+      orgOverrides: { observability: false },
+    })
+    const wrapper = mountLocked({
+      from: '/settings/observability',
+      capability: 'Observability',
+      flag: 'observability',
+      reason: 'feature_organisation',
+    })
+
+    expect(wrapper.get('[data-testid="locked-route-header"]').text()).toContain(
+      'Observability is disabled for your organization',
+    )
+    const lock = wrapper.get('[data-testid^="feature-gate-lock-"]')
+    expect(lock.text()).toContain('turned off for your organization')
+    expect(lock.text()).not.toContain('Only a system administrator')
+  })
+
+  it('offers a retry, never a redirect, when the plan never resolved', async () => {
+    const store = seedPlan('community')
+    store.$patch({ features: {}, flagsSource: 'unavailable' })
+    const fetchPlan = vi.spyOn(store, 'fetchPlan').mockResolvedValue(undefined)
+
+    const wrapper = mountLocked({
+      from: '/admin/notification-delivery',
+      capability: 'Webhook Deliveries',
+      flag: 'webhook_notification_log',
+      reason: 'feature_unknown',
+    })
+
+    expect(wrapper.get('[data-testid="locked-route-header"]').text()).toContain(
+      'is not available right now',
+    )
+    // The unknown state must not claim the feature is off — nothing is known.
+    expect(wrapper.text()).not.toContain('turned off')
+    expect(wrapper.text()).not.toContain('Team Feature')
+
+    // The affordance is a re-read of the plan, not a navigation elsewhere.
+    await wrapper.get('[data-testid^="feature-gate-retry-"]').trigger('click')
+    expect(fetchPlan).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="locked-route-open"]').exists()).toBe(false)
+  })
+
+  it('turns the page into "available" once a retry resolves the flag', async () => {
+    const store = seedPlan('community')
+    store.$patch({ features: {}, flagsSource: 'unavailable' })
+    vi.spyOn(store, 'fetchPlan').mockResolvedValue(undefined)
+
+    const wrapper = mountLocked({
+      from: '/admin/notification-delivery',
+      capability: 'Webhook Deliveries',
+      flag: 'webhook_notification_log',
+      reason: 'feature_unknown',
+    })
+
+    // A successful re-read is what the store now holds; the gate follows it.
+    store.$patch({ features: { webhook_notification_log: true }, flagsSource: 'server' })
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.find('[data-testid="locked-route-available"]').exists()).toBe(true)
+    // A flag resolving after a retry did not change the licence, so the card
+    // must not claim an upgrade happened.
+    expect(wrapper.get('[data-testid="locked-route-available"]').text()).toContain(
+      'Webhook Deliveries is available now',
+    )
+    // The header must follow the live state too: a title that still claimed
+    // "not available right now" above an "available now" card is exactly the
+    // self-contradiction the FAR-3298 review flagged.
+    const header = wrapper.get('[data-testid="locked-route-header"]').text()
+    expect(header).toContain('Webhook Deliveries is available')
+    expect(header).not.toContain('not available right now')
+    expect(wrapper.get('[data-testid="locked-route-open"]').attributes('href')).toBe(
+      '/admin/notification-delivery',
+    )
+  })
+
+  it('falls back to the closed card when a feature lock carries no flag name', () => {
+    seedPlan('community')
+    const wrapper = mountLocked({
+      from: '/admin/notification-delivery',
+      capability: 'Webhook Deliveries',
+      reason: 'feature_unknown',
+    })
+
+    // No flag to resolve means no gate: say what the subtitle says rather than
+    // rendering an empty lock or a role refusal.
+    expect(wrapper.find('[data-testid^="feature-gate-"]').exists()).toBe(false)
+    const closed = wrapper.get('[data-testid="locked-route-closed"]')
+    expect(closed.text()).toContain("availability is unknown")
+  })
+
   it('uses the unknown-entitlement wording when the guard supplied no entitlement', () => {
     // The router always carries an entitlement for a commercial lock, but a view
     // that links here directly (or a manifest entry with no entitlement) may

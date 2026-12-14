@@ -441,7 +441,7 @@ async def list_feature_flags() -> dict[str, Any]:
         # tokens always fail it.
         _check_agent_tool_scope("list_feature_flags")
 
-        from farna.core.feature_flags import FeatureFlagRegistry, resolve_effective_license
+        from farna.core.feature_flags import FeatureFlagRegistry, resolve_effective_license, resolve_flag_state
         from farna.core.license import get_license, verify_license_key
         from farna.db.crud.organisation import get_organisation
 
@@ -491,7 +491,7 @@ async def list_feature_flags() -> dict[str, Any]:
                     "name": f.name,
                     "description": f.description,
                     "tier": f.tier,
-                    "currently_active": org_overrides.get(f.name, f.currently_active),
+                    "currently_active": resolve_flag_state(f.name, f.currently_active, org_overrides.get(f.name)).active,
                     "depends_on": f.depends_on,
                 }
                 for f in registry.list_flags()

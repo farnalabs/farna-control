@@ -98,6 +98,7 @@ from farna.db.models.lifecycle_map import LifecycleMap
 from farna.db.models.lifecycle_map_stage import LifecycleMapStage
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.notification import Notification
+from farna.db.models.onboarding_progress import OnboardingProgress
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
@@ -3032,6 +3033,54 @@ async def _seed_demo_membership(session: AsyncSession, account: Account, org: Or
         )
 
 
+async def _seed_demo_onboarding_dismissed(session: AsyncSession, org: Organisation) -> None:
+    """Idempotently mark the demo org's onboarding as dismissed.
+
+    The /demo auto-login is a read-only ``viewer``: every one of the six
+    first-run onboarding actions is completed through a mutating route that
+    requires runner or above, so a visitor can never progress the journey.
+    ``GET /api/v1/onboarding/status`` computes ``is_first_run = not
+    completed_actions and not skipped_actions and not dismissed`` from THIS row
+    alone, and the banner composable also disables itself when ``dismissed`` is
+    true — so a dismissed progress row keeps the onboarding banner off the demo
+    while changing nothing for a real organisation (the seed only ever touches
+    the demo org's row).
+
+    Create-or-converge: an existing row (for example created lazily by a prior
+    status read on a deployment seeded by an older release) is repaired to
+    ``dismissed=True`` on the next boot. The insert rides a savepoint so a
+    concurrent boot that already committed the org-unique row only rolls back
+    this insert; the recovery path adopts the winner and converges it too.
+    """
+    result = await session.execute(select(OnboardingProgress).where(OnboardingProgress.organisation_id == org.id))
+    progress = result.scalar_one_or_none()
+    if progress is not None:
+        if progress.dismissed is not True:
+            progress.dismissed = True
+            _log.info("demo_seed.onboarding_dismissed_converged", extra={"slug": DEMO_ORG_SLUG})
+        return
+    progress = OnboardingProgress(
+        organisation_id=org.id,
+        completed_actions=[],
+        skipped_actions=[],
+        dismissed=True,
+    )
+    try:
+        async with session.begin_nested():
+            session.add(progress)
+            await session.flush()
+    except IntegrityError:
+        recovered = await session.execute(select(OnboardingProgress).where(OnboardingProgress.organisation_id == org.id))
+        adopted = recovered.scalar_one_or_none()
+        if adopted is None:
+            raise
+        if adopted.dismissed is not True:
+            adopted.dismissed = True
+        _log.info("demo_seed.onboarding_dismissed_recovered_after_conflict", extra={"slug": DEMO_ORG_SLUG})
+    else:
+        _log.info("demo_seed.onboarding_dismissed_created", extra={"slug": DEMO_ORG_SLUG})
+
+
 _DEMO_TEAM_SPECS = (
     ("Demo Engineering", "Builds and reviews the demo delivery pipelines."),
     ("Demo Platform", "Owns the release and documentation automation."),
@@ -3340,6 +3389,12 @@ async def seed_demo(session: AsyncSession) -> str | None:
     # Postgres RLS admits them (mirrors seed_cost_components_for_org).
     await set_rls_org(session, org.id)
     await set_rls_execution_context(session)
+    # FAR-3319: the demo auto-login is a read-only viewer and cannot perform any
+    # of the six onboarding actions (their routes require runner or above), so
+    # mark the demo org's onboarding dismissed at seed time. The banner's read
+    # path (is_first_run / dismissed) then never shows it. This touches only the
+    # demo org — a real organisation's onboarding is untouched.
+    await _seed_demo_onboarding_dismissed(session, org)
     # Every other org-creation path seeds the Bundled Runner profile owned by
     # the org's first account (FAR-590 D4). The demo org is built here directly,
     # so seed it through the same guarded helper: without it a demo pipeline has

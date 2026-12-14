@@ -99,6 +99,8 @@ Only when all four pass does the job create and push the annotated GA tag.
 
 The GA tag is created at the **release-metadata commit**: exactly one commit on top of the validated RC commit whose only change is the generated `CHANGELOG.md`. The workflow proves that parent and that single-path diff before tagging, so the GA tag's tree is always the validated tree plus release metadata - never `main`'s later commits. The same metadata commit is landed on `main` through the protected promote PR (so the changelog is reviewed and merged normally), but the tag is not the merge commit: a merge onto an advanced `main` would carry every later commit into the GA tree. `promote_sha` (and therefore the GitHub Release target) is that release-metadata commit.
 
+The generated section is guarded against duplicating an earlier release: `scripts/generate_changelog.py` refuses to render a section that re-lists a pull request already published in an earlier `CHANGELOG.md` section. The guard compares against the validated RC's committed changelog (read from the RC commit, excluding the release's own version section, so a regeneration stays idempotent) and fails the promote loudly when an earlier section's PR reappears - the observable symptom of a wrong changelog base that would otherwise publish a duplicate. It runs on both the `--body-only` expected-section generation and the `--output` write, and a missing guard input fails closed rather than skipping the check.
+
 ### After the tag
 
 The GA tag is the release identity, so it is created and pushed before the remaining GA publication steps run. The following step regenerates the release notes from the merged metadata and creates or updates the GitHub Release. Its failure handling is deliberate:

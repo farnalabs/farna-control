@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { defineComponent } from 'vue'
 import { mount } from '@vue/test-utils'
 import { setActivePinia, createPinia } from 'pinia'
@@ -38,7 +38,13 @@ describe('FeatureGate', () => {
     expect(wrapper.find('[data-testid^="feature-gate-lock-"]').exists()).toBe(false)
   })
 
-  it('shows the behaviour-off copy when a flag no entitlement covers is disabled', () => {
+  it('shows the generic administrator copy when a flag no entitlement covers is disabled', () => {
+    // FAR-3298: an off flag with NO org override recorded cannot be attributed
+    // to the instance or the organisation — the SPA holds no per-flag source,
+    // so this covers the instance kill switch, a default-OFF flag AND an org
+    // disable for a caller who never loaded overrides. The copy therefore asks
+    // an ADMINISTRATOR generically and offers no purchase link, rather than
+    // sending the caller to a system administrator who may be unable to help.
     const store = usePlanStore()
     store.$patch({ features: { mcp_server: false }, entitlements: entitlements() })
 
@@ -52,7 +58,56 @@ describe('FeatureGate', () => {
     expect(lock.text()).toContain('Feature not available')
     expect(lock.text()).not.toContain('Team Feature')
     expect(lock.text()).not.toContain('Available on higher plan tier')
+    expect(lock.text()).toContain('Ask an administrator')
+    expect(lock.text()).not.toContain('Only a system administrator')
+  })
+
+  it('names the organisation when an explicit org override disabled the flag', () => {
+    // FAR-3298: the org override is the only org-level disable path the SPA can
+    // see, so it is the only thing attributed to the organisation.
+    const store = usePlanStore()
+    store.$patch({
+      features: { mcp_server: true },
+      orgOverrides: { mcp_server: false },
+      entitlements: entitlements(),
+    })
+
+    const wrapper = mount(FeatureGate, {
+      props: { featureName: 'mcp_server' },
+      slots: { default: 'Gated Content' },
+    })
+
+    const lock = wrapper.find('[data-testid^="feature-gate-lock-"]')
+    expect(lock.text()).toContain('Disabled for your organization')
     expect(lock.text()).toContain('turned off for your organization')
+    expect(lock.text()).not.toContain('Only a system administrator')
+    expect(lock.find('a').exists()).toBe(false)
+  })
+
+  it('offers a retry, not a redirect, when the plan never resolved (FAR-3298)', async () => {
+    // The state the ticket exists for: a plan read that settled without a
+    // payload used to be indistinguishable from a disabled feature, so the gate
+    // claimed the org had switched it off. It must now say it does not know and
+    // offer a retry.
+    const store = usePlanStore()
+    store.$patch({ features: {}, flagsSource: 'unavailable', entitlements: [] })
+    const fetchPlan = vi.spyOn(store, 'fetchPlan').mockResolvedValue(undefined)
+
+    const wrapper = mount(FeatureGate, {
+      props: { featureName: 'observability' },
+      slots: { default: 'Gated Content' },
+    })
+
+    const lock = wrapper.find('[data-testid^="feature-gate-lock-"]')
+    expect(lock.exists()).toBe(true)
+    expect(lock.text()).toContain('Feature availability unknown')
+    expect(lock.text()).toContain('could not be loaded')
+    // Never the disabled copy: nothing is known about the flag yet.
+    expect(lock.text()).not.toContain('turned off')
+    expect(lock.find('a').exists()).toBe(false)
+
+    await wrapper.find('[data-testid^="feature-gate-retry-"]').trigger('click')
+    expect(fetchPlan).toHaveBeenCalledTimes(1)
   })
 
   it('omits the pricing link for a behaviour-only gate', () => {
@@ -78,13 +133,19 @@ describe('FeatureGate', () => {
 
     const lock = wrapper.find('[data-testid^="feature-gate-lock-"]')
     expect(lock.text()).toContain('Team Feature')
+    // FAR-3298: the CTA and the tooltip name the PUBLIC pricing page — the
+    // old in-app /settings/license target bounced administrators who could not
+    // open it.
     expect(lock.find('[data-testid="lock-icon"]').attributes('title')).toBe(
-      'Available on higher plan tier — Audit and evidence — /settings/license',
+      'Available on higher plan tier — Audit and evidence',
     )
+    // The public pricing URL still drives the CTA href, but it is no longer
+    // interpolated into visible body copy or the tooltip (FAR-3298 review).
+    expect(lock.find('a').attributes('href')).toBe('https://farna.dev/control/pricing/')
     expect(lock.find('a').exists()).toBe(true)
   })
 
-  it('shows the behaviour copy when the entitlement is granted but the flag is switched off', () => {
+  it('shows the generic administrator copy when the entitlement is granted but the flag is switched off', () => {
     // FAR-1283 + FAR-2665: an operator kill switch (feature_flag_catalog
     // is_active=false) turns the flag off while the licence still GRANTS the
     // entitlement. No purchase can re-enable it, so the gate must not claim
@@ -103,7 +164,7 @@ describe('FeatureGate', () => {
     const lock = wrapper.find('[data-testid^="feature-gate-lock-"]')
     expect(lock.exists()).toBe(true)
     expect(lock.text()).toContain('Feature not available')
-    expect(lock.text()).toContain('turned off for your organization')
+    expect(lock.text()).toContain('Ask an administrator')
     expect(lock.text()).not.toContain('Team Feature')
     expect(lock.text()).not.toContain('Available on higher plan tier')
     expect(lock.find('a').exists()).toBe(false)
@@ -159,7 +220,7 @@ describe('FeatureGate', () => {
     expect(wrapper.find('[data-testid="custom-locked"]').exists()).toBe(false)
   })
 
-  it('keeps the behaviour copy before the plan payload resolves', () => {
+  it('keeps the behaviour copy when the entitlement registry has not loaded', () => {
     // No entitlement payload yet: the gate must not claim a purchase would fix
     // a flag it cannot classify.
     const store = usePlanStore()
@@ -175,7 +236,7 @@ describe('FeatureGate', () => {
     expect(lock.find('a').exists()).toBe(false)
   })
 
-  it('applies the behaviour copy in the show-disabled banner too', () => {
+  it('applies the generic administrator copy in the show-disabled banner too', () => {
     const store = usePlanStore()
     store.$patch({ features: { mcp_server: false }, entitlements: entitlements() })
 

@@ -3,7 +3,7 @@ import { decodeJwtPayload } from '../lib/jwt'
 import { createRouter, createWebHistory } from 'vue-router'
 import { getActivePinia } from 'pinia'
 import { getAccessToken } from '../lib/api/client'
-import { usePlanStore } from '../stores/planStore'
+import { usePlanStore, type FeatureFlagReason } from '../stores/planStore'
 import i18n from '../i18n'
 import LoginView from '../views/LoginView.vue'
 import OrgLoginView from '../views/OrgLoginView.vue'
@@ -82,6 +82,7 @@ const ComplianceEvidenceIndexView = () => import('../views/ComplianceEvidenceInd
 const AdminModelBackendsView = () => import('../views/AdminModelBackendsView.vue')
 const AdminOrgSettingsView = () => import('../views/AdminOrgSettingsView.vue')
 const AdminAirGapView = () => import('../views/AdminAirGapView.vue')
+const AdminUpdateCheckView = () => import('../views/AdminUpdateCheckView.vue')
 const AdminRunRetentionView = () => import('../views/AdminRunRetentionView.vue')
 const NotificationsPage = () => import('../views/NotificationsPage.vue')
 const MyProfileView = () => import('../views/MyProfileView.vue')
@@ -491,6 +492,13 @@ const router = createRouter({
       component: AdminAirGapView,
     },
     {
+      // FAR-3137: opt-in version-notification update check. Meta (breadcrumb,
+      // roles) hydrates from the manifest entry like the sibling admin routes.
+      path: '/admin/update-check',
+      name: 'admin-update-check',
+      component: AdminUpdateCheckView,
+    },
+    {
       path: '/admin/run-retention',
       name: 'admin-run-retention',
       component: AdminRunRetentionView,
@@ -819,6 +827,34 @@ export interface LockedRouteTarget {
 export type GuardDenial = { name: string } | LockedRouteTarget
 
 /**
+ * The reasons the locked page knows how to explain. `feature_*` are the
+ * FAR-3298 flag reasons: a route gated on a behaviour flag that is off, or
+ * whose plan never resolved, lands on the locked page instead of the old
+ * silent Dashboard bounce.
+ */
+export type LockedRouteReason =
+  | 'entitlement'
+  | 'role'
+  | 'system_admin'
+  | 'feature_instance'
+  | 'feature_organisation'
+  | 'feature_unknown'
+
+/** The locked-page reason for a resolved-but-disabled feature flag. */
+function featureLockReason(
+  reason: Exclude<FeatureFlagReason, 'entitled'>,
+): LockedRouteReason {
+  switch (reason) {
+    case 'disabled-by-organisation':
+      return 'feature_organisation'
+    case 'disabled-by-instance':
+      return 'feature_instance'
+    case 'unknown':
+      return 'feature_unknown'
+  }
+}
+
+/**
  * FAR-2664 / FAR-2665: a route outside the licence is a commercial capability
  * the caller cannot use — not a broken application. Land on the locked page,
  * which names the capability and offers the upgrade path, instead of bouncing
@@ -830,20 +866,30 @@ export type GuardDenial = { name: string } | LockedRouteTarget
  * the locked page shows; the `role` query is only meaningful for `'role'`, so a
  * below-tier lock keeps exactly the URL it had before.
  *
+ * FAR-3298: a flag lock carries the FLAG instead of an entitlement, because a
+ * route whose flag is covered by an ungranted entitlement was already refused
+ * by the entitlement gate — by then the licence is not the reason.
+ *
  * The capability label comes from the manifest breadcrumb (the same string the
  * breadcrumb bar and document title use); the view upgrades it to the
  * translated sidebar label when it can resolve one.
  */
 export function lockedRouteFor(
   to: Parameters<Parameters<typeof router.beforeEach>[0]>[0],
-  reason: 'entitlement' | 'role' | 'system_admin' = 'entitlement',
+  reason: LockedRouteReason = 'entitlement',
 ): LockedRouteTarget {
   const entry = resolveManifestEntry(to)
   const query: Record<string, string> = { from: to.fullPath || to.path || '/' }
   const capability = entry?.breadcrumb
   if (capability) query.capability = capability
-  const entitlement = to.meta?.requiredEntitlement ?? entry?.required_entitlement
-  if (entitlement) query.entitlement = entitlement
+  const isFeatureLock = reason.startsWith('feature_')
+  if (isFeatureLock) {
+    const flag = to.meta?.featureFlag
+    if (flag) query.flag = flag
+  } else {
+    const entitlement = to.meta?.requiredEntitlement ?? entry?.required_entitlement
+    if (entitlement) query.entitlement = entitlement
+  }
   if (reason === 'role') {
     // The roles that would grant access (the manifest list is any-of). Carried
     // as a comma-separated key list so the view can translate each one; omit it
@@ -982,9 +1028,17 @@ async function enforceManifestGate(
 
 /**
  * Enforce a manifest-declared feature flag (FAR-656): a route whose manifest
- * entry carries feature_flag is reachable only while that flag resolves true —
- * a disabled flag redirects to the dashboard. navigation.ts filters the sidebar
- * item on the same flag so nav and route stay consistent.
+ * entry carries feature_flag is reachable only while that flag resolves true.
+ * navigation.ts filters the sidebar item on the same flag so nav and route stay
+ * consistent.
+ *
+ * FAR-3298: a refused navigation lands on the LOCKED page carrying the reason
+ * the flag is off, instead of the silent Dashboard bounce this guard used to
+ * perform. The bounce was not a choice of copy — `featureEnabled` answered
+ * `false` both for a genuinely disabled flag and for a plan request that never
+ * resolved, so any explanation could have been false. `resolveFeatureFlag`
+ * separates the two, so an unresolved plan now lands on its own `unknown` state
+ * (which offers a retry) and a disabled flag names who can lift it.
  */
 async function enforceRouteFeatureFlag(
   to: RouteLocationTarget,
@@ -994,22 +1048,11 @@ async function enforceRouteFeatureFlag(
   if (!planStore.loaded) {
     await planStore.fetchPlan()
   }
-  if (!planStore.featureEnabled(to.meta.featureFlag)) {
-    // FAR-2688 (deliberate): a disabled feature flag keeps the Dashboard
-    // bounce, and says so here rather than inventing copy. `featureEnabled` is
-    // false BOTH when the flag is genuinely off and when the plan payload
-    // never resolved (it reads `orgOverrides[flag] ?? features[flag] ??
-    // false`), so the two states are indistinguishable at this point and any
-    // user-facing explanation could be false during a transient plan failure.
-    // The only flag-gated route (`/admin/notification-delivery`) is filtered
-    // out of the nav while its flag is off, so this is reachable only by a
-    // stale deep link; and no role, purchase or request can grant a flag, so
-    // none of the locked page's three reasons (tier / role / system_admin)
-    // would be true. Explaining it needs an "unknown plan" state separated
-    // from "flag off" first — a separate change, not a generic mechanism here.
-    return { name: 'dashboard' }
-  }
-  return true
+  const resolved = planStore.resolveFeatureFlag(to.meta.featureFlag)
+  if (resolved.enabled) return true
+  // `entitled` cannot reach here; the guard above returns true for it.
+  const reason = resolved.reason === 'entitled' ? 'unknown' : resolved.reason
+  return lockedRouteFor(to, featureLockReason(reason))
 }
 
 /**
