@@ -334,7 +334,8 @@
                       <Input
                         :id="'paramschema-param-default-' + idx"
                         v-if="param.type === 'string'"
-                        v-model="param.default_value"
+                        :model-value="textValue(param.default_value)"
+                        @update:model-value="(value) => setDefault(param, value)"
                         type="text"
                         class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm"
                         :data-testid="`paramschema-param-default-${idx}`"
@@ -342,7 +343,8 @@
                       <Input
                         :id="'paramschema-param-default-' + idx"
                         v-else-if="param.type === 'number'"
-                        v-model.number="param.default_value"
+                        :model-value="textValue(param.default_value)"
+                        @update:model-value="(value) => setDefault(param, value)"
                         type="number"
                         class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm"
                         :data-testid="`paramschema-param-default-${idx}`"
@@ -350,7 +352,8 @@
                       <AppSelect
                         :id="'paramschema-param-default-' + idx"
                         v-else-if="param.type === 'boolean'"
-                        v-model="param.default_value"
+                        :model-value="param.default_value"
+                        @update:model-value="(value) => setDefault(param, value)"
                         :options="booleanOptions"
                         option-label="label"
                         option-value="value"
@@ -361,7 +364,8 @@
                       <AppSelect
                         :id="'paramschema-param-default-' + idx"
                         v-else-if="param.type === 'select' && param.options?.length"
-                        v-model="param.default_value"
+                        :model-value="param.default_value"
+                        @update:model-value="(value) => setDefault(param, value)"
                         :options="parameterOptionValues(param.options)"
                         option-label="label"
                         option-value="value"
@@ -513,7 +517,8 @@
               <textarea
                 v-if="param.type === 'string' && param.multiline"
                 :id="'paramschema-set-value-' + param.name"
-                v-model="setForm.values[param.name]"
+                :value="textValue(setForm.values[param.name])"
+                @input="onTextInput(setForm.values, param.name, $event)"
                 class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
                 rows="3"
                 :placeholder="param.placeholder || ''"
@@ -522,7 +527,8 @@
               <Input
                 v-else-if="param.type === 'string'"
                 :id="'paramschema-set-value-' + param.name"
-                v-model="setForm.values[param.name]"
+                :model-value="textValue(setForm.values[param.name])"
+                @update:model-value="(value) => setValue(setForm.values, param.name, value)"
                 type="text"
                 class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
                 :placeholder="param.placeholder || ''"
@@ -531,7 +537,8 @@
                 <Input
                   v-else-if="param.type === 'number'"
                   :id="'paramschema-set-value-' + param.name"
-                  v-model.number="setForm.values[param.name]"
+                  :model-value="textValue(setForm.values[param.name])"
+                  @update:model-value="(value) => setValue(setForm.values, param.name, value)"
                   type="number"
                   class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
                   :min="param.minimum"
@@ -541,7 +548,8 @@
                  <AppSelect
                    v-else-if="param.type === 'boolean'"
                    :id="'paramschema-set-value-' + param.name"
-                   v-model="setForm.values[param.name]"
+                   :model-value="setForm.values[param.name]"
+                   @update:model-value="(value) => setValue(setForm.values, param.name, value)"
                    :options="booleanOptions"
                    option-label="label"
                    option-value="value"
@@ -552,7 +560,8 @@
                  <AppSelect
                    v-else-if="param.type === 'select'"
                    :id="'paramschema-set-value-' + param.name"
-                   v-model="setForm.values[param.name]"
+                   :model-value="setForm.values[param.name]"
+                   @update:model-value="(value) => setValue(setForm.values, param.name, value)"
                    :options="parameterOptionValues(param.options || [])"
                    option-label="label"
                    option-value="value"
@@ -563,7 +572,8 @@
                 <div v-else-if="param.type === 'model_backend_ref'">
                    <AppSelect
                      :id="'paramschema-set-value-' + param.name"
-                     v-model="setForm.values[param.name]"
+                     :model-value="setForm.values[param.name]"
+                     @update:model-value="(value) => setValue(setForm.values, param.name, value)"
                      :options="modelBackendOptions"
                      option-label="label"
                      option-value="value"
@@ -576,7 +586,8 @@
                 <div v-else-if="param.type === 'schema_ref'">
                    <AppSelect
                      :id="'paramschema-set-value-' + param.name"
-                     v-model="setForm.values[param.name]"
+                     :model-value="setForm.values[param.name]"
+                     @update:model-value="(value) => setValue(setForm.values, param.name, value)"
                      :options="schemaOptions"
                      option-label="label"
                      option-value="value"
@@ -688,7 +699,8 @@
               <textarea
                 v-if="param.type === 'string' && param.multiline"
                 :id="'paramschema-validate-value-' + param.name"
-                v-model="validateValues[param.name]"
+                :value="textValue(validateValues[param.name])"
+                @input="onTextInput(validateValues, param.name, $event)"
                 class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
                 rows="2"
                 :data-testid="`paramschema-validate-value-${param.name}`"
@@ -696,7 +708,8 @@
               <Input
                 v-else-if="param.type === 'string'"
                 :id="'paramschema-validate-value-' + param.name"
-                v-model="validateValues[param.name]"
+                :model-value="textValue(validateValues[param.name])"
+                @update:model-value="(value) => setValue(validateValues, param.name, value)"
                 type="text"
                 class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
                 :data-testid="`paramschema-validate-value-${param.name}`"
@@ -704,7 +717,8 @@
               <Input
                 v-else-if="param.type === 'number'"
                 :id="'paramschema-validate-value-' + param.name"
-                v-model.number="validateValues[param.name]"
+                :model-value="textValue(validateValues[param.name])"
+                @update:model-value="(value) => setValue(validateValues, param.name, value)"
                 type="number"
                 class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
                 :data-testid="`paramschema-validate-value-${param.name}`"
@@ -712,7 +726,8 @@
                <AppSelect
                  v-else-if="param.type === 'boolean'"
                  :id="'paramschema-validate-value-' + param.name"
-                 v-model="validateValues[param.name]"
+                 :model-value="validateValues[param.name]"
+                 @update:model-value="(value) => setValue(validateValues, param.name, value)"
                  :options="booleanOptions"
                  option-label="label"
                  option-value="value"
@@ -723,7 +738,8 @@
                <AppSelect
                  v-else-if="param.type === 'select'"
                  :id="'paramschema-validate-value-' + param.name"
-                 v-model="validateValues[param.name]"
+                 :model-value="validateValues[param.name]"
+                 @update:model-value="(value) => setValue(validateValues, param.name, value)"
                  :options="parameterOptionValues(param.options || [])"
                  option-label="label"
                  option-value="value"
@@ -786,20 +802,10 @@ import Tab from 'primevue/tab'
 import TabPanels from 'primevue/tabpanels'
 import TabPanel from 'primevue/tabpanel'
 import { Trash2, ChevronLeft, X } from '@lucide/vue'
-
-interface ParameterDef {
-  name: string
-  label?: string
-  description?: string
-  type: string
-  required: boolean
-  default_value?: any
-  multiline: boolean
-  options?: string[]
-  minimum?: number
-  maximum?: number
-  placeholder?: string
-}
+import {
+  textValue, setValue, setDefault, onTextInput, narrowValueMap,
+  type ParameterValueMap, type ParameterDef,
+} from './parameterValues'
 
 interface SchemaItem {
   id: string
@@ -1007,7 +1013,7 @@ const sets = ref<SetItem[]>([])
 
 const editingSet = ref(false)
 const editingSetId = ref<string | null>(null)
-const setForm = ref<{ name: string; description?: string; values: Record<string, any> }>({ name: '', description: '', values: {} })
+const setForm = ref<{ name: string; description?: string; values: ParameterValueMap }>({ name: '', description: '', values: {} })
 const setSaving = ref(false)
 const setSaveError = ref<string | null>(null)
 
@@ -1041,14 +1047,14 @@ function startNewSet() {
 function editSet(set: SetItem) {
   editingSet.value = true
   editingSetId.value = set.id
-  setForm.value = { name: set.name, description: set.description || '', values: { ...set.values } }
+  setForm.value = { name: set.name, description: set.description || '', values: narrowValueMap(set.values) }
   setSaveError.value = null
 }
 
 function cloneSet(set: SetItem) {
   editingSet.value = true
   editingSetId.value = null
-  setForm.value = { name: t('views.ParameterSchemasView.cloned_set_name', { name: set.name }), description: set.description || '', values: { ...set.values } }
+  setForm.value = { name: t('views.ParameterSchemasView.cloned_set_name', { name: set.name }), description: set.description || '', values: narrowValueMap(set.values) }
   setSaveError.value = null
 }
 
@@ -1154,7 +1160,7 @@ watch(activeEditorTab, (tab) => {
 
 // Validate
 interface ValidationError { field?: string; message?: string }
-const validateValues = ref<Record<string, any>>({})
+const validateValues = ref<ParameterValueMap>({})
 const validating = ref(false)
 const validateResult = ref<{ valid: boolean; errors?: ValidationError[] } | null>(null)
 
