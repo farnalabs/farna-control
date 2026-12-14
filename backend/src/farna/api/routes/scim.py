@@ -124,6 +124,19 @@ def _scim_error(status_code: int, detail: str) -> HTTPException:
     )
 
 
+def _user_create_collision_error(user_name: str) -> HTTPException:
+    """The ONE 409 every SCIM user-create collision returns.
+
+    A break-glass collision, a live-membership collision and a duplicate-key
+    race must be indistinguishable: any branch-specific wording would let a
+    provisioning client identify a break-glass account. The single definition
+    here is what keeps them identical — a duplicated literal can drift. The
+    message may name the userName and nothing else about the colliding
+    account.
+    """
+    return _scim_error(status.HTTP_409_CONFLICT, f"User with userName {user_name} already exists")
+
+
 def _is_break_glass(account: Account | None) -> bool:
     """True only for a real break-glass row (FALSE for a stub without the flag)."""
     return account is not None and getattr(account, "is_break_glass", False) is True
@@ -178,23 +191,22 @@ async def _assert_user_create_allowed(
 
     A break-glass collision must neither re-activate nor disclose the account:
     it gets the same 409 an ordinary existing account gets, with no mutation.
-    A live (non-deactivated) membership in this org is also a 409. Read-only:
-    no row is written here.
+    A live (non-deactivated) membership in this org is also a 409. Both use the
+    identical message (:func:`_user_create_collision_error`), so the response
+    never reveals which kind of collision occurred. Read-only: no row is
+    written here.
     """
     existing = await get_account_by_email(session, user_name)
     if existing is None:
         return
-    # One identical 409 detail for every collision branch: a break-glass account
-    # must be indistinguishable from an ordinary existing account, so this exact
-    # string is reused verbatim below and must never diverge (enumeration oracle).
-    collision_detail = f"User with userName {user_name} already exists"
     if _is_break_glass(existing):
+        # Server-side audit only: the reason and target never reach the client.
         bind_audit_resource(request, existing.id)
         bind_audit_reason(request, _REASON_BREAK_GLASS_PROTECTED)
-        raise _scim_error(status.HTTP_409_CONFLICT, collision_detail)
+        raise _user_create_collision_error(user_name)
     membership = await get_membership_by_account_and_org(session, existing.id, org_id)
     if membership is not None and membership.deactivated_at is None:
-        raise _scim_error(status.HTTP_409_CONFLICT, collision_detail)
+        raise _user_create_collision_error(user_name)
 
 
 _SCIM_ADMIN_CALLER_SQL = text("SELECT a.id FROM org_memberships om JOIN accounts a ON a.id = om.account_id WHERE om.organisation_id = :org AND om.role = 'admin' AND om.deactivated_at IS NULL AND a.active IS TRUE AND a.is_break_glass IS FALSE ORDER BY om.joined_at, a.id LIMIT 1")
@@ -572,10 +584,7 @@ async def create_user(
     except IntegrityError:
         _log.exception(_CODE_SCIM_CREATE_USER)
         _log.warning("SCIM create_user: duplicate key violation")
-        raise _scim_error(
-            status.HTTP_409_CONFLICT,
-            f"User with userName {req.userName} already exists",
-        ) from None
+        raise _user_create_collision_error(req.userName) from None
     except ProgrammingError:
         _log.exception(_CODE_SCIM_CREATE_USER)
         _log.warning(_MSG_SCIM_ENDPOINT_FAILED_DATABASE)

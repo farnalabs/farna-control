@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import IntegrityError
 
 from farna.api.routes import scim as scim_routes
 from tests.unit.scim.helpers import AUTH_HEADERS, PATCH_USER_BODY, TEAM_ID, USER_CREATE_BODY, USER_ID, make_team, make_user
@@ -33,6 +34,15 @@ def scim_feature_enabled() -> Generator[None, None, None]:
 
 def _refuse_status(exc: pytest.ExceptionInfo[HTTPException]) -> int:
     return exc.value.status_code
+
+
+def _without_request_id(body: dict[str, object]) -> dict[str, object]:
+    """The response body minus its per-request correlation id.
+
+    ``request_id`` is unique per request by design and carries no signal about
+    the collision, so it is excluded from the equality comparison.
+    """
+    return {key: value for key, value in body.items() if key != "request_id"}
 
 
 def test_require_human_scim_user_rejects_break_glass() -> None:
@@ -152,10 +162,34 @@ class TestBreakGlassMutationsAreRefused:
 
         assert break_glass_resp.status_code == 409
         assert ordinary_resp.status_code == 409
-        # The two details must be identical: no enumeration oracle.
-        assert break_glass_resp.json()["detail"] == ordinary_resp.json()["detail"]
+        # Everything the client can see must be identical: no enumeration
+        # oracle. ``request_id`` is per-request by design and carries no signal.
+        assert _without_request_id(break_glass_resp.json()) == _without_request_id(ordinary_resp.json())
+        assert break_glass_resp.json()["detail"] == f"User with userName {USER_CREATE_BODY['userName']} already exists"
         # And neither discloses that the collision was break-glass.
         assert "break" not in break_glass_resp.text.lower()
+
+    def test_create_duplicate_key_race_returns_the_same_conflict(self, scim_client: Callable[..., TestClient]) -> None:
+        """The last-resort duplicate-key path is indistinguishable too.
+
+        A create that races past the pre-create check surfaces as an
+        ``IntegrityError``. It must answer with the same status and the same
+        detail as the pre-create refusals — any other wording would make the
+        message an oracle for the colliding account's kind.
+        """
+        client = scim_client()
+        with (
+            patch(
+                "farna.api.routes.scim.scim_create_user",
+                new=AsyncMock(side_effect=IntegrityError("INSERT", {}, ValueError("duplicate key"))),
+            ),
+            patch("farna.api.routes.scim.get_account_by_email", new=AsyncMock(return_value=None)),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.post("/scim/v2/Users", json=USER_CREATE_BODY, headers=AUTH_HEADERS)
+
+        assert resp.status_code == 409
+        assert resp.json()["detail"] == f"User with userName {USER_CREATE_BODY['userName']} already exists"
 
 
 class TestBreakGlassRefusalIsAudited:
