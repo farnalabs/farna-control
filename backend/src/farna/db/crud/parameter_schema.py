@@ -47,7 +47,7 @@ async def get_schema(
 
 
 def schema_is_owned_by(schema: ParameterSchema | None, org_id: uuid.UUID) -> TypeGuard[ParameterSchema]:
-    """True when ``schema`` exists and belongs to ``org_id`` (FAR-3313).
+    """True when ``schema`` exists and belongs to ``org_id``.
 
     The single org-ownership predicate. ``get_owned_schema`` builds on it for the
     agent-binding paths; the parameter-schema endpoints
@@ -62,7 +62,7 @@ async def get_owned_schema(
     schema_id: uuid.UUID,
     org_id: uuid.UUID,
 ) -> ParameterSchema | None:
-    """Return the schema iff it exists and belongs to ``org_id`` (FAR-3313).
+    """Return the schema iff it exists and belongs to ``org_id``.
 
     Single source of the org-ownership predicate (``schema_is_owned_by``) shared
     by the REST agent binding validator (``_resolve_parameter_schema_ref``), the

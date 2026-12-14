@@ -58,7 +58,7 @@ async def _parameter_schema_binding_error(
     org_id: Any,
     parameter_schema_id: str | None,
 ) -> dict[str, Any] | None:
-    """Reject binding a parameter schema that is not usable in this org (FAR-3313).
+    """Reject binding a parameter schema that is not usable in this org.
 
     A non-null parameter schema must exist in this org (and not be soft-deleted)
     before it can be bound to an agent; returning a clear ``validation_failed``
