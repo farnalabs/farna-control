@@ -5,10 +5,11 @@
     role="tablist"
   >
     <div class="page-tabs-scroll">
-      <router-link
+      <component
+        :is="entry.external ? 'a' : 'router-link'"
         v-for="entry in renderedTabs"
         :key="entry.tab.to"
-        :to="entry.href"
+        v-bind="tabLinkAttrs(entry)"
         class="page-tab"
         :class="{ active: isActive(entry.tab.to), locked: !!entry.lock }"
         :aria-current="isActive(entry.tab.to) ? 'page' : undefined"
@@ -16,12 +17,14 @@
         :aria-selected="isActive(entry.tab.to) ? 'true' : 'false'"
         :aria-label="entry.lock ? entry.lock.aria : undefined"
         :title="entry.lock ? entry.lock.tooltip : undefined"
-        v-bind="entry.lock ? { 'data-testid': 'page-tab-locked' } : entry.tab.dataTestId ? { 'data-testid': entry.tab.dataTestId } : {}"
         @click="$emit('tab-click', entry.tab)"
       >
         <!-- FAR-47: a plan-locked tab keeps its space in the bar (never
              removed) and leads with the padlock; the tab itself links to the
-             license page so the upgrade path is one click away. -->
+             public pricing page so the upgrade path is one click away.
+             FAR-3324: the link points at the PUBLIC pricing page, matching
+             FeatureGate — the old in-app /settings/license target opened in a
+             new tab and bounced an administrator who could not reach it. -->
         <LockIcon :locked="!!entry.lock" :tooltip="entry.lock?.tooltip" />
         <component :is="entry.tab.icon" v-if="entry.tab.icon" class="h-4 w-4 shrink-0" />
         <span>{{ entry.tab.label }}</span>
@@ -32,7 +35,7 @@
         >
           {{ entry.tab.badge }}
         </span>
-      </router-link>
+      </component>
     </div>
   </nav>
 </template>
@@ -80,8 +83,12 @@ interface TabLock {
   aria: string
 }
 
-/** Where a plan-locked tab sends the user (mirrors FeatureGate's pricingUrl). */
-const UPGRADE_PATH = '/settings/license'
+/**
+ * Where a plan-locked tab sends the user (mirrors FeatureGate's pricingUrl).
+ * FAR-3324: the canonical PUBLIC pricing page — the old in-app
+ * /settings/license target bounced an administrator who could not reach it.
+ */
+const UPGRADE_PATH = 'https://farna.dev/control/pricing/'
 
 interface ManifestRouteEntry {
   required_entitlement?: string | null
@@ -107,20 +114,46 @@ defineEmits<{
 const route = useRoute()
 const planStore = getActivePinia() ? usePlanStore() : null
 
+interface RenderedTab {
+  tab: Tab
+  lock: TabLock | null
+  href: string
+  /** An absolute http(s) destination renders as a plain anchor, never a RouterLink. */
+  external: boolean
+}
+
+function isExternalUrl(target: string): boolean {
+  return /^https?:\/\//i.test(target)
+}
+
 /**
  * FAR-47: commercially gated tabs are never hidden — they stay in the bar,
  * occupy their space, and render a padlock + upgrade tooltip linking to the
- * license page. FAR-2665: the locked state is resolved from the route's
+ * public pricing page. FAR-2665: the locked state is resolved from the route's
  * `required_entitlement` and the plan payload's entitlement grant (the same
  * source the router guard and sidebar use), so every PageTabs consumer gets it
  * without per-view wiring.
  */
-const renderedTabs = computed(() =>
+const renderedTabs = computed<RenderedTab[]>(() =>
   props.tabs.map((tab) => {
     const lock = lockFor(tab)
-    return { tab, lock, href: lock ? UPGRADE_PATH : tab.to }
+    const href = lock ? UPGRADE_PATH : tab.to
+    return { tab, lock, href, external: isExternalUrl(href) }
   }),
 )
+
+/**
+ * Link attributes for one tab. An external destination opens in a new tab
+ * with `noopener noreferrer`; an internal one is routed by RouterLink.
+ */
+function tabLinkAttrs(entry: RenderedTab): Record<string, string> {
+  const link: Record<string, string> = entry.external
+    ? { href: entry.href, target: '_blank', rel: 'noopener noreferrer' }
+    : { to: entry.href }
+  const testId = entry.lock ? 'page-tab-locked' : entry.tab.dataTestId
+  if (testId) link['data-testid'] = testId
+  return link
+}
 
 function lockFor(tab: Tab): TabLock | null {
   const entitlement = requiredEntitlement(tab.to)

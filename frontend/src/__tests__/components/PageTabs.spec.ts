@@ -381,8 +381,9 @@ describe('PageTabs', () => {
   //
   // A tier-gated tab is never hidden: it keeps its place in the bar, leads
   // with a padlock, carries the "Available on the <plan> plan" tooltip, and
-  // links to the license page. The locked state comes from the manifest's
-  // route metadata + the plan store, so no view wiring is involved.
+  // links to the public pricing page in a new tab. The locked state comes from
+  // the manifest's route metadata + the plan store, so no view wiring is
+  // involved.
 
   describe('commercially locked tabs (FAR-47/FAR-2665)', () => {
     const costTabs = [
@@ -403,11 +404,16 @@ describe('PageTabs', () => {
       // Team-tier tabs lock (Overview + Spend Limits)…
       const locked = links[1]
       expect(locked.classes()).toContain('locked')
-      expect(locked.attributes('href')).toBe('/settings/license')
+      expect(locked.attributes('href')).toBe('https://farna.dev/control/pricing/')
+      expect(locked.attributes('target')).toBe('_blank')
+      expect(locked.attributes('rel')).toBe('noopener noreferrer')
       expect(locked.attributes('title')).toBe('Available on the Cost governance plan')
       expect(locked.find('[data-testid="lock-icon"]').exists()).toBe(true)
       expect(links[0].classes()).toContain('locked')
-      expect(links[0].attributes('href')).toBe('/settings/license')
+      expect(links[0].attributes('href')).toBe('https://farna.dev/control/pricing/')
+      // FAR-3324: an external upgrade link is a plain anchor, not a router-link.
+      expect(locked.attributes('data-testid')).not.toBe('router-link-stub')
+      expect(links[0].attributes('data-testid')).not.toBe('router-link-stub')
 
       // …while the community-tier sibling keeps its own destination, unlocked.
       expect(links[2].classes()).not.toContain('locked')
@@ -511,7 +517,9 @@ describe('PageTabs', () => {
 
       const link = wrapper.find('.page-tab')
       expect(link.classes()).toContain('locked')
-      expect(link.attributes('href')).toBe('/settings/license')
+      expect(link.attributes('href')).toBe('https://farna.dev/control/pricing/')
+      expect(link.attributes('target')).toBe('_blank')
+      expect(link.attributes('rel')).toBe('noopener noreferrer')
     })
   })
 })
