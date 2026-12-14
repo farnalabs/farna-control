@@ -863,7 +863,7 @@ def resolve_flag_state(
     The shared entry point for every reader that holds only a flag name plus an
     already-resolved instance value — the system-admin list, the MCP gate and the
     MCP list — so they compose the two layers EXACTLY as the plan payload and
-    ``resolve_flag`` do (FAR-3312). ``instance_active`` is the registry's folded
+    ``resolve_flag`` do. ``instance_active`` is the registry's folded
     value (a system override already applied); the layer is re-applied here so a
     system kill switch still wins over an organisation position, closing the
     silent divergence where an org override re-enabled a system-killed flag.

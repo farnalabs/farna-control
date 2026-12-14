@@ -48,6 +48,10 @@ _ORG_SCOPED_EXEMPT_TABLES: frozenset[str] = frozenset(
         # RLS policy (migration 0321) — the exemption here is about the column
         # name, not the tenancy posture.
         "organisation_cost_state",
+        # schema_release is the instance-wide schema-provenance singleton
+        # (ADR 072 Open 2): one row the migration owner owns, never tenant
+        # data, so it carries no organisation_id of its own.
+        "schema_release",
     }
 )
 
@@ -71,6 +75,7 @@ def test_org_scoped_exempt_tables_is_pinned() -> None:
         "organisation_cost_state",
         "organisations",
         "run_events",
+        "schema_release",
         "system_audit_events",
         "system_config",
         "tier_catalog",
@@ -165,6 +170,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "scheduled_reports",
         "snapshot_schema_pins",
         "schema_folders",
+        "schema_release",
         "schema_versions",
         "schemas",
         "secrets",
