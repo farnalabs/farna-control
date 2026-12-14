@@ -45,13 +45,10 @@ from farna.api.routes._org_settings import apply_org_settings_patch_or_404
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.feature_flags import (
-    HARD_DISABLED_FLAGS,
-    NON_ORG_OVERRIDABLE_FLAGS,
     FlagResolution,
     feature_overrides_from_settings,
     get_registry,
-    resolve_flag_layers,
-    system_override_for,
+    resolve_flag_state,
 )
 from farna.db.crud.organisation import get_organisation
 from farna.db.rls import set_rls_org
@@ -115,12 +112,10 @@ def _resolve_enabled(org_override: bool | None) -> FlagResolution:
     position still decides (and with no org position the instance value stands),
     preserving the previous behaviour.
     """
-    return resolve_flag_layers(
-        instance_active=_default_enabled(),
-        system_override=system_override_for(MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG),
-        org_override=org_override,
-        hard_disabled=MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG in HARD_DISABLED_FLAGS,
-        org_overridable=MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG not in NON_ORG_OVERRIDABLE_FLAGS,
+    return resolve_flag_state(
+        MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG,
+        _default_enabled(),
+        org_override,
     )
 
 
@@ -192,7 +187,8 @@ async def set_org_mcp_authority(
                 current_user.organisation_id,
                 nested_patch={"feature_overrides": {MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG: req.enabled}},
             )
-        return McpAuthorityResponse(enabled=req.enabled, overridden=True)
+        enabled = _resolve_enabled(req.enabled).active
+        return McpAuthorityResponse(enabled=enabled, overridden=True)
     except HTTPException:
         raise
     except ProgrammingError:
