@@ -122,6 +122,7 @@
         <div>
           <Field id="publish-proposal-name" :label="$t('views.CheckProposalsQueueView.name_label')">
             <Input
+              id="publish-proposal-name"
               v-model="publishForm.name"
               type="text"
               maxlength="255"
