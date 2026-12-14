@@ -97,7 +97,7 @@ def _source_contains_delivery_sentinel(text: Any, sentinel: str | None) -> bool:
 def _marker_delivery_done_for_node(markers: Any, run_id: Any, node_id: str) -> bool:
     """True when any raw-output marker for ``(run_id, node_id)`` carries
     ``delivery_done is True`` — shared by guard A in the node body and
-    guard B in the executor).
+    guard B in the executor.
 
     The attempt_key is ``run:{run_id}:node:{node_id}:{claim_count}``. Matching
     uses the delimited fragments ``run:{run_id}:`` (the key PREFIX) and
