@@ -163,8 +163,8 @@ async def test_onboarding_dismissal_rls_fails_closed_across_accounts(
         assert stored == 1
 
         assert await _direct_dismissal_account_ids(app_engine, org_id, viewer_id) == [str(viewer_id)]
-        assert await _direct_dismissal_account_ids(app_engine, org_id, owner_id) == []
-        assert await _direct_dismissal_account_ids(app_engine, org_id, None) == []
+        assert not await _direct_dismissal_account_ids(app_engine, org_id, owner_id)
+        assert not await _direct_dismissal_account_ids(app_engine, org_id, None)
 
         async with _org_with_members(db_engine, ("admin",)) as (other_org_id, _other_accounts):
-            assert await _direct_dismissal_account_ids(app_engine, other_org_id, viewer_id) == []
+            assert not await _direct_dismissal_account_ids(app_engine, other_org_id, viewer_id)
