@@ -159,8 +159,8 @@ def migrated_db_url(db_url: str) -> str:
 
     The deployment-role + Alembic bootstrap is ``tests.docker._backend_stack``'s
     job (shared with the two-worker capacity proof so the two copies cannot
-    drift). Only the strip-specific RLS app role (``modulo_runners_e2e_app``) and
-    its grants live here - that is what makes the HTTP strip read under RLS the
+    drift). Only the strip-specific RLS app role and its grants live here - that
+    is what makes the HTTP strip read under RLS the
     way the ``farna_control_app`` production role does.
     """
 
