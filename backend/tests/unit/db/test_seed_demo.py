@@ -30,13 +30,15 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from langgraph.checkpoint.memory import InMemorySaver
-from sqlalchemy import delete, func, select
+from sqlalchemy import JSON, delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 import farna.core.pipeline_engine.graph_cache as graph_cache_module
 import farna.db.seed_demo as seed_demo_module
+from farna.api.routes.onboarding import get_onboarding_status
 from farna.api.routes.pipelines import PipelineGraphNode, PipelineGraphUpdate, _graph_response
+from farna.auth.jwt import TenantPrincipal
 from farna.auth.passwords import hash_password, verify_password
 from farna.core.demo import DEMO_ORG_SLUG
 from farna.core.graph_validator import GraphValidator
@@ -64,6 +66,7 @@ from farna.db.models.lifecycle_map import LifecycleMap
 from farna.db.models.lifecycle_map_stage import LifecycleMapStage
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.notification import Notification
+from farna.db.models.onboarding_progress import OnboardingProgress
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
@@ -139,6 +142,8 @@ _SEED_TABLES = {
     "evidence",
     # FAR-2987: the demo org now seeds the Bundled Runner profile too.
     "environment_profiles",
+    # FAR-3319: the demo org's onboarding is seeded dismissed.
+    "onboarding_progress",
 }
 
 
@@ -156,6 +161,28 @@ def _demo_settings(*, enabled: bool = True, user: str = _DEMO_EMAIL, password: s
         demo_password=password,
         multi_org_enabled=True,
     )
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _sqlite_renderable_onboarding_progress():
+    """Render ``onboarding_progress`` on the SQLite test engine (FAR-3319).
+
+    The model's two action columns are Postgres-only ``ARRAY`` types that the
+    SQLite DDL compiler cannot render (and the driver cannot bind a Python list
+    to). The demo seed now writes this table, so for this module's SQLite engine
+    the two columns are swapped to ``JSON`` — a list of action ids round-trips
+    identically — and the real types are restored when the module finishes. The
+    swap is process-local and its restore runs even when a test fails.
+    """
+    completed = OnboardingProgress.__table__.c.completed_actions
+    skipped = OnboardingProgress.__table__.c.skipped_actions
+    original_types = (completed.type, skipped.type)
+    completed.type = JSON()
+    skipped.type = JSON()
+    try:
+        yield
+    finally:
+        completed.type, skipped.type = original_types
 
 
 @pytest.fixture
@@ -295,6 +322,71 @@ async def test_seed_creates_demo_entities(session: AsyncSession, monkeypatch: py
     assert terminal_fact.duration_ms is not None, "terminal fact must have duration_ms"
     assert terminal_fact.completed_at == terminal_run.completed_at
     assert terminal_fact.duration_ms == int((terminal_run.completed_at - terminal_run.started_at).total_seconds() * 1000)
+
+
+async def test_seed_demo_org_onboarding_is_dismissed_and_not_first_run(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-3319: the demo viewer can never complete onboarding, so the seed marks
+    the demo org's progress dismissed and the banner's read path reports
+    ``is_first_run`` false. Deleting the seed's onboarding write makes the row
+    absent, ``_get_or_create_progress`` returns empty progress and the endpoint
+    reports first-run true, so this test fails without the fix.
+    """
+    await _run_seed(session, monkeypatch, _demo_settings())
+
+    demo_org = (await session.execute(select(Organisation).where(Organisation.slug == DEMO_ORG_SLUG))).scalar_one()
+    account = (await session.execute(select(Account))).scalar_one()
+    progress = (await session.execute(select(OnboardingProgress).where(OnboardingProgress.organisation_id == demo_org.id))).scalar_one()
+    assert progress.dismissed is True, "the seed must store the demo onboarding as dismissed"
+    demo_org_id = demo_org.id
+    account_id = account.id
+    # The reads above autobegan a transaction; clear it so the endpoint's own
+    # ``async with session.begin()`` starts cleanly.
+    await session.rollback()
+
+    principal = TenantPrincipal(username="demo", organisation_id=demo_org_id, account_id=account_id, org_role="viewer")
+    status = await get_onboarding_status(session=session, principal=principal)
+
+    assert status.is_first_run is False
+    assert status.dismissed is True
+
+
+async def test_demo_seed_does_not_dismiss_a_real_orgs_onboarding(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-3319 guard: the demo dismissal cannot leak to a real organisation.
+
+    A second, ordinary organisation exists BEFORE the demo seed runs. The seed
+    marks only the demo org dismissed, so the ordinary org carries no seeded
+    progress row and still reports first-run true through the same banner read —
+    proving first-run behaviour for real organisations is unchanged.
+    """
+    other_org = Organisation(name="Acme Ltd", slug="acme-ltd-onboarding", settings_json={})
+    other_account = Account(
+        email="acme-admin@example.com",
+        display_name="Acme Admin",
+        password_hash="x" * 60,
+        auth_provider="local",
+        active=True,
+    )
+    session.add(other_org)
+    session.add(other_account)
+    await session.flush()
+    other_org_id = other_org.id
+    other_account_id = other_account.id
+    await session.commit()
+
+    await _run_seed(session, monkeypatch, _demo_settings())
+
+    demo_org = (await session.execute(select(Organisation).where(Organisation.slug == DEMO_ORG_SLUG))).scalar_one()
+    demo_progress = (await session.execute(select(OnboardingProgress).where(OnboardingProgress.organisation_id == demo_org.id))).scalar_one()
+    other_progress = (await session.execute(select(OnboardingProgress).where(OnboardingProgress.organisation_id == other_org_id))).scalar_one_or_none()
+    assert demo_progress.dismissed is True
+    assert other_progress is None, "the demo seed must not create onboarding progress for another org"
+    await session.rollback()
+
+    principal = TenantPrincipal(username="acme-admin", organisation_id=other_org_id, account_id=other_account_id, org_role="admin")
+    status = await get_onboarding_status(session=session, principal=principal)
+
+    assert status.is_first_run is True
+    assert status.dismissed is False
 
 
 async def test_seed_demo_creates_the_bundled_runner_profile(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
