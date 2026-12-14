@@ -389,12 +389,12 @@ jobs:
     # !cancelled() so a harness failure still lets the capacity verdict report.
     # The two triggers are the caller opt-in and `capacity_changed` (a change to
     # the proof's own inputs); they are OR-ed so the opt-in is a GENUINELY
-    # independent trigger. A trailing `&& (inputs.force || changed == 'true')`
-    # would silently nullify the opt-in (opt-in true, force false, no
-    # runner-surface change -> skip), and both operands are provably redundant:
+    # independent trigger. Do NOT add a trailing conjunct on `force` or the broad
+    # `changed` output: it would silently nullify the opt-in (opt-in set, force
+    # false, no runner-surface change -> skip). Both are provably redundant -
     # `force` already sets `capacity_changed` (mark_forced_changed) and
-    # `capacity_changed` already implies `changed`, so neither can add a run the
-    # disjunction above does not already allow.
+    # `capacity_changed` already implies `changed` - so either can only subtract
+    # a run the disjunction below already allows.
     if: ${{ !cancelled() && (inputs.two_worker_capacity || needs.harness.outputs.capacity_changed == 'true') }}
     runs-on: ubicloud-standard-2
     # Wall-clock budget: the whole module measured 4.3-8.5 min locally against a
