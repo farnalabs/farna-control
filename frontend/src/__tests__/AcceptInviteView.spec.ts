@@ -137,7 +137,7 @@ describe('AcceptInviteView', () => {
       expect(wrapper.find('[data-testid="accept-invite-used"]').exists()).toBe(true)
     })
     expect(wrapper.find('[data-testid="accept-invite-used"]').text()).toContain('already been used')
-    const link = wrapper.find('[data-testid="router-link-stub"]')
+    const link = wrapper.find('[data-testid="accept-invite-sign-in"]')
     expect(link.exists()).toBe(true)
     expect(link.attributes('href')).toBe('/login')
     expect(link.text()).toContain('Sign in')
