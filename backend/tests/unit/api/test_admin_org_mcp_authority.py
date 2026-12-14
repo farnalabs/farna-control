@@ -30,7 +30,11 @@ from farna.api.routes.admin_org_mcp_authority import MCP_HUMAN_LINKED_HITL_AUTHO
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.permissions import PERMISSIONS, is_delegable
-from farna.core.feature_flags import feature_overrides_from_settings
+from farna.core.feature_flags import (
+    FLAG_SOURCE_INSTANCE,
+    FeatureFlagRegistry,
+    feature_overrides_from_settings,
+)
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
 
@@ -138,6 +142,48 @@ class TestOrgAdminReachability:
         assert resp.status_code == 200
         assert resp.json() == {"enabled": False, "overridden": True}
 
+    def test_explicit_org_enable_is_reported_enabled(self, admin_client: TestClient) -> None:
+        """Without a system override, an org enable still wins (unchanged behaviour)."""
+        org = SimpleNamespace(settings_json={"feature_overrides": {MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG: True}})
+        registry = MagicMock()
+        registry.get_flag.return_value = SimpleNamespace(currently_active=False)
+        with (
+            patch.object(route_module, "get_organisation", AsyncMock(return_value=org)),
+            patch.object(route_module, "get_registry", MagicMock(return_value=registry)),
+        ):
+            resp = admin_client.get(_PATH)
+
+        assert resp.status_code == 200
+        assert resp.json() == {"enabled": True, "overridden": True}
+
+    def test_system_kill_beats_an_org_enable(self, admin_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+        """FAR-3341: a system kill switch disables the flag even when the org enabled it."""
+        org = SimpleNamespace(settings_json={"feature_overrides": {MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG: True}})
+        registry = MagicMock()
+        registry.get_flag.return_value = SimpleNamespace(currently_active=False)
+        monkeypatch.setitem(FeatureFlagRegistry._overrides, MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG, False)
+        with (
+            patch.object(route_module, "get_organisation", AsyncMock(return_value=org)),
+            patch.object(route_module, "get_registry", MagicMock(return_value=registry)),
+        ):
+            resp = admin_client.get(_PATH)
+
+        assert resp.status_code == 200
+        assert resp.json() == {"enabled": False, "overridden": True}
+
+
+class TestFlagResolutionLayers:
+    def test_system_kill_switch_resolves_to_disabled_with_instance_source(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """FAR-3341: a system kill switch + org enable resolves disabled, source instance."""
+        registry = MagicMock()
+        registry.get_flag.return_value = SimpleNamespace(currently_active=False)
+        monkeypatch.setitem(FeatureFlagRegistry._overrides, MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG, False)
+        with patch.object(route_module, "get_registry", MagicMock(return_value=registry)):
+            resolution = route_module._resolve_enabled(True)
+
+        assert resolution.active is False
+        assert resolution.source == FLAG_SOURCE_INSTANCE
+
 
 class TestOrgAdminWrite:
     def test_write_targets_the_org_override_the_resolver_reads(self, admin_client: TestClient) -> None:
@@ -172,6 +218,20 @@ class TestOrgAdminWrite:
 
         assert resp.status_code == 200
         assert feature_overrides_from_settings(stored_settings) == {MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG: False}
+
+    def test_put_response_composes_the_system_kill_switch(self, admin_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+        """FAR-3341: PUT under a system kill switch reports disabled, matching GET."""
+        registry = MagicMock()
+        registry.get_flag.return_value = SimpleNamespace(currently_active=False)
+        monkeypatch.setitem(FeatureFlagRegistry._overrides, MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG, False)
+        with (
+            patch.object(route_module, "apply_org_settings_patch_or_404", AsyncMock(return_value={})),
+            patch.object(route_module, "get_registry", MagicMock(return_value=registry)),
+        ):
+            resp = admin_client.put(_PATH, json={"enabled": True})
+
+        assert resp.status_code == 200
+        assert resp.json() == {"enabled": False, "overridden": True}
 
     def test_org_not_found_is_a_404(self, admin_client: TestClient) -> None:
         with patch.object(route_module, "get_organisation", AsyncMock(return_value=None)):

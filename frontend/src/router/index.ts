@@ -2,8 +2,8 @@ import { formatApiError } from '../lib/api/formatError'
 import { decodeJwtPayload } from '../lib/jwt'
 import { createRouter, createWebHistory } from 'vue-router'
 import { getActivePinia } from 'pinia'
-import { getAccessToken } from '../lib/api/client'
-import { usePlanStore, type FeatureFlagReason } from '../stores/planStore'
+import { getAccessToken, isDemoSession } from '../lib/api/client'
+import { usePlanStore } from '../stores/planStore'
 import i18n from '../i18n'
 import LoginView from '../views/LoginView.vue'
 import OrgLoginView from '../views/OrgLoginView.vue'
@@ -12,11 +12,14 @@ import { resolveDemoEntry } from '../lib/api/demo'
 import { fetchSetupStatus } from '../lib/api/setup'
 import {
   decideRoleTierVisibility,
+  featureLockReason,
   hiddenSurfaceWarning,
   roleTierFacts,
+  type LockedRouteReason,
   type RoleTierOutcome,
   type RoleTierPlanFacts,
 } from './roleTierVisibility'
+export type { LockedRouteReason } from './roleTierVisibility'
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -827,34 +830,6 @@ export interface LockedRouteTarget {
 export type GuardDenial = { name: string } | LockedRouteTarget
 
 /**
- * The reasons the locked page knows how to explain. `feature_*` are the
- * FAR-3298 flag reasons: a route gated on a behaviour flag that is off, or
- * whose plan never resolved, lands on the locked page instead of the old
- * silent Dashboard bounce.
- */
-export type LockedRouteReason =
-  | 'entitlement'
-  | 'role'
-  | 'system_admin'
-  | 'feature_instance'
-  | 'feature_organisation'
-  | 'feature_unknown'
-
-/** The locked-page reason for a resolved-but-disabled feature flag. */
-function featureLockReason(
-  reason: Exclude<FeatureFlagReason, 'entitled'>,
-): LockedRouteReason {
-  switch (reason) {
-    case 'disabled-by-organisation':
-      return 'feature_organisation'
-    case 'disabled-by-instance':
-      return 'feature_instance'
-    case 'unknown':
-      return 'feature_unknown'
-  }
-}
-
-/**
  * FAR-2664 / FAR-2665: a route outside the licence is a commercial capability
  * the caller cannot use — not a broken application. Land on the locked page,
  * which names the capability and offers the upgrade path, instead of bouncing
@@ -927,12 +902,17 @@ function planFactsFor(planStore: ReturnType<typeof usePlanStore>): RoleTierPlanF
   return {
     loaded: planStore.loaded,
     devMode: planStore.devMode,
+    isDemoSession: isDemoSession(),
     hasEntitlement: (entitlement) => planStore.hasEntitlement(entitlement),
   }
 }
 
 /** Turn a gate decision into what the navigation guard hands back. */
-function guardResultFor(decision: RoleTierOutcome, to: RouteLocationTarget): GuardDenial | true {
+function guardResultFor(
+  decision: RoleTierOutcome,
+  to: RouteLocationTarget,
+  demoSession = false,
+): GuardDenial | true {
   switch (decision.outcome) {
     case 'allow':
       return true
@@ -943,7 +923,7 @@ function guardResultFor(decision: RoleTierOutcome, to: RouteLocationTarget): Gua
       // (FAR-542 MVP cut), but a silent bounce is indistinguishable from a bug,
       // so the cause is named in the console.
       if (decision.reason === 'hidden_surface') {
-        console.warn(hiddenSurfaceWarning(to.name, to.meta?.visibility))
+        console.warn(hiddenSurfaceWarning(to.name, to.meta?.visibility, demoSession))
       }
       return { name: 'dashboard' }
   }
@@ -987,7 +967,7 @@ export async function enforceRoleTierVisibility(
     decision = decideRoleTierVisibility(facts)
   }
 
-  return guardResultFor(decision, to)
+  return guardResultFor(decision, to, facts.plan?.isDemoSession === true)
 }
 
 // Note: the phantom `variant_batch_compare` feature flag was removed in FAR-926.
