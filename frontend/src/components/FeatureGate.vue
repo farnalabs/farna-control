@@ -14,17 +14,24 @@
         <div
           class="mx-4 rounded-lg border border-warning/30 bg-background/95 p-4 text-center shadow-lg backdrop-blur-sm"
         >
-          <p class="text-sm font-medium text-warning-text" :data-testid="`feature-gate-title-${gateUid}`">
+          <p
+            class="text-sm font-medium text-warning-text"
+            :data-testid="`feature-gate-title-${gateUid}`"
+            aria-live="polite"
+          >
             {{ gateTitle }}
           </p>
-          <p class="mt-1 text-xs text-muted-foreground">{{ tooltipText }}</p>
+          <p class="mt-1 text-xs text-muted-foreground">{{ gateBody }}</p>
           <!-- No pricing link for a pure behaviour flag (FAR-1283): no
                entitlement covers it, so no plan upgrade can enable it and a
                "View Plans" call to action would send the operator somewhere
                that cannot fix the flag. FAR-2665: this is now derived from the
-               plan payload's entitlement registry, not a per-view tier prop. -->
+               plan payload's entitlement registry, not a per-view tier prop.
+               FAR-3298: the link points at the PUBLIC pricing page — the old
+               in-app /settings/license target was opened in a new tab and
+               bounced an administrator who could not reach it. -->
           <a
-            v-if="isCommercialGate"
+            v-if="lockReason === 'licence'"
             :href="pricingUrl"
             target="_blank"
             rel="noopener noreferrer"
@@ -32,7 +39,16 @@
           >
             {{ $t('components.FeatureGate.view_plans') }}
           </a>
-          <slot name="locked" :tooltip="tooltipText" />
+          <Button
+            v-if="lockReason === 'unknown'"
+            class="mt-2"
+            size="small"
+            :label="$t('components.FeatureGate.retry')"
+            :disabled="planStore.isLoading"
+            :data-testid="`feature-gate-retry-${gateUid}`"
+            @click="retry"
+          />
+          <slot name="locked" :tooltip="gateBody" />
         </div>
       </div>
     </div>
@@ -43,13 +59,13 @@
       :data-testid="`feature-gate-lock-${gateUid}`"
     >
       <div class="text-center space-y-4">
-        <LockIcon :locked="true" :tooltip="tooltipText" />
-        <div>
+        <LockIcon :locked="true" :tooltip="gateBody" />
+        <div aria-live="polite">
           <h3 class="text-lg font-semibold" :data-testid="`feature-gate-title-${gateUid}`">{{ gateTitle }}</h3>
-          <p class="text-sm text-muted-foreground">{{ tooltipText }}</p>
+          <p class="text-sm text-muted-foreground">{{ gateBody }}</p>
         </div>
         <Button
-          v-if="isCommercialGate"
+          v-if="lockReason === 'licence'"
           as="a"
           :href="pricingUrl"
           target="_blank"
@@ -58,7 +74,14 @@
         >
           {{ $t('components.FeatureGate.view_plans') }}
         </Button>
-        <slot name="locked" :tooltip="tooltipText" />
+        <Button
+          v-if="lockReason === 'unknown'"
+          :label="$t('components.FeatureGate.retry')"
+          :disabled="planStore.isLoading"
+          :data-testid="`feature-gate-retry-${gateUid}`"
+          @click="retry"
+        />
+        <slot name="locked" :tooltip="gateBody" />
       </div>
     </div>
   </div>
@@ -77,7 +100,7 @@ const props = withDefaults(defineProps<{
   /**
    * The behaviour flag to gate. FAR-2665: a flag is behaviour only — when the
    * plan payload maps it to an entitlement, the lock copy becomes the
-   * commercial one; otherwise it is an organisation-disabled behaviour flag.
+   * commercial one; otherwise it is a flag an administrator disabled.
    */
   featureName?: string;
   /**
@@ -86,9 +109,15 @@ const props = withDefaults(defineProps<{
    */
   requiredEntitlement?: string;
   showDisabled?: boolean;
+  /**
+   * Where "View Plans" sends the caller. FAR-3298: the PUBLIC pricing page —
+   * the previous default pointed at the in-app /settings/license route, which
+   * is itself entitlement- and permission-gated, so an administrator without
+   * it was sent to a page they could not open (in a new tab).
+   */
   pricingUrl?: string;
 }>(), {
-  pricingUrl: "/settings/license",
+  pricingUrl: "https://farna.dev/control/pricing/",
 });
 
 const planStore = usePlanStore();
@@ -97,7 +126,8 @@ const planStore = usePlanStore();
 // in one), so the gate root needs a per-instance id. FAR-2719: the
 // disabled/lock/title markers carry the same per-instance suffix too, otherwise
 // two gates in different states on one page collide and break Playwright
-// strict-mode getByTestId (e.g. two title nodes, one per gate).
+// strict-mode getByTestId (e.g. two title nodes, one per gate). The FAR-3298
+// retry marker follows the same rule.
 const gateUid = useId();
 
 const enabled = computed(() => {
@@ -126,17 +156,75 @@ const isCommercialGate = computed(
   () => entitlementKey.value !== null && !planStore.hasEntitlement(entitlementKey.value),
 );
 
-const gateTitle = computed(() =>
-  isCommercialGate.value
-    ? t("components.FeatureGate.team_feature")
-    : t("components.FeatureGate.feature_disabled"),
-);
+/**
+ * Why this gate is closed — the copy and the call to action follow
+ * from it, so the three lock states can never show one another's wording:
+ *
+ * - `licence`      the plan does not include the capability (upgrade fixes it)
+ * - `instance`     off with no org override recorded — the instance kill
+ *                  switch, a default-OFF flag, or (for a caller who never
+ *                  loaded overrides) an org disable. The SPA cannot tell these
+ *                  apart, so the copy asks an ADMINISTRATOR generically rather
+ *                  than sending the caller to a system administrator who may
+ *                  not be able to help (FAR-3298 review).
+ * - `organisation` disabled by this organisation's own override
+ * - `unknown`      the plan never resolved — offer a RETRY, never a redirect,
+ *                  because nothing can be said about the flag yet
+ */
+type LockReason = 'licence' | 'instance' | 'organisation' | 'unknown';
 
-const tooltipText = computed(() => {
-  if (!isCommercialGate.value) {
-    return t("components.FeatureGate.disabled_for_your_organisation");
+const lockReason = computed<LockReason | null>(() => {
+  if (enabled.value) return null;
+  if (isCommercialGate.value) return 'licence';
+  if (!props.featureName) return 'licence';
+  switch (planStore.resolveFeatureFlag(props.featureName).reason) {
+    case 'unknown':
+      return 'unknown';
+    case 'disabled-by-organisation':
+      return 'organisation';
+    default:
+      return 'instance';
   }
-  const label = planStore.getEntitlementLabel(entitlementKey.value as string);
-  return `${t("components.FeatureGate.available_on_higher_plan_tier")} — ${label} — /settings/license`;
 });
+
+const gateTitle = computed(() => {
+  switch (lockReason.value) {
+    case 'instance':
+      return t("components.FeatureGate.disabled_by_instance_title");
+    case 'organisation':
+      return t("components.FeatureGate.disabled_for_organisation_title");
+    case 'unknown':
+      return t("components.FeatureGate.unknown_title");
+    default:
+      return t("components.FeatureGate.team_feature");
+  }
+});
+
+const gateBody = computed(() => {
+  switch (lockReason.value) {
+    case 'instance':
+      return t("components.FeatureGate.disabled_by_instance");
+    case 'organisation':
+      return t("components.FeatureGate.disabled_for_your_organisation");
+    case 'unknown':
+      return t("components.FeatureGate.unknown_body");
+    default: {
+      // FAR-3298 review: the View Plans CTA already links to the pricing page,
+      // so the raw public URL does not belong in visible body copy (it read as
+      // a copy regression from the previous short in-app path).
+      const label = planStore.getEntitlementLabel(entitlementKey.value as string);
+      return `${t("components.FeatureGate.available_on_higher_plan_tier")} — ${label}`;
+    }
+  }
+});
+
+/**
+ * Re-run the plan read behind an `unknown` gate. `fetchPlan` never rejects and
+ * re-reads BOTH sources the gate depends on (the plan payload's flags and
+ * entitlements, plus the tier catalogue), so a retry cannot leave the gate
+ * half-resolved.
+ */
+async function retry(): Promise<void> {
+  await planStore.fetchPlan();
+}
 </script>
