@@ -1,0 +1,5 @@
+# The repository ignores *.pem so a private key is never committed by accident.
+# This one file is deliberately committed: it is the PUBLIC verification key for
+# the synthetic sample pack next to it. Its private half was discarded at
+# generation time (see README.md), so publishing it can sign nothing.
+!verification-key.pem
