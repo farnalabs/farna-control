@@ -205,8 +205,11 @@ describe('EnvironmentProfileForm — create mode', () => {
     expect(providerSelect).toBeTruthy()
 
     const options = providerSelect!.props('options') as Array<{ value: string; label: string }>
-    expect(options.map((o) => o.value)).toEqual(['local_docker', 'e2b', 'kubernetes'])
+    // FAR-3279 adds the OS-sandboxed local runner (no Docker engine) ahead of
+    // the Docker/E2B/Kubernetes options.
+    expect(options.map((o) => o.value)).toEqual(['local', 'local_docker', 'e2b', 'kubernetes'])
     expect(options.map((o) => o.label)).toEqual([
+      'Local Runner (OS sandbox)',
       'Bundled Runner (Docker)',
       'External Runner (E2B)',
       'External Runner (Kubernetes)',
