@@ -134,7 +134,12 @@ pinned sets (each a stable "these files write this field", asserted by a
 | capacity markers | `core/cron_helpers.py`, `core/dispatch.py`, `core/pipeline_engine/executor_parts/admission.py` |
 | `claim_token` | `core/dispatch.py`, `core/pipeline_execution.py`, `db/models/run.py` |
 | `dispatched_at` | `core/dispatch.py`, `core/run_admission.py`, `core/worker_handoff.py` |
-| `sandbox_dispatch_state` | `core/cron_helpers.py`, `core/pipeline_engine/node_runner.py`, `core/runner_capacity.py` |
+| `sandbox_dispatch_state` | `core/cron_helpers.py`, `core/pipeline_engine/node_inflight.py`, `core/runner_capacity.py` |
+
+The `sandbox_dispatch_state` writer lived in `core/pipeline_engine/node_runner.py`
+until the FAR-3163 concurrency/in-flight seam extraction (PR #4292) moved it to
+`core/pipeline_engine/node_inflight.py`; `node_runner` now only delegates to it and
+keeps no SQL write of its own.
 
 What the census showed, and why P3 holds:
 

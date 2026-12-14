@@ -215,7 +215,10 @@ _PENDING_WRITERS: Final[frozenset[str]] = frozenset(
 _MARKER_WRITERS: Final[frozenset[str]] = frozenset({"core/cron_helpers.py", "core/dispatch.py", "core/pipeline_engine/executor_parts/admission.py"})
 _CLAIM_TOKEN_WRITERS: Final[frozenset[str]] = frozenset({"core/dispatch.py", "core/pipeline_execution.py", "db/models/run.py"})
 _DISPATCHED_AT_WRITERS: Final[frozenset[str]] = frozenset({"core/dispatch.py", "core/run_admission.py", "core/worker_handoff.py"})
-_SANDBOX_STATE_WRITERS: Final[frozenset[str]] = frozenset({"core/cron_helpers.py", "core/pipeline_engine/node_runner.py", "core/runner_capacity.py"})
+#: The ``sandbox_dispatch_state`` writer moved from ``node_runner.py`` to
+#: ``node_inflight.py`` in the FAR-3163 concurrency/in-flight seam extraction
+#: (PR #4292); ``node_runner`` now only delegates to it and keeps no SQL write.
+_SANDBOX_STATE_WRITERS: Final[frozenset[str]] = frozenset({"core/cron_helpers.py", "core/pipeline_engine/node_inflight.py", "core/runner_capacity.py"})
 
 
 def test_writer_census_pending() -> None:
