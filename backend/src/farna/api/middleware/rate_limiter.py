@@ -14,7 +14,7 @@ import math
 import re
 import time
 from collections.abc import Awaitable, Callable
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Final
 
 import jwt
 from fastapi import FastAPI, Request, Response
@@ -268,6 +268,15 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         # specificity keeps future prefix additions from silently overriding
         # this limit.
         RateLimitRule(path_prefix="/api/v1/auth/demo", max_requests=10, window_s=3600),
+        # FAR-3325: the read-only invite-token probe. Pre-auth and anonymous, and
+        # its per-token verdict means a caller can hammer it with a VALID token
+        # without ever recording a failure, so it needs a hard request ceiling of
+        # its own: 60/min/IP, the same budget as the login page's pre-auth reads.
+        # This is the request ceiling only — the failure/lockout budget for
+        # unusable tokens is a SEPARATE namespace
+        # (``get_invite_validate_rate_limiter``), so probing can never consume
+        # the login lockout.
+        RateLimitRule(path_prefix="/api/v1/auth/accept-invite/validate", max_requests=60, window_s=60),
         # PRD §7.18: POST /api/v1/runs — 60/min
         RateLimitRule(path_prefix="/api/v1/runs", max_requests=60, window_s=60),
         # PRD §7.18: webhook POST — 100/min
@@ -469,6 +478,61 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
 _auth_rate_limiter: AuthRateLimiterCls | None = None
 
+#: Key namespace of the login / accept-invite budget. It is the
+#: ``AuthRateLimiter`` default (``auth_ratelimit:<ip>``), kept explicit because
+#: ``AuthRateLimitMiddleware`` enforces THIS namespace for every
+#: ``/api/v1/auth/`` request: anything written here can lock an IP out of signing
+#: in.
+_AUTH_RATE_LIMIT_PREFIX: Final = "auth_ratelimit:"
+
+#: Key namespace of the read-only invite-token probe. Deliberately a
+#: SEPARATE namespace: the probe records a failure for every unusable token, and
+#: the accept page now probes on every mount, so sharing the login namespace let
+#: a handful of reloaded expired links (or several of them behind one NAT IP)
+#: exhaust the login budget and 429 a real sign-in. A separate namespace makes
+#: that impossible while still bounding the probe.
+_INVITE_VALIDATE_RATE_LIMIT_PREFIX: Final = "invite_validate_ratelimit:"
+
+_invite_validate_rate_limiter: AuthRateLimiterCls | None = None
+
+
+def _build_auth_rate_limiter(
+    resolved: Settings,
+    *,
+    prefix: str,
+    log_namespace: str,
+) -> AuthRateLimiterCls | None:
+    """Build one ``AuthRateLimiter`` on its own Redis client and key namespace.
+
+    Returns None when auth rate limiting is disabled or Redis is unconfigured
+    (or cannot be reached) — callers then skip rate limiting entirely, exactly
+    like the login budget. ``log_namespace`` names the log events so a probe
+    bucket failure is not reported as a login-bucket failure.
+    """
+    if not resolved.auth_rate_limit_enabled:
+        return None
+
+    if not resolved.redis_url:
+        _log.warning(f"{log_namespace}.no_redis_url")
+        return None
+
+    try:
+        from redis.asyncio import Redis
+
+        client: Any = Redis.from_url(resolved.redis_url, decode_responses=False, socket_connect_timeout=5, socket_timeout=10)
+        _redis_clients.add(client)
+        return AuthRateLimiterCls(
+            redis_client=client,
+            prefix=prefix,
+            max_attempts=resolved.auth_max_attempts,
+            window_s=resolved.auth_window_seconds,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning(f"{log_namespace}.redis_connect_failed", exc_info=True)
+        return None
+
 
 def get_auth_rate_limiter(settings: Settings | None = None) -> AuthRateLimiterCls | None:
     """Return the singleton auth rate limiter, creating it if necessary.
@@ -481,33 +545,37 @@ def get_auth_rate_limiter(settings: Settings | None = None) -> AuthRateLimiterCl
         return _auth_rate_limiter
 
     resolved = settings or get_settings()
-    max_attempts = resolved.auth_max_attempts
-    window_s = resolved.auth_window_seconds
+    _auth_rate_limiter = _build_auth_rate_limiter(resolved, prefix=_AUTH_RATE_LIMIT_PREFIX, log_namespace="auth_ratelimit")
+    return _auth_rate_limiter
 
-    if not resolved.auth_rate_limit_enabled:
-        _auth_rate_limiter = None
-        return None
 
-    if not resolved.redis_url:
-        _log.warning("auth_ratelimit.no_redis_url")
-        return None
+def get_invite_validate_rate_limiter(settings: Settings | None = None) -> AuthRateLimiterCls | None:
+    """Return the singleton budget for the read-only invite-token probe.
 
-    try:
-        from redis.asyncio import Redis
+    This bucket is SEPARATE from the login / accept-invite budget
+    (``get_auth_rate_limiter``) on purpose: the probe records a failure for
+    every unusable token and the accept page runs it on every mount, so sharing
+    the login namespace let repeated reloads of expired links push an IP into
+    the LOGIN lockout. Keeping its own namespace bounds the probe as an oracle
+    guard (the same attempt budget, at its own key) without ever letting it
+    consume the login budget — a burst of probes cannot lock anyone out of
+    signing in.
 
-        client: Any = Redis.from_url(resolved.redis_url, decode_responses=False, socket_connect_timeout=5, socket_timeout=10)
-        _redis_clients.add(client)
-        _auth_rate_limiter = AuthRateLimiterCls(
-            redis_client=client,
-            max_attempts=max_attempts,
-            window_s=window_s,
-        )
-        return _auth_rate_limiter
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        _log.warning("auth_ratelimit.redis_connect_failed", exc_info=True)
-        return None
+    Returns None when auth rate limiting is disabled (or Redis is unconfigured),
+    in which case the probe is not bound here — same degradation as the login
+    budget and the ``RateLimitMiddleware`` rules that still apply to the route.
+    """
+    global _invite_validate_rate_limiter
+    if _invite_validate_rate_limiter is not None:
+        return _invite_validate_rate_limiter
+
+    resolved = settings or get_settings()
+    _invite_validate_rate_limiter = _build_auth_rate_limiter(
+        resolved,
+        prefix=_INVITE_VALIDATE_RATE_LIMIT_PREFIX,
+        log_namespace="invite_validate_ratelimit",
+    )
+    return _invite_validate_rate_limiter
 
 
 class AuthRateLimitMiddleware(BaseHTTPMiddleware):

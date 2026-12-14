@@ -1647,9 +1647,11 @@ export interface paths {
          *     RLS policy (migration 0368) — because no organisation context exists yet.
          *     Unlike the accept path it uses neither the live-only read nor a row lock: a
          *     probe must not lock the row it only inspects. Unusable tokens record an
-         *     IP-based rate-limit failure, mirroring the accept path; a valid probe
-         *     records nothing and clears nothing. The token is taken in the body and is
-         *     never logged.
+         *     IP-based rate-limit failure, and the probe is refused once ITS OWN budget is
+         *     exhausted — a bucket separate from the login / accept-invite one, so a burst
+         *     of probes (the page validates on every mount) can never lock anyone out of
+         *     signing in. A valid probe records nothing and clears nothing. The token is
+         *     taken in the body and is never logged.
          */
         post: operations["accept_invite_validate_api_v1_auth_accept_invite_validate_post"];
         delete?: never;

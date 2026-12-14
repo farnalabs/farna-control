@@ -23,7 +23,7 @@ from farna.api.db_error_handling import (
 )
 from farna.api.dependencies import get_db_session, require_permission
 from farna.api.middleware.csrf import CsrfMiddleware
-from farna.api.middleware.rate_limiter import _request_client_ip, get_auth_rate_limiter
+from farna.api.middleware.rate_limiter import _request_client_ip, get_auth_rate_limiter, get_invite_validate_rate_limiter
 from farna.auth.dependencies import (
     OrganisationMembershipNotFound,
     get_current_tenant_user,
@@ -71,7 +71,7 @@ from farna.db.crud.org_membership import (
     list_memberships_for_account,
     reactivate_membership,
 )
-from farna.db.crud.organisation import get_login_active_org_by_slug, get_organisation
+from farna.db.crud.organisation import get_login_active_org_by_slug, get_organisation, is_login_active_org
 from farna.db.crud.token_family import (
     advance_sequence,
     blacklist_family,
@@ -1112,12 +1112,33 @@ async def accept_invite(
     return AcceptInviteResponse(existing_account=existing_account)
 
 
+async def _check_invite_validate_rate_limit(limiter: AuthRateLimiter | None, ip: str) -> None:
+    """Refuse the probe once ITS OWN bucket is exhausted (oracle guard).
+
+    Mirrors the ``AuthRateLimitMiddleware`` verdict — 429 with ``Retry-After`` —
+    against the probe's separate namespace, so an unbounded hammer of unusable
+    tokens is still throttled without ever touching the login budget.
+    """
+    if limiter is None:
+        return
+    allowed, retry_after = await limiter.check_login(ip)
+    if not allowed:
+        _log.warning("auth.accept_invite_validate.rate_limited", extra={"ip": ip})
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many invitation checks. Try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
 async def _record_invite_validate_failure(limiter: AuthRateLimiter | None, ip: str) -> None:
     """Record a failed invite-token validation for an unusable token.
 
-    Mirrors the accept path's ``record_failure`` on every denial. Nothing is
-    recorded for a valid token, and nothing clears the limiter either — a
-    read-only probe must never reset the failures a real accept attempt earned.
+    Mirrors the accept path's ``record_failure`` on every denial, but against the
+    probe's OWN budget (``get_invite_validate_rate_limiter``) so a reloaded
+    expired link can never consume the login lockout. Nothing is recorded for a
+    valid token, and nothing clears the limiter either — a read-only probe must
+    never reset the failures a real accept attempt earned.
     """
     if limiter is not None:
         await limiter.record_failure(ip)
@@ -1147,6 +1168,11 @@ def _invite_validation_state(invitation: Invitation | None) -> Literal["valid", 
     return "valid"
 
 
+# FAR-1472 exemption (read-only POST): classifies an invite token and returns a
+# verdict; it consumes nothing and writes nothing, so an audit event per accept
+# page mount would only add chain noise (same precedent as
+# parameter_schemas.py:validate_parameter_values_endpoint). Its IP rate-limit
+# failures go to a bucket separate from the login budget.
 @router.post("/accept-invite/validate", response_model_exclude_none=True)
 @handle_db_errors(_CODE_AUTH_ACCEPT_INVITE_VALIDATE)
 async def accept_invite_validate(
@@ -1174,12 +1200,15 @@ async def accept_invite_validate(
     RLS policy (migration 0368) — because no organisation context exists yet.
     Unlike the accept path it uses neither the live-only read nor a row lock: a
     probe must not lock the row it only inspects. Unusable tokens record an
-    IP-based rate-limit failure, mirroring the accept path; a valid probe
-    records nothing and clears nothing. The token is taken in the body and is
-    never logged.
+    IP-based rate-limit failure, and the probe is refused once ITS OWN budget is
+    exhausted — a bucket separate from the login / accept-invite one, so a burst
+    of probes (the page validates on every mount) can never lock anyone out of
+    signing in. A valid probe records nothing and clears nothing. The token is
+    taken in the body and is never logged.
     """
     ip = _client_ip(request)
-    limiter = get_auth_rate_limiter(settings)
+    limiter = get_invite_validate_rate_limiter(settings)
+    await _check_invite_validate_rate_limit(limiter, ip)
 
     # Pre-auth: no principal and no org context exist yet. The grant is scoped
     # to this one pinned lookup and cleared as the bootstrap_read block exits.
@@ -1188,7 +1217,11 @@ async def accept_invite_validate(
         invitation = await get_by_token_hash(session, hash_invitation_token(req.token))
         if invitation is not None:
             organisation = await get_organisation(session, invitation.organisation_id)
-            if organisation is not None:
+            # A soft-deleted or suspended organisation cannot log in, so its
+            # invitation is not usable either. `get_organisation` does not filter
+            # `deleted_at`/`status`, so the liveness of the INVITING org is the
+            # login surface's own predicate rather than a NULL check.
+            if organisation is not None and is_login_active_org(organisation):
                 organisation_name = organisation.name
 
     state = _invite_validation_state(invitation)
@@ -1196,9 +1229,9 @@ async def accept_invite_validate(
         await _record_invite_validate_failure(limiter, ip)
         return AcceptInviteValidateResponse(state=state)
 
-    # `state == "valid"` implies a row was found; guard the organisation read
-    # (a soft-deleted org is not a usable invitation) without emitting a
-    # half-valid verdict.
+    # `state == "valid"` implies a row was found; an invitation whose
+    # organisation is gone or inactive is unusable, and reporting it as valid
+    # would leak the invited identity for an org nobody can sign in to.
     if invitation is None or organisation_name is None:
         await _record_invite_validate_failure(limiter, ip)
         return AcceptInviteValidateResponse(state="not_found")
