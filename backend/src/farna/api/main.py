@@ -155,6 +155,7 @@ from farna.api.routes.variants import router as variants_router
 from farna.api.routes.viewmodel import router as viewmodel_router
 from farna.api.routes.webhooks import router as webhooks_router
 from farna.api.schemas.system_maps import PublishValidationErrorHTTP
+from farna.api.scim.errors import install_scim_error_rendering
 from farna.auth.sso import SsoCallbackError
 from farna.core.events.event_bus import configure_event_bus
 from farna.core.events.listeners import register_listeners
@@ -1531,6 +1532,13 @@ app.include_router(plugins_router)
 # off) turns it on, and the feature is planned for Beta. While off the routes do
 # not exist and the paths stay out of ``/openapi.json``.
 if _settings.scim_enabled:
+    # Installed on the ordinary ``APIRoute`` objects rather than a route
+    # subclass: the route-introspection guard keys on the exact route class
+    # name, so a subclass would hide every SCIM route from it. The wrapper
+    # runs above the route's handler, so function-scoped ``audited()``
+    # teardown sees a refused mutation's exception before it is rendered as
+    # the SCIM error document.
+    install_scim_error_rendering(scim_router.routes)
     app.include_router(scim_router)
 app.include_router(templates_router)
 app.include_router(onboarding_router)

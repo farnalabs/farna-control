@@ -31,7 +31,7 @@ from farna.api.constants import MSG_RESOURCE_ALREADY_EXISTS
 from farna.api.db_error_handling import raise_session_contract_error
 from farna.api.dependencies import get_db_session
 from farna.api.routes.admin import _raise_bg_pgcode
-from farna.api.scim.errors import SCIM_TYPE_INVALID_SYNTAX, ScimJSONResponse, install_scim_error_rendering
+from farna.api.scim.errors import SCIM_TYPE_INVALID_SYNTAX, ScimJSONResponse
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.scim_auth import ScimPrincipal, get_scim_principal, require_scim_feature
 from farna.core.audit_coverage import (
@@ -1746,13 +1746,3 @@ async def delete_group(
 
     if not deleted:
         raise _scim_error(status.HTTP_404_NOT_FOUND, f"Group {group_id} not found")
-
-
-# ── SCIM error rendering ─────────────────────────────────────────────
-#
-# Installed on the ordinary ``APIRoute`` objects rather than a route subclass:
-# the route-introspection guard keys on the exact route class name, so a
-# subclass would hide every SCIM route from it. The wrapper runs above the
-# route's handler, so function-scoped ``audited()`` teardown sees a refused
-# mutation's exception before it is rendered as the SCIM error document.
-install_scim_error_rendering(router.routes)

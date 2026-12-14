@@ -3,7 +3,7 @@
 RFC 7644 section 3.12 defines a single error document for the whole protocol::
 
     {
-      "schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
+      "schemas": [ERROR_SCHEMA_URN],
       "detail": "...",
       "status": "400",
       "scimType": "invalidValue"
