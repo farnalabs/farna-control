@@ -55,7 +55,7 @@ set -euo pipefail
 #: release key is a minisign2 key, so 0.11/0.12 reject every valid signature.
 MINISIGN_MIN_MAJOR=2
 
-if [ "$#" -ne 1 ]; then
+if [[ "$#" -ne 1 ]]; then
   printf 'usage: %s <release-dir>\n' "$0" >&2
   exit 2
 fi
@@ -66,7 +66,7 @@ sig="$dir/SHA256SUMS.minisig"
 pub="$dir/minisign.pub"
 
 for f in "$sums" "$sig" "$pub"; do
-  if [ ! -f "$f" ]; then
+  if [[ ! -f "$f" ]]; then
     printf 'error: missing required file: %s\n' "$f" >&2
     exit 2
   fi
@@ -95,7 +95,7 @@ case "$minisign_version" in
     ;;
 esac
 minisign_major="${minisign_version%%.*}"
-if [ "$minisign_major" -lt "$MINISIGN_MIN_MAJOR" ]; then
+if [[ "$minisign_major" -lt "$MINISIGN_MIN_MAJOR" ]]; then
   printf 'error: minisign %s is too old; this release needs minisign 2.0.0 or later (the published key is a minisign2 key, which older releases cannot verify).\n' "$minisign_version" >&2
   exit 3
 fi
@@ -134,7 +134,7 @@ if ! ( cd "$dir" && sha256sum --check --strict "SHA256SUMS" ); then
 fi
 
 printf 'OK: signature and checksums verified.\n'
-if [ -n "$key_id" ]; then
+if [[ -n "$key_id" ]]; then
   printf 'key id: %s (derived from the key bytes)\n' "$key_id"
   printf 'compare it with the value published somewhere OTHER than this key file\n'
   printf '(e.g. docs/offline-verifiable-evidence.md); the comment line proves nothing.\n'
