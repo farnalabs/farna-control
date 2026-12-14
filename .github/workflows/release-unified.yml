@@ -4500,6 +4500,15 @@ jobs:
       # For a top-level job it is identical to github.workflow_sha; inside a
       # reusable workflow (workflow_call), github.workflow_sha is the CALLER's
       # commit, not this file's, so only job.workflow_sha resolves this tree.
+      #
+      # This is a DELIBERATE split, not an inconsistency: VERIFICATION tooling
+      # (this signing/verification action and the verifier script) must come from
+      # the workflow commit so it works against a historical tag, while PRODUCTION
+      # tooling (scripts/package_compose_release.py, which packages the compose
+      # bundle below) deliberately comes from the checked-out TAG - that packager
+      # pins the tag's image, so it must be the tag's own copy. Do not "fix" the
+      # compose packager to the workflow commit, and do not resolve the verifier
+      # from the tag.
       - name: Check out the release-signing action from the workflow commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -5158,11 +5167,14 @@ jobs:
 
           # Two inventories, and the split is the replacement order for a recut:
           # ASSETS holds every portable/binary artefact (openapi.json included),
-          # MANIFEST_ASSETS holds the checksum + manifest + signature trio, so
-          # the trio is written LAST: the manifest after every artefact it
-          # covers and its signature after the manifest, so a VERIFIABLE
-          # manifest can only exist once the replacement of every covered asset
-          # has landed. RELEASE_MANIFEST.json is built before this step and
+          # MANIFEST_ASSETS holds the FOUR completeness markers, written LAST in
+          # this exact order: SHA256SUMS (after every file it covers), its
+          # detached SHA256SUMS.minisig signature (after the list it signs),
+          # RELEASE_MANIFEST.json (after every artefact the manifest covers), and
+          # RELEASE_MANIFEST.json.sig (after the manifest it signs). Written in
+          # that order a VERIFIABLE checksum list and manifest can only exist once
+          # the replacement of every covered asset has landed.
+          # RELEASE_MANIFEST.json is built before this step and
           # excludes openapi.json (generated later in the publish job), so
           # openapi.json is covered by neither the manifest nor SHA256SUMS; the
           # verification step proves it by published byte size only.
@@ -5243,7 +5255,8 @@ jobs:
           # release is never deleted or hidden - the public artefact stays
           # visible throughout - and assets are replaced in the same order the
           # create uploads them: the portable/binary set, then SHA256SUMS, then
-          # RELEASE_MANIFEST.json, then its signature LAST. The manifest covers
+          # SHA256SUMS.minisig, then RELEASE_MANIFEST.json, then its signature
+          # LAST. The manifest covers
           # every asset except openapi.json (which it predates and which the
           # verification step checks by byte size only), and the signature
           # covers the manifest, so a verifiable manifest can only exist once
@@ -6032,10 +6045,11 @@ jobs:
           set -euo pipefail
           TAG="v${VERSION}"
           # Publication ORDER is fixed and load-bearing: the compose tarball
-          # first, then SHA256SUMS, then the manifest, then the manifest
-          # signature LAST. Uploading the manifest + signature last means a
-          # partial upload is detectable: a present manifest whose covered
-          # artifact is missing or stale fails the verification step below.
+          # first, then SHA256SUMS, then SHA256SUMS.minisig, then the manifest,
+          # then the manifest signature LAST. Uploading the manifest + signature
+          # last means a partial upload is detectable: a present manifest whose
+          # covered artifact is missing or stale fails the verification step
+          # below.
           ASSETS=(
             "release-artefacts/farna-control-${VERSION}-compose.tar.gz"
             "release-artefacts/SHA256SUMS"
@@ -6053,7 +6067,7 @@ jobs:
           done
           # Snapshot the exact asset inventory (name + local byte size) THIS step
           # uploads into RUNNER_TEMP, so the verification step checks the same
-          # four assets with the same sizes and cannot drift from what was
+          # assets with the same sizes and cannot drift from what was
           # published.
           inventory="$RUNNER_TEMP/ga-compose-assets.tsv"
           : > "$inventory"

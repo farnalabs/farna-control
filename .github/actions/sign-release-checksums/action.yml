@@ -140,17 +140,20 @@ runs:
         # the auditor's own path (signature first, then checksums) rather than a
         # second, drifting reimplementation.
         #
-        # The script is resolved from THIS action's own checkout, three levels up
-        # (${{ github.action_path }} is
-        # <checkout>/.github/actions/sign-release-checksums, so its repository
-        # root is three directories above it). Never from ${{ github.workspace }}:
-        # a caller that checks out a HISTORICAL tag - a release being repaired, or
-        # an RC resumed from an older cut - has that tag's tree in the workspace,
-        # and a tag cut before this verifier existed has no scripts/ directory at
-        # all. Resolving against the workspace made such a run execute the OLD
-        # verifier (when one existed) or fail at the copy step, so this reference
-        # is what lets one action verify releases from every era.
-        bash "${{ github.action_path }}/../../../scripts/verify_release_checksums.sh" "$VERIFY_DIR"
+        # Resolve the script from THIS action's own checkout, never from
+        # ${{ github.workspace }}: a caller that checks out a HISTORICAL tag - a
+        # release being repaired, or an RC resumed from an older cut - has that
+        # tag's tree in the workspace, and a tag cut before this verifier existed
+        # has no scripts/ directory at all. The root is found with `git -C
+        # "$GITHUB_ACTION_PATH" rev-parse --show-toplevel`, which is DEPTH-
+        # INDEPENDENT and resolves the repository that actually contains this
+        # action: the workspace copy when this action is used as
+        # ./.github/actions/sign-release-checksums, or the .actions-src checkout
+        # (its own repository) when referenced as
+        # ./.actions-src/.github/actions/sign-release-checksums. It never assumes
+        # the action sits exactly three directories below the root.
+        ROOT="$(git -C "$GITHUB_ACTION_PATH" rev-parse --show-toplevel)"
+        bash "${ROOT}/scripts/verify_release_checksums.sh" "$VERIFY_DIR"
 
     - name: Attest file artefacts with build provenance
       if: inputs.mode == 'attest'
