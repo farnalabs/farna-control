@@ -5,7 +5,7 @@ references this schema.
 """
 
 import uuid
-from typing import Any
+from typing import Any, TypeGuard
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -44,6 +44,39 @@ async def get_schema(
 ) -> ParameterSchema | None:
     result = await session.execute(select(ParameterSchema).where(ParameterSchema.id == schema_id))
     return result.scalar_one_or_none()
+
+
+def schema_is_owned_by(schema: ParameterSchema | None, org_id: uuid.UUID) -> TypeGuard[ParameterSchema]:
+    """True when ``schema`` exists and belongs to ``org_id``.
+
+    The single org-ownership predicate. ``get_owned_schema`` builds on it for the
+    agent-binding paths; the parameter-schema endpoints
+    (``_assert_owns_parameter_schema``) apply it to a schema they already loaded,
+    so all three surfaces agree on which schema the caller owns.
+    """
+    return schema is not None and schema.organisation_id == org_id
+
+
+async def get_owned_schema(
+    session: AsyncSession,
+    schema_id: uuid.UUID,
+    org_id: uuid.UUID,
+) -> ParameterSchema | None:
+    """Return the schema iff it exists and belongs to ``org_id``.
+
+    Single source of the org-ownership predicate (``schema_is_owned_by``) shared
+    by the REST agent binding validator (``_resolve_parameter_schema_ref``), the
+    MCP ``create_agent`` binding check (``_parameter_schema_binding_error``) and
+    the parameter-schema endpoints (``_assert_owns_parameter_schema``), so the
+    three surfaces (422 / ``validation_failed`` / 404 shapes) cannot drift on
+    which schema they treat as owned by the caller. Returns ``None`` for a
+    missing id or a schema owned by another organisation. Liveness
+    (``deleted_at``) is a separate concern the caller applies: the binding paths
+    reject a soft-deleted schema, while the parameter-schema endpoints
+    (including restore) still resolve one.
+    """
+    schema = await get_schema(session, schema_id)
+    return schema if schema_is_owned_by(schema, org_id) else None
 
 
 async def list_schemas(

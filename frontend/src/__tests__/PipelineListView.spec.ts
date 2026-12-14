@@ -23,6 +23,15 @@ const { patchMock, useApiGetMock } = vi.hoisted(() => ({
   useApiGetMock: vi.fn(),
 }))
 
+// FAR-3292: the create action emits the onboarding `pipeline_created` event.
+// The composable itself is covered by its own spec; here it is a spy so the
+// create action's calls can be counted.
+const { trackMock } = vi.hoisted(() => ({ trackMock: vi.fn() }))
+
+vi.mock('../composables/useProductAnalytics', () => ({
+  useProductAnalytics: () => ({ track: trackMock }),
+}))
+
 vi.mock('../lib/api/client', () => {
   const mockGet = vi.fn((url: string, options?: { params?: { query?: { page_size?: number } } }) => {
     if (url === '/api/v1/pipeline-folders') {
@@ -69,6 +78,7 @@ useApiGetMock.mockImplementation((url: string) =>
 
 import PipelineListView from '../views/PipelineListView.vue'
 import { api } from '../lib/api/client'
+import { ANALYTICS_EVENTS } from '../composables/productAnalyticsEvents'
 import { usePlanStore } from '../stores/planStore'
 
 // FAR-1588: the archive/pause/resume toggles moved off the legacy untyped
@@ -370,6 +380,73 @@ describe('PipelineListView create action (FAR-3223)', () => {
     wrapper.unmount()
   })
 
+  it('emits PIPELINE_CREATED once on a successful create', async () => {
+    postMock.mockResolvedValueOnce(created())
+    const wrapper = await mountList()
+
+    await wrapper.find(createTestId).trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    // Exactly one event, with the onboarding payload shape.
+    expect(trackMock).toHaveBeenCalledTimes(1)
+    expect(trackMock).toHaveBeenCalledWith(ANALYTICS_EVENTS.PIPELINE_CREATED, { pipeline_id: 'created-1' })
+    // Onboarding emits before navigating; so does this action.
+    const editorCall = pushMock.mock.calls.findIndex(([to]) => to === '/pipelines/created-1/editor')
+    expect(editorCall).toBeGreaterThanOrEqual(0)
+    expect(trackMock.mock.invocationCallOrder[0]).toBeLessThan(pushMock.mock.invocationCallOrder[editorCall])
+
+    wrapper.unmount()
+  })
+
+  it('emits PIPELINE_CREATED once after a conflict retry creates the pipeline', async () => {
+    // The retry loop POSTs twice; only the successful create may be counted.
+    postMock.mockResolvedValueOnce(conflict()).mockResolvedValueOnce(created('created-2', 'Untitled pipeline (2)'))
+    const wrapper = await mountList()
+
+    await wrapper.find(createTestId).trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    expect(postMock).toHaveBeenCalledTimes(2)
+    expect(trackMock).toHaveBeenCalledTimes(1)
+    expect(trackMock).toHaveBeenCalledWith(ANALYTICS_EVENTS.PIPELINE_CREATED, { pipeline_id: 'created-2' })
+
+    wrapper.unmount()
+  })
+
+  it('does not emit PIPELINE_CREATED when the create fails', async () => {
+    postMock.mockResolvedValueOnce({
+      data: undefined,
+      error: { status: 500, title: 'Internal Server Error', detail: 'Boom' },
+      response: new Response(null, { status: 500 }),
+    })
+    const wrapper = await mountList()
+
+    await wrapper.find(createTestId).trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="pipeline-list-create-error"]').exists()).toBe(true)
+    expect(trackMock).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
+
+  it('does not emit PIPELINE_CREATED when the role may not create', async () => {
+    roleMock.value = 'viewer'
+    const wrapper = await mountList()
+
+    const vm = wrapper.vm as unknown as { createPipeline: () => Promise<void> }
+    await vm.createPipeline()
+    await flushPromises()
+
+    expect(postMock).not.toHaveBeenCalled()
+    expect(trackMock).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
+
   it('retries with a numbered name on a conflict and still opens the editor', async () => {
     postMock.mockResolvedValueOnce(conflict()).mockResolvedValueOnce(created('created-2', 'Untitled pipeline (2)'))
     const wrapper = await mountList()
@@ -455,6 +532,7 @@ describe('PipelineListView create action (FAR-3223)', () => {
     const errorAlert = wrapper.find('[data-testid="pipeline-list-create-error"]')
     expect(errorAlert.exists()).toBe(true)
     expect(errorAlert.text()).toContain('Failed to create pipeline:')
+    expect(trackMock).not.toHaveBeenCalled()
 
     wrapper.unmount()
   })

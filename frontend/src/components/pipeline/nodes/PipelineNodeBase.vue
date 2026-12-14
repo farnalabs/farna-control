@@ -38,7 +38,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, ref, type Ref } from 'vue'
+import { computed, inject, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Handle, Position, useNodeId } from '@vue-flow/core'
 import PipelineGovernanceVisibility from '../PipelineGovernanceVisibility.vue'
@@ -49,6 +49,7 @@ import {
   PIPELINE_TEAM_NAMES_KEY,
   getNodeRegistryEntry,
   getNodeType,
+  type ConnectorBadgeSource,
 } from './NodeRegistry'
 
 interface Props {
@@ -102,8 +103,8 @@ const teamNames = inject(
 // Same contract for the connector list the semantic badges resolve against:
 // the editor provides its loaded connectors; an isolated render shows the
 // binding's own fields and no derived connector detail.
-const connectors = inject<Ref<Array<Record<string, any>>>>(
+const connectors = inject(
   PIPELINE_CONNECTORS_KEY,
-  ref<Array<Record<string, any>>>([]),
+  ref<Array<ConnectorBadgeSource>>([]),
 )
 </script>

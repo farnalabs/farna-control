@@ -332,6 +332,33 @@ describe('AccessEntitySelector', () => {
     expect(wrapper.text()).not.toContain('(')
   })
 
+  it('falls back to the row id and drops the description when a column is not text', async () => {
+    const wrapper = mount(AccessEntitySelector, {
+      props: {
+        modelValue: ['e-1'],
+        entities: [{ id: 'e-1', name: null, description: 42 }],
+        labelField: 'name',
+        descriptionField: 'description',
+        placeholder: 'Search...',
+        noResultsText: 'No results',
+        emptyText: 'No items',
+      },
+    })
+
+    // Non-string column values are not display text: the label falls back to
+    // the row id and the description renders nothing rather than a bare number.
+    expect(wrapper.text()).toContain('e-1')
+    expect(wrapper.text()).not.toContain('42')
+
+    await wrapper.find('input').trigger('focus')
+    await wrapper.find('input').setValue('e')
+    await flushPromises()
+    // The filter path reads the same columns, so typing must not throw on the
+    // non-string label; with every entity selected the list is empty.
+    expect(wrapper.text()).toContain('No results')
+    wrapper.unmount()
+  })
+
   it('case-insensitive search', async () => {
     const wrapper = mountSelector()
     await wrapper.find('input').trigger('focus')
