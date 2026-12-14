@@ -897,7 +897,9 @@ jobs:
           BASE_REF="${BASE_REF:-main}"
           test -f frontend/coverage/lcov.info || { echo "::error::frontend/coverage/lcov.info was not produced; the changed-lines coverage gate cannot run"; exit 1; }
           git fetch --no-tags origin "${BASE_REF}:refs/remotes/origin/${BASE_REF}"
-          uv run --no-project --with "diff-cover==10.5.1" python scripts/run_coverage_gate.py \
+          # --no-sync/--no-build + an exact pin (S8541/S8544): no dependency
+          # build scripts run and the one dependency is a verified version.
+          uv run --no-project --no-sync --no-build --with diff-cover==10.5.1 python scripts/run_coverage_gate.py \
             --compare-branch "origin/${BASE_REF}" \
             --js-report frontend/coverage/lcov.info \
             --allow-missing-reports
