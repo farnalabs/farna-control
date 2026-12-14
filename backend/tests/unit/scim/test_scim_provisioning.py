@@ -25,6 +25,7 @@ from tests.unit.scim.helpers import (
     TEAM_ID,
     USER_CREATE_BODY,
     USER_ID,
+    assert_scim_error,
     make_membership,
     make_mock_session,
     make_settings,
@@ -106,19 +107,19 @@ class TestAuthEdgeCases:
 
 
 class TestPaginationEdgeCases:
-    def test_count_exceeds_max_returns_422(self, client: TestClient) -> None:
+    def test_count_exceeds_max_returns_400_invalid_value(self, client: TestClient) -> None:
         resp = client.get(
             "/scim/v2/Users?count=200",
             headers=AUTH_HEADERS,
         )
-        assert resp.status_code == 422
+        assert_scim_error(resp, 400, scim_type="invalidValue")
 
-    def test_count_zero_returns_422(self, client: TestClient) -> None:
+    def test_count_zero_returns_400_invalid_value(self, client: TestClient) -> None:
         resp = client.get(
             "/scim/v2/Users?count=0",
             headers=AUTH_HEADERS,
         )
-        assert resp.status_code == 422
+        assert_scim_error(resp, 400, scim_type="invalidValue")
 
     def test_filter_by_email_returns_matching(self, client: TestClient) -> None:
         user_a = make_user(id=uuid.uuid4(), email="alice@example.com", display_name="Alice")
@@ -198,14 +199,14 @@ class TestPaginationEdgeCases:
 
 
 class TestInputValidation:
-    def test_create_user_missing_username_returns_422(self, client: TestClient) -> None:
+    def test_create_user_missing_username_returns_400_invalid_value(self, client: TestClient) -> None:
         body = {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"]}
         resp = client.post(
             "/scim/v2/Users",
             json=body,
             headers=AUTH_HEADERS,
         )
-        assert resp.status_code == 422
+        assert_scim_error(resp, 400, scim_type="invalidValue")
 
     def test_create_user_invalid_schemas_returns_422(self, client: TestClient) -> None:
         body = {**USER_CREATE_BODY, "schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"]}
@@ -224,14 +225,14 @@ class TestInputValidation:
             )
         assert resp.status_code == 201
 
-    def test_create_group_missing_displayname_returns_422(self, client: TestClient) -> None:
+    def test_create_group_missing_displayname_returns_400_invalid_value(self, client: TestClient) -> None:
         body = {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"]}
         resp = client.post(
             "/scim/v2/Groups",
             json=body,
             headers=AUTH_HEADERS,
         )
-        assert resp.status_code == 422
+        assert_scim_error(resp, 400, scim_type="invalidValue")
 
     def test_create_group_invalid_member_ref_is_skipped(self, client: TestClient) -> None:
         body = {**GROUP_CREATE_BODY, "members": [{"value": "not-a-uuid", "type": "User"}]}
