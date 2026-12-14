@@ -31,7 +31,7 @@ from farna.api.constants import MSG_RESOURCE_ALREADY_EXISTS
 from farna.api.db_error_handling import raise_session_contract_error
 from farna.api.dependencies import get_db_session
 from farna.api.routes.admin import _raise_bg_pgcode
-from farna.api.scim.errors import SCIM_TYPE_INVALID_SYNTAX, ScimJSONResponse
+from farna.api.scim.errors import SCIM_TYPE_INVALID_SYNTAX, ScimJSONResponse, scim_error_body
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.scim_auth import ScimPrincipal, get_scim_principal, require_scim_feature
 from farna.core.audit_coverage import (
@@ -71,7 +71,6 @@ from farna.db.models.account import Account
 from farna.db.models.team import Team
 from farna.db.rls import set_rls_org
 from farna.scim.schema import (
-    ERROR_SCHEMA_URN,
     GROUP_SCHEMA,
     LIST_RESPONSE_SCHEMA_URN,
     SERVICE_PROVIDER_CONFIG_SCHEMA_URN,
@@ -133,19 +132,15 @@ _log = logging.getLogger(__name__)
 def _scim_error(status_code: int, detail: str, scim_type: str | None = None) -> HTTPException:
     """Build the one SCIM error exception the route wrapper renders.
 
-    ``scim_type`` is the RFC 7644 keyword (``invalidFilter``, ``noTarget`` ...)
-    where the failure names one; the wrapper fills a status-appropriate default
-    when it is omitted. The detail dict is kept so a direct call (and the
-    pre-wrapper tests) can inspect the envelope without an HTTP round trip.
+    The envelope comes from the shared :func:`scim_error_body` builder so the
+    route layer and the renderer cannot drift. ``scim_type`` is the RFC 7644
+    keyword (``invalidFilter``, ``noTarget`` ...) where the failure names one;
+    the wrapper fills a status-appropriate default when it is omitted.
     """
-    body: dict[str, object] = {
-        "schemas": [ERROR_SCHEMA_URN],
-        "detail": detail,
-        "status": str(status_code),
-    }
-    if scim_type:
-        body["scimType"] = scim_type
-    return HTTPException(status_code=status_code, detail=body)
+    return HTTPException(
+        status_code=status_code,
+        detail=scim_error_body(status_code, detail, scim_type),
+    )
 
 
 def _user_create_collision_error(user_name: str) -> HTTPException:
@@ -1624,6 +1619,7 @@ async def patch_group(
                     raise _scim_error(
                         status.HTTP_400_BAD_REQUEST,
                         f"Unsupported PATCH operation '{op.op}'. Supported: replace, remove, add",
+                        SCIM_TYPE_INVALID_SYNTAX,
                     )
                 if op.op == "replace":
                     await _apply_replace_group_op(session, group, op, principal.organisation_id)
