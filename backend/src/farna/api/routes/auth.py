@@ -1113,9 +1113,14 @@ async def accept_invite(
 
 
 async def _record_invite_validate_failure(limiter: AuthRateLimiter | None, ip: str) -> None:
-    """Record a failed invite-token validation for an unusable token.
+    """Record a failed invite-token validation for an unknown token only.
 
-    Mirrors the accept path's ``record_failure`` on every denial. Nothing is
+    Called ONLY for ``not_found`` — a genuinely unknown token, the enumeration /
+    flood signal worth throttling. An ``expired`` / ``used`` / ``revoked`` link
+    is a real invitation a holder may legitimately reload on page load, so the
+    probe deliberately does NOT record those into the shared login-lockout
+    counter: doing so let repeated passive reloads (or a NAT-shared invite wave)
+    lock the IP out of login / refresh / logout / accept-invite. Nothing is
     recorded for a valid token, and nothing clears the limiter either — a
     read-only probe must never reset the failures a real accept attempt earned.
     """
@@ -1192,10 +1197,11 @@ async def accept_invite_validate(
     ``app.bootstrap_context`` grant ADR 070 §2 requires for the ``invitations``
     RLS policy (migration 0368) — because no organisation context exists yet.
     Unlike the accept path it uses neither the live-only read nor a row lock: a
-    probe must not lock the row it only inspects. Unusable tokens record an
-    IP-based rate-limit failure, mirroring the accept path; a valid probe
-    records nothing and clears nothing. The token is taken in the body and is
-    never logged.
+    probe must not lock the row it only inspects. Only a ``not_found`` token
+    records an IP-based rate-limit failure; ``expired`` / ``used`` / ``revoked``
+    links and valid probes record nothing, so a passive reload never poisons the
+    shared login-lockout counter. Nothing clears the limiter either. The token
+    is taken in the body and is never logged.
     """
     ip = _client_ip(request)
     limiter = get_auth_rate_limiter(settings)
@@ -1212,12 +1218,18 @@ async def accept_invite_validate(
 
     state = _invite_validation_state(invitation)
     if state != "valid":
-        await _record_invite_validate_failure(limiter, ip)
+        # Decouple the passive probe from the login-lockout counter: only a
+        # genuinely unknown token arms a lockout. An expired / used / revoked
+        # link is a real invitation a holder may legitimately reload on page
+        # load, and recording those would let repeated passive loads (or a
+        # NAT-shared invite wave) lock the IP out of login/refresh/logout.
+        if state == "not_found":
+            await _record_invite_validate_failure(limiter, ip)
         return AcceptInviteValidateResponse(state=state)
 
     # `state == "valid"` implies a row was found; guard the organisation read
     # (a soft-deleted org is not a usable invitation) without emitting a
-    # half-valid verdict.
+    # half-valid verdict. This resolves to `not_found`, so it records a failure.
     if invitation is None or organisation_name is None:
         await _record_invite_validate_failure(limiter, ip)
         return AcceptInviteValidateResponse(state="not_found")

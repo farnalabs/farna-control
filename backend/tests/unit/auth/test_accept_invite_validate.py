@@ -6,7 +6,7 @@ app, mirroring ``tests/unit/auth/test_accept_invite.py``'s fixture shape.
 """
 
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from datetime import UTC, datetime, timedelta
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
@@ -325,7 +325,7 @@ class TestValidatePreAuthAndRateLimit:
 
         assert resp.status_code == 200
 
-    def test_unusable_token_records_a_rate_limit_failure(self, client: TestClient) -> None:
+    def test_unknown_token_records_a_rate_limit_failure(self, client: TestClient) -> None:
         fake_limiter = MagicMock()
         fake_limiter.record_failure = AsyncMock()
         with (
@@ -336,6 +336,39 @@ class TestValidatePreAuthAndRateLimit:
 
         assert resp.json()["state"] == "not_found"
         fake_limiter.record_failure.assert_awaited_once_with(ANY)
+
+    @pytest.mark.parametrize(
+        ("invitation_factory", "expected_state"),
+        [
+            (lambda: _make_invitation(expires_in_seconds=-1), "expired"),
+            (lambda: _make_invitation(consumed_at=datetime.now(UTC)), "used"),
+            (lambda: _make_invitation(revoked_at=datetime.now(UTC)), "revoked"),
+        ],
+        ids=["expired", "used", "revoked"],
+    )
+    def test_passive_expired_used_revoked_reload_records_no_failure(
+        self,
+        client: TestClient,
+        invitation_factory: Callable[[], MagicMock],
+        expected_state: str,
+    ) -> None:
+        # An expired/used/revoked link is a real invitation a holder may reload
+        # on page load. Recording those into the shared login-lockout counter
+        # is what let repeated passive reloads (or a NAT-shared invite wave)
+        # lock the IP out of login, so only an unknown token may record.
+        fake_limiter = MagicMock()
+        fake_limiter.record_failure = AsyncMock()
+        with (
+            patch.dict(
+                "farna.api.routes.auth.__dict__",
+                _validate_patches(invitation_factory(), organisation=_make_organisation()),
+            ),
+            patch("farna.api.routes.auth.get_auth_rate_limiter", return_value=fake_limiter),
+        ):
+            resp = _post(client)
+
+        assert resp.json()["state"] == expected_state
+        fake_limiter.record_failure.assert_not_awaited()
 
     def test_valid_token_records_no_failure_and_clears_nothing(self, client: TestClient) -> None:
         fake_limiter = MagicMock()
