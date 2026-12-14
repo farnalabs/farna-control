@@ -439,9 +439,16 @@ untrusted agent code.
   (`FARNA_CONTROL_MXC_EXECUTOR`, `<install_root>/mxc/<platform binary>`, or
   `PATH`).
 - **Enforces:** filesystem grants limited to the workspace, a temp directory and
-  explicit read-only tool paths; capability-based network denial by default.
-- **Does not enforce:** a VM boundary, or a selective egress allowlist on the
-  Windows AppContainer fallback (that profile is refused, not silently dropped).
+  explicit read-only tool paths; capability-based network denial by default
+  (egress is allowed only when the profile explicitly opts in with
+  `network_policy: outbound`).
+- **Does not enforce:** a VM boundary, a selective egress allowlist on the
+  Windows AppContainer fallback, a read-only workspace seal, or per-workspace
+  git-credential scoping (those requests are refused, not silently dropped).
+- **Commands:** node_runner asks the provider how to wrap the command and where
+  its log goes; the local provider maps workspace paths and the log into the
+  workspace grant and runs in the host shell (Windows `cmd.exe` `.cmd` wrapper,
+  POSIX `bash`/`sh`). On Windows `agent_command` must be platform-native.
 - **Environment:** the sandboxed child gets an explicit allowlist and never the
   backend's `FERNET_KEY` / `DATABASE_URL` / connector secrets.
 

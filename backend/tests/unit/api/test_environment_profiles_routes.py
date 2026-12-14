@@ -393,12 +393,16 @@ class TestCreateProfile:
         new vocabulary member is exercised here automatically.
         """
         fake = _fake_profile(provider_type=provider_type)
+        payload: dict[str, object] = {"name": "typed", "provider_type": provider_type}
+        if provider_type == "local":
+            # FAR-3279: a local profile is OS-sandboxed only and must declare its sandbox engine.
+            payload["config_json"] = {"sandbox": {"engine": "mxc"}}
         with (
             patch(f"{_ROUTES}.create_environment_profile") as mock_create,
             patch(f"{_ROUTES}.set_rls_org"),
         ):
             mock_create.return_value = fake
-            resp = client.post(self.URL, json={"name": "typed", "provider_type": provider_type})
+            resp = client.post(self.URL, json=payload)
         assert resp.status_code == 201
 
     def test_update_profile_invalid_provider_type_returns_422(self, client: TestClient) -> None:
@@ -463,6 +467,7 @@ class TestCreateProfile:
     def test_update_profile_invalid_workspace_network_returns_422(self, client: TestClient) -> None:
         """The update route maps a CRUD WorkspaceNetworkValidationError to 422 (FAR-1020)."""
         with (
+            patch(f"{_ROUTES}.get_environment_profile", new_callable=AsyncMock, return_value=_fake_profile(provider_type="e2b")),
             patch(
                 f"{_ROUTES}.update_environment_profile",
                 new_callable=AsyncMock,
@@ -537,6 +542,16 @@ class TestUpdateProfile:
             resp = client.put(f"{self.URL}/{_PROFILE_ID}", json={"name": "dup"})
         assert resp.status_code == 409
         assert "already exists" in resp.json()["detail"]
+
+    def test_update_local_guard_missing_profile_returns_404(self, client: TestClient) -> None:
+        with (
+            patch(f"{_ROUTES}.get_environment_profile", new_callable=AsyncMock, return_value=None),
+            patch(f"{_ROUTES}.update_environment_profile", new_callable=AsyncMock) as mock_update,
+            patch(f"{_ROUTES}.set_rls_org"),
+        ):
+            resp = client.put(f"{self.URL}/{_PROFILE_ID}", json={"config_json": {"sandbox": {"engine": "mxc"}}})
+        assert resp.status_code == 404
+        mock_update.assert_not_awaited()
 
 
 class TestScopeChangeBindingGuard:
