@@ -745,7 +745,6 @@ async def toggle_feature_flag(
 @router.put(
     "/{flag_name}/instance-availability",
     dependencies=[Depends(audited("api_access_put", "feature_flag_catalog", principal_dep=resolve_audit_principal))],
-    response_model=InstanceAvailabilityResponse,
 )
 @handle_db_errors("admin.feature_flags.set_instance_availability")
 async def set_feature_flag_instance_availability(

@@ -2220,8 +2220,19 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "currently_active": False,
         "depends_on": None,
     },
+    # FAR-3323: the org-toggle PUT shares the ``{flag_name}`` path with the GET
+    # but additionally reports ``overridden``; the instance-availability PUT
+    # returns the named ``InstanceAvailabilityResponse``.
+    "put /api/v1/admin/feature-flags/{flag_name}": {
+        "name": "sso",
+        "description": "Single sign-on",
+        "tier": "team",
+        "currently_active": True,
+        "depends_on": None,
+        "overridden": True,
+    },
     "/api/v1/admin/feature-flags/{flag_name}/instance-availability": {
-        "name": "eval_system",
+        "name": "sso",
         "available": True,
     },
     "/api/v1/plan": {
