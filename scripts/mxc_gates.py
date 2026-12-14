@@ -207,6 +207,18 @@ def platform_by_id(pin: dict[str, Any], platform_id: str) -> dict[str, Any]:
 DECODINGS = ("utf-8", "utf-16-le", "utf-16-be")
 
 
+def decoding_labels() -> list[str]:
+    """The decoding views :func:`decoded_views` applies, named for the record.
+
+    Kept as its own function so the gate report states exactly the views the
+    scan used instead of a hand-written description that can drift from it.
+    """
+    labels = ["utf-8"]
+    for encoding in DECODINGS[1:]:
+        labels.extend(f"{encoding} at byte offset {offset}" for offset in (0, 1))
+    return labels
+
+
 def decoded_views(data: bytes) -> list[tuple[str, str]]:
     """Decode ``data`` once per encoding, dropping undecodable bytes.
 
@@ -419,6 +431,15 @@ def stage_platform(pin: dict[str, Any], platform: dict[str, Any], from_dir: Path
             "rust_channel": pin["rust_channel"],
         },
         "assets": records,
+        # What the gates examined, so the artefact records the scan it passed
+        # rather than only the fact that it did not fail.
+        "gates": {
+            "component_names_checked": len(present),
+            "endpoint_scan_assets": len(available),
+            "endpoint_scan_needles": len(posture["forbidden_endpoint_strings"]),
+            "endpoint_scan_decodings": decoding_labels(),
+            "findings": 0,
+        },
     }
     (out_dir / "build-info.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
     return manifest
@@ -433,6 +454,8 @@ def cmd_stage(args: argparse.Namespace) -> int:
         _emit(failure.failures, f"stage {args.platform}")
         return EXIT_GATE_FAILED
     print(f"staged {len(manifest['assets'])} assets for {manifest['platform']} (executor {manifest['executor']}) from MXC {pin['tag']} {pin['commit']}")
+    gates = manifest["gates"]
+    print(f"telemetry gates: component names checked={gates['component_names_checked']}, endpoint scan assets={gates['endpoint_scan_assets']} needles={gates['endpoint_scan_needles']} decodings={len(gates['endpoint_scan_decodings'])} findings={gates['findings']}")
     for record in manifest["assets"]:
         print(f"  {record['name']}: {record['size']} bytes sha256 {record['sha256']}")
     return EXIT_OK
