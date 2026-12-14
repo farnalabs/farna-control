@@ -30,6 +30,7 @@ import pytest
 from farna.core.pipeline_engine.node_runner import (
     SupersededNodeError,
     _claim_token_attempt_suffix,
+    _sandbox_acquire_dispatch_marker_best_effort,
     make_sandbox_agent_fn,
 )
 
@@ -430,3 +431,140 @@ async def test_best_effort_marker_cancellation_reraises():
             node_id="n1",
             provider="e2b",
         )
+
+
+# ---------------------------------------------------------------------------
+# The best-effort marker's fail-open guards (FAR-3163 move pin)
+# ---------------------------------------------------------------------------
+
+
+class _ScriptedResult:
+    """Result double carrying one scripted row (``rowcount`` follows the row)."""
+
+    def __init__(self, row: tuple[Any, ...] | None) -> None:
+        self._row = row
+        self.rowcount = 0 if row is None else 1
+
+    def fetchone(self) -> tuple[Any, ...] | None:
+        return self._row
+
+
+class _ScriptedMarkerSession:
+    """Session double with scripted SELECT/UPDATE results for the marker writer.
+
+    Records every statement so a test can prove the fail-open guards return
+    BEFORE touching the database.
+    """
+
+    def __init__(self, *, select_row: tuple[Any, ...] | None, update_row: tuple[Any, ...] | None) -> None:
+        self._select_row = select_row
+        self._update_row = update_row
+        self.statements: list[str] = []
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *args: object) -> bool:
+        return False
+
+    def begin(self) -> Self:
+        return self
+
+    def in_transaction(self) -> bool:
+        return True
+
+    def get_bind(self) -> Any:
+        bind = MagicMock()
+        bind.dialect.name = "postgresql"
+        return bind
+
+    async def execute(self, stmt: object, params: dict[str, Any] | None = None) -> _ScriptedResult:
+        sql = str(stmt)
+        self.statements.append(sql)
+        row = self._select_row if "SELECT claim_count FROM runs" in sql else self._update_row
+        return _ScriptedResult(row)
+
+
+class TestBestEffortMarkerFailOpenGuards:
+    """The best-effort dispatch marker's fail-open guards, moved with the seam.
+
+    The marker write is best-effort BY DESIGN: no DB fence (no session factory
+    or no claim lease), an unparseable / missing org id, and a row the fenced
+    SELECT or UPDATE did not match must all leave the dispatch alive instead of
+    raising. These arms are pinned here so a move of the seam cannot silently
+    change what the fail-open path returns or make it touch the database.
+    """
+
+    async def test_no_session_factory_returns_claim_token_attempt_key(self) -> None:
+        key = await _sandbox_acquire_dispatch_marker_best_effort(
+            session_factory=None,
+            claim_lease="tok-open",
+            org_id=_ORG_ID,
+            run_id="run-open",
+            node_id="n1",
+            provider="e2b",
+        )
+        assert key == f"run:run-open:node:n1:{_claim_token_attempt_suffix('tok-open')}"
+
+    async def test_no_claim_lease_returns_claim_token_attempt_key(self) -> None:
+        session = _ScriptedMarkerSession(select_row=(3,), update_row=("id",))
+        key = await _sandbox_acquire_dispatch_marker_best_effort(
+            session_factory=lambda: session,
+            claim_lease=None,
+            org_id=_ORG_ID,
+            run_id="run-open",
+            node_id="n1",
+            provider="e2b",
+        )
+        assert key == f"run:run-open:node:n1:{_claim_token_attempt_suffix(None)}"
+        assert not session.statements, "a missing claim lease must fail open BEFORE opening a session"
+
+    async def test_unparseable_org_id_returns_claim_token_attempt_key(self) -> None:
+        session = _ScriptedMarkerSession(select_row=(3,), update_row=("id",))
+        key = await _sandbox_acquire_dispatch_marker_best_effort(
+            session_factory=lambda: session,
+            claim_lease="tok-open",
+            org_id="not-a-uuid",
+            run_id="run-open",
+            node_id="n1",
+            provider="e2b",
+        )
+        assert key == f"run:run-open:node:n1:{_claim_token_attempt_suffix('tok-open')}"
+        assert not session.statements, "an unparseable org id must fail open BEFORE opening a session"
+
+    async def test_missing_org_id_returns_claim_token_attempt_key(self) -> None:
+        session = _ScriptedMarkerSession(select_row=(3,), update_row=("id",))
+        key = await _sandbox_acquire_dispatch_marker_best_effort(
+            session_factory=lambda: session,
+            claim_lease="tok-open",
+            org_id="",
+            run_id="run-open",
+            node_id="n1",
+            provider="e2b",
+        )
+        assert key == f"run:run-open:node:n1:{_claim_token_attempt_suffix('tok-open')}"
+        assert not session.statements, "a missing org id must fail open BEFORE opening a session"
+
+    async def test_fenced_select_returns_none(self) -> None:
+        session = _ScriptedMarkerSession(select_row=None, update_row=("id",))
+        key = await _sandbox_acquire_dispatch_marker_best_effort(
+            session_factory=lambda: session,
+            claim_lease="tok-open",
+            org_id=_ORG_ID,
+            run_id="run-open",
+            node_id="n1",
+            provider="e2b",
+        )
+        assert key is None, "a claim-token-fenced SELECT that matched no row must not persist an attempt key"
+
+    async def test_fenced_update_returns_none(self) -> None:
+        session = _ScriptedMarkerSession(select_row=(7,), update_row=None)
+        key = await _sandbox_acquire_dispatch_marker_best_effort(
+            session_factory=lambda: session,
+            claim_lease="tok-open",
+            org_id=_ORG_ID,
+            run_id="run-open",
+            node_id="n1",
+            provider="e2b",
+        )
+        assert key is None, "a claim-token-fenced UPDATE that matched no row must not persist an attempt key"
