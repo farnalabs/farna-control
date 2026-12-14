@@ -859,7 +859,16 @@ routes:
         sidebar_group: system
         sidebar_order: 70
         type: page
-        <<: *community
+        # FAR-3296: the row must declare BOTH halves of the gate its endpoints
+        # enforce. Every housekeeping endpoint requires
+        # require_permission("housekeeping.manage") — an org-ROLE floor of admin
+        # (backend/src/farna/auth/permissions.py) — AND
+        # require_system_permission("housekeeping.manage") — the is_system_admin
+        # claim (backend/src/farna/api/routes/admin_housekeeping.py). The SYSTEM
+        # sidebar group already supplies the claim half; `<<: *admin` supplies
+        # the role half, so a system admin whose live org role is below admin is
+        # no longer shown a row that every request answers 403 to.
+        <<: *admin
         deprecated: false
 
     /admin/parameter-schemas:
