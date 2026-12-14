@@ -179,6 +179,137 @@ class TestFakeExecutorContract:
         assert "False" in result.stdout
 
 
+class TestStatusAndEdges:
+    async def test_local_runner_status_available(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def _ok(**kwargs: object) -> object:
+            return _ps_module.SandboxExecutorInfo(path="wxc-exec.exe", tier="appcontainer-dacl", needs_dacl_augmentation=True)
+
+        monkeypatch.setattr(_ps_module, "discover_executor", _ok)
+        status = await _ps_module.local_runner_status()
+        assert status.state == "available"
+        assert status.tier == "appcontainer-dacl"
+
+    async def test_local_runner_status_missing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def _missing(**kwargs: object) -> object:
+            raise SandboxExecutorUnavailableError("No OS-sandbox executor found on this host")
+
+        monkeypatch.setattr(_ps_module, "discover_executor", _missing)
+        status = await _ps_module.local_runner_status()
+        assert status.state == "executor_missing"
+
+    async def test_local_runner_status_unusable(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def _unusable(**kwargs: object) -> object:
+            raise SandboxExecutorUnavailableError("probe exited 1: broken")
+
+        monkeypatch.setattr(_ps_module, "discover_executor", _unusable)
+        status = await _ps_module.local_runner_status()
+        assert status.state == "executor_unusable"
+
+    def test_peek_discovery_cache_reports_populated_entry(self) -> None:
+        _clear_cache()
+        info = _ps_module.SandboxExecutorInfo(path="wxc-exec.exe", tier="t", needs_dacl_augmentation=False)
+        _ps_module._DISCOVERY_CACHE[("k", 0.0)] = info
+        try:
+            assert _ps_module.peek_discovery_cache() is info
+        finally:
+            _clear_cache()
+
+    def test_peek_discovery_cache_empty_is_none(self) -> None:
+        _clear_cache()
+        assert _ps_module.peek_discovery_cache() is None
+
+    def test_stat_executor_missing_raises_typed(self, tmp_path: Path) -> None:
+        with pytest.raises(SandboxExecutorUnavailableError, match="does not exist"):
+            _ps_module._stat_executor(str(tmp_path / "nope.bin"))
+
+    async def test_run_start_failure_raises_typed(self, tmp_path: Path) -> None:
+        sandbox = ProcessSandbox(executor_argv=[str(tmp_path / "no-such-executor.exe")])
+        with pytest.raises(SandboxExecutorUnavailableError):
+            await sandbox.run(SandboxPolicy(workspace_dir=str(tmp_path)), ["cmd", "/c", "echo hi"], container_id="c")
+
+    def test_command_line_quotes_tokens_with_spaces(self, tmp_path: Path) -> None:
+        request = build_sandbox_request(SandboxPolicy(workspace_dir=str(tmp_path)), ["cmd", "/c", "echo hello world"], container_id="c")
+        assert request["process"]["commandLine"] == 'cmd /c "echo hello world"'
+
+    def test_single_token_command_line_is_verbatim(self, tmp_path: Path) -> None:
+        request = build_sandbox_request(SandboxPolicy(workspace_dir=str(tmp_path)), ["solo-command"], container_id="c")
+        assert request["process"]["commandLine"] == "solo-command"
+
+
+class TestProbeAndRunEdgeCases:
+    class _FakeProc:
+        def __init__(self, *, returncode: int | None, stdout: bytes = b"", stderr: bytes = b"") -> None:
+            self.returncode = returncode
+            self._stdout = stdout
+            self._stderr = stderr
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            return self._stdout, self._stderr
+
+        def kill(self) -> None:
+            return None
+
+        async def wait(self) -> int:
+            return self.returncode
+
+    async def test_probe_start_failure_raises_typed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def _boom(*args: object, **kwargs: object) -> object:
+            raise OSError("cannot spawn")
+
+        monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _boom)
+        with pytest.raises(SandboxExecutorUnavailableError, match="could not be started"):
+            await _ps_module._run_probe("missing-exec")
+
+    async def test_probe_nonzero_exit_raises_typed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def _proc(*args: object, **kwargs: object) -> object:
+            return self._FakeProc(returncode=1, stderr=b"boom")
+
+        monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _proc)
+        with pytest.raises(SandboxExecutorUnavailableError, match="exited 1"):
+            await _ps_module._run_probe("broken-exec")
+
+    async def test_probe_invalid_json_raises_typed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def _proc(*args: object, **kwargs: object) -> object:
+            return self._FakeProc(returncode=0, stdout=b"not-json")
+
+        monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _proc)
+        with pytest.raises(SandboxExecutorUnavailableError, match="valid JSON"):
+            await _ps_module._run_probe("bad-json-exec")
+
+    async def test_probe_non_object_json_raises_typed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def _proc(*args: object, **kwargs: object) -> object:
+            return self._FakeProc(returncode=0, stdout=b"[1, 2]")
+
+        monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _proc)
+        with pytest.raises(SandboxExecutorUnavailableError, match="unexpected probe shape"):
+            await _ps_module._run_probe("array-json-exec")
+
+    async def test_run_timeout_kills_and_reports(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        proc = self._FakeProc(returncode=None)
+
+        async def _spawn(*args: object, **kwargs: object) -> object:
+            return proc
+
+        async def _timeout(coro: object, **kwargs: object) -> object:
+            await coro  # type: ignore[misc]
+            raise TimeoutError
+
+        monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _spawn)
+        monkeypatch.setattr(_ps_module.asyncio, "wait_for", _timeout)
+        result = await ProcessSandbox(executor_argv=["fake"]).run(SandboxPolicy(workspace_dir=str(tmp_path), command_timeout_seconds=1), ["cmd", "/c", "echo hi"], container_id="c")
+        assert result.exit_code == -1
+        assert "timed out" in result.stderr
+
+    def test_resolve_uses_install_root_layout(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("FARNA_CONTROL_MXC_EXECUTOR", raising=False)
+        binary = _ps_module.platform_executor_name()
+        assert binary is not None
+        (tmp_path / "mxc").mkdir()
+        candidate = tmp_path / "mxc" / binary
+        candidate.write_text("x", encoding="utf-8")
+        assert resolve_mxc_executor(install_root=str(tmp_path)) == str(candidate)
+
+
 @pytest.mark.skipif(not _REAL_PRESENT, reason="real wxc-exec.exe not present on this host")
 class TestRealMxcExecutor:
     """Local evidence against the pinned v1.0.0 executor (skipped where absent)."""
