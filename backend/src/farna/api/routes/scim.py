@@ -16,6 +16,9 @@ an ADR 047 follow-up (Phase 3 documents the runner-default grant).
 import logging
 import re
 import uuid
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -66,6 +69,16 @@ from farna.db.crud.scim import (
 from farna.db.models.account import Account
 from farna.db.models.team import Team
 from farna.db.rls import set_rls_org
+from farna.scim.schema import (
+    ERROR_SCHEMA_URN,
+    GROUP_SCHEMA,
+    LIST_RESPONSE_SCHEMA_URN,
+    SERVICE_PROVIDER_CONFIG_SCHEMA_URN,
+    USER_SCHEMA,
+    ScimSchema,
+    assert_renderers,
+    group_member_ref,
+)
 from farna.settings import Settings, get_settings
 
 _CODE_SCIM_LIST_USERS = "scim.list_users"
@@ -101,11 +114,6 @@ _REASON_BREAK_GLASS_PROTECTED = "break_glass_protected"
 
 router = APIRouter(prefix="/scim/v2", tags=["scim"])
 
-_SCIM_USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User"
-_SCIM_GROUP_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:Group"
-_SCIM_LIST_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:ListResponse"
-_SCIM_ERROR_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:Error"
-
 
 # ── Helpers ──────────────────────────────────────────────────────────
 
@@ -117,7 +125,7 @@ def _scim_error(status_code: int, detail: str) -> HTTPException:
     return HTTPException(
         status_code=status_code,
         detail={
-            "schemas": [_SCIM_ERROR_SCHEMA],
+            "schemas": [ERROR_SCHEMA_URN],
             "detail": detail,
             "status": str(status_code),
         },
@@ -289,8 +297,110 @@ async def _deactivate_scim_user(
     return account
 
 
+@dataclass(frozen=True, slots=True)
+class _UserContext:
+    """Everything a User attribute renderer may read (no I/O)."""
+
+    schema: ScimSchema
+    account: Account
+    base_url: str
+    active: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _GroupContext:
+    """Everything a Group attribute renderer may read (no I/O)."""
+
+    schema: ScimSchema
+    group: Team
+    members: list[dict[str, str]]
+    base_url: str
+
+
+def _render_meta(schema: ScimSchema, base_url: str, resource: Account | Team) -> dict[str, object]:
+    """Render ``meta`` from the schema's own declared sub-attributes."""
+    values: dict[str, object] = {
+        "resourceType": schema.resource_type,
+        "created": resource.created_at.isoformat() if resource.created_at else "",
+        "lastModified": resource.updated_at.isoformat() if resource.updated_at else "",
+        "location": f"{base_url}{schema.endpoint}/{resource.id}",
+    }
+    return {sub.name: values[sub.name] for sub in schema.find("meta").sub_attributes if sub.implemented}
+
+
+def _render_name(context: _UserContext) -> dict[str, str | None]:
+    """Render ``name``: the account stores one display name, split on spaces."""
+    display_name = context.account.display_name
+    parts = (display_name or "").split(" ")
+    values: dict[str, str | None] = {
+        "formatted": display_name,
+        "givenName": parts[0] if display_name else "",
+        "familyName": " ".join(parts[1:]) if len(parts) > 1 else "",
+    }
+    return {sub.name: values[sub.name] for sub in context.schema.find("name").sub_attributes if sub.implemented}
+
+
+def _render_emails(context: _UserContext) -> list[dict[str, object]]:
+    """Render ``emails``: the single work/primary address derived from userName."""
+    values: dict[str, object] = {"value": context.account.email, "type": "work", "primary": True}
+    emails = context.schema.find("emails")
+    return [{sub.name: values[sub.name] for sub in emails.sub_attributes if sub.implemented}]
+
+
+#: One renderer per User attribute the registry marks implemented. The
+#: coverage check below fails at import if the two ever disagree, so a
+#: registry change cannot silently drop an attribute from every response.
+_USER_VALUE_RENDERERS: Mapping[str, Callable[[Any], object]] = MappingProxyType(
+    {
+        "id": lambda context: str(context.account.id),
+        "externalId": lambda context: str(context.account.id),
+        "meta": lambda context: _render_meta(context.schema, context.base_url, context.account),
+        "userName": lambda context: context.account.email,
+        "name": _render_name,
+        "emails": _render_emails,
+        "active": lambda context: context.active,
+    }
+)
+
+_GROUP_VALUE_RENDERERS: Mapping[str, Callable[[Any], object]] = MappingProxyType(
+    {
+        "id": lambda context: str(context.group.id),
+        "externalId": lambda context: str(context.group.id),
+        "meta": lambda context: _render_meta(context.schema, context.base_url, context.group),
+        "displayName": lambda context: context.group.name,
+        "members": lambda context: context.members,
+    }
+)
+
+
+def _validate_renderer_coverage() -> None:
+    """Fail loudly at import when a declared-implemented attribute has no renderer."""
+    assert_renderers(USER_SCHEMA.attributes, _USER_VALUE_RENDERERS)
+    assert_renderers(GROUP_SCHEMA.attributes, _GROUP_VALUE_RENDERERS)
+
+
+_validate_renderer_coverage()
+
+
+def _render_attributes(schema: ScimSchema, context: Any, renderers: Mapping[str, Callable[[Any], object]]) -> dict[str, object]:
+    """Build a resource payload from the schema's attribute list.
+
+    An attribute the registry marks unimplemented is described (so discovery
+    can report the gap) but contributes nothing to the response unless a
+    renderer projects a value for it - ``externalId`` is exactly that case: an
+    unimplemented RFC attribute whose response field is fixed.
+    """
+    payload: dict[str, object] = {"schemas": [schema.urn]}
+    for attribute in schema.attributes:
+        renderer = renderers.get(attribute.name)
+        if renderer is None:
+            continue
+        payload[attribute.name] = renderer(context)
+    return payload
+
+
 def _user_to_scim(account: Account, base_url: str, *, active: bool | None = None) -> dict[str, object]:
-    """Render a SCIM User resource.
+    """Render a SCIM User resource from the schema registry.
 
     ``active`` is the EFFECTIVE membership state. Every read and mutation path
     passes it explicitly (GET/LIST resolve it from the org membership;
@@ -299,45 +409,23 @@ def _user_to_scim(account: Account, base_url: str, *, active: bool | None = None
     ``accounts.active`` operator ban, which SCIM does not write.
     ``account.active`` remains only as a defensive fallback for a future call
     site that omits the membership state.
+
+    The attribute set, the ``schemas`` URN and the ``meta`` shape all come from
+    :data:`farna.scim.schema.USER_SCHEMA`; this function only supplies values.
     """
-    given_name = (account.display_name or "").split(" ")[0] if account.display_name else ""
-    parts = (account.display_name or "").split(" ")
-    family_name = " ".join(parts[1:]) if len(parts) > 1 else ""
-    return {
-        "schemas": [_SCIM_USER_SCHEMA],
-        "id": str(account.id),
-        "externalId": str(account.id),
-        "meta": {
-            "resourceType": "User",
-            "created": account.created_at.isoformat() if account.created_at else "",
-            "lastModified": account.updated_at.isoformat() if account.updated_at else "",
-            "location": f"{base_url}/scim/v2/Users/{account.id}",
-        },
-        "userName": account.email,
-        "name": {
-            "formatted": account.display_name,
-            "givenName": given_name,
-            "familyName": family_name,
-        },
-        "emails": [{"value": account.email, "type": "work", "primary": True}],
-        "active": account.active if active is None else active,
-    }
+    context = _UserContext(
+        schema=USER_SCHEMA,
+        account=account,
+        base_url=base_url,
+        active=account.active if active is None else active,
+    )
+    return _render_attributes(context.schema, context, _USER_VALUE_RENDERERS)
 
 
 def _group_to_scim(group: Team, members: list[dict[str, str]], base_url: str) -> dict[str, object]:
-    return {
-        "schemas": [_SCIM_GROUP_SCHEMA],
-        "id": str(group.id),
-        "externalId": str(group.id),
-        "meta": {
-            "resourceType": "Group",
-            "created": group.created_at.isoformat() if group.created_at else "",
-            "lastModified": group.updated_at.isoformat() if group.updated_at else "",
-            "location": f"{base_url}/scim/v2/Groups/{group.id}",
-        },
-        "displayName": group.name,
-        "members": members,
-    }
+    """Render a SCIM Group resource from the schema registry."""
+    context = _GroupContext(schema=GROUP_SCHEMA, group=group, members=members, base_url=base_url)
+    return _render_attributes(context.schema, context, _GROUP_VALUE_RENDERERS)
 
 
 def _get_base_url(settings: Settings) -> str:
@@ -415,7 +503,7 @@ async def get_service_provider_config(
     _principal: ScimPrincipal = Depends(get_scim_principal),
 ) -> dict[str, object]:
     return {
-        "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
+        "schemas": [SERVICE_PROVIDER_CONFIG_SCHEMA_URN],
         "patch": {"supported": True},
         "bulk": {"supported": False, "maxOperations": 0, "maxPayloadSize": 0},
         "filter": {"supported": True, "maxResults": 100},
@@ -508,7 +596,7 @@ async def list_users(
     base_url = _get_base_url(settings)
     excluded = len(accounts) - len(human_accounts)
     return ScimListResponse(
-        schemas=[_SCIM_LIST_SCHEMA],
+        schemas=[LIST_RESPONSE_SCHEMA_URN],
         totalResults=max(0, total - excluded),
         itemsPerPage=count,
         startIndex=start_index,
@@ -1088,14 +1176,7 @@ async def list_groups(
             resources: list[dict[str, object]] = []
             for g in groups:
                 memberships = await scim_list_group_members(session, g.id)
-                members = [
-                    {
-                        "value": str(m.account_id),
-                        "$ref": f"{base_url}/scim/v2/Users/{m.account_id}",
-                        "type": "User",
-                    }
-                    for m in memberships
-                ]
+                members = [group_member_ref(str(m.account_id), base_url) for m in memberships]
                 resources.append(_group_to_scim(g, members, base_url))
     except HTTPException:
         _log.warning("SCIM list_groups: re-raising HTTPException")
@@ -1128,7 +1209,7 @@ async def list_groups(
         ) from None
 
     return ScimListResponse(
-        schemas=[_SCIM_LIST_SCHEMA],
+        schemas=[LIST_RESPONSE_SCHEMA_URN],
         totalResults=total,
         itemsPerPage=count,
         startIndex=start_index,
@@ -1249,14 +1330,7 @@ async def create_group(
         ) from None
 
     base_url = _get_base_url(settings)
-    members = [
-        {
-            "value": str(m.value),
-            "$ref": f"{base_url}/scim/v2/Users/{m.value}",
-            "type": "User",
-        }
-        for m in req.members
-    ]
+    members = [group_member_ref(str(m.value), base_url) for m in req.members]
     return _group_to_scim(team, members, base_url)
 
 
@@ -1275,14 +1349,7 @@ async def get_group(
                 raise _scim_error(status.HTTP_404_NOT_FOUND, f"Group {group_id} not found")
             base_url = _get_base_url(settings)
             memberships = await scim_list_group_members(session, group_id)
-            members = [
-                {
-                    "value": str(m.account_id),
-                    "$ref": f"{base_url}/scim/v2/Users/{m.account_id}",
-                    "type": "User",
-                }
-                for m in memberships
-            ]
+            members = [group_member_ref(str(m.account_id), base_url) for m in memberships]
     except HTTPException:
         _log.warning("SCIM get_group: re-raising HTTPException")
         raise
@@ -1408,14 +1475,7 @@ async def replace_group(
         ) from None
 
     base_url = _get_base_url(settings)
-    members = [
-        {
-            "value": str(m.value),
-            "$ref": f"{base_url}/scim/v2/Users/{m.value}",
-            "type": "User",
-        }
-        for m in req.members
-    ]
+    members = [group_member_ref(str(m.value), base_url) for m in req.members]
     return _group_to_scim(group, members, base_url)
 
 
@@ -1507,14 +1567,7 @@ async def _apply_remove_group_op(session: AsyncSession, group: Any, op: Any) -> 
 
 async def _build_group_member_refs(session: AsyncSession, group: Any, base_url: str) -> list[dict[str, str]]:
     memberships = await scim_list_group_members(session, group.id)
-    return [
-        {
-            "value": str(m.account_id),
-            "$ref": f"{base_url}/scim/v2/Users/{m.account_id}",
-            "type": "User",
-        }
-        for m in memberships
-    ]
+    return [group_member_ref(str(m.account_id), base_url) for m in memberships]
 
 
 @router.patch(
