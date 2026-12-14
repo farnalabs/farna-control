@@ -2,7 +2,7 @@
   "frontend/src/router/index.ts": {
     "lines": 1402
   },
-  "frontend/src/views/EvalEditorView.vue": {
+  "frontend/src/views/CheckEditorView.vue": {
     "lines": 1842
   },
   "frontend/src/views/ParameterSchemasView.vue": {

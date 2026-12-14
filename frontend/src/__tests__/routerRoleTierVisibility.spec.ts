@@ -94,7 +94,7 @@ describe('gate precedence — each refusal wins in guard order', () => {
     planStore.userPermissions = []
 
     const result = await enforceRoleTierVisibility(
-      routeOf({ requiredPermissions: ['eval.definition.create'], requiredRoles: ['admin'] }),
+      routeOf({ requiredPermissions: ['check.definition.create'], requiredRoles: ['admin'] }),
       'tok',
     )
 
@@ -214,10 +214,10 @@ describe('permissions', () => {
 
   it('admits the caller when any one declared permission is held', async () => {
     decodeJwtPayload.mockReturnValue({ org_role: 'admin' })
-    planStore.userPermissions = ['other.permission', 'eval.definition.update']
+    planStore.userPermissions = ['other.permission', 'check.definition.update']
 
     const result = await enforceRoleTierVisibility(
-      routeOf({ requiredPermissions: ['eval.definition.create', 'eval.definition.update'] }),
+      routeOf({ requiredPermissions: ['check.definition.create', 'check.definition.update'] }),
       'tok',
     )
 
@@ -227,10 +227,10 @@ describe('permissions', () => {
 
   it('refuses the caller when none of the declared permissions is held', async () => {
     decodeJwtPayload.mockReturnValue({ org_role: 'admin' })
-    planStore.userPermissions = ['eval.list']
+    planStore.userPermissions = ['check.list']
 
     const result = await enforceRoleTierVisibility(
-      routeOf({ requiredPermissions: ['eval.definition.create', 'eval.definition.update'] }),
+      routeOf({ requiredPermissions: ['check.definition.create', 'check.definition.update'] }),
       'tok',
     )
 

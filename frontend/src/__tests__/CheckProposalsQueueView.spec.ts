@@ -17,7 +17,7 @@ const { sampleResponse, mockGet, mockPatch, mockPost, loadingState, mockPlanStor
     feedback_status,
     feedback_handler_type: 'ai_correction',
     correction_run_id: null,
-    eval_gap: false,
+    check_gap: false,
     needs_human_review: true,
     pipeline_name: 'Triage',
     created_at: '2026-01-01T00:00:00Z',
@@ -83,7 +83,7 @@ vi.mock('../composables/useDataFetch', async () => {
   }
 })
 
-import EvalProposalsQueueView from '../views/EvalProposalsQueueView.vue'
+import CheckProposalsQueueView from '../views/CheckProposalsQueueView.vue'
 import PageTabs from '../components/PageTabs.vue'
 import FormDialog from '../components/shared/FormDialog.vue'
 
@@ -92,7 +92,7 @@ import FormDialog from '../components/shared/FormDialog.vue'
 const dialogStub = { template: '<div><slot /><slot name="footer" /></div>' }
 
 function mountView() {
-  return mount(EvalProposalsQueueView, {
+  return mount(CheckProposalsQueueView, {
     global: {
       stubs: {
         FeatureGate: { template: '<div><slot /></div>' },
@@ -108,7 +108,7 @@ async function flush() {
   await nextTick()
 }
 
-describe('EvalProposalsQueueView', () => {
+describe('CheckProposalsQueueView', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
@@ -123,10 +123,10 @@ describe('EvalProposalsQueueView', () => {
     const wrapper = mountView()
     await nextTick()
     expect(wrapper.exists()).toBe(true)
-    expect(wrapper.text()).toContain('views.EvalProposalsQueueView.title')
+    expect(wrapper.text()).toContain('views.CheckProposalsQueueView.title')
   })
 
-  it('renders the three eval-surface tabs, costs-style (FAR-2597)', async () => {
+  it('renders the three check-surface tabs, costs-style (FAR-2597)', async () => {
     const wrapper = mountView()
     await vi.waitFor(() => {
       expect(wrapper.find('[data-testid="proposal-card-rec-1"]').exists()).toBe(true)
@@ -134,9 +134,9 @@ describe('EvalProposalsQueueView', () => {
     const tabs = wrapper.findComponent(PageTabs)
     expect(tabs.exists()).toBe(true)
     expect(tabs.props('tabs')).toEqual([
-      { label: 'views.EvalsListView.tabs_all', to: '/evals' },
-      { label: 'views.EvalsListView.tabs_editor', to: '/evals/editor' },
-      { label: 'views.EvalsListView.tabs_proposals', to: '/evals/proposals' },
+      { label: 'views.ChecksListView.tabs_all', to: '/checks' },
+      { label: 'views.ChecksListView.tabs_editor', to: '/checks/editor' },
+      { label: 'views.ChecksListView.tabs_proposals', to: '/checks/proposals' },
     ])
   })
 
@@ -159,7 +159,7 @@ describe('EvalProposalsQueueView', () => {
     verdict_kind: 'assessment',
   }
 
-  it('seeds a plain JSON config for a non-judge eval type', async () => {
+  it('seeds a plain JSON config for a non-judge check type', async () => {
     const wrapper = mountView()
     await flush()
     const vm = wrapper.vm as unknown as { defaultConfigFor: (type: string) => string }
@@ -181,13 +181,13 @@ describe('EvalProposalsQueueView', () => {
     await wrapper.find('[data-testid="publish-confirm"]').trigger('click')
     await flush()
 
-    // Body fields are snake_case (PublishEvalProposalRequest). node_id is
+    // Body fields are snake_case (PublishCheckProposalRequest). node_id is
     // omitted because 'node-1' is not a UUID — the backend resolves it.
     expect(mockPost).toHaveBeenCalledWith('/api/v1/feedback/proposals/{record_id}/publish', {
       params: { path: { record_id: 'rec-1' } },
       body: {
         name: 'Response quality check',
-        eval_type: 'model_judge',
+        check_type: 'model_judge',
         config: typedJudgeConfig,
       },
     })
@@ -214,7 +214,7 @@ describe('EvalProposalsQueueView', () => {
       params: { path: { record_id: 'rec-3' } },
       body: {
         name: 'Schema check',
-        eval_type: 'model_judge',
+        check_type: 'model_judge',
         config: seeded,
         node_id: '11111111-1111-1111-1111-111111111111',
       },
@@ -233,7 +233,7 @@ describe('EvalProposalsQueueView', () => {
     await flush()
 
     expect(mockGet.mock.calls.length).toBeGreaterThan(getCallsBefore)
-    expect(wrapper.text()).toContain('views.EvalProposalsQueueView.publish_success')
+    expect(wrapper.text()).toContain('views.CheckProposalsQueueView.publish_success')
     expect(wrapper.find('[data-testid="publish-name"]').exists()).toBe(false)
   })
 
@@ -247,7 +247,7 @@ describe('EvalProposalsQueueView', () => {
     await wrapper.find('[data-testid="publish-config"]').setValue('{ not json')
     await nextTick()
 
-    expect(wrapper.text()).toContain('views.EvalProposalsQueueView.config_invalid')
+    expect(wrapper.text()).toContain('views.CheckProposalsQueueView.config_invalid')
     const confirm = wrapper.find('[data-testid="publish-confirm"]')
     expect(confirm.attributes('disabled')).toBeDefined()
     expect(mockPost).not.toHaveBeenCalled()
@@ -281,13 +281,13 @@ describe('EvalProposalsQueueView', () => {
     await wrapper.find('[data-testid="publish-config"]').setValue(JSON.stringify(typedConfig))
     await nextTick()
 
-    expect(wrapper.text()).not.toContain('views.EvalProposalsQueueView.config_invalid')
+    expect(wrapper.text()).not.toContain('views.CheckProposalsQueueView.config_invalid')
     await wrapper.find('[data-testid="publish-confirm"]').trigger('click')
     await flush()
 
     expect(mockPost).toHaveBeenCalledWith('/api/v1/feedback/proposals/{record_id}/publish', {
       params: { path: { record_id: 'rec-1' } },
-      body: { name: 'Typed judge', eval_type: 'model_judge', config: typedConfig },
+      body: { name: 'Typed judge', check_type: 'model_judge', config: typedConfig },
     })
   })
 
@@ -302,13 +302,13 @@ describe('EvalProposalsQueueView', () => {
     // A JSON primitive is not an object.
     await wrapper.find('[data-testid="publish-config"]').setValue('42')
     await nextTick()
-    expect(wrapper.text()).toContain('views.EvalProposalsQueueView.config_must_be_object')
+    expect(wrapper.text()).toContain('views.CheckProposalsQueueView.config_must_be_object')
     expect(wrapper.find('[data-testid="publish-confirm"]').attributes('disabled')).toBeDefined()
 
     // Neither is a JSON array, even though typeof reports 'object'.
     await wrapper.find('[data-testid="publish-config"]').setValue('[1, 2]')
     await nextTick()
-    expect(wrapper.text()).toContain('views.EvalProposalsQueueView.config_must_be_object')
+    expect(wrapper.text()).toContain('views.CheckProposalsQueueView.config_must_be_object')
     expect(wrapper.find('[data-testid="publish-confirm"]').attributes('disabled')).toBeDefined()
     expect(mockPost).not.toHaveBeenCalled()
   })
@@ -404,7 +404,7 @@ describe('EvalProposalsQueueView', () => {
     const card = wrapper.find('[data-testid="proposal-card-rec-1"]')
     // The fixtures carry rejection_reason: '' — the field must stay mounted with
     // its label and show a placeholder rather than vanishing or rendering blank.
-    expect(card.text()).toContain('views.EvalProposalsQueueView.gap_description')
+    expect(card.text()).toContain('views.CheckProposalsQueueView.gap_description')
     expect(card.findAll('p')[1].text()).toBe('—')
   })
 
@@ -430,7 +430,7 @@ describe('EvalProposalsQueueView', () => {
     const marker = wrapper
       .find('[data-testid="proposal-card-rec-1"]')
       .findAll('span')
-      .find((span) => span.text() === 'views.EvalProposalsQueueView.needs_human_review')
+      .find((span) => span.text() === 'views.CheckProposalsQueueView.needs_human_review')
 
     // text-amber-500 is a fill hue (~2.1:1 on white); only the -text token clears AA.
     expect(marker?.classes()).toContain('text-warning-text')
@@ -474,7 +474,7 @@ describe('EvalProposalsQueueView', () => {
       expect(wrapper.find('[data-testid="proposal-dismiss"]').exists()).toBe(false)
       const notice = wrapper.find('[data-testid="proposal-readonly-notice"]')
       expect(notice.exists()).toBe(true)
-      expect(notice.text()).toBe('views.EvalProposalsQueueView.readonly_notice')
+      expect(notice.text()).toBe('views.CheckProposalsQueueView.readonly_notice')
     })
 
     it('hides publish without gate.create but keeps dismiss (mirrors each endpoint exactly)', async () => {
@@ -540,7 +540,7 @@ describe('EvalProposalsQueueView', () => {
   })
 })
 
-describe('EvalProposalsQueueView — publish dialog open change', () => {
+describe('CheckProposalsQueueView — publish dialog open change', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()

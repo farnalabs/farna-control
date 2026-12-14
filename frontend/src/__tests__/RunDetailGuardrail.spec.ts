@@ -74,8 +74,8 @@ function guardrailBlockedRun() {
   return {
     run_id: 'test-run-id',
     pipeline_id: 'test-pipeline',
-    status: 'eval_failed',
-    error_code: 'eval_blocked',
+    status: 'check_failed',
+    error_code: 'check_blocked',
     error_detail: 'Blocked by guardrail block_credit_card',
     guardrail_summary: {
       evaluated: 3,

@@ -91,10 +91,10 @@ const OWNED_SUBPAGES: Array<{ owner: string; subpages: RouteFixture[] }> = [
     ],
   },
   {
-    owner: '/evals',
+    owner: '/checks',
     subpages: [
-      { path: '/evals/editor', name: 'eval-editor' },
-      { path: '/evals/proposals', name: 'eval-proposals-queue' },
+      { path: '/checks/editor', name: 'check-editor' },
+      { path: '/checks/proposals', name: 'check-proposals-queue' },
     ],
   },
   {

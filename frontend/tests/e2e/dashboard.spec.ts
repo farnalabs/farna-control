@@ -109,11 +109,11 @@ test.describe('Dashboard', () => {
         body: JSON.stringify({
           days: dates.length,
           run_counts: dates.map((date, i) => ({ date, run_count: 10 + i })),
-          eval_pass_rates: dates.map((date, i) => ({ date, total_evals: 8, passed_evals: 7, pass_rate: 88 + i })),
+          check_pass_rates: dates.map((date, i) => ({ date, total_checks: 8, passed_checks: 7, pass_rate: 88 + i })),
           token_spend: dates.map((date, i) => ({ date, total_spend_usd: 3.5 + i })),
           hitl_volume: dates.map((date, i) => ({ date, total_decisions: 4, approved_count: 3, rejected_count: 1, rejection_rate: 25, avg_time_to_approve_ms: 120000 + i * 5000 })),
           rejection_trend: dates.map((date, i) => ({ date, rolling_rejection_rate: 5 + i, raw_rejection_rate: 6 + i })),
-          correlation: dates.map((date, i) => ({ date, rejection_rate: 5 + i, eval_pass_rate: 88 + i })),
+          correlation: dates.map((date, i) => ({ date, rejection_rate: 5 + i, check_pass_rate: 88 + i })),
           feedback_volume: dates.map((date) => ({ date, feedback_count: 2, resolved_count: 1, correcting_count: 1 })),
         }),
       })

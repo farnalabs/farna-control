@@ -14,14 +14,14 @@ import { useI18n } from 'vue-i18n'
  *  - operation  : `connector_binding.operation` (query | write | dispatch)
  *  - router     : `router_config.rules.length` (router node only)
  *  - hitl       : `hitl_config` present on a hitl node
- *  - eval       : `hitl_config.eval_condition` (an eval-referenced gate)
+ *  - check       : `hitl_config.check_condition` (an check-referenced gate)
  *
  * A node with none of these renders nothing at all, so the canvas stays
  * quiet and the extra density only appears where a real binding exists.
  * The human-readable detail is additive and hidden in the tooltip when the
  * card is too narrow; the badge kind alone is still readable.
  */
-type BadgeKind = 'connector' | 'dispatch' | 'operation' | 'router' | 'hitl' | 'eval'
+type BadgeKind = 'connector' | 'dispatch' | 'operation' | 'router' | 'hitl' | 'check'
 
 type SemanticBadge = {
   kind: BadgeKind
@@ -154,13 +154,13 @@ function hitlBadges(
     },
   ]
 
-  const evalCondition = isPlainObject(hitlConfig.eval_condition) ? hitlConfig.eval_condition : null
-  if (evalCondition && nonEmptyString(evalCondition.eval_name)) {
+  const checkCondition = isPlainObject(hitlConfig.check_condition) ? hitlConfig.check_condition : null
+  if (checkCondition && nonEmptyString(checkCondition.check_name)) {
     result.push({
-      kind: 'eval',
-      label: t('views.PipelineEditorView.semantic_badge_eval'),
-      detail: evalCondition.eval_name,
-      testId: 'pipeline-node-semantic-eval',
+      kind: 'check',
+      label: t('views.PipelineEditorView.semantic_badge_check'),
+      detail: checkCondition.check_name,
+      testId: 'pipeline-node-semantic-check',
     })
   }
 

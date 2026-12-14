@@ -14,8 +14,8 @@
  * The arithmetic the ratified shape rests on:
  *
  * - 50 rendered grouped rows (the 49 nav rows of the ticket minus the pinned
- *   Dashboard, then the merged FAR-2597 change folds the separate Eval Editor
- *   and Eval Proposals rows into the single `/evals` list row, then FAR-2619
+ *   Dashboard, then the merged FAR-2597 change folds the separate Check Editor
+ *   and Check Proposals rows into the single `/checks` list row, then FAR-2619
  *   gives the two previously URL-only system pages — `/admin/system/config`
  *   and `/admin/system/orgs` — a home in the SYSTEM group, then FAR-1784 adds
  *   the Air-gap Readiness admin row),
@@ -67,7 +67,7 @@ const EXPECTED_GROUPED_ROWS: Record<string, string[]> = {
   controls: [
     '/governance',
     '/settings/guardrails',
-    '/evals',
+    '/checks',
   ],
   runs: [
     '/runs',
@@ -226,7 +226,7 @@ describe('manifest nav membership (FAR-2605)', () => {
     const pinnedRows = Object.entries(routes).filter(([, route]) => route.sidebar_pinned === true).length
 
     // The ticket's 51 live rows before FAR-2605, minus the 2 removals, then
-    // FAR-2597 folded the two eval rows into the single `/evals` row, then
+    // FAR-2597 folded the two check rows into the single `/checks` row, then
     // FAR-2619 added the two system pages, then FAR-1784 added the air-gap page.
     expect(renderedGroupedRows + pinnedRows).toBe(51)
     // 50 rendered + 3 detail references = the 53 routes carrying a group.

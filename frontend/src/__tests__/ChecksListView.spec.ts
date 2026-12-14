@@ -21,13 +21,13 @@ const routerMocks = vi.hoisted(() => ({
 
 vi.mock('vue-router', () => ({
   useRoute: vi.fn(() => ({
-    path: '/evals',
-    fullPath: '/evals',
+    path: '/checks',
+    fullPath: '/checks',
     params: {},
     query: {},
     hash: '',
     matched: [],
-    name: 'evals-list',
+    name: 'checks-list',
     redirectedFrom: undefined,
     meta: {},
   })),
@@ -53,7 +53,7 @@ vi.mock('vue-router', () => ({
   createWebHistory: vi.fn(() => ({})),
 }))
 
-import EvalsListView from '../views/EvalsListView.vue'
+import ChecksListView from '../views/ChecksListView.vue'
 import FilterBar from '../components/shared/FilterBar.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
@@ -64,13 +64,13 @@ const PIPELINES = [
   { id: 'p2', name: 'Judge Pipeline' },
 ]
 
-function evalItem(over: Record<string, unknown> = {}) {
+function checkItem(over: Record<string, unknown> = {}) {
   return {
-    id: 'eval-1',
+    id: 'check-1',
     pipeline_id: 'p1',
     node_id: null,
     name: 'Accuracy check',
-    eval_type: 'regex',
+    check_type: 'regex',
     config_json: {},
     pass_threshold: 0.9,
     version: 3,
@@ -81,22 +81,22 @@ function evalItem(over: Record<string, unknown> = {}) {
 }
 
 function mockApi(options: {
-  evals?: { items: unknown[]; total: number }
-  evalsError?: unknown
+  checks?: { items: unknown[]; total: number }
+  checksError?: unknown
   pipelines?: unknown[]
   graphs?: Record<string, { nodes?: unknown[] } | 'error'>
   /**
    * The caller's permission list, served by `GET /api/v1/auth/permissions` —
    * the same caller-scoped registry read the plan store consumes. Defaults to
-   * a caller who may write eval definitions, so the pre-existing assertions
-   * about the New-eval affordances keep describing a writer.
+   * a caller who may write check definitions, so the pre-existing assertions
+   * about the New-check affordances keep describing a writer.
    */
   permissions?: string[]
 } = {}) {
   const permissions = options.permissions ?? [
-    'eval.list',
-    'eval.definition.create',
-    'eval.definition.update',
+    'check.list',
+    'check.definition.create',
+    'check.definition.update',
   ]
   apiGet.mockImplementation(async (path: string, request?: { params?: { path?: { pipeline_id?: string } } }) => {
     if (path === '/api/v1/auth/permissions') {
@@ -105,11 +105,11 @@ function mockApi(options: {
     if (path === '/api/v1/pipelines') {
       return { data: { items: options.pipelines ?? PIPELINES }, error: undefined }
     }
-    if (path === '/api/v1/evals') {
-      if (options.evalsError !== undefined) {
-        return { data: undefined, error: options.evalsError }
+    if (path === '/api/v1/checks') {
+      if (options.checksError !== undefined) {
+        return { data: undefined, error: options.checksError }
       }
-      return { data: options.evals ?? { items: [], total: 0 }, error: undefined }
+      return { data: options.checks ?? { items: [], total: 0 }, error: undefined }
     }
     if (path === '/api/v1/pipelines/{pipeline_id}/graph') {
       const pipelineId = request?.params?.path?.pipeline_id ?? ''
@@ -124,7 +124,7 @@ function mockApi(options: {
 }
 
 function mountView() {
-  return mount(EvalsListView, {
+  return mount(ChecksListView, {
     global: {
       stubs: {
         FeatureGate: { template: '<div><slot /></div>' },
@@ -138,9 +138,9 @@ async function flush() {
   await nextTick()
 }
 
-/** The query object of the most recent GET /api/v1/evals call. */
-function lastEvalsQuery(): Record<string, unknown> {
-  const calls = apiGet.mock.calls.filter(call => call[0] === '/api/v1/evals')
+/** The query object of the most recent GET /api/v1/checks call. */
+function lastChecksQuery(): Record<string, unknown> {
+  const calls = apiGet.mock.calls.filter(call => call[0] === '/api/v1/checks')
   return (calls.at(-1)?.[1] as { params?: { query?: Record<string, unknown> } })?.params?.query ?? {}
 }
 
@@ -153,7 +153,7 @@ function filterBar(wrapper: ReturnType<typeof mountView>) {
   return wrapper.findComponent(FilterBar)
 }
 
-describe('EvalsListView', () => {
+describe('ChecksListView', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
@@ -166,16 +166,16 @@ describe('EvalsListView', () => {
     vi.clearAllMocks()
   })
 
-  it('renders every eval with its pipeline name joined from the pipeline list', async () => {
+  it('renders every check with its pipeline name joined from the pipeline list', async () => {
     mockApi({
-      evals: {
+      checks: {
         items: [
-          evalItem(),
-          evalItem({
-            id: 'eval-2',
+          checkItem(),
+          checkItem({
+            id: 'check-2',
             pipeline_id: 'p2',
             name: 'Tone check',
-            eval_type: 'model_judge',
+            check_type: 'model_judge',
             node_id: 'node-9',
             judge: { display: 'gpt-4o via OpenAI' },
           }),
@@ -186,7 +186,7 @@ describe('EvalsListView', () => {
     const wrapper = mountView()
     await flush()
 
-    const rows = wrapper.findAll('[data-testid="evals-list-row"]')
+    const rows = wrapper.findAll('[data-testid="checks-list-row"]')
     expect(rows).toHaveLength(2)
     expect(rows[0].text()).toContain('Accuracy check')
     expect(rows[0].text()).toContain('Ingest Pipeline')
@@ -201,48 +201,48 @@ describe('EvalsListView', () => {
     mountView()
     await flush()
 
-    expect(lastEvalsQuery()).toEqual({ page: 1, page_size: 25 })
+    expect(lastChecksQuery()).toEqual({ page: 1, page_size: 25 })
     // page_size 100, not the API default of 20: a truncated pipeline list would
     // silently hide pipelines 21+ from the filter and the editor deep link.
     expect(apiGet).toHaveBeenCalledWith('/api/v1/pipelines', { params: { query: { page_size: 100 } } })
   })
 
   it('sends the pipeline filter and returns to page one', async () => {
-    mockApi({ evals: { items: [evalItem()], total: 80 } })
+    mockApi({ checks: { items: [checkItem()], total: 80 } })
     const wrapper = mountView()
     await flush()
     // Move off page 1 so the filter's page reset is observable.
-    await wrapper.find('[data-testid="evals-list-next-page"]').trigger('click')
+    await wrapper.find('[data-testid="checks-list-next-page"]').trigger('click')
     await flush()
-    expect(lastEvalsQuery()).toEqual({ page: 2, page_size: 25 })
+    expect(lastChecksQuery()).toEqual({ page: 2, page_size: 25 })
 
     filterBar(wrapper).vm.$emit('update:filter', 'pipeline_id', 'p2')
     await flush()
 
-    expect(lastEvalsQuery()).toEqual({ page: 1, page_size: 25, pipeline_id: 'p2' })
+    expect(lastChecksQuery()).toEqual({ page: 1, page_size: 25, pipeline_id: 'p2' })
     wrapper.unmount()
   })
 
-  it('sends the eval-type filter', async () => {
+  it('sends the check-type filter', async () => {
     const wrapper = mountView()
     await flush()
 
-    filterBar(wrapper).vm.$emit('update:filter', 'eval_type', 'model_judge')
+    filterBar(wrapper).vm.$emit('update:filter', 'check_type', 'model_judge')
     await flush()
 
-    expect(lastEvalsQuery()).toEqual({ page: 1, page_size: 25, eval_type: 'model_judge' })
+    expect(lastChecksQuery()).toEqual({ page: 1, page_size: 25, check_type: 'model_judge' })
     wrapper.unmount()
   })
 
-  it('explains the concept and offers a way in when there are no evals at all', async () => {
+  it('explains the concept and offers a way in when there are no checks at all', async () => {
     const wrapper = mountView()
     await flush()
 
-    expect(wrapper.find('[data-testid="evals-list-empty"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('No evals yet')
-    expect(wrapper.text()).toContain('Evals score pipeline output')
-    expect(wrapper.find('[data-testid="evals-list-empty-cta"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="evals-list-filtered-empty"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="checks-list-empty"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('No checks yet')
+    expect(wrapper.text()).toContain('Checks score pipeline output')
+    expect(wrapper.find('[data-testid="checks-list-empty-cta"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="checks-list-filtered-empty"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -252,56 +252,56 @@ describe('EvalsListView', () => {
     filterBar(wrapper).vm.$emit('update:filter', 'pipeline_id', 'p2')
     await flush()
 
-    expect(wrapper.find('[data-testid="evals-list-filtered-empty"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('No evals match these filters')
+    expect(wrapper.find('[data-testid="checks-list-filtered-empty"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('No checks match these filters')
 
-    await wrapper.find('[data-testid="evals-list-reset"]').trigger('click')
+    await wrapper.find('[data-testid="checks-list-reset"]').trigger('click')
     await flush()
 
-    expect(wrapper.find('[data-testid="evals-list-empty"]').exists()).toBe(true)
-    expect(lastEvalsQuery()).toEqual({ page: 1, page_size: 25 })
+    expect(wrapper.find('[data-testid="checks-list-empty"]').exists()).toBe(true)
+    expect(lastChecksQuery()).toEqual({ page: 1, page_size: 25 })
     wrapper.unmount()
   })
 
-  it('paginates with previous/next and reports how many evals are on screen', async () => {
-    mockApi({ evals: { items: [evalItem()], total: 80 } })
+  it('paginates with previous/next and reports how many checks are on screen', async () => {
+    mockApi({ checks: { items: [checkItem()], total: 80 } })
     const wrapper = mountView()
     await flush()
 
-    expect(wrapper.find('[data-testid="evals-list-count"]').text()).toContain('Showing 1 of 80 evals')
-    expect(wrapper.find('[data-testid="evals-list-page-indicator"]').text()).toContain('Page 1')
-    expect(wrapper.find('[data-testid="evals-list-previous-page"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="checks-list-count"]').text()).toContain('Showing 1 of 80 checks')
+    expect(wrapper.find('[data-testid="checks-list-page-indicator"]').text()).toContain('Page 1')
+    expect(wrapper.find('[data-testid="checks-list-previous-page"]').attributes('disabled')).toBeDefined()
 
-    await wrapper.find('[data-testid="evals-list-next-page"]').trigger('click')
+    await wrapper.find('[data-testid="checks-list-next-page"]').trigger('click')
     await flush()
-    expect(lastEvalsQuery().page).toBe(2)
-    expect(wrapper.find('[data-testid="evals-list-page-indicator"]').text()).toContain('Page 2')
+    expect(lastChecksQuery().page).toBe(2)
+    expect(wrapper.find('[data-testid="checks-list-page-indicator"]').text()).toContain('Page 2')
 
-    await wrapper.find('[data-testid="evals-list-previous-page"]').trigger('click')
+    await wrapper.find('[data-testid="checks-list-previous-page"]').trigger('click')
     await flush()
-    expect(lastEvalsQuery().page).toBe(1)
+    expect(lastChecksQuery().page).toBe(1)
     wrapper.unmount()
   })
 
   it('disables next on the last page', async () => {
-    mockApi({ evals: { items: [evalItem()], total: 25 } })
+    mockApi({ checks: { items: [checkItem()], total: 25 } })
     const wrapper = mountView()
     await flush()
 
-    expect(wrapper.find('[data-testid="evals-list-next-page"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="checks-list-next-page"]').attributes('disabled')).toBeDefined()
     wrapper.unmount()
   })
 
-  it('opens the editor on the clicked eval, not just its pipeline', async () => {
-    mockApi({ evals: { items: [evalItem({ id: 'eval-7', pipeline_id: 'p2' })], total: 1 } })
+  it('opens the editor on the clicked check, not just its pipeline', async () => {
+    mockApi({ checks: { items: [checkItem({ id: 'check-7', pipeline_id: 'p2' })], total: 1 } })
     const wrapper = mountView()
     await flush()
 
-    await wrapper.find('[data-testid="evals-list-row"]').trigger('click')
+    await wrapper.find('[data-testid="checks-list-row"]').trigger('click')
 
     expect(routerMocks.push).toHaveBeenCalledWith({
-      path: '/evals/editor',
-      query: { pipeline_id: 'p2', eval_id: 'eval-7' },
+      path: '/checks/editor',
+      query: { pipeline_id: 'p2', check_id: 'check-7' },
     })
     wrapper.unmount()
   })
@@ -312,7 +312,7 @@ describe('EvalsListView', () => {
 
     const filters = filterBar(wrapper).props('filters') as Array<{ key: string; label: string }>
     expect(filters.find(f => f.key === 'pipeline_id')?.label).toBe('All pipelines')
-    expect(filters.find(f => f.key === 'eval_type')?.label).toBe('All types')
+    expect(filters.find(f => f.key === 'check_type')?.label).toBe('All types')
     wrapper.unmount()
   })
 
@@ -320,7 +320,7 @@ describe('EvalsListView', () => {
     let release: (() => void) | undefined
     apiGet.mockImplementation(async (path: string) => {
       if (path === '/api/v1/pipelines') return { data: { items: PIPELINES }, error: undefined }
-      if (path === '/api/v1/evals') {
+      if (path === '/api/v1/checks') {
         await new Promise<void>((resolve) => { release = resolve })
         return { data: { items: [], total: 0 }, error: undefined }
       }
@@ -329,7 +329,7 @@ describe('EvalsListView', () => {
     const wrapper = mountView()
     await nextTick()
 
-    const region = wrapper.find('[data-testid="evals-list-loading"]')
+    const region = wrapper.find('[data-testid="checks-list-loading"]')
     expect(region.exists()).toBe(true)
     // Web:S6819: the status role is carried by a native <output> inside the
     // container (which may only hold phrasing content, so it cannot be an
@@ -338,7 +338,7 @@ describe('EvalsListView', () => {
     expect(region.find('output').exists()).toBe(true)
     expect(region.attributes('aria-busy')).toBeUndefined()
     const live = region.find('output[aria-live="polite"]')
-    expect(live.text()).toContain('Loading evals')
+    expect(live.text()).toContain('Loading checks')
     // aria-busy must sit on the skeleton it describes, never on the live
     // region's ancestor - a busy ancestor would defer the announcement.
     expect(live.element.closest('[aria-busy="true"]')).toBeNull()
@@ -348,61 +348,61 @@ describe('EvalsListView', () => {
 
     release?.()
     await flush()
-    expect(wrapper.find('[data-testid="evals-list-loading"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="checks-list-loading"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
-  it('opens the editor from both New eval calls', async () => {
+  it('opens the editor from both New check calls', async () => {
     const wrapper = mountView()
     await flush()
 
-    await wrapper.find('[data-testid="evals-list-new"]').trigger('click')
-    await wrapper.find('[data-testid="evals-list-empty-cta"]').trigger('click')
+    await wrapper.find('[data-testid="checks-list-new"]').trigger('click')
+    await wrapper.find('[data-testid="checks-list-empty-cta"]').trigger('click')
 
-    expect(routerMocks.push).toHaveBeenNthCalledWith(1, { path: '/evals/editor' })
-    expect(routerMocks.push).toHaveBeenNthCalledWith(2, { path: '/evals/editor' })
+    expect(routerMocks.push).toHaveBeenNthCalledWith(1, { path: '/checks/editor' })
+    expect(routerMocks.push).toHaveBeenNthCalledWith(2, { path: '/checks/editor' })
     wrapper.unmount()
   })
 
-  // FAR-2834 (button tail): the header and empty-state "New eval" controls were
+  // FAR-2834 (button tail): the header and empty-state "New check" controls were
   // raw <button>s and are now the shared Button primitive. PrimeVue stamps its
   // own root class, which a raw <button> never carries - so this assertion fails
   // without the refactor and passes only once both affordances render through
   // the primitive.
-  it('renders the New eval affordances through the shared Button primitive', async () => {
+  it('renders the New check affordances through the shared Button primitive', async () => {
     const wrapper = mountView()
     await flush()
 
-    expect(wrapper.find('[data-testid="evals-list-new"]').classes()).toContain('p-button')
-    expect(wrapper.find('[data-testid="evals-list-empty-cta"]').classes()).toContain('p-button')
+    expect(wrapper.find('[data-testid="checks-list-new"]').classes()).toContain('p-button')
+    expect(wrapper.find('[data-testid="checks-list-empty-cta"]').classes()).toContain('p-button')
     wrapper.unmount()
   })
 
-  // FAR-2609: `eval.list` resolves to viewer while the editor's save endpoints
-  // require `eval.definition.create` / `eval.definition.update` (operator). A
+  // FAR-2609: `check.list` resolves to viewer while the editor's save endpoints
+  // require `check.definition.create` / `check.definition.update` (operator). A
   // viewer must not be handed an affordance that walks them into the form and
   // then 403s (or, now that the route is gated, bounces them to the dashboard).
-  it('withholds every write affordance from a viewer who can only list evals', async () => {
-    mockApi({ permissions: ['eval.list'] })
+  it('withholds every write affordance from a viewer who can only list checks', async () => {
+    mockApi({ permissions: ['check.list'] })
     const wrapper = mountView()
     await flush()
 
-    expect(wrapper.find('[data-testid="evals-list-new"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="evals-list-empty-cta"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="checks-list-new"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="checks-list-empty-cta"]').exists()).toBe(false)
     // The list itself stays readable: the empty state still explains the concept.
-    expect(wrapper.find('[data-testid="evals-list-empty"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="checks-list-empty"]').exists()).toBe(true)
     wrapper.unmount()
   })
 
-  it('makes eval rows inert for a viewer, and drops the Editor tab', async () => {
+  it('makes check rows inert for a viewer, and drops the Editor tab', async () => {
     mockApi({
-      permissions: ['eval.list'],
-      evals: { items: [evalItem({ id: 'eval-9', pipeline_id: 'p2' })], total: 1 },
+      permissions: ['check.list'],
+      checks: { items: [checkItem({ id: 'check-9', pipeline_id: 'p2' })], total: 1 },
     })
     const wrapper = mountView()
     await flush()
 
-    const row = wrapper.find('[data-testid="evals-list-row"]')
+    const row = wrapper.find('[data-testid="checks-list-row"]')
     expect(row.exists()).toBe(true)
     // Rows stay visible (the list is a viewer surface) but not focusable.
     expect(row.attributes('tabindex')).toBeUndefined()
@@ -410,59 +410,59 @@ describe('EvalsListView', () => {
     expect(routerMocks.push).not.toHaveBeenCalled()
 
     const tabs = wrapper.findComponent(PageHeader).props('tabs') as Array<{ to: string }>
-    expect(tabs.map(tab => tab.to)).toEqual(['/evals', '/evals/proposals'])
+    expect(tabs.map(tab => tab.to)).toEqual(['/checks', '/checks/proposals'])
     wrapper.unmount()
   })
 
   it('offers the Editor tab and clickable rows to a writer', async () => {
-    mockApi({ evals: { items: [evalItem({ id: 'eval-9', pipeline_id: 'p2' })], total: 1 } })
+    mockApi({ checks: { items: [checkItem({ id: 'check-9', pipeline_id: 'p2' })], total: 1 } })
     const wrapper = mountView()
     await flush()
 
-    expect(wrapper.find('[data-testid="evals-list-row"]').attributes('tabindex')).toBe('0')
+    expect(wrapper.find('[data-testid="checks-list-row"]').attributes('tabindex')).toBe('0')
     const tabs = wrapper.findComponent(PageHeader).props('tabs') as Array<{ to: string }>
-    expect(tabs.map(tab => tab.to)).toEqual(['/evals', '/evals/editor', '/evals/proposals'])
+    expect(tabs.map(tab => tab.to)).toEqual(['/checks', '/checks/editor', '/checks/proposals'])
     wrapper.unmount()
   })
 
-  it('treats either eval-definition writer permission as sufficient (scoped-key grants)', async () => {
-    mockApi({ permissions: ['eval.definition.update'] })
+  it('treats either check-definition writer permission as sufficient (scoped-key grants)', async () => {
+    mockApi({ permissions: ['check.definition.update'] })
     const wrapper = mountView()
     await flush()
 
-    expect(wrapper.find('[data-testid="evals-list-new"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="checks-list-new"]').exists()).toBe(true)
     wrapper.unmount()
   })
 
   it('never navigates a viewer into the editor, even from a stray call', async () => {
-    mockApi({ permissions: ['eval.list'] })
+    mockApi({ permissions: ['check.list'] })
     const wrapper = mountView()
     await flush()
     const vm = wrapper.vm as unknown as {
-      openEditor: (pipelineId?: string, evalId?: string) => void
+      openEditor: (pipelineId?: string, checkId?: string) => void
     }
 
     vm.openEditor()
-    vm.openEditor('p2', 'eval-9')
+    vm.openEditor('p2', 'check-9')
 
     expect(routerMocks.push).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
   it('surfaces a failed list request with a retry, then recovers', async () => {
-    mockApi({ evalsError: { detail: 'boom' } })
+    mockApi({ checksError: { detail: 'boom' } })
     const wrapper = mountView()
     await flush()
 
     expect(wrapper.findComponent(ErrorAlert).exists()).toBe(true)
     expect(wrapper.findComponent(DataTable).exists()).toBe(false)
 
-    mockApi({ evals: { items: [evalItem()], total: 1 } })
+    mockApi({ checks: { items: [checkItem()], total: 1 } })
     await wrapper.find('[data-testid="error-alert-retry"]').trigger('click')
     await flush()
 
     expect(wrapper.findComponent(ErrorAlert).exists()).toBe(false)
-    expect(wrapper.findAll('[data-testid="evals-list-row"]')).toHaveLength(1)
+    expect(wrapper.findAll('[data-testid="checks-list-row"]')).toHaveLength(1)
     wrapper.unmount()
   })
 
@@ -470,25 +470,25 @@ describe('EvalsListView', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     apiGet.mockImplementation(async (path: string) => {
       if (path === '/api/v1/pipelines') throw new Error('pipelines unavailable')
-      return { data: { items: [evalItem()], total: 1 }, error: undefined }
+      return { data: { items: [checkItem()], total: 1 }, error: undefined }
     })
     const wrapper = mountView()
     await flush()
 
-    expect(wrapper.find('[data-testid="evals-list-row"]').text()).toContain('p1')
+    expect(wrapper.find('[data-testid="checks-list-row"]').text()).toContain('p1')
     expect(warn).toHaveBeenCalled()
     wrapper.unmount()
     warn.mockRestore()
   })
 
-  it('falls back for rows missing optional fields and for unknown eval types', async () => {
+  it('falls back for rows missing optional fields and for unknown check types', async () => {
     mockApi({
-      evals: {
+      checks: {
         items: [
           // A null threshold and a type outside the known set.
-          evalItem({ id: 'eval-null', pass_threshold: null, eval_type: 'custom_type' }),
+          checkItem({ id: 'check-null', pass_threshold: null, check_type: 'custom_type' }),
           // An undefined threshold and a missing version.
-          evalItem({ id: 'eval-undef', pass_threshold: undefined, version: undefined }),
+          checkItem({ id: 'check-undef', pass_threshold: undefined, version: undefined }),
         ],
         total: 2,
       },
@@ -496,7 +496,7 @@ describe('EvalsListView', () => {
     const wrapper = mountView()
     await flush()
 
-    const rows = wrapper.findAll('[data-testid="evals-list-row"]')
+    const rows = wrapper.findAll('[data-testid="checks-list-row"]')
     expect(rows).toHaveLength(2)
     // Both null and undefined render the em-dash placeholder.
     expect(rows[0].text()).toContain('—')
@@ -511,13 +511,13 @@ describe('EvalsListView', () => {
   it('copes with list responses that omit items and total', async () => {
     apiGet.mockImplementation(async (path: string) => {
       if (path === '/api/v1/pipelines') return { data: {}, error: undefined }
-      if (path === '/api/v1/evals') return { data: {}, error: undefined }
+      if (path === '/api/v1/checks') return { data: {}, error: undefined }
       return { data: {}, error: undefined }
     })
     const wrapper = mountView()
     await flush()
 
-    expect(wrapper.find('[data-testid="evals-list-empty"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="checks-list-empty"]').exists()).toBe(true)
     wrapper.unmount()
   })
 
@@ -527,39 +527,39 @@ describe('EvalsListView', () => {
     const vm = wrapper.vm as unknown as {
       prevPage: () => void
       nextPage: () => void
-      openEditor: (pipelineId?: string, evalId?: string) => void
+      openEditor: (pipelineId?: string, checkId?: string) => void
     }
-    const evalCalls = () => apiGet.mock.calls.filter(call => call[0] === '/api/v1/evals').length
+    const checkCalls = () => apiGet.mock.calls.filter(call => call[0] === '/api/v1/checks').length
 
     // Page one has no previous page: the guard returns before re-querying.
-    const callsBefore = evalCalls()
+    const callsBefore = checkCalls()
     vm.prevPage()
     await flush()
-    expect(evalCalls()).toBe(callsBefore)
+    expect(checkCalls()).toBe(callsBefore)
 
     // A single (empty) page has no next page either.
     vm.nextPage()
     await flush()
-    expect(evalCalls()).toBe(callsBefore)
+    expect(checkCalls()).toBe(callsBefore)
 
     // An unknown filter key is ignored rather than treated as a filter change.
     filterBar(wrapper).vm.$emit('update:filter', 'search', 'anything')
     await flush()
-    expect(lastEvalsQuery()).toEqual({ page: 1, page_size: 25 })
+    expect(lastChecksQuery()).toEqual({ page: 1, page_size: 25 })
 
-    // A pipeline without a selected eval opens the editor with the filter only.
+    // A pipeline without a selected check opens the editor with the filter only.
     vm.openEditor('p2')
-    expect(routerMocks.push).toHaveBeenCalledWith({ path: '/evals/editor', query: { pipeline_id: 'p2' } })
+    expect(routerMocks.push).toHaveBeenCalledWith({ path: '/checks/editor', query: { pipeline_id: 'p2' } })
     wrapper.unmount()
   })
 
   it('fetches each distinct pipeline graph once and renders node labels with fallbacks', async () => {
     mockApi({
-      evals: {
+      checks: {
         items: [
-          evalItem({ id: 'eval-1', pipeline_id: 'p1', node_id: 'node-9' }),
-          evalItem({ id: 'eval-2', pipeline_id: 'p1', node_id: 'node-10' }),
-          evalItem({ id: 'eval-3', pipeline_id: 'p2', node_id: 'node-7' }),
+          checkItem({ id: 'check-1', pipeline_id: 'p1', node_id: 'node-9' }),
+          checkItem({ id: 'check-2', pipeline_id: 'p1', node_id: 'node-10' }),
+          checkItem({ id: 'check-3', pipeline_id: 'p2', node_id: 'node-7' }),
         ],
         total: 3,
       },
@@ -577,7 +577,7 @@ describe('EvalsListView', () => {
     const wrapper = mountView()
     await flush()
 
-    // Two evals on p1 share ONE graph read; p2 gets its own — never per row.
+    // Two checks on p1 share ONE graph read; p2 gets its own — never per row.
     const calls = graphCalls()
     expect(calls).toHaveLength(2)
     const requested = calls
@@ -585,7 +585,7 @@ describe('EvalsListView', () => {
       .sort()
     expect(requested).toEqual(['p1', 'p2'])
 
-    const rows = wrapper.findAll('[data-testid="evals-list-row"]')
+    const rows = wrapper.findAll('[data-testid="checks-list-row"]')
     expect(rows[0].text()).toContain('Tone reviewer')
     expect(rows[1].text()).toContain('sandbox_agent')
     expect(rows[2].text()).toContain('Approval gate')
@@ -597,7 +597,7 @@ describe('EvalsListView', () => {
   it('degrades to the short node id with a title when the graph read fails', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     mockApi({
-      evals: { items: [evalItem({ id: 'eval-1', pipeline_id: 'p1', node_id: 'node-9' })], total: 1 },
+      checks: { items: [checkItem({ id: 'check-1', pipeline_id: 'p1', node_id: 'node-9' })], total: 1 },
       graphs: { p1: 'error' },
     })
     const wrapper = mountView()
@@ -605,7 +605,7 @@ describe('EvalsListView', () => {
 
     // The list itself is unaffected: the row renders on its short id.
     expect(wrapper.findComponent(ErrorAlert).exists()).toBe(false)
-    const row = wrapper.find('[data-testid="evals-list-row"]')
+    const row = wrapper.find('[data-testid="checks-list-row"]')
     expect(row.text()).toContain('#node-9')
     expect(row.find('span[title]').attributes('title')).toBe('node-9')
     expect(warn).toHaveBeenCalled()
@@ -615,12 +615,12 @@ describe('EvalsListView', () => {
 
   it('leaves the all-outputs row unchanged and reads no graph for it', async () => {
     mockApi({
-      evals: { items: [evalItem({ id: 'eval-1', pipeline_id: 'p1', node_id: null })], total: 1 },
+      checks: { items: [checkItem({ id: 'check-1', pipeline_id: 'p1', node_id: null })], total: 1 },
     })
     const wrapper = mountView()
     await flush()
 
-    expect(wrapper.find('[data-testid="evals-list-row"]').text()).toContain('All outputs')
+    expect(wrapper.find('[data-testid="checks-list-row"]').text()).toContain('All outputs')
     expect(graphCalls()).toHaveLength(0)
     wrapper.unmount()
   })

@@ -2070,7 +2070,7 @@
   append-to="body"
   :placeholder="$t('views.PipelineEditorView.none_always_gate')"
   class="w-full"
-  :options="[{ value: 'none', label: $t('views.PipelineEditorView.none_always_gate') }, { value: 'jmespath', label: $t('views.PipelineEditorView.jmespath_expression') }, { value: 'eval', label: $t('views.PipelineEditorView.eval_reference') }]"
+  :options="[{ value: 'none', label: $t('views.PipelineEditorView.none_always_gate') }, { value: 'jmespath', label: $t('views.PipelineEditorView.jmespath_expression') }, { value: 'check', label: $t('views.PipelineEditorView.check_reference') }]"
   option-label="label"
   option-value="value"
 >
@@ -2091,21 +2091,21 @@
               {{ $t('views.PipelineEditorView.jmespath_condition_hint') }}
             </p>
           </div>
-          <div v-if="edgeForm.condition_type === 'eval'" class="space-y-3">
+          <div v-if="edgeForm.condition_type === 'check'" class="space-y-3">
             <div>
-              <label for="pipelineeditorview-field-9" class="mb-1 block text-xs font-medium text-muted-foreground">{{ $t('views.PipelineEditorView.eval_name') }}</label>
+              <label for="pipelineeditorview-field-9" class="mb-1 block text-xs font-medium text-muted-foreground">{{ $t('views.PipelineEditorView.check_name') }}</label>
               <Input id="pipelineeditorview-field-9"
-                v-model="edgeForm.eval_name"
+                v-model="edgeForm.check_name"
                 :readonly="graphReadOnly"
                 class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm font-mono"
-                :placeholder="$t('views.PipelineEditorView.eval_name_placeholder')"
+                :placeholder="$t('views.PipelineEditorView.check_name_placeholder')"
               />
             </div>
             <div class="flex gap-2">
               <div class="flex-1">
                 <label for="pipelineeditorview-field-8" class="mb-1 block text-xs font-medium text-muted-foreground">{{ $t('views.PipelineEditorView.threshold') }}</label>
                 <Input id="pipelineeditorview-field-8"
-                  v-model.number="edgeForm.eval_threshold"
+                  v-model.number="edgeForm.check_threshold"
                   type="number"
                   min="0"
                   max="1"
@@ -2119,12 +2119,12 @@
                 <Select
   id="pipelineeditorview-field-7"
   :aria-label="$t('views.PipelineEditorView.operator')"
-  v-model="edgeForm.eval_operator"
+  v-model="edgeForm.check_operator"
   :disabled="graphReadOnly"
   append-to="body"
-  :placeholder="$t('views.PipelineEditorView.eval_operator_placeholder')"
+  :placeholder="$t('views.PipelineEditorView.check_operator_placeholder')"
   class="w-full"
-  :options="[{ value: 'lt', label: $t('views.PipelineEditorView.eval_operator_lt') }, { value: 'gt', label: $t('views.PipelineEditorView.eval_operator_gt') }, { value: 'lte', label: $t('views.PipelineEditorView.eval_operator_lte') }, { value: 'gte', label: $t('views.PipelineEditorView.eval_operator_gte') }, { value: 'eq', label: $t('views.PipelineEditorView.eval_operator_eq') }, { value: 'neq', label: $t('views.PipelineEditorView.eval_operator_neq') }]"
+  :options="[{ value: 'lt', label: $t('views.PipelineEditorView.check_operator_lt') }, { value: 'gt', label: $t('views.PipelineEditorView.check_operator_gt') }, { value: 'lte', label: $t('views.PipelineEditorView.check_operator_lte') }, { value: 'gte', label: $t('views.PipelineEditorView.check_operator_gte') }, { value: 'eq', label: $t('views.PipelineEditorView.check_operator_eq') }, { value: 'neq', label: $t('views.PipelineEditorView.check_operator_neq') }]"
   option-label="label"
   option-value="value"
 >
@@ -2135,7 +2135,7 @@
               </div>
             </div>
             <p class="mt-1 text-[10px] text-muted-foreground">
-              {{ $t('views.PipelineEditorView.eval_condition_hint') }}
+              {{ $t('views.PipelineEditorView.check_condition_hint') }}
             </p>
           </div>
           <div class="flex gap-2 pt-2">
@@ -4540,21 +4540,21 @@ function populateEdgeForm(edge: any) {
     if (hc.condition) {
       edgeForm.condition_type = 'jmespath'
       edgeForm.condition = hc.condition
-      edgeForm.eval_name = ''
-      edgeForm.eval_threshold = 0.8
-      edgeForm.eval_operator = 'lt'
-    } else if (hc.eval_condition) {
-      edgeForm.condition_type = 'eval'
-      edgeForm.eval_name = hc.eval_condition.eval_name || ''
-      edgeForm.eval_threshold = hc.eval_condition.threshold ?? 0.8
-      edgeForm.eval_operator = hc.eval_condition.operator || 'lt'
+      edgeForm.check_name = ''
+      edgeForm.check_threshold = 0.8
+      edgeForm.check_operator = 'lt'
+    } else if (hc.check_condition) {
+      edgeForm.condition_type = 'check'
+      edgeForm.check_name = hc.check_condition.check_name || ''
+      edgeForm.check_threshold = hc.check_condition.threshold ?? 0.8
+      edgeForm.check_operator = hc.check_condition.operator || 'lt'
       edgeForm.condition = ''
     } else {
       edgeForm.condition_type = 'none'
       edgeForm.condition = ''
-      edgeForm.eval_name = ''
-      edgeForm.eval_threshold = 0.8
-      edgeForm.eval_operator = 'lt'
+      edgeForm.check_name = ''
+      edgeForm.check_threshold = 0.8
+      edgeForm.check_operator = 'lt'
     }
   }
 }
@@ -4578,11 +4578,11 @@ function buildHitlReviewConfig(): any {
   if (edgeForm.condition_type === 'jmespath' && edgeForm.condition) {
     config.condition = edgeForm.condition
   }
-  if (edgeForm.condition_type === 'eval' && edgeForm.eval_name) {
-    config.eval_condition = {
-      eval_name: edgeForm.eval_name,
-      threshold: edgeForm.eval_threshold,
-      operator: edgeForm.eval_operator,
+  if (edgeForm.condition_type === 'check' && edgeForm.check_name) {
+    config.check_condition = {
+      check_name: edgeForm.check_name,
+      threshold: edgeForm.check_threshold,
+      operator: edgeForm.check_operator,
     }
   }
   return config

@@ -15,18 +15,18 @@
                <div><dt class="text-muted-foreground">{{ $t('views.SystemMapDetailView.discovery_mode') }}</dt><dd>{{ discovery.ai_assisted ? $t('views.SystemMapDetailView.mode_ai_assisted') : $t('views.SystemMapDetailView.mode_deterministic') }}</dd></div>
                <div v-if="discovery.ai_assisted"><dt class="text-muted-foreground">{{ $t('views.SystemMapDetailView.discovery_backend') }}</dt><dd>{{ discovery.provenance?.selected_backend_id ? backendName(discovery.provenance.selected_backend_id) : $t('views.SystemMapDetailView.provenance_unavailable') }}</dd></div>
 
-               <div v-if="discovery.ai_assisted"><dt class="text-muted-foreground">{{ $t('views.SystemMapDetailView.eval_identity') }}</dt><dd>{{ props.evalIdentity ?? $t('views.SystemMapDetailView.provenance_unavailable') }}</dd></div>
+               <div v-if="discovery.ai_assisted"><dt class="text-muted-foreground">{{ $t('views.SystemMapDetailView.check_identity') }}</dt><dd>{{ props.checkIdentity ?? $t('views.SystemMapDetailView.provenance_unavailable') }}</dd></div>
                <div v-if="discovery.provenance?.prompt_version"><dt class="text-muted-foreground">{{ $t('views.SystemMapDetailView.prompt_version') }}</dt><dd>{{ discovery.provenance.prompt_version }}</dd></div>
               <div v-if="discovery.provenance?.rubric_version"><dt class="text-muted-foreground">{{ $t('views.SystemMapDetailView.rubric_version') }}</dt><dd>{{ discovery.provenance.rubric_version }}</dd></div>
               <div v-if="discovery.provenance?.evaluator_version"><dt class="text-muted-foreground">{{ $t('views.SystemMapDetailView.evaluator_version') }}</dt><dd>{{ discovery.provenance.evaluator_version }}</dd></div>
               <div v-if="discovery.provenance?.input_hash"><dt class="text-muted-foreground">{{ $t('views.SystemMapDetailView.input_hash') }}</dt><dd class="break-all">{{ discovery.provenance.input_hash }}</dd></div>
               <div v-if="discovery.provenance?.output_hash"><dt class="text-muted-foreground">{{ $t('views.SystemMapDetailView.output_hash') }}</dt><dd class="break-all">{{ discovery.provenance.output_hash }}</dd></div>
             </dl>
-           <div v-if="discovery.eval_gate_verdict && discovery.eval_gate_verdict !== 'not_requested'" class="mt-3 text-sm" :class="discovery.eval_gate_passed === true ? 'text-success-text' : 'text-destructive'" aria-live="assertive">
-             <p>{{ discovery.eval_gate_passed === true ? $t('views.SystemMapDetailView.eval_passed') : $t('views.SystemMapDetailView.eval_blocked', { verdict: discovery.eval_gate_verdict }) }}</p>
-             <p v-if="discovery.eval_gate_passed !== true" class="mt-1">{{ $t('views.SystemMapDetailView.deterministic_fallback_note') }}</p>
+           <div v-if="discovery.check_gate_verdict && discovery.check_gate_verdict !== 'not_requested'" class="mt-3 text-sm" :class="discovery.check_gate_passed === true ? 'text-success-text' : 'text-destructive'" aria-live="assertive">
+             <p>{{ discovery.check_gate_passed === true ? $t('views.SystemMapDetailView.check_passed') : $t('views.SystemMapDetailView.check_blocked', { verdict: discovery.check_gate_verdict }) }}</p>
+             <p v-if="discovery.check_gate_passed !== true" class="mt-1">{{ $t('views.SystemMapDetailView.deterministic_fallback_note') }}</p>
            </div>
-           <ErrorAlert v-if="discovery.ai_assisted && !discovery.eval_gate_passed" compact class="mt-3" :message="$t('views.SystemMapDetailView.ai_suggestions_blocked')" :retryable="false" data-testid="system-map-discovery-eval-blocked" />
+           <ErrorAlert v-if="discovery.ai_assisted && !discovery.check_gate_passed" compact class="mt-3" :message="$t('views.SystemMapDetailView.ai_suggestions_blocked')" :retryable="false" data-testid="system-map-discovery-check-blocked" />
           </section>
           <section class="rounded-lg border bg-muted/30 p-3">
             <h3 class="text-sm font-medium">{{ $t('views.SystemMapDetailView.sources_inspected') }}</h3>
@@ -101,10 +101,10 @@ import ErrorAlert from '../shared/ErrorAlert.vue'
 import Button from '../ui/Button.vue'
 import type { DiscoveryReport, DiscoverySelection } from '../../stores/systemMaps'
 
-const props = defineProps<{ discovery: DiscoveryReport | null; dataTestId?: string; backendNames?: Record<string, string>; evalIdentity?: string }>()
+const props = defineProps<{ discovery: DiscoveryReport | null; dataTestId?: string; backendNames?: Record<string, string>; checkIdentity?: string }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'save', selections: DiscoverySelection): void }>()
 const { t } = useI18n()
-const canSave = computed(() => props.discovery?.ai_assisted !== true || props.discovery.eval_gate_passed === true)
+const canSave = computed(() => props.discovery?.ai_assisted !== true || props.discovery.check_gate_passed === true)
 function backendName(id: string): string {
   return props.backendNames?.[id] ?? t('views.SystemMapDetailView.provenance_unavailable')
 }
