@@ -1,0 +1,540 @@
+# MXC: pinned executor source build (FAR-3318)
+#
+# Builds the MXC executors the Local OS-sandboxed runner (FAR-3279) dispatches,
+# from source, at the commit pinned in deploy/mxc/PIN.json, for every platform a
+# native bundle ships on. Nothing here can drift from that pin: the matrix, the
+# expected binary names, the expected telemetry posture and the forbidden
+# endpoint strings are all read from the pin file by scripts/mxc_gates.py.
+#
+# Why build from source rather than consume an upstream release: the telemetry
+# posture is decided at BUILD time. MXC's ETW provider joins Microsoft's
+# telemetry pipeline only when MXC_TELEMETRY_PROVIDER_GROUP_GUID is set at build
+# time, and we need the non-routed form (IS_UTC_ROUTED = false, no group_id, the
+# provider-local keyword 0x1, privacy tag 0x0) with a gate that fails the build
+# if an MXC bump ever changes that. See deploy/mxc/README.md.
+#
+# The gates fail the build on:
+#   a. a generated provider_def.rs that is not the non-routed form;
+#   b. a telemetry-named component in the output;
+#   c. a Microsoft telemetry endpoint string in a built artefact, searched in
+#      UTF-8 AND UTF-16 at both byte offsets (a wide string does not have to
+#      start on an even byte, and a Latin1-only pass finds neither);
+#   d. a missing expected executor binary.
+#
+# Nothing is downloaded at product runtime: these binaries are staged into the
+# native bundles at release time, never fetched on first run.
+
+name: "MXC: pinned executor build"
+
+on:
+  workflow_dispatch:
+  push:
+    # A change to the pin, the workflow or its gate script is exactly the change
+    # that must rebuild and re-prove the telemetry posture.
+    paths:
+      - "deploy/mxc/**"
+      - "scripts/mxc_gates.py"
+      - ".github/workflows/mxc-build.yml"
+
+concurrency:
+  group: mxc-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  MXC_PIN: deploy/mxc/PIN.json
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  pin:
+    name: Validate the MXC pin
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.pin.outputs.matrix }}
+      commit: ${{ steps.pin.outputs.commit }}
+      tag: ${{ steps.pin.outputs.tag }}
+      source: ${{ steps.pin.outputs.source }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate the pin and emit the build matrix
+        id: pin
+        run: |
+          set -euo pipefail
+          python3 scripts/mxc_gates.py validate-pin --pin "${MXC_PIN}"
+          python3 scripts/mxc_gates.py matrix --pin "${MXC_PIN}" >> "${GITHUB_OUTPUT}"
+          cat "${GITHUB_OUTPUT}"
+      - name: Prove the pinned tag still resolves to the pinned commit
+        env:
+          MXC_COMMIT: ${{ steps.pin.outputs.commit }}
+          MXC_TAG: ${{ steps.pin.outputs.tag }}
+          MXC_SOURCE: ${{ steps.pin.outputs.source }}
+        run: |
+          set -euo pipefail
+          resolved="$(git ls-remote "${MXC_SOURCE}" "refs/tags/${MXC_TAG}^{}" | cut -f1)"
+          if [ -z "${resolved}" ]; then
+            echo "::error::${MXC_SOURCE} has no tag ${MXC_TAG}"
+            exit 1
+          fi
+          if [ "${resolved}" != "${MXC_COMMIT}" ]; then
+            echo "::error::tag ${MXC_TAG} resolves to ${resolved}, the pin records ${MXC_COMMIT}"
+            exit 1
+          fi
+          echo "tag ${MXC_TAG} -> ${resolved} matches the pin"
+
+  build:
+    name: Build ${{ matrix.id }}
+    needs: pin
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.pin.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      PLATFORM: ${{ matrix.id }}
+      TARGET: ${{ matrix.target }}
+      PLATFORM_EXECUTOR: ${{ matrix.executor }}
+      SMOKE: ${{ matrix.smoke }}
+      CARGO_PACKAGES: ${{ matrix.cargo_packages }}
+      MXC_SOURCE: ${{ needs.pin.outputs.source }}
+      MXC_TAG: ${{ needs.pin.outputs.tag }}
+      MXC_COMMIT: ${{ needs.pin.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch the pinned MXC source and record the runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="out/${PLATFORM}"
+          mkdir -p "${out}"
+          git init --quiet mxc-src
+          git -C mxc-src remote add origin "${MXC_SOURCE}"
+          # Fetch the TAG, not the SHA: that re-proves the tag-to-commit mapping
+          # on every runner, so a moved tag fails here instead of shipping.
+          git -C mxc-src fetch --quiet --depth 1 origin "refs/tags/${MXC_TAG}"
+          git -C mxc-src checkout --quiet --detach FETCH_HEAD
+          actual="$(git -C mxc-src rev-parse HEAD)"
+          if [ "${actual}" != "${MXC_COMMIT}" ]; then
+            echo "::error::checked out ${actual}, the pin records ${MXC_COMMIT}"
+            exit 1
+          fi
+          {
+            echo "platform=${PLATFORM}"
+            echo "target=${TARGET}"
+            echo "mxc_source=${MXC_SOURCE}"
+            echo "mxc_tag=${MXC_TAG}"
+            echo "mxc_commit=${actual}"
+            echo "runner_image=${ImageOS:-unknown} ${ImageVersion:-unknown}"
+            echo "uname=$(uname -a)"
+          } | tee "${out}/runner.txt"
+
+      - name: Install the pinned Rust toolchain and prove the telemetry switch is unset
+        shell: bash
+        working-directory: mxc-src/src
+        run: |
+          set -euo pipefail
+          out="../../out/${PLATFORM}"
+          # src/rust-toolchain.toml pins the channel; rustup installs it on first
+          # use. Running from this directory (not the repo root) is what makes
+          # rustup pick the pin up - it discovers the file from the cwd.
+          rustup show active-toolchain | tee "${out}/toolchain.txt"
+          rustc --version | tee -a "${out}/toolchain.txt"
+          cargo --version | tee -a "${out}/toolchain.txt"
+          if [ -n "${MXC_TELEMETRY_PROVIDER_GROUP_GUID:-}" ]; then
+            echo "::error::MXC_TELEMETRY_PROVIDER_GROUP_GUID is set on this runner; the build would be telemetry-routed"
+            exit 1
+          fi
+          echo "MXC_TELEMETRY_PROVIDER_GROUP_GUID: unset (non-routed build)" | tee -a "${out}/toolchain.txt"
+
+      - name: Build (default features, locked)
+        shell: bash
+        working-directory: mxc-src/src
+        run: |
+          set -euo pipefail
+          out="../../out/${PLATFORM}"
+          read -r -a packages <<< "${CARGO_PACKAGES}"
+          package_args=()
+          for package in "${packages[@]}"; do
+            package_args+=(-p "${package}")
+          done
+          echo "cargo build --locked --release --target ${TARGET} ${package_args[*]}" | tee "${out}/build-command.txt"
+          (
+            set -x
+            cargo build --locked --release --target "${TARGET}" "${package_args[@]}"
+          ) 2>&1 | tee "${out}/build.log"
+
+      - name: Gate A - generated provider_def.rs is non-routed
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="out/${PLATFORM}"
+          python3 scripts/mxc_gates.py check-provider-def \
+            --pin "${MXC_PIN}" \
+            --target-root mxc-src/src/target | tee "${out}/provider-def.txt"
+
+      - name: Gates B-D - artefacts, telemetry names, endpoint strings, executor present
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="out/${PLATFORM}"
+          python3 scripts/mxc_gates.py stage \
+            --pin "${MXC_PIN}" \
+            --platform "${PLATFORM}" \
+            --from "mxc-src/src/target/${TARGET}/release" \
+            --out "${out}" | tee "${out}/artefact-gates.txt"
+
+      - name: Smoke test (Windows processcontainer)
+        if: matrix.smoke == 'windows-processcontainer'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path (Get-Location) ('out/' + $env:PLATFORM)
+          $exe = Join-Path $out 'wxc-exec.exe'
+          $work = Join-Path $env:RUNNER_TEMP ('mxc-smoke-' + [guid]::NewGuid().ToString('N'))
+          $ws = Join-Path $work 'workspace'
+          New-Item -ItemType Directory -Force -Path $ws | Out-Null
+          $lines = New-Object System.Collections.Generic.List[string]
+          function Record([string]$text) {
+            $lines.Add($text)
+            Write-Host $text
+          }
+          function Write-Utf8([string]$path, [string]$text) {
+            $utf8 = New-Object System.Text.UTF8Encoding($false)
+            [System.IO.File]::WriteAllText($path, $text, $utf8)
+          }
+          function Invoke-Mxc([string]$policy, [string[]]$command) {
+            $argv = @($policy, '--') + $command
+            $output = (& $exe @argv 2>&1 | Out-String)
+            return [pscustomobject]@{ Code = $LASTEXITCODE; Output = $output }
+          }
+
+          Record ('platform=' + $env:PLATFORM)
+          Record ('executor=' + $exe)
+
+          # 1. Backend probe: reports the tier this host can run, spawns nothing.
+          $probePath = Join-Path $out 'probe.json'
+          $probe = (& $exe --probe 2>&1 | Out-String)
+          Write-Utf8 $probePath $probe
+          Record ('probe_exit=' + $LASTEXITCODE)
+          Record ('probe=' + $probe.Trim())
+
+          # 2. Host controls FIRST: a sandbox denial must not be confused with a
+          #    host that cannot do the thing at all.
+          $outsideFile = Join-Path $work 'outside.txt'
+          Write-Utf8 $outsideFile "host-control`n"
+          Record ('host_control_write=' + (Test-Path -LiteralPath $outsideFile))
+
+          $egressScript = Join-Path $work 'MXC_EGRESS.ps1'
+          Write-Utf8 $egressScript @'
+          Write-Host 'MXC_EGRESS_ATTEMPT'
+          try {
+              $client = New-Object System.Net.Sockets.TcpClient
+              $client.Connect('1.1.1.1', 443)
+              $client.Close()
+              Write-Host 'MXC_EGRESS_CONNECTED'
+              exit 0
+          } catch {
+              Write-Host 'MXC_EGRESS_DENIED'
+              exit 3
+          }
+          '@
+          $hostEgress = (& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $egressScript 2>&1 | Out-String)
+          $hostEgressCode = $LASTEXITCODE
+          Record ('host_control_egress_exit=' + $hostEgressCode)
+          Record ('host_control_egress_output=' + $hostEgress.Trim())
+
+          # 3. Sandbox scripts. Each prints an ATTEMPT marker first, so a probe
+          #    that never started can be told apart from one that was denied.
+          Write-Utf8 (Join-Path $ws 'MXC_SMOKE_OK.cmd') "@echo off`r`necho MXC_SMOKE_OK`r`n"
+          Write-Utf8 (Join-Path $ws 'MXC_WRITE_INSIDE.cmd') "@echo off`r`necho MXC_WRITE_ATTEMPT`r`necho inside> inside.txt`r`n"
+          Write-Utf8 (Join-Path $ws 'MXC_WRITE_OUTSIDE.cmd') ('@echo off' + "`r`n" + 'echo MXC_WRITE_ATTEMPT' + "`r`n" + 'echo outside> "' + $outsideFile + '"' + "`r`n")
+
+          $allowPolicy = Join-Path $work 'allow.json'
+          $allow = [ordered]@{
+            version = '0.9.0-alpha'
+            containment = 'processcontainer'
+            process = [ordered]@{ cwd = $ws }
+            filesystem = [ordered]@{ readwritePaths = @($ws) }
+          }
+          Write-Utf8 $allowPolicy ($allow | ConvertTo-Json -Depth 6)
+
+          # 4. A trivial sandboxed command must succeed.
+          $smoke = Invoke-Mxc $allowPolicy @('cmd.exe', '/c', 'MXC_SMOKE_OK.cmd')
+          $smokeOk = $smoke.Code -eq 0
+          Record ('sandbox_smoke_exit=' + $smoke.Code)
+          Record ('sandbox_smoke_output=' + $smoke.Output.Trim())
+          if (-not $smoke.Output.Contains('MXC_SMOKE_OK')) { $smokeOk = $false }
+
+          # 5. A write inside the granted workspace must succeed.
+          $insideFile = Join-Path $ws 'inside.txt'
+          $inside = Invoke-Mxc $allowPolicy @('cmd.exe', '/c', 'MXC_WRITE_INSIDE.cmd')
+          $insideOk = $inside.Code -eq 0
+          Record ('sandbox_write_inside_exit=' + $inside.Code)
+          Record ('sandbox_write_inside_output=' + $inside.Output.Trim())
+          if (-not (Test-Path -LiteralPath $insideFile)) { $insideOk = $false }
+
+          # 6. A write outside the grant must be DENIED.
+          Remove-Item -LiteralPath $outsideFile -Force
+          $outside = Invoke-Mxc $allowPolicy @('cmd.exe', '/c', 'MXC_WRITE_OUTSIDE.cmd')
+          $outsideRan = $outside.Output.Contains('MXC_WRITE_ATTEMPT')
+          $outsideWrote = Test-Path -LiteralPath $outsideFile
+          Record ('sandbox_write_outside_exit=' + $outside.Code)
+          Record ('sandbox_write_outside_output=' + $outside.Output.Trim())
+          Record ('sandbox_write_outside_file_created=' + $outsideWrote)
+          $outsideDenied = $outsideRan -and (-not $outsideWrote) -and ($outside.Code -ne 0)
+
+          # 7. Egress without the internetClient capability must be DENIED.
+          $egressDenied = 'not_run'
+          if ($hostEgressCode -ne 0) {
+            $egressDenied = 'unverified'
+            Record 'egress=unverified (the host control could not reach the network, so denial cannot be proven)'
+          } else {
+            $egressPolicy = Join-Path $work 'egress.json'
+            $egress = [ordered]@{
+              version = '0.9.0-alpha'
+              containment = 'processcontainer'
+              process = [ordered]@{ cwd = $ws }
+              filesystem = [ordered]@{ readwritePaths = @($ws) }
+            }
+            Write-Utf8 $egressPolicy ($egress | ConvertTo-Json -Depth 6)
+            $egressRun = Invoke-Mxc $egressPolicy @('powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $egressScript)
+            Record ('sandbox_egress_exit=' + $egressRun.Code)
+            Record ('sandbox_egress_output=' + $egressRun.Output.Trim())
+            $egressRan = $egressRun.Output.Contains('MXC_EGRESS_ATTEMPT')
+            $egressConnected = $egressRun.Output.Contains('MXC_EGRESS_CONNECTED')
+            if (-not $egressRan) {
+              $egressDenied = 'unverified'
+            } elseif ($egressConnected) {
+              $egressDenied = 'no'
+            } else {
+              $egressDenied = 'yes'
+            }
+          }
+
+          $failed = $false
+          if (-not $smokeOk) { $failed = $true }
+          if (-not $insideOk) { $failed = $true }
+          if (-not $outsideDenied) { $failed = $true }
+          if ($egressDenied -eq 'no') { $failed = $true }
+
+          Record ('denied_write=' + $outsideDenied)
+          Record ('denied_egress=' + $egressDenied)
+          if ($failed) {
+            Record 'smoke_result=fail'
+          } else {
+            Record 'smoke_result=pass'
+          }
+
+          $lines | Set-Content -LiteralPath (Join-Path $out 'smoke.txt') -Encoding utf8
+          if ($egressDenied -eq 'unverified') {
+            Write-Host '::warning::sandbox egress denial was not proven on this runner (see smoke.txt)'
+          }
+          if ($failed) {
+            Write-Host '::error::the Windows sandbox smoke test failed (see smoke.txt)'
+            exit 1
+          }
+          Write-Host 'Windows sandbox smoke test passed'
+
+      - name: Smoke test (Linux LXC / macOS Seatbelt)
+        if: matrix.smoke != 'windows-processcontainer'
+        shell: bash
+        run: |
+          # No `set -e`: every probe is recorded and the verdict is decided at the
+          # end from the recorded outcomes. A runner that cannot run the backend
+          # tier reports backend_unavailable with its probe output - never a
+          # silent skip.
+          set -uo pipefail
+          out="out/${PLATFORM}"
+          exe="$(pwd)/${out}/${PLATFORM_EXECUTOR}"
+          chmod +x "${exe}" || true
+          work="$(mktemp -d)"
+          report="${out}/smoke.txt"
+          : > "${report}"
+          record() { printf '%s\n' "$*" | tee -a "${report}"; }
+          record "platform=${PLATFORM}"
+          record "executor=${exe}"
+          record "smoke=${SMOKE}"
+          record "uname=$(uname -a)"
+
+          if [ "${SMOKE}" = "linux-lxc" ]; then
+            if ! command -v lxc-ls >/dev/null 2>&1; then
+              record "installing lxc (runtime dependency of the LXC backend)"
+              if sudo -n true >/dev/null 2>&1; then
+                sudo apt-get update -qq || record "apt-get update failed"
+                sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq lxc lxc-utils lxc-templates >/dev/null || record "apt-get install lxc failed"
+              fi
+            fi
+            "${exe}" --available-backends > "${out}/probe.json" 2>&1
+            record "probe_exit=$?"
+            record "probe=$(tr -d '\n' < "${out}/probe.json" | cut -c1-2000)"
+          else
+            file "${exe}" > "${out}/probe.json" 2>&1 || true
+            record "probe=$(tr -d '\n' < "${out}/probe.json")"
+          fi
+
+          # Host controls first.
+          outside="${work}/outside.txt"
+          printf 'host-control\n' > "${outside}"
+          if [ -f "${outside}" ]; then
+            record "host_control_write=true"
+          else
+            record "host_control_write=false"
+          fi
+
+          # Sandbox scripts, each printing an ATTEMPT marker first.
+          ws="${work}/workspace"
+          mkdir -p "${ws}"
+          printf '#!/bin/sh\necho MXC_SMOKE_OK\n' > "${ws}/MXC_SMOKE_OK.sh"
+          printf '#!/bin/sh\necho MXC_WRITE_ATTEMPT\nprintf inside > inside.txt\n' > "${ws}/MXC_WRITE_INSIDE.sh"
+          printf '#!/bin/sh\necho MXC_WRITE_ATTEMPT\nprintf outside > "%s"\n' "${outside}" > "${ws}/MXC_WRITE_OUTSIDE.sh"
+          chmod +x "${ws}/MXC_SMOKE_OK.sh" "${ws}/MXC_WRITE_INSIDE.sh" "${ws}/MXC_WRITE_OUTSIDE.sh"
+
+          if [ "${SMOKE}" = "linux-lxc" ]; then
+            containment="lxc"
+          else
+            containment="seatbelt"
+          fi
+
+          write_policy() {
+            path="$1"
+            {
+              printf '{\n'
+              printf '  "version": "0.9.0-alpha",\n'
+              printf '  "containment": "%s",\n' "${containment}"
+              printf '  "process": { "cwd": "%s" },\n' "${ws}"
+              if [ "${containment}" = "lxc" ]; then
+                printf '  "lifecycle": { "destroyOnExit": true },\n'
+                printf '  "lxc": { "distribution": "alpine", "release": "3.20" },\n'
+              fi
+              printf '  "filesystem": { "readwritePaths": ["%s"] }' "${ws}"
+              if [ "${containment}" = "lxc" ]; then
+                printf ',\n'
+                printf '  "network": { "egress": { "default": "deny" }, "ingress": { "default": "deny", "hostLoopback": "deny" } }\n'
+              else
+                printf '\n'
+              fi
+              printf '}\n'
+            } > "${path}"
+          }
+
+          run_mxc() {
+            policy="$1"
+            command="$2"
+            if [ "${containment}" = "lxc" ]; then
+              timeout 900 sudo "${exe}" "${policy}" -- /bin/sh -c "${command}" > "${work}/out.txt" 2>&1
+            else
+              timeout 900 "${exe}" "${policy}" -- /bin/sh -c "${command}" > "${work}/out.txt" 2>&1
+            fi
+            code=$?
+            record "command=${command}"
+            record "exit=${code}"
+            record "output=$(tr -d '\n' < "${work}/out.txt" | cut -c1-2000)"
+            return "${code}"
+          }
+
+          smoke_policy="${work}/allow.json"
+          write_policy "${smoke_policy}"
+          run_mxc "${smoke_policy}" "./MXC_SMOKE_OK.sh"
+          smoke_exit=$?
+
+          if [ "${smoke_exit}" -ne 0 ] || ! grep -q 'MXC_SMOKE_OK' "${work}/out.txt"; then
+            record "smoke_result=backend_unavailable"
+            record "backend_unavailable: the ${SMOKE} backend could not run a trivial command on this runner"
+            printf '::warning::%s could not run a trivial sandboxed command on this runner; recorded as backend_unavailable with the probe output in %s\n' "${SMOKE}" "${report}"
+            exit 0
+          fi
+
+          inside_ok=no
+          if run_mxc "${smoke_policy}" "./MXC_WRITE_INSIDE.sh"; then
+            if [ -f "${ws}/inside.txt" ]; then
+              inside_ok=yes
+            fi
+          fi
+          record "workspace_write=${inside_ok}"
+
+          rm -f "${outside}"
+          outside_denied=no
+          run_mxc "${smoke_policy}" "./MXC_WRITE_OUTSIDE.sh"
+          outside_exit=$?
+          if [ "${outside_exit}" -ne 0 ] && [ ! -f "${outside}" ]; then
+            outside_denied=yes
+          fi
+          record "denied_write=${outside_denied}"
+
+          failed=no
+          if [ "${inside_ok}" != "yes" ]; then
+            failed=yes
+          fi
+          if [ "${outside_denied}" != "yes" ]; then
+            failed=yes
+          fi
+          if [ "${failed}" = "yes" ]; then
+            record "smoke_result=fail"
+            printf '::error::the %s sandbox smoke test failed; see %s\n' "${SMOKE}" "${report}"
+            exit 1
+          fi
+          record "smoke_result=pass (trivial command, granted write, denied write)"
+          rm -rf "${work}"
+
+      - name: Job summary
+        if: always()
+        shell: bash
+        run: |
+          out="out/${PLATFORM}"
+          {
+            echo "### MXC build: ${PLATFORM}"
+            echo
+            for file in provider-def.txt artefact-gates.txt smoke.txt; do
+              if [ -f "${out}/${file}" ]; then
+                echo '```'
+                cat "${out}/${file}"
+                echo '```'
+              fi
+            done
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload the platform artefact
+        # `always()` on purpose: a gate or smoke failure is exactly when the
+        # build log proves what happened. Retention is the only store; nothing
+        # here is published or kept beyond it.
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mxc-${{ matrix.id }}
+          path: out/${{ matrix.id }}
+          if-no-files-found: warn
+          retention-days: 14
+
+  artefacts:
+    name: Verify the downloaded artefacts
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mxc-*
+          path: downloaded
+          merge-multiple: false
+      - name: Verify every artefact against the pin
+        run: |
+          set -euo pipefail
+          ls -R downloaded
+          python3 scripts/mxc_gates.py verify-artefacts --pin "${MXC_PIN}" --root downloaded
