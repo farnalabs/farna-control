@@ -230,6 +230,36 @@ class TestValidateStates:
         _assert_no_identity_leak(body)
 
 
+class TestValidateNaiveExpiry:
+    """SQLite does not round-trip ``DateTime(timezone=True)``, so ``expires_at``
+    arrives naive there. The route normalises a naive value to UTC before
+    comparing; these cases exercise that branch in both directions."""
+
+    def test_naive_future_expires_at_reports_valid(self, client: TestClient) -> None:
+        invitation = _make_invitation()
+        invitation.expires_at = datetime.now() + timedelta(days=1)
+        with patch.dict(
+            "farna.api.routes.auth.__dict__",
+            _validate_patches(invitation, organisation=_make_organisation()),
+        ):
+            resp = _post(client)
+
+        assert resp.status_code == 200
+        assert resp.json()["state"] == "valid"
+
+    def test_naive_past_expires_at_reports_expired(self, client: TestClient) -> None:
+        invitation = _make_invitation()
+        invitation.expires_at = datetime.now() - timedelta(seconds=60)
+        with patch.dict(
+            "farna.api.routes.auth.__dict__",
+            _validate_patches(invitation, organisation=_make_organisation()),
+        ):
+            resp = _post(client)
+
+        assert resp.status_code == 200
+        assert resp.json()["state"] == "expired"
+
+
 class TestValidatePrecedence:
     def test_consumed_and_expired_reports_used(self, client: TestClient) -> None:
         invitation = _make_invitation(
@@ -256,6 +286,19 @@ class TestValidatePrecedence:
             resp = _post(client)
 
         assert resp.json()["state"] == "revoked"
+
+    def test_consumed_and_revoked_reports_used(self, client: TestClient) -> None:
+        invitation = _make_invitation(
+            consumed_at=datetime.now(UTC) - timedelta(days=1),
+            revoked_at=datetime.now(UTC) - timedelta(hours=1),
+        )
+        with patch.dict(
+            "farna.api.routes.auth.__dict__",
+            _validate_patches(invitation, organisation=_make_organisation()),
+        ):
+            resp = _post(client)
+
+        assert resp.json()["state"] == "used"
 
 
 class TestValidateReadOnly:
