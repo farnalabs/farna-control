@@ -152,7 +152,7 @@ export function findForgeEnforcement(outputsJson: unknown): ForgeEnforcementBloc
 }
 
 function isForgeEnforcementReason(value: string): value is ForgeEnforcementReason {
-  return Object.prototype.hasOwnProperty.call(REASON_DISPLAY, value)
+  return Object.hasOwn(REASON_DISPLAY, value)
 }
 
 /**
