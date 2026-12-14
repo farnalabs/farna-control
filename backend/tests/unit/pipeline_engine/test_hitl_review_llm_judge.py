@@ -90,7 +90,7 @@ def _run_gate_fn(
 
     try:
         with patch(
-            "farna.core.pipeline_engine.node_runner.interrupt",
+            "farna.core.pipeline_engine.node_hitl.interrupt",
             _raise_interrupt,
         ):
             asyncio.run(_run())
