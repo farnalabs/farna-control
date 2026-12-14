@@ -31,7 +31,6 @@ on:
       - scripts/bundle-versions-windows.env
       - scripts/windows/modulo-launcher.c
       - scripts/windows/build-launcher.ps1
-      - scripts/windows/build-valkey.sh
       - scripts/windows/check_windows_bundle_payload.py
       - scripts/test-windows-installer.ps1
       - .github/workflows/windows-artifacts.yml
@@ -57,7 +56,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  VALKEY_VERSION: 9.1.3
+  GARNET_VERSION: v2.2.15
   PBS_RELEASE: 20260901
   PBS_CPYTHON_VERSION: 3.12.14
   PG_VERSION: 16.15
@@ -82,7 +81,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $allowed = @(
-            'VALKEY_VERSION','VALKEY_PROVENANCE_POLICY','VALKEY_SOURCE_REPO','VALKEY_SOURCE_COMMIT','VALKEY_SERVER_EXE','VALKEY_CLI_EXE',
+            'GARNET_VERSION','GARNET_PROVENANCE_POLICY','GARNET_SOURCE_REPO','GARNET_SOURCE_COMMIT','GARNET_SERVER_EXE',
             'PBS_RELEASE','PBS_CPYTHON_VERSION','PBS_WIN_X64_TARBALL','PBS_WIN_X64_URL','PBS_WIN_X64_SHA256','PBS_ARCHIVE_ROOT','PBS_PYTHON_EXE',
             'PG_MAJOR','PG_VERSION','PG_WIN_X64_ZIP_URL','PG_WIN_X64_ZIP_SHA256','PG_ARCHIVE_ROOT','PG_SERVER_EXE','PG_CTL_EXE','PG_DUMP_EXE','PG_ISREADY_EXE','PG_PSQL_EXE'
           )
@@ -100,10 +99,10 @@ jobs:
             $pins[$name] = $value
           }
           if ($pins.Keys.Count -ne $allowed.Count) { throw "Pin key set mismatch" }
-          if ($pins.VALKEY_VERSION -ne $env:VALKEY_VERSION -or $pins.PBS_RELEASE -ne $env:PBS_RELEASE -or $pins.PBS_CPYTHON_VERSION -ne $env:PBS_CPYTHON_VERSION -or $pins.PG_VERSION -ne $env:PG_VERSION) { throw 'Workflow version pins drift from bundle-versions-windows.env' }
-          if ($pins.VALKEY_PROVENANCE_POLICY -ne 'source-built') { throw 'Unsupported Valkey provenance policy' }
-          if ($pins.VALKEY_SOURCE_COMMIT -notmatch '^[a-f0-9]{40}$') { throw 'Valkey source commit must be a full 40-character commit SHA' }
-          if (-not $pins.VALKEY_SOURCE_REPO.StartsWith('https://')) { throw 'Valkey source repository must be an https URL' }
+          if ($pins.GARNET_VERSION -ne $env:GARNET_VERSION -or $pins.PBS_RELEASE -ne $env:PBS_RELEASE -or $pins.PBS_CPYTHON_VERSION -ne $env:PBS_CPYTHON_VERSION -or $pins.PG_VERSION -ne $env:PG_VERSION) { throw 'Workflow version pins drift from bundle-versions-windows.env' }
+          if ($pins.GARNET_PROVENANCE_POLICY -ne 'source-built') { throw 'Unsupported Garnet provenance policy' }
+          if ($pins.GARNET_SOURCE_COMMIT -notmatch '^[a-f0-9]{40}$') { throw 'Garnet source commit must be a full 40-character commit SHA' }
+          if (-not $pins.GARNET_SOURCE_REPO.StartsWith('https://')) { throw 'Garnet source repository must be an https URL' }
           foreach ($name in $pins.Keys) { "$name=$($pins[$name])" >> $env:GITHUB_OUTPUT }
 
       - name: Download and verify pinned archives
@@ -124,52 +123,207 @@ jobs:
           "python_sha256=$python" >> $env:GITHUB_OUTPUT
           "postgres_sha256=$postgres" >> $env:GITHUB_OUTPUT
 
-      # FAR-2323: build Valkey from pinned upstream source instead of trusting a
-      # third-party prebuilt ZIP. Upstream Valkey is POSIX-only (it has no native
-      # Windows support, and the maintainers reject it - valkey-io/valkey PR
-      # #3427), so this uses the MSYS2 POSIX toolchain. The script fails closed on
-      # a source-pin mismatch and proves the produced binary answers PING before
-      # it is staged, so a binary that does not run fails the build, not boot.
-      - name: Set up MSYS2 for the Valkey source build
-        # v2.9.0 restores a pacman package cache through a legacy @actions/cache
-        # client that the current cache service now rejects with HTTP 400
-        # ("Cache service responded with 400"), which aborts this whole step and
-        # fails the build. Pin the current release and disable the package cache:
-        # the source build does not rely on a cross-run cache, and a release build
-        # must never fail on a cache-service hiccup.
-        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+      # FAR-2323: build Garnet from pinned upstream source instead of trusting a
+      # third-party prebuilt server. Garnet is native Windows/.NET (MIT), RESP
+      # compatible, with Lua, pub/sub, BRPOPLPUSH, sorted sets, hashes, SETEX
+      # and TIME - the commands SAQ and the rate bucket rely on. It replaces
+      # the MSYS2-built Valkey, whose POSIX port failed on Windows first on
+      # config-path translation and then on socket bind with EACCES on a free
+      # port. The step fails closed on a source-pin mismatch, verifies the
+      # published GarnetServer.exe exists and proves the built server answers
+      # AUTH/PING/SET/GET over RESP before it is staged, so a binary that does
+      # not run fails the build, not the operator's first boot.
+      - name: Set up .NET 10 SDK
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
-          msystem: MSYS
-          cache: false
-          install: >-
-            git
-            make
-            gcc
-            binutils
-            diffutils
-            gawk
-            coreutils
-            pkg-config
-      - name: Build Valkey from pinned source and prove PING on the build output
-        id: valkey
-        shell: msys2 {0}
+          dotnet-version: '10.0.404'
+      - name: Build Garnet from pinned source and prove PING on the build output
+        id: garnet
+        shell: pwsh
         env:
-          VALKEY_SOURCE_REPO: ${{ steps.pins.outputs.VALKEY_SOURCE_REPO }}
-          VALKEY_SOURCE_COMMIT: ${{ steps.pins.outputs.VALKEY_SOURCE_COMMIT }}
-          VALKEY_VERSION: ${{ steps.pins.outputs.VALKEY_VERSION }}
+          GARNET_SOURCE_REPO: ${{ steps.pins.outputs.GARNET_SOURCE_REPO }}
+          GARNET_SOURCE_COMMIT: ${{ steps.pins.outputs.GARNET_SOURCE_COMMIT }}
+          GARNET_VERSION: ${{ steps.pins.outputs.GARNET_VERSION }}
+          GARNET_SERVER_EXE: ${{ steps.pins.outputs.GARNET_SERVER_EXE }}
         run: |
-          set -euo pipefail
-          output_dir="$(cygpath -u "$RUNNER_TEMP")/valkey-build"
-          bash scripts/windows/build-valkey.sh "$output_dir"
+          $ErrorActionPreference = 'Stop'
+          $sourceDir = Join-Path $env:RUNNER_TEMP ('garnet-source-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Force -Path $sourceDir | Out-Null
+          & git init --quiet $sourceDir
+          if ($LASTEXITCODE -ne 0) { throw 'git init failed for the Garnet source directory' }
+          & git -C $sourceDir remote add origin $env:GARNET_SOURCE_REPO
+          if ($LASTEXITCODE -ne 0) { throw "git remote add failed for $env:GARNET_SOURCE_REPO" }
+          # Fetch the released tag by name so it is available to compare against,
+          # but build from the pinned COMMIT - tag objects are mutable, the commit
+          # is not.
+          $tagSpec = 'refs/tags/{0}:refs/tags/{0}' -f $env:GARNET_VERSION
+          & git -C $sourceDir fetch --quiet --depth 1 origin $tagSpec 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            $tagCommit = (& git -C $sourceDir rev-parse ('refs/tags/{0}^{commit}' -f $env:GARNET_VERSION)).Trim()
+            if ($LASTEXITCODE -ne 0 -or $tagCommit -ne $env:GARNET_SOURCE_COMMIT) {
+              throw "Garnet tag $env:GARNET_VERSION resolves to $tagCommit, which is not the pinned commit $env:GARNET_SOURCE_COMMIT"
+            }
+          } else {
+            Write-Output 'Garnet release tag was not fetchable; fetching the pinned commit directly.'
+            & git -C $sourceDir fetch --quiet --depth 1 origin $env:GARNET_SOURCE_COMMIT
+            if ($LASTEXITCODE -ne 0) { throw "Could not fetch Garnet commit $env:GARNET_SOURCE_COMMIT" }
+          }
+          & git -C $sourceDir checkout --quiet --detach $env:GARNET_SOURCE_COMMIT
+          if ($LASTEXITCODE -ne 0) { throw "Could not check out Garnet commit $env:GARNET_SOURCE_COMMIT" }
+          $checkedOut = (& git -C $sourceDir rev-parse HEAD).Trim()
+          if ($checkedOut -ne $env:GARNET_SOURCE_COMMIT) {
+            throw "Checked-out Garnet commit $checkedOut does not equal the pinned commit $env:GARNET_SOURCE_COMMIT"
+          }
+          # The pinned tree must carry the release version the bundle claims.
+          $expectedVersion = $env:GARNET_VERSION.TrimStart('v')
+          $versionProps = Get-Content -LiteralPath (Join-Path $sourceDir 'Version.props') -Raw
+          if ($versionProps -notmatch "<VersionPrefix>$([regex]::Escape($expectedVersion))</VersionPrefix>") {
+            throw "Garnet Version.props at $env:GARNET_SOURCE_COMMIT does not declare VersionPrefix $expectedVersion"
+          }
+          $project = Join-Path $sourceDir 'main/GarnetServer/GarnetServer.csproj'
+          if (-not (Test-Path -LiteralPath $project -PathType Leaf)) { throw "Garnet server project is missing: $project" }
+          $dotnetVersion = (& dotnet --version).Trim()
+          if ($LASTEXITCODE -ne 0) { throw 'dotnet --version failed' }
+          $publishDir = Join-Path $env:RUNNER_TEMP ('garnet-publish-' + [guid]::NewGuid().ToString('N'))
+          # Self-contained win-x64 publish: the bundle carries the .NET runtime
+          # beside GarnetServer.exe, so the operator host needs no installed .NET.
+          & dotnet publish $project -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o $publishDir
+          if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
+          $serverExe = Join-Path $publishDir $env:GARNET_SERVER_EXE
+          if (-not (Test-Path -LiteralPath $serverExe -PathType Leaf)) { throw "Garnet publish output missing $env:GARNET_SERVER_EXE: $publishDir" }
+          # Shared raw-RESP smoke client (localhost, AUTH + PING + SET + GET),
+          # reused by the staged-bundle smoke gate below.
+          $probeScript = Join-Path $env:RUNNER_TEMP 'garnet-resp-probe.py'
+          $probeSource = @'
+          import socket
+          import sys
+          import time
+
+          host, port, password = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+          deadline = time.monotonic() + 30.0
+          last_error = None
+          sock = None
+          while time.monotonic() < deadline:
+              try:
+                  sock = socket.create_connection((host, port), timeout=2.0)
+                  break
+              except OSError as exc:
+                  last_error = exc
+                  time.sleep(0.5)
+          if sock is None:
+              print(f"Garnet did not accept connections on {host}:{port}: {last_error}", file=sys.stderr)
+              raise SystemExit(1)
+
+
+          def command(*parts):
+              payload = f"*{len(parts)}\r\n".encode()
+              for part in parts:
+                  data = part.encode()
+                  payload += f"${len(data)}\r\n".encode() + data + b"\r\n"
+              return payload
+
+
+          def read_reply(stream):
+              line = stream.readline()
+              if not line:
+                  raise SystemExit("Garnet closed the connection")
+              first = line[:1]
+              if first in (b"+", b"-", b":"):
+                  return line[1:].strip()
+              if first == b"$":
+                  size = int(line[1:].strip())
+                  if size < 0:
+                      return None
+                  data = stream.read(size)
+                  stream.read(2)
+                  return data
+              raise SystemExit(f"Unsupported RESP reply: {line!r}")
+
+
+          with sock:
+              sock.settimeout(10.0)
+              stream = sock.makefile("rwb")
+              with stream:
+                  stream.write(command("AUTH", password))
+                  stream.flush()
+                  auth = read_reply(stream)
+                  if auth != b"OK":
+                      print(f"AUTH was refused: {auth!r}", file=sys.stderr)
+                      raise SystemExit(1)
+                  stream.write(command("PING"))
+                  stream.flush()
+                  pong = read_reply(stream)
+                  if pong != b"PONG":
+                      print(f"PING failed: {pong!r}", file=sys.stderr)
+                      raise SystemExit(1)
+                  stream.write(command("SET", "farna-smoke", "ok"))
+                  stream.flush()
+                  set_reply = read_reply(stream)
+                  if set_reply != b"OK":
+                      print(f"SET failed: {set_reply!r}", file=sys.stderr)
+                      raise SystemExit(1)
+                  stream.write(command("GET", "farna-smoke"))
+                  stream.flush()
+                  get_reply = read_reply(stream)
+                  if get_reply != b"ok":
+                      print(f"GET failed: {get_reply!r}", file=sys.stderr)
+                      raise SystemExit(1)
+          print(f"PASS: Garnet answered AUTH/PING/SET/GET on {host}:{port}")
+          '@
+          [System.IO.File]::WriteAllText($probeScript, $probeSource, (New-Object System.Text.UTF8Encoding($false)))
+          $smokeDir = Join-Path $env:RUNNER_TEMP ('garnet-smoke-' + [guid]::NewGuid().ToString('N'))
+          $checkpointDir = Join-Path $smokeDir 'checkpoint'
+          New-Item -ItemType Directory -Force -Path $checkpointDir | Out-Null
+          $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+          $listener.Start()
+          try { $port = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port } finally { $listener.Stop() }
+          $password = 'smoke-' + [guid]::NewGuid().ToString('N')
+          $smokeConfig = [ordered]@{
+            Port = $port
+            Address = '127.0.0.1'
+            AuthenticationMode = 'Password'
+            Password = $password
+            EnableLua = $true
+            EnableAOF = $false
+            CheckpointDir = $checkpointDir
+          }
+          $confPath = Join-Path $smokeDir 'garnet.conf'
+          [System.IO.File]::WriteAllText($confPath, (($smokeConfig | ConvertTo-Json -Depth 5) + "`n"), (New-Object System.Text.UTF8Encoding($false)))
+          $stdout = Join-Path $smokeDir 'server.out'
+          $stderr = Join-Path $smokeDir 'server.err'
+          $proc = Start-Process -FilePath $serverExe -ArgumentList @('--config-import-path', "`"$confPath`"", '--config-import-format', 'GarnetConf') -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr -WindowStyle Hidden
+          try {
+            $probeOutput = & python $probeScript 127.0.0.1 $port $password 2>&1
+            $probeExit = [int]$LASTEXITCODE
+            $probeOutput | ForEach-Object { Write-Output $_ }
+            if ($probeExit -ne 0) {
+              $log = @()
+              foreach ($file in @($stdout, $stderr)) { if (Test-Path -LiteralPath $file) { $log += Get-Content -LiteralPath $file } }
+              throw "Garnet publish smoke failed (exit $probeExit): the built server did not answer AUTH/PING/SET/GET on port $port. Server output:`n$($log -join [Environment]::NewLine)"
+            }
+          } finally {
+            if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+          }
           # Publish the build to later pwsh steps as a Windows path, plus the
-          # produced binary hashes and toolchain version for the manifest.
-          outputs_file="$(cygpath -u "$GITHUB_OUTPUT")"
-          {
-            echo "valkey_dir=$(cygpath -w "$output_dir")"
-            echo "server_sha256=$(sha256sum "$output_dir/bin/valkey-server.exe" | awk '{print $1}')"
-            echo "cli_sha256=$(sha256sum "$output_dir/bin/valkey-cli.exe" | awk '{print $1}')"
-            echo "toolchain=$(gcc --version | head -n 1)"
-          } >> "$outputs_file"
+          # produced binary hashes and SDK version for the provenance manifest.
+          $serverHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $serverExe).Hash.ToLowerInvariant()
+          $publishFiles = @(Get-ChildItem -LiteralPath $publishDir -Recurse -File | Sort-Object FullName)
+          $digestLines = @()
+          foreach ($file in $publishFiles) {
+            $relative = $file.FullName.Substring($publishDir.Length).TrimStart([char[]]@('\', '/')).Replace('\', '/')
+            $digestLines += "$relative=$((Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant())"
+          }
+          $sha = [System.Security.Cryptography.SHA256]::Create()
+          try {
+            $publishHash = [System.BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes(($digestLines -join "`n")))).Replace('-', '').ToLowerInvariant()
+          } finally {
+            $sha.Dispose()
+          }
+          "garnet_dir=$publishDir" >> $env:GITHUB_OUTPUT
+          "server_sha256=$serverHash" >> $env:GITHUB_OUTPUT
+          "publish_sha256=$publishHash" >> $env:GITHUB_OUTPUT
+          "dotnet_version=$dotnetVersion" >> $env:GITHUB_OUTPUT
+          Write-Output "PASS: GarnetServer published self-contained (win-x64) with .NET SDK $dotnetVersion and answered AUTH/PING/SET/GET on port $port."
 
       - name: Set up reproducible backend environment
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
@@ -247,9 +401,10 @@ jobs:
           . $stageScript
           # Extract every third-party archive before staging; the staging function
           # then creates the stage from scratch and owns the bundled payload copies.
-          # Valkey is not an archive: it was built from pinned source above.
-          $valkeyExtract = '${{ steps.valkey.outputs.valkey_dir }}'
-          if (-not (Test-Path -LiteralPath $valkeyExtract -PathType Container)) { throw "Valkey source build output is missing: $valkeyExtract" }
+          # Garnet is not an archive: it was published from pinned source above.
+          $garnetDir = '${{ steps.garnet.outputs.garnet_dir }}'
+          if (-not (Test-Path -LiteralPath $garnetDir -PathType Container)) { throw "Garnet source build output is missing: $garnetDir" }
+          if (-not (Test-Path -LiteralPath (Join-Path $garnetDir '${{ steps.pins.outputs.GARNET_SERVER_EXE }}') -PathType Leaf)) { throw "Garnet publish output is missing ${{ steps.pins.outputs.GARNET_SERVER_EXE }}: $garnetDir" }
           $pythonExtract = Join-Path $PWD 'python-extracted'
           New-Item -ItemType Directory -Force $pythonExtract | Out-Null
           tar -xzf '${{ steps.downloads.outputs.python_file }}' -C $pythonExtract
@@ -266,14 +421,11 @@ jobs:
           # cleanly and then dies on the operator's first boot. Fail here, where
           # the archive is, rather than at boot on a host we cannot inspect.
           foreach ($subtree in @('bin','share','lib')) { if (-not (Test-Path -LiteralPath (Join-Path $pgRoot $subtree) -PathType Container)) { throw "PostgreSQL archive layout changed: $subtree is missing from $pgRoot" } }
-          $valkeyBin = Join-Path $valkeyExtract 'bin'
-          if (-not (Test-Path -LiteralPath $valkeyBin -PathType Container)) { throw "Valkey source build output has no bin directory: $valkeyBin" }
           # Single canonical staging invocation: every bundled payload is copied here.
-          # The Redis rename map is the only place the release's own filenames
-          # (valkey-*.exe) meet the canonical names the launcher resolves
-          # (redis-server.exe / redis-cli.exe), and the pins are the source of
-          # truth for the former.
-          Invoke-WindowsBundleStaging -StagePath $stage -PythonRoot $pythonRoot -BackendSource (Join-Path $PWD 'backend/src') -SitePackagesSource (Join-Path $PWD 'backend/.venv/Lib/site-packages') -FrontendDistSource (Join-Path $PWD 'frontend/dist') -LauncherPath (Join-Path $PWD 'modulo.exe') -PostgresSource $pgRoot -RedisSource $valkeyBin -RedisBinaryMap @{ 'redis-server.exe' = '${{ steps.pins.outputs.VALKEY_SERVER_EXE }}'; 'redis-cli.exe' = '${{ steps.pins.outputs.VALKEY_CLI_EXE }}' }
+          # The Garnet publish directory (GarnetServer.exe plus its self-contained
+          # .NET runtime and assemblies) replaces the old redis-server/redis-cli
+          # binaries and msys-2.0.dll in bin\.
+          Invoke-WindowsBundleStaging -StagePath $stage -PythonRoot $pythonRoot -BackendSource (Join-Path $PWD 'backend/src') -SitePackagesSource (Join-Path $PWD 'backend/.venv/Lib/site-packages') -FrontendDistSource (Join-Path $PWD 'frontend/dist') -LauncherPath (Join-Path $PWD 'modulo.exe') -PostgresSource $pgRoot -GarnetSource $garnetDir
           if (-not (Test-Path -LiteralPath (Join-Path $stage 'backend/src/farna') -PathType Container)) { throw 'Backend payload contract missing: backend/src/farna' }
           if (-not (Test-Path -LiteralPath (Join-Path $stage 'runtime/python/Lib/site-packages') -PathType Container)) { throw 'Backend payload contract missing: runtime/python/Lib/site-packages' }
           if (-not (Test-Path -LiteralPath (Join-Path $stage 'frontend-dist/index.html') -PathType Leaf)) { throw 'Frontend payload contract missing: frontend-dist/index.html' }
@@ -365,12 +517,12 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $stage = '${{ steps.stage.outputs.stage }}'
-          # FAR-2556: both executables the launcher resolves by their canonical
-          # names, staged into the one directory it searches. The staged names are
-          # literals here on purpose - they are the contract, not a pin - and the
-          # payload contract gate above proves them against the resolver.
-          & (Join-Path $stage 'bin/redis-server.exe') --version
-          if ($LASTEXITCODE -ne 0) { throw 'Redis-compatible server verification failed' }
+          # FAR-2556 / FAR-2323: the launcher resolves GarnetServer.exe and the
+          # PostgreSQL executables from the one bin directory it searches. The
+          # staged names are literals here on purpose - they are the contract, not
+          # a pin - and the payload contract gate above proves them against the
+          # resolver. GarnetServer itself is proven by the AUTH/PING smoke below.
+          if (-not (Test-Path -LiteralPath (Join-Path $stage 'bin/GarnetServer.exe') -PathType Leaf)) { throw 'Bundled GarnetServer.exe is missing from the staged bundle' }
           & (Join-Path $stage 'bin/postgres.exe') --version
           if ($LASTEXITCODE -ne 0) { throw 'PostgreSQL verification failed' }
           $help = & (Join-Path $stage 'bin/modulo.exe') --help 2>&1
@@ -386,63 +538,57 @@ jobs:
           # as warnings; the staged-runtime proof requires no compiler.
           ./scripts/test-windows-installer.ps1 -StagedBundle $stage
 
-      # FAR-2323: the built Valkey must actually START and answer PING, not merely
-      # print --version. The community binary that this replaced passed every
-      # file-existence check and then crash-looped on the operator's first boot
-      # (Can't create the pipe for module threads). This gate boots the STAGED,
-      # renamed, source-built server and drives it with the staged CLI, so a
-      # binary - or a runtime DLL missing from the bundle - that does not run
-      # fails the build here instead of at boot on a host we cannot inspect.
-      - name: "Valkey source build PING smoke gate: bundled server starts and answers PING"
+      # FAR-2323: the staged GarnetServer must actually START and answer AUTH/PING
+      # and SET/GET, not merely exist as a file. The MSYS2-built Valkey this
+      # replaced passed every file-existence check and then failed at boot (first
+      # on config-path translation, then on socket bind with EACCES). This gate
+      # boots the STAGED GarnetServer.exe from the final bundle layout - proving
+      # the self-contained .NET runtime and dependent assemblies staged beside it
+      # load - and drives it over a raw RESP socket with a password-protected
+      # config that enables Lua, so a binary or missing runtime file that does
+      # not run fails the build here instead of at boot on a host we cannot inspect.
+      - name: "Garnet source build PING smoke gate: bundled server starts and answers PING"
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $stage = '${{ steps.stage.outputs.stage }}'
-          $server = Join-Path $stage 'bin/redis-server.exe'
-          $cli = Join-Path $stage 'bin/redis-cli.exe'
-          foreach ($exe in @($server, $cli)) {
-            if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Valkey PING gate cannot run: $exe is missing" }
+          $server = Join-Path $stage 'bin/GarnetServer.exe'
+          if (-not (Test-Path -LiteralPath $server -PathType Leaf)) { throw "Garnet PING gate cannot run: $server is missing" }
+          $probeScript = Join-Path $env:RUNNER_TEMP 'garnet-resp-probe.py'
+          if (-not (Test-Path -LiteralPath $probeScript -PathType Leaf)) { throw "Garnet PING gate cannot run: the RESP probe script from the build step is missing: $probeScript" }
+          $smokeDir = Join-Path $env:RUNNER_TEMP ('garnet-staged-smoke-' + [guid]::NewGuid().ToString('N'))
+          $checkpointDir = Join-Path $smokeDir 'checkpoint'
+          New-Item -ItemType Directory -Force -Path $checkpointDir | Out-Null
+          $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+          $listener.Start()
+          try { $port = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port } finally { $listener.Stop() }
+          $password = 'smoke-' + [guid]::NewGuid().ToString('N')
+          $smokeConfig = [ordered]@{
+            Port = $port
+            Address = '127.0.0.1'
+            AuthenticationMode = 'Password'
+            Password = $password
+            EnableLua = $true
+            EnableAOF = $false
+            CheckpointDir = $checkpointDir
           }
-          $smokeDir = Join-Path $env:RUNNER_TEMP ('valkey-ping-' + [guid]::NewGuid().ToString('N'))
-          New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
-          $port = 5000 + (Get-Random -Minimum 0 -Maximum 900)
-          $conf = Join-Path $smokeDir 'valkey.conf'
-          @(
-            'bind 127.0.0.1',
-            "port $port",
-            'daemonize no',
-            'save ""',
-            'appendonly no',
-            'logfile ""'
-          ) | Set-Content -LiteralPath $conf -Encoding ascii
+          $confPath = Join-Path $smokeDir 'garnet.conf'
+          [System.IO.File]::WriteAllText($confPath, (($smokeConfig | ConvertTo-Json -Depth 5) + "`n"), (New-Object System.Text.UTF8Encoding($false)))
           $stdout = Join-Path $smokeDir 'server.out'
           $stderr = Join-Path $smokeDir 'server.err'
-          # FAR-2323: the staged server is an MSYS2 POSIX binary (it links
-          # msys-2.0.dll). Its runtime resolves argv paths against its own
-          # virtual root, so an absolute Windows path - 'D:\...\valkey.conf' -
-          # is re-read as the unopenable '/D:\...\valkey.conf' and the server
-          # dies with "Fatal error, can't open config file". Hand it the form a
-          # native boot uses instead: run with the smoke directory as the working
-          # directory and pass the bare relative filename, which resolves
-          # against the real process CWD regardless of the runtime root.
-          $proc = Start-Process -FilePath $server -WorkingDirectory $smokeDir -ArgumentList 'valkey.conf' -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr -WindowStyle Hidden
+          # Garnet is a native Windows server, so the config path is passed as an
+          # absolute Windows path (no MSYS relative-path workaround needed).
+          $proc = Start-Process -FilePath $server -ArgumentList @('--config-import-path', "`"$confPath`"", '--config-import-format', 'GarnetConf') -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr -WindowStyle Hidden
           try {
-            $pong = ''
-            for ($i = 0; $i -lt 60; $i++) {
-              Start-Sleep -Milliseconds 500
-              if ($proc.HasExited) { break }
-              $reply = (& $cli -h 127.0.0.1 -p $port ping 2>$null)
-              if ($LASTEXITCODE -eq 0 -and "$reply" -match 'PONG') { $pong = "$reply"; break }
-            }
-            if (-not $pong) {
+            $probeOutput = & python $probeScript 127.0.0.1 $port $password 2>&1
+            $probeExit = [int]$LASTEXITCODE
+            $probeOutput | ForEach-Object { Write-Output $_ }
+            if ($probeExit -ne 0) {
               $log = @()
               foreach ($file in @($stdout, $stderr)) { if (Test-Path -LiteralPath $file) { $log += Get-Content -LiteralPath $file } }
-              throw "Valkey PING smoke failed: the bundled server did not answer PING on port $port. Server output:`n$($log -join [Environment]::NewLine)"
+              throw "Garnet staged PING smoke failed (exit $probeExit): the bundled server did not answer AUTH/PING/SET/GET on port $port. Server output:`n$($log -join [Environment]::NewLine)"
             }
-            $set = (& $cli -h 127.0.0.1 -p $port set farna-smoke ok 2>$null)
-            $get = (& $cli -h 127.0.0.1 -p $port get farna-smoke 2>$null)
-            if ("$set" -ne 'OK' -or "$get" -ne 'ok') { throw "Valkey SET/GET smoke failed: SET='$set' GET='$get'" }
-            Write-Output "PASS: bundled source-built Valkey answered PING ($pong) and SET/GET on port $port."
+            Write-Output "PASS: bundled source-built Garnet answered AUTH/PING/SET/GET on port $port."
           } finally {
             if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
           }
@@ -526,7 +672,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $stage = '${{ steps.stage.outputs.stage }}'
           $manifest = [ordered]@{
-            valkey = @{ version='${{ steps.pins.outputs.VALKEY_VERSION }}'; provenance='source-built'; source_repo='${{ steps.pins.outputs.VALKEY_SOURCE_REPO }}'; source_commit='${{ steps.pins.outputs.VALKEY_SOURCE_COMMIT }}'; server_sha256='${{ steps.valkey.outputs.server_sha256 }}'; cli_sha256='${{ steps.valkey.outputs.cli_sha256 }}'; toolchain='${{ steps.valkey.outputs.toolchain }}' }
+            garnet = @{ version='${{ steps.pins.outputs.GARNET_VERSION }}'; provenance='source-built'; source_repo='${{ steps.pins.outputs.GARNET_SOURCE_REPO }}'; source_commit='${{ steps.pins.outputs.GARNET_SOURCE_COMMIT }}'; runtime_identifier='win-x64'; self_contained=$true; server_sha256='${{ steps.garnet.outputs.server_sha256 }}'; publish_sha256='${{ steps.garnet.outputs.publish_sha256 }}'; dotnet_sdk='${{ steps.garnet.outputs.dotnet_version }}' }
             python = @{ version='${{ steps.pins.outputs.PBS_CPYTHON_VERSION }}'; release='${{ steps.pins.outputs.PBS_RELEASE }}'; archive_sha256='${{ steps.downloads.outputs.python_sha256 }}' }
             postgres = @{ version='${{ steps.pins.outputs.PG_VERSION }}'; archive_sha256='${{ steps.downloads.outputs.postgres_sha256 }}' }
             generated_at = (Get-Date -AsUTC -Format 'yyyy-MM-ddTHH:mm:ssZ')

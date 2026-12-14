@@ -88,16 +88,23 @@ _log = logging.getLogger(__name__)
 # ``<sys.prefix>/bundled/bin`` default that no bundle produces.
 BUNDLED_BIN_DIR_ENV = "FARNA_CONTROL_BUNDLED_BIN_DIR"
 # Every bundled binary the launcher resolves out of *bin_dir* at boot. The boot
-# gate, the macOS bundle build and the doctor probe share this tuple so the
+# gate, the macOS bundle build and the doctor probe share these tuples so the
 # layout, the verification and the diagnostics cannot drift apart.
-# The Windows bundle stages all five into ``<bundle>\\bin`` - the single bin
+# The Windows bundle stages them into ``<bundle>\\bin`` - the single bin
 # directory its compiled launcher exports - and the PostgreSQL support trees they
 # need into ``<bundle>\\share`` and ``<bundle>\\lib``, because PostgreSQL derives
 # share/lib by trimming its OWN executable's bin directory. A bin-only payload
 # therefore resolves here and still fails at initdb. The build-time gate that
 # asserts the staged Windows tree against this tuple is
 # scripts/windows/check_windows_bundle_payload.py.
-REQUIRED_BUNDLED_BINARIES: tuple[str, ...] = ("initdb", "postgres", "pg_isready", "redis-server", "redis-cli")
+# FAR-2323: Windows ships Garnet (Microsoft, MIT, native .NET) as the bundled
+# Redis-compatible server instead of the MSYS2-built Valkey, whose POSIX port
+# failed on Windows first on config-path translation and then on socket bind
+# with EACCES. POSIX keeps its existing Redis/Valkey tuple unchanged.
+POSTGRES_REQUIRED_BUNDLED_BINARIES: tuple[str, ...] = ("initdb", "postgres", "pg_isready")
+POSIX_REQUIRED_BUNDLED_BINARIES: tuple[str, ...] = (*POSTGRES_REQUIRED_BUNDLED_BINARIES, "redis-server", "redis-cli")
+WINDOWS_REQUIRED_BUNDLED_BINARIES: tuple[str, ...] = (*POSTGRES_REQUIRED_BUNDLED_BINARIES, "GarnetServer")
+REQUIRED_BUNDLED_BINARIES: tuple[str, ...] = WINDOWS_REQUIRED_BUNDLED_BINARIES if sys.platform == "win32" else POSIX_REQUIRED_BUNDLED_BINARIES
 POSTGRES_HOST = "127.0.0.1"
 # THE single definition of the app database name (FAR-2561). This module CREATES
 # the database (``_ensure_app_database``), so it owns the name; every composer of
@@ -172,7 +179,10 @@ _DETACH_HANDSHAKE_TIMEOUT_SECONDS = 300.0
 __all__ = [
     "APP_DB_NAME",
     "BUNDLED_BIN_DIR_ENV",
+    "POSIX_REQUIRED_BUNDLED_BINARIES",
+    "POSTGRES_REQUIRED_BUNDLED_BINARIES",
     "REQUIRED_BUNDLED_BINARIES",
+    "WINDOWS_REQUIRED_BUNDLED_BINARIES",
     "BootError",
     "default_data_dir",
     "resolve_bin_dir",
@@ -586,14 +596,15 @@ def _boot_failure_message(exc: Exception, bin_dir: Path) -> str:
 def _verify_bundled_binaries(bin_dir: Path) -> None:
     """Fail the boot fast — with a --bin-dir hint — when binaries are missing.
 
-    Every bundled runtime the launcher will need (initdb, postgres,
-    pg_isready, redis-server, redis-cli) must exist in *bin_dir*. Verifying
-    up front turns a mid-boot FileNotFoundError into one actionable
-    message naming the directory to fix.
+    Every bundled runtime the launcher will need (PostgreSQL, plus
+    redis-server/redis-cli on POSIX or GarnetServer on Windows) must exist in
+    *bin_dir*. Verifying up front turns a mid-boot FileNotFoundError into one
+    actionable message naming the directory to fix.
     """
     from farna.launcher.initdb import _binary
+    from farna.launcher.platform import is_windows
 
-    required = REQUIRED_BUNDLED_BINARIES
+    required = WINDOWS_REQUIRED_BUNDLED_BINARIES if is_windows() else POSIX_REQUIRED_BUNDLED_BINARIES
     missing = [name for name in required if not Path(_binary(bin_dir, name)).exists()]
     if missing:
         raise BootError(f"bundled binaries not found at {bin_dir} (missing: {', '.join(missing)}) - install the bundled runtime or pass --bin-dir")
@@ -1022,50 +1033,36 @@ def _redis_child(launcher_state: Any, secrets: Any, bin_dir: Path, data_dir: Pat
     )
 
 
-_MSYS_DRIVE_PATH = re.compile(r"^([A-Za-z]):[\\/](.*)$")
-
-
-def _msys_path(path: str) -> str:
-    """Render a Windows drive path in the MSYS2 POSIX form the Valkey binary reads.
-
-    The bundled ``redis-server`` is an MSYS2 binary (it links ``msys-2.0.dll``),
-    so it resolves a filesystem path from argv - or from the config ``dir``
-    directive - as a POSIX path under the MSYS root. A native Windows path such
-    as ``C:\\Users\\x\\data`` is therefore re-read relative to that root and
-    cannot be opened; the CI PING gate hit exactly this with
-    ``can't open config file '/D:\\...\\valkey.conf'``. ``cygpath``
-    maps a drive path to ``/c/Users/x/data``; do the same here so the native
-    launcher never relies on the MSYS2 runtime's argument conversion. A POSIX
-    path, or one without a drive letter, is returned unchanged.
-    """
-    match = _MSYS_DRIVE_PATH.match(path)
-    if match is None:
-        return path
-    drive, remainder = match.group(1).lower(), match.group(2)
-    converted = remainder.replace("\\", "/")
-    return f"/{drive}/{converted}"
-
-
 def _redis_server_argv(bin_dir: Path, port: int, password: str, data_dir: Path) -> list[str]:
-    """Build the redis-server invocation: config file carries the password.
+    """Build the bundled Redis-compatible server invocation.
 
-    ``argv[1]`` is rendered in its MSYS2 POSIX form because the bundled
-    ``redis-server`` is an MSYS2 binary: a native Windows path in argv is
-    re-read against the MSYS root and cannot be opened, so the shipped bundle
-    would fail to boot Redis. ``argv[0]`` stays a native path - the
-    OS loader needs the executable as one.
+    POSIX launches ``redis-server`` with a Redis config; Windows launches
+    ``GarnetServer`` with a Garnet JSON config. The password lives
+    in the per-boot 0600 config file, NEVER on argv (argv is world-readable via
+    ``/proc/<pid>/cmdline``).
     """
     from farna.launcher.initdb import _binary
+    from farna.launcher.platform import is_windows
 
+    if is_windows():
+        return _garnet_server_argv(bin_dir, port, password, data_dir)
     conf_path = _write_redis_conf(data_dir, port, password)
     return [
         _binary(bin_dir, "redis-server"),
-        _msys_path(str(conf_path)),
+        str(conf_path),
     ]
 
 
 # Redis's working directory inside the data dir (``dir`` in the per-boot conf).
 REDIS_DIR_NAME = "redis"
+# Garnet's checkpoint directory inside the data dir. Garnet is pure in-memory
+# with no persistence here (EnableAOF=false, no checkpoints requested), matching
+# the Redis config's durability (``save ""`` / ``appendonly no``). The pinned
+# Garnet rejects LogDir unless tiered storage is enabled (EnableStorageTier),
+# which this bundle does not use, so only CheckpointDir is pinned under the data
+# dir - that keeps any checkpoint/AOF path out of the process working directory.
+GARNET_CHECKPOINT_DIR_NAME = "checkpoint"
+GARNET_CONF_FILENAME = "garnet.conf"
 
 
 def _redis_quote(value: str) -> str:
@@ -1098,7 +1095,7 @@ def _write_redis_conf(data_dir: Path, port: int, password: str) -> Path:
             f"port {port}",
             f"bind {POSTGRES_HOST}",
             f"requirepass {password}",
-            f"dir {_redis_quote(_msys_path(str(redis_dir)))}",
+            f"dir {_redis_quote(str(redis_dir))}",
             'save ""',
             "appendonly no",
             "",
@@ -1122,6 +1119,73 @@ def _write_redis_conf(data_dir: Path, port: int, password: str) -> Path:
             with contextlib.suppress(OSError):
                 conf_path.unlink(missing_ok=True)
             raise
+    return conf_path
+
+
+def _garnet_server_argv(bin_dir: Path, port: int, password: str, data_dir: Path) -> list[str]:
+    """Build the Windows GarnetServer invocation.
+
+    Garnet is a native Windows .NET server, so the config path is a plain
+    absolute Windows path - no MSYS relative-path workaround is needed. The
+    password stays in the config file, never on argv.
+    """
+    from farna.launcher.initdb import _binary
+
+    conf_path = _write_garnet_conf(data_dir, port, password)
+    return [
+        _binary(bin_dir, "GarnetServer"),
+        "--config-import-path",
+        str(conf_path.resolve()),
+        "--config-import-format",
+        "GarnetConf",
+    ]
+
+
+def _write_garnet_conf(data_dir: Path, port: int, password: str) -> Path:
+    """Write the per-boot 0600 Garnet JSON config (Password INSIDE the file).
+
+    Garnet reads the JSON (GarnetConf) imported via ``--config-import-path``;
+    the password is never passed on argv. Loopback binding, password auth,
+    Lua scripting, a data-dir-confined checkpoint directory and the same
+    no-persistence durability as the Redis config are pinned here. The file is
+    written atomically via the exclusive-create writer and overwritten on every
+    boot (it lives in the launcher data dir beside the other credential files).
+    """
+    import json
+
+    from farna.db.bootstrap import _write_env_file
+
+    checkpoint_dir = (data_dir / GARNET_CHECKPOINT_DIR_NAME).resolve()
+    checkpoint_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    content = (
+        json.dumps(
+            {
+                "Port": port,
+                "Address": POSTGRES_HOST,
+                "AuthenticationMode": "Password",
+                "Password": password,
+                "EnableLua": True,
+                "EnableAOF": False,
+                "CheckpointDir": str(checkpoint_dir),
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+    conf_path = data_dir / GARNET_CONF_FILENAME
+    _write_env_file(str(conf_path), content)
+    # 0600 is a no-op on Windows; the Garnet config carries Password, so give
+    # it the same owner-only, non-inherited DACL as the other credential files
+    # (see FAR-3123). Fail closed: never leave the freshly written config on
+    # disk with its inherited Windows ACL.
+    from farna.launcher import win_acl
+
+    try:
+        win_acl.harden_owner_only(conf_path)
+    except win_acl.WindowsAclError:
+        with contextlib.suppress(OSError):
+            conf_path.unlink(missing_ok=True)
+        raise
     return conf_path
 
 
@@ -1170,6 +1234,15 @@ def _pg_isready_probe(bin_dir: Path, port: int) -> Callable[[], bool | ProbeOutc
 
 
 def _redis_ping_probe(bin_dir: Path, port: int, password: str) -> Callable[[], bool | ProbeOutcome]:
+    """Readiness probe for the bundled Redis-compatible server.
+
+    POSIX uses the bundled ``redis-cli``; Windows has no redis-cli and probes
+    Garnet with a raw RESP AUTH + PING over a loopback socket.
+    """
+    from farna.launcher.platform import is_windows
+
+    if is_windows():
+        return _garnet_ping_probe(port, password)
     from farna.launcher.initdb import _binary
 
     argv = [_binary(bin_dir, "redis-cli"), "-h", POSTGRES_HOST, "-p", str(port), "PING"]
@@ -1179,6 +1252,47 @@ def _redis_ping_probe(bin_dir: Path, port: int, password: str) -> Callable[[], b
         return _run_probe_command(argv, env=env, expect="PONG")
 
     return _probe
+
+
+def _garnet_ping_probe(port: int, password: str) -> Callable[[], bool | ProbeOutcome]:
+    def _probe() -> bool | ProbeOutcome:
+        return _resp_ping(POSTGRES_HOST, port, password)
+
+    return _probe
+
+
+def _encode_resp_command(*parts: str) -> bytes:
+    """Encode one RESP array command (byte-length prefixed, binary safe)."""
+    encoded = [f"*{len(parts)}\r\n".encode()]
+    for part in parts:
+        data = part.encode()
+        encoded.append(f"${len(data)}\r\n".encode())
+        encoded.append(data + b"\r\n")
+    return b"".join(encoded)
+
+
+def _resp_ping(host: str, port: int, password: str, *, timeout: float = 5.0) -> bool:
+    """AUTH + PING Garnet over a raw RESP socket.
+
+    True only when AUTH answers ``+OK`` and PING answers ``+PONG``; any
+    connection failure or unexpected reply returns False, matching the
+    exit-code semantics of the POSIX redis-cli probe.
+    """
+    import socket
+
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            with sock.makefile("rwb") as stream:
+                stream.write(_encode_resp_command("AUTH", password))
+                stream.flush()
+                if stream.readline().strip() != b"+OK":
+                    return False
+                stream.write(_encode_resp_command("PING"))
+                stream.flush()
+                return stream.readline().strip() == b"+PONG"
+    except OSError:
+        return False
 
 
 def _poll_pending_probes(pending: dict[str, Callable[[], bool | ProbeOutcome]]) -> None:
