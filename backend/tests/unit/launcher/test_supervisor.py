@@ -326,6 +326,62 @@ def test_deferred_child_spawns_only_after_start_condition() -> None:
     assert len(harness.spawned_argv) == 1
 
 
+def test_child_spec_cwd_reaches_the_spawner(tmp_path: Path) -> None:
+    """FAR-2323: a spec's cwd_builder sets the spawned child's working directory."""
+    spawned: list[tuple[list[str], Path]] = []
+
+    def spawn(argv: list[str], env: dict[str, str] | None, cwd: str | Path) -> FakeProc:
+        spawned.append((argv, Path(cwd)))
+        return FakeProc(alive=True)
+
+    supervisor = Supervisor(SupervisorKnobs(), spawner=spawn, clock=FakeClock(), sleep=lambda _seconds: None)
+    supervisor.add(
+        ChildSpec(
+            name="redis",
+            argv_builder=lambda: ["redis-server", ".redis-conf-x"],
+            cwd_builder=lambda: tmp_path,
+        )
+    )
+    supervisor.tick()
+
+    assert spawned == [(["redis-server", ".redis-conf-x"], tmp_path)]
+
+
+def test_spec_without_a_cwd_keeps_the_two_argument_spawner() -> None:
+    """A cwd-less spec never calls the spawner with a third argument."""
+    spawned: list[list[str]] = []
+
+    def spawn(argv: list[str], env: dict[str, str] | None) -> FakeProc:
+        spawned.append(argv)
+        return FakeProc(alive=True)
+
+    supervisor = Supervisor(SupervisorKnobs(), spawner=spawn, clock=FakeClock(), sleep=lambda _seconds: None)
+    supervisor.add(ChildSpec(name="postgres", argv_builder=lambda: ["postgres-child"]))
+    supervisor.tick()
+
+    assert spawned == [["postgres-child"]]
+
+
+def test_default_spawner_passes_the_cwd_to_popen(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """FAR-2323: the default spawner forwards the cwd to Popen (and omits it when unset)."""
+    captured: list[dict[str, object]] = []
+
+    class CapturingPopen:
+        def __init__(self, argv: list[str], **kwargs: object) -> None:
+            captured.append(dict(kwargs))
+            self.pid = 4321
+            self.stderr = None
+
+    monkeypatch.setattr(supervisor_module.subprocess, "Popen", CapturingPopen)
+    monkeypatch.setattr(supervisor_module, "_process_backend", lambda: None)
+
+    supervisor_module._default_spawner(["redis-server", ".redis-conf-x"], None, tmp_path)
+    supervisor_module._default_spawner(["postgres", "--version"], None)
+
+    assert captured[0]["cwd"] == str(tmp_path)
+    assert "cwd" not in captured[1]
+
+
 def test_probe_failure_after_health_restarts_through_crash_path() -> None:
     probe_results = [True, False]
 
