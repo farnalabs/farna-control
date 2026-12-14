@@ -238,6 +238,30 @@ class TestListFlags:
         assert row["default"] is False
         assert row["overridden"] is True
 
+    def test_instance_kill_beats_an_org_override(self, admin_client: TestClient) -> None:
+        """FAR-3323: a catalog instance kill wins over an org override in the list."""
+        killed = FeatureFlag(
+            name=_SETTABLE,
+            description="Webhook notification delivery log",
+            currently_active=False,
+            instance_available=False,
+            org_admin_settable=True,
+        )
+        registry = MagicMock()
+        registry.list_flags.return_value = [killed]
+
+        with (
+            patch.object(route_module, "_build_registry", AsyncMock(return_value=registry)),
+            patch.object(route_module, "get_organisation", AsyncMock(return_value=_org({_SETTABLE: True}))),
+        ):
+            resp = admin_client.get(_PATH)
+
+        assert resp.status_code == 200
+        row = {item["name"]: item for item in resp.json()["flags"]}[_SETTABLE]
+        assert row["enabled"] is False
+        assert row["default"] is False
+        assert row["overridden"] is True
+
     def test_org_off_beats_a_system_force_on(self, admin_client: TestClient) -> None:
         """FAR-3312: a system force-on no longer erases an org OFF in the list."""
         forced = FeatureFlag(
