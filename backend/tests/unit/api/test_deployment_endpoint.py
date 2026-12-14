@@ -111,6 +111,23 @@ class TestDeploymentDrain:
             payload_json={"active": True, "source": "deploy-workflow"},
         )
 
+    @pytest.mark.asyncio
+    async def test_set_drain_records_the_released_deferred_count(self) -> None:
+        """Releasing the drain records how many deferred fires it unblocked."""
+        session = MagicMock()
+        with (
+            patch.object(deployment, "acquire_deployment_drain_lock", new_callable=AsyncMock),
+            patch.object(deployment, "update_config", new_callable=AsyncMock),
+            patch.object(deployment, "append_system_audit_event", new_callable=AsyncMock) as audit,
+        ):
+            await deployment._set_drain(session, False, admission_deferred_runs=3)
+        audit.assert_awaited_once_with(
+            session,
+            event_type="deployment_drain_changed",
+            resource_type="deployment",
+            payload_json={"active": False, "source": "deploy-workflow", "admission_deferred_runs": 3},
+        )
+
 
 class TestDeploymentInfo:
     def test_unauthenticated_reachable_returns_200(self, client: TestClient) -> None:
