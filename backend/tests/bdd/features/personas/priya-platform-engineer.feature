@@ -51,7 +51,7 @@ Feature: Priya — Platform Engineer at a Scaling Org
     And I can compare eval scores side-by-side
 
   @goal-priya-eval-gate @awaiting-implementation
-  Scenario: Priya enforces minimum eval thresholds per team
+  Scenario: Priya enforces minimum check thresholds per team
     Given team "alpha" has eval suite with pass_threshold 0.85
     When a pipeline run completes with eval score 0.72
     Then the run is marked "failed"
@@ -81,7 +81,7 @@ Feature: Priya — Platform Engineer at a Scaling Org
     And I see token spend broken down by team
 
   @goal-priya-feedback-loop @awaiting-implementation
-  Scenario: Priya's HITL rejections grow the eval suite automatically
+  Scenario: Priya's HITL rejections grow the check suite automatically
     Given a HITL rejection on node "ticket-writer" with reason "missing edge case"
     When the rejection is recorded
     Then a FeedbackRecord is created

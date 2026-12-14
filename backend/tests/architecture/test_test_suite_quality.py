@@ -204,7 +204,7 @@ regression that silently weakens the suite:
   run adds no coverage while the parametrize advertises one more distinct case
   than it exercises. A reader (and a mutation-testing run) believes N distinct
   inputs are covered when only N-1 are. The lens compares each case by value
-  (after ``ast.literal_check``), so ``1`` and ``True`` are deliberately treated
+  (after ``ast.literal_eval``), so ``1`` and ``True`` are deliberately treated
   as distinct and only byte-identical values are flagged — an unambiguous
   duplicate
 - ``@pytest.mark.parametrize`` with a *large* literal case list (``>= 8``
@@ -1269,8 +1269,8 @@ def _fold_literal_comparison(node: ast.Compare) -> str | None:
     if folder is None:
         return None
     try:
-        left = ast.literal_check(node.left)
-        right = ast.literal_check(node.comparators[0])
+        left = ast.literal_eval(node.left)
+        right = ast.literal_eval(node.comparators[0])
     except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
         return None
     if isinstance(left, complex) or isinstance(right, complex):
@@ -4867,7 +4867,7 @@ def _duplicate_parametrize_case_violations(tree: ast.AST) -> list[tuple[int, str
     literal whose elements are all statically evaluable; if any element is not
     (a call, a variable, a ``pytest.param(...)`` wrapper), the whole list is
     skipped because equality with a runtime value cannot be decided
-    statically. Cases are compared by value after ``ast.literal_check`` and
+    statically. Cases are compared by value after ``ast.literal_eval`` and
     ``repr``, so only byte-identical values (``1`` vs ``True`` are distinct)
     are flagged.
     """
@@ -4876,7 +4876,7 @@ def _duplicate_parametrize_case_violations(tree: ast.AST) -> list[tuple[int, str
         keys: list[str] = []
         for element in elts:
             try:
-                keys.append(repr(ast.literal_check(element)))
+                keys.append(repr(ast.literal_eval(element)))
             except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
                 keys = []
                 break

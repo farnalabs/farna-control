@@ -4303,7 +4303,7 @@
         "kind": "unused_route"
       }
     ],
-    "tests/unit/cli/test_apply_policy_gate.py::TestApplyReport::test_missing_eval_blocks_pipeline_without_writing": [
+    "tests/unit/cli/test_apply_policy_gate.py::TestApplyReport::test_missing_check_blocks_pipeline_without_writing": [
       {
         "fingerprint": "1d7a4547dbf247cb",
         "kind": "unused_route"

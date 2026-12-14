@@ -74,7 +74,7 @@ Feature: Alice — Head of DevX at an SME
     And the node reads from GitLab on the next run
 
   @goal-alice-incremental-trust @awaiting-implementation
-  Scenario: Alice adds automated evals before increasing agent autonomy
+  Scenario: Alice adds automated checks before increasing agent autonomy
     Given pipeline "current-sdlc" has agent node "ticket-writer"
     When I add an eval suite to the node with pass_threshold 0.8
     And the eval suite runs on each agent output
