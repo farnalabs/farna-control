@@ -518,7 +518,7 @@ describe('SettingsSsoView — delete provider', () => {
     await nextTick()
   }
 
-  it('asks for confirmation, then DELETEs and removes the card', async () => {
+  it('asks for confirmation then DELETEs and removes the card', async () => {
     const wrapper = mountView()
     await nextTick()
     await openDeleteConfirm(wrapper)

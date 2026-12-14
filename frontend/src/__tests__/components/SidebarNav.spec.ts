@@ -20,7 +20,7 @@ const mockManifest = vi.hoisted(() => ({
     // list page as their `parent`).
     '/admin/error-log': { name: 'admin-error-log', breadcrumb: 'Error Log', sidebar_group: 'admin', sidebar_order: 2, type: 'list_page', required_entitlement: null, required_roles: null, required_permissions: null },
     '/admin/error-log/:id': { name: 'admin-error-detail', breadcrumb: 'Error Detail', parent: '/admin/error-log', sidebar_group: 'admin', sidebar_order: 3, type: 'detail_page', required_entitlement: null, required_roles: null, required_permissions: null },
-    '/evals/editor': { name: 'eval-editor', breadcrumb: 'Evals', sidebar_group: 'monitor', sidebar_order: 1, type: 'form_page', required_entitlement: null, required_roles: null, required_permissions: null, visibility: 'private_preview' },
+    '/evals/editor': { name: 'eval-editor', breadcrumb: 'Evals', sidebar_group: 'monitor', sidebar_order: 1, type: 'form_page', required_entitlement: null, required_roles: null, required_permissions: null, visibility: 'unreleased' },
     '/admin/notification-delivery': { name: 'admin-notification-delivery', breadcrumb: 'Webhook Notifications', sidebar_group: 'monitor', sidebar_order: 2, feature_flag: 'webhook_notification_log', type: 'list_page', required_entitlement: 'identity', required_roles: ['admin'], required_permissions: null },
     '/my-profile': { name: 'my-profile', breadcrumb: 'My Profile', sidebar_group: null, sidebar_order: null, type: 'page', required_entitlement: null, required_roles: null, required_permissions: null },
     '/runs/:id': { name: 'run-detail', breadcrumb: 'Run Detail', sidebar_group: 'build', sidebar_order: 4, type: 'detail_page', required_entitlement: null, required_roles: null, required_permissions: null },
@@ -150,7 +150,7 @@ describe('SidebarNav', () => {
     await flushPromises()
     const headers = wrapper.findAll('.sidebar-group-header')
     const labels = headers.map((h) => h.text())
-    // admin group is systemAdminOnly and hidden for non-admin; monitor is private_preview gated
+    // admin group is systemAdminOnly and hidden for non-admin; monitor is unreleased gated
     expect(labels).toEqual(['BUILD'])
   })
 
@@ -246,7 +246,7 @@ describe('SidebarNav', () => {
     expect(hrefs).not.toContain('/admin/notification-delivery')
   })
 
-  it('hides private_preview items unless dev mode is enabled', async () => {
+  it('hides unreleased items unless dev mode is enabled', async () => {
     const { wrapper } = mountSidebar()
     await flushPromises()
     const hrefs = wrapper.findAll('a[data-testid="router-link-stub"]').map((l) => l.attributes('href'))
@@ -261,9 +261,9 @@ describe('SidebarNav', () => {
     expect(devWrapper.text()).toContain('MONITOR')
   })
 
-  it('hides private_preview items during a demo session even when dev mode is enabled', async () => {
+  it('hides unreleased items during a demo session even when dev mode is enabled', async () => {
     // FAR-535: a demo visitor on an instance with devMode ON must not see
-    // private_preview surfaces in the nav (server-side denial still holds).
+    // unreleased surfaces in the nav (server-side denial still holds).
     setDemoSession(true)
     const { wrapper, store } = mountSidebar()
     store.devMode = true
@@ -283,7 +283,7 @@ describe('SidebarNav', () => {
   })
 
   it('drops groups whose items are all filtered out', async () => {
-    // monitor contains only a private_preview item -> hidden without dev mode
+    // monitor contains only an unreleased item -> hidden without dev mode
     const { wrapper } = mountSidebar()
     await flushPromises()
     const headers = wrapper.findAll('.sidebar-group-header')

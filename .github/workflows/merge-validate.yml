@@ -1222,7 +1222,33 @@ jobs:
             echo "present=false" >> "$GITHUB_OUTPUT"
           fi
       - name: Run changed-lines coverage gate
+        id: changed_lines_gate
         shell: bash
+        # TEMPORARY, variable-gated advisory mode (FAR-3314). The DEFAULT is
+        # ENFORCED: unless the repo variable is the EXACT string "true" this
+        # `continue-on-error` is false, so a failing gate fails the job, the
+        # reusable validate workflow reports `failure`, and the train does NOT
+        # merge. Only when an operator explicitly sets
+        # COVERAGE_TRAIN_ADVISORY=true does this ONE step become non-blocking, so
+        # the `coverage` job (and therefore the `validate` call's result) can
+        # conclude success and the queue can drain. That is the crux of why the
+        # advisory lives HERE and not in the summary job: suppressing coverage in
+        # the summary left `needs.validate.result == 'failure'` (the coverage job
+        # still failed), so every merge step gated on `success` and the train
+        # never drained.
+        #
+        # SCOPE AND THE HONEST TRADE-OFF: this downgrades ONLY the changed-lines
+        # gate. There is NO PR-tier changed-lines coverage gate - a PR tier has no
+        # full coverage report (see the ci.yml header) - so while the variable is
+        # set, changed-lines coverage is NOT enforced anywhere. That is a
+        # deliberate, operator-controlled, TEMPORARY drain mode; unset the
+        # variable to restore enforcement. The failure is never silent: the step
+        # still runs and fails (red), and the `Report advisory changed-lines
+        # coverage` step below emits a ::warning and a run-summary block. The
+        # whole-suite coverage FLOORS in the preceding `Combine coverage and
+        # enforce thresholds` step remain blocking, and coverage.xml is still
+        # produced for the train's Sonar job.
+        continue-on-error: ${{ vars.COVERAGE_TRAIN_ADVISORY == 'true' }}
         env:
           FRONTEND_PRESENT: ${{ steps.fe_cov.outputs.present }}
           TRAIN_BASE_REF: ${{ inputs.base_ref }}
@@ -1244,6 +1270,29 @@ jobs:
             --js-report ../frontend/coverage/lcov.info \
             --violations-out "$PWD/coverage-violations.json" \
             "${EXTRA_ARGS[@]}"
+      - name: Report advisory changed-lines coverage
+        # Loud, never silent: when COVERAGE_TRAIN_ADVISORY=true downgraded a real
+        # gate failure to non-blocking, surface it as a check warning AND a
+        # run-summary block naming the run. `outcome` (not `conclusion`) is
+        # `failure` even though `continue-on-error` made the step conclude
+        # success, so this fires exactly when the gate really failed. With the
+        # variable unset this is skipped and a failing gate simply fails the job.
+        if: always() && vars.COVERAGE_TRAIN_ADVISORY == 'true' && steps.changed_lines_gate.outcome == 'failure'
+        shell: bash
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          echo "::warning title=changed-lines coverage is ADVISORY::the changed-lines coverage gate failed but COVERAGE_TRAIN_ADVISORY=true, so it does not block this train. There is no PR-tier changed-lines gate, so coverage is NOT enforced anywhere while this variable is set - unset it to restore enforcement. Run: ${RUN_URL}"
+          {
+            echo "### Changed-lines coverage: ADVISORY (not blocking this train)"
+            echo ""
+            echo "The \`coverage\` job's changed-lines gate failed, but \`COVERAGE_TRAIN_ADVISORY=true\` is set for this repository, so this train is not blocked by it."
+            echo ""
+            echo "- failing step: \`Run changed-lines coverage gate\`"
+            echo "- run: ${RUN_URL}"
+            echo ""
+            echo "There is **no PR-tier changed-lines coverage gate** (a PR tier has no full coverage report), so changed-lines coverage is **not enforced anywhere while this variable is set**. This is a temporary, operator-controlled drain mode - unset \`COVERAGE_TRAIN_ADVISORY\` to restore enforcement."
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # if: always() so a FAILING gate still yields its uncovered-locations
         # artifact: the merge-train triage reads it to hold only the PR that
@@ -1475,6 +1524,15 @@ jobs:
           record docker-build "$R_DOCKER_BUILD"
           record sonar "$R_SONAR"
           record sonar-new-issues "$R_SONAR_NEW_ISSUES"
+          # Coverage is reported from the job result, UNCONDITIONALLY. Advisory
+          # mode lives in the `coverage` job itself (a `continue-on-error` gated
+          # on the advisory repo variable): under advisory a coverage failure is
+          # already a *successful* job here, so `record` skips it, and an enforced
+          # failure always names `coverage (failure)` in failed_jobs. Never
+          # suppress this record: emptying failed_jobs makes merge-queue.yml fall
+          # back to `FAILING="${FAILED_JOBS:-build}"` and misattribute the failure
+          # to `build`, while the FAR-2949 coverage-culprit step can no longer
+          # match and degrades to a whole-batch hold.
           record coverage "$R_COVERAGE"
           record bdd "$R_BDD"
           echo "failed_jobs=${FAILED}" >> "$GITHUB_OUTPUT"

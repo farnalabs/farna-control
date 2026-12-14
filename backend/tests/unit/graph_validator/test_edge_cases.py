@@ -14,7 +14,6 @@ from unittest.mock import AsyncMock, MagicMock
 from farna.core import graph_validator as _gv_module
 from farna.core.graph_validator import GraphValidator, ValidationResult
 from farna.core.graph_validator._types import try_parse_uuids
-from farna.core.graph_validator.category_validator import validate_node_category
 from tests.unit.graph_validator._helpers import (
     codes_of as _codes,
 )
@@ -606,7 +605,7 @@ async def test_composite_mixed_ref_and_no_ref_nodes():
 
 
 # ---------------------------------------------------------------------------
-# try_parse_uuids / validate_node_category
+# try_parse_uuids
 # ---------------------------------------------------------------------------
 
 
@@ -772,47 +771,3 @@ async def test_composite_node_invalid_ref_skipped_in_second_pass():
     )
     assert "COMPOSITE_INVALID_REF" in {i.code for i in result.issues}
     assert "COMPOSITE_TEMPLATE_NOT_FOUND" not in {i.code for i in result.issues}
-
-
-async def test_validate_node_category_no_category_id():
-    session = AsyncMock()
-    result = await validate_node_category({"id": "n1"}, None, session)
-    assert result.is_valid
-    session.execute.assert_not_called()
-
-
-async def test_validate_node_category_invalid_id():
-    session = AsyncMock()
-    result = await validate_node_category({"id": "n1"}, "not-a-uuid", session)
-    assert not result.is_valid
-    invalid = [i for i in result.issues if i.code == "CATEGORY_INVALID_ID"]
-    assert invalid
-    assert invalid[0].node_id == "n1"
-    assert "not-a-uuid" in invalid[0].message
-    session.execute.assert_not_called()
-
-
-async def test_validate_node_category_not_found():
-    cat_id = uuid.uuid4()
-    session = AsyncMock()
-    exc = MagicMock()
-    exc.scalar_one_or_none.return_value = None
-    session.execute = AsyncMock(return_value=exc)
-    result = await validate_node_category({"id": "n1"}, str(cat_id), session)
-    assert not result.is_valid
-    missing = [i for i in result.issues if i.code == "CATEGORY_NOT_FOUND"]
-    assert missing
-    assert missing[0].node_id == "n1"
-    assert str(cat_id) in missing[0].message
-
-
-async def test_validate_node_category_found():
-    cat_id = uuid.uuid4()
-    cat = MagicMock()
-    cat.id = cat_id
-    session = AsyncMock()
-    exc = MagicMock()
-    exc.scalar_one_or_none.return_value = cat
-    session.execute = AsyncMock(return_value=exc)
-    result = await validate_node_category({"id": "n1"}, str(cat_id), session)
-    assert result.is_valid

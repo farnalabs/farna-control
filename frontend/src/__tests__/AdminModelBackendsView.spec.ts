@@ -23,6 +23,8 @@ vi.mock('../lib/api/client', () => ({
 }))
 
 import AdminModelBackendsView from '../views/AdminModelBackendsView.vue'
+import AppSelect from '../components/shared/AppSelect.vue'
+import type { ProviderOption } from '../composables/useModelBackendForm'
 
 const backend = (id: string, over: Record<string, unknown> = {}) => ({
   id,
@@ -181,6 +183,52 @@ describe('AdminModelBackendsView — create', () => {
     await nextTick()
   }
 
+  it('offers the same 13 providers the page has always offered, in order', async () => {
+    const wrapper = mountView()
+    await nextTick()
+    await openAddForm(wrapper)
+
+    // AppSelect keeps fallthrough attrs (the testid) on the inner control, so
+    // locate the provider select by the control it renders.
+    const providerSelect = wrapper
+      .findAllComponents(AppSelect)
+      .find((select) => select.find('[data-testid="admin-model-backends-provider-select"]').exists())
+    expect(providerSelect).toBeDefined()
+    const options = providerSelect!.props('options') as ProviderOption[]
+
+    expect(options.map((option) => option.value)).toEqual([
+      'anthropic',
+      'openai',
+      'opencode',
+      'azure_openai',
+      'ollama',
+      'groq',
+      'deepseek',
+      'gemini',
+      'mistral',
+      'cohere',
+      'togetherai',
+      'fireworks',
+      'openrouter',
+    ])
+    // The same label keys as before the extraction (far more than the 5 presets).
+    expect(options.map((option) => option.label)).toEqual([
+      'Anthropic',
+      'OpenAI',
+      'OpenCode',
+      'Azure OpenAI',
+      'Ollama',
+      'Groq',
+      'DeepSeek',
+      'Gemini',
+      'Mistral',
+      'Cohere',
+      'Together AI',
+      'Fireworks',
+      'OpenRouter',
+    ])
+  })
+
   it('opens the add form and disables submit until the required fields are filled', async () => {
     const wrapper = mountView()
     await nextTick()
@@ -196,6 +244,20 @@ describe('AdminModelBackendsView — create', () => {
     await wrapper.find('[data-testid="admin-model-backends-api-key-input"]').setValue('sk-1')
     await nextTick()
     expect(wrapper.find('[data-testid="admin-model-backends-submit"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('exposes the caller-supplied testid on the api key reveal toggle', async () => {
+    const wrapper = mountView()
+    await nextTick()
+    await openAddForm(wrapper)
+
+    const reveal = wrapper.find('[data-testid="admin-model-backends-api-key-reveal"]')
+    expect(reveal.exists()).toBe(true)
+    const input = () => wrapper.find('[data-testid="admin-model-backends-api-key-input"]').element as HTMLInputElement
+    expect(input().type).toBe('password')
+
+    await reveal.trigger('click')
+    expect(input().type).toBe('text')
   })
 
   it('creates via POST with the trimmed form values and a native tier', async () => {

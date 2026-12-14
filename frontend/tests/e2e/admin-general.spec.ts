@@ -26,14 +26,17 @@ test.describe('Admin Notification Delivery', { tag: "@regression" }, () => {
     await expect(page.getByTestId('admin-notification-log-title')).toBeVisible()
   })
 
-  test('redirects to the dashboard when an explicit feature override disables the flag', { tag: "@regression" }, async ({ page, env }) => {
+  test('lands on the locked page when an explicit feature override disables the flag', { tag: "@regression" }, async ({ page, env }) => {
     await loginAsAdmin(page, env)
     await page.route('**/api/v1/plan*', (route) => {
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ license: { tier: 'team' }, flags: [{ name: 'webhook_notification_log', currently_active: false }] }) })
     })
     await page.reload()
     await page.goto('/admin/notification-delivery')
-    await expect(page).toHaveURL(/\/$/)
+    // FAR-3298: a disabled flag no longer bounces silently to the Dashboard —
+    // the caller lands on the locked page, which names the flag's reason.
+    await expect(page).toHaveURL(/\/locked\?.*reason=feature_instance/)
+    await expect(page.getByTestId('locked-route')).toBeVisible()
   })
 })
 
@@ -63,7 +66,7 @@ test.describe('Admin Pipelines', { tag: "@regression" }, () => {
 
 test.describe('Admin Plugins', { tag: "@regression" }, () => {
   test('renders the Plugins page', { tag: "@regression" }, async ({ page, env }) => {
-    test.skip(!isDevModeTarget(env), 'Route is dev-mode-gated (private_preview); only runs on a dev-mode target')
+    test.skip(!isDevModeTarget(env), 'Route is dev-mode-gated (unreleased); only runs on a dev-mode target')
     await loginAsAdmin(page, env)
     await page.route('**/api/v1/plan*', (route) => {
       // `tier` must use the live vocabulary (community/team/enterprise): the
@@ -71,7 +74,7 @@ test.describe('Admin Plugins', { tag: "@regression" }, () => {
       // computeds then throw during router startup
       // (`VUE_ROUTER_R0011 Unexpected error when starting the router`) and the
       // app never mounts. `dev_mode: true` is also required: /admin/plugins is
-      // private_preview, so without it the guard redirects to the dashboard.
+      // unreleased, so without it the guard redirects to the dashboard.
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ license: { tier: 'team' }, dev_mode: true, flags: [{ name: 'plugin_management', currently_active: true }, { name: 'model_backend_management', currently_active: true }, { name: 'team_rbac', currently_active: true }] }) })
     })
     await page.route('**/api/v1/plugins*', (route) => {

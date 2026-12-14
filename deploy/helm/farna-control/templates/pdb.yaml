@@ -1,0 +1,40 @@
+{{- if .Values.pdb.enabled }}
+{{- /*
+  FAR-3132: a PodDisruptionBudget per workload, rendered ONLY when that
+  workload runs at least two replicas. A one-replica PDB with minAvailable 1
+  protects nothing real and blocks every node drain: the only pod can never be
+  evicted, so `kubectl drain` hangs forever. The budget therefore deliberately
+  does not exist at one replica - the correct behaviour for a single-replica
+  deployment is "a drain may briefly interrupt it", not "a drain can never
+  proceed". At two or more replicas minAvailable 1 keeps the service up through
+  a voluntary disruption.
+*/}}
+{{- $workloads := list
+    (dict "component" "backend" "replicas" .Values.backend.replicaCount)
+    (dict "component" "frontend" "replicas" .Values.frontend.replicaCount)
+    (dict "component" "saq-runner" "replicas" .Values.saqRunner.replicaCount)
+    (dict "component" "saq-system" "replicas" .Values.saqSystem.replicaCount) }}
+{{- $rendered := false }}
+{{- range $workload := $workloads }}
+{{- if ge (int $workload.replicas) 2 }}
+{{- if $rendered }}
+---
+{{- end }}
+{{- $rendered = true }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "farna-control.fullname" $ }}-{{ $workload.component }}
+  namespace: {{ include "farna-control.namespace" $ }}
+  labels:
+    {{- include "farna-control.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $workload.component }}
+spec:
+  minAvailable: {{ $.Values.pdb.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "farna-control.selectorLabels" $ | nindent 6 }}
+      app.kubernetes.io/component: {{ $workload.component }}
+{{- end }}
+{{- end }}
+{{- end }}

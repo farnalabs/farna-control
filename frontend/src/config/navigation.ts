@@ -6,7 +6,7 @@ export interface NavItem {
   label: string
   labelKey: string
   exact?: boolean
-  visibility?: 'public' | 'public_preview' | 'private_preview' | 'in_dev'
+  visibility?: 'public' | 'public_preview' | 'unreleased'
   requiredRoles?: string[] | null
   // FAR-2665: the commercial capability the item needs (an entry in the
   // backend entitlement registry), read from the plan payload — never a tier.
@@ -71,6 +71,7 @@ const routeConfigMap: Record<string, { icon: string; labelKey: string }> = {
   'admin-users': { icon: 'UserCircle', labelKey: 'components.SidebarNav.item_users' },
   'admin-org': { icon: 'Building', labelKey: 'components.SidebarNav.item_org_settings' },
   'admin-air-gap': { icon: 'Shield', labelKey: 'components.SidebarNav.item_air_gap' },
+  'admin-update-check': { icon: 'History', labelKey: 'components.SidebarNav.item_update_check' },
   'admin-audit': { icon: 'FileText', labelKey: 'components.SidebarNav.item_audit_log' },
   'admin-trigger-events': { icon: 'History', labelKey: 'components.SidebarNav.item_trigger_event_log' },
   'admin-costs': { icon: 'DollarSign', labelKey: 'components.SidebarNav.item_costs' },
@@ -114,7 +115,7 @@ interface ManifestRoute {
   sidebar_order?: number | null
   type?: string
   exact?: boolean
-  visibility?: 'public' | 'public_preview' | 'private_preview' | 'in_dev'
+  visibility?: 'public' | 'public_preview' | 'unreleased'
   required_entitlement?: string | null
   required_roles?: string[] | null
   required_permissions?: string[] | null
@@ -360,7 +361,7 @@ function toNavItem(
     label: route.breadcrumb ?? route.name,
     labelKey: routeConfigMap[route.name]?.labelKey ?? `nav.${route.name}`,
     exact: route.exact ?? undefined,
-    visibility: (route.visibility as 'public_preview' | 'private_preview' | 'in_dev') ?? undefined,
+    visibility: (route.visibility as 'public_preview' | 'unreleased') ?? undefined,
     requiredRoles: route.required_roles ?? null,
     requiredEntitlement: route.required_entitlement ?? null,
     requiredPermissions: route.required_permissions ?? null,
@@ -502,7 +503,7 @@ export interface NavVisibilityContext {
   planLoaded: boolean
   isEntitlementGranted: (key: string) => boolean
   // FAR-535: computed ONCE per context construction by the caller (never read
-  // from localStorage inside the per-item function) — private_preview surfaces
+  // from localStorage inside the per-item function) — unreleased surfaces
   // are hidden for demo sessions even when dev mode is enabled.
   isDemoSession: boolean
   // FAR-656: resolves manifest-declared route flags (planStore.featureEnabled)
@@ -515,13 +516,13 @@ export function isNavItemVisible(item: NavItem, ctx: NavVisibilityContext): bool
   // admins even inside a visible group. Checked FIRST so the early-true return
   // below (no role/tier/permission/flag restrictions) cannot bypass it.
   if (item.systemAdminOnly && !ctx.isSystemAdmin) return false
-  if ((item.visibility === 'private_preview' || item.visibility === 'in_dev') && !ctx.devMode) return false
-  // FAR-535: demo sessions never see private_preview surfaces — even when the
+  if (item.visibility === 'unreleased' && !ctx.devMode) return false
+  // FAR-535: demo sessions never see unreleased surfaces — even when the
   // instance runs with dev mode enabled. Server-side mutation denial still
   // holds; this keeps the nav consistent with the demo spec (read-only, no
   // preview tools). The demo state is sourced from the context, not from
   // localStorage, so every consumer gates identically without per-item reads.
-  if (item.visibility === 'private_preview' && ctx.isDemoSession) return false
+  if (item.visibility === 'unreleased' && ctx.isDemoSession) return false
   if (
     !item.requiredRoles
     && !item.requiredEntitlement

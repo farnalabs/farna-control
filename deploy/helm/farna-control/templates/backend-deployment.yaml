@@ -8,6 +8,9 @@ metadata:
     app.kubernetes.io/component: backend
 spec:
   replicas: {{ .Values.backend.replicaCount }}
+  {{- with .Values.backend.minReadySeconds }}
+  minReadySeconds: {{ . }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "farna-control.selectorLabels" . | nindent 6 }}
@@ -44,10 +47,27 @@ spec:
         fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
+      {{- with .Values.backend.terminationGracePeriodSeconds }}
+      # FAR-3132: pod-level drain window (outlasts this workload's shutdown).
+      terminationGracePeriodSeconds: {{ . }}
+      {{- end }}
       containers:
         - name: backend
           image: {{ include "farna-control.image" (dict "image" .Values.backend.image "appVersion" .Chart.AppVersion) | quote }}
           imagePullPolicy: {{ .Values.backend.image.pullPolicy }}
+          {{- with .Values.backend.command }}
+          command:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.backend.args }}
+          args:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.backend.preStop }}
+          lifecycle:
+            preStop:
+              {{- toYaml . | nindent 14 }}
+          {{- end }}
           ports:
             - name: http-backend
               containerPort: 8000
@@ -83,6 +103,11 @@ spec:
                 secretKeyRef:
                   name: {{ include "farna-control.fullname" . }}-secrets
                   key: FERNET_KEY
+            # FAR-3132: when the migration Job owns the schema, the pod skips
+            # its boot migration (ADR 072 Decision 3: single owner). The
+            # entrypoint reads this and never runs `alembic upgrade heads`.
+            - name: FARNA_CONTROL_SKIP_BOOT_MIGRATION
+              value: {{ ternary "1" "0" .Values.migration.enabled | quote }}
             # FAR-3082: the first admin comes from a Secret, never a plaintext
             # env value and never the browser setup screen. Prefer the
             # operator-managed Secret (backend.admin.existingSecret); otherwise
@@ -109,7 +134,7 @@ spec:
                   key: SAQ_AUTH_PASSWORD
             {{- end }}
             {{- range $key, $value := .Values.backend.env }}
-            {{- if and (ne $key "DATABASE_URL") (ne $key "DATABASE_ADMIN_URL") (ne $key "FARNA_CONTROL_SYSTEM_DATABASE_URL") (ne $key "REDIS_URL") (ne $key "SECRET_KEY") (ne $key "FERNET_KEY") (ne $key "FARNA_CONTROL_USERS") (ne $key "FARNA_CONTROL_FIRST_RUN_SETUP") (ne $key "SAQ_AUTH_PASSWORD") }}
+            {{- if and (ne $key "DATABASE_URL") (ne $key "DATABASE_ADMIN_URL") (ne $key "FARNA_CONTROL_SYSTEM_DATABASE_URL") (ne $key "REDIS_URL") (ne $key "SECRET_KEY") (ne $key "FERNET_KEY") (ne $key "FARNA_CONTROL_USERS") (ne $key "FARNA_CONTROL_FIRST_RUN_SETUP") (ne $key "SAQ_AUTH_PASSWORD") (ne $key "FARNA_CONTROL_SKIP_BOOT_MIGRATION") }}
             - name: {{ $key }}
               value: {{ $value | quote }}
             {{- end }}

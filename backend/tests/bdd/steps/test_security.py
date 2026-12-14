@@ -209,11 +209,11 @@ def _patch_runs_trigger(patches, pipeline, snapshot) -> None:
     patcher = patch("farna.api.routes.runs.set_rls_org", new_callable=AsyncMock)
     patcher.start()
     patches.append(patcher)
-    patcher = patch("farna.api.routes.runs.get_pipeline", new_callable=AsyncMock, return_value=pipeline)
+    patcher = patch("farna.api.services.run_application.get_pipeline", new_callable=AsyncMock, return_value=pipeline)
     patcher.start()
     patches.append(patcher)
     patcher = patch(
-        "farna.api.routes.runs.create_snapshot_from_live_graph",
+        "farna.api.services.run_application.create_snapshot_from_live_graph",
         new_callable=AsyncMock,
         return_value=snapshot,
     )

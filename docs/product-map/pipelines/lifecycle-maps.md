@@ -33,7 +33,7 @@ status: partial
 
 Lifecycle maps and stage workflows are retained for internal Farnalabs dogfood
 and future product work. They are not an Alpha-facing feature: the routes are
-registered with `visibility: in_dev` and an empty sidebar group, so ordinary
+registered with `visibility: unreleased` and an empty sidebar group, so ordinary
 navigation, the library catalog, the pipeline editor, global/audit search and
 the ordinary feature-flag surfaces do not expose them, and the API router
 additionally requires `FARNA_CONTROL_DEV_MODE` plus the `library.search.in_dev`
@@ -44,7 +44,7 @@ through, with edges representing transitions between stages.
 
 - [x] Internal-only concealment (FAR-2200): the `/lifecycle-maps`,
       `/lifecycle-maps/:id` and `/lifecycle-maps/:id/editor` routes carry
-      `visibility: in_dev`, an empty `sidebar_group` and the
+      `visibility: unreleased`, an empty `sidebar_group` and the
       `operator`/`admin` roles with `library.search.in_dev`; library browse /
       detail / copy-to-adapt, pipeline-editor pickers, global search, audit
       search and feature-flag writes all exclude them for an ordinary caller.
@@ -101,7 +101,7 @@ through, with edges representing transitions between stages.
       FAR-742): the journey cards on stage nodes, the Unattributed journeys
       section, load-more pagination and the journey detail panel render only
       when the server-resolved developer-mode signal is on (the map routes are
-      `visibility: in_dev`, operator/admin, `library.search.in_dev`) AND the
+      `visibility: unreleased`, operator/admin, `library.search.in_dev`) AND the
       per-visit "Show work items" checkbox (default unchecked) is ticked -
       the customer-configurable `lifecycle_map_journeys` flag this originally
       used was retired (FAR-2200), and the view reads dev mode instead. With
@@ -129,7 +129,7 @@ journey-detail BDD gap tracked here since the 2026-09-12 walk is closed.
 
 - 2026-10-28: **Improve Architecture product-map walk** – reconciled the two
   product-map layers with FAR-2200 and closed a Lens-9 coverage gap. FAR-2200
-  shipped the internal-only concealment (routes moved to `visibility: in_dev`
+  shipped the internal-only concealment (routes moved to `visibility: unreleased`
   with an empty sidebar group, library / pipeline-editor / global-search /
   audit-search / feature-flag exposure closed, and the API router guarded by
   `require_in_dev_operator` = developer mode + `library.search.in_dev`), yet the

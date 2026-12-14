@@ -136,7 +136,9 @@ def make_membership(**overrides: object) -> MagicMock:
     membership.id = overrides.get("id", uuid.uuid4())
     membership.team_id = overrides.get("team_id", TEAM_ID)
     membership.user_id = overrides.get("user_id", USER_ID)
-    membership.role = overrides.get("role", "member")
+    # FAR-3230: a team membership role must be one ck_team_memberships_role
+    # accepts (viewer | runner | operator) — "member" violates the CHECK.
+    membership.role = overrides.get("role", "viewer")
     membership.created_at = overrides.get("created_at", NOW)
     return membership
 

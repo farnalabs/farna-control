@@ -29,6 +29,7 @@ RELEASE_VERSIONS: tuple[str, ...] = (
     "0.4.6",
     "0.4.8",
     "0.4.9",
+    "0.4.10",
 )
 
 KIND_BLOCKING_INDEX_BLOCKING_CONSTRAINT: str = "blocking-index, blocking-constraint"

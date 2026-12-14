@@ -1,5 +1,6 @@
 """First-run onboarding REST API — action-based recommended actions with DB persistence."""
 
+import asyncio
 import logging
 import uuid
 from operator import itemgetter
@@ -11,10 +12,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.db_error_handling import handle_db_errors
-from farna.api.dependencies import get_db_session, require_permission
+from farna.api.dependencies import get_db_session, require_permission, require_permission_any_credential
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
+from farna.core.bundled_runner.health_probe import docker_engine_configured
+from farna.core.first_run import FirstRunReadiness, build_first_run_readiness
 from farna.db.crud.agent import create_agent
 from farna.db.crud.pipeline import GraphWriteActor, create_pipeline, replace_pipeline_graph
 from farna.db.crud.schema import create_schema, create_schema_version
@@ -248,6 +251,36 @@ async def get_onboarding_status(
         dismissed=progress.dismissed,
         actions=actions,
     )
+
+
+@router.get("/first-run")
+@handle_db_errors("onboarding.get_first_run_readiness")
+async def get_first_run_readiness(
+    session: AsyncSession = Depends(get_db_session),
+    principal: TenantPrincipal = require_permission_any_credential("pipeline.list"),
+) -> FirstRunReadiness:
+    """Per-step readiness for the first-run setup wizard.
+
+    Reports whether an active model backend, a runnable pipeline and a
+    successful run exist, plus the bundled runner's readiness as an explicit
+    ``ready`` / ``not_ready`` / ``unknown`` (never an invented green) and a
+    per-caller ``should_show`` that is true only when this caller can complete
+    at least one outstanding step and has not dismissed the wizard. The first
+    run is the in-process workflow, so runner readiness is reported but is not
+    required to complete it. Every action behind these steps stays authorised
+    by its own route.
+    """
+    engine_configured = await asyncio.to_thread(docker_engine_configured)
+    async with session.begin():
+        await set_rls_org(session, principal.organisation_id)
+        await set_rls_user_context(session, principal.account_id, principal.org_role)
+        return await build_first_run_readiness(
+            session,
+            org_id=principal.organisation_id,
+            org_role=principal.org_role,
+            key_grants=principal.key_grants,
+            engine_configured=engine_configured,
+        )
 
 
 @router.post(
