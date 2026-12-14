@@ -248,6 +248,11 @@ function evaluateCandidate(
   ctx: NavVisibilityContext,
 ): { allowed: boolean; lockedReason?: FeatureLockedReason } {
   const meta = candidate.meta
+  // The palette is a nav surface: like the sidebar, it must not offer a paid
+  // capability while the plan is unresolved (the sidebar hides the item until
+  // the licence answer lands). The router guard deliberately fails open for a
+  // direct deep link, so this check cannot be left to the decision below.
+  if (meta.requiredEntitlement && !ctx.planLoaded) return { allowed: false }
   const requiredPermissions = meta.requiredPermissions
   const hasRequiredPermission = !requiredPermissions?.length
     ? true
@@ -265,6 +270,7 @@ function evaluateCandidate(
     plan: {
       loaded: ctx.planLoaded,
       devMode: ctx.devMode,
+      isDemoSession: ctx.isDemoSession,
       hasEntitlement: ctx.isEntitlementGranted,
     },
   })

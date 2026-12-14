@@ -9,6 +9,7 @@ import yaml from 'js-yaml'
 import CommandPalette from '../components/CommandPalette.vue'
 import { getNavGroups } from '../config/navigation'
 import { api } from '../lib/api/client'
+import { setDemoSession } from '../lib/api/auth'
 import { usePlanStore } from '../stores/planStore'
 
 // The palette gates its results with the nav visibility context, which reads
@@ -125,6 +126,7 @@ describe('CommandPalette', () => {
     authState.isSystemAdmin = false
     authState.orgRole = null
     authState.permissions = []
+    setDemoSession(false)
     vi.restoreAllMocks()
   })
 
@@ -248,6 +250,17 @@ describe('CommandPalette', () => {
     expect(resultLabels()).toContain('License')
   })
 
+  it('excludes an entitlement-gated route while the plan is unresolved', async () => {
+    authState.orgRole = 'admin'
+    // A failed plan fetch settles without a payload (`loaded` stays false):
+    // the sidebar hides paid items until the licence answer is known, and the
+    // palette is a nav surface so it must not flash Costs either.
+    usePlanStore().$patch({ flagsSource: 'unavailable' })
+
+    await openPalette()
+    expect(resultLabels()).not.toContain('Costs')
+  })
+
   it('excludes an entitlement-gated route until the licence grants it', async () => {
     authState.orgRole = 'admin'
     const planStore = usePlanStore()
@@ -282,6 +295,16 @@ describe('CommandPalette', () => {
     usePlanStore().$patch({ devMode: true })
     await openPalette()
     expect(resultLabels()).toContain('Risk Assessment')
+  })
+
+  it('hides an unreleased route from a demo session even when dev mode is on', async () => {
+    usePlanStore().$patch({ devMode: true })
+    setDemoSession(true)
+    await openPalette()
+    expect(resultLabels()).not.toContain('Risk Assessment')
+    // The rest of the palette still renders: the demo session only loses the
+    // unreleased surface.
+    expect(resultLabels()).toContain('Pipelines')
   })
 
   it('shows a flag-disabled route with the organisation-disabled reason', async () => {

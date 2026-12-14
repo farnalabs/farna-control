@@ -2,7 +2,7 @@ import { formatApiError } from '../lib/api/formatError'
 import { decodeJwtPayload } from '../lib/jwt'
 import { createRouter, createWebHistory } from 'vue-router'
 import { getActivePinia } from 'pinia'
-import { getAccessToken } from '../lib/api/client'
+import { getAccessToken, isDemoSession } from '../lib/api/client'
 import { usePlanStore } from '../stores/planStore'
 import i18n from '../i18n'
 import LoginView from '../views/LoginView.vue'
@@ -902,12 +902,17 @@ function planFactsFor(planStore: ReturnType<typeof usePlanStore>): RoleTierPlanF
   return {
     loaded: planStore.loaded,
     devMode: planStore.devMode,
+    isDemoSession: isDemoSession(),
     hasEntitlement: (entitlement) => planStore.hasEntitlement(entitlement),
   }
 }
 
 /** Turn a gate decision into what the navigation guard hands back. */
-function guardResultFor(decision: RoleTierOutcome, to: RouteLocationTarget): GuardDenial | true {
+function guardResultFor(
+  decision: RoleTierOutcome,
+  to: RouteLocationTarget,
+  demoSession = false,
+): GuardDenial | true {
   switch (decision.outcome) {
     case 'allow':
       return true
@@ -918,7 +923,7 @@ function guardResultFor(decision: RoleTierOutcome, to: RouteLocationTarget): Gua
       // (FAR-542 MVP cut), but a silent bounce is indistinguishable from a bug,
       // so the cause is named in the console.
       if (decision.reason === 'hidden_surface') {
-        console.warn(hiddenSurfaceWarning(to.name, to.meta?.visibility))
+        console.warn(hiddenSurfaceWarning(to.name, to.meta?.visibility, demoSession))
       }
       return { name: 'dashboard' }
   }
@@ -962,7 +967,7 @@ export async function enforceRoleTierVisibility(
     decision = decideRoleTierVisibility(facts)
   }
 
-  return guardResultFor(decision, to)
+  return guardResultFor(decision, to, facts.plan?.isDemoSession === true)
 }
 
 // Note: the phantom `variant_batch_compare` feature flag was removed in FAR-926.

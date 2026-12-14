@@ -104,6 +104,11 @@ export interface RoleTierMeta {
 export interface RoleTierPlanFacts {
   loaded: boolean
   devMode: boolean
+  // FAR-535: a demo session never sees unreleased surfaces, even when the
+  // instance runs with developer mode enabled. The sidebar enforces the same
+  // rule (`isNavItemVisible`), so the router guard must refuse a direct
+  // navigation identically instead of relying on the nav to hide the link.
+  isDemoSession: boolean
   hasEntitlement: (entitlement: string) => boolean
 }
 
@@ -160,7 +165,14 @@ export function roleTierFacts(
  * is off (FAR-2248). The bounce is by design (FAR-542 MVP cut), but a silent
  * one is indistinguishable from a bug, so the cause is named.
  */
-export function hiddenSurfaceWarning(routeName: unknown, visibility: unknown): string {
+export function hiddenSurfaceWarning(
+  routeName: unknown,
+  visibility: unknown,
+  demoSession = false,
+): string {
+  if (demoSession) {
+    return `[router] ${String(routeName)} is an ${String(visibility)} surface and is hidden in a demo session; redirecting to the dashboard`
+  }
   return `[router] ${String(routeName)} is an ${String(visibility)} surface and dev mode is off; redirecting to the dashboard`
 }
 
@@ -243,11 +255,14 @@ export function decideRoleTierVisibility(facts: RoleTierFacts): RoleTierDecision
     return { outcome: 'locked', reason: 'entitlement' }
   }
 
-  if (isHiddenSurface(meta) && !plan.devMode) {
+  if (isHiddenSurface(meta) && (!plan.devMode || plan.isDemoSession)) {
     // FAR-2248: a hidden unreleased surface bounces to the dashboard by design.
     // The devMode/visibility branch is deliberately NOT flipped the way the
     // entitlement gate is: an unreleased surface stays hidden when dev
     // mode is unknown, which is the safe default for a hidden surface.
+    // FAR-535: a demo session is refused the same way even on a dev-mode
+    // instance - the sidebar hides the link, and the guard must refuse the
+    // direct navigation too.
     return { outcome: 'dashboard', reason: 'hidden_surface' }
   }
 
