@@ -166,7 +166,7 @@ const isCommercialGate = computed(
  *                  loaded overrides) an org disable. The SPA cannot tell these
  *                  apart, so the copy asks an ADMINISTRATOR generically rather
  *                  than sending the caller to a system administrator who may
- *                  not be able to help (FAR-3298 review).
+ *                  not be able to help.
  * - `organisation` disabled by this organisation's own override
  * - `unknown`      the plan never resolved — offer a RETRY, never a redirect,
  *                  because nothing can be said about the flag yet
