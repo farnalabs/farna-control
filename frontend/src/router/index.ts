@@ -82,6 +82,7 @@ const ComplianceEvidenceIndexView = () => import('../views/ComplianceEvidenceInd
 const AdminModelBackendsView = () => import('../views/AdminModelBackendsView.vue')
 const AdminOrgSettingsView = () => import('../views/AdminOrgSettingsView.vue')
 const AdminAirGapView = () => import('../views/AdminAirGapView.vue')
+const AdminUpdateCheckView = () => import('../views/AdminUpdateCheckView.vue')
 const AdminRunRetentionView = () => import('../views/AdminRunRetentionView.vue')
 const NotificationsPage = () => import('../views/NotificationsPage.vue')
 const MyProfileView = () => import('../views/MyProfileView.vue')
@@ -489,6 +490,13 @@ const router = createRouter({
       path: '/admin/air-gap',
       name: 'admin-air-gap',
       component: AdminAirGapView,
+    },
+    {
+      // FAR-3137: opt-in version-notification update check. Meta (breadcrumb,
+      // roles) hydrates from the manifest entry like the sibling admin routes.
+      path: '/admin/update-check',
+      name: 'admin-update-check',
+      component: AdminUpdateCheckView,
     },
     {
       path: '/admin/run-retention',
