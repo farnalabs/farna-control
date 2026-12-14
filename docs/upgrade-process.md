@@ -602,6 +602,15 @@ and never needs the application to be running. It reads the database's recorded
 schema revision (`alembic_version`), the release-stop record, the migration files
 this release ships, and the pre-upgrade snapshots on disk.
 
+**Database release identity.** The single migration owner - the Alembic
+environment every upgrade path runs through - writes the release that produced
+the schema into a dedicated single-row `schema_release` record as part of the
+upgrade, in the same transaction. That record is the database's release
+identity, so any process can compute the release distance between the database
+and its own image without inferring a release from a revision. A database that
+predates the carrier has no identity and is read from the generated
+revision→release map instead.
+
 **Run it from the TARGET release, against the OLD database, before the new
 release starts.** That is the only ordering in which the target's migration files
 are on disk to classify:
@@ -622,9 +631,11 @@ It reports:
    makes this a reported fact, not a refusal - a release always runs against a
    database at or behind its schema, and against one ahead at any distance,
    because a boot refusal would turn a failed upgrade or a rollback into an
-   outage. When the database revision cannot be mapped to a release (ADR 072
-   Open 2, the release-identity stamp FAR-3204 adds), the distance is reported
-   as unknown and why; pass `--current-release` to identify it;
+   outage. The release is read from the database's stamped identity (ADR 072
+   Open 2, below), then from the generated revision→release map, so a revision
+   that is not an upgrade stop still resolves; only a revision that is neither
+   mapped nor this release's head is reported as unknown (with why), and
+   `--current-release` identifies it;
 3. whether the target declares an upgrade stop, and the ordered releases to step
    through. It distinguishes two facts: a **rolling** upgrade across a
    non-additive boundary is not safe (the previous release cannot serve the new
