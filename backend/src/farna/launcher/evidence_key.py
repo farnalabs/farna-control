@@ -99,11 +99,12 @@ def _tighten_mode(path: Path) -> None:
     Kubernetes Secret volume, which is mounted read-only and cannot be
     chmod'ed. A writable file with a widened mode is still tightened to 0600, as
     before. When the mode cannot be tightened, the key is accepted only if it
-    already denies every 'other' permission (no world read/write/execute) - a
-    Secret volume's ``0440``/``0640`` is safe to read and cannot be widened by
-    this process, so refusing it would only break the boot. A widened mode on a
-    mount that cannot be tightened (e.g. a world-readable file) still fails
-    closed rather than being used.
+    already denies every 'other' permission (no world read/write/execute) AND
+    denies group write/execute - a Secret volume's ``0440``/``0640`` is safe to
+    read and cannot be widened by this process, so refusing it would only break
+    the boot. A widened mode on a mount that cannot be tightened (e.g. a
+    world-readable or group-writable/executable file) still fails closed rather
+    than being used.
     """
     if not supports_posix_security_bits():
         return
@@ -123,11 +124,13 @@ def _tighten_mode(path: Path) -> None:
     if tightened:
         _log.warning("launcher.evidence_signing_key_mode_tightened path=%s", path)
         return
-    if mode & 0o007:
-        # Any access for 'other' is unsafe, and it cannot be removed here.
-        raise EvidenceKeyError(f"the evidence signing key {path} is accessible to other users (mode {oct(mode)}) and its mode cannot be tightened; refusing to use it")
-    # Read-only mount: the mode already denies 'other' access, so it is safe to
-    # read even though it is not 0600. Say so; never silently accept a widened mode.
+    if mode & (0o007 | 0o030):
+        # Any access for 'other' is unsafe, and so is group write/execute; the
+        # mode cannot be tightened here, so fail closed rather than accept it.
+        raise EvidenceKeyError(f"the evidence signing key {path} is accessible to other users or group-writable/executable (mode {oct(mode)}) and its mode cannot be tightened; refusing to use it")
+    # Read-only mount: the mode denies 'other' access and group write/execute,
+    # so it is safe to read even though it is not 0600. Say so; never silently
+    # accept a widened mode.
     _log.warning("launcher.evidence_signing_key_mode_read_only path=%s mode=%s", path, oct(mode))
 
 

@@ -373,6 +373,22 @@ class TestReadOnlySecretMount:
         with pytest.raises(EvidenceKeyError, match="accessible to other users"):
             evidence_key._validate_existing(key_path)
 
+    @pytest.mark.parametrize("mode", [0o660, 0o770])
+    def test_a_read_only_group_writable_or_executable_key_is_refused(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: int) -> None:
+        key_path = self._mint_file(tmp_path)
+        self._simulate_read_only(monkeypatch, mode)
+
+        with pytest.raises(EvidenceKeyError, match="group-writable/executable"):
+            evidence_key._validate_existing(key_path)
+
+    def test_a_read_only_group_readable_key_is_accepted(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+        caplog.set_level(logging.WARNING, logger="farna.launcher.evidence_key")
+        key_path = self._mint_file(tmp_path)
+        self._simulate_read_only(monkeypatch, 0o640)
+
+        assert evidence_key._validate_existing(key_path) is None
+        assert "evidence_signing_key_mode_read_only" in caplog.text
+
     @pytest.mark.skipif(os.name != "posix", reason="POSIX mode semantics are POSIX-only")
     def test_a_writable_group_readable_key_is_tightened_to_0600(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
         caplog.set_level(logging.WARNING, logger="farna.launcher.evidence_key")
