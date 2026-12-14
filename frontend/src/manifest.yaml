@@ -4989,6 +4989,9 @@ elements:
       - testid: pipeline-list-new-pipeline
         type: button
         dynamic_testid: false
+      - testid: pipeline-list-create-error
+        type: element
+        dynamic_testid: false
       - testid: pipeline-list-browse-library
         type: button
         dynamic_testid: false
