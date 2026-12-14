@@ -297,7 +297,7 @@ describe('CommandPalette', () => {
     expect(resultLabels()).toContain('Risk Assessment')
   })
 
-  it('hides an unreleased route from a demo session even when dev mode is on', async () => {
+  it('excludes an unreleased route in a demo session even while dev mode is on', async () => {
     usePlanStore().$patch({ devMode: true })
     setDemoSession(true)
     await openPalette()
