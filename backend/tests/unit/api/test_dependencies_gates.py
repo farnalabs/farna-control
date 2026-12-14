@@ -22,7 +22,9 @@ from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 
 from farna.api.dependencies import (
+    _plan_only_flag_resolution,
     require_feature,
+    require_feature_any_credential,
     require_permission_any_credential,
 )
 from farna.api.models.problem import ProblemException, ProblemType
@@ -258,6 +260,86 @@ class TestRequireFeature:
         ctx.feature_enabled.return_value = True
         dep.dependency(ctx=ctx)
         ctx.feature_enabled.assert_called_once_with("audit_viewer")
+
+    def test_system_kill_switch_closes_the_gate_despite_an_enabled_plan(self) -> None:
+        """FAR-3322: the plan-only gate composes the INSTANCE layer through the
+        shared flag resolver, so a system kill switch wins over a plan context
+        that does not fold the override itself (``LicenseKeyTier`` ORs the
+        licence feature list over the registry state, and a registry built
+        before ``set_override`` carries a stale value)."""
+        from farna.core.feature_flags import FeatureFlagRegistry
+
+        FeatureFlagRegistry._overrides["team_rbac"] = False
+        try:
+            dep = require_feature("team_rbac")
+            ctx = MagicMock()
+            ctx.feature_enabled.return_value = True
+            with pytest.raises(ProblemException) as excinfo:
+                dep.dependency(ctx=ctx)
+            assert excinfo.value.status_code == 402
+        finally:
+            FeatureFlagRegistry._overrides.pop("team_rbac", None)
+
+    def test_system_force_on_opens_a_plan_disabled_flag(self) -> None:
+        """A live system force-ON is the instance position, so it OPENS the
+        plan-only gate even when the plan context reports the flag disabled —
+        the same verdict ``resolve_flag_state`` and the engine reach.
+
+        ``web_vitals_analytics`` is a normal Community flag (not default-off and
+        not hard-disabled), so this pins the force-ON path itself: on the
+        previous code, which only passed the kill switch, the raw
+        ``ctx.feature_enabled`` (False) answered 402 here.
+        """
+        from farna.core.feature_flags import FLAG_SOURCE_INSTANCE, FeatureFlagRegistry
+
+        FeatureFlagRegistry._overrides["web_vitals_analytics"] = True
+        try:
+            ctx = MagicMock()
+            ctx.feature_enabled.return_value = False
+            resolution = _plan_only_flag_resolution("web_vitals_analytics", ctx)
+            assert resolution.active is True
+            assert resolution.source == FLAG_SOURCE_INSTANCE
+            dep = require_feature("web_vitals_analytics")
+            assert dep.dependency(ctx=ctx) is None
+        finally:
+            FeatureFlagRegistry._overrides.pop("web_vitals_analytics", None)
+
+    def test_system_force_on_cannot_reenable_a_hard_disabled_flag(self) -> None:
+        """A force-ON cannot re-enable a ``HARD_DISABLED_FLAGS`` member (the
+        Alpha-scope assistant) that the plan reports off — the engine applies the
+        same rule, and ``HARD_DISABLED_FLAGS`` wins over every override."""
+        from farna.core.feature_flags import FeatureFlagRegistry
+
+        FeatureFlagRegistry._overrides["assistant"] = True
+        try:
+            dep = require_feature("assistant")
+            ctx = MagicMock()
+            ctx.feature_enabled.return_value = False
+            with pytest.raises(ProblemException) as excinfo:
+                dep.dependency(ctx=ctx)
+            assert excinfo.value.status_code == 402
+        finally:
+            FeatureFlagRegistry._overrides.pop("assistant", None)
+
+
+class TestRequireFeatureAnyCredential:
+    """The any-credential sibling of :func:`require_feature` — same plan-only
+    composition, just resolved from a JWT-or-``mk_`` principal."""
+
+    def test_enabled_feature_returns_none(self) -> None:
+        dep = require_feature_any_credential("schema_version_history")
+        ctx = MagicMock()
+        ctx.feature_enabled.return_value = True
+        assert dep.dependency(ctx=ctx) is None
+
+    def test_disabled_feature_raises_402_with_instance(self) -> None:
+        dep = require_feature_any_credential("schema_version_history")
+        ctx = MagicMock()
+        ctx.feature_enabled.return_value = False
+        with pytest.raises(ProblemException) as excinfo:
+            dep.dependency(ctx=ctx)
+        assert excinfo.value.status_code == 402
+        assert excinfo.value.problem.instance == "schema_version_history"
 
 
 class TestFeatureRequiredDetail:
