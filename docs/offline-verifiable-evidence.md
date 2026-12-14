@@ -5,6 +5,12 @@ describes the mechanism that produces and checks it.
 
 The buyer-facing explanation is at https://farna.dev/control/docs/offline-verifiable-evidence.
 
+The design rationale for one canonical verifier with many packaging front-ends is
+ADR 073, One canonical evidence verifier, many packaging front-ends
+(`Repos/devtools/adr/073-evidence-verifier-single-implementation.md` in the private
+Farnalabs tooling): every packaging front-end vendors that one verifier rather than
+carrying its own copy of the checks.
+
 ## Definition
 
 **Offline-verifiable evidence** is an exported compliance artifact that a party

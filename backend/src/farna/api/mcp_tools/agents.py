@@ -20,6 +20,7 @@ from this module (the test suite's stated patch contract).
 from __future__ import annotations
 
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy.exc import ProgrammingError
 
@@ -51,6 +52,31 @@ from farna.core.mcp.scope_validator import MCPAuthorizationError
 from farna.db.models.agent import Agent
 
 
+async def _parameter_schema_binding_error(
+    session: Any,
+    parsed_parameter_schema_id: UUID | None,
+    org_id: Any,
+    parameter_schema_id: str | None,
+) -> dict[str, Any] | None:
+    """Reject binding a parameter schema that is not usable in this org.
+
+    A non-null parameter schema must exist in this org (and not be soft-deleted)
+    before it can be bound to an agent; returning a clear ``validation_failed``
+    here is preferable to surfacing a raw FK/tenant-trigger violation from the
+    insert. Returns ``None`` when the binding is acceptable, including when no
+    schema is being bound.
+    """
+    if parsed_parameter_schema_id is None:
+        return None
+
+    from farna.db.crud.parameter_schema import get_owned_schema
+
+    parameter_schema = await get_owned_schema(session, parsed_parameter_schema_id, org_id)
+    if parameter_schema is None or parameter_schema.deleted_at is not None:
+        return {"error": "validation_failed", "detail": f"Referenced parameter schema not found: {parameter_schema_id}"}
+    return None
+
+
 @mcp.tool(description="Create a new agent. Returns the created agent details.")
 @mcp_audited("agent_created", "agent", fail_closed=False)
 @_RETRY_DB
@@ -61,6 +87,7 @@ async def create_agent(
     model_backend_id: str | None = None,
     input_schema_id: str | None = None,
     output_schema_id: str | None = None,
+    parameter_schema_id: str | None = None,
     connector_type_refs: list[dict[str, Any]] | None = None,
     required_environment_capabilities: list[str] | None = None,
     is_executable: bool = True,
@@ -106,6 +133,9 @@ async def create_agent(
         parsed_output_schema_id, output_schema_err = _parse_optional_uuid(output_schema_id, "output_schema_id")
         if output_schema_err is not None:
             return output_schema_err
+        parsed_parameter_schema_id, parameter_schema_err = _parse_optional_uuid(parameter_schema_id, "parameter_schema_id")
+        if parameter_schema_err is not None:
+            return parameter_schema_err
         parsed_template_id, template_err = _parse_optional_uuid(template_id, "template_id")
         if template_err is not None:
             return template_err
@@ -113,6 +143,17 @@ async def create_agent(
         from farna.db.crud.agent import create_agent as db_create_agent
 
         async with _session(org_id) as s:
+            # FAR-3313: a non-null parameter schema must exist in this org (and
+            # not be soft-deleted) before it can be bound; refuse clearly rather
+            # than surfacing a raw FK/tenant-trigger violation.
+            parameter_schema_error = await _parameter_schema_binding_error(
+                s,
+                parsed_parameter_schema_id,
+                org_id,
+                parameter_schema_id,
+            )
+            if parameter_schema_error is not None:
+                return parameter_schema_error
             agent = await db_create_agent(
                 s,
                 org_id=org_id,
@@ -130,6 +171,7 @@ async def create_agent(
                 template_id=str(parsed_template_id) if parsed_template_id is not None else None,
                 agent_commands=agent_commands,
                 required_environment_capabilities=required_environment_capabilities,
+                parameter_schema_id=parsed_parameter_schema_id,
             )
 
         return {

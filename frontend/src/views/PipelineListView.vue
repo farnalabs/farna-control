@@ -458,6 +458,8 @@ import { api } from '../lib/api/client'
 import type { paths } from '../lib/api/schema'
 import { useApi } from '../composables/useApi'
 import { usePipelineEditorPermissions } from '../composables/usePipelineEditorPermissions'
+import { useProductAnalytics } from '../composables/useProductAnalytics'
+import { ANALYTICS_EVENTS } from '../composables/productAnalyticsEvents'
 import { withTimeout } from '../lib/asyncUtils'
 import { formatDateShort } from '../lib/formatDate'
 
@@ -509,6 +511,7 @@ const router = useRouter()
 const { t } = useI18n()
 const { get, patch: patchUntyped } = useApi()
 const { canCreatePipeline } = usePipelineEditorPermissions()
+const { track } = useProductAnalytics()
 
 // The legacy useApi `post` helper aborted every request after 30s; the typed
 // client has no deadline of its own, so the archive/pause toggles keep the
@@ -820,6 +823,13 @@ async function createPipeline() {
     creating.value = false
   }
   if (createdId) {
+    // FAR-3292: pipelines created from this primary CTA were missing from the
+    // `pipeline_created` metric. Mirror the onboarding blank-pipeline path:
+    // emit AFTER the POST succeeds (never on a failed create or a denied role,
+    // both of which return above) and BEFORE navigating, so the event is
+    // attributed even when the navigation itself fails. The loop retries name
+    // conflicts, so emitting inside it would double-count a retried create.
+    track(ANALYTICS_EVENTS.PIPELINE_CREATED, { pipeline_id: createdId })
     try {
       await router.push(`/pipelines/${createdId}/editor`)
     } catch (e) {
