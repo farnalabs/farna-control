@@ -185,15 +185,29 @@ class TestConsumerWiring:
         provider = create_local_provider_from_env()
         assert provider._max_concurrency == 5
 
-    def test_scim_token_override_wins_over_settings(self) -> None:
+    def test_scim_token_override_is_ignored_because_the_key_is_boot_only(self) -> None:
+        """FAR-3233: the SCIM token is boot-only, so an override cannot rotate it.
+
+        The old classification let an admin "rotate" the token in memory; a
+        restart lost the override and the boot-time (possibly leaked) value
+        returned. Now the boot-time Settings value wins even while an override
+        is present, and the key is classified boot-only with a reason.
+        """
         import uuid
 
         from fastapi import HTTPException
         from fastapi.security import HTTPAuthorizationCredentials
 
         from farna.auth.scim_auth import get_scim_principal
-        from farna.core.runtime_config.store import get_runtime_config_store
+        from farna.core.runtime_config.store import (
+            BOOT_ONLY_REASONS,
+            HOT_RELOADABLE_KEYS,
+            get_runtime_config_store,
+        )
         from farna.settings import Settings
+
+        assert "FARNA_CONTROL_SCIM_TOKEN" in BOOT_ONLY_REASONS
+        assert "FARNA_CONTROL_SCIM_TOKEN" not in HOT_RELOADABLE_KEYS
 
         settings = Settings(
             database_url="postgresql+asyncpg://localhost/test",
@@ -205,52 +219,48 @@ class TestConsumerWiring:
         store = get_runtime_config_store()
         store.set_override("FARNA_CONTROL_SCIM_TOKEN", "hot-token")
         try:
-            # The hot token authenticates even though Settings says boot-token.
-            hot = HTTPAuthorizationCredentials(scheme="Bearer", credentials="hot-token")
-            principal = get_scim_principal(hot, settings)
+            # The boot token still authenticates while the override sits in the
+            # store, and the override value is rejected as a credential.
+            principal = get_scim_principal(
+                HTTPAuthorizationCredentials(scheme="Bearer", credentials="boot-token"),
+                settings,
+            )
             assert principal is not None
-
-            # The boot token is rejected while the override is active.
-            boot = HTTPAuthorizationCredentials(scheme="Bearer", credentials="boot-token")
             with pytest.raises(HTTPException) as exc:
-                get_scim_principal(boot, settings)
+                get_scim_principal(
+                    HTTPAuthorizationCredentials(scheme="Bearer", credentials="hot-token"),
+                    settings,
+                )
             assert exc.value.status_code == 401
         finally:
             store.clear_override("FARNA_CONTROL_SCIM_TOKEN")
 
-        # After clear, the Settings value applies again.
-        principal = get_scim_principal(
-            HTTPAuthorizationCredentials(scheme="Bearer", credentials="boot-token"),
-            settings,
-        )
-        assert principal is not None
-
-    def test_scim_token_empty_override_disables_scim(self) -> None:
+    def test_scim_token_empty_override_cannot_disable_scim(self) -> None:
+        """An empty override must not disable a boot-configured SCIM token (FAR-3233)."""
         import uuid
 
-        from fastapi import HTTPException
         from fastapi.security import HTTPAuthorizationCredentials
 
         from farna.auth.scim_auth import get_scim_principal
         from farna.core.runtime_config.store import get_runtime_config_store
         from farna.settings import Settings
 
+        org_id = uuid.uuid4()
         settings = Settings(
             database_url="postgresql+asyncpg://localhost/test",
             secret_key="a" * 32,
             fernet_key="a" * 32,
             scim_token="boot-token",
-            scim_default_org_id=str(uuid.uuid4()),
+            scim_default_org_id=str(org_id),
         )
         store = get_runtime_config_store()
         store.set_override("FARNA_CONTROL_SCIM_TOKEN", "")
         try:
-            with pytest.raises(HTTPException) as exc:
-                get_scim_principal(
-                    HTTPAuthorizationCredentials(scheme="Bearer", credentials="boot-token"),
-                    settings,
-                )
-            assert exc.value.status_code == 501
+            principal = get_scim_principal(
+                HTTPAuthorizationCredentials(scheme="Bearer", credentials="boot-token"),
+                settings,
+            )
+            assert principal.organisation_id == org_id
         finally:
             store.clear_override("FARNA_CONTROL_SCIM_TOKEN")
 

@@ -771,8 +771,69 @@ opt-in for development and validation only.
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `FARNA_CONTROL_SCIM_ENABLED` | No | `false` | Mount the SCIM 2.0 router. Explicit opt-in; when false the `/scim/v2/...` routes and OpenAPI paths do not exist. |
-| `FARNA_CONTROL_SCIM_TOKEN` | No | – | SCIM bearer token for identity provider provisioning. Read only when the surface is enabled. |
+| `FARNA_CONTROL_SCIM_TOKEN` | No | – | SCIM bearer token for identity provider provisioning. **Boot-only:** an admin runtime-config override is rejected, and rotating it is an environment change plus a restart. At least 32 characters, with a basic entropy bar (no all-identical, repeated-block or long sequential value). An enabled surface behind a weak token fails at startup. |
 | `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` | When SCIM is enabled | – | The organisation SCIM provisions into. **Required when `FARNA_CONTROL_SCIM_ENABLED=true`:** there is no first-org fallback, and an enabled request with this unset fails closed with `SCIM is enabled but no target organisation is configured — set FARNA_CONTROL_SCIM_DEFAULT_ORG_ID to the organisation SCIM should provision into`. |
+| `FARNA_CONTROL_SCIM_RATE_LIMIT_ENABLED` | No | `true` | Enable the dedicated `/scim` rate limit and failed-auth lockout. |
+| `FARNA_CONTROL_SCIM_RATE_LIMIT_REQUESTS` | No | `60` | Request ceiling per bucket per window. Each request consumes a bucket keyed by the presented bearer token (a hash, never the raw credential); a request with no bearer credential is keyed by its source IP instead. Exceeding the bucket returns 429. |
+| `FARNA_CONTROL_SCIM_RATE_LIMIT_WINDOW_SECONDS` | No | `60` | Sliding window, in seconds, for the request ceiling. |
+| `FARNA_CONTROL_SCIM_AUTH_MAX_FAILURES` | No | `10` | Failed authentications per identity within the failure window before a lockout starts. The identity is the presented token and the source IP, tracked separately. A global ceiling (see below) also applies across every identity. |
+| `FARNA_CONTROL_SCIM_AUTH_FAILURE_WINDOW_SECONDS` | No | `60` | Window over which failures are counted for the lockout. |
+
+### Rotating the SCIM token
+
+The SCIM bearer is boot-only secret material, not a hot-reloadable setting. It
+is read from the process environment at start and never from the runtime-config
+store, so an override set through the admin UI has no effect and is rejected
+with a `boot-only` reason. To rotate it — for example after a leak — set the new
+`FARNA_CONTROL_SCIM_TOKEN` in the environment and restart every process. A
+restart deliberately cannot resurrect the previous value: there is no in-memory
+override to lose and no fallback to the boot-time value.
+
+The value must be at least 32 characters and pass a basic entropy check (not a
+single repeated character, a short repeated block, or a long sequential run).
+Generate one with `openssl rand -base64 32`. An enabled SCIM surface that is
+configured with a weak token fails at startup with a clear message naming the
+variable; the token itself is never logged.
+
+### SCIM rate limiting and lockout
+
+`RateLimitMiddleware` covers `/api/v1` and `/mcp`, and the auth limiter covers
+`/api/v1/auth`; neither previously matched `/scim`, which left the shared bearer
+as an unthrottled online guessing oracle. The SCIM surface now has its own
+bucket:
+
+- a request ceiling keyed by the presented token (a hash of the credential, so
+  the raw token never appears in a cache key or log). A request with no bearer
+  credential is keyed by its source IP instead. The ceiling is **not** also
+  keyed by source IP when a token is presented: behind the shipped nginx / Helm
+  frontend every client collapses to the proxy IP, and a shared IP bucket would
+  let one caller exhaust the valid identity provider's budget;
+- a failed-authentication lockout per identity (the presented token and the
+  source IP, tracked separately) with escalating backoff: 60 seconds the first
+  time an identity is locked, then 120, 240 and so on, doubling per strike and
+  capped at one hour. The strike count survives the failure window, so re-arming
+  the lockout escalates instead of resetting; a successful authenticated
+  request clears that identity's ladder;
+- a global failed-attempt ceiling of 100 failed authentications per minute
+  across **all** identities. The per-identity lockout alone can be evaded by
+  presenting a fresh token from a fresh source IP on every guess; the global
+  ceiling bounds the whole surface however the attempts are distributed. It is
+  high enough that an ordinary mistyped credential cannot make ten requests deny
+  the surface.
+
+A request presenting the configured SCIM token bypasses the failed-auth lockout
+(including the global ceiling), so another token's guesses cannot lock the valid
+identity provider out; it still consumes the request ceiling. The bypass grants
+nothing new: an attacker who knows the valid token already has the credential.
+
+An exhausted bucket or an active lockout returns HTTP `429` with a `Retry-After`
+header and a JSON problem body. The request ceiling uses the shared Redis
+registry, like the auth limiter. When Redis is **not configured**, the ceiling
+is disabled and a warning is logged as the middleware is constructed; when Redis
+is configured but unreachable at request time, each check fails open with its
+own per-request warning rather than returning a 500. The failed-auth lockout
+stays active per process and does not need Redis (a multi-machine deployment
+keeps one counter per process).
 
 ---
 
