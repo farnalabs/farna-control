@@ -5,22 +5,29 @@ unusable without consuming it. These tests drive the real route through the
 app, mirroring ``tests/unit/auth/test_accept_invite.py``'s fixture shape.
 """
 
+import logging
 import uuid
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
+from fakeredis import FakeAsyncRedis
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.dependencies import _get_engine, get_db_session
 from farna.api.routes.auth import router as auth_router
+from farna.core.rate_limiter import AuthRateLimiter
 from farna.settings import Settings, get_settings
+from tests.unit.api.mock_session import configure_mock_session
 
 _VALID_32 = "a" * 32
-_ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+# A normal tenant id: the all-zeros/000001 ids are the system/registry sentinels,
+# which `is_login_active_org` deliberately treats as not login-active.
+_ORG_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 _INVITATION_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
 _ORG_NAME = "Acme Corp"
 _STRONG_PASSWORD = "C0rr3ct-Horse-Battery"
@@ -55,10 +62,18 @@ def _make_invitation(
     return invitation
 
 
-def _make_organisation(name: str = _ORG_NAME) -> MagicMock:
+def _make_organisation(
+    name: str = _ORG_NAME,
+    *,
+    status: str = "active",
+    deleted_at: datetime | None = None,
+) -> MagicMock:
+    """An org row shaped so ``is_login_active_org`` can judge it."""
     organisation = MagicMock()
     organisation.id = _ORG_ID
     organisation.name = name
+    organisation.status = status
+    organisation.deleted_at = deleted_at
     return organisation
 
 
@@ -68,6 +83,24 @@ def _set_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SECRET_KEY", _VALID_32)
     monkeypatch.setenv("FERNET_KEY", _VALID_32)
     get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _stub_audit_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ``audited_system(...)`` probe dependency writes its event on a fresh
+    ``audit_session`` (a real engine — no database in the unit tier), so stub that
+    seam; the dependency itself still runs."""
+    session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
+    begin_cm = AsyncMock()
+    begin_cm.__aenter__ = AsyncMock(return_value=None)
+    begin_cm.__aexit__ = AsyncMock(return_value=False)
+    session.begin = MagicMock(return_value=begin_cm)
+
+    @asynccontextmanager
+    async def _factory() -> AsyncGenerator[AsyncMock, None]:
+        yield session
+
+    monkeypatch.setattr("farna.core.audit_coverage._shared_session_factory", lambda: _factory)
 
 
 @pytest.fixture
@@ -126,6 +159,15 @@ def _validate_patches(
 
 def _post(client: TestClient) -> object:
     return client.post("/api/v1/auth/accept-invite/validate", json={"token": "secret-invite-token"})
+
+
+def _fake_probe_limiter(*, allowed: bool = True, retry_after: int = 0) -> MagicMock:
+    """A stand-in for the probe's OWN budget — never the login / accept one."""
+    limiter = MagicMock()
+    limiter.check_login = AsyncMock(return_value=(allowed, retry_after))
+    limiter.record_failure = AsyncMock()
+    limiter.record_success = AsyncMock()
+    return limiter
 
 
 def _assert_no_identity_leak(body: dict[str, object]) -> None:
@@ -196,8 +238,8 @@ class TestValidateStates:
         assert body["state"] == "not_found"
         _assert_no_identity_leak(body)
 
-    def test_live_invitation_with_unreachable_organisation_reports_not_found(self, client: TestClient) -> None:
-        """A soft-deleted org row leaves no usable invitation."""
+    def test_live_invitation_with_missing_organisation_reports_not_found(self, client: TestClient) -> None:
+        """An invitation whose org row is gone leaves no usable invitation."""
         with patch.dict(
             "farna.api.routes.auth.__dict__",
             _validate_patches(_make_invitation(), organisation=None),
@@ -208,6 +250,64 @@ class TestValidateStates:
         body = resp.json()
         assert body["state"] == "not_found"
         _assert_no_identity_leak(body)
+
+    @pytest.mark.parametrize(
+        "organisation",
+        [
+            pytest.param(_make_organisation(deleted_at=datetime.now(UTC) - timedelta(days=1)), id="soft-deleted"),
+            pytest.param(_make_organisation(status="suspended"), id="suspended"),
+        ],
+    )
+    def test_live_invitation_for_an_inactive_organisation_reports_not_found(self, client: TestClient, organisation: MagicMock) -> None:
+        """An org nobody can sign in to is not a usable invitation.
+
+        ``get_organisation`` does not filter ``deleted_at``/``status``, so a bare
+        "the row is missing" guard never fires for a real organisation: a
+        soft-deleted one would report ``valid`` and disclose the invited email.
+        The guard is the login surface's own active-org predicate.
+        """
+        with patch.dict(
+            "farna.api.routes.auth.__dict__",
+            _validate_patches(_make_invitation(), organisation=organisation),
+        ):
+            resp = _post(client)
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["state"] == "not_found"
+        _assert_no_identity_leak(body)
+
+
+class TestValidateNaiveExpiry:
+    """SQLite does not round-trip ``DateTime(timezone=True)``, so ``expires_at``
+    arrives naive there. The route normalises a naive value to UTC before
+    comparing; these cases exercise that branch in both directions."""
+
+    def test_naive_future_expires_at_reports_valid(self, client: TestClient) -> None:
+        invitation = _make_invitation()
+        # Naive ON PURPOSE (the SQLite shape): build it from an aware value so
+        # the test-style scanner's naive datetime.now() ban still holds.
+        invitation.expires_at = datetime.now(UTC).replace(tzinfo=None) + timedelta(days=1)
+        with patch.dict(
+            "farna.api.routes.auth.__dict__",
+            _validate_patches(invitation, organisation=_make_organisation()),
+        ):
+            resp = _post(client)
+
+        assert resp.status_code == 200
+        assert resp.json()["state"] == "valid"
+
+    def test_naive_past_expires_at_reports_expired(self, client: TestClient) -> None:
+        invitation = _make_invitation()
+        invitation.expires_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=60)
+        with patch.dict(
+            "farna.api.routes.auth.__dict__",
+            _validate_patches(invitation, organisation=_make_organisation()),
+        ):
+            resp = _post(client)
+
+        assert resp.status_code == 200
+        assert resp.json()["state"] == "expired"
 
 
 class TestValidatePrecedence:
@@ -236,6 +336,19 @@ class TestValidatePrecedence:
             resp = _post(client)
 
         assert resp.json()["state"] == "revoked"
+
+    def test_consumed_and_revoked_reports_used(self, client: TestClient) -> None:
+        invitation = _make_invitation(
+            consumed_at=datetime.now(UTC) - timedelta(days=1),
+            revoked_at=datetime.now(UTC) - timedelta(hours=1),
+        )
+        with patch.dict(
+            "farna.api.routes.auth.__dict__",
+            _validate_patches(invitation, organisation=_make_organisation()),
+        ):
+            resp = _post(client)
+
+        assert resp.json()["state"] == "used"
 
 
 class TestValidateReadOnly:
@@ -325,64 +438,96 @@ class TestValidatePreAuthAndRateLimit:
 
         assert resp.status_code == 200
 
-    def test_unknown_token_records_a_rate_limit_failure(self, client: TestClient) -> None:
-        fake_limiter = MagicMock()
-        fake_limiter.record_failure = AsyncMock()
+    def test_unusable_token_records_a_rate_limit_failure_on_the_probe_budget(self, client: TestClient) -> None:
+        probe_limiter = _fake_probe_limiter()
         with (
             patch.dict("farna.api.routes.auth.__dict__", _validate_patches(None)),
-            patch("farna.api.routes.auth.get_auth_rate_limiter", return_value=fake_limiter),
+            patch("farna.api.routes.auth.get_invite_validate_rate_limiter", return_value=probe_limiter),
         ):
             resp = _post(client)
 
         assert resp.json()["state"] == "not_found"
-        fake_limiter.record_failure.assert_awaited_once_with(ANY)
-
-    @pytest.mark.parametrize(
-        ("invitation_factory", "expected_state"),
-        [
-            (lambda: _make_invitation(expires_in_seconds=-1), "expired"),
-            (lambda: _make_invitation(consumed_at=datetime.now(UTC)), "used"),
-            (lambda: _make_invitation(revoked_at=datetime.now(UTC)), "revoked"),
-        ],
-        ids=["expired", "used", "revoked"],
-    )
-    def test_passive_expired_used_revoked_reload_records_no_failure(
-        self,
-        client: TestClient,
-        invitation_factory: Callable[[], MagicMock],
-        expected_state: str,
-    ) -> None:
-        # An expired/used/revoked link is a real invitation a holder may reload
-        # on page load. Recording those into the shared login-lockout counter
-        # is what let repeated passive reloads (or a NAT-shared invite wave)
-        # lock the IP out of login, so only an unknown token may record.
-        fake_limiter = MagicMock()
-        fake_limiter.record_failure = AsyncMock()
-        with (
-            patch.dict(
-                "farna.api.routes.auth.__dict__",
-                _validate_patches(invitation_factory(), organisation=_make_organisation()),
-            ),
-            patch("farna.api.routes.auth.get_auth_rate_limiter", return_value=fake_limiter),
-        ):
-            resp = _post(client)
-
-        assert resp.json()["state"] == expected_state
-        fake_limiter.record_failure.assert_not_awaited()
+        probe_limiter.record_failure.assert_awaited_once_with(ANY)
 
     def test_valid_token_records_no_failure_and_clears_nothing(self, client: TestClient) -> None:
-        fake_limiter = MagicMock()
-        fake_limiter.record_failure = AsyncMock()
-        fake_limiter.record_success = AsyncMock()
+        probe_limiter = _fake_probe_limiter()
         with (
             patch.dict(
                 "farna.api.routes.auth.__dict__",
                 _validate_patches(_make_invitation(), organisation=_make_organisation()),
             ),
-            patch("farna.api.routes.auth.get_auth_rate_limiter", return_value=fake_limiter),
+            patch("farna.api.routes.auth.get_invite_validate_rate_limiter", return_value=probe_limiter),
         ):
             resp = _post(client)
 
         assert resp.json()["state"] == "valid"
-        fake_limiter.record_failure.assert_not_awaited()
-        fake_limiter.record_success.assert_not_awaited()
+        probe_limiter.record_failure.assert_not_awaited()
+        probe_limiter.record_success.assert_not_awaited()
+
+    def test_probe_never_reaches_the_login_rate_limiter(self, client: TestClient) -> None:
+        """FAR-3325: the probe must not read OR write the login / accept budget.
+
+        The defect this replaces: every unusable probe recorded a failure on the
+        shared auth limiter, so repeatedly reloading an expired link (or several
+        of them behind one NAT IP) pushed that IP into the LOGIN lockout. The
+        login accessor is made a hard failure here, so any future re-coupling
+        fails loudly instead of quietly consuming someone's sign-in budget.
+        """
+        login_limiter = MagicMock(side_effect=AssertionError("the probe must not touch the login rate limiter"))
+        with (
+            patch.dict("farna.api.routes.auth.__dict__", _validate_patches(None)),
+            patch("farna.api.routes.auth.get_auth_rate_limiter", login_limiter),
+            patch("farna.api.routes.auth.get_invite_validate_rate_limiter", return_value=_fake_probe_limiter()),
+        ):
+            resp = _post(client)
+
+        assert resp.json()["state"] == "not_found"
+        login_limiter.assert_not_called()
+
+    def test_probe_refused_once_its_own_budget_is_exhausted(self, client: TestClient, caplog: pytest.LogCaptureFixture) -> None:
+        """The probe is still bounded: a 429 with ``Retry-After``, not unlimited."""
+        probe_limiter = _fake_probe_limiter(allowed=False, retry_after=42)
+        with (
+            patch.dict(
+                "farna.api.routes.auth.__dict__",
+                _validate_patches(_make_invitation(), organisation=_make_organisation()),
+            ),
+            patch("farna.api.routes.auth.get_invite_validate_rate_limiter", return_value=probe_limiter),
+            caplog.at_level(logging.WARNING, logger="farna.api.routes.auth"),
+        ):
+            resp = _post(client)
+
+        assert resp.status_code == 429
+        assert resp.headers["Retry-After"] == "42"
+        assert "auth.accept_invite_validate.rate_limited" in caplog.text
+        probe_limiter.record_failure.assert_not_awaited()
+
+    async def test_many_unusable_probes_never_lock_the_ip_out_of_login(self, client: TestClient) -> None:
+        """FAR-3325 prove-the-fix: a probe burst cannot consume the login budget.
+
+        Both buckets are the REAL limiter on one fakeredis server, so this fails
+        if the route ever records its failures on the login namespace again: the
+        login bucket's ``check_login`` (what ``AuthRateLimitMiddleware`` asks
+        before a sign-in) must still allow the IP after far more unusable probes
+        than its own budget tolerates — while the probe itself is refused.
+        """
+        redis_client = FakeAsyncRedis(decode_responses=False)
+        login_limiter = AuthRateLimiter(redis_client=redis_client, prefix="auth_ratelimit:", max_attempts=3, window_s=60)
+        probe_limiter = AuthRateLimiter(redis_client=redis_client, prefix="invite_validate_ratelimit:", max_attempts=3, window_s=60)
+        statuses: list[int] = []
+        try:
+            with (
+                patch.dict("farna.api.routes.auth.__dict__", _validate_patches(None)),
+                patch("farna.api.routes.auth.get_invite_validate_rate_limiter", return_value=probe_limiter),
+                patch("farna.api.routes.auth.get_auth_rate_limiter", return_value=login_limiter),
+            ):
+                for _ in range(10):
+                    statuses.append(_post(client).status_code)
+            login_allowed, login_retry_after = await login_limiter.check_login("203.0.113.9")
+        finally:
+            await redis_client.aclose()
+
+        assert statuses[0] == 200, statuses
+        assert 429 in statuses, f"the probe must be bounded, got {statuses}"
+        assert login_allowed is True, "a probe burst consumed the login lockout budget"
+        assert login_retry_after == 0

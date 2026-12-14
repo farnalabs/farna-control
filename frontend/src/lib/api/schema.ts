@@ -1632,11 +1632,11 @@ export interface paths {
          *
          *     Unauthenticated by design — the token IS the credential, so this route must
          *     never depend on an authenticated principal and never answers 401. It is
-         *     READ-ONLY with respect to invitation state: it neither consumes the
-         *     invitation nor extends ``expires_at``, so the accept page can report a
-         *     problem the moment it opens. The only write is the coarse, actor-less
-         *     ``invite_validate_attempted`` audit event the ``audited_system`` dependency
-         *     records after the handler (the token value is never included).
+         *     READ-ONLY for business state: it neither consumes the invitation, nor
+         *     extends ``expires_at``, nor mutates any row. Its only side effects are the
+         *     coarse ``audited_system`` event (the pre-auth probe is a security event, like
+         *     ``login_attempted``) and, for an unusable token, a rate-limit failure — so
+         *     the accept page can report a problem the moment it opens.
          *
          *     ``state`` is one of ``valid`` / ``expired`` / ``used`` / ``revoked`` /
          *     ``not_found``, resolved in that precedence (used before revoked before
@@ -1648,11 +1648,12 @@ export interface paths {
          *     ``app.bootstrap_context`` grant ADR 070 §2 requires for the ``invitations``
          *     RLS policy (migration 0368) — because no organisation context exists yet.
          *     Unlike the accept path it uses neither the live-only read nor a row lock: a
-         *     probe must not lock the row it only inspects. Only a ``not_found`` token
-         *     records an IP-based rate-limit failure; ``expired`` / ``used`` / ``revoked``
-         *     links and valid probes record nothing, so a passive reload never poisons the
-         *     shared login-lockout counter. Nothing clears the limiter either. The token
-         *     is taken in the body and is never logged.
+         *     probe must not lock the row it only inspects. Unusable tokens record an
+         *     IP-based rate-limit failure, and the probe is refused once ITS OWN budget is
+         *     exhausted — a bucket separate from the login / accept-invite one, so a burst
+         *     of probes (the page validates on every mount) can never lock anyone out of
+         *     signing in. A valid probe records nothing and clears nothing. The token is
+         *     taken in the body and is never logged.
          */
         post: operations["accept_invite_validate_api_v1_auth_accept_invite_validate_post"];
         delete?: never;

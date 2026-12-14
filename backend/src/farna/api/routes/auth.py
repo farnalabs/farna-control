@@ -23,7 +23,7 @@ from farna.api.db_error_handling import (
 )
 from farna.api.dependencies import get_db_session, require_permission
 from farna.api.middleware.csrf import CsrfMiddleware
-from farna.api.middleware.rate_limiter import _request_client_ip, get_auth_rate_limiter
+from farna.api.middleware.rate_limiter import _request_client_ip, get_auth_rate_limiter, get_invite_validate_rate_limiter
 from farna.auth.dependencies import (
     OrganisationMembershipNotFound,
     get_current_tenant_user,
@@ -71,7 +71,7 @@ from farna.db.crud.org_membership import (
     list_memberships_for_account,
     reactivate_membership,
 )
-from farna.db.crud.organisation import get_login_active_org_by_slug, get_organisation
+from farna.db.crud.organisation import get_login_active_org_by_slug, get_organisation, is_login_active_org
 from farna.db.crud.token_family import (
     advance_sequence,
     blacklist_family,
@@ -1112,17 +1112,33 @@ async def accept_invite(
     return AcceptInviteResponse(existing_account=existing_account)
 
 
-async def _record_invite_validate_failure(limiter: AuthRateLimiter | None, ip: str) -> None:
-    """Record a failed invite-token validation for an unknown token only.
+async def _check_invite_validate_rate_limit(limiter: AuthRateLimiter | None, ip: str) -> None:
+    """Refuse the probe once ITS OWN bucket is exhausted (oracle guard).
 
-    Called ONLY for ``not_found`` — a genuinely unknown token, the enumeration /
-    flood signal worth throttling. An ``expired`` / ``used`` / ``revoked`` link
-    is a real invitation a holder may legitimately reload on page load, so the
-    probe deliberately does NOT record those into the shared login-lockout
-    counter: doing so let repeated passive reloads (or a NAT-shared invite wave)
-    lock the IP out of login / refresh / logout / accept-invite. Nothing is
-    recorded for a valid token, and nothing clears the limiter either — a
-    read-only probe must never reset the failures a real accept attempt earned.
+    Mirrors the ``AuthRateLimitMiddleware`` verdict — 429 with ``Retry-After`` —
+    against the probe's separate namespace, so an unbounded hammer of unusable
+    tokens is still throttled without ever touching the login budget.
+    """
+    if limiter is None:
+        return
+    allowed, retry_after = await limiter.check_login(ip)
+    if not allowed:
+        _log.warning("auth.accept_invite_validate.rate_limited", extra={"ip": ip})
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many invitation checks. Try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
+async def _record_invite_validate_failure(limiter: AuthRateLimiter | None, ip: str) -> None:
+    """Record a failed invite-token validation for an unusable token.
+
+    Mirrors the accept path's ``record_failure`` on every denial, but against the
+    probe's OWN budget (``get_invite_validate_rate_limiter``) so a reloaded
+    expired link can never consume the login lockout. Nothing is recorded for a
+    valid token, and nothing clears the limiter either — a read-only probe must
+    never reset the failures a real accept attempt earned.
     """
     if limiter is not None:
         await limiter.record_failure(ip)
@@ -1152,21 +1168,12 @@ def _invite_validation_state(invitation: Invitation | None) -> Literal["valid", 
     return "valid"
 
 
-# FAR-3325: PRE-AUTH route — the invite token IS the credential, so there is no
-# principal to resolve and audited() cannot be used. The actor-less variant
-# records the coarse probe (method/path/outcome, never the token value) with a
-# SYSTEM actor; a token probe is a security event worth recording, and this is
-# the audit-coverage gate's required annotation for a POST route.
 @router.post(
     "/accept-invite/validate",
     response_model_exclude_none=True,
     dependencies=[
         Depends(
-            audited_system(
-                "invite_validate_attempted",
-                "invitation",
-                actor_source="pre_auth",
-            )
+            audited_system("invite_validate_attempted", "invitation", actor_source="pre_auth"),
         )
     ],
 )
@@ -1181,11 +1188,11 @@ async def accept_invite_validate(
 
     Unauthenticated by design — the token IS the credential, so this route must
     never depend on an authenticated principal and never answers 401. It is
-    READ-ONLY with respect to invitation state: it neither consumes the
-    invitation nor extends ``expires_at``, so the accept page can report a
-    problem the moment it opens. The only write is the coarse, actor-less
-    ``invite_validate_attempted`` audit event the ``audited_system`` dependency
-    records after the handler (the token value is never included).
+    READ-ONLY for business state: it neither consumes the invitation, nor
+    extends ``expires_at``, nor mutates any row. Its only side effects are the
+    coarse ``audited_system`` event (the pre-auth probe is a security event, like
+    ``login_attempted``) and, for an unusable token, a rate-limit failure — so
+    the accept page can report a problem the moment it opens.
 
     ``state`` is one of ``valid`` / ``expired`` / ``used`` / ``revoked`` /
     ``not_found``, resolved in that precedence (used before revoked before
@@ -1197,14 +1204,21 @@ async def accept_invite_validate(
     ``app.bootstrap_context`` grant ADR 070 §2 requires for the ``invitations``
     RLS policy (migration 0368) — because no organisation context exists yet.
     Unlike the accept path it uses neither the live-only read nor a row lock: a
-    probe must not lock the row it only inspects. Only a ``not_found`` token
-    records an IP-based rate-limit failure; ``expired`` / ``used`` / ``revoked``
-    links and valid probes record nothing, so a passive reload never poisons the
-    shared login-lockout counter. Nothing clears the limiter either. The token
-    is taken in the body and is never logged.
+    probe must not lock the row it only inspects. Unusable tokens record an
+    IP-based rate-limit failure, and the probe is refused once ITS OWN budget is
+    exhausted — a bucket separate from the login / accept-invite one, so a burst
+    of probes (the page validates on every mount) can never lock anyone out of
+    signing in. A valid probe records nothing and clears nothing. The token is
+    taken in the body and is never logged.
     """
     ip = _client_ip(request)
-    limiter = get_auth_rate_limiter(settings)
+    # The probe has its OWN failure budget, never the login / accept one, so a
+    # reloaded expired link cannot lock anyone out of signing in.
+    limiter = get_invite_validate_rate_limiter(settings)
+    await _check_invite_validate_rate_limit(limiter, ip)
+    # Pre-auth: no tenant is known yet, so attribute the audited_system event to
+    # the unattributed sentinel org (mirrors the login/demo/refresh paths).
+    bind_audit_org(request, SYSTEM_ORG_ID)
 
     # Pre-auth: no principal and no org context exist yet. The grant is scoped
     # to this one pinned lookup and cleared as the bootstrap_read block exits.
@@ -1213,23 +1227,21 @@ async def accept_invite_validate(
         invitation = await get_by_token_hash(session, hash_invitation_token(req.token))
         if invitation is not None:
             organisation = await get_organisation(session, invitation.organisation_id)
-            if organisation is not None:
+            # A soft-deleted or suspended organisation cannot log in, so its
+            # invitation is not usable either. `get_organisation` does not filter
+            # `deleted_at`/`status`, so the liveness of the INVITING org is the
+            # login surface's own predicate rather than a NULL check.
+            if organisation is not None and is_login_active_org(organisation):
                 organisation_name = organisation.name
 
     state = _invite_validation_state(invitation)
     if state != "valid":
-        # Decouple the passive probe from the login-lockout counter: only a
-        # genuinely unknown token arms a lockout. An expired / used / revoked
-        # link is a real invitation a holder may legitimately reload on page
-        # load, and recording those would let repeated passive loads (or a
-        # NAT-shared invite wave) lock the IP out of login/refresh/logout.
-        if state == "not_found":
-            await _record_invite_validate_failure(limiter, ip)
+        await _record_invite_validate_failure(limiter, ip)
         return AcceptInviteValidateResponse(state=state)
 
-    # `state == "valid"` implies a row was found; guard the organisation read
-    # (a soft-deleted org is not a usable invitation) without emitting a
-    # half-valid verdict. This resolves to `not_found`, so it records a failure.
+    # `state == "valid"` implies a row was found; an invitation whose
+    # organisation is gone or inactive is unusable, and reporting it as valid
+    # would leak the invited identity for an org nobody can sign in to.
     if invitation is None or organisation_name is None:
         await _record_invite_validate_failure(limiter, ip)
         return AcceptInviteValidateResponse(state="not_found")

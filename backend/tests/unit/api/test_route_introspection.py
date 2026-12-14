@@ -125,7 +125,10 @@ EXEMPT: dict[tuple[str, str], str] = {
     # FAR-461: pre-enrollment token consumption happens before any principal
     # exists (the token IS the credential), so it cannot carry a permission tag.
     ("POST", "/api/v1/auth/accept-invite"): "auth (no principal - pre-enrollment token consumption)",
-    ("POST", "/api/v1/auth/accept-invite/validate"): "auth (no principal - read-only invite token probe)",
+    # FAR-3325: the accept page's READ-ONLY liveness probe. Same credential as
+    # the accept route above (the invite token in the body), no principal can
+    # exist before enrollment, and it only classifies a token.
+    ("POST", "/api/v1/auth/accept-invite/validate"): "auth (no principal - pre-enrollment token check)",
     # FAR-535: demo auto-login MINTS the principal — the kill switch + demo-org
     # viewer scoping are the gates; a permission tag would require the session
     # the endpoint exists to create.
