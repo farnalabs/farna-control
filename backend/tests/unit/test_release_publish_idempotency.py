@@ -308,6 +308,7 @@ def test_tag_step_verifies_the_expected_sha_for_the_branch_it_took() -> None:
 
 
 DOC = REPO_ROOT / "docs" / "offline-verifiable-evidence.md"
+RELEASE_PROCESS_DOC = REPO_ROOT / "docs" / "release-process.md"
 
 # The three workflows that sign and publish the release file artefacts. Every one
 # of them must be named as a ``--signer-workflow`` value in the doc, or a reader
@@ -350,3 +351,13 @@ def test_the_docs_describe_the_container_attestation_that_exists() -> None:
     assert "gh attestation verify oci://" in doc
     assert "attest-build-provenance" in doc
     assert "cosign keyless signatures and attestations bound to the image digest" not in doc
+
+    # FAR-3268: release-process.md used to claim the SBOM was the ONLY attested
+    # subject and that image attestation remained FAR-1869 work, which the
+    # workflow contradicts (all four images are attested and verified). It must
+    # not deny image attestation, and it must name the real mechanism.
+    release_process = RELEASE_PROCESS_DOC.read_text(encoding="utf-8")
+    assert "the SBOM is the only attested subject" not in release_process
+    assert "container-image and release-bundle attestation remain FAR-1869" not in release_process
+    assert "gh attestation verify oci://" in release_process
+    assert "attest-build-provenance" in release_process
