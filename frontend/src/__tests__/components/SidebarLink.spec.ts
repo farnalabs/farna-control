@@ -47,11 +47,13 @@ describe('SidebarLink', () => {
     expect(publicPreview.text()).toContain('Preview')
 
     // FAR-3326: route visibility has one release-gated value. The former
-    // `private_preview` badge is now `unreleased`, and the retired `in_dev`
-    // badge no longer exists, so no route can render "In Dev".
+    // `private_preview` badge is now `unreleased` in the current vocabulary,
+    // and the retired `in_dev` badge no longer exists, so no route can render
+    // "In Dev" or the old private-preview copy.
     const unreleased = mountLink({ visibility: 'unreleased' })
-    expect(unreleased.text()).toContain('Dev Preview')
+    expect(unreleased.text()).toContain('Not yet released')
     expect(unreleased.text()).not.toContain('In Dev')
+    expect(unreleased.text()).not.toContain('Dev Preview')
 
     const none = mountLink()
     expect(none.text()).not.toContain('Preview')
