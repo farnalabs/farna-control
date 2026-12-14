@@ -18,6 +18,7 @@ from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.scim_auth import ScimPrincipal, get_scim_plan_context, get_scim_principal
 from farna.core.audit_coverage import audit_session
 from farna.core.feature_flags import DbPlanContext, FeatureFlagRegistry
+from farna.db.models.onboarding_dismissal import OnboardingDismissal
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
 
@@ -184,12 +185,15 @@ class TestOnboardingRouteDispatch:
     def test_status_runs_real_auto_completion_queries(self) -> None:
         progress_result = MagicMock()
         progress_result.scalar_one_or_none.return_value = None
+        dismissed_result = MagicMock()
+        dismissed_result.first.return_value = None
         primitive_result = MagicMock()
         primitive_result.scalar_one_or_none.return_value = MagicMock()
         session = _session()
         session.execute = AsyncMock(
             side_effect=[
                 progress_result,
+                dismissed_result,
                 primitive_result,
                 primitive_result,
                 primitive_result,
@@ -209,8 +213,9 @@ class TestOnboardingRouteDispatch:
         progress_result.scalar_one_or_none.return_value = None
         empty_result = MagicMock()
         empty_result.scalar_one_or_none.return_value = None
+        empty_result.first.return_value = None
         session = _session()
-        session.execute = AsyncMock(side_effect=[progress_result, empty_result, empty_result, empty_result, empty_result, empty_result])
+        session.execute = AsyncMock(side_effect=[progress_result, empty_result, empty_result, empty_result, empty_result, empty_result, empty_result])
         _install_common_overrides(session)
         response = TestClient(app).get("/api/v1/onboarding/status")
         assert response.status_code == 200
@@ -239,16 +244,15 @@ class TestOnboardingRouteDispatch:
         assert progress.completed_actions == ["login"]
         assert not progress.skipped_actions
 
-    def test_dismiss_dispatches_and_marks_progress(self) -> None:
-        progress = MagicMock(completed_actions=[], skipped_actions=[], dismissed=False)
-        progress_result = MagicMock()
-        progress_result.scalar_one_or_none.return_value = progress
+    def test_dismiss_dispatches_and_records_per_account_dismissal(self) -> None:
         session = _session()
-        session.execute = AsyncMock(return_value=progress_result)
         _install_common_overrides(session)
         response = TestClient(app).post("/api/v1/onboarding/dismiss")
         assert response.status_code == 200
-        assert progress.dismissed is True
+        added = session.add.call_args.args[0]
+        assert isinstance(added, OnboardingDismissal)
+        assert added.organisation_id == _ORG_ID
+        assert added.account_id == _ACCOUNT_ID
 
 
 class TestScimRouteDispatch:
