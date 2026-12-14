@@ -66,6 +66,13 @@
             data-testid="envprofile-form-tier-badge"
           >{{ formTierLabel }}</span>
         </output>
+        <p
+          v-if="form.provider_type === 'local'"
+          class="mt-2 rounded-lg border border-amber-300/60 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+          role="note"
+        >
+          {{ $t('views.EnvironmentProfileForm.local_sandbox_warning') }}
+        </p>
       </div>
 
       <Field
@@ -321,6 +328,7 @@ const formTierLabel = computed(() => {
 // (FAR-1051) is local_docker / e2b / kubernetes; `local` and `runner_docker`
 // are system-seeded and not offered for manual creation.
 const providerTypeOptions = computed(() => [
+  { value: 'local', label: t('views.EnvironmentProfileForm.local_os_sandbox') },
   { value: 'local_docker', label: t('views.EnvironmentProfileForm.local_docker') },
   { value: 'e2b', label: t('views.EnvironmentProfileForm.e2b_sandboxed_cloud') },
   { value: 'kubernetes', label: t('views.EnvironmentProfileForm.kubernetes_external') },
@@ -534,6 +542,11 @@ async function handleSubmit() {
     initialisation_strategy: form.initialisation_strategy,
     persistence_policy: form.persistence_policy,
     visibility: isUpdate ? loadedVisibility.value : 'org',
+  }
+  // FAR-3279: a `local` profile is OS-sandboxed only — it must declare the
+  // sandbox engine. The backend refuses to create/save it otherwise.
+  if (form.provider_type === 'local') {
+    payload.config_json = { sandbox: { engine: 'mxc' } }
   }
 
   try {

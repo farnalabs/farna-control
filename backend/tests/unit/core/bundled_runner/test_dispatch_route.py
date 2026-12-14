@@ -172,11 +172,54 @@ async def test_e2b_profile_resolves_e2b_route() -> None:
     assert route.image_ref_override is None
 
 
-async def test_legacy_inert_local_provider_is_dispatch_unbound() -> None:
-    """D4 upgrade rule: `local` was NEVER dispatch-relevant — a bound ref must
-    raise the typed config error, never silently activate as dispatch reality."""
-    with pytest.raises(SandboxDispatchUnboundError, match="not dispatch-relevant"):
-        await resolve_sandbox_dispatch_route(_session_factory_returning(_profile("local")), _ORG, _PROFILE_ID)
+async def test_local_without_sandbox_setting_is_dispatch_unbound() -> None:
+    """FAR-3279: a `local` profile is OS-sandboxed only — without an explicit
+    config_json.sandbox.engine it is refused with a typed config error."""
+    profile = _profile("local", config_json={"timeout_seconds": 1800, "memory_mb": 1024})
+    with pytest.raises(SandboxDispatchUnboundError, match="must declare an OS sandbox"):
+        await resolve_sandbox_dispatch_route(_session_factory_returning(profile), _ORG, _PROFILE_ID)
+
+
+async def test_local_with_missing_executor_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-3279: with the sandbox declared but no usable executor, dispatch fails
+    closed with the typed error naming the executor (never a silent fallback)."""
+    from farna.core.runtime_provider import process_sandbox as _ps_module
+
+    monkeypatch.delenv("FARNA_CONTROL_MXC_EXECUTOR", raising=False)
+    monkeypatch.setenv("PATH", "")
+    _ps_module._DISCOVERY_CACHE.clear()
+    profile = _profile("local", config_json={"sandbox": {"engine": "mxc"}})
+    with pytest.raises(SandboxDispatchUnboundError, match="No OS-sandbox executor"):
+        await resolve_sandbox_dispatch_route(_session_factory_returning(profile), _ORG, _PROFILE_ID)
+
+
+async def test_local_with_selected_allowlist_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-3279: a selective egress allowlist is unsupported on this host — a
+    typed refusal, never a silent drop."""
+    from farna.core.runtime_provider import process_sandbox as _ps_module
+
+    monkeypatch.setenv("FARNA_CONTROL_MXC_EXECUTOR", __file__)
+    _ps_module._DISCOVERY_CACHE.clear()
+    profile = _profile("local", config_json={"sandbox": {"engine": "mxc"}}, network_policy="selected")
+    with pytest.raises(SandboxDispatchUnboundError, match="cannot enforce"):
+        await resolve_sandbox_dispatch_route(_session_factory_returning(profile), _ORG, _PROFILE_ID)
+
+
+async def test_local_with_discovered_executor_resolves_local_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-3279: a sandboxed local profile whose executor is discovered resolves
+    to the local route with the hub-resolved provider."""
+    from farna.core.runtime_provider import process_sandbox
+
+    async def _fake_discover(**kwargs: object) -> process_sandbox.SandboxExecutorInfo:
+        return process_sandbox.SandboxExecutorInfo(path="wxc-exec.exe", tier="fake", needs_dacl_augmentation=False)
+
+    monkeypatch.setattr(process_sandbox, "discover_executor", _fake_discover)
+    profile = _profile("local", config_json={"sandbox": {"engine": "mxc"}})
+    route = await resolve_sandbox_dispatch_route(_session_factory_returning(profile), _ORG, _PROFILE_ID)
+    assert route.provider_type == "local"
+    assert route.provider is not None
+    assert route.hub is not None
+    await route.hub.aclose()
 
 
 async def test_legacy_inert_local_docker_provider_is_dispatch_unbound() -> None:

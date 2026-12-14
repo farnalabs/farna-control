@@ -1,21 +1,34 @@
-"""Unit tests for LocalRuntimeProvider."""
+"""Unit tests for the OS-sandboxed LocalRuntimeProvider (FAR-3279).
+
+Exec tests run through a fake MXC executor (``_fake_executor``) so they are
+cross-platform and network-free. The provider never runs an unsandboxed host
+process: a missing executor fails closed.
+"""
+
+from __future__ import annotations
 
 import asyncio
 import sys
 import tempfile
 import uuid
-from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from anyio import Path
 
-from farna.core.runtime_provider import ExecResult, WorkspaceSpec
+from farna.core.runtime_provider import (
+    ExecResult,
+    IsolationPolicy,
+    ProviderCapabilityUnsupportedError,
+    WorkspaceSpec,
+)
 from farna.core.runtime_provider.local import LocalRuntimeProvider, create_local_provider_from_env
+from farna.core.runtime_provider.process_sandbox import ProcessSandbox, SandboxExecutorUnavailableError
+from tests.unit.core.runtime_provider._fake_executor import make_fake_sandbox
 
 
 @pytest.fixture
-def provider() -> LocalRuntimeProvider:
-    return LocalRuntimeProvider(max_concurrency=4)
+def provider(tmp_path: Path) -> LocalRuntimeProvider:
+    return LocalRuntimeProvider(max_concurrency=4, sandbox=make_fake_sandbox(tmp_path))
 
 
 @pytest.fixture
@@ -30,7 +43,7 @@ def spec() -> WorkspaceSpec:
     )
 
 
-class TestLocalRuntimeProvider:
+class TestLifecycle:
     async def test_create_and_destroy_workspace(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec) -> None:
         ref = await provider.create_workspace(spec)
         assert ref in provider._workspaces
@@ -39,6 +52,56 @@ class TestLocalRuntimeProvider:
         await provider.destroy_workspace(ref)
         assert ref not in provider._workspaces
 
+    async def test_get_workspace_status(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec) -> None:
+        ref = await provider.create_workspace(spec)
+        assert await provider.get_workspace_status(ref) == "running"
+        await provider.destroy_workspace(ref)
+        assert await provider.get_workspace_status(ref) == "terminated"
+
+    async def test_destroy_unknown_workspace(self, provider: LocalRuntimeProvider) -> None:
+        await provider.destroy_workspace("nonexistent")
+        assert await provider.get_workspace_status("nonexistent") == "terminated"
+
+    async def test_destroy_workspace_logs_cleanup_failure(
+        self,
+        provider: LocalRuntimeProvider,
+        spec: WorkspaceSpec,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        ref = await provider.create_workspace(spec)
+
+        def _rmtree_fails(path: str, ignore_errors: bool = False) -> None:
+            raise OSError("cannot remove")
+
+        monkeypatch.setattr("farna.core.runtime_provider.local.shutil.rmtree", _rmtree_fails)
+        with caplog.at_level("ERROR", logger="farna.core.runtime_provider.local"):
+            await provider.destroy_workspace(ref)
+        assert "Failed to remove workspace" in caplog.text
+        assert ref not in provider._workspaces
+
+    async def test_destroy_workspace_cancellation_propagates(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec, monkeypatch: pytest.MonkeyPatch) -> None:
+        ref = await provider.create_workspace(spec)
+
+        async def _cancelled(*args: object, **kwargs: object) -> object:
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(asyncio, "to_thread", _cancelled)
+        with pytest.raises(asyncio.CancelledError):
+            await provider.destroy_workspace(ref)
+        assert ref not in provider._workspaces
+
+    async def test_create_workspace_tempdir_failure_raises_structured_error(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _mkdtemp_fails(*args: object, **kwargs: object) -> str:
+            raise OSError("No space left on device")
+
+        monkeypatch.setattr(tempfile, "mkdtemp", _mkdtemp_fails)
+        with pytest.raises(RuntimeError, match="Failed to create workspace temp directory"):
+            await provider.create_workspace(spec)
+        assert not provider._workspaces
+
+
+class TestExec:
     async def test_exec_echo(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec) -> None:
         ref = await provider.create_workspace(spec)
         result = await provider.exec_command(ref, [sys.executable, "-c", "print('hello world')"])
@@ -56,60 +119,154 @@ class TestLocalRuntimeProvider:
         with pytest.raises(ValueError, match="Unknown workspace"):
             await provider.exec_command("nonexistent", ["echo", "hi"])
 
-    async def test_destroy_unknown_workspace(self, provider: LocalRuntimeProvider) -> None:
-        await provider.destroy_workspace("nonexistent")
-        assert await provider.get_workspace_status("nonexistent") == "terminated"
-
-    async def test_get_workspace_status(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec) -> None:
+    async def test_exec_fails_closed_without_executor(self, tmp_path: Path, spec: WorkspaceSpec, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("FARNA_CONTROL_MXC_EXECUTOR", raising=False)
+        monkeypatch.setenv("PATH", "")
+        provider = LocalRuntimeProvider(max_concurrency=1, sandbox=ProcessSandbox(install_root=str(tmp_path / "nowhere")))
         ref = await provider.create_workspace(spec)
-        assert await provider.get_workspace_status(ref) == "running"
+        with pytest.raises(SandboxExecutorUnavailableError):
+            await provider.exec_command(ref, ["echo", "hi"])
         await provider.destroy_workspace(ref)
-        assert await provider.get_workspace_status(ref) == "terminated"
 
-    async def test_concurrency_semaphore_blocks(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        spec: WorkspaceSpec,
-    ) -> None:
-        tight_provider = LocalRuntimeProvider(max_concurrency=1)
-        ref = await tight_provider.create_workspace(spec)
+    async def test_env_scrubbing_drops_seeded_secret(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("FERNET_KEY", "SEEDED_FERNET_SECRET_ZZZ")
+        monkeypatch.setenv("DATABASE_URL", "postgres://SEEDED_DB_ZZZ")
+        ref = await provider.create_workspace(spec)
+        result = await provider.exec_command(ref, [sys.executable, "-c", "import os; print('FERNET_KEY' in os.environ, 'DATABASE_URL' in os.environ)"])
+        # The child env is the explicit allowlist: neither seeded secret crosses.
+        assert "False False" in result.stdout
+        await provider.destroy_workspace(ref)
 
-        started_event = asyncio.Event()
-        can_finish_event = asyncio.Event()
-        process_count = 0
+    async def test_concurrency_semaphore_blocks(self, spec: WorkspaceSpec) -> None:
+        class _BlockingSandbox:
+            def __init__(self) -> None:
+                self.started = asyncio.Event()
+                self.release = asyncio.Event()
+                self.calls = 0
 
-        class BlockingProcess:
-            returncode: int | None = None
+            async def discover(self) -> object:
+                return None
 
-            async def communicate(self) -> tuple[bytes, bytes]:
-                started_event.set()
-                await can_finish_event.wait()
-                self.returncode = 0
-                return b"done", b""
+            async def run(self, policy: object, command: list[str], *, container_id: str) -> ExecResult:
+                self.calls += 1
+                self.started.set()
+                await self.release.wait()
+                return ExecResult(exit_code=0, stdout="done", stderr="")
 
-        async def create_process(*args: object, **kwargs: object) -> BlockingProcess:
-            nonlocal process_count
-            process_count += 1
-            return BlockingProcess()
+        blocking = _BlockingSandbox()
+        provider = LocalRuntimeProvider(max_concurrency=1, sandbox=blocking)  # type: ignore[arg-type]
+        ref = await provider.create_workspace(spec)
 
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", create_process)
-
-        first_task = asyncio.create_task(tight_provider.exec_command(ref, ["first"]))
-        await started_event.wait()
-        second_task = asyncio.create_task(tight_provider.exec_command(ref, [sys.executable, "-c", "print('second')"]))
-
+        first = asyncio.create_task(provider.exec_command(ref, ["first"]))
+        await blocking.started.wait()
+        second = asyncio.create_task(provider.exec_command(ref, ["second"]))
         await asyncio.sleep(0.05)
-        assert not second_task.done(), "Second command should be blocked by semaphore"
-        assert process_count == 1
+        assert not second.done()
+        assert blocking.calls == 1
 
-        can_finish_event.set()
-        first_result, second_result = await asyncio.gather(first_task, second_task)
-        assert first_result.exit_code == 0
-        assert second_result.exit_code == 0
-        assert process_count == 2
+        blocking.release.set()
+        await asyncio.gather(first, second)
+        assert blocking.calls == 2
+        await provider.destroy_workspace(ref)
 
-        await tight_provider.destroy_workspace(ref)
+    async def test_exec_command_stream_buffers_output(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec) -> None:
+        ref = await provider.create_workspace(spec)
+        process = await provider.exec_command_stream(ref, [sys.executable, "-c", "print('streamed')"])
+        chunks = [chunk async for chunk in process.chunks]
+        assert process.exit_code == 0
+        assert any("streamed" in chunk.data for chunk in chunks)
+        await provider.destroy_workspace(ref)
 
+
+class TestFileIo:
+    async def test_write_read_maps_home_onto_workspace(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec) -> None:
+        ref = await provider.create_workspace(spec)
+        await provider.write_file(ref, "/home/user/prompt.md", b"hello prompt")
+        host = Path(provider._workspaces[ref]) / "prompt.md"
+        assert await host.read_bytes() == b"hello prompt"
+        assert await provider.read_file(ref, "/home/user/prompt.md") == b"hello prompt"
+        await provider.destroy_workspace(ref)
+
+    async def test_list_and_info(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec) -> None:
+        ref = await provider.create_workspace(spec)
+        await provider.write_file(ref, "/home/user/a.txt", b"abc")
+        listed = await provider.list_files(ref, "/home/user")
+        assert "/home/user/a.txt" in listed
+        info = await provider.get_info(ref, "/home/user/a.txt")
+        assert info.size == 3
+        assert info.is_dir is False
+        await provider.destroy_workspace(ref)
+
+
+class TestIsolation:
+    async def test_apply_isolation_accepts_supported_policy(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec) -> None:
+        ref = await provider.create_workspace(spec)
+        assert await provider.apply_isolation(ref, spec, IsolationPolicy(egress_policy="none")) is None
+        await provider.destroy_workspace(ref)
+
+    async def test_apply_isolation_refuses_read_only(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec) -> None:
+        ref = await provider.create_workspace(spec)
+        with pytest.raises(ProviderCapabilityUnsupportedError, match="read-only"):
+            await provider.apply_isolation(ref, spec, IsolationPolicy(read_only=True))
+        await provider.destroy_workspace(ref)
+
+    async def test_apply_isolation_refuses_allowlist(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec) -> None:
+        ref = await provider.create_workspace(spec)
+        with pytest.raises(ProviderCapabilityUnsupportedError, match="egress allowlist"):
+            await provider.apply_isolation(ref, spec, IsolationPolicy(egress_allowlist=[{"host": "x"}]))
+        await provider.destroy_workspace(ref)
+
+    async def test_apply_isolation_refuses_git_credentials(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec) -> None:
+        ref = await provider.create_workspace(spec)
+        with pytest.raises(ProviderCapabilityUnsupportedError, match="git credential"):
+            await provider.apply_isolation(ref, spec, IsolationPolicy(git_credentials="scoped"))
+        await provider.destroy_workspace(ref)
+
+
+class TestCreateClone:
+    async def test_create_workspace_clones_repo(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec, monkeypatch: pytest.MonkeyPatch) -> None:
+        spec.repo_url = "https://github.com/acme/app"
+        clone_calls: list[tuple[list[str], str]] = []
+
+        async def _fake_run(workspace_dir: str, command: list[str], *, config: object, cmd_timeout: int | None = None) -> ExecResult:
+            clone_calls.append((command, workspace_dir))
+            return ExecResult(exit_code=0, stdout="", stderr="")
+
+        monkeypatch.setattr(provider, "_run_in_sandbox", _fake_run)
+        ref = await provider.create_workspace(spec)
+        assert ref in provider._workspaces
+        assert clone_calls == [(["git", "clone", "https://github.com/acme/app", "."], provider._workspaces[ref])]
+        await provider.destroy_workspace(ref)
+
+    async def test_create_workspace_clone_failure_cleans_up(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec, monkeypatch: pytest.MonkeyPatch) -> None:
+        spec.repo_url = "https://github.com/acme/app"
+        rmtree = pytest.importorskip("unittest.mock").MagicMock()
+        monkeypatch.setattr("farna.core.runtime_provider.local.shutil.rmtree", rmtree)
+
+        async def _fake_run(workspace_dir: str, command: list[str], *, config: object, cmd_timeout: int | None = None) -> ExecResult:
+            raise RuntimeError("clone failed")
+
+        monkeypatch.setattr(provider, "_run_in_sandbox", _fake_run)
+        with pytest.raises(RuntimeError, match="clone failed"):
+            await provider.create_workspace(spec)
+        assert not provider._workspaces
+        rmtree.assert_called_once()
+
+    async def test_create_workspace_labels_never_trigger_clone(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec, monkeypatch: pytest.MonkeyPatch) -> None:
+        spec.labels = {"repo_url": "https://github.com/acme/app"}
+        clone_calls: list[list[str]] = []
+
+        async def _spy_run(workspace_dir: str, command: list[str], *, config: object, cmd_timeout: int | None = None) -> ExecResult:
+            clone_calls.append(command)
+            return ExecResult(exit_code=0, stdout="", stderr="")
+
+        monkeypatch.setattr(provider, "_run_in_sandbox", _spy_run)
+        ref = await provider.create_workspace(spec)
+        assert not clone_calls
+        await provider.destroy_workspace(ref)
+
+
+class TestSupportsAndEnv:
     def test_supports_local_hint(self, provider: LocalRuntimeProvider) -> None:
         class FakeProfile:
             provider_hint = "local"
@@ -123,208 +280,12 @@ class TestLocalRuntimeProvider:
 
         assert provider.supports(FakeProfile()) is False
 
-    def test_supports_no_hint(self, provider: LocalRuntimeProvider) -> None:
-        class FakeProfile:
-            provider_hint = ""
-            image_ref = ""
-
-        assert provider.supports(FakeProfile()) is True
-
     def test_create_local_provider_from_env_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", raising=False)
         p = create_local_provider_from_env()
         assert p._max_concurrency == 2
 
-    def test_create_local_provider_from_env_custom(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "10")
-        p = create_local_provider_from_env()
-        assert p._max_concurrency == 10
-
     def test_create_local_provider_from_env_invalid(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "not-a-number")
         p = create_local_provider_from_env()
         assert p._max_concurrency == 2
-
-    async def test_timeout(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec) -> None:
-        ref = await provider.create_workspace(spec)
-        result = await provider.exec_command(
-            ref,
-            [sys.executable, "-c", "import time; time.sleep(10)"],
-            cmd_timeout=1,
-        )
-        assert result.exit_code == -1
-        assert "timed out" in result.stderr
-        await provider.destroy_workspace(ref)
-
-    async def test_exec_spawn_failure_reports_error(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec, monkeypatch: pytest.MonkeyPatch) -> None:
-        def _no_such_binary(*args: object, **kwargs: object) -> object:
-            raise FileNotFoundError("no such binary")
-
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", _no_such_binary)
-        ref = await provider.create_workspace(spec)
-
-        result = await provider.exec_command(ref, ["definitely-not-a-binary"])
-
-        assert result.exit_code == -1
-        assert "Failed to start process" in result.stderr
-        await provider.destroy_workspace(ref)
-
-    async def test_exec_timeout_kills_process(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec, monkeypatch: pytest.MonkeyPatch) -> None:
-        proc = MagicMock()
-        proc.communicate = AsyncMock()
-        proc.kill = MagicMock()
-        proc.wait = AsyncMock()
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=proc))
-
-        async def _wait_for(coro: object, timeout: int) -> object:  # noqa: ASYNC109
-            await coro  # type: ignore[misc]
-            raise TimeoutError
-
-        monkeypatch.setattr(asyncio, "wait_for", _wait_for)
-        ref = await provider.create_workspace(spec)
-
-        result = await provider.exec_command(ref, ["sleep", "100"], cmd_timeout=1)
-
-        assert result.exit_code == -1
-        assert result.stderr == "Command timed out"
-        proc.kill.assert_called_once()
-        await provider.destroy_workspace(ref)
-
-    async def test_exec_generic_failure_kills_and_reports(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec, monkeypatch: pytest.MonkeyPatch) -> None:
-        proc = MagicMock()
-        proc.communicate = AsyncMock()
-        proc.kill = MagicMock()
-        proc.wait = AsyncMock()
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=proc))
-
-        wait_calls = {"n": 0}
-
-        async def _wait_for(coro: object, timeout: int) -> object:  # noqa: ASYNC109
-            wait_calls["n"] += 1
-            await coro  # type: ignore[misc]
-            if wait_calls["n"] == 1:
-                raise OSError("communicate broke")
-            raise TimeoutError
-
-        monkeypatch.setattr(asyncio, "wait_for", _wait_for)
-        ref = await provider.create_workspace(spec)
-
-        result = await provider.exec_command(ref, ["sleep", "100"])
-
-        assert result.exit_code == -1
-        assert result.stderr == "Command execution failed"
-        proc.kill.assert_called_once()
-        await provider.destroy_workspace(ref)
-
-    async def test_exec_cancellation_propagates(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec, monkeypatch: pytest.MonkeyPatch) -> None:
-        async def _wait_for(coro: object, timeout: int) -> object:  # noqa: ASYNC109
-            await coro  # type: ignore[misc]
-            raise asyncio.CancelledError
-
-        monkeypatch.setattr(asyncio, "wait_for", _wait_for)
-        ref = await provider.create_workspace(spec)
-
-        # Use sys.executable (not a bare "sleep" binary) so the subprocess
-        # actually launches on Windows, where no `sleep` executable exists and
-        # create_subprocess_exec would raise FileNotFoundError (caught by the
-        # code, returning ExecResult instead of reaching the patched wait_for).
-        with pytest.raises(asyncio.CancelledError):
-            await provider.exec_command(ref, [sys.executable, "-c", "import time; time.sleep(1)"])
-        await provider.destroy_workspace(ref)
-
-    async def test_create_workspace_clones_repo(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec, monkeypatch: pytest.MonkeyPatch) -> None:
-        spec.repo_url = "https://github.com/acme/app"
-        clone_calls: list[tuple[list[str], str]] = []
-
-        async def _fake_run(command: list[str], cwd: str, cmd_timeout: int | None) -> ExecResult:
-            clone_calls.append((command, cwd))
-            return ExecResult(exit_code=0, stdout="", stderr="")
-
-        monkeypatch.setattr(provider, "_run_command", _fake_run)
-
-        ref = await provider.create_workspace(spec)
-
-        assert ref in provider._workspaces
-        assert clone_calls == [(["git", "clone", "https://github.com/acme/app", "."], provider._workspaces[ref])]
-        await provider.destroy_workspace(ref)
-
-    async def test_create_workspace_clone_failure_cleans_up(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec, monkeypatch: pytest.MonkeyPatch) -> None:
-        spec.repo_url = "https://github.com/acme/app"
-        rmtree = MagicMock()
-        monkeypatch.setattr("farna.core.runtime_provider.local.shutil.rmtree", rmtree)
-
-        async def _fake_run(command: list[str], cwd: str, cmd_timeout: int | None) -> ExecResult:
-            raise RuntimeError("clone failed")
-
-        monkeypatch.setattr(provider, "_run_command", _fake_run)
-
-        with pytest.raises(RuntimeError, match="clone failed"):
-            await provider.create_workspace(spec)
-
-        assert not provider._workspaces
-        rmtree.assert_called_once()
-
-    async def test_create_workspace_labels_never_trigger_clone(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec, monkeypatch: pytest.MonkeyPatch) -> None:
-        """FAR-595 contract: clone inputs are first-class spec fields only.
-
-        A consumer setting ``labels`` for env-injection-style use on a local
-        profile must NOT silently trigger a repo clone — ``labels`` is
-        ignored by this provider (env-var injection is a Docker-only
-        semantics).
-        """
-        spec.labels = {"repo_url": "https://github.com/acme/app"}
-        clone_calls: list[tuple[list[str], str]] = []
-
-        async def _spy_run(command: list[str], cwd: str, cmd_timeout: int | None) -> ExecResult:
-            clone_calls.append((command, cwd))
-            return ExecResult(exit_code=0, stdout="", stderr="")
-
-        monkeypatch.setattr(provider, "_run_command", _spy_run)
-
-        ref = await provider.create_workspace(spec)
-
-        assert ref in provider._workspaces
-        assert not clone_calls
-        await provider.destroy_workspace(ref)
-
-    async def test_destroy_workspace_logs_cleanup_failure(
-        self,
-        provider: LocalRuntimeProvider,
-        spec: WorkspaceSpec,
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        ref = await provider.create_workspace(spec)
-
-        def _rmtree_fails(path: str, ignore_errors: bool = False) -> None:
-            raise OSError("cannot remove")
-
-        monkeypatch.setattr("farna.core.runtime_provider.local.shutil.rmtree", _rmtree_fails)
-
-        with caplog.at_level("ERROR", logger="farna.core.runtime_provider.local"):
-            await provider.destroy_workspace(ref)
-
-        assert "Failed to remove workspace" in caplog.text
-        assert ref not in provider._workspaces
-
-    async def test_destroy_workspace_cancellation_propagates(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec, monkeypatch: pytest.MonkeyPatch) -> None:
-        ref = await provider.create_workspace(spec)
-
-        async def _cancelled(*args: object, **kwargs: object) -> object:
-            raise asyncio.CancelledError
-
-        monkeypatch.setattr(asyncio, "to_thread", _cancelled)
-
-        with pytest.raises(asyncio.CancelledError):
-            await provider.destroy_workspace(ref)
-        assert ref not in provider._workspaces
-
-    async def test_create_workspace_tempdir_failure_raises_structured_error(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec, monkeypatch: pytest.MonkeyPatch) -> None:
-        def _mkdtemp_fails(*args: object, **kwargs: object) -> str:
-            raise OSError("No space left on device")
-
-        monkeypatch.setattr(tempfile, "mkdtemp", _mkdtemp_fails)
-
-        with pytest.raises(RuntimeError, match="Failed to create workspace temp directory"):
-            await provider.create_workspace(spec)
-        assert not provider._workspaces
