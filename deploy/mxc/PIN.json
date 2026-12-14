@@ -3,14 +3,24 @@
   "comment": [
     "Pinned MXC (Microsoft execution-container executor) source build for the native bundles.",
     "This file is the SINGLE source of truth for the build: .github/workflows/mxc-build.yml",
-    "reads it, and scripts/mxc_gates.py reads it, so nothing here is duplicated in code.",
-    "Bumping MXC means editing this file only: the build, the telemetry gates and the",
-    "per-platform asset contract all follow from it. See deploy/mxc/README.md."
+    "reads it, and scripts/mxc_gates.py / scripts/mxc_request.py read it, so nothing here is",
+    "duplicated in code or tests. Bumping MXC means editing this file only: the build, the",
+    "telemetry gates, the request contract and the per-platform asset list all follow from it.",
+    "See deploy/mxc/README.md."
   ],
   "tag": "v1.0.0",
   "commit": "7bf210247986cb73b1b314df60c2f1109c479c0b",
   "source_url": "https://github.com/microsoft/mxc",
   "licence": "MIT",
+  "licence_file": "LICENSE.md",
+  "notice_files": [],
+  "licence_text_must_contain": [
+    "MIT License",
+    "Copyright (c) Microsoft Corporation.",
+    "Permission is hereby granted, free of charge, to any person obtaining a copy",
+    "The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.",
+    "THE SOFTWARE IS PROVIDED \"AS IS\""
+  ],
   "rust_channel": "1.93",
   "toolchain_file": "src/rust-toolchain.toml",
   "build_note": "Default features only (no microvm, wslc, hyperlight, isolation_session or tier2_bfs). No Node/.NET SDK packaging: this build produces the executor binaries the FAR-3279 adapter dispatches, nothing else.",
@@ -33,7 +43,10 @@
       "watson.telemetry"
     ],
     "forbidden_component_substrings": [
-      "telemetry"
+      "telemetry",
+      "diagtrack",
+      "onecollector",
+      "vortex"
     ]
   },
   "platforms": [
@@ -48,13 +61,13 @@
         "wxc_winhttp_proxy_shim"
       ],
       "executor": "wxc-exec.exe",
+      "containment": "processcontainer",
       "assets": [
         "wxc-exec.exe",
         "wxc-host-prep.exe",
         "winhttp-proxy-shim.exe",
         "plm.exe"
-      ],
-      "smoke": "windows-processcontainer"
+      ]
     },
     {
       "id": "linux-x64",
@@ -66,12 +79,12 @@
         "mxc_ffi"
       ],
       "executor": "lxc-exec",
+      "containment": "bubblewrap",
       "assets": [
         "lxc-exec",
         "unix-test-proxy",
         "libmxc_ffi.so"
-      ],
-      "smoke": "linux-lxc"
+      ]
     },
     {
       "id": "linux-arm64",
@@ -83,12 +96,12 @@
         "mxc_ffi"
       ],
       "executor": "lxc-exec",
+      "containment": "bubblewrap",
       "assets": [
         "lxc-exec",
         "unix-test-proxy",
         "libmxc_ffi.so"
-      ],
-      "smoke": "linux-lxc"
+      ]
     },
     {
       "id": "macos-arm64",
@@ -100,12 +113,12 @@
         "mxc_ffi"
       ],
       "executor": "mxc-exec-mac",
+      "containment": "seatbelt",
       "assets": [
         "mxc-exec-mac",
         "unix-test-proxy",
         "libmxc_ffi.dylib"
-      ],
-      "smoke": "macos-seatbelt"
+      ]
     },
     {
       "id": "macos-x64",
@@ -117,12 +130,12 @@
         "mxc_ffi"
       ],
       "executor": "mxc-exec-mac",
+      "containment": "seatbelt",
       "assets": [
         "mxc-exec-mac",
         "unix-test-proxy",
         "libmxc_ffi.dylib"
-      ],
-      "smoke": "macos-seatbelt"
+      ]
     }
   ]
 }
