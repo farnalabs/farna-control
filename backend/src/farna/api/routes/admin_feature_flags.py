@@ -42,6 +42,7 @@ from farna.core.feature_flags import (
     RETIRED_INTERNAL_FLAGS,
     FeatureFlagRegistry,
     feature_overrides_from_settings,
+    resolve_flag_state,
     resolve_plan_context,
 )
 from farna.core.license import get_license, verify_license_key
@@ -411,7 +412,7 @@ async def list_feature_flags(
                     "name": f.name,
                     "description": f.description,
                     "tier": f.tier,
-                    "currently_active": org_overrides.get(f.name, f.currently_active),
+                    "currently_active": resolve_flag_state(f.name, f.currently_active, org_overrides.get(f.name)).active,
                     "depends_on": f.depends_on,
                 }
                 for f in registry.list_flags()
@@ -502,18 +503,20 @@ async def get_feature_flag(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Unknown feature flag: {flag_name}",
             )
-        # Overlay the caller's org ``feature_overrides`` on the registry default
-        # so this endpoint reports the SAME effective ``currently_active`` as
-        # the list endpoint (which the frontend consumes). Best-effort: a
-        # failed org read falls back to the registry default.
-        currently_active = flag.currently_active
+        # Compose the caller's org ``feature_overrides`` with the instance layer
+        # through the ONE resolver so this endpoint reports the SAME effective
+        # ``currently_active`` as the list endpoint and ``GET /api/v1/plan`` — a
+        # system kill switch wins over an org position. Best-effort: a failed
+        # org read falls back to the registry default.
+        org_override: bool | None = None
         if current_user.organisation_id is not None:
             try:
                 org_overrides = await _read_org_overrides(session, current_user.organisation_id)
             except Exception:
                 logger.warning("feature-flags.org_override_read_failed", exc_info=True)
             else:
-                currently_active = org_overrides.get(flag.name, flag.currently_active)
+                org_override = org_overrides.get(flag.name)
+        currently_active = resolve_flag_state(flag.name, flag.currently_active, org_override).active
         return {
             "name": flag.name,
             "description": flag.description,

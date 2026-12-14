@@ -217,7 +217,10 @@ class TestManifestLoad:
         # the demo org's read-only viewer. It was team-tier before FAR-2665, so
         # this test never saw it; the exception (pinned exactly by
         # test_admin_routes_require_admin_role) must be honoured here too now
-        # that the route carries no entitlement.
+        # that the route carries no entitlement. FAR-3297 added `operator`, the
+        # role that debugs a failed run, to match the backend guard
+        # (`require_permission("errors.resolve")`, a viewer floor).
+        error_dashboard_roles = ["viewer", "operator", "admin"]
         viewer_visible_admin_routes = {"/admin/errors", "/admin/errors/:id"}
         manifest = load_manifest()
         seen_system_map_routes: set[str] = set()
@@ -227,7 +230,7 @@ class TestManifestLoad:
             if route["required_roles"] == ["admin"]:
                 continue
             if path in viewer_visible_admin_routes:
-                assert route["required_roles"] == ["admin", "viewer"], f"Viewer-readable admin route {path} must require exactly ['admin', 'viewer']"
+                assert route["required_roles"] == error_dashboard_roles, f"Viewer-readable admin route {path} must require exactly {error_dashboard_roles}"
                 continue
             if path in viewer_readable_system_map_routes:
                 read_permission = viewer_readable_system_map_routes[path]
@@ -259,15 +262,18 @@ class TestManifestLoad:
         /admin route that declares no org role (for example ``/admin/evidence``)
         is gated elsewhere (a dedicated permission) and is out of scope here.
 
-        Exception (FAR-2356): the error dashboard is deliberately reachable by
-        the demo org's read-only `viewer` principal as well as an `admin`, so
-        these routes carry `required_roles: [admin, viewer]`. The exception is
-        an explicit allowlist: any other /admin route widening past
-        `["admin"]` still fails here.
+        Exception (FAR-2356, widened by FAR-3297): the error dashboard is
+        deliberately reachable by the demo org's read-only `viewer` principal and
+        by the `operator` who debugs a failed run, as well as an `admin`, so
+        these routes carry `required_roles: [viewer, operator, admin]` - the
+        roles the backend `require_permission("errors.resolve")` guard admits.
+        The exception is an explicit allowlist: any other /admin route widening
+        past `["admin"]` still fails here.
         """
         _reset_manifest()
         from farna.core.manifest import load_manifest
 
+        error_dashboard_roles = ["viewer", "operator", "admin"]
         viewer_visible_admin_routes = {"/admin/errors", "/admin/errors/:id"}
         manifest = load_manifest()
         for path, route in manifest["routes"].items():
@@ -278,7 +284,7 @@ class TestManifestLoad:
             if route.get("system_admin_only") is True:
                 assert route["required_roles"] is None, f"system_admin_only route {path} must not carry an org-role gate"
             else:
-                expected_roles = ["admin", "viewer"] if path in viewer_visible_admin_routes else ["admin"]
+                expected_roles = error_dashboard_roles if path in viewer_visible_admin_routes else ["admin"]
                 assert route["required_roles"] == expected_roles, f"Route {path} should require {expected_roles} role(s)"
 
 

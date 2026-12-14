@@ -14,8 +14,16 @@ x-admin: &admin
     required_roles: [admin]
     required_permissions:
 
+# FAR-3297: the Error Dashboard role set is the navigation set for a backend
+# guard whose floor is viewer - `require_permission("errors.resolve")` admits
+# viewer, runner, operator and admin. It lists viewer (the read-only/demo
+# principal must be able to inspect diagnostics), operator (the role that
+# debugs a failed run) and admin. `runner` is admitted by the guard but is an
+# execution identity, not a dashboard operator, so it is deliberately not a
+# navigation role. The anchor keeps its historical name from FAR-2356; the
+# /admin/errors routes are its only consumers.
 x-admin-viewer: &admin_viewer
-    required_roles: [admin, viewer]
+    required_roles: [viewer, operator, admin]
     required_permissions:
 
 routes:

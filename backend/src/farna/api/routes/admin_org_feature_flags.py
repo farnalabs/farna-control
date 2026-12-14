@@ -52,7 +52,14 @@ from farna.api.routes.admin_feature_flags import (
 )
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
-from farna.core.feature_flags import FeatureFlag, feature_overrides_from_settings
+from farna.core.feature_flags import (
+    HARD_DISABLED_FLAGS,
+    NON_ORG_OVERRIDABLE_FLAGS,
+    FeatureFlag,
+    feature_overrides_from_settings,
+    resolve_flag_layers,
+    system_override_for,
+)
 from farna.db.crud.organisation import get_organisation
 from farna.db.rls import set_rls_org
 from farna.settings import Settings, get_settings
@@ -149,11 +156,26 @@ async def _resolve_settable_flag(
     return flag
 
 
-def _item(flag: FeatureFlag, *, enabled: bool, overridden: bool) -> OrgFeatureFlagItem:
+def _item(flag: FeatureFlag, *, org_override: bool | None, overridden: bool) -> OrgFeatureFlagItem:
+    """One row resolved through the shared flag resolver.
+
+    ``enabled`` is the composed effective state (a system kill switch wins, then
+    an org position, then the instance value), so it agrees with ``resolve_flag``
+    and the plan payload. ``default`` is the instance value before the org
+    position applies; ``overridden`` reports whether the org has an explicit
+    entry.
+    """
+    resolution = resolve_flag_layers(
+        instance_active=flag.currently_active,
+        system_override=system_override_for(flag.name),
+        org_override=org_override,
+        hard_disabled=flag.name in HARD_DISABLED_FLAGS,
+        org_overridable=flag.name not in NON_ORG_OVERRIDABLE_FLAGS,
+    )
     return OrgFeatureFlagItem(
         name=flag.name,
         description=flag.description,
-        enabled=enabled,
+        enabled=resolution.active,
         overridden=overridden,
         default=flag.currently_active,
     )
@@ -173,7 +195,7 @@ async def list_org_feature_flags(
         flags=[
             _item(
                 flag,
-                enabled=overrides.get(flag.name, flag.currently_active),
+                org_override=overrides.get(flag.name),
                 overridden=flag.name in overrides,
             )
             for flag in registry.list_flags()
@@ -210,7 +232,7 @@ async def set_org_feature_flag(
         flag_name=flag_name,
         enabled=req.enabled,
     )
-    return _item(flag, enabled=req.enabled, overridden=True)
+    return _item(flag, org_override=req.enabled, overridden=True)
 
 
 @router.delete(
@@ -258,4 +280,4 @@ async def clear_org_feature_flag(
         flag_name=flag_name,
         enabled=None,
     )
-    return _item(flag, enabled=flag.currently_active, overridden=False)
+    return _item(flag, org_override=None, overridden=False)

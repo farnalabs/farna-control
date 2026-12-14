@@ -350,11 +350,21 @@ class TestResolveFlag:
         FeatureFlagRegistry._overrides.clear()
         return FeatureFlagRegistry(current_tier=tier)
 
-    async def test_system_override_wins_over_entity_overrides(self) -> None:
+    async def test_system_force_on_does_not_erase_an_org_off(self) -> None:
+        """FAR-3312: a system force-ON does not silently override an org OFF.
+
+        The instance gate is open, so the org position (Off) decides.
+        """
         registry = self._registry()
         registry.set_override("sso", True)
         with patch.object(registry, "_get_org_override", new=AsyncMock(return_value=False)):
-            assert await registry.resolve_flag("sso", org_id=_ORG_ID) is True
+            assert await registry.resolve_flag("sso", org_id=_ORG_ID) is False
+
+    async def test_system_kill_switch_turns_off_for_everyone(self) -> None:
+        registry = self._registry()
+        registry.set_override("eval_system", False)
+        with patch.object(registry, "_get_org_override", new=AsyncMock(return_value=True)):
+            assert await registry.resolve_flag("eval_system", org_id=_ORG_ID) is False
 
     async def test_org_override_used_when_no_system_override(self) -> None:
         registry = self._registry()
