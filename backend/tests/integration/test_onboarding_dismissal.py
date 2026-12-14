@@ -137,3 +137,34 @@ async def test_the_owner_can_dismiss_their_own_wizard(integration_client: AsyncC
 
     assert first["dismissed"] is True
     assert second["dismissed"] is True
+
+
+async def _direct_dismissal_account_ids(app_engine: AsyncEngine, org_id: uuid.UUID, account_id: uuid.UUID | None) -> list[str]:
+    async with app_engine.connect() as conn, conn.begin():
+        await conn.execute(text("SELECT set_config('app.organisation_id', :oid, true)"), {"oid": str(org_id)})
+        if account_id is not None:
+            await conn.execute(text("SELECT set_config('app.user_id', :uid, true)"), {"uid": str(account_id)})
+        rows = (await conn.execute(text("SELECT account_id FROM onboarding_dismissal"))).scalars().all()
+    return sorted(str(row) for row in rows)
+
+
+async def test_onboarding_dismissal_rls_fails_closed_across_accounts(
+    integration_client: AsyncClient,
+    db_engine: AsyncEngine,
+    app_engine: AsyncEngine,
+) -> None:
+    async with _org_with_members(db_engine, ("viewer", "admin")) as (org_id, account_ids):
+        viewer_id, owner_id = account_ids
+        viewer_token = _token(org_id, viewer_id, "viewer")
+        await _dismiss(integration_client, viewer_token)
+
+        async with db_engine.connect() as conn:
+            stored = (await conn.execute(text("SELECT count(*) FROM onboarding_dismissal WHERE organisation_id = :oid"), {"oid": str(org_id)})).scalar_one()
+        assert stored == 1
+
+        assert await _direct_dismissal_account_ids(app_engine, org_id, viewer_id) == [str(viewer_id)]
+        assert await _direct_dismissal_account_ids(app_engine, org_id, owner_id) == []
+        assert await _direct_dismissal_account_ids(app_engine, org_id, None) == []
+
+        async with _org_with_members(db_engine, ("admin",)) as (other_org_id, _other_accounts):
+            assert await _direct_dismissal_account_ids(app_engine, other_org_id, viewer_id) == []
