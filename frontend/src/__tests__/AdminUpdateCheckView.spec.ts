@@ -1,0 +1,546 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { mount, flushPromises, type DOMWrapper } from '@vue/test-utils'
+
+vi.mock('../lib/api/client', () => ({
+  api: {
+    GET: vi.fn(),
+    PUT: vi.fn(),
+    POST: vi.fn(),
+  },
+  getAccessToken: vi.fn().mockReturnValue('mock-token'),
+}))
+
+import AdminUpdateCheckView from '../views/AdminUpdateCheckView.vue'
+import { api } from '../lib/api/client'
+
+type Mock = ReturnType<typeof vi.fn>
+
+function getMock(): Mock {
+  return api.GET as unknown as Mock
+}
+function putMock(): Mock {
+  return api.PUT as unknown as Mock
+}
+function postMock(): Mock {
+  return api.POST as unknown as Mock
+}
+
+interface StatusOverrides {
+  [key: string]: unknown
+}
+
+function statusPayload(overrides: StatusOverrides = {}): Record<string, unknown> {
+  return {
+    running_version: '0.4.6',
+    enabled: false,
+    feed_url: '',
+    interval_seconds: 86400,
+    last_check_at: null,
+    last_check_result: 'never',
+    last_check_error: null,
+    latest_version: null,
+    update_available: null,
+    state: 'disabled',
+    message: 'Update check disabled, latest unknown',
+    channel: null,
+    minimum_upgrade_from: null,
+    release_date: null,
+    notes_url: null,
+    advisories: [],
+    ...overrides,
+  }
+}
+
+function resolveGet(payload: Record<string, unknown>): void {
+  getMock().mockResolvedValue({ data: payload, error: undefined })
+}
+
+function mountView() {
+  return mount(AdminUpdateCheckView)
+}
+
+function setFiles(input: Omit<DOMWrapper<HTMLInputElement>, 'exists'>, files: File[]): Promise<void> {
+  Object.defineProperty(input.element, 'files', { value: files, configurable: true })
+  return input.trigger('change')
+}
+
+function makeFile(name: string, content: string): File {
+  return new File([content], name, { type: 'application/json' })
+}
+
+describe('AdminUpdateCheckView', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('renders the disabled state as "disabled, latest unknown" and never as up to date', async () => {
+    resolveGet(statusPayload())
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Disabled')
+    expect(wrapper.get('[data-testid="update-check-message"]').text()).toBe(
+      'Update check disabled, latest unknown',
+    )
+    expect(wrapper.get('[data-testid="update-check-latest-version"]').text()).toBe('Unknown')
+    expect(wrapper.get('[data-testid="update-check-enabled"]').text()).toBe('Disabled')
+    expect(wrapper.text().toLowerCase()).not.toContain('up to date')
+  })
+
+  it('renders the never-run (unknown) state without implying up to date', async () => {
+    resolveGet(
+      statusPayload({
+        enabled: true,
+        state: 'unknown',
+        last_check_result: 'never',
+        message: 'Update check enabled but no verified latest version is known',
+      }),
+    )
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Unknown')
+    expect(wrapper.get('[data-testid="update-check-message"]').text()).toBe(
+      'Update check enabled but no verified latest version is known',
+    )
+    expect(wrapper.get('[data-testid="update-check-latest-version"]').text()).toBe('Unknown')
+    expect(wrapper.get('[data-testid="update-check-last-check-result"]').text()).toBe('Never run')
+    expect(wrapper.get('[data-testid="update-check-last-check-at"]').text()).toBe('Never')
+    expect(wrapper.text().toLowerCase()).not.toContain('up to date')
+  })
+
+  it('renders the up-to-date state from a verified result', async () => {
+    resolveGet(
+      statusPayload({
+        enabled: true,
+        state: 'up_to_date',
+        last_check_result: 'ok',
+        last_check_at: '2026-12-13T10:00:00+00:00',
+        latest_version: '0.4.6',
+        update_available: false,
+        message: 'Running the latest known version (0.4.6).',
+        feed_url: 'https://updates.example.com/release.json',
+      }),
+    )
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Up to date')
+    expect(wrapper.get('[data-testid="update-check-latest-version"]').text()).toBe('0.4.6')
+    expect(wrapper.get('[data-testid="update-check-message"]').text()).toContain(
+      'Running the latest known version',
+    )
+    expect(wrapper.get('[data-testid="update-check-feed-url"]').text()).toBe(
+      'https://updates.example.com/release.json',
+    )
+    expect(wrapper.get('[data-testid="update-check-interval"]').text()).toBe('86400')
+  })
+
+  it('renders the update-available state with the newer version', async () => {
+    resolveGet(
+      statusPayload({
+        enabled: true,
+        state: 'update_available',
+        last_check_result: 'ok',
+        latest_version: '0.4.7',
+        update_available: true,
+        message: 'A newer version (0.4.7) is available.',
+      }),
+    )
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Update available')
+    expect(wrapper.get('[data-testid="update-check-latest-version"]').text()).toBe('0.4.7')
+    expect(wrapper.get('[data-testid="update-check-message"]').text()).toBe(
+      'A newer version (0.4.7) is available.',
+    )
+  })
+
+  it('lists advisories sorted by severity with affected and not-affected rows', async () => {
+    resolveGet(
+      statusPayload({
+        enabled: true,
+        state: 'update_available',
+        last_check_result: 'ok',
+        latest_version: '0.4.7',
+        update_available: true,
+        message: 'A newer version (0.4.7) is available.',
+        advisories: [
+          {
+            identifier: 'CVE-2026-0002',
+            severity: 'low',
+            fixed_in: '0.4.0',
+            summary: 'A low-severity issue already fixed in the running version.',
+            url: 'https://example.com/low',
+            affected: false,
+          },
+          {
+            identifier: 'CVE-2026-0001',
+            severity: 'critical',
+            fixed_in: '0.5.0',
+            summary: 'A critical issue fixed only in a newer release.',
+            url: 'https://example.com/critical',
+            affected: true,
+          },
+        ],
+      }),
+    )
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const rows = wrapper.findAll('[data-testid="update-check-advisory-row"]')
+    expect(rows).toHaveLength(2)
+
+    // Most severe first.
+    expect(rows[0].get('[data-testid="update-check-advisory-identifier"]').text()).toBe(
+      'CVE-2026-0001',
+    )
+    expect(rows[0].get('[data-testid="update-check-advisory-severity"]').text()).toBe('Critical')
+    expect(rows[0].get('[data-testid="update-check-advisory-fixed-in"]').text()).toBe('0.5.0')
+    expect(rows[0].get('[data-testid="update-check-advisory-status"]').text()).toBe('Affected')
+    expect(rows[0].get('[data-testid="update-check-advisory-summary"]').text()).toContain(
+      'fixed only in a newer release',
+    )
+    expect(rows[0].get('[data-testid="update-check-advisory-link"] a').attributes('href')).toBe(
+      'https://example.com/critical',
+    )
+
+    expect(rows[1].get('[data-testid="update-check-advisory-identifier"]').text()).toBe(
+      'CVE-2026-0002',
+    )
+    expect(rows[1].get('[data-testid="update-check-advisory-severity"]').text()).toBe('Low')
+    expect(rows[1].get('[data-testid="update-check-advisory-status"]').text()).toBe('Not affected')
+
+    expect(wrapper.find('[data-testid="update-check-advisories-empty"]').exists()).toBe(false)
+  })
+
+  it('announces a successful check in the polite live region and updates the status', async () => {
+    resolveGet(statusPayload())
+    postMock().mockResolvedValue({
+      data: statusPayload({
+        enabled: true,
+        state: 'update_available',
+        last_check_result: 'ok',
+        latest_version: '0.4.7',
+        update_available: true,
+        message: 'A newer version (0.4.7) is available.',
+      }),
+      error: undefined,
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Disabled')
+
+    await wrapper.get('[data-testid="update-check-run"]').trigger('click')
+    await flushPromises()
+
+    expect(postMock()).toHaveBeenCalledWith('/api/v1/admin/update-check/run')
+    expect(wrapper.get('[data-testid="update-check-status-live"]').text()).toContain(
+      'Check complete:',
+    )
+    expect(wrapper.get('[data-testid="update-check-status-live"]').attributes('aria-live')).toBe(
+      'polite',
+    )
+    expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Update available')
+    expect(wrapper.get('[data-testid="update-check-latest-version"]').text()).toBe('0.4.7')
+  })
+
+  it('surfaces a failed check (server-recorded failure) in the assertive live region', async () => {
+    resolveGet(statusPayload())
+    postMock().mockResolvedValue({
+      data: statusPayload({
+        enabled: true,
+        state: 'unknown',
+        last_check_result: 'failed',
+        last_check_error: 'feed request failed: connection refused',
+        message: 'Update check enabled but no verified latest version is known',
+      }),
+      error: undefined,
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="update-check-run"]').trigger('click')
+    await flushPromises()
+
+    const errorRegion = wrapper.get('[data-testid="update-check-error-live"]')
+    expect(errorRegion.attributes('aria-live')).toBe('assertive')
+    expect(errorRegion.text()).toContain('Check failed:')
+    expect(errorRegion.text()).toContain('feed request failed: connection refused')
+    expect(wrapper.get('[data-testid="update-check-last-check-error"]').text()).toContain(
+      'feed request failed: connection refused',
+    )
+  })
+
+  it('renders the permission state (not an error toast) when the status read is refused 403', async () => {
+    getMock().mockResolvedValue({
+      data: undefined,
+      error: {
+        status: 403,
+        detail: "Permission 'system.config.manage' requires system admin role",
+      },
+      response: { status: 403 },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="update-check-permission-denied"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="update-check-permission-denied"]').text()).toContain(
+      'You do not have permission',
+    )
+    expect(wrapper.find('[data-testid="update-check-load-error"]').exists()).toBe(false)
+  })
+
+  it('renders the permission state when a control action is refused 403', async () => {
+    resolveGet(statusPayload())
+    putMock().mockResolvedValue({
+      data: undefined,
+      error: { status: 403, detail: 'forbidden' },
+      response: { status: 403 },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.findAll('form')[0].trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="update-check-action-permission-denied"]').exists()).toBe(
+      true,
+    )
+    expect(wrapper.get('[data-testid="update-check-action-permission-denied"]').text()).toContain(
+      'You do not have permission',
+    )
+    expect(wrapper.get('[data-testid="update-check-error-live"]').text()).toContain(
+      'You do not have permission',
+    )
+  })
+
+  it('accepts an imported manifest file and reports success', async () => {
+    resolveGet(statusPayload())
+    postMock().mockResolvedValue({
+      data: statusPayload({
+        enabled: true,
+        state: 'up_to_date',
+        last_check_result: 'ok',
+        latest_version: '0.4.6',
+        message: 'Running the latest known version (0.4.6).',
+      }),
+      error: undefined,
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await setFiles(wrapper.get('[data-testid="update-check-import-manifest-input"]'), [
+      makeFile('RELEASE_MANIFEST.json', '{}'),
+    ])
+    await setFiles(wrapper.get('[data-testid="update-check-import-signature-input"]'), [
+      makeFile('RELEASE_MANIFEST.json.sig', '{"key_id":"k","signature":"s"}'),
+    ])
+
+    await wrapper.findAll('form')[1].trigger('submit')
+    await flushPromises()
+
+    expect(postMock()).toHaveBeenCalledTimes(1)
+    const [path, init] = postMock().mock.calls[0]
+    expect(path).toBe('/api/v1/admin/update-check/import')
+    expect(init.body).toBeInstanceOf(FormData)
+    const body = init.body as FormData
+    expect(body.get('manifest')).toBeInstanceOf(File)
+    expect(body.get('signature')).toBeInstanceOf(File)
+
+    expect(wrapper.get('[data-testid="update-check-status-live"]').text()).toContain(
+      'Manifest imported:',
+    )
+    expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Up to date')
+  })
+
+  it('reports a rejected import with the server error in the assertive live region', async () => {
+    resolveGet(statusPayload())
+    postMock().mockResolvedValue({
+      data: undefined,
+      error: { status: 400, detail: 'manifest verification failed: bad signature' },
+      response: { status: 400 },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await setFiles(wrapper.get('[data-testid="update-check-import-manifest-input"]'), [
+      makeFile('RELEASE_MANIFEST.json', '{}'),
+    ])
+    await setFiles(wrapper.get('[data-testid="update-check-import-signature-input"]'), [
+      makeFile('RELEASE_MANIFEST.json.sig', '{"key_id":"k","signature":"s"}'),
+    ])
+
+    await wrapper.findAll('form')[1].trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="update-check-error-live"]').text()).toContain(
+      'Action failed:',
+    )
+    expect(wrapper.get('[data-testid="update-check-error-live"]').text()).toContain(
+      'manifest verification failed: bad signature',
+    )
+  })
+
+  it('refuses an import with no files selected without calling the API', async () => {
+    resolveGet(statusPayload())
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.findAll('form')[1].trigger('submit')
+    await flushPromises()
+
+    expect(postMock()).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-testid="update-check-error-live"]').text()).toContain(
+      'Select both the manifest and its signature file',
+    )
+  })
+
+  it('announces settings saved in the polite live region after a successful save', async () => {
+    resolveGet(statusPayload())
+    putMock().mockResolvedValue({
+      data: statusPayload({ enabled: true, feed_url: 'https://mirror.example.com/feed.json' }),
+      error: undefined,
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.findAll('form')[0].trigger('submit')
+    await flushPromises()
+
+    expect(putMock()).toHaveBeenCalledWith('/api/v1/admin/update-check/config', {
+      body: { enabled: false, feed_url: '', interval_seconds: 86400 },
+    })
+    expect(wrapper.get('[data-testid="update-check-status-live"]').text()).toBe('Settings saved.')
+    expect(wrapper.get('[data-testid="update-check-feed-url"]').text()).toBe(
+      'https://mirror.example.com/feed.json',
+    )
+  })
+
+  it('returns to disabled / latest unknown after a previously successful check is switched off', async () => {
+    resolveGet(
+      statusPayload({
+        enabled: true,
+        state: 'up_to_date',
+        last_check_result: 'ok',
+        last_check_at: '2026-12-13T10:00:00+00:00',
+        latest_version: '0.4.6',
+        update_available: false,
+        message: 'Running the latest known version (0.4.6).',
+      }),
+    )
+    putMock().mockResolvedValue({
+      data: statusPayload({
+        enabled: false,
+        state: 'disabled',
+        last_check_result: 'ok',
+        latest_version: null,
+        update_available: null,
+        message: 'Update check disabled, latest unknown',
+      }),
+      error: undefined,
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Up to date')
+    expect(wrapper.get('[data-testid="update-check-latest-version"]').text()).toBe('0.4.6')
+
+    await wrapper.get('[data-testid="update-check-enabled-toggle"]').setValue(false)
+    await wrapper.findAll('form')[0].trigger('submit')
+    await flushPromises()
+
+    expect(putMock()).toHaveBeenCalledWith('/api/v1/admin/update-check/config', {
+      body: { enabled: false, feed_url: '', interval_seconds: 86400 },
+    })
+    // The prior verified version must not linger once the check is off.
+    expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Disabled')
+    expect(wrapper.get('[data-testid="update-check-message"]').text()).toBe(
+      'Update check disabled, latest unknown',
+    )
+    expect(wrapper.get('[data-testid="update-check-latest-version"]').text()).toBe('Unknown')
+    expect(wrapper.text().toLowerCase()).not.toContain('up to date')
+  })
+
+  it('does not create a link for an advisory whose URL is not http(s)', async () => {
+    resolveGet(
+      statusPayload({
+        enabled: true,
+        state: 'update_available',
+        last_check_result: 'ok',
+        latest_version: '0.4.7',
+        update_available: true,
+        message: 'A newer version (0.4.7) is available.',
+        advisories: [
+          {
+            identifier: 'CVE-2026-0003',
+            severity: 'high',
+            fixed_in: '0.4.8',
+            summary: 'Advisory with a hostile URL.',
+            url: 'javascript:alert(document.cookie)',
+            affected: true,
+          },
+        ],
+      }),
+    )
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const cell = wrapper.get('[data-testid="update-check-advisory-link"]')
+    expect(cell.find('a').exists()).toBe(false)
+  })
+
+  it('sends optional artifact files under the artifacts field of the multipart import', async () => {
+    resolveGet(statusPayload())
+    postMock().mockResolvedValue({
+      data: statusPayload({
+        enabled: true,
+        state: 'up_to_date',
+        last_check_result: 'ok',
+        latest_version: '0.4.6',
+        message: 'Running the latest known version (0.4.6).',
+      }),
+      error: undefined,
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await setFiles(wrapper.get('[data-testid="update-check-import-manifest-input"]'), [
+      makeFile('RELEASE_MANIFEST.json', '{}'),
+    ])
+    await setFiles(wrapper.get('[data-testid="update-check-import-signature-input"]'), [
+      makeFile('RELEASE_MANIFEST.json.sig', '{"key_id":"k","signature":"s"}'),
+    ])
+    await setFiles(wrapper.get('[data-testid="update-check-import-artifacts-input"]'), [
+      makeFile('farna-control-0.4.7.tar.gz', 'a'),
+      makeFile('postgres-16.tar.gz', 'b'),
+    ])
+
+    await wrapper.findAll('form')[1].trigger('submit')
+    await flushPromises()
+
+    const init = postMock().mock.calls[0][1] as { body: FormData }
+    const body = init.body
+    expect(body.getAll('artifacts')).toHaveLength(2)
+    expect((body.get('manifest') as File).name).toBe('RELEASE_MANIFEST.json')
+    expect((body.get('signature') as File).name).toBe('RELEASE_MANIFEST.json.sig')
+  })
+})
