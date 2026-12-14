@@ -1026,11 +1026,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "get_feature_flag_api_v1_admin_feature_flags__flag_name__get",
     },
     {
-        # FAR-3323 made the instance kill switch operable: the org toggle now
-        # documents its separation from the instance layer, and the new
-        # instance-availability write persists ``feature_flag_catalog.is_active``.
-        # Both need a seeded system-admin principal plus a catalogue row, so each
-        # success wire shape is pinned deterministically here.
+        # FAR-3323 changed ``toggle_feature_flag`` (it never writes the instance
+        # layer) and added ``set_feature_flag_instance_availability`` (the
+        # per-install kill switch). Both write state behind a system-admin gate,
+        # so their wire shapes are pinned deterministically against the inline
+        # dict / named model instead of a live call.
         "path": "/api/v1/admin/feature-flags/{flag_name}",
         "method": "put",
         "operation_id": "toggle_feature_flag_api_v1_admin_feature_flags__flag_name__put",
@@ -2238,9 +2238,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "currently_active": False,
         "depends_on": None,
     },
-    # FAR-3323: the org-toggle PUT shares the ``{flag_name}`` path with the GET
-    # but additionally reports ``overridden``; the instance-availability PUT
-    # returns the named ``InstanceAvailabilityResponse``.
+
     "put /api/v1/admin/feature-flags/{flag_name}": {
         "name": "sso",
         "description": "Single sign-on",
@@ -2250,8 +2248,8 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "overridden": True,
     },
     "/api/v1/admin/feature-flags/{flag_name}/instance-availability": {
-        "name": "sso",
-        "available": True,
+        "name": "eval_system",
+        "available": False,
     },
     "/api/v1/plan": {
         "license": {"tier": "community"},

@@ -439,6 +439,9 @@ class CommunityTier:
             return False
         return flag.currently_active
 
+    def is_instance_available(self, name: str) -> bool:
+        return self._registry.is_instance_available(name)
+
     def list_enabled_features(self) -> list[FeatureFlag]:
         return [f for f in self._registry.list_flags() if f.currently_active and f.name not in HARD_DISABLED_FLAGS]
 
@@ -480,6 +483,9 @@ class LicenseKeyTier:
             return False
         return flag.currently_active or name in self._features
 
+    def is_instance_available(self, name: str) -> bool:
+        return self._registry.is_instance_available(name)
+
     def list_enabled_features(self) -> list[FeatureFlag]:
         return [f for f in self._registry.list_flags() if (f.currently_active or f.name in self._features) and f.name not in HARD_DISABLED_FLAGS]
 
@@ -505,6 +511,8 @@ class PlanContext(Protocol):
     """Interface for plan-based feature gating."""
 
     def feature_enabled(self, name: str) -> bool: ...
+
+    def is_instance_available(self, name: str) -> bool: ...
 
     def list_enabled_features(self) -> list[FeatureFlag]: ...
 
@@ -564,6 +572,9 @@ class DbPlanContext:
         if flag is None:
             return False
         return flag.currently_active
+
+    def is_instance_available(self, name: str) -> bool:
+        return self._registry.is_instance_available(name)
 
     def list_enabled_features(self) -> list[FeatureFlag]:
         return [f for f in self._registry.list_flags() if f.currently_active and f.name not in HARD_DISABLED_FLAGS]
@@ -906,6 +917,16 @@ def resolve_flag_state(
         org_overridable=flag_name not in NON_ORG_OVERRIDABLE_FLAGS,
         instance_killed=instance_killed,
     )
+
+
+def plan_context_instance_killed(plan_ctx: PlanContext, name: str) -> bool:
+    """Whether ``plan_ctx`` reports the INSTANCE layer killed ``name``.
+
+    Real plan contexts expose :meth:`PlanContext.is_instance_available`; a
+    minimal context/test double without the predicate is treated as not killed.
+    """
+    predicate = getattr(plan_ctx, "is_instance_available", None)
+    return callable(predicate) and predicate(name) is False
 
 
 def effective_flag_resolutions(

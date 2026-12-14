@@ -24,6 +24,7 @@ from farna.core.feature_flags import (
     effective_feature_flags,
     effective_flag_resolutions,
     get_registry,
+    plan_context_instance_killed,
     resolve_plan_context,
 )
 from farna.core.license import LicenseData, LicenseValidation
@@ -72,6 +73,9 @@ class TestCommunityTier:
         assert tier.tier() == "community"
         assert tier.has_license_key() is False
 
+    def test_instance_availability_defaults_to_available(self) -> None:
+        assert CommunityTier().is_instance_available("dashboard_charts") is True
+
 
 class TestLicenseKeyTier:
     def test_license_feature_is_enabled(self) -> None:
@@ -100,6 +104,10 @@ class TestLicenseKeyTier:
         tier = LicenseKeyTier(_license(tier="team"))
         assert tier.tier() == "team"
         assert tier.has_license_key() is True
+
+    def test_instance_availability_defaults_to_available(self) -> None:
+        tier = LicenseKeyTier(_license(tier="team"))
+        assert tier.is_instance_available("sso") is True
 
 
 class TestDbPlanContext:
@@ -141,6 +149,29 @@ class TestDbPlanContext:
         assert ctx.feature_enabled("sso") is True
         names = {f.name for f in ctx.list_enabled_features()}
         assert "sso" in names
+
+    async def test_instance_availability_defaults_to_available(self) -> None:
+        ctx = await self._context(plan_id="community")
+        assert ctx.is_instance_available("dashboard_charts") is True
+
+
+class TestPlanContextInstanceKilled:
+    def test_context_without_predicate_is_not_killed(self) -> None:
+        class _Minimal:
+            def feature_enabled(self, name: str) -> bool:
+                return True
+
+        assert plan_context_instance_killed(_Minimal(), "sso") is False
+
+    def test_predicate_false_reports_killed(self) -> None:
+        ctx = MagicMock()
+        ctx.is_instance_available.return_value = False
+        assert plan_context_instance_killed(ctx, "sso") is True
+
+    def test_predicate_true_reports_not_killed(self) -> None:
+        ctx = MagicMock()
+        ctx.is_instance_available.return_value = True
+        assert plan_context_instance_killed(ctx, "sso") is False
 
 
 class TestResolvePlanContext:

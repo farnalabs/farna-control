@@ -148,11 +148,15 @@ class _DisabledPlan:
 class _FlagStatePlan:
     """A plan where only the named behaviour flags are active (FAR-2665)."""
 
-    def __init__(self, active_flags: set[str]) -> None:
+    def __init__(self, active_flags: set[str], *, killed_flags: set[str] | None = None) -> None:
         self._active = active_flags
+        self._killed = killed_flags or set()
 
     def feature_enabled(self, name: str) -> bool:
         return name in self._active
+
+    def is_instance_available(self, name: str) -> bool:
+        return name not in self._killed
 
 
 def _patch_plan(enabled: bool) -> tuple:
@@ -519,6 +523,77 @@ class TestListFeatureFlags(AuthContext):
         assert "error" not in result
         (item,) = result["flags"]
         assert item["currently_active"] is False
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    @patch("farna.core.license.get_license", return_value=None)
+    @patch("farna.core.feature_flags.FeatureFlagRegistry.from_db", new_callable=AsyncMock)
+    @patch("farna.api.mcp_server.resolve_plan_context", new_callable=AsyncMock)
+    @patch("farna.db.crud.organisation.get_organisation", new_callable=AsyncMock)
+    async def test_org_override_cannot_re_enable_an_instance_killed_flag(
+        self,
+        mock_org: AsyncMock,
+        mock_plan: AsyncMock,
+        mock_from_db: AsyncMock,
+        mock_license: MagicMock,
+        mock_session: AsyncMock,
+        mock_validate: AsyncMock,
+    ) -> None:
+        """FAR-3323: a catalog instance kill beats an org enable in the MCP list."""
+        from farna.api.mcp_server import _ctx_is_system_admin, _ctx_role
+
+        org = MagicMock()
+        org.settings_json = {"feature_overrides": {"schema_version_history": True}}
+        mock_org.return_value = org
+        plan_ctx = MagicMock()
+        plan_ctx.tier.return_value = "community"
+        mock_plan.return_value = plan_ctx
+
+        flag = MagicMock()
+        flag.name = "schema_version_history"
+        flag.description = "Snapshot diff + rollback"
+        flag.tier = "team"
+        flag.currently_active = False
+        flag.instance_available = False
+        flag.depends_on = None
+        registry = MagicMock()
+        registry.current_tier = "community"
+        registry.has_license_key = False
+        registry.list_flags.return_value = [flag]
+        registry.tier_gap_flags.return_value = []
+        mock_from_db.return_value = registry
+
+        mock_session.return_value = make_session_context(make_session_scope())
+        _ctx_role.set("admin")
+        _ctx_is_system_admin.set(True)
+        try:
+            settings = MagicMock()
+            settings.license_key = ""
+            settings.dev_mode = False
+            with patch("farna.api.mcp_server.get_settings", return_value=settings):
+                result = await list_feature_flags()
+        finally:
+            _ctx_is_system_admin.set(False)
+
+        assert "error" not in result
+        (item,) = result["flags"]
+        assert item["currently_active"] is False
+
+
+async def test_require_plan_feature_instance_kill_beats_an_org_enable() -> None:
+    """FAR-3323: an instance kill beats an org enable at the MCP feature gate."""
+    from farna.api.mcp_server import _require_plan_feature
+
+    org = MagicMock(settings_json={"feature_overrides": {"plugin_management": True}})
+    plan = _FlagStatePlan({"plugin_management"}, killed_flags={"plugin_management"})
+    with (
+        patch("farna.api.mcp_server._session", return_value=make_session_context(make_session_scope())),
+        patch("farna.db.crud.organisation.get_organisation", new=AsyncMock(return_value=org)),
+        patch("farna.core.feature_flags.resolve_plan_context", new=AsyncMock(return_value=plan)),
+    ):
+        error = await _require_plan_feature(uuid.uuid4(), MagicMock(), "plugin_management")
+
+    assert error == {"error": "feature_required", "detail": "plugin_management is not enabled for this organisation"}
 
 
 async def test_require_plan_feature_system_kill_beats_an_org_enable() -> None:

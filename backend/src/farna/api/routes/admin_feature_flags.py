@@ -163,6 +163,30 @@ async def _invalidate_cache(settings: Settings, org_id: str | uuid.UUID | None) 
             await redis.aclose()
 
 
+_FEATURE_FLAG_CACHE_KEY_PATTERN = "feature-flags:*"
+
+
+async def _invalidate_all_flag_caches(settings: Settings) -> None:
+    """Best-effort delete of every organisation's feature-flag list cache key.
+
+    An instance-availability change (``feature_flag_catalog.is_active``) is
+    install-wide while the list cache is keyed per organisation; deleting only
+    the caller's key would leave every other org serving a stale payload for up
+    to 60s. Failures are swallowed and logged like :func:`_invalidate_cache`.
+    """
+    redis: Redis | None = None
+    try:
+        redis = Redis.from_url(settings.redis_url, decode_responses=True, socket_connect_timeout=2.0, socket_timeout=2.0)
+        keys = [key async for key in redis.scan_iter(match=_FEATURE_FLAG_CACHE_KEY_PATTERN)]
+        if keys:
+            await redis.delete(*keys)
+    except Exception:
+        logger.warning("feature-flags.cache_invalidate_all_failed", exc_info=True)
+    finally:
+        if redis is not None:
+            await redis.aclose()
+
+
 def _feature_flag_cache_key(org_id: str | uuid.UUID | None) -> str:
     """Build the org-scoped cache key for the feature-flag catalogue.
 
@@ -765,7 +789,7 @@ async def set_feature_flag_instance_availability(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Feature flag '{flag_name}' is not in the feature-flag catalogue.",
         )
-    await _invalidate_cache(settings, current_user.organisation_id)
+    await _invalidate_all_flag_caches(settings)
     await _emit_instance_availability_audit(
         session,
         current_user,

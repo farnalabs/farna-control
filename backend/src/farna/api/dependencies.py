@@ -61,6 +61,7 @@ from farna.core.feature_flags import (
     FlagResolution,
     PlanContext,
     feature_overrides_from_settings,
+    plan_context_instance_killed,
     resolve_flag_layers,
     resolve_flag_state,
     system_override_for,
@@ -998,6 +999,7 @@ def _plan_only_flag_resolution(feature_name: str, ctx: PlanContext) -> FlagResol
         system_override=system_override,
         org_override=None,
         hard_disabled=system_override is True and feature_name in HARD_DISABLED_FLAGS,
+        instance_killed=plan_context_instance_killed(ctx, feature_name),
     )
 
 
@@ -1218,7 +1220,12 @@ async def _org_feature_resolution(
             )
             return None
         org_override = feature_overrides_from_settings(getattr(org, "settings_json", None)).get(feature_name)
-    return resolve_flag_state(feature_name, ctx.feature_enabled(feature_name), org_override)
+    return resolve_flag_state(
+        feature_name,
+        ctx.feature_enabled(feature_name),
+        org_override,
+        instance_killed=plan_context_instance_killed(ctx, feature_name),
+    )
 
 
 async def _enforce_org_feature(

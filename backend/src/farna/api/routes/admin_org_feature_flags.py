@@ -171,6 +171,7 @@ def _item(flag: FeatureFlag, *, org_override: bool | None, overridden: bool) -> 
         org_override=org_override,
         hard_disabled=flag.name in HARD_DISABLED_FLAGS,
         org_overridable=flag.name not in NON_ORG_OVERRIDABLE_FLAGS,
+        instance_killed=flag.instance_available is False,
     )
     return OrgFeatureFlagItem(
         name=flag.name,

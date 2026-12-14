@@ -491,7 +491,12 @@ async def list_feature_flags() -> dict[str, Any]:
                     "name": f.name,
                     "description": f.description,
                     "tier": f.tier,
-                    "currently_active": resolve_flag_state(f.name, f.currently_active, org_overrides.get(f.name)).active,
+                    "currently_active": resolve_flag_state(
+                        f.name,
+                        f.currently_active,
+                        org_overrides.get(f.name),
+                        instance_killed=f.instance_available is False,
+                    ).active,
                     "depends_on": f.depends_on,
                 }
                 for f in registry.list_flags()

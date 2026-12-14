@@ -2706,7 +2706,7 @@ async def _require_plan_feature(org_id: uuid.UUID, settings: Any, feature_name: 
     (``system_maps``) would stay refused forever even after an admin enabled
     it: ``resolve_plan_context`` alone never reads org overrides.
     """
-    from farna.core.feature_flags import feature_overrides_from_settings, resolve_flag_state, resolve_plan_context
+    from farna.core.feature_flags import feature_overrides_from_settings, plan_context_instance_killed, resolve_flag_state, resolve_plan_context
     from farna.db.crud.organisation import get_organisation
 
     async with _session(org_id) as s:
@@ -2714,7 +2714,12 @@ async def _require_plan_feature(org_id: uuid.UUID, settings: Any, feature_name: 
     async with _session(org_id) as s:
         plan_ctx = await resolve_plan_context(settings, s, org)
     override = feature_overrides_from_settings(getattr(org, "settings_json", None)).get(feature_name)
-    enabled = resolve_flag_state(feature_name, plan_ctx.feature_enabled(feature_name), override).active
+    enabled = resolve_flag_state(
+        feature_name,
+        plan_ctx.feature_enabled(feature_name),
+        override,
+        instance_killed=plan_context_instance_killed(plan_ctx, feature_name),
+    ).active
     if not enabled:
         return {
             "error": "feature_required",
