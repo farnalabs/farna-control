@@ -4456,6 +4456,94 @@ def test_the_install_block_is_inlined_in_every_job_that_needs_minisign() -> None
     assert found == expected, f"the minisign install block is not in the right jobs: missing={sorted(expected - found)}, unexpected={sorted(found - expected)}"
 
 
+_SIGN_SITES = {
+    (".github/workflows/release-unified.yml", "final-release-manifest"),
+    (".github/workflows/release-unified.yml", "promote-compose"),
+    (".github/workflows/bundle-release.yml", "publish-release"),
+    (".github/workflows/macos-staple-retry.yml", "publish-stapled"),
+}
+_VERIFY_SITES = {
+    (".github/workflows/release-unified.yml", "publish-release"),
+    (".github/workflows/release-unified.yml", "promote-compose"),
+    (".github/workflows/bundle-release.yml", "publish-release"),
+    (".github/workflows/macos-staple-retry.yml", "publish-stapled"),
+}
+
+
+def _block_sites(marker: str) -> set[tuple[str, str]]:
+    return {(file, where.split(":")[0]) for file, where, _text in _marked_blocks(marker)}
+
+
+def test_the_sign_and_verify_blocks_are_in_the_expected_jobs() -> None:
+    """Placement, not just presence: each block appears in exactly its jobs.
+
+    A new sign or verify site that is not wired - or a removed one - fails here,
+    so the expected ``(file, job)`` set is the contract, not a file-level check.
+    """
+    sign = _block_sites(_BLOCK_MARKERS[1])
+    verify = _block_sites(_BLOCK_MARKERS[2])
+    assert sign == _SIGN_SITES, f"the sign block is not in the expected jobs: missing={sorted(_SIGN_SITES - sign)}, unexpected={sorted(sign - _SIGN_SITES)}"
+    assert verify == _VERIFY_SITES, f"the verify block is not in the expected jobs: missing={sorted(_VERIFY_SITES - verify)}, unexpected={sorted(verify - _VERIFY_SITES)}"
+
+
+def test_every_job_that_signs_or_verifies_also_installs_minisign() -> None:
+    """A sign/verify block is unusable without the pinned binary in the same job."""
+    install = _block_sites(_BLOCK_MARKERS[0])
+    for file, job in _SIGN_SITES | _VERIFY_SITES:
+        assert (file, job) in install, f"{file} ({job}) signs or verifies but has no inlined minisign install block"
+
+
+def test_a_historical_ref_job_never_requires_the_signature_or_key_unconditionally() -> None:
+    """A pre-FAR-3268 ref has no committed key and the sign block skips LOUDLY.
+
+    When it skips, ``SHA256SUMS.minisig`` is never produced and ``release/minisign.pub``
+    is absent from the checkout. So in every historical-ref publishing job:
+
+    * the checksum signature and the key are never elements of a base
+      ``ASSETS=``/``MANIFEST_ASSETS=`` literal (only appended with ``+=`` inside a
+      guard), or the publish step would hard-fail on their absence; and
+    * a copy of ``release/minisign.pub`` is guarded - by a shell ``if`` that names
+      the file, or by a step-level ``hashFiles``/``if`` guard.
+
+    Without this, resuming or promoting an RC cut before this branch merged failed
+    AFTER the sign block skipped, instead of publishing unsigned as intended.
+    """
+    for file, job in sorted(_SIGN_SITES):
+        document = yaml.safe_load((REPO_ROOT / file).read_text(encoding="utf-8"))
+        for index, step in enumerate(_job_steps(document["jobs"][job])):
+            run = step.get("run")
+            if not isinstance(run, str):
+                continue
+            location = f"{file} ({job} step{index})"
+            for array_name in ("ASSETS", "MANIFEST_ASSETS"):
+                for match in re.finditer(rf"(?<![A-Za-z0-9_]){array_name}=\(", run):
+                    start = match.end() - 1
+                    end = run.index(")", start)
+                    body = run[start:end]
+                    assert "SHA256SUMS.minisig" not in body, f"{location}: {array_name} base literal must not carry the conditional checksum signature"
+                    assert "minisign.pub" not in body, f"{location}: {array_name} base literal must not carry the conditional public key"
+            step_if = str(step.get("if") or "")
+            lines = run.splitlines()
+            for copy in re.finditer(r"cp (?:--|-f) release/minisign\.pub", run):
+                line_index = run[: copy.start()].count("\n")
+                guarded = "minisign.pub" in step_if or _guarded_by_if(lines, line_index, ("SHA256SUMS.minisig", "release/minisign.pub"))
+                assert guarded, f"{location}: copying release/minisign.pub must be gated on the file existing"
+
+
+def _guarded_by_if(lines: list[str], index: int, needles: tuple[str, ...]) -> bool:
+    """True when ``lines[index]`` sits inside an ``if``/``elif`` naming a needle."""
+    depth = 0
+    for line in reversed(lines[:index]):
+        stripped = line.strip()
+        if stripped == "fi" or stripped.startswith("fi ") or stripped.endswith(" fi"):
+            depth += 1
+        elif re.match(r"^(if|elif)\b", stripped):
+            if depth == 0:
+                return any(needle in stripped for needle in needles)
+            depth -= 1
+    return False
+
+
 def test_the_install_block_pins_one_minisign_version_and_digest() -> None:
     """Both pins, exactly once per copy, with the hash actually verified."""
     for file, where, text in _marked_blocks(_BLOCK_MARKERS[0]):
@@ -4491,6 +4579,10 @@ def test_the_sign_block_fails_closed_and_proves_the_signature_it_makes() -> None
         assert 'public_key="${GITHUB_WORKSPACE}/release/minisign.pub"' in text, f"{location}: verify against the committed public key"
         # A ref with no committed key is skipped LOUDLY, never silently passed.
         assert "::warning::" in text, f"{location}: the skipped-unsigned case must be a loud warning"
+        # A relative SIGN_CHECKSUMS must resolve against the workspace root, not
+        # whatever directory the caller happened to be in - so the block cd's first.
+        assert 'cd "$GITHUB_WORKSPACE"' in text, f"{location}: the sign step must cd to the workspace root so a relative SIGN_CHECKSUMS is caller-independent"
+        assert text.index('cd "$GITHUB_WORKSPACE"') < text.index("minisign -S "), f"{location}: the cd must precede signing"
 
 
 def test_the_published_bytes_block_proves_the_signature_before_it_trusts_the_checksums() -> None:

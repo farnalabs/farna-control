@@ -25,6 +25,9 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release-unified.yml"
 PUBLISH_SCRIPT = REPO_ROOT / "scripts" / "publish_bundle_release.py"
 AUDITOR_SCRIPT = REPO_ROOT / "scripts" / "verify_release_checksums.sh"
+# The committed trust anchor the recovery (and every CI verification) compares the
+# published minisign.pub against.
+COMMITTED_MINISIGN_KEY = REPO_ROOT / "release" / "minisign.pub"
 
 PUBLISH_JOB = "publish-release"
 UPLOAD_STEP = "Create GitHub Release with assets"
@@ -83,6 +86,22 @@ def _array_items(script: str, name: str) -> list[str]:
     return re.findall(r'"([^"]+)"', script[start:end])
 
 
+def _array_items_in_order(script: str, name: str) -> list[str]:
+    """Every string literal ever added to ``name``: its base literal, then each ``+=``.
+
+    A conditional asset (the FAR-3268 checksum signature) is appended with
+    ``name+=(...)`` inside an ``if`` rather than declared in the base literal, so
+    the order a signed release actually uploads is the base items followed by each
+    append, in textual order.
+    """
+    items: list[str] = []
+    for match in re.finditer(rf"(?<![A-Za-z0-9_]){re.escape(name)}\+?=\(", script):
+        start = match.end() - 1
+        end = script.index(")", start)
+        items.extend(re.findall(r'"([^"]+)"', script[start:end]))
+    return items
+
+
 def test_existing_release_replaces_assets_with_clobber() -> None:
     script = _single_step(UPLOAD_STEP)["run"]
     existing, create = _publication_arms(script)
@@ -98,15 +117,15 @@ def test_existing_release_replaces_assets_with_clobber() -> None:
 
 def test_manifest_and_signature_are_written_last() -> None:
     script = _single_step(UPLOAD_STEP)["run"]
-    assets = _array_items(script, "ASSETS")
-    manifest_assets = _array_items(script, "MANIFEST_ASSETS")
+    assets = _array_items_in_order(script, "ASSETS")
+    manifest_assets = _array_items_in_order(script, "MANIFEST_ASSETS")
 
     # Four, and in this exact order. FAR-3268 added the detached minisign
-    # signature over SHA256SUMS, which must follow the list it signs (so the
-    # signature is never written before the bytes it covers) and must still
-    # precede the manifest pair, so the manifest and its signature remain the
-    # completeness markers a reader looks for last.
-    assert len(manifest_assets) == 4, f"the manifest quartet must stay exactly four assets, got {manifest_assets}"
+    # signature over SHA256SUMS (appended only when the release is signed), which
+    # must follow the list it signs (so the signature is never written before the
+    # bytes it covers) and must still precede the manifest pair, so the manifest
+    # and its signature remain the completeness markers a reader looks for last.
+    assert len(manifest_assets) == 4, f"the manifest quartet must resolve to exactly four assets, got {manifest_assets}"
 
     # The split IS the replacement order: the manifest quartet never rides in the
     # binary/portable group that is uploaded first.
@@ -414,23 +433,23 @@ def _publish_module() -> Any:
     return module
 
 
-def _write_release(directory: Path) -> dict[str, bytes]:
-    """A signed bundle release: five listed files plus the manifest set."""
-    files: dict[str, bytes] = {name: f"{name} payload\n".encode() for name in _RELEASE_FILES}
-    for name, payload in files.items():
+def _write_release(directory: Path, files: tuple[str, ...] = _RELEASE_FILES) -> dict[str, bytes]:
+    """A signed bundle release: the listed files plus the manifest set."""
+    written: dict[str, bytes] = {name: f"{name} payload\n".encode() for name in files}
+    for name, payload in written.items():
         (directory / name).write_bytes(payload)
-    sums = "".join(f"{hashlib.sha256(payload).hexdigest()}  {name}\n" for name, payload in files.items())
-    files["SHA256SUMS"] = sums.encode()
-    (directory / "SHA256SUMS").write_bytes(files["SHA256SUMS"])
+    sums = "".join(f"{hashlib.sha256(payload).hexdigest()}  {name}\n" for name, payload in written.items())
+    written["SHA256SUMS"] = sums.encode()
+    (directory / "SHA256SUMS").write_bytes(written["SHA256SUMS"])
 
     body = {
         "release": _TAG,
-        "artifacts": [{"name": _TARBALL, "sha256": hashlib.sha256(files[_TARBALL]).hexdigest()}],
+        "artifacts": [{"name": _TARBALL, "sha256": hashlib.sha256(written[_TARBALL]).hexdigest()}],
     }
     payload = json.dumps(body, indent=2, sort_keys=True).encode()
-    files["RELEASE_MANIFEST.json"] = payload
+    written["RELEASE_MANIFEST.json"] = payload
     (directory / "RELEASE_MANIFEST.json").write_bytes(payload)
-    return files
+    return written
 
 
 def _test_keypair() -> tuple[str, dict[str, Any]]:
@@ -495,26 +514,36 @@ class _FakeGh:
             if not (directory / required).is_file():
                 return _completed(2, "", f"missing required file {required}")
         for line in (directory / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
-            digest, separator, name = line.partition("  ")
-            entry = directory / name.strip()
-            if not separator:
+            digest, separator, rest = line.partition(" ")
+            name = rest.strip().removeprefix("*")
+            if not separator or not name:
                 continue
+            entry = directory / name
             if not entry.is_file():
-                return _completed(1, "", f"{name.strip()}: No such file or directory")
+                return _completed(1, "", f"{name}: No such file or directory")
             if hashlib.sha256(entry.read_bytes()).hexdigest() != digest:
-                return _completed(1, "", f"{name.strip()}: FAILED")
+                return _completed(1, "", f"{name}: FAILED")
         return _completed(0, "Signature and comment signature verified\nall files OK")
 
 
-def _signed_release(tmp_path: Path, *, failing: frozenset[str] = frozenset()) -> tuple[dict[str, bytes], _FakeGh, dict[str, Any]]:
-    """A signed release fixture, its fake ``gh``, and the trust store it verifies under."""
-    assets = _write_release(tmp_path)
+def _signed_release(
+    tmp_path: Path,
+    *,
+    files: tuple[str, ...] = _RELEASE_FILES,
+    failing: frozenset[str] = frozenset(),
+) -> tuple[dict[str, bytes], _FakeGh, dict[str, Any]]:
+    """A signed release fixture, its fake ``gh``, and the trust store it verifies under.
+
+    ``minisign.pub`` is the COMMITTED key by default, because the recovery now
+    proves the published key is that committed key before it runs the auditor.
+    """
+    assets = _write_release(tmp_path, files)
     private_hex, trust_store = _test_keypair()
     manifest = _publish_module()._load_manifest_module()
     signature = manifest.sign_release_bytes(assets["RELEASE_MANIFEST.json"], key_id=manifest._KEY_ID_CURRENT, private_key_hex=private_hex)
     assets["RELEASE_MANIFEST.json.sig"] = json.dumps(signature).encode()
     assets["SHA256SUMS.minisig"] = b"untrusted comment: signature\nFAKE-SIGNATURE\n"
-    assets["minisign.pub"] = b"untrusted comment: public key\nFAKE-KEY\n"
+    assets["minisign.pub"] = COMMITTED_MINISIGN_KEY.read_bytes()
     return assets, _FakeGh(assets, failing=failing), trust_store
 
 
@@ -599,3 +628,65 @@ def test_the_recovery_still_verifies_a_pre_far_3268_unsigned_release(tmp_path: P
     assert not run.auditor_calls, "an unsigned release has no checksum signature for the auditor to verify"
     assert "SHA256SUMS.minisig" not in run.downloads
     assert "minisign.pub" not in run.downloads
+
+
+def test_the_recovery_verifies_a_signed_release_covering_only_the_tarball(tmp_path: Path) -> None:
+    """The one-file signed shape bundle-release.yml publishes must verify.
+
+    A recovery-built release's SHA256SUMS covers only the tarball (it does not
+    build the DMGs, the compose bundle or the .deb), so the recovery must pass for
+    a signed release whose list names one file, not only the five-file cut shape.
+    """
+    assets, run, trust_store = _signed_release(tmp_path, files=(_TARBALL,))
+    # One listed file plus the manifest set and the signature/key pair.
+    assert set(assets) == {_TARBALL, "SHA256SUMS", "RELEASE_MANIFEST.json", "RELEASE_MANIFEST.json.sig", "SHA256SUMS.minisig", "minisign.pub"}
+
+    assert _drive_recovery(run, trust_store) == 0
+
+    assert run.auditor_calls, "a signed one-file release must still be proven by the shipped auditor"
+    assert _TARBALL in run.downloads
+    for name in ("FarnaControl-{v}-macos-arm64.dmg", "farna-control_{v}_amd64.deb"):
+        assert name.format(v=_VERSION) not in run.downloads
+
+
+def test_the_recovery_refuses_a_release_signed_under_a_swapped_key(tmp_path: Path) -> None:
+    """A re-signed-with-a-throwaway-key release must fail, exactly as CI rejects it.
+
+    The shipped auditor trusts ``<dir>/minisign.pub``, so a release that carries
+    its own key and re-signs everything under it passes the auditor. CI anchors on
+    the committed ``release/minisign.pub`` and rejects it, so the recovery must
+    compare the published key with the committed one BEFORE it runs the auditor.
+    """
+    assets, run, trust_store = _signed_release(tmp_path)
+    swapped_key = b"untrusted comment: minisign2 public key DEADBEEFDEADBEEF\nAAAA-swapped-key-material\n"
+    assert swapped_key != COMMITTED_MINISIGN_KEY.read_bytes()
+    assets["minisign.pub"] = swapped_key
+    module = _publish_module()
+
+    with pytest.raises(module.BundleStateError, match="swapped-key"):
+        _drive_recovery(run, trust_store)
+
+    assert not run.auditor_calls, "the auditor must never run before the published key is proven to be the committed one"
+
+
+def test_the_recovery_sums_parser_handles_binary_mode_separators(tmp_path: Path) -> None:
+    """GNU writes ``<digest>  <name>``; Git-for-Windows writes ``<digest> *<name>``."""
+    sums = tmp_path / "SHA256SUMS"
+    text_digest = "a" * 64
+    binary_digest = "b" * 64
+    sums.write_text(f"{text_digest}  text-mode.bin\n{binary_digest} *binary-mode.bin\n", encoding="utf-8")
+    module = _publish_module()
+
+    assert module._listed_assets(sums) == ["text-mode.bin", "binary-mode.bin"]
+    assert module._expected_tarball_digest(sums, "binary-mode.bin") == binary_digest
+    assert module._expected_tarball_digest(sums, "text-mode.bin") == text_digest
+
+
+def test_the_recovery_sums_parser_fails_closed_when_it_names_no_files(tmp_path: Path) -> None:
+    """An empty list would make the auditor check nothing and pass, so it is refused."""
+    sums = tmp_path / "SHA256SUMS"
+    sums.write_text("\n\n", encoding="utf-8")
+    module = _publish_module()
+
+    with pytest.raises(module.BundleStateError, match="names no files"):
+        module._listed_assets(sums)

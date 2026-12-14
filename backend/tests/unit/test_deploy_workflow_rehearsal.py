@@ -4522,8 +4522,6 @@ def _run_rc_output_step(tmp_path: Path, *, cut: str, recut: str) -> tuple[dict[s
         "RECUT_RC_TAG": recut,
     }
     result = _run_bash(script, cwd=tmp_path, env=env)
-    if os.name == "nt" and result.returncode != 0 and "No such file or directory" in result.stderr:
-        pytest.skip("POSIX shell unavailable on Windows host")
     assert result.returncode == 0, result.stderr
 
     values: dict[str, str] = {}
