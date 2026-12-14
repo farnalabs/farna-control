@@ -19,6 +19,7 @@ api_keys.py:create_api_key_endpoint
 api_keys.py:revoke_api_key_endpoint
 audit.py:batch_detail_endpoint
 auth.py:accept_invite
+auth.py:accept_invite_validate
 composite_templates.py:detect_params_endpoint
 deployment.py:set_deployment_drain
 environment_profiles.py:test_profile

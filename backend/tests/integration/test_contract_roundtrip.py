@@ -1016,6 +1016,16 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "plan_bootstrap_api_v1_plan_get",
     },
+    {
+        # FAR-3325 added the read-only invite-token probe. A live call needs a
+        # seeded invitation row (and the bootstrap RLS grant) to reach a non-error
+        # verdict, which the fixed-sample harness cannot seed without a per-route
+        # fixture, so the ``AcceptInviteValidateResponse`` wire shape is pinned
+        # deterministically here. The unusable-token answer carries only ``state``.
+        "path": "/api/v1/auth/accept-invite/validate",
+        "method": "post",
+        "operation_id": "accept_invite_validate_api_v1_auth_accept_invite_validate_post",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -1094,6 +1104,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     # FAR-3149 ``set_deployment_drain`` returns an inline ``{active}`` object;
     # the contract-only sample pins that shape.
     "/api/v1/deployment/drain": {"active": False},
+    # FAR-3325 ``accept_invite_validate`` returns ``{state, email?, organisation_name?}``
+    # (``exclude_none``); the unusable-token answer carries only ``state``.
+    "/api/v1/auth/accept-invite/validate": {"state": "not_found"},
     # FAR-3038 first-run setup: the status read's two booleans, and the 201
     # body first-admin creation returns (both deterministic-only samples).
     "/api/v1/setup/status": {"requires_setup": True, "setup_allowed": True},
