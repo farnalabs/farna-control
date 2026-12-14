@@ -170,10 +170,12 @@ def _gh_release_download(repo: str, tag: str, dest: Path, name: str, run: RunCom
 def _release_asset_inventory(repo: str, tag: str, run: RunCommand) -> set[str]:
     """The asset NAMES the release actually carries.
 
-    The signedness decision is made from this inventory, never from what happens
-    to be on disk: a best-effort download leaves no file for a missing asset, so a
-    disk check cannot tell "this release is unsigned" (a pre-FAR-3268 release)
-    from "the download failed" - and the second must never be read as the first.
+    Returns the release asset names only. The signedness decision belongs to the
+    committed key in the verifying checkout (``_committed_key_path``), never to
+    this inventory: the inventory is a cross-check against it, and a disagreement
+    fails the verification. It is also never a disk check, because a best-effort
+    download leaves no file for a missing asset, so a disk check cannot tell "this
+    release is unsigned" (a pre-FAR-3268 release) from "the download failed".
     """
     listing = run(
         ["gh", "release", "view", tag, "--repo", repo, "--json", "assets"],
