@@ -26,7 +26,7 @@ standard `importlib.metadata` entry-point groups (`farna.connectors`,
 `farna.model_backends`, `modulo.evals`, `modulo.schema_types`). Administrators
 see installed plugins, their full manifests, and health status over
 `/api/v1/plugins`; plugin install/uninstall/upgrade stays in pip. The admin UI
-is deferred from the MVP nav (`visibility: private_preview`, FAR-544), but the
+is deferred from the MVP nav (`visibility: unreleased`, FAR-544), but the
 API surface ships and is gated by the `plugin_management` feature and the
 `plugin.list` permission.
 
@@ -193,7 +193,7 @@ API surface ships and is gated by the `plugin_management` feature and the
   wired" gap now states exactly what remains - install / enable / disable / uninstall
   are NOT exposed through the registry API; the registry is read-only
   (importlib.metadata discovery at startup) and plugin installation/removal/upgrade
-  is deliberately left to pip. The `/admin/plugins` UI remains a private_preview
+  is deliberately left to pip. The `/admin/plugins` UI remains an unreleased
   surface (FAR-544). Status stays `partial`.
 
 - 2026-09-18: **product-map review pass** - closed the four

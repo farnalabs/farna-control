@@ -18,8 +18,7 @@
     <template v-if="!collapsed">
       <span class="truncate" :title="labelText">{{ labelText }}</span>
       <span v-if="visibility === 'public_preview'" class="badge badge-context-preview ml-auto text-[10px] leading-none py-0.5">{{ $t('components.SidebarLink.preview') }}</span>
-      <span v-else-if="visibility === 'private_preview'" class="badge badge-context-purple ml-auto text-[10px] leading-none py-0.5">{{ $t('components.SidebarLink.dev_preview') }}</span>
-      <span v-else-if="visibility === 'in_dev'" class="badge badge-context-amber ml-auto text-[10px] leading-none py-0.5">{{ $t('components.SidebarLink.in_dev') }}</span>
+      <span v-else-if="visibility === 'unreleased'" class="badge badge-context-purple ml-auto text-[10px] leading-none py-0.5">{{ $t('components.SidebarLink.dev_preview') }}</span>
     </template>
   </router-link>
 </template>
@@ -37,7 +36,7 @@ const props = defineProps<{
   label: string;
   labelKey?: string;
   exact?: boolean;
-  visibility?: 'public' | 'public_preview' | 'private_preview' | 'in_dev'
+  visibility?: 'public' | 'public_preview' | 'unreleased'
   collapsed?: boolean;
   /**
    * Hit-target profile for the collapsed (rail) variant. `touch` widens the

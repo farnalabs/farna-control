@@ -28,7 +28,7 @@ declare module 'vue-router' {
     requiredEntitlement?: string
     requiredPermissions?: string[]
     featureFlag?: string
-    visibility?: 'public' | 'public_preview' | 'private_preview' | 'in_dev'
+    visibility?: 'public' | 'public_preview' | 'unreleased'
     public?: boolean
     bare?: boolean
     title?: string
@@ -624,38 +624,38 @@ const router = createRouter({
        path: '/system-maps',
        name: 'system-maps',
        component: SystemMapsView,
-        meta: { visibility: 'private_preview' },
+        meta: { visibility: 'unreleased' },
      },
      {
        path: '/system-maps/:id',
        name: 'system-map-detail',
        component: SystemMapDetailView,
        props: true,
-        meta: { visibility: 'private_preview' },
+        meta: { visibility: 'unreleased' },
      },
      {
        path: '/lifecycle-maps',
        name: 'lifecycle-maps',
        component: () => import('../views/lifecycle-map/LifecycleMapList.vue'),
-       meta: { visibility: 'in_dev' },
+       meta: { visibility: 'unreleased' },
      },
     {
       path: '/lifecycle-maps/:id',
       name: 'lifecycle-map-detail',
       component: () => import('../views/lifecycle-map/LifecycleMapView.vue'),
-      meta: { visibility: 'in_dev' },
+      meta: { visibility: 'unreleased' },
     },
     {
       path: '/lifecycle-maps/:id/editor',
       name: 'lifecycle-map-editor',
       component: () => import('../views/lifecycle-map/LifecycleMapEditorView.vue'),
-      meta: { breadcrumb: 'Lifecycle Map Editor', parent: 'lifecycle-maps', visibility: 'in_dev' },
+      meta: { breadcrumb: 'Lifecycle Map Editor', parent: 'lifecycle-maps', visibility: 'unreleased' },
     },
     {
       path: '/lifecycle-maps/new',
       name: 'lifecycle-map-new',
       redirect: '/lifecycle-maps',
-      meta: { visibility: 'in_dev' },
+      meta: { visibility: 'unreleased' },
     },
     {
       path: '/dev/metrics',
@@ -1007,8 +1007,7 @@ async function enforceManifestGate(
     to.meta?.requiredRoles?.length ||
     to.meta?.requiredPermissions?.length ||
     to.meta?.requiredEntitlement ||
-    to.meta?.visibility === 'private_preview' ||
-    to.meta?.visibility === 'in_dev'
+    to.meta?.visibility === 'unreleased'
   ) {
     return enforceRoleTierVisibility(to, token)
   }
