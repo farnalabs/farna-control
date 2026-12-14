@@ -6287,7 +6287,11 @@ export default {
     "CommandPalette": {
       "label": "Command palette",
       "search_placeholder": "Search pages...",
-      "no_results": "No results found"
+      "no_results": "No results found",
+      "section_pages": "Pages",
+      "reason_feature_instance": "Disabled",
+      "reason_feature_organisation": "Disabled for your organization",
+      "reason_feature_unknown": "Availability unknown"
     },
     "JsonViewer": {
       "copy": "Copy",
