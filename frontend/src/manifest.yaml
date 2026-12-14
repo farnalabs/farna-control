@@ -6144,6 +6144,15 @@ elements:
       - testid: run-detail-warnings-strip
         type: element
         dynamic_testid: false
+      - testid: run-detail-forge-enforcement
+        type: element
+        dynamic_testid: false
+      - testid: run-detail-forge-enforcement-reason
+        type: element
+        dynamic_testid: false
+      - testid: run-detail-forge-enforcement-remediation
+        type: element
+        dynamic_testid: false
       - testid: run-detail-worst-case
         type: element
         dynamic_testid: false
