@@ -17,6 +17,7 @@ All DB-adjacent collaborators are inert here: the approve/reject path calls
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -579,8 +580,8 @@ async def test_grounding_appends_one_evidence_row_for_a_resolved_decision() -> N
     run_id = uuid.uuid4()
     org_id = uuid.uuid4()
     with (
-        patch("farna.core.pipeline_engine.node_runner.set_rls_org", new=AsyncMock()),
-        patch("farna.core.pipeline_engine.node_runner.set_rls_execution_context", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.node_hitl.set_rls_org", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.node_hitl.set_rls_execution_context", new=AsyncMock()),
         patch("farna.core.eval_engine.evidence_layer.append_evidence", side_effect=_append),
     ):
         await nr._ground_human_gate_evidence(
@@ -614,8 +615,8 @@ async def test_grounding_logs_out_of_set_gate_action_and_still_grounds(
 
     with (
         caplog.at_level(logging.WARNING, logger="farna.core.pipeline_engine.node_runner"),
-        patch("farna.core.pipeline_engine.node_runner.set_rls_org", new=AsyncMock()),
-        patch("farna.core.pipeline_engine.node_runner.set_rls_execution_context", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.node_hitl.set_rls_org", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.node_hitl.set_rls_execution_context", new=AsyncMock()),
         patch("farna.core.eval_engine.evidence_layer.append_evidence", append_mock),
     ):
         await nr._ground_human_gate_evidence(
@@ -646,8 +647,8 @@ async def test_grounding_skips_an_unrecognised_human_action(
 
     with (
         caplog.at_level(logging.WARNING, logger="farna.core.pipeline_engine.node_runner"),
-        patch("farna.core.pipeline_engine.node_runner.set_rls_org", new=AsyncMock()),
-        patch("farna.core.pipeline_engine.node_runner.set_rls_execution_context", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.node_hitl.set_rls_org", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.node_hitl.set_rls_execution_context", new=AsyncMock()),
         patch("farna.core.eval_engine.evidence_layer.append_evidence", append_mock),
     ):
         await nr._ground_human_gate_evidence(
@@ -710,8 +711,8 @@ async def _resume_with_revision(
     run_id: Any = _RUN_ID,
 ) -> tuple[bool, dict[str, Any] | None]:
     with (
-        patch("farna.core.pipeline_engine.node_runner.set_rls_org", new=AsyncMock()),
-        patch("farna.core.pipeline_engine.node_runner.set_rls_execution_context", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.node_hitl.set_rls_org", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.node_hitl.set_rls_execution_context", new=AsyncMock()),
     ):
         return await nr._hitl_review_resume_result(
             decision,
@@ -817,3 +818,68 @@ async def test_revision_read_failure_fails_open(caplog: pytest.LogCaptureFixture
     assert resumed is True
     assert result is not None
     assert any(r.getMessage() == "hitl_review.revision_revalidation_failed" for r in caplog.records)
+
+
+async def test_validate_approved_revision_skips_when_run_id_missing() -> None:
+    """No run id in state means the revision check cannot run - it returns
+    without touching the database (never fabricates staleness)."""
+    session = _revision_session(approved_revision="rev-1", current_revision="rev-1")
+    execute = AsyncMock(side_effect=AssertionError("must not touch the DB"))
+    session.execute = execute
+
+    await nr._validate_approved_revision(
+        {"action": "approved"},
+        _REVIEW_ID,
+        {},
+        _session_factory_for(session),
+        uuid.uuid4(),
+    )
+
+    execute.assert_not_awaited()
+
+
+async def test_validate_approved_revision_reraises_cancellation() -> None:
+    """Cancellation is never swallowed by the revision check's fail-open guard."""
+    session = _revision_session(approved_revision="rev-1", current_revision="rev-1")
+    session.execute = AsyncMock(side_effect=asyncio.CancelledError())
+
+    with (
+        patch("farna.core.pipeline_engine.node_hitl.set_rls_org", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.node_hitl.set_rls_execution_context", new=AsyncMock()),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await nr._validate_approved_revision(
+            {"action": "approved"},
+            _REVIEW_ID,
+            {"_run_id": _RUN_ID},
+            _session_factory_for(session),
+            uuid.uuid4(),
+        )
+
+
+async def test_approval_honoured_when_run_has_no_input_hash() -> None:
+    """A run row with no input_hash means the check cannot validate - NULL
+    means "cannot validate", never "stale" - so the approval is honoured."""
+    session = _revision_session(approved_revision="rev-1", current_revision=None)
+    resumed, result = await _resume_with_revision({"action": "approved", "review_id": _REVIEW_ID}, session)
+    assert resumed is True
+    assert result is not None
+    assert result["artifacts"][0]["result"] == "approved"
+
+
+async def test_ground_one_human_gate_evidence_returns_when_policy_gate_id_is_none() -> None:
+    """A DTO with no policy gate id has nothing to ground - it returns without
+    invoking the resolver."""
+    dto = MagicMock(policy_gate_id=None)
+    with patch("farna.core.eval_engine.policy_gate.resolve_human_evaluation") as resolve:
+        await nr._ground_one_human_gate_evidence(
+            None,
+            dto,
+            human_decision=None,
+            gate_actions_in_set=set(),
+            org_id=None,
+            run_id=None,
+            review_id=_REVIEW_ID,
+            action="approved",
+        )
+    resolve.assert_not_called()
