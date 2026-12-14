@@ -1085,9 +1085,13 @@ jobs:
           # field. Capture it in the repo root before any cd.
           SOURCE_COMMIT="$(git rev-parse HEAD)"
           export SOURCE_COMMIT
-          # FAR-3137: schema-v2 manifest upgrade metadata. The release date and
-          # notes URL are required non-empty; minimum_upgrade_from defaults to an
-          # empty string ("no declared floor") until a release raises it.
+          # FAR-3137 / FAR-3204: schema-v2 manifest upgrade metadata. The release
+          # date and notes URL are required non-empty; minimum_upgrade_from is
+          # computed from the committed release-stop record (the oldest release a
+          # direct upgrade into this one is supported from, or its predecessor
+          # when it declares no stop; this version is not a tagged stop yet, so it
+          # resolves to the newest published release). It describes support; it is
+          # not a boot gate.
           RELEASE_DATE="$(date -u +%Y-%m-%d)"
           export RELEASE_DATE
           if [ -z "${MANIFEST_SIGNING_KEY}" ]; then
@@ -1101,6 +1105,7 @@ jobs:
 
           sys.path.insert(0, "src")
           from farna.launcher import manifest as manifest_module
+          from farna.schema_release.query import release_floor
 
           version = os.environ["VERSION_NUM"]
           arch = os.environ["ARCH"]
@@ -1129,7 +1134,9 @@ jobs:
               # learn what a release needs of them without a self-upgrade.
               latest_version=version,
               channel=os.environ.get("RELEASE_CHANNEL") or "stable",
-              minimum_upgrade_from=os.environ.get("MINIMUM_UPGRADE_FROM", ""),
+              # FAR-3204: the release floor is a release fact computed from the
+              # committed record, never an operator-supplied environment default.
+              minimum_upgrade_from=release_floor(version),
               release_date=os.environ["RELEASE_DATE"],
               notes_url=f"https://github.com/farnalabs/farna-control/releases/tag/bundle-v{version}",
               advisories=[],
