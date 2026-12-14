@@ -364,7 +364,7 @@ Derived status: `partial`
 - `hitl-gates-29` - HITL review actions are rate limited at 20/min per identity,
   - why: behaviour text cites a test artefact that does not resolve to a proving test
 
-## docs/product-map/improve/evals.md
+## docs/product-map/improve/checks.md
 
 Derived status: `partial`
 

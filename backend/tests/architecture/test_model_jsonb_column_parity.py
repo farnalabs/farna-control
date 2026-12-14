@@ -1085,12 +1085,13 @@ def test_migration_docstring_illustration_is_not_a_declaration() -> None:
 def test_executed_ddl_through_a_local_execute_wrapper_is_harvested() -> None:
     """0254's ``_execute(sql)`` wrapper DDL still counts as a declaration.
 
-    Restricting the scan to executed strings must not lose real DDL: 0254
-    promotes ``checks.config_json`` to jsonb via its local ``_execute`` helper
-    (an ``op.execute(text(sql))`` wrapper), so the execute-family match has to
-    recognise it — otherwise the pair silently drops out of the gate's scope.
+    Restricting the scan to executed strings must not lose real DDL: the
+    baseline ``evals`` table declares ``config_json`` as jsonb, so the
+    execute-family match has to recognise it — otherwise the pair silently
+    drops out of the gate's scope. The table is ``evals`` (not ``checks``) here:
+    this scans historical migration text, which predates the 0379 rename.
     """
-    assert ("checks", "config_json") in _migration_declared_jsonb_pairs()
+    assert ("evals", "config_json") in _migration_declared_jsonb_pairs()
 
 
 def test_interpolated_loop_ddl_is_resolved_not_excused() -> None:
@@ -1106,7 +1107,7 @@ def test_interpolated_loop_ddl_is_resolved_not_excused() -> None:
     declared = _migration_declared_jsonb_pairs()
     # Verify that the columns 0226/0235 would have converted are still declared
     expected_columns = {
-        "agents": ("agent_commands", "prompt_version_history", "connector_type_refs", "required_environment_capabilities", "checks", "retry_policy"),
+        "agents": ("agent_commands", "prompt_version_history", "connector_type_refs", "required_environment_capabilities", "evals", "retry_policy"),
         "organisations": ("settings_json", "otel_config_json", "export_bundle_json", "guardrail_pins_json"),
     }
     for table, columns in expected_columns.items():

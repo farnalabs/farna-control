@@ -136,7 +136,7 @@ def _column_exists(conn: sa.Connection, table: str, column: str) -> bool:
         conn.execute(
             sa.text("SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name=:t AND column_name=:c"),
             {"t": table, "c": column},
-        ).first()
+        ).scalar()
     )
 
 

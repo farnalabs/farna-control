@@ -269,7 +269,7 @@ Fresh entries for these features are added to the graph below as behavior tracke
 - **feat-risk-assessment** - Risk assessment dashboard for evidence-based risk analysis - routes: `/risk-assessment`
 
 ### Improve
-- **feat-evals** - Evaluation list, editor and proposal queue - routes: `/evals`, `/evals/editor`, `/evals/proposals`
+- **feat-checks** - Check list, editor and proposal queue - routes: `/checks`, `/checks/editor`, `/checks/proposals`
 - **feat-variants** - Variant comparison and batch runs - routes: `/variants/compare`, `/variants/compare/:batchId`
 
 ### Configure
@@ -319,7 +319,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 > `feat-runtime`, `feat-system-config`, `feat-system-orgs`, `feat-connectors`,
 > `feat-lifecycle-maps`, `feat-feedback`, `feat-hitl`, `feat-router`, `feat-library`,
 > `feat-license`, `feat-mcp`, `feat-model-backends`, `feat-onboarding`, `feat-assistant`,
-> `feat-schemas`, `feat-teams`, `feat-evals`, `feat-guardrails`, `feat-variants`,
+> `feat-schemas`, `feat-teams`, `feat-checks`, `feat-guardrails`, `feat-variants`,
 > `feat-product-analytics`, `feat-pipelines`, `feat-runs`, `feat-dashboard`,
 > `feat-costs`, `feat-notifications`, `feat-observability`, `feat-plugins`,
 > `feat-triggers`, `feat-analytics`, `feat-audit`, `feat-risk-assessment` gained their behavior-tracker
@@ -1074,7 +1074,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 > `temporal_ordering` / `recent_undefined`) surfaced on policy-gate binding
 > (`POST`/`PUT /api/v1/evals/{eval_id}/policy-gate`) via `PolicyGateResponse`'s
 > `warnings` field. The author-warning wire surface is also ticked in the
-> manifest `feat-evals` registry + `improve/evals.md`. `_ORPHANED_BDD_FEATURES`
+> manifest `feat-checks` registry + `improve/checks.md`. `_ORPHANED_BDD_FEATURES`
 > stays empty.
 >
 > **Closed this walk (2026-10-01):** closed the sub-surface gap left by
@@ -1208,13 +1208,13 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 > `test_deferrals_are_non_empty_strings` so the corruption class fails closed.
 > `_ORPHANED_BDD_FEATURES` stays empty.
 
-> **Closed this walk (2026-10-05):** tracked `feat-evals`'s FAR-967 chunk 10
+> **Closed this walk (2026-10-05):** tracked `feat-checks`'s FAR-967 chunk 10
 > policy-gate operator-control + pin-integrity surface –
 > `PATCH /api/v1/evals/{eval_id}/policy-gate/toggle` (admin-only, symmetric
 > `enabled_at`/`disabled_at` stamping, `policy_gate.toggled` audit, break-glass
 > deny), the run-start `policy_gate_pins_fingerprint` re-verification, and the
 > pin-governed evaluation universe (`_resolve_governed_gate`) – in the manifest
-> feature registry and `improve/evals.md`. Also normalized the
+> feature registry and `improve/checks.md`. Also normalized the
 > `EvalEditorView` policy-gate surface and three `PageHeader` titles from the
 > `data-test-id` typo to `data-testid`, registered the now-visible testids in
 > the manifest `elements:` inventory, and added a regression guard
@@ -1358,7 +1358,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 > evidence store's first production write path. The guardrail/eval persist
 > seam (`db/crud/run.py::_persist_guardrail_eval_results`) appends one
 > `eval_guardrail_<eval_id>` fact per guardrail decision through the single
-> `append_evidence()` write path (`core/eval_engine/evidence_layer.py`) with
+> `append_evidence()` write path (`core/check_engine/evidence_layer.py`) with
 > fail-closed key-namespace authorization, so the store is no longer
 > write-dormant. Tracked as a ticked behavior with the `db/crud/run.py` +
 > `test_evidence_first_producer.py` citations; the gap now scopes the
@@ -1536,7 +1536,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 - [feat-hitl](hitl/hitl-gates.md) => PRD N/A
 
 ### Improve
-- [feat-evals](improve/evals.md) => PRD N/A
+- [feat-checks](improve/checks.md) => PRD N/A
 - [feat-variants](improve/variants.md) => PRD N/A
 - [feat-feedback](improve/feedback.md) => PRD 8.20
 

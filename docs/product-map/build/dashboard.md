@@ -13,7 +13,7 @@ bdd:
   - backend/tests/bdd/features/dashboard/dashboard_summary.feature
   - backend/tests/bdd/features/dashboard/daily_run_counts.feature
 depends-on:
-  - feat-evals
+  - feat-checks
 status: covered
 ---
 
@@ -39,7 +39,7 @@ org/`days` to keep the landing page fast.
 - [x] `GET /api/v1/dashboard/trends?days=7` returns `run_counts`, `eval_pass_rates`,
       `token_spend`, `hitl_volume`, `rejection_trend`, `correlation` and
       `feedback_volume` over the window; `days` bounded 1..90
-      <!-- behaviour: dashboard-02 | tests: backend/tests/unit/api/test_dashboard.py::test_returns_trend_data, backend/tests/unit/api/test_dashboard.py::test_hitl_volume_present, backend/tests/unit/api/test_dashboard.py::test_eval_pass_rates_structure, backend/tests/unit/api/test_dashboard.py::test_token_spend_structure, backend/tests/unit/api/test_dashboard.py::test_rejects_too_many_days -->
+      <!-- behaviour: dashboard-02 | tests: backend/tests/unit/api/test_dashboard.py::test_returns_trend_data, backend/tests/unit/api/test_dashboard.py::test_hitl_volume_present, backend/tests/unit/api/test_dashboard.py::test_check_pass_rates_structure, backend/tests/unit/api/test_dashboard.py::test_token_spend_structure, backend/tests/unit/api/test_dashboard.py::test_rejects_too_many_days -->
 - [x] `GET /api/v1/dashboard/daily-run-counts` returns daily counts grouped by run
       status with default/custom `days` bounds (`test_daily_run_counts.py`)
       <!-- behaviour: dashboard-03 | tests: backend/tests/unit/api/test_daily_run_counts.py::test_returns_daily_counts, backend/tests/unit/api/test_daily_run_counts.py::test_groups_counts_by_status, backend/tests/unit/api/test_daily_run_counts.py::test_rejects_excessive_days -->
