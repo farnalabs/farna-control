@@ -863,7 +863,7 @@ def resolve_flag_state(
     The shared entry point for every reader that holds only a flag name plus an
     already-resolved instance value — the system-admin list, the MCP gate and the
     MCP list — so they compose the two layers EXACTLY as the plan payload and
-    ``resolve_flag`` do (FAR-3312). ``instance_active`` is the registry's folded
+    ``resolve_flag`` do. ``instance_active`` is the registry's folded
     value (a system override already applied); the layer is re-applied here so a
     system kill switch still wins over an organisation position, closing the
     silent divergence where an org override re-enabled a system-killed flag.
@@ -1201,6 +1201,35 @@ class FeatureFlagRegistry:
 
         FAR-2993: a ``HARD_DISABLED_FLAGS`` member resolves False before any
         override layer, so no system or org override can enable it.
+
+        Provenance (WHY the flag is on or off) is available from
+        :meth:`resolve_flag_resolution`, which this method is a thin view over.
+        """
+        resolution = await self.resolve_flag_resolution(flag_name, org_id=org_id, raise_on_error=raise_on_error)
+        return resolution.active
+
+    async def resolve_flag_resolution(
+        self,
+        flag_name: str,
+        org_id: uuid.UUID | None = None,
+        *,
+        raise_on_error: bool = False,
+    ) -> FlagResolution:
+        """The engine's authoritative decision for one flag, WITH provenance.
+
+        The one composition :meth:`resolve_flag` is a view over, split out so a
+        reader that must report WHY a flag is off — and a test proving every
+        reader agrees on the reason as well as the state — can read ``source``
+        instead of re-deriving the layers. ``source`` is one of
+        ``FLAG_SOURCE_INSTANCE`` / ``FLAG_SOURCE_ORGANISATION`` /
+        ``FLAG_SOURCE_DEFAULT`` (:func:`resolve_flag_layers`).
+
+        Argument and error semantics are identical to :meth:`resolve_flag`:
+        ``raise_on_error=True`` propagates a failed org-override read instead of
+        falling through to the instance value, and the org layer is read only
+        when it can still change the outcome (not hard-disabled, and no system
+        kill switch) so the strict path never raises for a flag the instance has
+        definitively resolved.
         """
         system_override = self._overrides.get(flag_name)
         hard_disabled = flag_name in HARD_DISABLED_FLAGS
@@ -1222,7 +1251,7 @@ class FeatureFlagRegistry:
             org_override=org_override,
             hard_disabled=hard_disabled,
             org_overridable=org_overridable,
-        ).active
+        )
 
     async def _override_from_entity(
         self,

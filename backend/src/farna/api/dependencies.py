@@ -55,7 +55,16 @@ from farna.auth.permissions import (
     set_authz_enforce,
 )
 from farna.auth.team_rbac import ORG_ROLE_HIERARCHY
-from farna.core.feature_flags import TIER_RANK, PlanContext
+from farna.core.feature_flags import (
+    HARD_DISABLED_FLAGS,
+    NON_ORG_OVERRIDABLE_FLAGS,
+    TIER_RANK,
+    FlagResolution,
+    PlanContext,
+    feature_overrides_from_settings,
+    resolve_flag_layers,
+    system_override_for,
+)
 from farna.db.models.organisation import SYSTEM_ORG_ID, Organisation
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.settings_resolver import resolve_authz_enforce
@@ -956,6 +965,35 @@ def require_feature_anonymous(
     return cast("DependsParameter", Depends(_check))
 
 
+def _plan_only_flag_resolution(feature_name: str, ctx: PlanContext) -> FlagResolution:
+    """Compose the INSTANCE layer for a plan-only gate — as a one-way kill switch.
+
+    ``require_feature`` is deliberately the tier/licence gate: the plan context
+    is the authority on whether the feature is available (it applies the
+    entitlements, the ``DEFAULT_OFF_FLAGS`` / ``HARD_DISABLED_FLAGS`` rules and,
+    for a real registry, the system override), and there is no organisation
+    position — an organisation that needs one uses :func:`require_org_feature`,
+    which passes ``org_override=None`` here.
+
+    So the instance layer enters through the shared resolver
+    (:func:`resolve_flag_layers`) as a VETO only: a live system kill switch
+    (``system_override is False``) closes the gate even for a plan context that
+    does not fold the override itself, which is the FAR-3322 divergence —
+    ``LicenseKeyTier.feature_enabled`` ORs the licence feature list over the
+    registry state, so a licence naming a system-killed flag used to open the
+    gate. A system force-ON is deliberately NOT passed in: the plan layer is
+    authoritative for availability, and letting the override force a flag the
+    plan reports off would re-enable a ``HARD_DISABLED_FLAGS`` member for Alpha
+    (the plan contexts all report those off).
+    """
+    system_override = system_override_for(feature_name)
+    return resolve_flag_layers(
+        instance_active=ctx.feature_enabled(feature_name),
+        system_override=False if system_override is False else None,
+        org_override=None,
+    )
+
+
 def require_feature(feature_name: str) -> DependsParameter:
     """FastAPI dependency factory — blocks access if the named feature is not enabled on the current plan.
 
@@ -972,15 +1010,20 @@ def require_feature(feature_name: str) -> DependsParameter:
     default-OFF, org-toggleable flag use :func:`require_org_feature` instead —
     otherwise an admin's org toggle (which ``GET /api/v1/plan`` DOES apply)
     would show the feature in the UI while the API still answers 402.
+
+    The plan state is composed through :func:`_plan_only_flag_resolution` (the
+    shared flag resolver), so a system-level kill switch is honoured even by a
+    plan context that does not fold it into ``feature_enabled`` itself.
     """
 
     def _check(ctx: PlanContext = Depends(get_plan_context)) -> None:
-        if not ctx.feature_enabled(feature_name):
-            raise ProblemException(
-                ProblemType.FEATURE_REQUIRED,
-                detail=_feature_required_detail(feature_name, ctx.tier()),
-                instance=feature_name,
-            )
+        if _plan_only_flag_resolution(feature_name, ctx).active:
+            return
+        raise ProblemException(
+            ProblemType.FEATURE_REQUIRED,
+            detail=_feature_required_detail(feature_name, ctx.tier()),
+            instance=feature_name,
+        )
 
     return cast("DependsParameter", Depends(_check))
 
@@ -1009,12 +1052,13 @@ def require_feature_any_credential(feature_name: str) -> DependsParameter:
     """
 
     def _check(ctx: PlanContext = Depends(get_plan_context_any_credential)) -> None:
-        if not ctx.feature_enabled(feature_name):
-            raise ProblemException(
-                ProblemType.FEATURE_REQUIRED,
-                detail=_feature_required_detail(feature_name, ctx.tier()),
-                instance=feature_name,
-            )
+        if _plan_only_flag_resolution(feature_name, ctx).active:
+            return
+        raise ProblemException(
+            ProblemType.FEATURE_REQUIRED,
+            detail=_feature_required_detail(feature_name, ctx.tier()),
+            instance=feature_name,
+        )
 
     return cast("DependsParameter", Depends(_check))
 
@@ -1087,12 +1131,16 @@ def require_org_feature(
     ``GET /api/v1/plan`` (which overlays the overrides) reports it enabled.
 
     This gate applies the SAME overlay, with the plan bootstrap's precedence:
-    an explicit org override wins, otherwise the plan default applies. An
-    override-read failure DENIES (``enabled = False``) and is logged rather
-    than surfacing as a 500 from a feature check: a gate is a security control,
-    so an unreadable override must fail closed. Falling back to the plan
-    default would silently fail OPEN for a future default-ON, org-toggleable
-    flag even though the org may have disabled it.
+    a system kill switch disables the flag for everyone, otherwise an explicit
+    org override wins, and with no org override the plan default applies. Both
+    layers are composed through the one shared flag resolver
+    (:func:`_org_feature_resolution`), so this gate cannot drift from
+    ``FeatureFlagRegistry.resolve_flag`` or ``GET /api/v1/plan``. An
+    override-read failure DENIES and is logged rather than surfacing as a 500
+    from a feature check: a gate is a security control, so an unreadable
+    override must fail closed. Falling back to the plan default would silently
+    fail OPEN for a future default-ON, org-toggleable flag even though the org
+    may have disabled it.
 
     ``principal_dependency`` selects the credential the org override is read
     for. It defaults to the any-credential resolver so this gate keeps working
@@ -1124,6 +1172,52 @@ def require_org_feature(
     return cast("DependsParameter", Depends(_check))
 
 
+async def _org_feature_resolution(
+    feature_name: str,
+    ctx: PlanContext,
+    principal: TenantPrincipal,
+    session: AsyncSession,
+) -> FlagResolution | None:
+    """Compose BOTH flag layers for an org-aware gate; ``None`` means deny.
+
+    The single decision body of :func:`require_org_feature` and its
+    any-credential variant. Both layers go through the one resolver
+    (:func:`resolve_flag_layers`) exactly as ``FeatureFlagRegistry.resolve_flag``
+    does — the instance layer is a gate (a system kill switch turns the flag off
+    for everyone) and the org ``feature_overrides`` position decides within it
+    — so this gate cannot disagree with the engine or with ``GET /api/v1/plan``
+    when a system override and an organisation override conflict.
+
+    Returns the :class:`FlagResolution` so the provenance is observable; the
+    caller denies unless ``active`` is true. A failed override read returns
+    ``None``: the org position is unreadable, so the plan default cannot be
+    trusted as an authorisation decision (a future default-ON, org-toggleable
+    flag would otherwise fail OPEN).
+    """
+    from farna.db.crud.organisation import get_organisation
+
+    org_override: bool | None = None
+    if principal.organisation_id is not None:
+        try:
+            async with session.begin():
+                org = await get_organisation(session, principal.organisation_id)
+        except SQLAlchemyError:
+            logger.warning(
+                "feature_gate.org_override_read_failed",
+                extra={"feature": feature_name},
+                exc_info=True,
+            )
+            return None
+        org_override = feature_overrides_from_settings(getattr(org, "settings_json", None)).get(feature_name)
+    return resolve_flag_layers(
+        instance_active=ctx.feature_enabled(feature_name),
+        system_override=system_override_for(feature_name),
+        org_override=org_override,
+        hard_disabled=feature_name in HARD_DISABLED_FLAGS,
+        org_overridable=feature_name not in NON_ORG_OVERRIDABLE_FLAGS,
+    )
+
+
 async def _enforce_org_feature(
     feature_name: str,
     ctx: PlanContext,
@@ -1132,37 +1226,18 @@ async def _enforce_org_feature(
 ) -> None:
     """Shared body of :func:`require_org_feature` and its any-credential variant.
 
-    Single-sourced so the org-override precedence (explicit override wins, an
-    unreadable override denies) cannot drift between the two credential
-    variants.
+    Single-sourced so the resolver composition and the deny policy cannot drift
+    between the two credential variants: an unusable resolution (unreadable org
+    override) and an inactive one both raise 402.
     """
-    from farna.core.feature_flags import feature_overrides_from_settings
-    from farna.db.crud.organisation import get_organisation
-
-    enabled = ctx.feature_enabled(feature_name)
-    if principal.organisation_id is not None:
-        try:
-            async with session.begin():
-                org = await get_organisation(session, principal.organisation_id)
-            override = feature_overrides_from_settings(getattr(org, "settings_json", None)).get(feature_name)
-            if override is not None:
-                enabled = override
-        except SQLAlchemyError:
-            # Fail closed: the override is unreadable, so the plan default
-            # cannot be trusted as an authorisation decision (a future
-            # default-ON, org-toggleable flag would otherwise fail open).
-            logger.warning(
-                "feature_gate.org_override_read_failed",
-                extra={"feature": feature_name},
-                exc_info=True,
-            )
-            enabled = False
-    if not enabled:
-        raise ProblemException(
-            ProblemType.FEATURE_REQUIRED,
-            detail=_feature_required_detail(feature_name, ctx.tier()),
-            instance=feature_name,
-        )
+    resolution = await _org_feature_resolution(feature_name, ctx, principal, session)
+    if resolution is not None and resolution.active:
+        return
+    raise ProblemException(
+        ProblemType.FEATURE_REQUIRED,
+        detail=_feature_required_detail(feature_name, ctx.tier()),
+        instance=feature_name,
+    )
 
 
 def require_org_feature_any_credential(feature_name: str) -> DependsParameter:
