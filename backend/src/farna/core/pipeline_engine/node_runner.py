@@ -449,7 +449,7 @@ from farna.db.lifecycle_refs import (
     notify_refs_event,
     validate_ref_entry,
 )
-from farna.db.rls import set_rls_execution_context, set_rls_org
+from farna.db.rls import set_rls_org
 from farna.settings import work_item_refs_cap
 from farna.util.sandbox_render import TemplateRenderError, render_template
 
@@ -1554,7 +1554,7 @@ async def _read_connector_idempotency_gate_state(
     from sqlalchemy import text as _sql_text
 
     from farna.db.crud.run_node_outputs import read_run_markers_fenced
-    from farna.db.rls import set_rls_org
+    from farna.db.rls import set_rls_execution_context, set_rls_org
 
     async def _read() -> tuple[dict[str, Any] | None, str | None]:
         async with session_factory() as session, session.begin():
@@ -4867,7 +4867,7 @@ async def _read_org_vault_secret(
     sandbox env rather than failing the node.
     """
     from farna.core.secrets_backend import create_secrets_backend
-    from farna.db.rls import set_rls_org
+    from farna.db.rls import set_rls_execution_context, set_rls_org
     from farna.settings import get_settings
 
     try:

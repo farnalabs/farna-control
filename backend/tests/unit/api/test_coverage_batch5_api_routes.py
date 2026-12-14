@@ -184,12 +184,15 @@ class TestOnboardingRouteDispatch:
     def test_status_runs_real_auto_completion_queries(self) -> None:
         progress_result = MagicMock()
         progress_result.scalar_one_or_none.return_value = None
+        dismissed_result = MagicMock()
+        dismissed_result.first.return_value = None
         primitive_result = MagicMock()
         primitive_result.scalar_one_or_none.return_value = MagicMock()
         session = _session()
         session.execute = AsyncMock(
             side_effect=[
                 progress_result,
+                dismissed_result,
                 primitive_result,
                 primitive_result,
                 primitive_result,
@@ -209,8 +212,9 @@ class TestOnboardingRouteDispatch:
         progress_result.scalar_one_or_none.return_value = None
         empty_result = MagicMock()
         empty_result.scalar_one_or_none.return_value = None
+        empty_result.first.return_value = None
         session = _session()
-        session.execute = AsyncMock(side_effect=[progress_result, empty_result, empty_result, empty_result, empty_result, empty_result])
+        session.execute = AsyncMock(side_effect=[progress_result, empty_result, empty_result, empty_result, empty_result, empty_result, empty_result])
         _install_common_overrides(session)
         response = TestClient(app).get("/api/v1/onboarding/status")
         assert response.status_code == 200
@@ -240,15 +244,14 @@ class TestOnboardingRouteDispatch:
         assert not progress.skipped_actions
 
     def test_dismiss_dispatches_and_marks_progress(self) -> None:
-        progress = MagicMock(completed_actions=[], skipped_actions=[], dismissed=False)
-        progress_result = MagicMock()
-        progress_result.scalar_one_or_none.return_value = progress
         session = _session()
-        session.execute = AsyncMock(return_value=progress_result)
         _install_common_overrides(session)
         response = TestClient(app).post("/api/v1/onboarding/dismiss")
         assert response.status_code == 200
-        assert progress.dismissed is True
+        assert response.json() == {"dismissed": True}
+        added = session.add.call_args.args[0]
+        assert added.organisation_id == _ORG_ID
+        assert added.account_id == _ACCOUNT_ID
 
 
 class TestScimRouteDispatch:
