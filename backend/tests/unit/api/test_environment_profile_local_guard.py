@@ -26,3 +26,15 @@ def test_non_local_provider_is_unaffected() -> None:
 def test_local_with_selected_allowlist_rejected() -> None:
     with pytest.raises(ValueError, match="cannot enforce"):
         _assert_local_profile_config("local", {"sandbox": {"engine": "mxc"}}, "selected")
+
+
+def test_local_with_network_none_or_outbound_accepted() -> None:
+    _assert_local_profile_config("local", {"sandbox": {"engine": "mxc"}}, "none")
+    _assert_local_profile_config("local", {"sandbox": {"engine": "mxc"}}, "outbound")
+
+
+def test_local_with_sandbox_read_only_or_git_credentials_rejected() -> None:
+    with pytest.raises(ValueError, match="cannot enforce"):
+        _assert_local_profile_config("local", {"sandbox": {"engine": "mxc", "read_only": True}}, "none")
+    with pytest.raises(ValueError, match="cannot enforce"):
+        _assert_local_profile_config("local", {"sandbox": {"engine": "mxc", "git_credentials": "scoped"}}, "none")
