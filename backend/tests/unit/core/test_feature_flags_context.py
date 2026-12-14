@@ -24,6 +24,8 @@ from farna.core.feature_flags import (
     effective_feature_flags,
     effective_flag_resolutions,
     get_registry,
+    resolve_flag_for_flag,
+    resolve_flag_for_plan,
     resolve_plan_context,
 )
 from farna.core.license import LicenseData, LicenseValidation
@@ -659,6 +661,41 @@ class TestInstanceLayerProvenance:
         registry = await self._registry()
         with patch.object(registry, "_get_org_override", new=AsyncMock(return_value=True)):
             assert await registry.resolve_flag("library_collection", org_id=uuid.uuid4()) is True
+
+    def test_plan_contexts_expose_the_instance_layer(self) -> None:
+        assert CommunityTier().instance_available("eval_system") is True
+        licensed = LicenseKeyTier(_license(tier="team", features=["sso"]))
+        assert licensed.instance_available("eval_system") is True
+
+    async def test_helpers_read_the_instance_layer_without_a_caller_parameter(self) -> None:
+        registry = await self._registry(inactive={"analytics_page"})
+        plan_ctx = DbPlanContext(registry)
+        flag = registry.get_flag("analytics_page")
+        assert flag is not None
+
+        from_plan = resolve_flag_for_plan(plan_ctx, "analytics_page", True)
+        from_flag = resolve_flag_for_flag(flag, True)
+
+        assert plan_ctx.instance_available("analytics_page") is False
+        assert from_plan.active is False
+        assert from_plan.source == "instance"
+        assert from_flag.active is False
+        assert from_flag.source == "instance"
+
+    def test_plan_context_without_an_instance_layer_falls_back_to_available(self) -> None:
+        class _BarePlan:
+            def feature_enabled(self, name: str) -> bool:
+                return True
+
+        class _MockAnswerPlan:
+            def feature_enabled(self, name: str) -> bool:
+                return True
+
+            def instance_available(self, name: str) -> object:
+                return object()
+
+        assert resolve_flag_for_plan(_BarePlan(), "eval_system", None).active is True  # type: ignore[arg-type]
+        assert resolve_flag_for_plan(_MockAnswerPlan(), "eval_system", None).active is True  # type: ignore[arg-type]
 
 
 class TestGetRegistry:

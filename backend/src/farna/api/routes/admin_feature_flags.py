@@ -42,7 +42,7 @@ from farna.core.feature_flags import (
     RETIRED_INTERNAL_FLAGS,
     FeatureFlagRegistry,
     feature_overrides_from_settings,
-    resolve_flag_state,
+    resolve_flag_for_flag,
     resolve_plan_context,
 )
 from farna.core.license import get_license, verify_license_key
@@ -142,6 +142,9 @@ async def _license_is_valid(settings: Settings, session: AsyncSession, org_id: u
     return bool(org_key) and verify_license_key(str(org_key)) is not None
 
 
+_FEATURE_FLAG_CACHE_PREFIX = "feature-flags:"
+
+
 async def _invalidate_cache(settings: Settings, org_id: str | uuid.UUID | None) -> None:
     """Best-effort delete of the ``list_feature_flags`` Redis cache for an org.
 
@@ -163,6 +166,30 @@ async def _invalidate_cache(settings: Settings, org_id: str | uuid.UUID | None) 
             await redis.aclose()
 
 
+async def _invalidate_all_flag_caches(settings: Settings) -> None:
+    """Best-effort delete of EVERY org's cached feature-flag list payload.
+
+    The instance-availability layer is install-wide: killing or restoring a
+    flag changes what every organisation's list payload reports, and the cache
+    is keyed per organisation. Deleting only the caller's key would leave every
+    other organisation stale for up to the 60s TTL. ``feature-flags:*`` matches
+    every per-org key (and the orgless ``feature-flags:None`` key) written by
+    :func:`_feature_flag_cache_key`. Failures are swallowed and logged — the
+    cache expires on its own, so invalidation is best-effort.
+    """
+    redis: Redis | None = None
+    try:
+        redis = Redis.from_url(settings.redis_url, decode_responses=True, socket_connect_timeout=2.0, socket_timeout=2.0)
+        keys = [key async for key in redis.scan_iter(match=f"{_FEATURE_FLAG_CACHE_PREFIX}*")]
+        if keys:
+            await redis.delete(*keys)
+    except Exception:
+        logger.warning("feature-flags.cache_invalidate_all_failed", exc_info=True)
+    finally:
+        if redis is not None:
+            await redis.aclose()
+
+
 def _feature_flag_cache_key(org_id: str | uuid.UUID | None) -> str:
     """Build the org-scoped cache key for the feature-flag catalogue.
 
@@ -171,7 +198,7 @@ def _feature_flag_cache_key(org_id: str | uuid.UUID | None) -> str:
     community flag, and retired flags are filtered for every caller — so one
     key per org is sufficient.
     """
-    return f"feature-flags:{org_id}"
+    return f"{_FEATURE_FLAG_CACHE_PREFIX}{org_id}"
 
 
 async def _read_org_overrides(session: AsyncSession, org_id: uuid.UUID) -> dict[str, bool]:
@@ -465,12 +492,7 @@ async def list_feature_flags(
                     "name": f.name,
                     "description": f.description,
                     "tier": f.tier,
-                    "currently_active": resolve_flag_state(
-                        f.name,
-                        f.currently_active,
-                        org_overrides.get(f.name),
-                        instance_killed=f.instance_available is False,
-                    ).active,
+                    "currently_active": resolve_flag_for_flag(f, org_overrides.get(f.name)).active,
                     "depends_on": f.depends_on,
                 }
                 for f in registry.list_flags()
@@ -574,12 +596,7 @@ async def get_feature_flag(
                 logger.warning("feature-flags.org_override_read_failed", exc_info=True)
             else:
                 org_override = org_overrides.get(flag.name)
-        currently_active = resolve_flag_state(
-            flag.name,
-            flag.currently_active,
-            org_override,
-            instance_killed=flag.instance_available is False,
-        ).active
+        currently_active = resolve_flag_for_flag(flag, org_override).active
         return {
             "name": flag.name,
             "description": flag.description,
@@ -766,7 +783,7 @@ async def set_feature_flag_instance_availability(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Feature flag '{flag_name}' is not in the feature-flag catalogue.",
         )
-    await _invalidate_cache(settings, current_user.organisation_id)
+    await _invalidate_all_flag_caches(settings)
     await _emit_instance_availability_audit(
         session,
         current_user,

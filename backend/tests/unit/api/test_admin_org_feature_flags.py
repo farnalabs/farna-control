@@ -265,6 +265,30 @@ class TestListFlags:
         assert row["default"] is True
         assert row["overridden"] is True
 
+    def test_catalog_instance_kill_beats_an_org_override(self, admin_client: TestClient) -> None:
+        """FAR-3323 review: the org-admin list reads the instance layer, so a
+        catalog-killed flag reports enabled=False even with an org override true."""
+        killed = FeatureFlag(
+            name=_SETTABLE,
+            description="Webhook notification delivery log",
+            currently_active=False,
+            org_admin_settable=True,
+            instance_available=False,
+        )
+        registry = MagicMock()
+        registry.list_flags.return_value = [killed]
+        with (
+            patch.object(route_module, "_build_registry", AsyncMock(return_value=registry)),
+            patch.object(route_module, "get_organisation", AsyncMock(return_value=_org({_SETTABLE: True}))),
+        ):
+            resp = admin_client.get(_PATH)
+
+        assert resp.status_code == 200
+        row = {item["name"]: item for item in resp.json()["flags"]}[_SETTABLE]
+        assert row["enabled"] is False
+        assert row["default"] is False
+        assert row["overridden"] is True
+
     def test_missing_org_is_a_404(self, admin_client: TestClient) -> None:
         with (
             patch.object(route_module, "_build_registry", AsyncMock(return_value=_mock_registry())),
@@ -308,6 +332,33 @@ class TestSetFlag:
         kwargs = audit.await_args.kwargs
         assert kwargs["event_type"] == "feature_flag_override_set"
         assert kwargs["payload"] == {"flag_name": _SETTABLE, "enabled": False}
+
+    def test_catalog_instance_kill_stays_disabled_when_org_override_enabled(self, admin_client: TestClient) -> None:
+        """FAR-3323 review: the set response reports the composed state, so a
+        catalog-killed flag stays enabled=False even after writing override true."""
+        killed = FeatureFlag(
+            name=_SETTABLE,
+            description="Webhook notification delivery log",
+            currently_active=False,
+            org_admin_settable=True,
+            instance_available=False,
+        )
+        registry = MagicMock()
+        registry.get_flag.return_value = killed
+        with (
+            patch.object(route_module, "_build_registry", AsyncMock(return_value=registry)),
+            patch.object(route_module, "get_organisation", AsyncMock(return_value=_org())),
+            patch.object(route_module, "apply_org_settings_patch_or_404", AsyncMock(return_value={})),
+            patch.object(route_module, "_invalidate_cache", AsyncMock()),
+            patch("farna.api.routes.admin_feature_flags.append_audit_event_isolated", new=AsyncMock()),
+        ):
+            resp = admin_client.put(f"{_PATH}/{_SETTABLE}", json={"enabled": True})
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["enabled"] is False
+        assert body["default"] is False
+        assert body["overridden"] is True
 
     def test_operator_cannot_write(self, operator_client: TestClient) -> None:
         resp = operator_client.put(f"{_PATH}/{_SETTABLE}", json={"enabled": True})

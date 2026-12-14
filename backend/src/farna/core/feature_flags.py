@@ -439,6 +439,10 @@ class CommunityTier:
             return False
         return flag.currently_active
 
+    def instance_available(self, name: str) -> bool:
+        """Whether the INSTANCE layer leaves ``name`` available on this install."""
+        return self._registry.is_instance_available(name)
+
     def list_enabled_features(self) -> list[FeatureFlag]:
         return [f for f in self._registry.list_flags() if f.currently_active and f.name not in HARD_DISABLED_FLAGS]
 
@@ -480,6 +484,10 @@ class LicenseKeyTier:
             return False
         return flag.currently_active or name in self._features
 
+    def instance_available(self, name: str) -> bool:
+        """Whether the INSTANCE layer leaves ``name`` available on this install."""
+        return self._registry.is_instance_available(name)
+
     def list_enabled_features(self) -> list[FeatureFlag]:
         return [f for f in self._registry.list_flags() if (f.currently_active or f.name in self._features) and f.name not in HARD_DISABLED_FLAGS]
 
@@ -509,6 +517,8 @@ class PlanContext(Protocol):
     def list_enabled_features(self) -> list[FeatureFlag]: ...
 
     def list_all_features(self) -> list[FeatureFlag]: ...
+
+    def instance_available(self, name: str) -> bool: ...
 
     def tier(self) -> str: ...
 
@@ -571,6 +581,10 @@ class DbPlanContext:
     def list_all_features(self) -> list[FeatureFlag]:
         """Every known flag (active and inactive); licence features are folded in by ``from_db``."""
         return self._registry.list_flags()
+
+    def instance_available(self, name: str) -> bool:
+        """Whether the INSTANCE layer leaves ``name`` available on this install."""
+        return self._registry.is_instance_available(name)
 
 
 def _verified_license_key(raw_key: str, error_log: str) -> LicenseData | None:
@@ -897,6 +911,10 @@ def resolve_flag_state(
     catalog kill switch (``not flag.instance_available``), which is a gate and
     therefore beats an organisation enable. Both close the gate and
     report source ``instance``; an entitlement miss stays source ``default``.
+
+    Prefer :func:`resolve_flag_for_flag` or :func:`resolve_flag_for_plan` in
+    production readers: they derive ``instance_killed`` from the flag/context
+    itself so the instance layer cannot be forgotten and bypassed.
     """
     return resolve_flag_layers(
         instance_active=instance_active,
@@ -905,6 +923,64 @@ def resolve_flag_state(
         hard_disabled=flag_name in HARD_DISABLED_FLAGS,
         org_overridable=flag_name not in NON_ORG_OVERRIDABLE_FLAGS,
         instance_killed=instance_killed,
+    )
+
+
+def _plan_context_instance_available(plan_ctx: PlanContext, flag_name: str) -> bool:
+    """The instance-layer availability for ``flag_name`` from a plan context.
+
+    Real contexts implement :meth:`PlanContext.instance_available`; a bare
+    MagicMock test double auto-answers every attribute with a Mock, so only a
+    real bool is accepted as an instance-layer answer and anything else falls
+    back to "available" (the pre-instance-layer behaviour for legacy doubles).
+    """
+    getter = getattr(plan_ctx, "instance_available", None)
+    if not callable(getter):
+        return True
+    answer = getter(flag_name)
+    if isinstance(answer, bool):
+        return answer
+    return True
+
+
+def resolve_flag_for_flag(flag: FeatureFlag, org_override: bool | None = None) -> FlagResolution:
+    """Compose the two flag layers for an already-resolved ``FeatureFlag``.
+
+    Reads the instance layer from ``flag.instance_available`` (never from
+    ``flag.currently_active``), so an instance kill beats an org enable. Use
+    this instead of calling ``resolve_flag_state`` with a separate parameter:
+    the instance layer cannot be omitted and silently bypassed.
+    """
+    return resolve_flag_state(
+        flag.name,
+        flag.currently_active,
+        org_override,
+        instance_killed=flag.instance_available is False,
+    )
+
+
+def resolve_flag_for_plan(
+    plan_ctx: PlanContext,
+    flag_name: str,
+    org_override: bool | None = None,
+    *,
+    instance_active: bool | None = None,
+) -> FlagResolution:
+    """Compose the two flag layers for a plan context, ALWAYS reading the
+    instance layer from the context itself.
+
+    The shared instance-aware reader for callers that hold a ``PlanContext``
+    rather than a ``FeatureFlag`` (the REST org gate, the MCP gate and the MCP
+    list). The catalog kill switch is derived from
+    ``plan_ctx.instance_available`` so no caller can forget it and let an
+    organisation override bypass an instance kill.
+    """
+    active = plan_ctx.feature_enabled(flag_name) if instance_active is None else instance_active
+    return resolve_flag_state(
+        flag_name,
+        active,
+        org_override,
+        instance_killed=not _plan_context_instance_available(plan_ctx, flag_name),
     )
 
 
@@ -930,12 +1006,7 @@ def effective_flag_resolutions(
         # FAR-3323: provenance comes from the instance layer's own availability
         # (catalog ``is_active``), never from ``currently_active``, which also
         # folds entitlement and default-OFF.
-        resolution = resolve_flag_state(
-            flag.name,
-            flag.currently_active,
-            org_override,
-            instance_killed=flag.instance_available is False,
-        )
+        resolution = resolve_flag_for_flag(flag, org_override)
         # Keep the original flag object when the resolver leaves its state
         # unchanged (the pre-FAR-3312 no-override path did), and copy only when
         # the effective value differs so the plan context's registry state is
