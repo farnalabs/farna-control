@@ -25,7 +25,7 @@ function backLinkCssSource(): string {
 }
 
 function createWrapper() {
-  return mount(BackLink as any, {
+  return mount(BackLink, {
     props: { to: '/foo', label: 'Back to foo' },
     global: {
       stubs: {
