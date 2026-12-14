@@ -231,6 +231,13 @@ def test_a_clean_build_stages_with_sha256sums(tmp_path: Path) -> None:
     expected = hashlib.sha256((build_dir / "lxc-exec").read_bytes()).hexdigest()
     assert f"{expected}  lxc-exec" in sums
 
+    # The artefact records the scan it passed, not only that it did not fail.
+    gates = manifest["gates"]
+    assert gates["endpoint_scan_assets"] == 2
+    assert gates["findings"] == 0
+    assert "utf-16-le at byte offset 1" in gates["endpoint_scan_decodings"]
+    assert "telemetry gates:" in result.stdout
+
 
 def test_a_missing_executor_fails(tmp_path: Path) -> None:
     build_dir = _build_dir(tmp_path)
