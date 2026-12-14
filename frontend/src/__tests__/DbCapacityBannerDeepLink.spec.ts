@@ -82,17 +82,20 @@ describe('DbCapacityBanner remediation links (FAR-2664)', () => {
     expect(housekeeping).toContain('reason=system_admin')
   })
 
-  it('names the role refusal when a system admin lacks the run-retention role', async () => {
+  it('names the role refusal when a system admin lacks the admin org role', async () => {
     vi.mocked(getAccessToken).mockReturnValue(jwt({ is_system_admin: true, org_role: 'viewer' }))
     const wrapper = await mountBanner()
 
     const retention = wrapper.get('[data-testid="db-capacity-run-retention-link"]').attributes('href')
     expect(retention).toContain('/locked?')
     expect(retention).toContain('reason=role')
-    // Housekeeping carries no role requirement, so a system admin reaches it.
-    expect(wrapper.get('[data-testid="db-capacity-housekeeping-link"]').attributes('href')).toBe(
-      '/admin/housekeeping',
-    )
+    // FAR-3296: housekeeping carries the same org-role floor its endpoints
+    // enforce (`require_permission("housekeeping.manage")` resolves to admin),
+    // so a system admin below that role is refused rather than sent to a page
+    // every request answers 403 to.
+    const housekeeping = wrapper.get('[data-testid="db-capacity-housekeeping-link"]').attributes('href')
+    expect(housekeeping).toContain('/locked?')
+    expect(housekeeping).toContain('reason=role')
   })
 
   it('treats an empty org_role claim on a readable token as a role refusal', async () => {
