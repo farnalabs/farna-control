@@ -61,7 +61,7 @@
         data-testid="accept-invite-used"
       >
         <p>{{ $t('views.AcceptInviteView.used') }}</p>
-        <router-link to="/login" class="mt-2 inline-block underline">
+        <router-link to="/login" data-testid="accept-invite-sign-in" class="mt-2 inline-block underline">
           {{ $t('views.AcceptInviteView.sign_in') }}
         </router-link>
       </ErrorAlert>

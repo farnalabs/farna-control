@@ -1695,6 +1695,9 @@ elements:
       - testid: accept-invite-success
         type: element
         dynamic_testid: false
+      - testid: accept-invite-sign-in
+        type: link
+        dynamic_testid: false
     /admin/air-gap:
       - testid: air-gap-mode-live
         type: element
