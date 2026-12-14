@@ -85,7 +85,8 @@ _MANIFEST_ASSETS = ("SHA256SUMS", "SHA256SUMS.minisig", "RELEASE_MANIFEST.json",
 # absent from the inventory too, so the inventory cannot be the definition. A
 # pre-FAR-3268 ref carries neither and is verified by the tarball digest, the
 # signed manifest and the attestation instead of the auditor.
-_SIGNED_ONLY_ASSETS = ("SHA256SUMS.minisig", "minisign.pub")
+_MINISIGN_PUB_KEY = "minisign.pub"
+_SIGNED_ONLY_ASSETS = ("SHA256SUMS.minisig", _MINISIGN_PUB_KEY)
 # The manifest assets that are always present (an unsigned release still ships
 # these), so a missing one is a hard failure.
 _ALWAYS_PRESENT_ASSETS = tuple(asset for asset in _MANIFEST_ASSETS if asset not in _SIGNED_ONLY_ASSETS)
@@ -133,7 +134,7 @@ def _committed_key_path() -> Path:
     blocks test ``[ -f "${GITHUB_WORKSPACE}/release/minisign.pub" ]``), so this is
     read from the checkout, never from the release being verified.
     """
-    return _REPO_ROOT / "release" / "minisign.pub"
+    return _REPO_ROOT / "release" / _MINISIGN_PUB_KEY
 
 
 def _load_manifest_module() -> Any:
@@ -413,7 +414,7 @@ def verify_published_bundle(
         # The auditor trusts the published key, so prove that key is the committed
         # one first: a re-signed-with-a-throwaway-key release passes the auditor but
         # is rejected by every CI verification, and the recovery must agree with CI.
-        _verify_published_key_matches_committed(tag, dest / "minisign.pub")
+        _verify_published_key_matches_committed(tag, dest / _MINISIGN_PUB_KEY)
         _run_auditor(dest, run)
 
 

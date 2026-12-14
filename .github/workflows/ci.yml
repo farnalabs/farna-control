@@ -1173,6 +1173,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # FAR-3268: the changed test modules can include
+      # tests/unit/scripts/test_verify_release_checksums.py, which FAILS (never
+      # skips) in CI when minisign is absent, so install the pinned binary here
+      # too - as backend-affected-tests and merge-validate.yml do.
+      - name: Install the pinned minisign verifier
+        uses: ./.github/actions/sign-release-checksums
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
         with:
           python-version: "3.12"
