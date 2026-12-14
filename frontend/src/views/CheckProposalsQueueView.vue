@@ -3,9 +3,9 @@
 
     <div class="page-wide">
     <PageHeader
-      :title="$t('views.EvalProposalsQueueView.title')"
-      :subtitle="$t('views.EvalProposalsQueueView.subtitle')"
-      :tabs="evalPageTabs"
+      :title="$t('views.CheckProposalsQueueView.title')"
+      :subtitle="$t('views.CheckProposalsQueueView.subtitle')"
+      :tabs="checkPageTabs"
     />
 
     <div v-if="loading" class="space-y-4" aria-busy="true">
@@ -17,8 +17,8 @@
     <template v-else>
       <EmptyState
         v-if="proposals.length === 0"
-        :title="$t('views.EvalProposalsQueueView.empty_title')"
-        :description="$t('views.EvalProposalsQueueView.empty_description')"
+        :title="$t('views.CheckProposalsQueueView.empty_title')"
+        :description="$t('views.CheckProposalsQueueView.empty_description')"
       />
 
       <div v-else class="space-y-4">
@@ -27,7 +27,7 @@
           data-testid="proposal-readonly-notice"
           class="rounded-lg border border-input bg-muted/40 px-4 py-3 text-sm text-muted-foreground"
         >
-          {{ $t('views.EvalProposalsQueueView.readonly_notice') }}
+          {{ $t('views.CheckProposalsQueueView.readonly_notice') }}
         </p>
 
         <DataCard
@@ -41,7 +41,7 @@
             <div class="min-w-0 flex-1 space-y-3">
               <div class="flex flex-wrap items-center gap-2">
                 <span class="inline-block rounded bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary-text">
-                  {{ p.pipeline_name || $t('views.EvalProposalsQueueView.unnamed_pipeline') }}
+                  {{ p.pipeline_name || $t('views.CheckProposalsQueueView.unnamed_pipeline') }}
                 </span>
                 <span
                   class="inline-block rounded px-2 py-0.5 text-xs font-medium"
@@ -50,36 +50,36 @@
                   {{ statusLabel(p.feedback_status) }}
                 </span>
                 <span v-if="p.run_id" class="text-xs text-muted-foreground font-mono">
-                  {{ $t('views.EvalProposalsQueueView.run_prefix', { id: shortId(p.run_id) }) }}
+                  {{ $t('views.CheckProposalsQueueView.run_prefix', { id: shortId(p.run_id) }) }}
                 </span>
               </div>
 
               <div>
-                <p class="text-sm font-medium text-foreground">{{ $t('views.EvalProposalsQueueView.gap_description') }}</p>
+                <p class="text-sm font-medium text-foreground">{{ $t('views.CheckProposalsQueueView.gap_description') }}</p>
                 <p class="mt-0.5 text-sm text-muted-foreground">{{ p.rejection_reason || '—' }}</p>
               </div>
 
               <div class="grid grid-cols-2 gap-4 text-xs text-muted-foreground">
                 <div>
-                  <span class="font-medium text-foreground">{{ $t('views.EvalProposalsQueueView.gate') }}</span> <span class="font-mono text-xs">{{ shortId(p.review_id) }}</span>
+                  <span class="font-medium text-foreground">{{ $t('views.CheckProposalsQueueView.gate') }}</span> <span class="font-mono text-xs">{{ shortId(p.review_id) }}</span>
                 </div>
                 <div>
-                  <span class="font-medium text-foreground">{{ $t('views.EvalProposalsQueueView.node') }}</span>
+                  <span class="font-medium text-foreground">{{ $t('views.CheckProposalsQueueView.node') }}</span>
                   <span v-if="p.producing_node_name" class="text-muted-foreground">{{ p.producing_node_name }}</span>
                   <span v-else class="font-mono text-xs text-muted-foreground">{{ shortId(p.producing_node_id) }}</span>
                 </div>
                 <div>
-                  <span class="font-medium text-foreground">{{ $t('views.EvalProposalsQueueView.detected') }}</span> {{ p.created_at ? formatDate(p.created_at) : '—' }}
+                  <span class="font-medium text-foreground">{{ $t('views.CheckProposalsQueueView.detected') }}</span> {{ p.created_at ? formatDate(p.created_at) : '—' }}
                 </div>
                 <div v-if="p.needs_human_review">
-                  <span class="font-medium text-warning-text">{{ $t('views.EvalProposalsQueueView.needs_human_review') }}</span>
+                  <span class="font-medium text-warning-text">{{ $t('views.CheckProposalsQueueView.needs_human_review') }}</span>
                 </div>
               </div>
             </div>
 
             <div v-if="isActionable(p.feedback_status) && (canPublish || canDismiss)" class="flex shrink-0 items-center gap-2">
             <Button v-if="canPublish" :disabled="actioningId === p.id" data-testid="proposal-publish" @click="openPublishDialog(p)">
-              {{ actioningId === p.id ? $t('views.EvalProposalsQueueView.publishing') : $t('views.EvalProposalsQueueView.publish') }}
+              {{ actioningId === p.id ? $t('views.CheckProposalsQueueView.publishing') : $t('views.CheckProposalsQueueView.publish') }}
             </Button>
               <Button variant="secondary" v-if="canDismiss"
                 :disabled="actioningId === p.id"
@@ -87,7 +87,7 @@
                 class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                 @click="dismissProposal(p.id)"
               >
-                {{ actioningId === p.id ? $t('views.EvalProposalsQueueView.dismissing') : $t('views.EvalProposalsQueueView.dismiss') }}
+                {{ actioningId === p.id ? $t('views.CheckProposalsQueueView.dismissing') : $t('views.CheckProposalsQueueView.dismiss') }}
               </Button>
             </div>
           </div>
@@ -107,8 +107,8 @@
 
     <FormDialog
       :open="publishDialogVisible"
-      :title="$t('views.EvalProposalsQueueView.publish_dialog_title')"
-      :confirm-text="$t('views.EvalProposalsQueueView.publish_confirm')"
+      :title="$t('views.CheckProposalsQueueView.publish_dialog_title')"
+      :confirm-text="$t('views.CheckProposalsQueueView.publish_confirm')"
       :confirm-disabled="!canSubmitPublish"
       :cancel-disabled="publishSubmitting"
       :loading="publishSubmitting"
@@ -120,7 +120,7 @@
     >
       <div v-if="publishTarget" class="space-y-4" data-testid="publish-proposal-dialog">
         <div>
-          <Field id="publish-proposal-name" :label="$t('views.EvalProposalsQueueView.name_label')">
+          <Field id="publish-proposal-name" :label="$t('views.CheckProposalsQueueView.name_label')">
             <Input
               v-model="publishForm.name"
               type="text"
@@ -128,22 +128,22 @@
               autocomplete="off"
               data-testid="publish-name"
               class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              :placeholder="$t('views.EvalProposalsQueueView.name_placeholder')"
+              :placeholder="$t('views.CheckProposalsQueueView.name_placeholder')"
             />
           </Field>
         </div>
 
         <div>
           <span class="mb-1 block text-sm font-medium">
-            {{ $t('views.EvalProposalsQueueView.eval_type_label') }}
+            {{ $t('views.CheckProposalsQueueView.check_type_label') }}
           </span>
           <AppSelect
-            input-id="publish-proposal-eval-type"
-            v-model="publishForm.eval_type"
-            :label="$t('views.EvalProposalsQueueView.eval_type_label')"
-            data-testid="publish-eval-type"
+            input-id="publish-proposal-check-type"
+            v-model="publishForm.check_type"
+            :label="$t('views.CheckProposalsQueueView.check_type_label')"
+            data-testid="publish-check-type"
             class="w-full"
-            :options="evalTypeOptions"
+            :options="checkTypeOptions"
             option-label="label"
             option-value="value"
           />
@@ -151,8 +151,8 @@
 
         <div>
           <label for="publish-proposal-config" class="mb-1 block text-sm font-medium">
-            {{ $t('views.EvalProposalsQueueView.config_label') }}
-            <span class="text-muted-foreground">{{ $t('views.EvalProposalsQueueView.config_hint') }}</span>
+            {{ $t('views.CheckProposalsQueueView.config_label') }}
+            <span class="text-muted-foreground">{{ $t('views.CheckProposalsQueueView.config_hint') }}</span>
           </label>
           <textarea
             id="publish-proposal-config"
@@ -210,7 +210,7 @@ import Input from '../components/ui/Input.vue'
 import { formatDateShortWithTime } from '../lib/formatDate'
 
 
-interface EvalProposalItem {
+interface CheckProposalItem {
   id: string
   run_id: string | null
   review_id: string
@@ -223,14 +223,14 @@ interface EvalProposalItem {
   feedback_status: string
   feedback_handler_type: string
   correction_run_id: string | null
-  eval_gap: boolean | null
+  check_gap: boolean | null
   needs_human_review: boolean
   pipeline_name: string | null
   created_at: string | null
 }
 
 interface ProposalsResponse {
-  items: EvalProposalItem[]
+  items: CheckProposalItem[]
   total: number
   page: number
   page_size: number
@@ -238,12 +238,12 @@ interface ProposalsResponse {
 
 const { t } = useI18n()
 
-// Route-per-tab navigation across the eval surface (costs-style): the list,
+// Route-per-tab navigation across the check surface (costs-style): the list,
 // the editor and this queue are three destinations, not query states.
-const evalPageTabs = computed(() => [
-  { label: t('views.EvalsListView.tabs_all'), to: '/evals' },
-  { label: t('views.EvalsListView.tabs_editor'), to: '/evals/editor' },
-  { label: t('views.EvalsListView.tabs_proposals'), to: '/evals/proposals' },
+const checkPageTabs = computed(() => [
+  { label: t('views.ChecksListView.tabs_all'), to: '/checks' },
+  { label: t('views.ChecksListView.tabs_editor'), to: '/checks/editor' },
+  { label: t('views.ChecksListView.tabs_proposals'), to: '/checks/proposals' },
 ])
 
 const { loading, error: pageError, data: proposalsResp, load: loadProposals } = useDataFetch<ProposalsResponse>(
@@ -251,7 +251,7 @@ const { loading, error: pageError, data: proposalsResp, load: loadProposals } = 
     const response = await api.GET('/api/v1/feedback/proposals')
     return { data: response.data as unknown as ProposalsResponse | undefined, error: response.error }
   },
-  { initialValue: { items: [] as EvalProposalItem[], total: 0, page: 1, page_size: 20 } },
+  { initialValue: { items: [] as CheckProposalItem[], total: 0, page: 1, page_size: 20 } },
 )
 
 const proposals = computed(() => proposalsResp.value?.items ?? [])
@@ -266,7 +266,7 @@ const actionMessages = ref<Record<string, { type: string; text: string }>>({})
 //   * publish -> POST /api/v1/feedback/proposals/{record_id}/publish
 //       require_permission("feedback.review") on the route AND the in-handler
 //       gate check for "gate.create" (route handler:
-//       farna/api/routes/feedback.py publish_eval_proposal) — BOTH are
+//       farna/api/routes/feedback.py publish_check_proposal) — BOTH are
 //       operator-floor, so the button needs both.
 //   * dismiss -> PATCH /api/v1/feedback/{record_id}/status
 //       require_permission("feedback.update") (farna/api/routes/feedback.py
@@ -298,20 +298,20 @@ const showReadonlyNotice = computed(
 )
 
 // --- Publish dialog state -------------------------------------------------
-// FeedbackRecord stores no proposed-eval fields, so the reviewer supplies the
-// eval definition (name, type, config) at publish time. These fields feed the
+// FeedbackRecord stores no proposed-check fields, so the reviewer supplies the
+// check definition (name, type, config) at publish time. These fields feed the
 // POST /feedback/proposals/{id}/publish request body verbatim.
-// Single source of truth for the publish dialog's eval_type enum. The select
+// Single source of truth for the publish dialog's check_type enum. The select
 // options and the submit guard below both derive from it, so a backend enum
 // addition is a one-line change here instead of a silent drift. Option labels
-// stay i18n-driven: the locale key is `views.EvalProposalsQueueView.<value>`,
+// stay i18n-driven: the locale key is `views.CheckProposalsQueueView.<value>`,
 // which matches each enum value by name.
-const EVAL_TYPES = ['model_judge', 'regex', 'json_schema', 'custom_function'] as const
-type EvalType = (typeof EVAL_TYPES)[number]
-const DEFAULT_EVAL_TYPE: EvalType = EVAL_TYPES[0]
+const CHECK_TYPES = ['model_judge', 'regex', 'json_schema', 'custom_function'] as const
+type CheckType = (typeof CHECK_TYPES)[number]
+const DEFAULT_CHECK_TYPE: CheckType = CHECK_TYPES[0]
 
 // ADR 066 D8: a model_judge publish must carry the typed dialect, or the
-// write chokepoint rejects it with a guaranteed 422. Mirror the eval editor's
+// write chokepoint rejects it with a guaranteed 422. Mirror the check editor's
 // minimal valid question set.
 const DEFAULT_MODEL_JUDGE_CONFIG = JSON.stringify(
   {
@@ -336,29 +336,29 @@ const DEFAULT_MODEL_JUDGE_CONFIG = JSON.stringify(
   2,
 )
 
-function defaultConfigFor(type: EvalType): string {
+function defaultConfigFor(type: CheckType): string {
   return type === 'model_judge' ? DEFAULT_MODEL_JUDGE_CONFIG : '{}'
 }
 
 const publishDialogVisible = ref(false)
-const publishTarget = ref<EvalProposalItem | null>(null)
+const publishTarget = ref<CheckProposalItem | null>(null)
 const publishSubmitting = ref(false)
 const publishDialogError = ref<string | null>(null)
-const publishForm = reactive<{ name: string; eval_type: EvalType; config_json: string }>({
+const publishForm = reactive<{ name: string; check_type: CheckType; config_json: string }>({
   name: '',
-  eval_type: DEFAULT_EVAL_TYPE,
-  config_json: defaultConfigFor(DEFAULT_EVAL_TYPE),
+  check_type: DEFAULT_CHECK_TYPE,
+  config_json: defaultConfigFor(DEFAULT_CHECK_TYPE),
 })
 
-const evalTypeOptions = computed(() =>
-  EVAL_TYPES.map((value) => ({
+const checkTypeOptions = computed(() =>
+  CHECK_TYPES.map((value) => ({
     value,
-    label: t(`views.EvalProposalsQueueView.${value}`),
+    label: t(`views.CheckProposalsQueueView.${value}`),
   })),
 )
 
 const publishConfigPlaceholder = computed(() =>
-  t(`views.EvalProposalsQueueView.config_placeholders.${publishForm.eval_type}`),
+  t(`views.CheckProposalsQueueView.config_placeholders.${publishForm.check_type}`),
 )
 
 // Parse and validate the config JSON exactly once. The inline error, the submit
@@ -371,10 +371,10 @@ const publishConfigState = computed<{ error: string | null; config: Record<strin
   try {
     parsed = JSON.parse(raw)
   } catch {
-    return { error: t('views.EvalProposalsQueueView.config_invalid'), config: {} }
+    return { error: t('views.CheckProposalsQueueView.config_invalid'), config: {} }
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return { error: t('views.EvalProposalsQueueView.config_must_be_object'), config: {} }
+    return { error: t('views.CheckProposalsQueueView.config_must_be_object'), config: {} }
   }
   return { error: null, config: parsed as Record<string, unknown> }
 })
@@ -384,7 +384,7 @@ const publishConfigError = computed(() => publishConfigState.value.error)
 const canSubmitPublish = computed(
   () =>
     publishForm.name.trim().length > 0 &&
-    EVAL_TYPES.includes(publishForm.eval_type) &&
+    CHECK_TYPES.includes(publishForm.check_type) &&
     !publishConfigError.value,
 )
 
@@ -401,7 +401,7 @@ function statusBadgeClass(status: string): string {
   const classMap: Record<string, string> = {
     pending: 'bg-pending/10 text-pending',
     routing: 'bg-warning/10 text-warning-text',
-    correcting: 'bg-eval-proposal text-eval-proposal-text',
+    correcting: 'bg-check-proposal text-check-proposal-text',
     resolved: 'bg-success/10 text-success-text',
     escalated: 'bg-destructive/10 text-destructive-text',
     dismissed: 'bg-muted text-muted-foreground',
@@ -410,7 +410,7 @@ function statusBadgeClass(status: string): string {
 }
 
 function statusLabel(status: string): string {
-  const key = `views.EvalProposalsQueueView.status_${status}`
+  const key = `views.CheckProposalsQueueView.status_${status}`
   const translated = t(key)
   return translated === key ? status : translated
 }
@@ -424,11 +424,11 @@ function isActionable(status: string): boolean {
   return status === 'pending' || status === 'routing'
 }
 
-function openPublishDialog(p: EvalProposalItem) {
+function openPublishDialog(p: CheckProposalItem) {
   publishTarget.value = p
   publishForm.name = ''
-  publishForm.eval_type = DEFAULT_EVAL_TYPE
-  publishForm.config_json = defaultConfigFor(DEFAULT_EVAL_TYPE)
+  publishForm.check_type = DEFAULT_CHECK_TYPE
+  publishForm.config_json = defaultConfigFor(DEFAULT_CHECK_TYPE)
   publishDialogError.value = null
   publishDialogVisible.value = true
 }
@@ -454,12 +454,12 @@ async function submitPublish() {
 
   const body: {
     name: string
-    eval_type: string
+    check_type: string
     config: Record<string, unknown>
     node_id?: string
   } = {
     name: publishForm.name.trim(),
-    eval_type: publishForm.eval_type,
+    check_type: publishForm.check_type,
     config: publishConfigState.value.config,
   }
   if (isUuid(target.producing_node_id)) {
@@ -478,7 +478,7 @@ async function submitPublish() {
     )
     actionMessages.value[target.id] = {
       type: 'success',
-      text: t('views.EvalProposalsQueueView.publish_success'),
+      text: t('views.CheckProposalsQueueView.publish_success'),
     }
     // Refresh so the published record surfaces its resolved status from the
     // server rather than relying on an optimistic client-side patch.
@@ -489,7 +489,7 @@ async function submitPublish() {
   } catch (e: unknown) {
     // Surface the failure in the dialog (where the reviewer's attention is)
     // and persist it on the row so it remains visible after the dialog closes.
-    const text = `${t('views.EvalProposalsQueueView.publish_failed')} ${formatApiError(e)}`
+    const text = `${t('views.CheckProposalsQueueView.publish_failed')} ${formatApiError(e)}`
     publishDialogError.value = text
     actionMessages.value[target.id] = { type: 'error', text }
   } finally {
@@ -507,7 +507,7 @@ async function dismissProposal(id: string) {
         body: { status: 'dismissed' },
       }),
     )
-    actionMessages.value[id] = { type: 'success', text: t('views.EvalProposalsQueueView.dismissed') }
+    actionMessages.value[id] = { type: 'success', text: t('views.CheckProposalsQueueView.dismissed') }
     // Deep-readonly query data: whole-response reassignment, never in-place.
     if (proposalsResp.value) {
       proposalsResp.value = {
@@ -518,7 +518,7 @@ async function dismissProposal(id: string) {
     }
     setTimeout(() => { delete actionMessages.value[id] }, 3000)
   } catch (e: unknown) {
-    actionMessages.value[id] = { type: 'error', text: `${t('views.EvalProposalsQueueView.dismiss_failed')} ${formatApiError(e)}` }
+    actionMessages.value[id] = { type: 'error', text: `${t('views.CheckProposalsQueueView.dismiss_failed')} ${formatApiError(e)}` }
   } finally {
     actioningId.value = null
   }

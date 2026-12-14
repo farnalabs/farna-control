@@ -101,7 +101,11 @@ class FlagResolution:
 _KNOWN_FLAGS: list[FeatureFlag] = [
     # ── Community tier ─────────────────────────────────────────────────
     FeatureFlag(
-        name="check_system",
+        # check-rename: this is a PERSISTED feature-flag key stored in org
+        # plan/feature overrides. It is deliberately NOT renamed with the
+        # Eval->Check entity rename - a stored override must never disappear
+        # because of a vocabulary change. Keep the stored key ``eval_system``.
+        name="eval_system",
         description="Built-in check runner for LLM output quality gates",
     ),
     FeatureFlag(

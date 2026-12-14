@@ -142,7 +142,7 @@ function sanitizePath(p: string): string {
 // worker and crash the whole run ("worker process exited unexpectedly"). All
 // deterministic invariant checks still run — only the screenshot capture is
 // skipped on these routes. Matches manifest entries like /pipelines/:id/editor,
-// /composites/:id/editor, /evals/editor, /schemas/editor/:id.
+// /composites/:id/editor, /checks/editor, /schemas/editor/:id.
 function isCanvasRoute(route: string): boolean {
   return route.includes('/editor') || route.includes('/composites/')
 }

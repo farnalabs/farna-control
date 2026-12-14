@@ -3,9 +3,9 @@
 
     <div class="page-wide">
     <PageHeader
-      :title="$t('views.EvalEditorView.eval_editor')"
-      :subtitle="$t('views.EvalEditorView.create_and_manage_eval_definitions')"
-      :tabs="evalPageTabs"
+      :title="$t('views.CheckEditorView.check_editor')"
+      :subtitle="$t('views.CheckEditorView.create_and_manage_check_definitions')"
+      :tabs="checkPageTabs"
     />
 
     <!-- Deep link (?pipeline_id=) pointing at a pipeline that no longer exists
@@ -20,9 +20,9 @@
       :icon="false"
       padding="none"
       class="mb-4 px-3 py-2 text-sm"
-      data-testid="eval-editor-pipeline-link-notice"
+      data-testid="check-editor-pipeline-link-notice"
     >
-      {{ $t('views.EvalEditorView.pipeline_link_notice') }}
+      {{ $t('views.CheckEditorView.pipeline_link_notice') }}
     </Notice>
 
     <LoadingSpinner v-if="loading" />
@@ -32,14 +32,14 @@
     <template v-else>
       <div class="grid gap-6 lg:grid-cols-2">
         <div>
-          <label for="evaleditorview-field-8" class="mb-1.5 block text-sm font-medium">{{ $t('views.EvalEditorView.pipeline') }}</label>
+          <label for="checkeditorview-field-8" class="mb-1.5 block text-sm font-medium">{{ $t('views.CheckEditorView.pipeline') }}</label>
           <Select
-  id="evaleditorview-field-8"
-  :aria-label="$t('views.EvalEditorView.pipeline_aria')"
+  id="checkeditorview-field-8"
+  :aria-label="$t('views.CheckEditorView.pipeline_aria')"
   v-model="selectedPipelineId"
   @update:model-value="onPipelineChange"
-  :placeholder="$t('views.EvalEditorView.select_a_pipeline')"
-  data-testid="eval-editor-pipeline"
+  :placeholder="$t('views.CheckEditorView.select_a_pipeline')"
+  data-testid="check-editor-pipeline"
   class="w-full"
   :options="[{ value: '__all__', label: $t('common.none') }, ...pipelines.map(p => ({ value: p.id, label: p.name }))]"
   option-label="label"
@@ -52,16 +52,16 @@
         </div>
 
         <div>
-          <label for="evaleditorview-field-7" class="mb-1.5 block text-sm font-medium">{{ $t('views.EvalEditorView.node') }} <span class="text-muted-foreground">({{ $t('views.EvalEditorView.node_optional') }})</span></label>
+          <label for="checkeditorview-field-7" class="mb-1.5 block text-sm font-medium">{{ $t('views.CheckEditorView.node') }} <span class="text-muted-foreground">({{ $t('views.CheckEditorView.node_optional') }})</span></label>
           <Select
-  id="evaleditorview-field-7"
-  :aria-label="$t('views.EvalEditorView.node_aria')"
+  id="checkeditorview-field-7"
+  :aria-label="$t('views.CheckEditorView.node_aria')"
   v-model="form.node_id"
   :disabled="!selectedPipelineId || nodesLoading"
-  :placeholder="$t('views.EvalEditorView.select_a_node')"
-  data-testid="eval-editor-node"
+  :placeholder="$t('views.CheckEditorView.select_a_node')"
+  data-testid="check-editor-node"
   class="w-full"
-  :options="[{ value: '__all__', label: $t('views.EvalEditorView.all_pipeline_outputs') }, ...nodes.map(n => ({ value: n.id, label: n.label || n.node_type || shortId(n.id) }))]"
+  :options="[{ value: '__all__', label: $t('views.CheckEditorView.all_pipeline_outputs') }, ...nodes.map(n => ({ value: n.id, label: n.label || n.node_type || shortId(n.id) }))]"
   option-label="label"
   option-value="value"
 >
@@ -69,7 +69,7 @@
     <span :data-value="option.value">{{ option.label }}</span>
   </template>
 </Select>
-          <div v-if="nodesLoading" class="mt-1 text-xs text-muted-foreground">{{ $t('views.EvalEditorView.loading_nodes') }}</div>
+          <div v-if="nodesLoading" class="mt-1 text-xs text-muted-foreground">{{ $t('views.CheckEditorView.loading_nodes') }}</div>
           <ErrorAlert v-if="nodesError" :message="nodesError" :on-retry="loadNodes" compact class="mt-1" />
         </div>
       </div>
@@ -77,39 +77,39 @@
       <div class="grid gap-8 lg:grid-cols-5">
         <div class="lg:col-span-3">
           <DataCard
-            :title="editingEvalId ? $t('views.EvalEditorView.edit_eval') : $t('views.EvalEditorView.new_eval')"
+            :title="editingCheckId ? $t('views.CheckEditorView.edit_check') : $t('views.CheckEditorView.new_check')"
             heading-level="h2"
             padding="lg"
             elevation="sm"
           >
             <div class="space-y-4">
               <div>
-                <label for="evaleditorview-field-6" class="mb-1 block text-sm font-medium">{{ $t('views.EvalEditorView.name') }}</label>
-                <Input id="evaleditorview-field-6"
+                <label for="checkeditorview-field-6" class="mb-1 block text-sm font-medium">{{ $t('views.CheckEditorView.name') }}</label>
+                <Input id="checkeditorview-field-6"
                   v-model="form.name"
                   type="text"
-                  data-testid="eval-editor-name"
+                  data-testid="check-editor-name"
                   class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  :placeholder="$t('views.EvalEditorView.name_placeholder')"
+                  :placeholder="$t('views.CheckEditorView.name_placeholder')"
                 />
               </div>
 
               <!-- ADR 066 D19: a two-axis Judging control — mechanism first,
                    then the backing. Never one flat list mixing a deterministic
-                   eval_type with a backend. -->
+                   check_type with a backend. -->
               <DataCard
-                :title="$t('views.EvalEditorView.judging.heading')"
+                :title="$t('views.CheckEditorView.judging.heading')"
                 heading-level="h3"
-                data-testid="eval-editor-judging"
+                data-testid="check-editor-judging"
               >
                 <div>
-                  <label for="evaleditorview-mechanism" class="mb-1 block text-sm font-medium">{{ $t('views.EvalEditorView.judging.mechanism') }}</label>
+                  <label for="checkeditorview-mechanism" class="mb-1 block text-sm font-medium">{{ $t('views.CheckEditorView.judging.mechanism') }}</label>
                   <Select
-                    id="evaleditorview-mechanism"
-                    :aria-label="$t('views.EvalEditorView.judging.mechanismAria')"
+                    id="checkeditorview-mechanism"
+                    :aria-label="$t('views.CheckEditorView.judging.mechanismAria')"
                     :model-value="isTyped ? 'typed_questions' : 'deterministic'"
-                    :placeholder="$t('views.EvalEditorView.judging.mechanism')"
-                    data-testid="eval-editor-eval-type"
+                    :placeholder="$t('views.CheckEditorView.judging.mechanism')"
+                    data-testid="check-editor-check-type"
                     class="w-full"
                     :options="mechanismOptions"
                     option-label="label"
@@ -123,29 +123,29 @@
                 </div>
 
                 <template v-if="isTyped">
-                  <Notice v-if="legacyMode" variant="warning" :icon="false" padding="sm" radius="sm" class="mt-3 text-xs" data-testid="eval-editor-legacy-notice">
-                    <p class="font-medium">{{ $t('views.EvalEditorView.judging.legacyNoticeTitle') }}</p>
-                    <p class="mt-1 text-muted-foreground">{{ $t('views.EvalEditorView.judging.legacyNoticeBody') }}</p>
+                  <Notice v-if="legacyMode" variant="warning" :icon="false" padding="sm" radius="sm" class="mt-3 text-xs" data-testid="check-editor-legacy-notice">
+                    <p class="font-medium">{{ $t('views.CheckEditorView.judging.legacyNoticeTitle') }}</p>
+                    <p class="mt-1 text-muted-foreground">{{ $t('views.CheckEditorView.judging.legacyNoticeBody') }}</p>
                     <pre class="mt-2 max-h-40 overflow-auto rounded bg-background p-2 font-mono text-[11px]">{{ legacyConfigJson }}</pre>
                     <Button
                       type="button"
                       size="sm"
                       class="mt-2"
-                      data-testid="eval-editor-migrate-legacy"
+                      data-testid="check-editor-migrate-legacy"
                       @click="migrateLegacyConfig"
                     >
-                      {{ $t('views.EvalEditorView.judging.migrateLegacy') }}
+                      {{ $t('views.CheckEditorView.judging.migrateLegacy') }}
                     </Button>
                   </Notice>
 
-                  <div v-else class="mt-3 space-y-3" data-testid="eval-editor-config">
+                  <div v-else class="mt-3 space-y-3" data-testid="check-editor-config">
                     <div>
-                      <label for="evaleditorview-backing-kind" class="mb-1 block text-sm font-medium">{{ $t('views.EvalEditorView.judging.backing') }}</label>
+                      <label for="checkeditorview-backing-kind" class="mb-1 block text-sm font-medium">{{ $t('views.CheckEditorView.judging.backing') }}</label>
                       <Select
-                        id="evaleditorview-backing-kind"
-                        :aria-label="$t('views.EvalEditorView.judging.backingAria')"
+                        id="checkeditorview-backing-kind"
+                        :aria-label="$t('views.CheckEditorView.judging.backingAria')"
                         v-model="typedDraft.backingKind"
-                        data-testid="eval-editor-backing-kind"
+                        data-testid="check-editor-backing-kind"
                         class="w-full"
                         :options="backingOptions"
                         option-label="label"
@@ -158,12 +158,12 @@
                     </div>
 
                     <div v-if="typedDraft.backingKind === 'model_backend'">
-                      <label for="evaleditorview-backing-model" class="mb-1 block text-sm font-medium">{{ $t('views.EvalEditorView.judging.modelBackend') }}</label>
+                      <label for="checkeditorview-backing-model" class="mb-1 block text-sm font-medium">{{ $t('views.CheckEditorView.judging.modelBackend') }}</label>
                       <Select
-                        id="evaleditorview-backing-model"
-                        :aria-label="$t('views.EvalEditorView.judging.modelBackendAria')"
+                        id="checkeditorview-backing-model"
+                        :aria-label="$t('views.CheckEditorView.judging.modelBackendAria')"
                         v-model="typedDraft.modelBackendId"
-                        data-testid="eval-editor-backing-model"
+                        data-testid="check-editor-backing-model"
                         class="w-full"
                         :options="modelBackendOptions"
                         option-label="label"
@@ -174,42 +174,42 @@
                         </template>
                       </Select>
                       <p v-if="modelBackendsError" class="mt-1 text-xs text-destructive">{{ modelBackendsError }}</p>
-                      <p v-else-if="modelBackends.length === 0" class="mt-1 text-xs text-muted-foreground">{{ $t('views.EvalEditorView.judging.noModelBackends') }}</p>
-                      <p v-else-if="!typedDraft.modelBackendId" class="mt-1 text-xs text-muted-foreground">{{ $t('views.EvalEditorView.judging.noBackendSelectedHint') }}</p>
+                      <p v-else-if="modelBackends.length === 0" class="mt-1 text-xs text-muted-foreground">{{ $t('views.CheckEditorView.judging.noModelBackends') }}</p>
+                      <p v-else-if="!typedDraft.modelBackendId" class="mt-1 text-xs text-muted-foreground">{{ $t('views.CheckEditorView.judging.noBackendSelectedHint') }}</p>
                     </div>
 
                     <div v-else>
-                      <label for="evaleditorview-backing-vendor" class="mb-1 block text-sm font-medium">{{ $t('views.EvalEditorView.judging.decisionVendor') }}</label>
+                      <label for="checkeditorview-backing-vendor" class="mb-1 block text-sm font-medium">{{ $t('views.CheckEditorView.judging.decisionVendor') }}</label>
                       <Input
-                        id="evaleditorview-backing-vendor"
+                        id="checkeditorview-backing-vendor"
                         v-model="typedDraft.decisionVendor"
                         type="text"
-                        data-testid="eval-editor-backing-vendor"
+                        data-testid="check-editor-backing-vendor"
                         class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        :placeholder="$t('views.EvalEditorView.judging.decisionVendorPlaceholder')"
+                        :placeholder="$t('views.CheckEditorView.judging.decisionVendorPlaceholder')"
                       />
-                      <label for="evaleditorview-backing-model-class" class="mb-1 mt-2 block text-sm font-medium">{{ $t('views.EvalEditorView.judging.decisionModelClass') }}</label>
+                      <label for="checkeditorview-backing-model-class" class="mb-1 mt-2 block text-sm font-medium">{{ $t('views.CheckEditorView.judging.decisionModelClass') }}</label>
                       <Input
-                        id="evaleditorview-backing-model-class"
+                        id="checkeditorview-backing-model-class"
                         v-model="typedDraft.decisionModelClass"
                         type="text"
-                        data-testid="eval-editor-backing-model-class"
+                        data-testid="check-editor-backing-model-class"
                         class="w-full rounded-lg border border-input bg-background px-3 py-2 font-mono text-xs ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        :placeholder="$t('views.EvalEditorView.judging.decisionModelClassPlaceholder')"
+                        :placeholder="$t('views.CheckEditorView.judging.decisionModelClassPlaceholder')"
                       />
                     </div>
 
-                    <p class="rounded bg-muted px-2 py-1 text-xs text-muted-foreground" data-testid="eval-editor-backing-preview">
+                    <p class="rounded bg-muted px-2 py-1 text-xs text-muted-foreground" data-testid="check-editor-backing-preview">
                       {{ backingPreview }}
                     </p>
 
                     <div>
-                      <label for="evaleditorview-verdict-kind" class="mb-1 block text-sm font-medium">{{ $t('views.EvalEditorView.judging.verdictKind') }}</label>
+                      <label for="checkeditorview-verdict-kind" class="mb-1 block text-sm font-medium">{{ $t('views.CheckEditorView.judging.verdictKind') }}</label>
                       <Select
-                        id="evaleditorview-verdict-kind"
-                        :aria-label="$t('views.EvalEditorView.judging.verdictKindAria')"
+                        id="checkeditorview-verdict-kind"
+                        :aria-label="$t('views.CheckEditorView.judging.verdictKindAria')"
                         v-model="typedDraft.verdictKind"
-                        data-testid="eval-editor-verdict-kind"
+                        data-testid="check-editor-verdict-kind"
                         class="w-full"
                         :options="verdictKindOptions"
                         option-label="label"
@@ -227,73 +227,73 @@
                       padding="xs"
                       radius="sm"
                       live="assertive"
-                      data-testid="eval-editor-derivation-warning"
+                      data-testid="check-editor-derivation-warning"
                       class="text-xs"
                     >
-                      {{ $t('views.EvalEditorView.judging.derivationWarning') }}
+                      {{ $t('views.CheckEditorView.judging.derivationWarning') }}
                     </Notice>
 
                     <div>
-                      <label for="evaleditorview-field" class="mb-1 block text-sm font-medium">{{ $t('views.EvalEditorView.judging.judgedField') }}</label>
+                      <label for="checkeditorview-field" class="mb-1 block text-sm font-medium">{{ $t('views.CheckEditorView.judging.judgedField') }}</label>
                       <Input
-                        id="evaleditorview-field"
+                        id="checkeditorview-field"
                         v-model="typedDraft.field"
                         type="text"
-                        data-testid="eval-editor-field"
+                        data-testid="check-editor-field"
                         :disabled="typedDraft.judgeWholeOutput"
                         class="w-full rounded-lg border border-input bg-background px-3 py-2 font-mono text-xs ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-                        :placeholder="$t('views.EvalEditorView.judging.judgedFieldPlaceholder')"
+                        :placeholder="$t('views.CheckEditorView.judging.judgedFieldPlaceholder')"
                       />
                       <Checkbox
                         v-model="typedDraft.judgeWholeOutput"
                         class="mt-2 flex items-center gap-2 text-xs"
                         control-class="accent-primary"
-                        data-testid="eval-editor-judge-whole-output"
+                        data-testid="check-editor-judge-whole-output"
                       >
-                        <span>{{ $t('views.EvalEditorView.judging.judgeWholeOutput') }}</span>
+                        <span>{{ $t('views.CheckEditorView.judging.judgeWholeOutput') }}</span>
                       </Checkbox>
                     </div>
 
                     <div>
-                      <label for="evaleditorview-context-fields" class="mb-1 block text-sm font-medium">{{ $t('views.EvalEditorView.judging.contextFields') }}</label>
+                      <label for="checkeditorview-context-fields" class="mb-1 block text-sm font-medium">{{ $t('views.CheckEditorView.judging.contextFields') }}</label>
                       <Input
-                        id="evaleditorview-context-fields"
+                        id="checkeditorview-context-fields"
                         v-model="typedDraft.contextFields"
                         type="text"
-                        data-testid="eval-editor-context-fields"
+                        data-testid="check-editor-context-fields"
                         class="w-full rounded-lg border border-input bg-background px-3 py-2 font-mono text-xs ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        :placeholder="$t('views.EvalEditorView.judging.contextFieldsPlaceholder')"
+                        :placeholder="$t('views.CheckEditorView.judging.contextFieldsPlaceholder')"
                       />
                     </div>
 
                     <div class="rounded border border-dashed p-3">
                       <div class="mb-2 flex items-center justify-between gap-2">
-                        <h4 class="text-xs font-semibold uppercase tracking-wide">{{ $t('views.EvalEditorView.judging.questions') }}</h4>
+                        <h4 class="text-xs font-semibold uppercase tracking-wide">{{ $t('views.CheckEditorView.judging.questions') }}</h4>
                         <Button
                           type="button"
                           variant="secondary"
                           size="sm"
-                          data-testid="eval-editor-question-add"
+                          data-testid="check-editor-question-add"
                           @click="addQuestion"
                         >
-                          {{ $t('views.EvalEditorView.judging.addQuestion') }}
+                          {{ $t('views.CheckEditorView.judging.addQuestion') }}
                         </Button>
                       </div>
 
                       <div
                         v-for="(question, questionIndex) in typedDraft.questions"
                         :key="questionIndex"
-                        data-testid="eval-editor-question"
+                        data-testid="check-editor-question"
                         class="mb-3 space-y-2 rounded border bg-background p-3 last:mb-0"
                       >
                         <div class="flex items-center justify-between gap-2">
-                          <span class="text-xs font-medium">{{ $t('views.EvalEditorView.judging.questionNumber', { index: questionIndex + 1 }) }}</span>
+                          <span class="text-xs font-medium">{{ $t('views.CheckEditorView.judging.questionNumber', { index: questionIndex + 1 }) }}</span>
                           <Button
                             type="button"
                             variant="danger-text"
                             size="xs"
-                            data-testid="eval-editor-question-remove"
-                            :aria-label="$t('views.EvalEditorView.judging.removeQuestionAria', { index: questionIndex + 1 })"
+                            data-testid="check-editor-question-remove"
+                            :aria-label="$t('views.CheckEditorView.judging.removeQuestionAria', { index: questionIndex + 1 })"
                             @click="removeQuestion(questionIndex)"
                           >
                             <template #icon><Trash2 class="h-3.5 w-3.5" aria-hidden="true" /></template>
@@ -302,21 +302,21 @@
 
                         <div class="grid gap-2 sm:grid-cols-2">
                           <div>
-                            <span class="mb-1 block text-xs font-medium">{{ $t('views.EvalEditorView.judging.questionId') }}</span>
+                            <span class="mb-1 block text-xs font-medium">{{ $t('views.CheckEditorView.judging.questionId') }}</span>
                             <Input
                               v-model="question.id"
                               type="text"
-                              data-testid="eval-editor-question-id"
-                              :aria-label="$t('views.EvalEditorView.judging.questionIdAria', { index: questionIndex + 1 })"
+                              data-testid="check-editor-question-id"
+                              :aria-label="$t('views.CheckEditorView.judging.questionIdAria', { index: questionIndex + 1 })"
                               class="w-full rounded-lg border border-input bg-background px-2 py-1.5 font-mono text-xs ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             />
                           </div>
                           <div>
-                            <span class="mb-1 block text-xs font-medium">{{ $t('views.EvalEditorView.judging.questionType') }}</span>
+                            <span class="mb-1 block text-xs font-medium">{{ $t('views.CheckEditorView.judging.questionType') }}</span>
                             <Select
-                              :aria-label="$t('views.EvalEditorView.judging.questionTypeAria', { index: questionIndex + 1 })"
+                              :aria-label="$t('views.CheckEditorView.judging.questionTypeAria', { index: questionIndex + 1 })"
                               :model-value="question.type"
-                              data-testid="eval-editor-question-type"
+                              data-testid="check-editor-question-type"
                               class="w-full"
                               :options="questionTypeOptions"
                               option-label="label"
@@ -331,51 +331,51 @@
                         </div>
 
                         <div>
-                          <span class="mb-1 block text-xs font-medium">{{ $t('views.EvalEditorView.judging.instructions') }}</span>
+                          <span class="mb-1 block text-xs font-medium">{{ $t('views.CheckEditorView.judging.instructions') }}</span>
                           <textarea
                             v-model="question.instructions"
                             rows="2"
-                            data-testid="eval-editor-question-instructions"
-                            :aria-label="$t('views.EvalEditorView.judging.instructionsAria', { index: questionIndex + 1 })"
+                            data-testid="check-editor-question-instructions"
+                            :aria-label="$t('views.CheckEditorView.judging.instructionsAria', { index: questionIndex + 1 })"
                             class="w-full rounded-lg border border-input bg-background px-2 py-1.5 text-xs ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           />
                         </div>
 
                         <div>
-                          <span class="mb-1 block text-xs font-medium">{{ $t('views.EvalEditorView.judging.criteria') }}</span>
+                          <span class="mb-1 block text-xs font-medium">{{ $t('views.CheckEditorView.judging.criteria') }}</span>
                           <textarea
                             v-model="question.criteriaText"
                             rows="2"
-                            data-testid="eval-editor-question-criteria"
-                            :aria-label="$t('views.EvalEditorView.judging.criteriaAria', { index: questionIndex + 1 })"
-                            :placeholder="$t('views.EvalEditorView.judging.criteriaPlaceholder')"
+                            data-testid="check-editor-question-criteria"
+                            :aria-label="$t('views.CheckEditorView.judging.criteriaAria', { index: questionIndex + 1 })"
+                            :placeholder="$t('views.CheckEditorView.judging.criteriaPlaceholder')"
                             class="w-full rounded-lg border border-input bg-background px-2 py-1.5 text-xs ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           />
                         </div>
 
                         <div class="grid gap-2 sm:grid-cols-3">
                           <div>
-                            <span class="mb-1 block text-xs font-medium">{{ $t('views.EvalEditorView.judging.weight') }}</span>
+                            <span class="mb-1 block text-xs font-medium">{{ $t('views.CheckEditorView.judging.weight') }}</span>
                             <Input
                               v-model="question.weight"
                               type="number"
                               min="0"
                               step="0.1"
-                              data-testid="eval-editor-question-weight"
-                              :aria-label="$t('views.EvalEditorView.judging.weightAria', { index: questionIndex + 1 })"
+                              data-testid="check-editor-question-weight"
+                              :aria-label="$t('views.CheckEditorView.judging.weightAria', { index: questionIndex + 1 })"
                               class="w-full rounded-lg border border-input bg-background px-2 py-1.5 text-xs ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             />
                           </div>
                           <div>
-                            <span class="mb-1 block text-xs font-medium">{{ $t('views.EvalEditorView.judging.minPassConfidence') }}</span>
+                            <span class="mb-1 block text-xs font-medium">{{ $t('views.CheckEditorView.judging.minPassConfidence') }}</span>
                             <Input
                               v-model="question.minPassConfidence"
                               type="number"
                               min="0"
                               max="1"
                               step="0.05"
-                              data-testid="eval-editor-question-min-confidence"
-                              :aria-label="$t('views.EvalEditorView.judging.minPassConfidenceAria', { index: questionIndex + 1 })"
+                              data-testid="check-editor-question-min-confidence"
+                              :aria-label="$t('views.CheckEditorView.judging.minPassConfidenceAria', { index: questionIndex + 1 })"
                               class="w-full rounded-lg border border-input bg-background px-2 py-1.5 text-xs ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             />
                           </div>
@@ -383,25 +383,25 @@
                             v-model="question.required"
                             class="flex items-end gap-2 pb-1 text-xs"
                             control-class="accent-primary"
-                            data-testid="eval-editor-question-required"
-                            :aria-label="$t('views.EvalEditorView.judging.requiredAria', { index: questionIndex + 1 })"
+                            data-testid="check-editor-question-required"
+                            :aria-label="$t('views.CheckEditorView.judging.requiredAria', { index: questionIndex + 1 })"
                           >
-                            <span>{{ $t('views.EvalEditorView.judging.required') }}</span>
+                            <span>{{ $t('views.CheckEditorView.judging.required') }}</span>
                           </Checkbox>
                         </div>
 
                         <div v-if="question.type === 'choice'" class="rounded border border-dashed p-2">
                           <div class="mb-2 flex items-center justify-between gap-2">
-                            <span class="text-xs font-medium">{{ $t('views.EvalEditorView.judging.options') }}</span>
+                            <span class="text-xs font-medium">{{ $t('views.CheckEditorView.judging.options') }}</span>
                             <Button
                               type="button"
                               variant="secondary"
                               size="sm"
-                              data-testid="eval-editor-question-add-option"
+                              data-testid="check-editor-question-add-option"
                               :disabled="question.options.length >= maxChoiceOptions"
                               @click="addOption(question)"
                             >
-                              {{ $t('views.EvalEditorView.judging.addOption') }}
+                              {{ $t('views.CheckEditorView.judging.addOption') }}
                             </Button>
                           </div>
                           <div
@@ -412,27 +412,27 @@
                             <Input
                               v-model="option.key"
                               type="text"
-                              data-testid="eval-editor-question-option-key"
-                              :aria-label="$t('views.EvalEditorView.judging.optionKeyAria', { question: questionIndex + 1, option: optionIndex + 1 })"
-                              :placeholder="$t('views.EvalEditorView.judging.optionKey')"
+                              data-testid="check-editor-question-option-key"
+                              :aria-label="$t('views.CheckEditorView.judging.optionKeyAria', { question: questionIndex + 1, option: optionIndex + 1 })"
+                              :placeholder="$t('views.CheckEditorView.judging.optionKey')"
                               class="rounded-lg border border-input bg-background px-2 py-1.5 font-mono text-xs sm:col-span-3"
                             />
                             <Input
                               v-model="option.description"
                               type="text"
-                              data-testid="eval-editor-question-option-description"
-                              :aria-label="$t('views.EvalEditorView.judging.optionDescriptionAria', { question: questionIndex + 1, option: optionIndex + 1 })"
-                              :placeholder="$t('views.EvalEditorView.judging.optionDescription')"
+                              data-testid="check-editor-question-option-description"
+                              :aria-label="$t('views.CheckEditorView.judging.optionDescriptionAria', { question: questionIndex + 1, option: optionIndex + 1 })"
+                              :placeholder="$t('views.CheckEditorView.judging.optionDescription')"
                               class="rounded-lg border border-input bg-background px-2 py-1.5 text-xs sm:col-span-4"
                             />
                             <Checkbox
                               v-model="option.passing"
                               class="flex items-center gap-1 text-xs sm:col-span-2"
                               control-class="accent-primary"
-                              data-testid="eval-editor-question-option-passing"
-                              :aria-label="$t('views.EvalEditorView.judging.optionPassingAria', { question: questionIndex + 1, option: optionIndex + 1 })"
+                              data-testid="check-editor-question-option-passing"
+                              :aria-label="$t('views.CheckEditorView.judging.optionPassingAria', { question: questionIndex + 1, option: optionIndex + 1 })"
                             >
-                              <span>{{ $t('views.EvalEditorView.judging.passing') }}</span>
+                              <span>{{ $t('views.CheckEditorView.judging.passing') }}</span>
                             </Checkbox>
                             <Input
                               v-model="option.score"
@@ -440,9 +440,9 @@
                               min="0"
                               max="1"
                               step="0.05"
-                              data-testid="eval-editor-question-option-score"
-                              :aria-label="$t('views.EvalEditorView.judging.optionScoreAria', { question: questionIndex + 1, option: optionIndex + 1 })"
-                              :placeholder="$t('views.EvalEditorView.judging.optionScore')"
+                              data-testid="check-editor-question-option-score"
+                              :aria-label="$t('views.CheckEditorView.judging.optionScoreAria', { question: questionIndex + 1, option: optionIndex + 1 })"
+                              :placeholder="$t('views.CheckEditorView.judging.optionScore')"
                               class="rounded-lg border border-input bg-background px-2 py-1.5 text-xs sm:col-span-2"
                             />
                             <Button
@@ -450,28 +450,28 @@
                               variant="danger-text"
                               size="xs"
                               class="sm:col-span-1"
-                              data-testid="eval-editor-question-remove-option"
-                              :aria-label="$t('views.EvalEditorView.judging.removeOptionAria', { question: questionIndex + 1, option: optionIndex + 1 })"
+                              data-testid="check-editor-question-remove-option"
+                              :aria-label="$t('views.CheckEditorView.judging.removeOptionAria', { question: questionIndex + 1, option: optionIndex + 1 })"
                               @click="removeOption(question, optionIndex)"
                             >
                               <template #icon><Trash2 class="h-3.5 w-3.5" aria-hidden="true" /></template>
                             </Button>
                           </div>
-                          <p class="text-[11px] text-muted-foreground">{{ $t('views.EvalEditorView.judging.optionsHint') }}</p>
+                          <p class="text-[11px] text-muted-foreground">{{ $t('views.CheckEditorView.judging.optionsHint') }}</p>
                         </div>
 
                         <div v-if="question.type === 'score'" class="rounded border border-dashed p-2">
                           <div class="mb-2 flex items-center justify-between gap-2">
-                            <span class="text-xs font-medium">{{ $t('views.EvalEditorView.judging.levels') }}</span>
+                            <span class="text-xs font-medium">{{ $t('views.CheckEditorView.judging.levels') }}</span>
                             <Button
                               type="button"
                               variant="secondary"
                               size="sm"
-                              data-testid="eval-editor-question-add-level"
+                              data-testid="check-editor-question-add-level"
                               :disabled="question.levels.length >= maxScoreLevels"
                               @click="addLevel(question)"
                             >
-                              {{ $t('views.EvalEditorView.judging.addLevel') }}
+                              {{ $t('views.CheckEditorView.judging.addLevel') }}
                             </Button>
                           </div>
                           <div
@@ -482,17 +482,17 @@
                             <Input
                               v-model="level.score"
                               type="number"
-                              data-testid="eval-editor-question-level-score"
-                              :aria-label="$t('views.EvalEditorView.judging.levelScoreAria', { question: questionIndex + 1, level: levelIndex + 1 })"
-                              :placeholder="$t('views.EvalEditorView.judging.levelScore')"
+                              data-testid="check-editor-question-level-score"
+                              :aria-label="$t('views.CheckEditorView.judging.levelScoreAria', { question: questionIndex + 1, level: levelIndex + 1 })"
+                              :placeholder="$t('views.CheckEditorView.judging.levelScore')"
                               class="rounded-lg border border-input bg-background px-2 py-1.5 text-xs sm:col-span-3"
                             />
                             <Input
                               v-model="level.description"
                               type="text"
-                              data-testid="eval-editor-question-level-description"
-                              :aria-label="$t('views.EvalEditorView.judging.levelDescriptionAria', { question: questionIndex + 1, level: levelIndex + 1 })"
-                              :placeholder="$t('views.EvalEditorView.judging.levelDescription')"
+                              data-testid="check-editor-question-level-description"
+                              :aria-label="$t('views.CheckEditorView.judging.levelDescriptionAria', { question: questionIndex + 1, level: levelIndex + 1 })"
+                              :placeholder="$t('views.CheckEditorView.judging.levelDescription')"
                               class="rounded-lg border border-input bg-background px-2 py-1.5 text-xs sm:col-span-8"
                             />
                             <Button
@@ -500,8 +500,8 @@
                               variant="danger-text"
                               size="xs"
                               class="sm:col-span-1"
-                              data-testid="eval-editor-question-remove-level"
-                              :aria-label="$t('views.EvalEditorView.judging.removeLevelAria', { question: questionIndex + 1, level: levelIndex + 1 })"
+                              data-testid="check-editor-question-remove-level"
+                              :aria-label="$t('views.CheckEditorView.judging.removeLevelAria', { question: questionIndex + 1, level: levelIndex + 1 })"
                               @click="removeLevel(question, levelIndex)"
                             >
                               <template #icon><Trash2 class="h-3.5 w-3.5" aria-hidden="true" /></template>
@@ -509,56 +509,56 @@
                           </div>
                           <div class="grid gap-2 sm:grid-cols-2">
                             <div>
-                              <span class="mb-1 block text-xs font-medium">{{ $t('views.EvalEditorView.judging.passFrom') }}</span>
+                              <span class="mb-1 block text-xs font-medium">{{ $t('views.CheckEditorView.judging.passFrom') }}</span>
                               <Input
                                 v-model="question.passFrom"
                                 type="number"
-                                data-testid="eval-editor-question-pass-from"
-                                :aria-label="$t('views.EvalEditorView.judging.passFromAria', { index: questionIndex + 1 })"
+                                data-testid="check-editor-question-pass-from"
+                                :aria-label="$t('views.CheckEditorView.judging.passFromAria', { index: questionIndex + 1 })"
                                 class="w-full rounded-lg border border-input bg-background px-2 py-1.5 text-xs"
                               />
                             </div>
                           </div>
-                          <p class="mt-1 text-[11px] text-muted-foreground">{{ $t('views.EvalEditorView.judging.levelsHint') }}</p>
+                          <p class="mt-1 text-[11px] text-muted-foreground">{{ $t('views.CheckEditorView.judging.levelsHint') }}</p>
                         </div>
                       </div>
                     </div>
 
                     <div class="grid gap-2 sm:grid-cols-3">
                       <div>
-                        <label for="evaleditorview-pass-rule" class="mb-1 block text-xs font-medium">{{ $t('views.EvalEditorView.judging.passRuleThreshold') }}</label>
+                        <label for="checkeditorview-pass-rule" class="mb-1 block text-xs font-medium">{{ $t('views.CheckEditorView.judging.passRuleThreshold') }}</label>
                         <Input
-                          id="evaleditorview-pass-rule"
+                          id="checkeditorview-pass-rule"
                           v-model="typedDraft.threshold"
                           type="number"
                           min="0"
                           max="1"
                           step="0.05"
-                          data-testid="eval-editor-pass-rule-threshold"
+                          data-testid="check-editor-pass-rule-threshold"
                           class="w-full rounded-lg border border-input bg-background px-2 py-1.5 text-xs ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         />
                       </div>
                       <div>
-                        <label for="evaleditorview-timeout-question" class="mb-1 block text-xs font-medium">{{ $t('views.EvalEditorView.judging.perQuestionSeconds') }}</label>
+                        <label for="checkeditorview-timeout-question" class="mb-1 block text-xs font-medium">{{ $t('views.CheckEditorView.judging.perQuestionSeconds') }}</label>
                         <Input
-                          id="evaleditorview-timeout-question"
+                          id="checkeditorview-timeout-question"
                           v-model="typedDraft.perQuestionSeconds"
                           type="number"
                           min="0"
                           step="1"
-                          data-testid="eval-editor-timeout-question"
+                          data-testid="check-editor-timeout-question"
                           class="w-full rounded-lg border border-input bg-background px-2 py-1.5 text-xs ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         />
                       </div>
                       <div>
-                        <label for="evaleditorview-timeout-definition" class="mb-1 block text-xs font-medium">{{ $t('views.EvalEditorView.judging.perDefinitionSeconds') }}</label>
+                        <label for="checkeditorview-timeout-definition" class="mb-1 block text-xs font-medium">{{ $t('views.CheckEditorView.judging.perDefinitionSeconds') }}</label>
                         <Input
-                          id="evaleditorview-timeout-definition"
+                          id="checkeditorview-timeout-definition"
                           v-model="typedDraft.perDefinitionSeconds"
                           type="number"
                           min="0"
                           step="1"
-                          data-testid="eval-editor-timeout-definition"
+                          data-testid="check-editor-timeout-definition"
                           class="w-full rounded-lg border border-input bg-background px-2 py-1.5 text-xs ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         />
                       </div>
@@ -572,12 +572,12 @@
                     padding="xs"
                     radius="sm"
                     live="polite"
-                    data-testid="eval-editor-client-errors"
+                    data-testid="check-editor-client-errors"
                     class="mt-3 text-xs"
                   >
                     <ul class="list-disc space-y-0.5 pl-4">
                       <li v-for="(error, errorIndex) in clientErrors" :key="`${error.path}-${errorIndex}`">
-                        {{ $t('views.EvalEditorView.judging.errors.' + error.key, error.params ?? {}) }}
+                        {{ $t('views.CheckEditorView.judging.errors.' + error.key, error.params ?? {}) }}
                       </li>
                     </ul>
                   </Notice>
@@ -585,12 +585,12 @@
 
                 <template v-else>
                   <div class="mt-3">
-                    <label for="evaleditorview-deterministic-type" class="mb-1 block text-sm font-medium">{{ $t('views.EvalEditorView.judging.deterministicType') }}</label>
+                    <label for="checkeditorview-deterministic-type" class="mb-1 block text-sm font-medium">{{ $t('views.CheckEditorView.judging.deterministicType') }}</label>
                     <Select
-                      id="evaleditorview-deterministic-type"
-                      :aria-label="$t('views.EvalEditorView.judging.deterministicTypeAria')"
+                      id="checkeditorview-deterministic-type"
+                      :aria-label="$t('views.CheckEditorView.judging.deterministicTypeAria')"
                       :model-value="deterministicType"
-                      data-testid="eval-editor-deterministic-type"
+                      data-testid="check-editor-deterministic-type"
                       class="w-full"
                       :options="deterministicOptions"
                       option-label="label"
@@ -604,11 +604,11 @@
                   </div>
 
                   <div class="mt-3">
-                    <label for="evaleditorview-field-4" class="mb-1 block text-sm font-medium">{{ $t('views.EvalEditorView.config_json') }} <span class="text-muted-foreground">{{ $t('views.EvalEditorView.config_json_hint') }}</span></label>
-                    <textarea id="evaleditorview-field-4"
+                    <label for="checkeditorview-field-4" class="mb-1 block text-sm font-medium">{{ $t('views.CheckEditorView.config_json') }} <span class="text-muted-foreground">{{ $t('views.CheckEditorView.config_json_hint') }}</span></label>
+                    <textarea id="checkeditorview-field-4"
                       v-model="form.config_json"
                       rows="6"
-                      data-testid="eval-editor-config"
+                      data-testid="check-editor-config"
                       class="w-full rounded-lg border border-input bg-background px-3 py-2 font-mono text-xs ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       :placeholder="configPlaceholder"
                     />
@@ -623,7 +623,7 @@
                   padding="xs"
                   radius="sm"
                   live="assertive"
-                  data-testid="eval-editor-server-error"
+                  data-testid="check-editor-server-error"
                   class="mt-3 text-xs"
                 >
                   <p class="font-medium">{{ serverConfigErrorHeading }}</p>
@@ -632,30 +632,30 @@
               </DataCard>
 
               <div>
-                <label for="evaleditorview-field-3" class="mb-1 block text-sm font-medium">
-                  {{ $t('views.EvalEditorView.pass_threshold') }}
+                <label for="checkeditorview-field-3" class="mb-1 block text-sm font-medium">
+                  {{ $t('views.CheckEditorView.pass_threshold') }}
                   <span class="text-muted-foreground">({{ form.pass_threshold.toFixed(2) }})</span>
                 </label>
                 <div class="flex items-center gap-3">
                   <span class="text-xs text-muted-foreground">0.0</span>
-                  <input id="evaleditorview-field-3"
+                  <input id="checkeditorview-field-3"
                     v-model.number="form.pass_threshold"
                     type="range"
                     min="0"
                     max="1"
                     step="0.05"
-                    data-testid="eval-editor-pass-threshold"
+                    data-testid="check-editor-pass-threshold"
                     class="h-2 w-full cursor-pointer appearance-none rounded-full bg-input accent-primary"
-                    :aria-label="$t('views.EvalEditorView.pass_threshold_aria')"
+                    :aria-label="$t('views.CheckEditorView.pass_threshold_aria')"
                   />
                   <span class="text-xs text-muted-foreground">1.0</span>
                 </div>
-                <p class="mt-1 text-xs text-muted-foreground">{{ $t('views.EvalEditorView.pass_threshold_hint') }}</p>
+                <p class="mt-1 text-xs text-muted-foreground">{{ $t('views.CheckEditorView.pass_threshold_hint') }}</p>
               </div>
 
               <!-- Policy Gate section -->
               <div class="rounded-lg border border-dashed border-primary/30 bg-primary/5 p-4">
-                <h3 class="mb-3 text-sm font-semibold" data-testid="policy-gate-heading">{{ $t('views.EvalEditorView.policyGate.heading') }}</h3>
+                <h3 class="mb-3 text-sm font-semibold" data-testid="policy-gate-heading">{{ $t('views.CheckEditorView.policyGate.heading') }}</h3>
 
                 <div class="space-y-3">
                   <div class="flex items-center gap-4">
@@ -667,7 +667,7 @@
                         data-testid="policy-gate-action-warn"
                         class="accent-primary"
                       />
-                      <span>{{ $t('views.EvalEditorView.policyGate.actionWarnLabel') }}</span>
+                      <span>{{ $t('views.CheckEditorView.policyGate.actionWarnLabel') }}</span>
                     </label>
                     <label class="flex items-center gap-2 text-sm">
                       <input
@@ -677,14 +677,14 @@
                         data-testid="policy-gate-action-block"
                         class="accent-primary"
                       />
-                      <span>{{ $t('views.EvalEditorView.policyGate.actionBlockLabel') }}</span>
+                      <span>{{ $t('views.CheckEditorView.policyGate.actionBlockLabel') }}</span>
                     </label>
                   </div>
 
                    <p class="text-xs text-muted-foreground">
                      {{ policyGate.action === 'block'
-                       ? $t('views.EvalEditorView.policyGate.actionBlockDescription')
-                       : $t('views.EvalEditorView.policyGate.actionWarnDescription')
+                       ? $t('views.CheckEditorView.policyGate.actionBlockDescription')
+                       : $t('views.CheckEditorView.policyGate.actionWarnDescription')
                      }}
                    </p>
                    <div v-if="policyGate.exists && gateSnapshot.action === 'block' && policyGate.action === 'warn'" class="space-y-1">
@@ -696,7 +696,7 @@
                        required
                        data-testid="policy-gate-reason"
                        class="w-full rounded-lg border border-input bg-background px-2 py-1.5 text-xs ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                       :placeholder="$t('views.EvalEditorView.policyGate.weakenReasonPlaceholder')"
+                       :placeholder="$t('views.CheckEditorView.policyGate.weakenReasonPlaceholder')"
                      />
                    </div>
 
@@ -704,7 +704,7 @@
                   <div v-if="policyGate.exists" class="flex items-center gap-2">
                     <ToggleSwitch
                       :checked="policyGate.enabled"
-                      :label="$t('views.EvalEditorView.policyGate.toggleAriaLabel')"
+                      :label="$t('views.CheckEditorView.policyGate.toggleAriaLabel')"
                       :disabled="gateToggleBusy"
                       :toggling="gateToggleBusy"
                       data-testid="policy-gate-toggle"
@@ -712,8 +712,8 @@
                     />
                     <span class="text-xs text-muted-foreground">
                       {{ policyGate.enabled
-                        ? $t('views.EvalEditorView.policyGate.enabledDescription')
-                        : $t('views.EvalEditorView.policyGate.disabledDescription')
+                        ? $t('views.CheckEditorView.policyGate.enabledDescription')
+                        : $t('views.CheckEditorView.policyGate.disabledDescription')
                       }}
                     </span>
                   </div>
@@ -722,7 +722,7 @@
                   <dialog
                     v-if="gateToggleConfirming"
                     open
-                    :aria-label="$t('views.EvalEditorView.policyGate.toggleDisableConfirm')"
+                    :aria-label="$t('views.CheckEditorView.policyGate.toggleDisableConfirm')"
                     data-testid="policy-gate-toggle-confirm-dialog"
                     class="static m-0 w-full border-0 bg-transparent p-0"
                     @keydown="onGateToggleDialogKeydown"
@@ -735,9 +735,9 @@
                       class="flex w-full items-center gap-2 text-xs"
                     >
                       <span>
-                        {{ $t('views.EvalEditorView.policyGate.toggleDisableConfirm') }}
+                        {{ $t('views.CheckEditorView.policyGate.toggleDisableConfirm') }}
                         <template v-if="policyGate.action === 'block'">
-                          {{ $t('views.EvalEditorView.policyGate.toggleDisableBlockWarning') }}
+                          {{ $t('views.CheckEditorView.policyGate.toggleDisableBlockWarning') }}
                         </template>
                       </span>
                       <Button
@@ -748,7 +748,7 @@
                         ref="gateToggleConfirmBtnRef"
                         @click="confirmToggleGate"
                       >
-                        {{ $t('views.EvalEditorView.policyGate.toggleConfirmDisable') }}
+                        {{ $t('views.CheckEditorView.policyGate.toggleConfirmDisable') }}
                       </Button>
                       <Button
                         type="button"
@@ -772,7 +772,7 @@
                         size="xs"
                         data-testid="policy-gate-delete"
                         ref="gateDeleteBtnRef"
-                        :aria-label="$t('views.EvalEditorView.policyGate.deleteAriaLabel')"
+                        :aria-label="$t('views.CheckEditorView.policyGate.deleteAriaLabel')"
                         @click="gateDeleteConfirming = true"
                       >
                         <template #icon><Trash2 class="h-3 w-3" aria-hidden="true" /></template>
@@ -781,7 +781,7 @@
                     <template v-else>
                       <dialog
                         open
-                        :aria-label="$t('views.EvalEditorView.policyGate.deleteConfirm')"
+                        :aria-label="$t('views.CheckEditorView.policyGate.deleteConfirm')"
                         data-testid="policy-gate-confirm-dialog"
                         class="static m-0 w-full border-0 bg-transparent p-0"
                         @keydown="onGateDialogKeydown"
@@ -794,9 +794,9 @@
                           class="flex w-full items-center gap-2 text-xs"
                         >
                           <span>
-                            {{ $t('views.EvalEditorView.policyGate.deleteConfirm') }}
+                            {{ $t('views.CheckEditorView.policyGate.deleteConfirm') }}
                             <template v-if="policyGate.action === 'block'">
-                              {{ $t('views.EvalEditorView.policyGate.deleteConfirmBlockWarning') }}
+                              {{ $t('views.CheckEditorView.policyGate.deleteConfirmBlockWarning') }}
                             </template>
                           </span>
                           <Button
@@ -829,16 +829,16 @@
                     compact
                     data-testid="policy-gate-error"
                   >
-                    <span>{{ $t('views.EvalEditorView.policyGate.errorState') }}</span>
+                    <span>{{ $t('views.CheckEditorView.policyGate.errorState') }}</span>
                     <template #actions>
                       <button
                         type="button"
                         data-testid="policy-gate-retry"
-                        :aria-label="$t('views.EvalEditorView.policyGate.retryAriaLabel')"
+                        :aria-label="$t('views.CheckEditorView.policyGate.retryAriaLabel')"
                         class="rounded bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive-text hover:bg-destructive/20"
                         @click="retryPolicyGate"
                       >
-                        {{ $t('views.EvalEditorView.policyGate.retry') }}
+                        {{ $t('views.CheckEditorView.policyGate.retry') }}
                       </button>
                     </template>
                   </ErrorAlert>
@@ -849,7 +849,7 @@
               <dialog
                 v-if="dirtyConfirmVisible"
                 open
-                :aria-label="$t('views.EvalEditorView.policyGate.dirtyConfirmAriaLabel')"
+                :aria-label="$t('views.CheckEditorView.policyGate.dirtyConfirmAriaLabel')"
                 data-testid="dirty-confirm-dialog"
                 class="static m-0 w-full border-0 bg-transparent p-0"
                 @keydown="onDirtyDialogKeydown"
@@ -861,7 +861,7 @@
                   radius="sm"
                   class="flex w-full items-center gap-2 text-xs"
                 >
-                  <span>{{ $t('views.EvalEditorView.policyGate.unsavedChangesConfirm') }}</span>
+                  <span>{{ $t('views.CheckEditorView.policyGate.unsavedChangesConfirm') }}</span>
                   <Button
                     type="button"
                     data-testid="dirty-confirm-proceed"
@@ -870,7 +870,7 @@
                     @click="resolveDirtyConfirm(true)"
                     ref="dirtyConfirmProceedBtnRef"
                   >
-                    {{ $t('views.EvalEditorView.policyGate.dirtyConfirmProceed') }}
+                    {{ $t('views.CheckEditorView.policyGate.dirtyConfirmProceed') }}
                   </Button>
                   <Button
                     type="button"
@@ -879,20 +879,20 @@
                     size="xs"
                     @click="resolveDirtyConfirm(false)"
                   >
-                    {{ $t('views.EvalEditorView.policyGate.dirtyConfirmStay') }}
+                    {{ $t('views.CheckEditorView.policyGate.dirtyConfirmStay') }}
                   </Button>
                 </Notice>
               </dialog>
 
               <div class="flex items-center gap-2 pt-2">
-              <Button :disabled="!canSave || saving" data-testid="eval-editor-save" @click="saveEval">
-                {{ saving ? $t('common.saving') : editingEvalId ? $t('views.EvalEditorView.update') : $t('common.save') }}
+              <Button :disabled="!canSave || saving" data-testid="check-editor-save" @click="saveCheck">
+                {{ saving ? $t('common.saving') : editingCheckId ? $t('views.CheckEditorView.update') : $t('common.save') }}
               </Button>
                 <Button
                   type="button"
-                  v-if="editingEvalId"
+                  v-if="editingCheckId"
                   variant="secondary"
-                  data-testid="eval-editor-cancel"
+                  data-testid="check-editor-cancel"
                   @click="handleCancel"
                 >
                   {{ $t('common.cancel') }}
@@ -905,20 +905,20 @@
           </DataCard>
         </div>
 
-        <EvalList
-          :evals="evals"
-          :evals-error="evalsError"
-          :evals-loading="evalsLoading"
+        <CheckList
+          :checks="checks"
+          :checks-error="checksError"
+          :checks-loading="checksLoading"
           :selected-pipeline-id="selectedPipelineId"
-          :eval-gate-actions="evalGateActions"
-          :can-delete-eval="canDeleteEval"
-          :deleting-eval-id="deletingEvalId"
+          :check-gate-actions="checkGateActions"
+          :can-delete-check="canDeleteCheck"
+          :deleting-check-id="deletingCheckId"
           :deleting="deleting"
           @edit="startEdit"
           @confirm-delete="confirmDelete"
-          @delete="deleteEval"
-          @cancel-delete="deletingEvalId = null"
-          @retry="loadEvals"
+          @delete="deleteCheck"
+          @cancel-delete="deletingCheckId = null"
+          @retry="loadChecks"
         />
       </div>
     </template>
@@ -931,7 +931,7 @@ import { ref, reactive, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { useDataFetch } from '../composables/useDataFetch'
-import { useEvalPolicyGate } from '../composables/useEvalPolicyGate'
+import { useCheckPolicyGate } from '../composables/useCheckPolicyGate'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import Notice from '../components/shared/Notice.vue'
@@ -949,7 +949,7 @@ import Button from '../components/ui/Button.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
 import Input from '../components/ui/Input.vue'
 import Select from '../components/shared/AppSelect.vue'
-import EvalList from '../components/eval/EvalList.vue'
+import CheckList from '../components/check/CheckList.vue'
 import { Trash2 } from '@lucide/vue'
 import { api } from '../lib/api/client'
 import {
@@ -964,7 +964,7 @@ import {
   type QuestionDraft,
   type QuestionType,
   type TypedJudgeDraft,
-} from '../components/eval/typedJudge'
+} from '../components/check/typedJudge'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -973,20 +973,20 @@ const router = useRouter()
 // Set when a `?pipeline_id=` deep link does not resolve to a visible pipeline.
 const pipelineLinkNotice = ref(false)
 
-// Route-per-tab navigation across the eval surface (costs-style), so the list,
+// Route-per-tab navigation across the check surface (costs-style), so the list,
 // the editor and the proposals queue are three destinations, not query states.
-const evalPageTabs = computed(() => [
-  { label: t('views.EvalsListView.tabs_all'), to: '/evals' },
-  { label: t('views.EvalsListView.tabs_editor'), to: '/evals/editor' },
-  { label: t('views.EvalsListView.tabs_proposals'), to: '/evals/proposals' },
+const checkPageTabs = computed(() => [
+  { label: t('views.ChecksListView.tabs_all'), to: '/checks' },
+  { label: t('views.ChecksListView.tabs_editor'), to: '/checks/editor' },
+  { label: t('views.ChecksListView.tabs_proposals'), to: '/checks/proposals' },
 ])
 
 const planStore = usePlanStore()
 const { orgRole, jwtPayload } = useCurrentUser()
 const { track } = useProductAnalytics()
 
-// FAR-2620: `DELETE /api/v1/evals/{eval_id}` enforces TWO gates — the route
-// permission `eval.definition.delete` (operator floor, resolved live by the
+// FAR-2620: `DELETE /api/v1/checks/{check_id}` enforces TWO gates — the route
+// permission `check.definition.delete` (operator floor, resolved live by the
 // server into `planStore.userPermissions`) AND an in-body
 // `principal.org_role != "admin"` rejection. The editor route only requires
 // create/update (operator), so an operator reaches this page; the delete
@@ -998,11 +998,11 @@ const { track } = useProductAnalytics()
 // permissions while carrying a non-admin org role — the endpoint refuses both,
 // so the client gate must too. Either half missing or unresolved (fail closed)
 // hides the action.
-const EVAL_DEFINITION_DELETE_PERMISSION = 'eval.definition.delete'
-const canDeleteEval = computed(
+const CHECK_DEFINITION_DELETE_PERMISSION = 'check.definition.delete'
+const canDeleteCheck = computed(
   () =>
     orgRole.value === 'admin' &&
-    planStore.userPermissions.includes(EVAL_DEFINITION_DELETE_PERMISSION),
+    planStore.userPermissions.includes(CHECK_DEFINITION_DELETE_PERMISSION),
 )
 
 interface PipelineItem {
@@ -1019,21 +1019,21 @@ interface GraphNode {
   position: { x: number; y: number }
 }
 
-interface EvalJudgeDisplay {
+interface CheckJudgeDisplay {
   display?: string
 }
 
-interface EvalDefinition {
+interface CheckDefinition {
   id: string
   pipeline_id: string
   node_id: string | null
   name: string
-  eval_type: string
+  check_type: string
   config_json: Record<string, unknown>
   pass_threshold?: number | null
   suite_id?: string | null
   created_by: string
-  judge?: EvalJudgeDisplay | null
+  judge?: CheckJudgeDisplay | null
 }
 
 interface ModelBackendItem {
@@ -1081,12 +1081,12 @@ const nodes = ref<GraphNode[]>([])
 const nodesLoading = ref(false)
 
 const nodesError = ref<string | null>(null)
-const evalsError = ref<string | null>(null)
+const checksError = ref<string | null>(null)
 
 const form = reactive({
   name: '',
   node_id: '__all__',
-  eval_type: 'model_judge',
+  check_type: 'model_judge',
   config_json: '',
   pass_threshold: 0.8,
 })
@@ -1112,12 +1112,12 @@ const saving = ref(false)
 const formError = ref<string | null>(null)
 const formSuccess = ref<string | null>(null)
 
-const editingEvalId = ref<string | null>(null)
+const editingCheckId = ref<string | null>(null)
 
-const evals = ref<EvalDefinition[]>([])
-const evalsLoading = ref(false)
+const checks = ref<CheckDefinition[]>([])
+const checksLoading = ref(false)
 
-const deletingEvalId = ref<string | null>(null)
+const deletingCheckId = ref<string | null>(null)
 const deleting = ref(false)
 
 /**
@@ -1139,9 +1139,9 @@ const {
   policyGate,
   gateSnapshot,
   gateError,
-  gatePendingEvalId,
+  gatePendingCheckId,
   gateDeleteConfirming,
-  evalGateActions,
+  checkGateActions,
   gateToggleBusy,
   gateToggleConfirming,
   dirtyConfirmVisible,
@@ -1161,9 +1161,9 @@ const {
   cancelToggleGate,
   retryPolicyGate,
   resetGateState,
-} = useEvalPolicyGate({
-  evals,
-  editingEvalId,
+} = useCheckPolicyGate({
+  checks,
+  editingCheckId,
   formError,
   gateDeleteBtnRef,
   gateDeleteConfirmBtnRef,
@@ -1175,38 +1175,38 @@ const {
 // policy-gate spec (F9), so `doToggleGate` is exposed for it.
 defineExpose({ doToggleGate })
 
-const isTyped = computed(() => form.eval_type === 'model_judge')
+const isTyped = computed(() => form.check_type === 'model_judge')
 
 const mechanismOptions = computed(() => [
-  { value: 'typed_questions', label: t('views.EvalEditorView.judging.mechanismTyped') },
-  { value: 'deterministic', label: t('views.EvalEditorView.judging.mechanismDeterministic') },
+  { value: 'typed_questions', label: t('views.CheckEditorView.judging.mechanismTyped') },
+  { value: 'deterministic', label: t('views.CheckEditorView.judging.mechanismDeterministic') },
 ])
 
 const deterministicOptions = computed(() =>
   DETERMINISTIC_TYPE_OPTIONS.map((value) => ({
     value,
-    label: t(`views.EvalEditorView.${value}`),
+    label: t(`views.CheckEditorView.${value}`),
   })),
 )
 
 const backingOptions = computed(() => [
-  { value: 'model_backend', label: t('views.EvalEditorView.judging.backingModelBackend') },
-  { value: 'decision_model', label: t('views.EvalEditorView.judging.backingDecisionModel') },
+  { value: 'model_backend', label: t('views.CheckEditorView.judging.backingModelBackend') },
+  { value: 'decision_model', label: t('views.CheckEditorView.judging.backingDecisionModel') },
 ])
 
 const verdictKindOptions = computed(() => [
-  { value: 'assessment', label: t('views.EvalEditorView.judging.verdictAssessment') },
-  { value: 'derivation', label: t('views.EvalEditorView.judging.verdictDerivation') },
+  { value: 'assessment', label: t('views.CheckEditorView.judging.verdictAssessment') },
+  { value: 'derivation', label: t('views.CheckEditorView.judging.verdictDerivation') },
 ])
 
 const questionTypeOptions = computed(() => [
-  { value: 'noul', label: t('views.EvalEditorView.judging.questionTypeNoul') },
-  { value: 'choice', label: t('views.EvalEditorView.judging.questionTypeChoice') },
-  { value: 'score', label: t('views.EvalEditorView.judging.questionTypeScore') },
+  { value: 'noul', label: t('views.CheckEditorView.judging.questionTypeNoul') },
+  { value: 'choice', label: t('views.CheckEditorView.judging.questionTypeChoice') },
+  { value: 'score', label: t('views.CheckEditorView.judging.questionTypeScore') },
 ])
 
 const modelBackendOptions = computed(() => [
-  { value: '', label: t('views.EvalEditorView.judging.noBackendSelected') },
+  { value: '', label: t('views.CheckEditorView.judging.noBackendSelected') },
   ...modelBackends.value.map((backend) => ({
     value: backend.id,
     label: `${backend.display_name ?? backend.name} — ${backend.provider} · ${backend.model_id}`,
@@ -1223,30 +1223,30 @@ const selectedModelBackend = computed(
 // and a model-backed judge is always labelled "LLM, self-reported confidence".
 const backingPreview = computed(() => {
   if (!isTyped.value) return ''
-  const mechanism = t('views.EvalEditorView.judging.mechanismTyped')
+  const mechanism = t('views.CheckEditorView.judging.mechanismTyped')
   if (typedDraft.value.backingKind === 'decision_model') {
-    const vendor = typedDraft.value.decisionVendor.trim() || t('views.EvalEditorView.judging.decisionModelFallback')
-    return t('views.EvalEditorView.judging.displayDecisionModel', {
+    const vendor = typedDraft.value.decisionVendor.trim() || t('views.CheckEditorView.judging.decisionModelFallback')
+    return t('views.CheckEditorView.judging.displayDecisionModel', {
       mechanism,
       vendor,
-      modelClass: t('views.EvalEditorView.judging.systemOneModel'),
+      modelClass: t('views.CheckEditorView.judging.systemOneModel'),
     })
   }
   const backend = selectedModelBackend.value
   if (!backend) {
     if (typedDraft.value.modelBackendId) {
-      return t('views.EvalEditorView.judging.displayModelBackendUnknown', {
+      return t('views.CheckEditorView.judging.displayModelBackendUnknown', {
         mechanism,
         id: typedDraft.value.modelBackendId,
       })
     }
-    return t('views.EvalEditorView.judging.displayModelBackendUnset', { mechanism })
+    return t('views.CheckEditorView.judging.displayModelBackendUnset', { mechanism })
   }
-  return t('views.EvalEditorView.judging.displayModelBackend', {
+  return t('views.CheckEditorView.judging.displayModelBackend', {
     mechanism,
     model: backend.model_id,
     vendor: backend.provider,
-    evidence: t('views.EvalEditorView.judging.confidenceModelSelfReported'),
+    evidence: t('views.CheckEditorView.judging.confidenceModelSelfReported'),
   })
 })
 
@@ -1257,9 +1257,9 @@ const clientErrors = computed(() =>
 const serverConfigErrorHeading = computed(() => {
   const code = serverConfigError.value?.code
   if (code && JUDGE_WRITE_CODES.has(code)) {
-    return t(`views.EvalEditorView.judging.serverErrors.${code}`)
+    return t(`views.CheckEditorView.judging.serverErrors.${code}`)
   }
-  return t('views.EvalEditorView.judging.serverErrors.generic')
+  return t('views.CheckEditorView.judging.serverErrors.generic')
 })
 
 const deterministicConfigValid = computed(() => {
@@ -1274,16 +1274,16 @@ const deterministicConfigValid = computed(() => {
 
 const configParseError = computed(() => {
   if (isTyped.value || !form.config_json.trim()) return null
-  return deterministicConfigValid.value ? null : t('views.EvalEditorView.invalid_json')
+  return deterministicConfigValid.value ? null : t('views.CheckEditorView.invalid_json')
 })
 
 const configPlaceholder = computed(() => {
-  return t(`views.EvalEditorView.configPlaceholder.${form.eval_type || 'model_judge'}`)
+  return t(`views.CheckEditorView.configPlaceholder.${form.check_type || 'model_judge'}`)
 })
 
 const canSave = computed(() => {
   if (!selectedPipelineId.value || selectedPipelineId.value === '__all__') return false
-  if (!form.name.trim() || !form.eval_type) return false
+  if (!form.name.trim() || !form.check_type) return false
   if (isTyped.value) return legacyMode.value || clientErrors.value.length === 0
   return deterministicConfigValid.value
 })
@@ -1305,10 +1305,10 @@ function onMechanismChange(value: unknown): void {
   if (typed === isTyped.value) return
   if (typed) {
     rememberDeterministicDraft()
-    form.eval_type = 'model_judge'
+    form.check_type = 'model_judge'
     return
   }
-  form.eval_type = deterministicType.value
+  form.check_type = deterministicType.value
   form.config_json = restoreDeterministicDraft(deterministicType.value)
 }
 
@@ -1318,7 +1318,7 @@ function onDeterministicTypeChange(value: unknown): void {
   if (next === deterministicType.value) return
   rememberDeterministicDraft()
   deterministicType.value = next
-  form.eval_type = next
+  form.check_type = next
   form.config_json = restoreDeterministicDraft(next)
 }
 
@@ -1384,20 +1384,20 @@ async function loadModelBackends(): Promise<void> {
     })
     if (error) {
       modelBackends.value = []
-      modelBackendsError.value = t('views.EvalEditorView.judging.failedToLoadBackends')
+      modelBackendsError.value = t('views.CheckEditorView.judging.failedToLoadBackends')
       return
     }
     modelBackends.value = (data?.items ?? []) as ModelBackendItem[]
   } catch {
     modelBackends.value = []
-    modelBackendsError.value = t('views.EvalEditorView.judging.failedToLoadBackends')
+    modelBackendsError.value = t('views.CheckEditorView.judging.failedToLoadBackends')
   }
 }
 
 function resetForm() {
   form.name = ''
   form.node_id = '__all__'
-  form.eval_type = 'model_judge'
+  form.check_type = 'model_judge'
   form.config_json = ''
   form.pass_threshold = 0.8
   typedDraft.value = createDefaultDraft()
@@ -1406,7 +1406,7 @@ function resetForm() {
   legacyMode.value = false
   legacyConfigJson.value = null
   serverConfigError.value = null
-  editingEvalId.value = null
+  editingCheckId.value = null
   formError.value = null
   formSuccess.value = null
   // Reset gate state (§3.2 — every lifecycle transition)
@@ -1445,42 +1445,42 @@ async function loadNodes() {
     nodes.value = data?.nodes ?? []
   } catch (e) {
     nodes.value = []
-    nodesError.value = t('views.EvalEditorView.failed_to_load_nodes')
+    nodesError.value = t('views.CheckEditorView.failed_to_load_nodes')
     console.warn('Failed to load nodes:', e)
   } finally {
     nodesLoading.value = false
   }
 }
 
-async function loadEvals() {
+async function loadChecks() {
   if (!selectedPipelineId.value || selectedPipelineId.value === '__all__') {
-    evals.value = []
+    checks.value = []
     return
   }
-  evalsLoading.value = true
-  evalsError.value = null
+  checksLoading.value = true
+  checksError.value = null
   try {
-    const { data } = await api.GET('/api/v1/evals', {
+    const { data } = await api.GET('/api/v1/checks', {
       params: { query: { pipeline_id: selectedPipelineId.value } },
     })
-    evals.value = data?.items ?? []
+    checks.value = data?.items ?? []
     // Fetch gate actions for badge display (§6.1 / criterion 16)
     await loadGateBadges()
   } catch {
-    evals.value = []
-    evalsError.value = t('views.EvalEditorView.failed_to_load_evals')
+    checks.value = []
+    checksError.value = t('views.CheckEditorView.failed_to_load_checks')
   } finally {
-    evalsLoading.value = false
+    checksLoading.value = false
   }
 }
 
 async function onPipelineChange() {
   resetForm()
-  deletingEvalId.value = null
+  deletingCheckId.value = null
   nodesError.value = null
-  evalsError.value = null
+  checksError.value = null
   syncPipelineQuery()
-  await Promise.all([loadNodes(), loadEvals()])
+  await Promise.all([loadNodes(), loadChecks()])
 }
 
 /**
@@ -1494,22 +1494,22 @@ function syncPipelineQuery() {
   const current = typeof raw === 'string' ? raw : undefined
   const next = selectedPipelineId.value === '__all__' ? undefined : selectedPipelineId.value
   if (current === next) return
-  // The eval id belongs to the pipeline that carried it, so a pipeline change
+  // The check id belongs to the pipeline that carried it, so a pipeline change
   // drops it rather than leaving a stale id in a shareable URL.
   replacePipelineQuery(next)
 }
 
 /**
  * Replace the `pipeline_id` query param, preserving every other param. When
- * `evalId` is omitted the `eval_id` param is removed. A mount without a router
+ * `checkId` is omitted the `check_id` param is removed. A mount without a router
  * plugin (unit tests that drive the view directly) injects no router instance,
  * so there is nothing to sync and the update is a no-op.
  */
-function replacePipelineQuery(pipelineId: string | undefined, evalId?: string) {
+function replacePipelineQuery(pipelineId: string | undefined, checkId?: string) {
   if (!router?.replace) return
   const query: LocationQueryRaw = { ...route?.query, pipeline_id: pipelineId }
-  if (evalId === undefined) delete query.eval_id
-  else query.eval_id = evalId
+  if (checkId === undefined) delete query.check_id
+  else query.check_id = checkId
   void router.replace({ query })
 }
 
@@ -1517,7 +1517,7 @@ function replacePipelineQuery(pipelineId: string | undefined, evalId?: string) {
 // list has actually loaded, so a failed read can never be mistaken for an id
 // that does not exist.
 const pendingPipelineDeepLink = ref<string | null>(null)
-const pendingEvalDeepLink = ref<string | null>(null)
+const pendingCheckDeepLink = ref<string | null>(null)
 
 function queryString(key: string): string | undefined {
   const raw = route?.query?.[key]
@@ -1528,50 +1528,50 @@ function queryString(key: string): string | undefined {
 
 function captureDeepLink() {
   pendingPipelineDeepLink.value = queryString('pipeline_id') ?? null
-  pendingEvalDeepLink.value = queryString('eval_id') ?? null
+  pendingCheckDeepLink.value = queryString('check_id') ?? null
 }
 
 /**
- * Resolve an eval id named by a deep link to its definition.
+ * Resolve an check id named by a deep link to its definition.
  *
- * The pipeline's eval list is paged by the API (default page_size 20), so an
- * eval outside that first page is absent from `evals.value` even though it
+ * The pipeline's check list is paged by the API (default page_size 20), so an
+ * check outside that first page is absent from `checks.value` even though it
  * still exists. Reading it directly keeps the row action faithful no matter how
- * many evals a pipeline has. The single-eval read is unscoped by pipeline (and
+ * many checks a pipeline has. The single-check read is unscoped by pipeline (and
  * includes soft-deleted rows for historical lookups), so the pipeline guard the
- * list lookup applied is kept here: an eval that belongs to another pipeline is
+ * list lookup applied is kept here: an check that belongs to another pipeline is
  * not preselected.
  */
-async function resolveLinkedEval(
-  evalId: string,
+async function resolveLinkedCheck(
+  checkId: string,
   pipelineId: string,
-): Promise<EvalDefinition | null> {
-  const inList = evals.value.find(e => e.id === evalId)
+): Promise<CheckDefinition | null> {
+  const inList = checks.value.find(e => e.id === checkId)
   if (inList) return inList
   try {
-    const { data } = await api.GET('/api/v1/evals/{eval_id}', {
-      params: { path: { eval_id: evalId } },
+    const { data } = await api.GET('/api/v1/checks/{check_id}', {
+      params: { path: { check_id: checkId } },
     })
     // openapi-fetch resolves a non-2xx as `{ data: undefined, error }` — it
-    // never throws — so a missing eval simply has no data and is treated as
+    // never throws — so a missing check simply has no data and is treated as
     // "nothing to preselect".
-    const fetched = (data ?? null) as EvalDefinition | null
+    const fetched = (data ?? null) as CheckDefinition | null
     if (fetched?.pipeline_id === pipelineId) return fetched
   } catch {
-    // Network-level failure only — treat as "no such eval".
+    // Network-level failure only — treat as "no such check".
   }
   return null
 }
 
 /**
- * Resolve the `?pipeline_id=` / `?eval_id=` deep link from the evals list.
+ * Resolve the `?pipeline_id=` / `?check_id=` deep link from the checks list.
  *
  * - list not loaded yet (a read is in flight, or it failed): keep the link
  *   pending — the page already shows the load error with a retry, and a failed
  *   read is not evidence that the pipeline is missing;
- * - id resolves: select that pipeline, load its nodes and evals, then open the
- *   requested eval so a row click lands on the eval it named. The eval is
- *   fetched directly when it falls outside the pipeline's paged eval list;
+ * - id resolves: select that pipeline, load its nodes and checks, then open the
+ *   requested check so a row click lands on the check it named. The check is
+ *   fetched directly when it falls outside the pipeline's paged check list;
  * - id genuinely absent from a LOADED list: fall back to the all-pipelines
  *   state with a visible notice — never a blank editor — and drop the stale id
  *   from the URL so a reload does not repeat the message.
@@ -1584,18 +1584,18 @@ async function applyPipelineDeepLink() {
     pendingPipelineDeepLink.value = null
     selectedPipelineId.value = linkedPipelineId
     await onPipelineChange()
-    const linkedEvalId = pendingEvalDeepLink.value
-    pendingEvalDeepLink.value = null
-    if (linkedEvalId) {
-      const evalItem = await resolveLinkedEval(linkedEvalId, linkedPipelineId)
-      // An eval that no longer exists in this pipeline is not an error: the
+    const linkedCheckId = pendingCheckDeepLink.value
+    pendingCheckDeepLink.value = null
+    if (linkedCheckId) {
+      const checkItem = await resolveLinkedCheck(linkedCheckId, linkedPipelineId)
+      // An check that no longer exists in this pipeline is not an error: the
       // editor simply opens on the pipeline with nothing preselected.
-      if (evalItem) void startEdit(evalItem)
+      if (checkItem) void startEdit(checkItem)
     }
     return
   }
   pendingPipelineDeepLink.value = null
-  pendingEvalDeepLink.value = null
+  pendingCheckDeepLink.value = null
   selectedPipelineId.value = '__all__'
   pipelineLinkNotice.value = true
   replacePipelineQuery(undefined)
@@ -1624,30 +1624,30 @@ function buildConfigForSave(): Record<string, unknown> {
   return JSON.parse(form.config_json) as Record<string, unknown>
 }
 
-function buildEvalBody(configParsed: Record<string, unknown>) {
+function buildCheckBody(configParsed: Record<string, unknown>) {
   return {
     pipeline_id: selectedPipelineId.value,
     node_id: form.node_id === '__all__' ? null : form.node_id,
     name: form.name.trim(),
-    eval_type: form.eval_type,
+    check_type: form.check_type,
     config_json: configParsed,
     pass_threshold: form.pass_threshold,
   }
 }
 
 // Phase 1 result: `ok: false` means the write failed (formError is set);
-// `evalId: null` means the create succeeded but the response carried no id —
+// `checkId: null` means the create succeeded but the response carried no id —
 // the original flow still reported success in that case, so the two must stay
 // distinguishable.
-type PersistEvalResult = { ok: true; evalId: string | null } | { ok: false }
+type PersistCheckResult = { ok: true; checkId: string | null } | { ok: false }
 
 /**
- * Surface a failed eval write. The judge chokepoint's typed 422 codes
+ * Surface a failed check write. The judge chokepoint's typed 422 codes
  * (``judge_config_*`` / ``judge_backend_*``) render inline next to the builder
  * — the server stays authoritative and the client mirror cannot check backend
  * existence, ownership or activity.
  */
-function handleEvalWriteError(error: unknown): void {
+function handleCheckWriteError(error: unknown): void {
   const code =
     typeof (error as { code?: unknown } | null)?.code === 'string'
       ? (error as { code: string }).code
@@ -1661,47 +1661,47 @@ function handleEvalWriteError(error: unknown): void {
   formError.value = formatApiError(error)
 }
 
-// Phase 1: persist the eval definition itself.
-async function persistEval(configParsed: Record<string, unknown>): Promise<PersistEvalResult> {
+// Phase 1: persist the check definition itself.
+async function persistCheck(configParsed: Record<string, unknown>): Promise<PersistCheckResult> {
   try {
-    const evalId = editingEvalId.value
-    if (evalId) {
-      const res = await api.PUT('/api/v1/evals/{eval_id}', {
-        params: { path: { eval_id: evalId } },
-        body: buildEvalBody(configParsed),
+    const checkId = editingCheckId.value
+    if (checkId) {
+      const res = await api.PUT('/api/v1/checks/{check_id}', {
+        params: { path: { check_id: checkId } },
+        body: buildCheckBody(configParsed),
       })
       // openapi-fetch resolves non-2xx as { data: undefined, error } — it never
       // throws, so the envelope error must be handled here.
       if (res.error) {
-        handleEvalWriteError(res.error)
+        handleCheckWriteError(res.error)
         return { ok: false }
       }
-      return { ok: true, evalId }
+      return { ok: true, checkId }
     }
-    const { data: created, error } = await api.POST('/api/v1/evals', {
-      body: buildEvalBody(configParsed),
+    const { data: created, error } = await api.POST('/api/v1/checks', {
+      body: buildCheckBody(configParsed),
     })
     if (error) {
-      handleEvalWriteError(error)
+      handleCheckWriteError(error)
       return { ok: false }
     }
     const createdId = typeof created?.id === 'string' ? created.id : null
     if (createdId) {
-      track(ANALYTICS_EVENTS.EVAL_CREATED, { eval_id: createdId })
+      track(ANALYTICS_EVENTS.CHECK_CREATED, { check_id: createdId })
     }
-    return { ok: true, evalId: createdId }
+    return { ok: true, checkId: createdId }
   } catch (e: unknown) {
     formError.value = formatApiError(e)
     return { ok: false }
   }
 }
 
-async function saveEval() {
+async function saveCheck() {
   if (!canSave.value) return
 
-  // Capture before any state mutation: on the create path editingEvalId is
-  // null, and savedEvalId (the new id) must not be read as "was editing".
-  const wasEditing = editingEvalId.value !== null
+  // Capture before any state mutation: on the create path editingCheckId is
+  // null, and savedCheckId (the new id) must not be read as "was editing".
+  const wasEditing = editingCheckId.value !== null
   saving.value = true
   formError.value = null
   formSuccess.value = null
@@ -1712,29 +1712,29 @@ async function saveEval() {
   try {
     configParsed = buildConfigForSave()
   } catch {
-    formError.value = t('views.EvalEditorView.config_json_is_invalid')
+    formError.value = t('views.CheckEditorView.config_json_is_invalid')
     saving.value = false
     return
   }
 
-  const persisted = await persistEval(configParsed)
+  const persisted = await persistCheck(configParsed)
   if (!persisted.ok) {
     saving.value = false
     return
   }
 
   // Phase 2 is skipped when the create returned no id (nothing to attach the
-  // gate to) — the eval half still reports success, as before.
-  const gateSaved = persisted.evalId
-    ? await persistPolicyGateIfModified(persisted.evalId)
+  // gate to) — the check half still reports success, as before.
+  const gateSaved = persisted.checkId
+    ? await persistPolicyGateIfModified(persisted.checkId)
     : true
   if (!gateSaved) {
     gateError.value = true
-    gatePendingEvalId.value = persisted.evalId
+    gatePendingCheckId.value = persisted.checkId
     formSuccess.value = wasEditing
-      ? t('views.EvalEditorView.eval_updated')
-      : t('views.EvalEditorView.eval_created')
-    await loadEvals()
+      ? t('views.CheckEditorView.check_updated')
+      : t('views.CheckEditorView.check_created')
+    await loadChecks()
     saving.value = false
     return
   }
@@ -1742,19 +1742,19 @@ async function saveEval() {
   // Reset and show success
   resetForm()
   formSuccess.value = wasEditing
-    ? t('views.EvalEditorView.eval_updated')
-    : t('views.EvalEditorView.eval_created')
-  await loadEvals()
+    ? t('views.CheckEditorView.check_updated')
+    : t('views.CheckEditorView.check_created')
+  await loadChecks()
   saving.value = false
 }
 
-async function startEdit(ev: EvalDefinition) {
-  // §3.2 dirty-gate guard: prompt when switching evals with unsaved gate changes
-  if (editingEvalId.value !== null && !(await confirmGateDirty())) return
-  editingEvalId.value = ev.id
+async function startEdit(ev: CheckDefinition) {
+  // §3.2 dirty-gate guard: prompt when switching checks with unsaved gate changes
+  if (editingCheckId.value !== null && !(await confirmGateDirty())) return
+  editingCheckId.value = ev.id
   form.name = ev.name
   form.node_id = ev.node_id ?? '__all__'
-  form.eval_type = ev.eval_type
+  form.check_type = ev.check_type
   form.pass_threshold = ev.pass_threshold ?? 0.8
   formError.value = null
   formSuccess.value = null
@@ -1763,7 +1763,7 @@ async function startEdit(ev: EvalDefinition) {
   legacyConfigJson.value = null
   deterministicDrafts.value = { ...DETERMINISTIC_DEFAULTS }
 
-  if (ev.eval_type === 'model_judge') {
+  if (ev.check_type === 'model_judge') {
     const draft = draftFromConfig(ev.config_json)
     if (draft) {
       typedDraft.value = draft
@@ -1778,8 +1778,8 @@ async function startEdit(ev: EvalDefinition) {
       form.config_json = ''
     }
   } else {
-    deterministicType.value = DETERMINISTIC_TYPES.has(ev.eval_type as DeterministicType)
-      ? (ev.eval_type as DeterministicType)
+    deterministicType.value = DETERMINISTIC_TYPES.has(ev.check_type as DeterministicType)
+      ? (ev.check_type as DeterministicType)
       : 'regex'
     form.config_json = JSON.stringify(ev.config_json, null, 2)
     deterministicDrafts.value = {
@@ -1788,27 +1788,27 @@ async function startEdit(ev: EvalDefinition) {
     }
     typedDraft.value = createDefaultDraft()
   }
-  // Fetch gate state for this eval (§3.2 — switching evals re-populates)
+  // Fetch gate state for this check (§3.2 — switching checks re-populates)
   void fetchPolicyGate(ev.id)
 }
 
 function confirmDelete(id: string) {
-  deletingEvalId.value = id
+  deletingCheckId.value = id
   deleting.value = false
 }
 
-async function deleteEval(id: string) {
+async function deleteCheck(id: string) {
   deleting.value = true
   try {
-    await api.DELETE('/api/v1/evals/{eval_id}', {
-      params: { path: { eval_id: id } },
+    await api.DELETE('/api/v1/checks/{check_id}', {
+      params: { path: { check_id: id } },
     })
-    evals.value = evals.value.filter(e => e.id !== id)
-    deletingEvalId.value = null
+    checks.value = checks.value.filter(e => e.id !== id)
+    deletingCheckId.value = null
   } catch (e: unknown) {
     const errMsg = formatApiError(e)
     if (errMsg.toLowerCase().includes('not found') || errMsg.includes('404')) {
-      formError.value = t('views.EvalEditorView.eval_already_deleted')
+      formError.value = t('views.CheckEditorView.check_already_deleted')
     } else {
       formError.value = errMsg
     }

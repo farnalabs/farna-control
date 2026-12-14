@@ -55,9 +55,9 @@ const SchemaListView = () => import('../views/SchemaListView.vue')
 const SchemaEditorView = () => import('../views/SchemaEditorView.vue')
 const OnboardingWizard = () => import('../views/OnboardingWizard.vue')
 const FeedbackInboxView = () => import('../views/FeedbackInboxView.vue')
-const EvalsListView = () => import('../views/EvalsListView.vue')
-const EvalEditorView = () => import('../views/EvalEditorView.vue')
-const EvalProposalsQueueView = () => import('../views/EvalProposalsQueueView.vue')
+const ChecksListView = () => import('../views/ChecksListView.vue')
+const CheckEditorView = () => import('../views/CheckEditorView.vue')
+const CheckProposalsQueueView = () => import('../views/CheckProposalsQueueView.vue')
 const VariantCompareView = () => import('../views/VariantCompareView.vue')
 const VariantBatchCompareView = () => import('../views/VariantBatchCompareView.vue')
 const RunsListView = () => import('../views/RunsListView.vue')
@@ -352,19 +352,19 @@ const router = createRouter({
       component: FeedbackInboxView,
     },
     {
-      path: '/evals',
-      name: 'evals-list',
-      component: EvalsListView,
+      path: '/checks',
+      name: 'checks-list',
+      component: ChecksListView,
     },
     {
-      path: '/evals/editor',
-      name: 'eval-editor',
-      component: EvalEditorView,
+      path: '/checks/editor',
+      name: 'check-editor',
+      component: CheckEditorView,
     },
     {
-      path: '/evals/proposals',
-      name: 'eval-proposals-queue',
-      component: EvalProposalsQueueView,
+      path: '/checks/proposals',
+      name: 'check-proposals-queue',
+      component: CheckProposalsQueueView,
     },
     {
       path: '/variants/compare',

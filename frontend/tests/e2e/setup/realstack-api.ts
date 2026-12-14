@@ -815,7 +815,7 @@ export async function deleteConnectorBestEffort(apiBase: string, token: string, 
 }
 
 // ---------------------------------------------------------------------------
-// Batch 3 additions (FAR-1242): teams, lifecycle maps, webhooks, evals,
+// Batch 3 additions (FAR-1242): teams, lifecycle maps, webhooks, checks,
 // parameter schemas — plus a real API cancel for webhook-run cleanup.
 // ---------------------------------------------------------------------------
 
@@ -916,35 +916,35 @@ export async function cancelRun(apiBase: string, token: string, runId: string): 
   }
 }
 
-export interface EvalDefinitionItem {
+export interface CheckDefinitionItem {
   id: string
   pipeline_id: string
   name: string
-  eval_type: string
+  check_type: string
 }
 
-interface EvalListResponse {
-  items: EvalDefinitionItem[]
+interface CheckListResponse {
+  items: CheckDefinitionItem[]
 }
 
-/** List eval definitions scoped to one pipeline. */
-export async function listEvals(apiBase: string, token: string, pipelineId: string): Promise<EvalListResponse> {
-  const res = await apiFetch<EvalListResponse>(apiBase, token, 'GET', `/api/v1/checks?pipeline_id=${pipelineId}`)
+/** List check definitions scoped to one pipeline. */
+export async function listChecks(apiBase: string, token: string, pipelineId: string): Promise<CheckListResponse> {
+  const res = await apiFetch<CheckListResponse>(apiBase, token, 'GET', `/api/v1/checks?pipeline_id=${pipelineId}`)
   if (res.status !== 200) {
-    throw new Error(`[realstack] eval list failed: ${res.status} ${res.text.slice(0, 300)}`)
+    throw new Error(`[realstack] check list failed: ${res.status} ${res.text.slice(0, 300)}`)
   }
   return res.body ?? { items: [] }
 }
 
-/** Best-effort eval definition deletion (404-tolerant). Never throws. */
-export async function deleteEvalBestEffort(apiBase: string, token: string, evalId: string): Promise<void> {
+/** Best-effort check definition deletion (404-tolerant). Never throws. */
+export async function deleteCheckBestEffort(apiBase: string, token: string, checkId: string): Promise<void> {
   try {
-    const res = await apiFetch(apiBase, token, 'DELETE', `/api/v1/checks/${evalId}`)
+    const res = await apiFetch(apiBase, token, 'DELETE', `/api/v1/checks/${checkId}`)
     if (res.status !== 200 && res.status !== 204 && res.status !== 404) {
-      console.warn(`[realstack] cleanup: eval ${evalId} delete returned ${res.status}`)
+      console.warn(`[realstack] cleanup: check ${checkId} delete returned ${res.status}`)
     }
   } catch (err) {
-    console.warn('[realstack] cleanup: eval delete failed:', err instanceof Error ? err.message : String(err))
+    console.warn('[realstack] cleanup: check delete failed:', err instanceof Error ? err.message : String(err))
   }
 }
 

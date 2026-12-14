@@ -2,11 +2,11 @@
  * Typed-judge authoring helpers (ADR 066 D4/D19).
  *
  * The single wire contract is
- * ``backend/src/modulo/core/eval_engine/typed_judge/config.py``. Everything
+ * ``backend/src/modulo/core/check_engine/typed_judge/config.py``. Everything
  * this module emits must satisfy it exactly: snake_case keys, ``extra="forbid"``
  * at every level, a discriminated union on ``type`` for questions, and no
  * ``pass_threshold`` (that field is the OKR suite pass-rate alert, not the
- * per-eval cut — the cut is ``pass_rule.threshold``).
+ * per-check cut — the cut is ``pass_rule.threshold``).
  *
  * The draft shape below is the editor's local model. It deliberately keeps
  * numeric inputs as strings so a cleared/partial input is a validation error
@@ -92,7 +92,7 @@ export interface TypedJudgeDraft {
 export interface JudgingValidationError {
   /** Dotted location inside the config, e.g. ``questions[0].weight``. */
   path: string
-  /** Locale key (under ``views.EvalEditorView.judging.errors``). */
+  /** Locale key (under ``views.CheckEditorView.judging.errors``). */
   key: string
   params?: Record<string, string | number>
 }

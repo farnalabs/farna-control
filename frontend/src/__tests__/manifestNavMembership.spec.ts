@@ -61,7 +61,7 @@ const EXPECTED_GROUPED_ROWS: Record<string, string[]> = {
   controls: [
     '/governance',
     '/settings/guardrails',
-    '/evals',
+    '/checks',
   ],
   runs: [
     '/runs',

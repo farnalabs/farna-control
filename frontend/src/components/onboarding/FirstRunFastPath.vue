@@ -160,22 +160,22 @@
             </dd>
           </DataCard>
           <DataCard padding="sm" class="sm:col-span-2">
-            <dt class="text-xs uppercase tracking-wide text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_eval_label') }}</dt>
-            <dd class="mt-1 text-sm" data-testid="onboarding-wizard-first-run-eval">
+            <dt class="text-xs uppercase tracking-wide text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_check_label') }}</dt>
+            <dd class="mt-1 text-sm" data-testid="onboarding-wizard-first-run-check">
               <ErrorAlert
-                v-if="runEvalsError"
-                :message="$t('views.OnboardingWizard.first_run_eval_error')"
-                retry-test-id="onboarding-wizard-first-run-eval-retry"
-                :on-retry="() => emit('retry-evals')"
+                v-if="runChecksError"
+                :message="$t('views.OnboardingWizard.first_run_check_error')"
+                retry-test-id="onboarding-wizard-first-run-check-retry"
+                :on-retry="() => emit('retry-checks')"
               />
-              <p v-else-if="evalResults.length === 0" class="text-muted-foreground">
-                {{ $t('views.OnboardingWizard.first_run_eval_none') }}
+              <p v-else-if="checkResults.length === 0" class="text-muted-foreground">
+                {{ $t('views.OnboardingWizard.first_run_check_none') }}
               </p>
               <ul v-else class="space-y-1">
-                <li v-for="result in evalResults" :key="result.id">
-                  <span class="font-medium">{{ result.passed ? $t('views.OnboardingWizard.first_run_eval_passed') : $t('views.OnboardingWizard.first_run_eval_failed') }}</span>
+                <li v-for="result in checkResults" :key="result.id">
+                  <span class="font-medium">{{ result.passed ? $t('views.OnboardingWizard.first_run_check_passed') : $t('views.OnboardingWizard.first_run_check_failed') }}</span>
                   <span v-if="result.outcome" class="text-muted-foreground"> · {{ result.outcome }}</span>
-                  <span v-if="result.score !== null" class="text-muted-foreground"> · {{ $t('views.OnboardingWizard.first_run_eval_score', { score: result.score }) }}</span>
+                  <span v-if="result.score !== null" class="text-muted-foreground"> · {{ $t('views.OnboardingWizard.first_run_check_score', { score: result.score }) }}</span>
                   <span v-if="result.detail" class="mt-0.5 block text-xs text-muted-foreground">{{ result.detail }}</span>
                 </li>
               </ul>
@@ -324,7 +324,7 @@ type Readiness = components['schemas']['LibraryReadinessResponse']
 type RunRecord = components['schemas']['RunResponse']
 type RunIo = components['schemas']['RunIOResponse']
 type RunAuditEntry = components['schemas']['RunLogEntryModel']
-type RunEvalResult = components['schemas']['RunEvalResultResponse']
+type RunCheckResult = components['schemas']['RunCheckResultResponse']
 
 const props = defineProps<{
   modelBackendCheck: ModelBackendCheck
@@ -338,8 +338,8 @@ const props = defineProps<{
   runIo: RunIo | null
   runAudit: RunAuditEntry[] | null
   runAuditError: boolean
-  runEvals: RunEvalResult[] | null
-  runEvalsError: boolean
+  runChecks: RunCheckResult[] | null
+  runChecksError: boolean
   starting: boolean
   missingWorkflow: boolean
   error: string | null
@@ -350,7 +350,7 @@ const emit = defineEmits<{
   (e: 'run'): void
   (e: 'check-backend'): void
   (e: 'retry-audit'): void
-  (e: 'retry-evals'): void
+  (e: 'retry-checks'): void
   (e: 'exit-full-setup'): void
   (e: 'exit-library'): void
 }>()
@@ -495,10 +495,10 @@ const guardrailEntries = computed<Array<[string, number]>>(() => {
 })
 
 // FAR-2885: the run's real audit events (attested rows of the run's log
-// projection) and its real eval results. ``null`` means "not loaded / failed",
+// projection) and its real check results. ``null`` means "not loaded / failed",
 // so an empty list is a genuine "none recorded", never a fabricated pass.
 const auditEntries = computed<RunAuditEntry[]>(() => props.runAudit ?? [])
-const evalResults = computed<RunEvalResult[]>(() => props.runEvals ?? [])
+const checkResults = computed<RunCheckResult[]>(() => props.runChecks ?? [])
 
 /**
  * Render an audit event timestamp. The audit line is a log timestamp, so this

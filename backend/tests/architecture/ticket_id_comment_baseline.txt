@@ -2096,10 +2096,10 @@ frontend/src/composables/legacyHitlIssues.ts	FAR-2943
 frontend/src/composables/overlayPanelPosition.ts	FAR-1899
 frontend/src/composables/overlayPanelPosition.ts	FAR-2943
 frontend/src/composables/parameterSchemaOptions.ts	FAR-2943
+frontend/src/composables/useCheckPolicyGate.ts	FAR-1106
 frontend/src/composables/useDataFetch.ts	FAR-691
 frontend/src/composables/useDetermination.ts	FAR-2471
 frontend/src/composables/useErrorAdminActions.ts	FAR-2373
-frontend/src/composables/useEvalPolicyGate.ts	FAR-1106
 frontend/src/composables/useEventStream.ts	FAR-1842
 frontend/src/composables/useEventStream.ts	FAR-1861
 frontend/src/composables/useEventStream.ts	FAR-250
@@ -2266,13 +2266,13 @@ frontend/src/views/AdminOrgSettingsView.vue	FAR-2302
 frontend/src/views/AdminUsersView.vue	FAR-461
 frontend/src/views/AdminUsersView.vue	FAR-630
 frontend/src/views/AgentEditorView.vue	FAR-3056
+frontend/src/views/ChecksListView.vue	FAR-2609
 frontend/src/views/CollectionDetailView.vue	FAR-762
 frontend/src/views/CollectionDetailView.vue	FAR-764
 frontend/src/views/CollectionDetailView.vue	FAR-826
 frontend/src/views/DashboardView.vue	FAR-115
 frontend/src/views/DashboardView.vue	FAR-2664
 frontend/src/views/DashboardView.vue	FAR-92
-frontend/src/views/EvalsListView.vue	FAR-2609
 frontend/src/views/FeedbackInboxView.vue	FAR-630
 frontend/src/views/LibraryView.vue	FAR-2909
 frontend/src/views/LockedRouteView.vue	FAR-2664

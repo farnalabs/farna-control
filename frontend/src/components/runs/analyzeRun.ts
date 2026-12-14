@@ -29,7 +29,7 @@ export interface AnalyzeRunInfo {
  */
 export const ANALYZABLE_FAILURE_STATUSES = [
   'failed',
-  'eval_failed',
+  'check_failed',
   'stalled',
   'budget_exceeded',
   'cost_ceiling_exceeded',

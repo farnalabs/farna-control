@@ -1,5 +1,5 @@
-// Component tests for the eval-editor policy-gate UI (FAR-1106 chunk 6, spec §7a).
-// Companion spec to EvalEditorView.spec.ts (which covers the pre-gate CRUD surface).
+// Component tests for the check-editor policy-gate UI (FAR-1106 chunk 6, spec §7a).
+// Companion spec to CheckEditorView.spec.ts (which covers the pre-gate CRUD surface).
 // Assertions target DOM state, not internal reactive state (spec §7a); where a
 // criterion is only observable server-side, the backend route source itself is
 // read as the contract surface (criteria 17 and 22).
@@ -21,7 +21,7 @@ vi.mock('../lib/api/client', () => ({
   },
 }))
 
-import EvalEditorView from '../views/EvalEditorView.vue'
+import CheckEditorView from '../views/CheckEditorView.vue'
 import { api } from '../lib/api/client'
 import { usePlanStore } from '../stores/planStore'
 import { getNavGroups } from '../config/navigation'
@@ -32,11 +32,11 @@ const apiPUT = api.PUT as ReturnType<typeof vi.fn>
 const apiPATCH = api.PATCH as ReturnType<typeof vi.fn>
 const apiDELETE = api.DELETE as ReturnType<typeof vi.fn>
 
-const GATE_URL = '/api/v1/evals/{eval_id}/policy-gate'
-const GATE_TOGGLE_URL = '/api/v1/evals/{eval_id}/policy-gate/toggle'
-const EVAL_PUT_URL = '/api/v1/evals/{eval_id}'
-const BACKEND_EVALS_ROUTE = join(
-  __dirname, '..', '..', '..', 'backend', 'src', 'farna', 'api', 'routes', 'evals.py',
+const GATE_URL = '/api/v1/checks/{check_id}/policy-gate'
+const GATE_TOGGLE_URL = '/api/v1/checks/{check_id}/policy-gate/toggle'
+const CHECK_PUT_URL = '/api/v1/checks/{check_id}'
+const BACKEND_CHECKS_ROUTE = join(
+  __dirname, '..', '..', '..', 'backend', 'src', 'farna', 'api', 'routes', 'checks.py',
 )
 
 // openapi-fetch envelope helpers: non-2xx resolves as { data: undefined, error }
@@ -48,13 +48,13 @@ function fail(status: number, detail = 'request failed') {
   return { data: undefined, error: { status, detail } }
 }
 
-function evalItem(over: Record<string, unknown> = {}) {
+function checkItem(over: Record<string, unknown> = {}) {
   return {
-    id: 'eval-1',
+    id: 'check-1',
     pipeline_id: 'p1',
     node_id: null,
-    name: 'Existing Eval',
-    eval_type: 'regex',
+    name: 'Existing Check',
+    check_type: 'regex',
     config_json: { pattern: '.*' },
     pass_threshold: 0.9,
     suite_id: null,
@@ -63,7 +63,7 @@ function evalItem(over: Record<string, unknown> = {}) {
   }
 }
 
-let evalsList: Record<string, unknown>[] = []
+let checksList: Record<string, unknown>[] = []
 let gateGetThrows = false
 const gateResponses: Record<string, { data: unknown; error: unknown }> = {}
 const responders: Record<string, { data: unknown; error: unknown }> = {}
@@ -78,7 +78,7 @@ function installRouter() {
         nodes: [{ id: 'n1', node_type: 'agent', label: 'Writer', agent_id: 'a1', position: { x: 0, y: 0 } }],
       })
     }
-    if (url === '/api/v1/evals') return ok({ items: evalsList })
+    if (url === '/api/v1/checks') return ok({ items: checksList })
     if (url === '/api/v1/admin/feature-flags') {
       return ok({
         license: { tier: 'community' },
@@ -90,18 +90,18 @@ function installRouter() {
     if (url === '/api/v1/admin/tiers') return ok({ tiers: [] })
     if (url === GATE_URL) {
       if (gateGetThrows) throw new Error('network down')
-      const id = init?.params?.path?.eval_id ?? ''
+      const id = init?.params?.path?.check_id ?? ''
       return gateResponses[id] ?? fail(404, 'Policy gate not found')
     }
     return ok({ items: [] })
   })
   apiPOST.mockImplementation(async (url: string) => {
-    if (url === '/api/v1/evals') return responders.evalPost
+    if (url === '/api/v1/checks') return responders.checkPost
     if (url === GATE_URL) return responders.gatePost
     return ok({})
   })
   apiPUT.mockImplementation(async (url: string) => {
-    if (url === EVAL_PUT_URL) return responders.evalPut
+    if (url === CHECK_PUT_URL) return responders.checkPut
     if (url === GATE_URL) return responders.gatePut
     return ok({})
   })
@@ -111,7 +111,7 @@ function installRouter() {
   })
   apiDELETE.mockImplementation(async (url: string) => {
     if (url === GATE_URL) return responders.gateDelete
-    if (url === EVAL_PUT_URL) return responders.evalDelete
+    if (url === CHECK_PUT_URL) return responders.checkDelete
     return ok({})
   })
 }
@@ -126,7 +126,7 @@ const viewStubs = {
 type ViewWrapper = ReturnType<typeof mountView>
 
 function mountView() {
-  return mount(EvalEditorView, { global: { stubs: viewStubs } })
+  return mount(CheckEditorView, { global: { stubs: viewStubs } })
 }
 
 async function flush() {
@@ -139,9 +139,9 @@ async function selectPipeline(wrapper: ViewWrapper) {
   await (wrapper.vm as unknown as { onPipelineChange: () => Promise<void> }).onPipelineChange()
 }
 
-async function openEditor(wrapper: ViewWrapper, evalId: string) {
-  const idx = evalsList.findIndex((e) => e.id === evalId)
-  const buttons = wrapper.findAll('[data-testid="eval-editor-edit"]')
+async function openEditor(wrapper: ViewWrapper, checkId: string) {
+  const idx = checksList.findIndex((e) => e.id === checkId)
+  const buttons = wrapper.findAll('[data-testid="check-editor-edit"]')
   await buttons[idx].trigger('click')
   await flush()
 }
@@ -153,23 +153,23 @@ function blockChecked(wrapper: ViewWrapper) {
   return (wrapper.find('[data-testid="policy-gate-action-block"]').element as HTMLInputElement).checked
 }
 
-describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
+describe('CheckEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
     const plan = usePlanStore()
     plan.features = { eval_system: true }
     plan.loaded = true
-    evalsList = []
+    checksList = []
     gateGetThrows = false
     for (const key of Object.keys(gateResponses)) delete gateResponses[key]
-    responders.evalPost = ok({ id: 'new-eval' })
-    responders.evalPut = ok({})
+    responders.checkPost = ok({ id: 'new-check' })
+    responders.checkPut = ok({})
     responders.gatePost = ok({ id: 'gate-1', action: 'warn', version: 1 })
     responders.gatePut = ok({ id: 'gate-1', action: 'block', version: 2 })
     responders.gateToggle = ok({ enabled: false, enabled_at: null, disabled_at: '2026-02-02T00:00:00Z' })
     responders.gateDelete = ok(null)
-    responders.evalDelete = ok(null)
+    responders.checkDelete = ok(null)
     installRouter()
   })
 
@@ -184,17 +184,17 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
     expect(wrapper.text()).toContain('Log and continue')
   })
 
-  // Criteria 2 + 13 — opening an eval loads its gate (action + identity).
+  // Criteria 2 + 13 — opening an check loads its gate (action + identity).
   it('populates the existing gate on open (criteria 2, 13)', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'gate-1', action: 'block', version: 3 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'gate-1', action: 'block', version: 3 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
-    expect(apiGET).toHaveBeenCalledWith(GATE_URL, { params: { path: { eval_id: 'eval-1' } } })
+    expect(apiGET).toHaveBeenCalledWith(GATE_URL, { params: { path: { check_id: 'check-1' } } })
     expect(blockChecked(wrapper)).toBe(true)
     expect(warnChecked(wrapper)).toBe(false)
     // exists=true → the delete affordance is present
@@ -202,38 +202,38 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
   })
 
   // Criteria 13 + 24 — no gate on the server → defaults, no stale identity.
-  it('falls back to defaults when the eval has no gate (criteria 13, 24)', async () => {
-    evalsList = [evalItem({ id: 'eval-2', name: 'Gateless' })]
+  it('falls back to defaults when the check has no gate (criteria 13, 24)', async () => {
+    checksList = [checkItem({ id: 'check-2', name: 'Gateless' })]
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-2')
+    await openEditor(wrapper, 'check-2')
 
-    expect(apiGET).toHaveBeenCalledWith(GATE_URL, { params: { path: { eval_id: 'eval-2' } } })
+    expect(apiGET).toHaveBeenCalledWith(GATE_URL, { params: { path: { check_id: 'check-2' } } })
     expect(warnChecked(wrapper)).toBe(true)
     expect(blockChecked(wrapper)).toBe(false)
     expect(wrapper.find('[data-testid="policy-gate-delete"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="policy-gate-error"]').exists()).toBe(false)
   })
 
-  // Criterion 15 — policy gates are reachable only inside the eval editor.
+  // Criterion 15 — policy gates are reachable only inside the check editor.
   it('exposes no nav entry or route for policy gates (criterion 15)', () => {
     const nav = JSON.stringify(getNavGroups())
     // Positive control: the assertion is meaningful only if the nav is real.
-    expect(nav).toContain('/evals')
+    expect(nav).toContain('/checks')
     expect(nav.toLowerCase()).not.toMatch(/policy[-_ ]?gate/)
   })
 
-  // Criterion 16 — per-eval badges; none for evals without a gate.
-  it('shows gate badges for gated evals only (criterion 16)', async () => {
-    evalsList = [
-      evalItem({ id: 'eval-1', name: 'Blocked Eval' }),
-      evalItem({ id: 'eval-2', name: 'Warned Eval' }),
-      evalItem({ id: 'eval-3', name: 'Gateless Eval' }),
+  // Criterion 16 — per-check badges; none for checks without a gate.
+  it('shows gate badges for gated checks only (criterion 16)', async () => {
+    checksList = [
+      checkItem({ id: 'check-1', name: 'Blocked Check' }),
+      checkItem({ id: 'check-2', name: 'Warned Check' }),
+      checkItem({ id: 'check-3', name: 'Gateless Check' }),
     ]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'block', version: 1 })
-    gateResponses['eval-2'] = ok({ id: 'g2', action: 'warn', version: 1 })
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'block', version: 1 })
+    gateResponses['check-2'] = ok({ id: 'g2', action: 'warn', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
@@ -248,7 +248,7 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
 
   // The badge lookup's failure path must log, not swallow (empty-catch lint).
   it('logs a console.warn when a gate badge lookup throws instead of swallowing it', async () => {
-    evalsList = [evalItem({ id: 'eval-2', name: 'Gateless' })]
+    checksList = [checkItem({ id: 'check-2', name: 'Gateless' })]
     gateGetThrows = true
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     let warnedMessages: string[] = []
@@ -263,14 +263,14 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
       warn.mockRestore()
     }
     expect(warnedMessages).toContainEqual(
-      expect.stringContaining('[eval-policy-gate] could not load a gate badge'),
+      expect.stringContaining('[check-policy-gate] could not load a gate badge'),
     )
   })
 
   // Criterion 17 — the view's gate write is bound to the backend mutable-fields
   // contract, proven against the actual route source (not a mock of it).
   it('binds the gate update body to the backend mutable_fields contract (criterion 17)', async () => {
-    const source = readFileSync(BACKEND_EVALS_ROUTE, 'utf-8')
+    const source = readFileSync(BACKEND_CHECKS_ROUTE, 'utf-8')
 
     const mfMatch = source.match(/mutable_fields\s*=\s*\{([^}]*)\}/)
     expect(mfMatch).not.toBeNull()
@@ -299,16 +299,16 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
     // omits must be PRESERVED by the route, never reset. The binding to
     // the backend source is proven both ways: no unmutable key goes out,
     // and the omitted key comes back unchanged.
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'warn', version: 2 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'warn', version: 2 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
     await wrapper.find('[data-testid="policy-gate-action-block"]').setValue(true)
     await nextTick()
-    await wrapper.find('[data-testid="eval-editor-save"]').trigger('click')
+    await wrapper.find('[data-testid="check-editor-save"]').trigger('click')
     await flush()
 
     const gatePuts = apiPUT.mock.calls.filter((c) => c[0] === GATE_URL)
@@ -328,13 +328,13 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
 
   // Criterion 21 — delete confirmation, block-gate warning wording, cancel.
   it('confirms gate deletion with the block warning and cancels cleanly (criterion 21)', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'block', version: 1 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'block', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
     const del = wrapper.find('[data-testid="policy-gate-delete"]')
     expect(del.attributes('aria-label')).toBe('Delete policy gate')
@@ -356,19 +356,19 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
     await nextTick()
     await wrapper.find('[data-testid="policy-gate-confirm-delete"]').trigger('click')
     await flush()
-    expect(apiDELETE).toHaveBeenCalledWith(GATE_URL, { params: { path: { eval_id: 'eval-1' } } })
+    expect(apiDELETE).toHaveBeenCalledWith(GATE_URL, { params: { path: { check_id: 'check-1' } } })
     expect(wrapper.find('[data-testid="policy-gate-delete"]').exists()).toBe(false)
     expect(warnChecked(wrapper)).toBe(true)
   })
 
   it('shows no block warning in the delete confirmation for warn gates (criterion 21)', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
     await wrapper.find('[data-testid="policy-gate-delete"]').trigger('click')
     await nextTick()
@@ -380,7 +380,7 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
   // preceded by an append_audit_event call in the route module. Runtime half:
   // the view actually issues the three mutation verbs those events record.
   it('records audit events for gate create/update/delete (criterion 22, source half)', () => {
-    const source = readFileSync(BACKEND_EVALS_ROUTE, 'utf-8')
+    const source = readFileSync(BACKEND_CHECKS_ROUTE, 'utf-8')
     expect(source).toContain('append_audit_event')
     for (const event of ['policy_gate.created', 'policy_gate.updated', 'policy_gate.deleted']) {
       const idx = source.indexOf(`event_type="${event}"`)
@@ -390,76 +390,76 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
   })
 
   it('issues the gate create, update and delete mutations (criterion 22, runtime half)', async () => {
-    // Create: saving a fresh eval with the default gate creates it (POST).
-    responders.evalPost = ok({ id: 'new-eval' })
+    // Create: saving a fresh check with the default gate creates it (POST).
+    responders.checkPost = ok({ id: 'new-check' })
     responders.gatePost = ok({ id: 'g-new', action: 'warn', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await wrapper.find('[data-testid="eval-editor-name"]').setValue('Fresh Eval')
+    await wrapper.find('[data-testid="check-editor-name"]').setValue('Fresh Check')
     await nextTick()
-    await wrapper.find('[data-testid="eval-editor-save"]').trigger('click')
+    await wrapper.find('[data-testid="check-editor-save"]').trigger('click')
     await flush()
     expect(apiPOST).toHaveBeenCalledWith(GATE_URL, {
-      params: { path: { eval_id: 'new-eval' } },
+      params: { path: { check_id: 'new-check' } },
       body: { action: 'warn' },
     })
 
-    // Update: editing the eval and changing the action issues PUT. The evals
+    // Update: editing the check and changing the action issues PUT. The checks
     // list was loaded empty (create flow), so reload it after seeding.
-    evalsList = [evalItem({ id: 'new-eval', name: 'Fresh Eval' })]
-    gateResponses['new-eval'] = ok({ id: 'g-new', action: 'warn', version: 1 })
-    await (wrapper.vm as unknown as { loadEvals: () => Promise<void> }).loadEvals()
+    checksList = [checkItem({ id: 'new-check', name: 'Fresh Check' })]
+    gateResponses['new-check'] = ok({ id: 'g-new', action: 'warn', version: 1 })
+    await (wrapper.vm as unknown as { loadChecks: () => Promise<void> }).loadChecks()
     await flush()
-    await openEditor(wrapper, 'new-eval')
+    await openEditor(wrapper, 'new-check')
     await wrapper.find('[data-testid="policy-gate-action-block"]').setValue(true)
     await nextTick()
-    await wrapper.find('[data-testid="eval-editor-save"]').trigger('click')
+    await wrapper.find('[data-testid="check-editor-save"]').trigger('click')
     await flush()
     expect(apiPUT).toHaveBeenCalledWith(GATE_URL, {
-      params: { path: { eval_id: 'new-eval' } },
+      params: { path: { check_id: 'new-check' } },
       body: { action: 'block' },
     })
 
     // Delete: the confirm flow issues DELETE. The successful save reset the
     // form and closed the editor, so re-open it first (the fetched gate marks
     // the section as existing → delete affordance present).
-    await openEditor(wrapper, 'new-eval')
+    await openEditor(wrapper, 'new-check')
     await wrapper.find('[data-testid="policy-gate-delete"]').trigger('click')
     await nextTick()
     await wrapper.find('[data-testid="policy-gate-confirm-delete"]').trigger('click')
     await flush()
-    expect(apiDELETE).toHaveBeenCalledWith(GATE_URL, { params: { path: { eval_id: 'new-eval' } } })
+    expect(apiDELETE).toHaveBeenCalledWith(GATE_URL, { params: { path: { check_id: 'new-check' } } })
   })
 
   // Criterion 23 — two-phase save reporting on the update path.
-  it('keeps the form and offers retry when the gate write fails after an eval update (criterion 23)', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'warn', version: 2 })
+  it('keeps the form and offers retry when the gate write fails after an check update (criterion 23)', async () => {
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'warn', version: 2 })
     responders.gatePut = fail(500, 'gate write failed')
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
     await wrapper.find('[data-testid="policy-gate-action-block"]').setValue(true)
     await nextTick()
-    await wrapper.find('[data-testid="eval-editor-save"]').trigger('click')
+    await wrapper.find('[data-testid="check-editor-save"]').trigger('click')
     await flush()
 
     // Gate half: explicit error state with retry; the form did NOT reset.
     const errBox = wrapper.find('[data-testid="policy-gate-error"]')
     expect(errBox.exists()).toBe(true)
-    expect(errBox.text()).toContain('Gate save failed. The eval was saved successfully.')
+    expect(errBox.text()).toContain('Gate save failed. The check was saved successfully.')
     expect(errBox.find('[data-testid="policy-gate-retry"]').exists()).toBe(true)
-    expect((wrapper.find('[data-testid="eval-editor-name"]').element as HTMLInputElement).value)
-      .toBe('Existing Eval')
-    expect(wrapper.find('[data-testid="eval-editor-cancel"]').exists()).toBe(true)
-    expect(wrapper.text()).not.toContain('Eval created.')
+    expect((wrapper.find('[data-testid="check-editor-name"]').element as HTMLInputElement).value)
+      .toBe('Existing Check')
+    expect(wrapper.find('[data-testid="check-editor-cancel"]').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('Check created.')
 
-    // Eval half: its own success indicator, separate from the gate error.
-    expect(wrapper.text()).toContain('Eval updated.')
+    // Check half: its own success indicator, separate from the gate error.
+    expect(wrapper.text()).toContain('Check updated.')
 
     // Retry 1 fails again — error state persists, retry still available.
     const gatePuts = apiPUT.mock.calls.filter((c) => c[0] === GATE_URL)
@@ -480,25 +480,25 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
     // the gate. (The successful retry itself was one gate PUT — the claim is
     // that the next save adds no MORE gate writes.)
     const gatePutsBeforeFinalSave = apiPUT.mock.calls.filter((c) => c[0] === GATE_URL).length
-    await wrapper.find('[data-testid="eval-editor-save"]').trigger('click')
+    await wrapper.find('[data-testid="check-editor-save"]').trigger('click')
     await flush()
     expect(apiPUT.mock.calls.filter((c) => c[0] === GATE_URL)).toHaveLength(gatePutsBeforeFinalSave)
-    expect(apiPUT.mock.calls.filter((c) => c[0] === EVAL_PUT_URL)).toHaveLength(2)
+    expect(apiPUT.mock.calls.filter((c) => c[0] === CHECK_PUT_URL)).toHaveLength(2)
   })
 
   // The retry's thrown-exception path must log, not swallow (empty-catch lint).
   it('logs a console.warn when the gate retry throws instead of swallowing it', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'warn', version: 2 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'warn', version: 2 })
     responders.gatePut = fail(500, 'gate write failed')
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
     await wrapper.find('[data-testid="policy-gate-action-block"]').setValue(true)
     await nextTick()
-    await wrapper.find('[data-testid="eval-editor-save"]').trigger('click')
+    await wrapper.find('[data-testid="check-editor-save"]').trigger('click')
     await flush()
     expect(wrapper.find('[data-testid="policy-gate-retry"]').exists()).toBe(true)
 
@@ -515,39 +515,39 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
       warn.mockRestore()
     }
     expect(warnedMessages).toContainEqual(
-      expect.stringContaining('[eval-policy-gate] policy-gate retry failed'),
+      expect.stringContaining('[check-policy-gate] policy-gate retry failed'),
     )
     // The error state stays available (§3.3).
     expect(wrapper.find('[data-testid="policy-gate-error"]').exists()).toBe(true)
   })
 
   // Criterion 23 — two-phase save reporting on the create path: the retry uses
-  // the update endpoint with the eval id created in phase 1.
-  it('retries a failed gate create via the update endpoint with the created eval id (criterion 23)', async () => {
-    responders.evalPost = ok({ id: 'new-eval' })
+  // the update endpoint with the check id created in phase 1.
+  it('retries a failed gate create via the update endpoint with the created check id (criterion 23)', async () => {
+    responders.checkPost = ok({ id: 'new-check' })
     responders.gatePost = fail(500, 'gate write failed')
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await wrapper.find('[data-testid="eval-editor-name"]').setValue('Fresh Eval')
+    await wrapper.find('[data-testid="check-editor-name"]').setValue('Fresh Check')
     await nextTick()
-    await wrapper.find('[data-testid="eval-editor-save"]').trigger('click')
+    await wrapper.find('[data-testid="check-editor-save"]').trigger('click')
     await flush()
 
     const errBox = wrapper.find('[data-testid="policy-gate-error"]')
     expect(errBox.exists()).toBe(true)
-    expect(errBox.text()).toContain('Gate save failed. The eval was saved successfully.')
-    // The eval half succeeded and the form did not reset.
-    expect(wrapper.text()).toContain('Eval created.')
-    expect((wrapper.find('[data-testid="eval-editor-name"]').element as HTMLInputElement).value)
-      .toBe('Fresh Eval')
+    expect(errBox.text()).toContain('Gate save failed. The check was saved successfully.')
+    // The check half succeeded and the form did not reset.
+    expect(wrapper.text()).toContain('Check created.')
+    expect((wrapper.find('[data-testid="check-editor-name"]').element as HTMLInputElement).value)
+      .toBe('Fresh Check')
 
     responders.gatePut = ok({ id: 'g-new', action: 'warn', version: 1 })
     await wrapper.find('[data-testid="policy-gate-retry"]').trigger('click')
     await flush()
     expect(apiPUT).toHaveBeenCalledWith(GATE_URL, {
-      params: { path: { eval_id: 'new-eval' } },
+      params: { path: { check_id: 'new-check' } },
       body: { action: 'warn' },
     })
     expect(wrapper.find('[data-testid="policy-gate-error"]').exists()).toBe(false)
@@ -555,38 +555,38 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
 
   // Criterion 24 — every lifecycle transition resets the gate state.
   it('returns the gate section to create-mode defaults on cancel (criterion 24)', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'block', version: 1 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'block', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
     expect(blockChecked(wrapper)).toBe(true)
 
-    await wrapper.find('[data-testid="eval-editor-cancel"]').trigger('click')
+    await wrapper.find('[data-testid="check-editor-cancel"]').trigger('click')
     await nextTick()
     expect(warnChecked(wrapper)).toBe(true)
     expect(blockChecked(wrapper)).toBe(false)
     expect(wrapper.find('[data-testid="policy-gate-delete"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="eval-editor-cancel"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="check-editor-cancel"]').exists()).toBe(false)
   })
 
-  it('re-populates gate state per eval without stale identity (criterion 24)', async () => {
-    evalsList = [
-      evalItem({ id: 'eval-1', name: 'Blocked Eval' }),
-      evalItem({ id: 'eval-2', name: 'Gateless Eval' }),
+  it('re-populates gate state per check without stale identity (criterion 24)', async () => {
+    checksList = [
+      checkItem({ id: 'check-1', name: 'Blocked Check' }),
+      checkItem({ id: 'check-2', name: 'Gateless Check' }),
     ]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'block', version: 1 })
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'block', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
 
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
     expect(blockChecked(wrapper)).toBe(true)
 
-    await openEditor(wrapper, 'eval-2')
+    await openEditor(wrapper, 'check-2')
     expect(warnChecked(wrapper)).toBe(true)
     expect(blockChecked(wrapper)).toBe(false)
     expect(wrapper.find('[data-testid="policy-gate-delete"]').exists()).toBe(false)
@@ -618,7 +618,7 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
     // the text matches the locale value exactly (which it can only do if
     // $t() resolved the key).
     const source = readFileSync(
-      join(__dirname, '..', 'views', 'EvalEditorView.vue'),
+      join(__dirname, '..', 'views', 'CheckEditorView.vue'),
       'utf-8',
     )
     // The source must contain $t() calls for the radio labels, not literal
@@ -631,13 +631,13 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
 
   // Finding 2: Focus returns to the delete button on cancel.
   it('returns focus to the delete button when cancel is clicked (finding 2)', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'block', version: 1 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'block', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
     // Open the delete confirmation dialog.
     const delBtn = wrapper.find('[data-testid="policy-gate-delete"]')
@@ -665,13 +665,13 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
   // strip — a native <dialog> that must NOT claim aria-modal, because the form
   // behind it stays interactive and is not inert.
   it('uses a native non-modal <dialog> without aria-modal for the inline confirmation (finding 3)', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'block', version: 1 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'block', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
     await wrapper.find('[data-testid="policy-gate-delete"]').trigger('click')
     await nextTick()
@@ -687,13 +687,13 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
   })
 
   it('dismisses the confirmation dialog on Escape key (finding 3)', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'block', version: 1 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'block', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
     await wrapper.find('[data-testid="policy-gate-delete"]').trigger('click')
     await nextTick()
@@ -709,13 +709,13 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
   })
 
   it('leaves Tab in the natural document order for the non-modal confirmation strip (finding 3)', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'block', version: 1 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'block', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
     await wrapper.find('[data-testid="policy-gate-delete"]').trigger('click')
     await nextTick()
@@ -738,22 +738,22 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
     expect(wrapper.find('[data-testid="policy-gate-confirm-dialog"]').exists()).toBe(false)
   })
 
-  // Finding 4: Dirty-gate guard prompts on cancel and eval-switch.
+  // Finding 4: Dirty-gate guard prompts on cancel and check-switch.
   it('prompts on cancel when the gate action is dirty (finding 4)', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
     // Change the gate action to dirty it.
     await wrapper.find('[data-testid="policy-gate-action-block"]').setValue(true)
     await nextTick()
 
     // Click cancel — the in-app dialog should appear.
-    await wrapper.find('[data-testid="eval-editor-cancel"]').trigger('click')
+    await wrapper.find('[data-testid="check-editor-cancel"]').trigger('click')
     await nextTick()
 
     const dialog = wrapper.find('[data-testid="dirty-confirm-dialog"]')
@@ -767,25 +767,25 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
     await wrapper.find('[data-testid="dirty-confirm-stay"]').trigger('click')
     await nextTick()
     expect(wrapper.find('[data-testid="dirty-confirm-dialog"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="eval-editor-cancel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="check-editor-cancel"]').exists()).toBe(true)
     expect(blockChecked(wrapper)).toBe(true)
   })
 
   it('proceeds with cancel when the user clicks Discard (finding 4)', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
     // Change the gate action to dirty it.
     await wrapper.find('[data-testid="policy-gate-action-block"]').setValue(true)
     await nextTick()
 
     // Click cancel — dialog appears.
-    await wrapper.find('[data-testid="eval-editor-cancel"]').trigger('click')
+    await wrapper.find('[data-testid="check-editor-cancel"]').trigger('click')
     await nextTick()
     expect(wrapper.find('[data-testid="dirty-confirm-dialog"]').exists()).toBe(true)
 
@@ -794,80 +794,80 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
     await flush()
     expect(wrapper.find('[data-testid="dirty-confirm-dialog"]').exists()).toBe(false)
     // Form was reset — cancel button is gone.
-    expect(wrapper.find('[data-testid="eval-editor-cancel"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="check-editor-cancel"]').exists()).toBe(false)
   })
 
   it('allows cancel when the gate is not dirty (finding 4)', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
     // Gate was not changed — not dirty.
-    await wrapper.find('[data-testid="eval-editor-cancel"]').trigger('click')
+    await wrapper.find('[data-testid="check-editor-cancel"]').trigger('click')
     await flush()
 
     // No dialog should appear — the form resets immediately.
     expect(wrapper.find('[data-testid="dirty-confirm-dialog"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="eval-editor-cancel"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="check-editor-cancel"]').exists()).toBe(false)
   })
 
-  it('prompts on eval-switch when the gate action is dirty (finding 4)', async () => {
-    evalsList = [
-      evalItem({ id: 'eval-1', name: 'Eval 1' }),
-      evalItem({ id: 'eval-2', name: 'Eval 2' }),
+  it('prompts on check-switch when the gate action is dirty (finding 4)', async () => {
+    checksList = [
+      checkItem({ id: 'check-1', name: 'Check 1' }),
+      checkItem({ id: 'check-2', name: 'Check 2' }),
     ]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
-    gateResponses['eval-2'] = ok({ id: 'g2', action: 'warn', version: 1 })
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
+    gateResponses['check-2'] = ok({ id: 'g2', action: 'warn', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
     // Change the gate action to dirty it.
     await wrapper.find('[data-testid="policy-gate-action-block"]').setValue(true)
     await nextTick()
 
-    // Try to switch evals — dialog should appear.
-    await openEditor(wrapper, 'eval-2')
+    // Try to switch checks — dialog should appear.
+    await openEditor(wrapper, 'check-2')
 
     const dialog = wrapper.find('[data-testid="dirty-confirm-dialog"]')
     expect(dialog.exists()).toBe(true)
     expect(dialog.text()).toContain('unsaved policy gate changes')
 
-    // "Keep editing" stays on eval-1.
+    // "Keep editing" stays on check-1.
     await wrapper.find('[data-testid="dirty-confirm-stay"]').trigger('click')
     await nextTick()
     expect(wrapper.find('[data-testid="dirty-confirm-dialog"]').exists()).toBe(false)
-    // Should still be on eval-1 (switch was rejected).
+    // Should still be on check-1 (switch was rejected).
     expect(blockChecked(wrapper)).toBe(true)
   })
 
-  it('proceeds with eval-switch when the user clicks Discard (finding 4)', async () => {
-    evalsList = [
-      evalItem({ id: 'eval-1', name: 'Eval 1' }),
-      evalItem({ id: 'eval-2', name: 'Eval 2' }),
+  it('proceeds with check-switch when the user clicks Discard (finding 4)', async () => {
+    checksList = [
+      checkItem({ id: 'check-1', name: 'Check 1' }),
+      checkItem({ id: 'check-2', name: 'Check 2' }),
     ]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
-    gateResponses['eval-2'] = ok({ id: 'g2', action: 'warn', version: 1 })
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
+    gateResponses['check-2'] = ok({ id: 'g2', action: 'warn', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
     // Change the gate action to dirty it.
     await wrapper.find('[data-testid="policy-gate-action-block"]').setValue(true)
     await nextTick()
 
-    // Try to switch evals — dialog appears.
+    // Try to switch checks — dialog appears.
     // Note: openEditor triggers startEdit which shows the dialog, but the switch
     // happens after the dialog resolves. We need to resolve it asynchronously.
-    const switchPromise = openEditor(wrapper, 'eval-2')
+    const switchPromise = openEditor(wrapper, 'check-2')
     await nextTick()
 
     expect(wrapper.find('[data-testid="dirty-confirm-dialog"]').exists()).toBe(true)
@@ -877,23 +877,23 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
     await switchPromise
 
     expect(wrapper.find('[data-testid="dirty-confirm-dialog"]').exists()).toBe(false)
-    // Now on eval-2 — warn is checked (eval-2 has warn gate).
+    // Now on check-2 — warn is checked (check-2 has warn gate).
     expect(warnChecked(wrapper)).toBe(true)
   })
 
   it('dismisses the dirty-confirm dialog on Escape key (finding 4)', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
     await wrapper.find('[data-testid="policy-gate-action-block"]').setValue(true)
     await nextTick()
 
-    await wrapper.find('[data-testid="eval-editor-cancel"]').trigger('click')
+    await wrapper.find('[data-testid="check-editor-cancel"]').trigger('click')
     await nextTick()
     expect(wrapper.find('[data-testid="dirty-confirm-dialog"]').exists()).toBe(true)
 
@@ -903,23 +903,23 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
     await nextTick()
     expect(wrapper.find('[data-testid="dirty-confirm-dialog"]').exists()).toBe(false)
     // Form was NOT reset — the user chose to stay.
-    expect(wrapper.find('[data-testid="eval-editor-cancel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="check-editor-cancel"]').exists()).toBe(true)
     expect(blockChecked(wrapper)).toBe(true)
   })
 
   it('leaves Tab in the natural document order for the non-modal dirty-confirm strip (finding 4)', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
     await wrapper.find('[data-testid="policy-gate-action-block"]').setValue(true)
     await nextTick()
 
-    await wrapper.find('[data-testid="eval-editor-cancel"]').trigger('click')
+    await wrapper.find('[data-testid="check-editor-cancel"]').trigger('click')
     await nextTick()
 
     const dialog = wrapper.find('[data-testid="dirty-confirm-dialog"]')
@@ -935,20 +935,20 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
   })
 
   // Finding 5: Badge refresh after a successful retry.
-  it('refreshes the eval-list badge after a successful retry (finding 5)', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'warn', version: 2 })
+  it('refreshes the check-list badge after a successful retry (finding 5)', async () => {
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'warn', version: 2 })
     responders.gatePut = fail(500, 'gate write failed')
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
-    // Change the gate and save — gate fails, eval succeeds.
+    // Change the gate and save — gate fails, check succeeds.
     await wrapper.find('[data-testid="policy-gate-action-block"]').setValue(true)
     await nextTick()
-    await wrapper.find('[data-testid="eval-editor-save"]').trigger('click')
+    await wrapper.find('[data-testid="check-editor-save"]').trigger('click')
     await flush()
     expect(wrapper.find('[data-testid="policy-gate-error"]').exists()).toBe(true)
 
@@ -962,8 +962,8 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
     await wrapper.find('[data-testid="policy-gate-retry"]').trigger('click')
     await flush()
 
-    // The badge refresh calls GET for each eval — verify the gate GET was
-    // called again (the badge load fetches gate data for the eval list).
+    // The badge refresh calls GET for each check — verify the gate GET was
+    // called again (the badge load fetches gate data for the check list).
     const gateGets = apiGET.mock.calls.filter((c) => c[0] === GATE_URL)
     expect(gateGets.length).toBeGreaterThanOrEqual(1)
     // Error state should be cleared.
@@ -984,13 +984,13 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
   // Coverage — the inline confirmation strips are NOT modal, so Tab must be
   // left to the document's natural order (no wrap, no preventDefault).
   it('does not intercept forward Tab in the non-modal delete-confirm strip (finding 3)', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'block', version: 1 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'block', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
     await wrapper.find('[data-testid="policy-gate-delete"]').trigger('click')
     await nextTick()
@@ -1010,13 +1010,13 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
   })
 
   it('does not intercept backward Tab in the non-modal delete-confirm strip (finding 3)', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'block', version: 1 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'block', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
     await wrapper.find('[data-testid="policy-gate-delete"]').trigger('click')
     await nextTick()
@@ -1036,13 +1036,13 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
   })
 
   it('keeps focus put when Tab is pressed from neither end', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'block', version: 1 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'block', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
     await wrapper.find('[data-testid="policy-gate-delete"]').trigger('click')
     await nextTick()
@@ -1050,7 +1050,7 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
     const buttons = dialog.findAll('button')
     const firstFocus = vi.spyOn(buttons[0].element as HTMLElement, 'focus')
     const lastFocus = vi.spyOn(buttons[buttons.length - 1].element as HTMLElement, 'focus')
-    const outside = wrapper.find('[data-testid="eval-editor-save"]').element as HTMLElement
+    const outside = wrapper.find('[data-testid="check-editor-save"]').element as HTMLElement
 
     withActiveElement(outside, () => {
       dialog.element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
@@ -1063,17 +1063,17 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
   // Coverage — the dirty-confirm strip is inline and non-modal: Tab is not
   // trapped in either direction.
   it('leaves Tab in the natural order for the non-modal dirty-confirm strip', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
     await wrapper.find('[data-testid="policy-gate-action-block"]').setValue(true)
     await nextTick()
-    await wrapper.find('[data-testid="eval-editor-cancel"]').trigger('click')
+    await wrapper.find('[data-testid="check-editor-cancel"]').trigger('click')
     await nextTick()
     const dialog = wrapper.find('[data-testid="dirty-confirm-dialog"]')
     const buttons = dialog.findAll('button')
@@ -1099,29 +1099,29 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
 
   // Coverage — gate GET without id/version falls back to null / 1.
   it('falls back to null id and version 1 when the gate payload omits them', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ action: 'block' })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ action: 'block' })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
     expect(blockChecked(wrapper)).toBe(true)
     // action present → exists, even with no id
     expect(wrapper.find('[data-testid="policy-gate-delete"]').exists()).toBe(true)
   })
 
-  // Coverage — eval-create response without an id skips the gate phase.
-  it('skips the gate phase when the created eval has no id', async () => {
-    responders.evalPost = ok({})
+  // Coverage — check-create response without an id skips the gate phase.
+  it('skips the gate phase when the created check has no id', async () => {
+    responders.checkPost = ok({})
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await wrapper.find('[data-testid="eval-editor-name"]').setValue('No Id')
+    await wrapper.find('[data-testid="check-editor-name"]').setValue('No Id')
     await nextTick()
-    await wrapper.find('[data-testid="eval-editor-save"]').trigger('click')
+    await wrapper.find('[data-testid="check-editor-save"]').trigger('click')
     await flush()
 
     expect(apiPOST.mock.calls.filter((c) => c[0] === GATE_URL)).toHaveLength(0)
@@ -1129,17 +1129,17 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
 
   // Coverage — gate update response without id/version keeps prior identity.
   it('keeps the gate identity when the update payload omits id/version', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'warn', version: 2 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'warn', version: 2 })
     responders.gatePut = ok({})
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
     await wrapper.find('[data-testid="policy-gate-action-block"]').setValue(true)
     await nextTick()
-    await wrapper.find('[data-testid="eval-editor-save"]').trigger('click')
+    await wrapper.find('[data-testid="check-editor-save"]').trigger('click')
     await flush()
 
     expect(wrapper.find('[data-testid="policy-gate-error"]').exists()).toBe(false)
@@ -1148,15 +1148,15 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
 
   // Coverage — gate create response without id/version falls back.
   it('falls back when the gate create payload omits id/version', async () => {
-    responders.evalPost = ok({ id: 'new-eval' })
+    responders.checkPost = ok({ id: 'new-check' })
     responders.gatePost = ok({})
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await wrapper.find('[data-testid="eval-editor-name"]').setValue('Fresh')
+    await wrapper.find('[data-testid="check-editor-name"]').setValue('Fresh')
     await nextTick()
-    await wrapper.find('[data-testid="eval-editor-save"]').trigger('click')
+    await wrapper.find('[data-testid="check-editor-save"]').trigger('click')
     await flush()
 
     expect(wrapper.find('[data-testid="policy-gate-error"]').exists()).toBe(false)
@@ -1164,17 +1164,17 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
 
   // Coverage — retry success with a bare payload exercises the nullish fallbacks.
   it('retries successfully with a bare gate payload', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'warn', version: 2 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'warn', version: 2 })
     responders.gatePut = fail(500, 'gate write failed')
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
     await wrapper.find('[data-testid="policy-gate-action-block"]').setValue(true)
     await nextTick()
-    await wrapper.find('[data-testid="eval-editor-save"]').trigger('click')
+    await wrapper.find('[data-testid="check-editor-save"]').trigger('click')
     await flush()
     expect(wrapper.find('[data-testid="policy-gate-error"]').exists()).toBe(true)
 
@@ -1186,13 +1186,13 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
 
   // Coverage — non-Tab, non-Escape keys fall through the dialog key handlers.
   it('ignores other keys in both dialog key handlers', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
     await wrapper.find('[data-testid="policy-gate-delete"]').trigger('click')
     await nextTick()
@@ -1204,7 +1204,7 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
     await nextTick()
     await wrapper.find('[data-testid="policy-gate-action-block"]').setValue(true)
     await nextTick()
-    await wrapper.find('[data-testid="eval-editor-cancel"]').trigger('click')
+    await wrapper.find('[data-testid="check-editor-cancel"]').trigger('click')
     await nextTick()
     const dirtyDialog = wrapper.find('[data-testid="dirty-confirm-dialog"]')
     dirtyDialog.element.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }))
@@ -1213,13 +1213,13 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
 
   // Coverage — the focus trap returns early when a dialog has no focusable children.
   it('returns early from the trap when the dialog has no focusable children', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
     await wrapper.find('[data-testid="policy-gate-delete"]').trigger('click')
     await nextTick()
@@ -1231,7 +1231,7 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
     await nextTick()
     await wrapper.find('[data-testid="policy-gate-action-block"]').setValue(true)
     await nextTick()
-    await wrapper.find('[data-testid="eval-editor-cancel"]').trigger('click')
+    await wrapper.find('[data-testid="check-editor-cancel"]').trigger('click')
     await nextTick()
     const dirtyDialog = wrapper.find('[data-testid="dirty-confirm-dialog"]')
     dirtyDialog.element.innerHTML = ''
@@ -1242,13 +1242,13 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
 
   // Coverage — shift+Tab from a non-first control does not wrap.
   it('does not wrap shift+Tab when focus is not on the first control', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
     await wrapper.find('[data-testid="policy-gate-delete"]').trigger('click')
     await nextTick()
@@ -1267,17 +1267,17 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
 
   // Coverage — the dirty dialog does not wrap forward from a non-last control.
   it('does not wrap forward Tab in the dirty dialog when focus is not on the last control', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
     await wrapper.find('[data-testid="policy-gate-action-block"]').setValue(true)
     await nextTick()
-    await wrapper.find('[data-testid="eval-editor-cancel"]').trigger('click')
+    await wrapper.find('[data-testid="check-editor-cancel"]').trigger('click')
     await nextTick()
     const dialog = wrapper.find('[data-testid="dirty-confirm-dialog"]')
     const buttons = dialog.findAll('button')
@@ -1294,17 +1294,17 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
 
   // Coverage — dialog key handlers are no-ops when their element ref is unset.
   it('does not wrap shift+Tab in the dirty dialog when focus is not on the first control', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
     await wrapper.find('[data-testid="policy-gate-action-block"]').setValue(true)
     await nextTick()
-    await wrapper.find('[data-testid="eval-editor-cancel"]').trigger('click')
+    await wrapper.find('[data-testid="check-editor-cancel"]').trigger('click')
     await nextTick()
     const dialog = wrapper.find('[data-testid="dirty-confirm-dialog"]')
     const buttons = dialog.findAll('button')
@@ -1338,8 +1338,8 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
     expect(() => vm.resolveDirtyConfirm(false)).not.toThrow()
   })
 
-  // Coverage — delete/retry guard clauses when there is no editing eval.
-  it('deletePolicyGate is a no-op when no eval is being edited', async () => {
+  // Coverage — delete/retry guard clauses when there is no editing check.
+  it('deletePolicyGate is a no-op when no check is being edited', async () => {
     const wrapper = mountView()
     await flush()
     const vm = wrapper.vm as unknown as { deletePolicyGate: () => Promise<void> }
@@ -1347,7 +1347,7 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
     expect(apiDELETE).not.toHaveBeenCalled()
   })
 
-  it('retryPolicyGate is a no-op when there is no eval id to retry', async () => {
+  it('retryPolicyGate is a no-op when there is no check id to retry', async () => {
     const wrapper = mountView()
     await flush()
     const vm = wrapper.vm as unknown as { retryPolicyGate: () => Promise<void> }
@@ -1357,17 +1357,17 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
 
   // Coverage — resetForm resolves an in-flight dirty-confirm promise.
   it('resolves a pending dirty-confirm when the form resets', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
     await wrapper.find('[data-testid="policy-gate-action-block"]').setValue(true)
     await nextTick()
-    await wrapper.find('[data-testid="eval-editor-cancel"]').trigger('click')
+    await wrapper.find('[data-testid="check-editor-cancel"]').trigger('click')
     await nextTick()
     expect(wrapper.find('[data-testid="dirty-confirm-dialog"]').exists()).toBe(true)
 
@@ -1376,12 +1376,12 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
     await flush()
 
     expect(wrapper.find('[data-testid="dirty-confirm-dialog"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="eval-editor-cancel"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="check-editor-cancel"]').exists()).toBe(false)
   })
 
   // Coverage — a network-level failure loading the gate falls back to "no gate".
   it('treats a gate-load network failure as no gate known', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
+    checksList = [checkItem({ id: 'check-1' })]
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
@@ -1395,53 +1395,53 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
       return base(url, init)
     })
 
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
     expect(warnChecked(wrapper)).toBe(true)
     expect(wrapper.find('[data-testid="policy-gate-delete"]').exists()).toBe(false)
   })
 
-  // Coverage — the eval-save request throwing is reported as a form error.
-  it('surfaces a form error when the eval save request throws', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
+  // Coverage — the check-save request throwing is reported as a form error.
+  it('surfaces a form error when the check save request throws', async () => {
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
     apiPUT.mockImplementation(async (url: string) => {
-      if (url === EVAL_PUT_URL) throw new Error('eval network down')
+      if (url === CHECK_PUT_URL) throw new Error('check network down')
       if (url === GATE_URL) return responders.gatePut
       return ok({})
     })
 
-    await wrapper.find('[data-testid="eval-editor-name"]').setValue('Changed')
+    await wrapper.find('[data-testid="check-editor-name"]').setValue('Changed')
     await nextTick()
-    await wrapper.find('[data-testid="eval-editor-save"]').trigger('click')
+    await wrapper.find('[data-testid="check-editor-save"]').trigger('click')
     await flush()
 
-    expect(wrapper.text()).toContain('eval network down')
+    expect(wrapper.text()).toContain('check network down')
   })
 
   // Coverage — the gate-save request throwing is treated as a gate failure.
   it('treats a gate-save network failure as the retryable gate error state', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
     apiPUT.mockImplementation(async (url: string) => {
       if (url === GATE_URL) throw new Error('gate network down')
-      if (url === EVAL_PUT_URL) return responders.evalPut
+      if (url === CHECK_PUT_URL) return responders.checkPut
       return ok({})
     })
 
     await wrapper.find('[data-testid="policy-gate-action-block"]').setValue(true)
     await nextTick()
-    await wrapper.find('[data-testid="eval-editor-save"]').trigger('click')
+    await wrapper.find('[data-testid="check-editor-save"]').trigger('click')
     await flush()
 
     const errBox = wrapper.find('[data-testid="policy-gate-error"]')
@@ -1451,13 +1451,13 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
 
   // Coverage — delete treats a 404 as "already deleted" and a 5xx as an error.
   it('treats a 404 on gate delete as already-deleted', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
     responders.gateDelete = fail(404, 'Policy gate not found')
 
     await wrapper.find('[data-testid="policy-gate-delete"]').trigger('click')
@@ -1470,13 +1470,13 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
   })
 
   it('surfaces a form error when gate delete fails for a non-404 reason', async () => {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
     responders.gateDelete = fail(500, 'delete exploded')
 
     await wrapper.find('[data-testid="policy-gate-delete"]').trigger('click')
@@ -1492,13 +1492,13 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
   // ---------------------------------------------------------------------------
 
   async function openWithGate(gate: Record<string, unknown>): Promise<ViewWrapper> {
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok(gate)
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok(gate)
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
     expect(wrapper.find('[data-testid="policy-gate-toggle"]').exists()).toBe(true)
     return wrapper
   }
@@ -1531,7 +1531,7 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
     const calls = togglePatchCalls()
     expect(calls).toHaveLength(1)
     expect(calls[0][1].body).toEqual({ enabled: false })
-    expect(calls[0][1].params).toEqual({ path: { eval_id: 'eval-1' } })
+    expect(calls[0][1].params).toEqual({ path: { check_id: 'check-1' } })
     // The switch reflects the SERVER-confirmed state from the response.
     expect(toggle.attributes('aria-checked')).toBe('false')
   })
@@ -1683,13 +1683,13 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
     expect(togglePatchCalls()).toHaveLength(0)
   })
 
-  it('ignores a toggle when the editing eval id is absent (F9)', async () => {
+  it('ignores a toggle when the editing check id is absent (F9)', async () => {
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
 
-    // No editor open → editingEvalId is null; toggling must be a no-op.
+    // No editor open → editingCheckId is null; toggling must be a no-op.
     await (wrapper.vm as unknown as { doToggleGate: (enabled: boolean) => Promise<void> }).doToggleGate(false)
     await flush()
 
@@ -1802,7 +1802,7 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
     const firstFocus = vi.spyOn(buttons[0].element as HTMLElement, 'focus')
     const last = buttons[buttons.length - 1].element as HTMLElement
     const lastFocus = vi.spyOn(last, 'focus')
-    const outside = wrapper.find('[data-testid="eval-editor-save"]').element as HTMLElement
+    const outside = wrapper.find('[data-testid="check-editor-save"]').element as HTMLElement
 
     withActiveElement(outside, () => {
       dialog.element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
@@ -1824,13 +1824,13 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
     // control is now the shared Button, whose template ref resolves to the
     // component instance rather than the <button> - the wiring survives only
     // because the primitive exposes `focus()`.
-    evalsList = [evalItem({ id: 'eval-1' })]
-    gateResponses['eval-1'] = ok({ id: 'g1', action: 'block', version: 1 })
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'block', version: 1 })
     const wrapper = mountView()
     await flush()
     await selectPipeline(wrapper)
     await flush()
-    await openEditor(wrapper, 'eval-1')
+    await openEditor(wrapper, 'check-1')
 
     await wrapper.find('[data-testid="policy-gate-delete"]').trigger('click')
     await nextTick()

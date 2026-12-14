@@ -54,7 +54,7 @@ function guardrailItem(overrides: Record<string, unknown> = {}) {
     pipeline_id: 'p1',
     node_id: null,
     name: 'block_credit_card',
-    eval_type: 'guardrail',
+    check_type: 'guardrail',
     config_json: {
       interception_point: 'input',
       action: 'block',
@@ -69,7 +69,7 @@ function guardrailItem(overrides: Record<string, unknown> = {}) {
 function mountView(token: string, overrides: { list?: unknown; killSwitch?: unknown } = {}) {
   ;(getAccessToken as any).mockReturnValue(token)
   ;(api.GET as any).mockImplementation((url: string) => {
-    if (url === '/api/v1/evals') {
+    if (url === '/api/v1/checks') {
       return Promise.resolve({ data: overrides.list ?? { items: [], total: 0, page: 1, page_size: 100 }, error: undefined })
     }
     if (url === '/api/v1/pipelines') {
@@ -107,7 +107,7 @@ describe('SettingsGuardrailsView', () => {
     vi.clearAllMocks()
   })
 
-  it('renders the guardrail list rows from eval definitions', async () => {
+  it('renders the guardrail list rows from check definitions', async () => {
     const wrapper = mountView(fakeJwt('admin'), {
       list: {
         items: [
@@ -394,7 +394,7 @@ describe('SettingsGuardrailsView', () => {
     })
     const wrapper = mountView(fakeJwt('admin'))
     await flush()
-    expect((api.GET as any).mock.calls.filter(([url]: string[]) => url === '/api/v1/evals').length).toBe(1)
+    expect((api.GET as any).mock.calls.filter(([url]: string[]) => url === '/api/v1/checks').length).toBe(1)
 
     await wrapper.find('[data-testid="settings-guardrails-import"]').trigger('click')
     await flush()
@@ -410,8 +410,8 @@ describe('SettingsGuardrailsView', () => {
     const success = wrapper.find('[data-testid="settings-guardrails-import-success"]')
     expect(success.exists()).toBe(true)
     expect(success.text()).toContain('abc123def')
-    // The list refresh after a successful import re-fetches /api/v1/evals.
-    expect((api.GET as any).mock.calls.filter(([url]: string[]) => url === '/api/v1/evals').length).toBe(2)
+    // The list refresh after a successful import re-fetches /api/v1/checks.
+    expect((api.GET as any).mock.calls.filter(([url]: string[]) => url === '/api/v1/checks').length).toBe(2)
   })
 
   it('surfaces an import API error in the dialog without refreshing the list', async () => {
@@ -439,7 +439,7 @@ describe('SettingsGuardrailsView', () => {
     expect(error.exists()).toBe(true)
     expect(error.text()).toContain('collide')
     expect(wrapper.find('[data-testid="settings-guardrails-import-success"]').exists()).toBe(false)
-    expect((api.GET as any).mock.calls.filter(([url]: string[]) => url === '/api/v1/evals').length).toBe(1)
+    expect((api.GET as any).mock.calls.filter(([url]: string[]) => url === '/api/v1/checks').length).toBe(1)
   })
 
   it('ignores a close request while an import is in flight', async () => {
@@ -489,7 +489,7 @@ describe('SettingsGuardrailsView', () => {
     ;(api.POST as any).mockRejectedValue(new Error('network down'))
     const wrapper = mountView(fakeJwt('admin'))
     await flush()
-    expect((api.GET as any).mock.calls.filter(([url]: string[]) => url === '/api/v1/evals').length).toBe(1)
+    expect((api.GET as any).mock.calls.filter(([url]: string[]) => url === '/api/v1/checks').length).toBe(1)
 
     await wrapper.find('[data-testid="settings-guardrails-import"]').trigger('click')
     await flush()
@@ -503,6 +503,6 @@ describe('SettingsGuardrailsView', () => {
     expect(error.exists()).toBe(true)
     expect(error.text()).toContain('network down')
     expect((wrapper.vm as any).importing).toBe(false)
-    expect((api.GET as any).mock.calls.filter(([url]: string[]) => url === '/api/v1/evals').length).toBe(1)
+    expect((api.GET as any).mock.calls.filter(([url]: string[]) => url === '/api/v1/checks').length).toBe(1)
   })
 })

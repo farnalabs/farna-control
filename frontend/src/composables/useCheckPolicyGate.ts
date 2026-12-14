@@ -12,16 +12,16 @@ export interface FocusableInstance {
   focus: (options?: FocusOptions) => void
 }
 
-/** The eval identity a policy-gate badge is loaded for. */
-export interface GateBadgeEval {
+/** The check identity a policy-gate badge is loaded for. */
+export interface GateBadgeCheck {
   id: string
 }
 
-export interface EvalPolicyGateDeps {
-  /** The selected pipeline's eval list — badges are keyed by eval id (§6.1). */
-  evals: Ref<GateBadgeEval[]>
-  /** The eval whose gate the editor is showing, if any. */
-  editingEvalId: Ref<string | null>
+export interface CheckPolicyGateDeps {
+  /** The selected pipeline's check list — badges are keyed by check id (§6.1). */
+  checks: Ref<GateBadgeCheck[]>
+  /** The check whose gate the editor is showing, if any. */
+  editingCheckId: Ref<string | null>
   /** The form's shared error channel (toggle/delete failures surface here). */
   formError: Ref<string | null>
   /** The view's confirm-strip controls the auto-focus watchers move focus to. */
@@ -32,24 +32,24 @@ export interface EvalPolicyGateDeps {
 }
 
 /**
- * The eval editor's policy-gate concern (FAR-1106; spec §3.2, §3.3, §6.1,
+ * The check editor's policy-gate concern (FAR-1106; spec §3.2, §3.3, §6.1,
  * CO-5): gate state, the two-phase save's gate half, the dirty-gate confirm
  * guard, the delete-confirmation strip, the operator enable/disable toggle,
- * the retry path and the eval-list badges.
+ * the retry path and the check-list badges.
  *
- * Extracted verbatim from `views/EvalEditorView.vue` so the view keeps the
+ * Extracted verbatim from `views/CheckEditorView.vue` so the view keeps the
  * same template bindings (the returned names are unchanged) and the same
  * ordering of every side effect.
  */
-export function useEvalPolicyGate({
-  evals,
-  editingEvalId,
+export function useCheckPolicyGate({
+  checks,
+  editingCheckId,
   formError,
   gateDeleteBtnRef,
   gateDeleteConfirmBtnRef,
   gateToggleConfirmBtnRef,
   dirtyConfirmProceedBtnRef,
-}: EvalPolicyGateDeps) {
+}: CheckPolicyGateDeps) {
   const { t } = useI18n()
 
   // Policy Gate state (§3.2)
@@ -67,11 +67,11 @@ export function useEvalPolicyGate({
     action: 'warn' as 'warn' | 'block',
   })
   const gateError = ref(false)
-  // Eval id whose gate write is pending a retry (set when phase 2 fails after a
-  // create, where editingEvalId is still null — §3.3 retry mechanics).
-  const gatePendingEvalId = ref<string | null>(null)
+  // Check id whose gate write is pending a retry (set when phase 2 fails after a
+  // create, where editingCheckId is still null — §3.3 retry mechanics).
+  const gatePendingCheckId = ref<string | null>(null)
   const gateDeleteConfirming = ref(false)
-  const evalGateActions = ref<Record<string, string>>({})
+  const checkGateActions = ref<Record<string, string>>({})
 
   // Operator enable/disable toggle state (CO-5)
   const gateToggleBusy = ref(false)
@@ -84,27 +84,27 @@ export function useEvalPolicyGate({
   async function loadGateBadges() {
     const actions: Record<string, string> = {}
     await Promise.all(
-      evals.value.map(async (ev) => {
+      checks.value.map(async (ev) => {
         try {
-          const { data } = await api.GET('/api/v1/evals/{eval_id}/policy-gate', {
-            params: { path: { eval_id: ev.id } },
+          const { data } = await api.GET('/api/v1/checks/{check_id}/policy-gate', {
+            params: { path: { check_id: ev.id } },
           })
           if (data?.action) {
             actions[ev.id] = data.action
           }
         } catch (err) {
-          // A 404 means this eval has no gate and is expected; log at warn so a
+          // A 404 means this check has no gate and is expected; log at warn so a
           // real failure is not silently swallowed (semgrep empty-catch-block).
-          console.warn('[eval-policy-gate] could not load a gate badge; treating it as gateless', err)
+          console.warn('[check-policy-gate] could not load a gate badge; treating it as gateless', err)
         }
       }),
     )
-    evalGateActions.value = actions
+    checkGateActions.value = actions
   }
 
-  async function fetchPolicyGate(evalId: string) {
+  async function fetchPolicyGate(checkId: string) {
     gateError.value = false
-    gatePendingEvalId.value = null
+    gatePendingCheckId.value = null
     let gate: {
       action?: string
       id?: string
@@ -114,8 +114,8 @@ export function useEvalPolicyGate({
       disabled_at?: string | null
     } | null = null
     try {
-      const res = await api.GET('/api/v1/evals/{eval_id}/policy-gate', {
-        params: { path: { eval_id: evalId } },
+      const res = await api.GET('/api/v1/checks/{check_id}/policy-gate', {
+        params: { path: { check_id: checkId } },
       })
       // openapi-fetch resolves non-2xx as { data: undefined, error } — it never
       // throws, so the envelope error (404 etc.) must be handled here, not in a catch.
@@ -135,7 +135,7 @@ export function useEvalPolicyGate({
       policyGate.reason = ''
       gateSnapshot.action = gate.action as 'warn' | 'block'
     } else {
-      // 404 / no gate exists — reset to defaults so a previously viewed eval's
+      // 404 / no gate exists — reset to defaults so a previously viewed check's
       // gate identity never leaks into this one (§3.2, criteria 13/24).
       policyGate.action = 'warn'
       policyGate.exists = false
@@ -154,9 +154,9 @@ export function useEvalPolicyGate({
   const isGateDirty = computed(() => policyGate.action !== gateSnapshot.action)
 
   // Phase 2a: update the existing policy gate. Returns false on an envelope error.
-  async function updatePolicyGate(evalId: string): Promise<boolean> {
-    const res = await api.PUT('/api/v1/evals/{eval_id}/policy-gate', {
-      params: { path: { eval_id: evalId } },
+  async function updatePolicyGate(checkId: string): Promise<boolean> {
+    const res = await api.PUT('/api/v1/checks/{check_id}/policy-gate', {
+      params: { path: { check_id: checkId } },
       body: { action: policyGate.action, reason: policyGate.reason.trim() || undefined },
     })
     // openapi-fetch resolves non-2xx as { data: undefined, error } — it never
@@ -170,9 +170,9 @@ export function useEvalPolicyGate({
   }
 
   // Phase 2b: create the policy gate. Returns false on an envelope error.
-  async function createPolicyGate(evalId: string): Promise<boolean> {
-    const res = await api.POST('/api/v1/evals/{eval_id}/policy-gate', {
-      params: { path: { eval_id: evalId } },
+  async function createPolicyGate(checkId: string): Promise<boolean> {
+    const res = await api.POST('/api/v1/checks/{check_id}/policy-gate', {
+      params: { path: { check_id: checkId } },
       body: { action: policyGate.action, reason: policyGate.reason.trim() || undefined },
     })
     if (res.error || !res.data) return false
@@ -185,14 +185,14 @@ export function useEvalPolicyGate({
   }
 
   // Phase 2: save the policy gate (if modified or new). Two-phase reporting
-  // (§3.3): the eval half reports its own success even when the gate half fails,
+  // (§3.3): the check half reports its own success even when the gate half fails,
   // and the form is NOT reset so the retry stays available.
-  async function persistPolicyGateIfModified(savedEvalId: string): Promise<boolean> {
+  async function persistPolicyGateIfModified(savedCheckId: string): Promise<boolean> {
     const gateModified = policyGate.action !== gateSnapshot.action || !policyGate.exists || (policyGate.action === 'warn' && gateSnapshot.action === 'block' && policyGate.reason.trim().length > 0)
     if (!gateModified) return true
     try {
-      if (policyGate.exists && policyGate.id) return await updatePolicyGate(savedEvalId)
-      return await createPolicyGate(savedEvalId)
+      if (policyGate.exists && policyGate.id) return await updatePolicyGate(savedCheckId)
+      return await createPolicyGate(savedCheckId)
     } catch {
       // Network-level failure — same two-phase reporting path.
       return false
@@ -256,11 +256,11 @@ export function useEvalPolicyGate({
   }
 
   async function deletePolicyGate() {
-    if (!editingEvalId.value) return
+    if (!editingCheckId.value) return
     gateDeleteConfirming.value = false
     try {
-      const res = await api.DELETE('/api/v1/evals/{eval_id}/policy-gate', {
-        params: { path: { eval_id: editingEvalId.value } },
+      const res = await api.DELETE('/api/v1/checks/{check_id}/policy-gate', {
+        params: { path: { check_id: editingCheckId.value } },
       })
       // openapi-fetch resolves non-2xx as { data: undefined, error } without
       // throwing — surface the envelope error so the 404 branch below runs.
@@ -311,16 +311,16 @@ export function useEvalPolicyGate({
   }
 
   async function doToggleGate(enabled: boolean) {
-    if (!editingEvalId.value || !policyGate.id) return
+    if (!editingCheckId.value || !policyGate.id) return
     gateToggleConfirming.value = false
     gateToggleBusy.value = true
     try {
-      const res = await api.PATCH('/api/v1/evals/{eval_id}/policy-gate/toggle', {
-        params: { path: { eval_id: editingEvalId.value } },
+      const res = await api.PATCH('/api/v1/checks/{check_id}/policy-gate/toggle', {
+        params: { path: { check_id: editingCheckId.value } },
         body: { enabled },
       })
       if (res.error || !res.data) {
-        formError.value = t('views.EvalEditorView.policyGate.toggleError')
+        formError.value = t('views.CheckEditorView.policyGate.toggleError')
         return
       }
       const d = res.data as { enabled?: boolean; enabled_at?: string | null; disabled_at?: string | null }
@@ -328,7 +328,7 @@ export function useEvalPolicyGate({
       policyGate.enabledAt = d.enabled_at ?? null
       policyGate.disabledAt = d.disabled_at ?? null
     } catch {
-      formError.value = t('views.EvalEditorView.policyGate.toggleError')
+      formError.value = t('views.CheckEditorView.policyGate.toggleError')
     } finally {
       gateToggleBusy.value = false
     }
@@ -361,16 +361,16 @@ export function useEvalPolicyGate({
   })
 
   async function retryPolicyGate() {
-    // Retry target: the eval being edited, or — after a failed gate create on
-    // the create path, where editingEvalId is still null — the eval id created
+    // Retry target: the check being edited, or — after a failed gate create on
+    // the create path, where editingCheckId is still null — the check id created
     // in phase 1 (§3.3).
-    const evalId = editingEvalId.value ?? gatePendingEvalId.value
-    if (!evalId) return
+    const checkId = editingCheckId.value ?? gatePendingCheckId.value
+    if (!checkId) return
     try {
       // Always the update endpoint — even when the failed write was the create
       // (spec: the retry re-issues the same action via the update route).
-      const res = await api.PUT('/api/v1/evals/{eval_id}/policy-gate', {
-        params: { path: { eval_id: evalId } },
+      const res = await api.PUT('/api/v1/checks/{check_id}/policy-gate', {
+        params: { path: { check_id: checkId } },
         body: { action: policyGate.action },
       })
       // openapi-fetch resolves non-2xx as { data: undefined, error } — a failed
@@ -385,18 +385,18 @@ export function useEvalPolicyGate({
       policyGate.disabledAt = d.disabled_at ?? policyGate.disabledAt
       gateSnapshot.action = policyGate.action
       gateError.value = false
-      gatePendingEvalId.value = null
-      // §6.1 refresh the eval-list badge after a successful retry
+      gatePendingCheckId.value = null
+      // §6.1 refresh the check-list badge after a successful retry
       await loadGateBadges()
     } catch (err) {
       // Network-level failure — keep error state available (§3.3), but log it so
       // a swallowed failure is visible (semgrep empty-catch-block).
-      console.warn('[eval-policy-gate] policy-gate retry failed; keeping the error state', err)
+      console.warn('[check-policy-gate] policy-gate retry failed; keeping the error state', err)
     }
   }
 
   // Reset gate state (§3.2 — every lifecycle transition). Called from the
-  // form reset so a new eval never inherits the previous eval's gate identity.
+  // form reset so a new check never inherits the previous check's gate identity.
   function resetGateState(): void {
     policyGate.action = 'warn'
     policyGate.exists = false
@@ -410,7 +410,7 @@ export function useEvalPolicyGate({
     gateError.value = false
     gateDeleteConfirming.value = false
     gateDeleteBtnRef.value = null
-    gatePendingEvalId.value = null
+    gatePendingCheckId.value = null
     gateToggleBusy.value = false
     gateToggleConfirming.value = false
     // Reset dirty-gate confirm dialog (§3.2)
@@ -425,9 +425,9 @@ export function useEvalPolicyGate({
     policyGate,
     gateSnapshot,
     gateError,
-    gatePendingEvalId,
+    gatePendingCheckId,
     gateDeleteConfirming,
-    evalGateActions,
+    checkGateActions,
     gateToggleBusy,
     gateToggleConfirming,
     dirtyConfirmVisible,
