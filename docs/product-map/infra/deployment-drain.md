@@ -8,7 +8,13 @@ code:
   - backend/src/farna/api/routes/triggers.py
   - backend/src/farna/api/mcp_tools/runs.py
   - backend/src/farna/db/crud/run.py
+  - backend/src/farna/db/models/run.py
+  - backend/src/farna/db/migrations/versions/0379_runs_admission_deferred.py
+  - backend/src/farna/core/dispatch.py
+  - backend/src/farna/core/pipeline_execution.py
   - backend/src/farna/db/crud/_gate_advisory_lock.py
+  - deploy/supervisor/supervisord.conf
+  - deploy/compose/docker-compose.prod.yml
   - backend/src/farna/db/models/system_config.py
   - backend/src/farna/core/system_audit_logger.py
   - backend/src/farna/core/exceptions.py
@@ -23,6 +29,10 @@ unit-tests:
   - backend/tests/unit/api/test_triggers_routes_coverage.py
   - backend/tests/unit/api/test_mcp_server_coverage_gaps.py
   - backend/tests/unit/db/test_journey_create_run.py
+  - backend/tests/unit/db/test_deployment_drain_deferral.py
+  - backend/tests/unit/test_dispatch.py
+  - backend/tests/architecture/test_compose_stop_grace.py
+  - backend/tests/integration/test_far1862_pending_reclaim_coverage.py
   - backend/tests/integration/test_runner_capacity_gate.py
 bdd: []
 depends-on: [feat-container-deployment, feat-runs, feat-core-runtime-provider-core]
@@ -97,40 +107,44 @@ manifest `features:` registry.
       Postgres, which is why the sqlite-backed tests exercise the write without
       it.
       <!-- behaviour: deployment-drain-06 | tests: backend/tests/unit/api/test_deployment_endpoint.py::test_set_drain_writes_config_and_audit -->
-- [x] Run admission enforces the flag. `create_run` calls
-      `_enforce_deployment_drain_gate` after the org-deleted, capacity and
-      pipeline-state gates; the gate acquires the SAME advisory lock BEFORE
-      reading the flag, so a drain activation cannot commit between the
+- [x] Run admission enforces the flag with an ORIGIN-AWARE decision (FAR-3135).
+      `create_run` calls `_deployment_drain_defers` after the org-deleted,
+      capacity and pipeline-state gates; it acquires the SAME advisory lock
+      BEFORE reading the flag, so a drain activation cannot commit between the
       admission decision and the run insert. Only an exact `active is True`
-      refuses anything (`db/crud/run.py`;
-      `test_journey_create_run.py::TestDeploymentDrainAdmission`).
-      <!-- behaviour: deployment-drain-07 | tests: backend/tests/unit/db/test_journey_create_run.py -->
-- [x] The drain blocks new sandbox pipelines, not every run: it raises
-      `TriggersPausedError` only when the run's frozen snapshot graph contains a
-      top-level `sandbox_agent` node, and admits non-sandbox graphs during an
-      active drain. Composite snapshots are expanded at creation time, so a
-      sandbox sub-node of a composite appears at the top level and is found
-      (`_graph_contains_sandbox_agent`; `test_active_drain_refuses_sandbox_graph`,
-      `test_active_drain_admits_non_sandbox_graph`).
-      <!-- behaviour: deployment-drain-08 | tests: backend/tests/unit/db/test_journey_create_run.py::test_active_drain_refuses_sandbox_graph, backend/tests/unit/db/test_journey_create_run.py::test_active_drain_admits_non_sandbox_graph -->
+      holds anything. A fire-originated run (cron, polling, ongoing, webhook,
+      agent_signal, slack_app_mention) is ADMITTED and stamped
+      `admission_deferred_at`; an interactive origin (manual, rerun, correction)
+      raises `DeploymentDrainError`. A non-sandbox graph is admitted either way.
+      (`db/crud/run.py::DRAIN_DEFERRABLE_TRIGGER_TYPES`;
+      `test_deployment_drain_deferral.py::test_each_fire_origin_is_persisted_not_refused`,
+      `test_journey_create_run.py::test_active_drain_refuses_sandbox_graph`).
+      <!-- behaviour: deployment-drain-07 | tests: backend/tests/unit/db/test_deployment_drain_deferral.py::test_each_fire_origin_is_persisted_not_refused, backend/tests/unit/db/test_journey_create_run.py::test_active_drain_refuses_sandbox_graph -->
+- [x] The drain targets SANDBOX work only: a run is held only when its frozen
+      snapshot graph contains a top-level `sandbox_agent` node, and a
+      non-sandbox graph is admitted during an active drain. Composite snapshots
+      are expanded at creation time, so a sandbox sub-node of a composite
+      appears at the top level and is found
+      (`_graph_contains_sandbox_agent`;
+      `test_active_drain_admits_non_sandbox_graph`,
+      `test_non_sandbox_graph_is_admitted_during_a_drain`).
+      <!-- behaviour: deployment-drain-08 | tests: backend/tests/unit/db/test_journey_create_run.py::test_active_drain_admits_non_sandbox_graph, backend/tests/unit/db/test_deployment_drain_deferral.py::test_non_sandbox_graph_is_admitted_during_a_drain -->
 - [x] The admission read fails CLOSED: a `SQLAlchemyError` reading the drain
       flag propagates rather than silently admitting a sandbox run while a
       drain may be active (`test_drain_flag_read_failure_propagates`).
       <!-- behaviour: deployment-drain-09 | tests: backend/tests/unit/db/test_journey_create_run.py::test_drain_flag_read_failure_propagates -->
-- [x] The refusal is mapped to a typed outcome by every origin that catches it:
-      the cron, polling and agent-signal fire jobs return a typed
-      `{status: skipped}` result (`core/cron_helpers.py`,
-      `core/trigger_engine/agent_signal.py`), the webhook and Slack routes
-      return their own paused payload (`api/routes/webhooks.py`,
-      `api/routes/slack.py`), the manual run/rerun and test-trigger REST routes
-      answer a typed `409` (`deployment_drain_http` / `triggers_paused_http` in
-      `api/routes/runs.py`), and the MCP `trigger_pipeline` tool returns a
-      branchable `deployment_drain` envelope. A drain raises
-      `DeploymentDrainError`, a `TriggersPausedError` subclass whose message
-      names the drain, so the background origins keep catching the base type
-      while REST/MCP callers no longer read "triggers are paused for
-      organisation None".
-      <!-- behaviour: deployment-drain-10 | tests: backend/tests/unit/api/test_db_error_handling.py, backend/tests/unit/api/test_runs_endpoint.py::test_trigger_run_deployment_drain_returns_typed_409, backend/tests/unit/api/test_runs_rerun_endpoint.py::test_rerun_deployment_drain_returns_typed_409, backend/tests/unit/api/test_triggers_routes_coverage.py::test_test_trigger_deployment_drain_returns_typed_409, backend/tests/unit/api/test_mcp_server_coverage_gaps.py::test_deployment_drain_error_mapping, backend/tests/unit/db/test_journey_create_run.py::test_active_drain_refuses_sandbox_graph -->
+- [x] An INTERACTIVE refusal is mapped to a typed outcome by every origin that
+      catches it, and by the shared error table: the manual run/rerun and
+      test-trigger REST routes answer a typed `409` (`deployment_drain_http` /
+      `triggers_paused_http` in `api/routes/runs.py`), the MCP `trigger_pipeline`
+      tool returns a branchable `deployment_drain` envelope, and
+      `handle_db_errors` classifies the drain BEFORE the
+      `TriggersPausedError` base it subclasses. A drain raises
+      `DeploymentDrainError`, whose message names the drain, so a background
+      origin that still catches the base type keeps treating it as a typed
+      refusal rather than a crash. Fire origins never reach this mapping any
+      more — they are deferred instead (behaviour 12).
+      <!-- behaviour: deployment-drain-10 | tests: backend/tests/unit/api/test_db_error_handling.py, backend/tests/unit/api/test_runs_endpoint.py::test_trigger_run_deployment_drain_returns_typed_409, backend/tests/unit/api/test_runs_rerun_endpoint.py::test_rerun_deployment_drain_returns_typed_409, backend/tests/unit/api/test_triggers_routes_coverage.py::test_test_trigger_deployment_drain_returns_typed_409, backend/tests/unit/api/test_mcp_server_coverage_gaps.py::test_deployment_drain_error_mapping, backend/tests/unit/db/test_deployment_drain_deferral.py::test_interactive_origin_gets_the_retryable_refusal -->
 - [x] The production deploy composes the control: it enters the drain before
       pre-deploy migrations, waits for `active_sandbox_runs` to converge, and
       clears the drain after the deploy; a genuine control failure refuses the
@@ -139,13 +153,56 @@ manifest `features:` registry.
       (`.github/workflows/deploy.yml`).
       <!-- behaviour: deployment-drain-11 | tests: none -->
 
+- [x] A drained FIRE is persisted, not dropped. A cron/polling/ongoing/webhook/
+      agent_signal/slack_app_mention run whose sandbox graph is held is created
+      `pending` with its origin and payload intact and
+      `admission_deferred_at` set. The marker is a DEDICATED column, never an
+      `error_code` sentinel: a queued run must not read as a failure. The run has
+      executed no node (no `dispatched_at`, no dispatch phase, no claim), so
+      re-dispatching it cannot repeat an external side effect.
+      <!-- behaviour: deployment-drain-12 | tests: backend/tests/unit/db/test_deployment_drain_deferral.py::test_cron_fire_deferred_so_the_consumed_epoch_still_runs, backend/tests/unit/db/test_deployment_drain_deferral.py::test_webhook_fire_deferred_so_the_delivery_is_not_acked_away, backend/tests/unit/db/test_deployment_drain_deferral.py::test_agent_signal_child_deferred_so_it_is_not_dropped, backend/tests/unit/db/test_deployment_drain_deferral.py::test_deferred_run_never_dispatched_a_node -->
+- [x] `dispatch_run` is the single hold/release decision point for a deferred
+      run. While the drain is active it returns `deferred` with no enqueue and
+      no `dispatched_at` (the marker stays); once the drain releases it clears
+      `admission_deferred_at` in the same admission transaction and enqueues. An
+      unreadable drain flag at dispatch fails closed (stays held, retried by the
+      next reconcile tick).
+      <!-- behaviour: deployment-drain-13 | tests: backend/tests/unit/test_dispatch.py::test_held_without_enqueue_while_the_drain_is_active, backend/tests/unit/test_dispatch.py::test_dispatched_and_marker_cleared_once_the_drain_releases, backend/tests/unit/test_dispatch.py::test_a_run_without_the_marker_never_reads_the_drain -->
+- [x] The deferred population is operable: `GET /api/v1/deployment` reports
+      `deferred_admission_runs` and `deferred_admission_oldest_at`, so an
+      operator sees the drain is holding work and for how long, and releasing
+      the drain reports `admission_deferred_runs_released` on its response and in
+      the `deployment_drain_changed` audit payload. A released drain nudges
+      `dispatcher_reconcile` immediately, so the deferred fires re-dispatch on
+      one nudge rather than one cron cadence.
+      <!-- behaviour: deployment-drain-14 | tests: backend/tests/unit/api/test_deployment_endpoint.py::test_deferred_admission_population_is_reported, backend/tests/unit/api/test_deployment_endpoint.py::test_release_nudges_the_reconcile_and_reports_the_released_count, backend/tests/unit/core/test_takeover_redispatch.py::test_releasing_the_drain_nudges_and_entering_it_does_not -->
+- [x] The dispatcher reconcile does not misreport a drain hold as capacity
+      backpressure: an admission-deferred pending row is NOT stamped with the
+      `pipeline_capacity` marker; it is handed straight to `dispatch_run`, which
+      owns the hold/release decision.
+      <!-- behaviour: deployment-drain-15 | tests: backend/tests/unit/cron_helpers/test_dispatcher_reconcile.py::test_admission_deferred_row_is_not_capacity_marked -->
+- [x] A deferred run is excluded from the stale-run `never_dispatched`
+      terminalizer (exactly like the capacity markers), so a deploy longer than
+      the 300s window cannot silently kill the work the deferral preserved. The
+      neighbouring control run without the marker is still swept.
+      <!-- behaviour: deployment-drain-16 | tests: backend/tests/integration/test_far1862_pending_reclaim_coverage.py::test_deferred_admission_run_is_never_terminalised_as_never_dispatched -->
+- [x] Every Compose stop window outlasts the SAQ worker drain: `saq-runner` /
+      `saq-system` / the all-in-one `farna-control` declare a
+      `stop_grace_period` above the 30s job-drain grace + 60s cancellation
+      ceiling + handback, the all-in-one container additionally exceeds the SUM
+      of supervisord's per-program `stopwaitsecs` (which it applies
+      sequentially), and the packaged release bundle carries the window through.
+      A floor pin fails if any window shrinks.
+      <!-- behaviour: deployment-drain-17 | tests: backend/tests/architecture/test_compose_stop_grace.py::test_every_worker_service_stop_window_outlasts_the_drain, backend/tests/architecture/test_compose_stop_grace.py::test_all_in_one_container_window_exceeds_supervisords_sequential_budget, backend/tests/architecture/test_compose_stop_grace.py::test_release_bundle_keeps_the_stop_window, backend/tests/architecture/test_compose_stop_grace.py::test_supervisord_worker_stop_window_outlasts_the_drain -->
+
 ## Known Gaps
+
 
 - **No manifest route, admin UI or MCP tool.** The drain is a `curl`-only
   operational control consumed by the deploy workflow, so an operator can only
   inspect or toggle it with the bearer token and the endpoint.
 - **The drain does not stop running work.** It only refuses new sandbox
-  pipeline runs. Already-running sandbox runs keep going, and the workflow
+  pipeline runs (an interactive one) or defers a fire-originated one. Already-running sandbox runs keep going, and the workflow
   separately waits for the live population to drain (bounded by the deploy
   step's own timeout). There is no cancel-on-drain.
 - **The sandbox-node scan is top-level and fail-open.** `_graph_contains_sandbox_agent`
@@ -185,3 +242,12 @@ manifest `features:` registry.
   `TriggersPausedError` reuse, test-trigger/manual-run/MCP `500`/`server_error`,
   fail-open malformed-graph scan and instance-wide scope recorded as honest
   gaps.
+- 2026-12-14: **FAR-3135 drain and shutdown semantics** - the drain's refusal
+  became origin-aware. A fire-originated run is persisted `pending` with
+  `runs.admission_deferred_at` and re-dispatched after the release (nothing
+  lost), an interactive one keeps the typed refusal, and `dispatch_run` owns the
+  hold/release decision. The marker is excluded from the `never_dispatched`
+  terminalizer, the deferred population is visible on the deployment endpoint,
+  and every Compose shape now declares a stop window above the SAQ drain (the
+  all-in-one bundle also raised supervisord's per-program `stopwaitsecs`, which
+  capped the drain at 10s regardless of the container window).

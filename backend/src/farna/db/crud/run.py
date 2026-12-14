@@ -1057,13 +1057,35 @@ async def _read_guardrails_kill_switch(session: AsyncSession, org_id: uuid.UUID)
 
 DEPLOYMENT_DRAIN_CONFIG_KEY = "deployment_drain"
 
+#: Origins whose DRAINED creation is PERSISTED as a deferred run and
+#: re-dispatched after the drain releases, because the fire is a one-shot event
+#: with nobody present to retry it. Every other origin (``manual``,
+#: ``rerun``, ``correction``) is answered with the typed
+#: ``DeploymentDrainError`` refusal the caller can retry itself.
+#:
+#: Why these and not everything: a cron epoch's ``next_fire_at`` is advanced by
+#: ``fire_due_triggers`` BEFORE the fire job runs (so a skipped fire is a
+#: permanently lost epoch), a webhook delivery is acked ``paused`` and is never
+#: re-delivered, an agent-signal child is dropped, and a Slack mention gets no
+#: reply. An interactive caller, by contrast, is present and can retry, so a
+#: clear 409 is better than a silently deferred surprise run minutes later.
+DRAIN_DEFERRABLE_TRIGGER_TYPES = frozenset({"cron", "polling", "ongoing", "webhook", "agent_signal", "slack_app_mention"})
 
-async def _enforce_deployment_drain_gate(session: AsyncSession, snapshot_id: uuid.UUID) -> None:
-    """Refuse new sandbox pipelines while a deployment drain is active.
+
+async def _deployment_drain_defers(session: AsyncSession, snapshot_id: uuid.UUID, *, trigger_type: str) -> bool:
+    """Decide what an active deployment drain does to this run creation.
+
+    Returns ``True`` when the run must be PERSISTED with
+    ``admission_deferred_at`` set and dispatched after the drain releases (a
+    fire-originated origin, see :data:`DRAIN_DEFERRABLE_TRIGGER_TYPES`), and
+    ``False`` when the run may proceed normally. Raises ``DeploymentDrainError``
+    for an interactive origin, which is the caller-retryable refusal.
 
     Admission and drain activation take the same transaction-scoped advisory
     lock. The lock is acquired before reading the flag, so activation cannot
-    commit between this decision and the caller's run insert.
+    commit between this decision and the caller's run insert. Only an exact
+    ``active`` value of ``true`` refuses/defer anything, and an unreadable flag
+    propagates (fail closed) rather than silently admitting a sandbox run.
     """
     from farna.db.models.system_config import SystemConfig
 
@@ -1075,10 +1097,13 @@ async def _enforce_deployment_drain_gate(session: AsyncSession, snapshot_id: uui
         raise
     value = result.scalar_one_or_none()
     if not isinstance(value, dict) or value.get("active") is not True:
-        return
+        return False
     snapshot = (await session.execute(select(PipelineSnapshot.graph_json).where(PipelineSnapshot.id == snapshot_id))).scalar_one_or_none()
-    if _graph_contains_sandbox_agent(snapshot):
-        raise DeploymentDrainError
+    if not _graph_contains_sandbox_agent(snapshot):
+        return False
+    if trigger_type in DRAIN_DEFERRABLE_TRIGGER_TYPES:
+        return True
+    raise DeploymentDrainError
 
 
 async def _enforce_pause_gate(
@@ -2456,7 +2481,7 @@ async def create_run(
         thread_id=opts.thread_id,
     )
 
-    guardrails_kill_switch = await _enforce_run_creation_gates(
+    guardrails_kill_switch, admission_deferred = await _enforce_run_creation_gates(
         session,
         org_id=org_id,
         pipeline_id=pipeline_id,
@@ -2518,6 +2543,7 @@ async def create_run(
         options=opts,
         interception=interception,
         seam_coverage=seam_coverage,
+        admission_deferred=admission_deferred,
     )
     await _insert_created_run(session, run, pipeline_id=pipeline_id, rate_limit_key=opts.rate_limit_key)
     await _finalise_created_run(
@@ -2539,8 +2565,8 @@ async def _enforce_run_creation_gates(
     snapshot_id: uuid.UUID,
     trigger_id: uuid.UUID | None,
     trigger_type: str,
-) -> bool:
-    """Run every pre-insert admission gate; returns the guardrails kill-switch.
+) -> tuple[bool, bool]:
+    """Run every pre-insert admission gate; returns (kill_switch, admission_deferred).
 
     Soft-deleted-org guard — a run must never be created in an org whose
     deletion flow has set status='deleted' (or in a hard-deleted org).
@@ -2569,7 +2595,12 @@ async def _enforce_run_creation_gates(
     pipelines from REST/rerun entry reads (404 upstream), so this gate's
     reliable subjects are ARCHIVED and PAUSED pipelines (both stay visible).
 
-    Deployment drain is an instance-wide admission freeze for sandbox work.
+    Deployment drain is an instance-wide admission freeze for sandbox work. A
+    fire-originated run (see :data:`DRAIN_DEFERRABLE_TRIGGER_TYPES`) is not
+    refused: ``admission_deferred`` comes back ``True`` and ``create_run``
+    stamps ``admission_deferred_at`` on the row so the fire is persisted and
+    re-dispatched after the drain releases. Every other origin
+    raises ``DeploymentDrainError``.
 
     Guardrails kill-switch (FAR-223 item 9) — pinned at run start alongside
     the guardrail rows, never re-read mid-run. Defaults to OFF on read
@@ -2591,7 +2622,7 @@ async def _enforce_run_creation_gates(
     await enforce_capacity_gate()
 
     await _enforce_pipeline_state_gate(session, pipeline_id, org_id)
-    await _enforce_deployment_drain_gate(session, snapshot_id)
+    admission_deferred = await _deployment_drain_defers(session, snapshot_id, trigger_type=trigger_type)
     guardrails_kill_switch = await _read_guardrails_kill_switch(session, org_id)
     await _enforce_pause_gate(
         session,
@@ -2599,7 +2630,7 @@ async def _enforce_run_creation_gates(
         trigger_id=trigger_id,
         trigger_type=trigger_type,
     )
-    return guardrails_kill_switch
+    return guardrails_kill_switch, admission_deferred
 
 
 async def _run_ingestion_guardrails(
@@ -2784,8 +2815,15 @@ def _build_created_run(
     options: _CreateRunOptionsView,
     interception: _GuardrailInterception,
     seam_coverage: list[Any],
+    admission_deferred: bool = False,
 ) -> Run:
-    """Construct the pending ``Run`` row from the resolved creation state."""
+    """Construct the pending ``Run`` row from the resolved creation state.
+
+    ``admission_deferred`` stamps ``admission_deferred_at`` when an active
+    deployment drain deferred this fire-originated run's admission.
+    A guardrail-blocked run becomes terminal at creation and is NOT stamped:
+    it never needs a dispatch, so holding it for the drain would be a lie.
+    """
     run = Run(
         id=run_id,
         organisation_id=org_id,
@@ -2816,6 +2854,8 @@ def _build_created_run(
     )
     if interception.blocked:
         _stamp_guardrail_blocked_run(run, interception.block_message)
+    elif admission_deferred:
+        run.admission_deferred_at = datetime.now(UTC)
     return run
 
 
@@ -4886,6 +4926,22 @@ async def count_active_runner_dispatches_for_deployment(session: AsyncSession) -
     )
     result = (await session.execute(stmt)).scalar_one()
     return int(result) if result is not None else 0
+
+
+async def count_admission_deferred_runs(session: AsyncSession) -> tuple[int, datetime | None]:
+    """Count the runs an active (or just-released) deploy drain deferred.
+
+    The operator visibility surface on ``GET /api/v1/deployment``: a refused
+    fire is not lost, it is a persisted ``pending`` run carrying
+    ``admission_deferred_at``, and this is the count (plus the oldest marker, so
+    an operator can see how long the drain has been holding work). Instance-wide
+    by design — the drain is instance-wide, so the read runs on the system
+    session (BYPASSRLS) like the sandbox-population count beside it. The partial
+    index ``ix_runs_admission_deferred`` serves both aggregates.
+    """
+    stmt = select(func.count(), func.min(Run.admission_deferred_at)).where(Run.admission_deferred_at.is_not(None))
+    count, oldest = (await session.execute(stmt)).one()
+    return int(count or 0), oldest
 
 
 async def count_active_runner_dispatches_for_org(

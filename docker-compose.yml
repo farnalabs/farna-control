@@ -95,6 +95,10 @@ services:
     # because a healthcheck gates START ORDER only and can never revive a
     # process that has already exited.
     restart: unless-stopped
+    # FAR-3135: Docker's default stop timeout is 10s, which is shorter than
+    # uvicorn's own graceful shutdown. 60s matches the Helm chart's backend
+    # terminationGracePeriodSeconds and lets in-flight requests finish.
+    stop_grace_period: 60s
     depends_on:
       db:
         condition: service_healthy
@@ -182,6 +186,13 @@ services:
     # accepts no pipeline work while /healthz/ready still serves, so nothing
     # restarted it: the stack looked up and executed nothing.
     restart: unless-stopped
+    # FAR-3135: the SAQ worker's own bounded shutdown is a 30s job-drain grace
+    # plus up to a 60s cancellation hard deadline (a 90s ceiling) and then the
+    # FAR-1627 worker-shutdown handback. Docker's 10s default SIGKILLs the
+    # worker mid-drain and orphans in-flight runs, so the stop window must
+    # outlast that ceiling with headroom. 180s mirrors the Helm chart's
+    # saqRunner.terminationGracePeriodSeconds.
+    stop_grace_period: 180s
     command: ["python", "-m", "saq", "farna.core.saq_worker.runs_settings"]
     depends_on:
       db:
@@ -229,6 +240,9 @@ services:
     # with no scheduler to revive them - every cron/polling trigger is silently
     # dead until a human notices.
     restart: unless-stopped
+    # FAR-3135: same worker-drain ceiling as `saq-runner` above - the system
+    # worker also runs SAQ jobs (cron/reconcile), so it gets the same window.
+    stop_grace_period: 180s
     command: ["python", "-m", "farna.core.saq_worker"]
     depends_on:
       db:
@@ -276,6 +290,9 @@ services:
     # down while the API stayed up - a half-dead stack. `unless-stopped` revives
     # it without defeating an explicit `docker compose stop`/`down`.
     restart: unless-stopped
+    # FAR-3135: nginx's own graceful stop is short; 30s matches the Helm
+    # chart's frontend terminationGracePeriodSeconds.
+    stop_grace_period: 30s
     depends_on:
       - backend
     ports:
