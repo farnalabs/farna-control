@@ -887,7 +887,11 @@ jobs:
         # checked.
         #
         # `github.base_ref` is empty on `workflow_dispatch`, so fall back to
-        # `main` rather than letting an empty ref reach git or the gate.
+        # `main` rather than letting an empty ref reach git or the gate. A
+        # manual dispatch on a release branch therefore compares against `main`
+        # (the whole branch), which is acceptable because release-unified only
+        # gates on Schema freshness and does not run this workflow's frontend
+        # gate - documenting the bound rather than trying to infer a base.
         if: needs.changes.outputs.frontend == 'true'
         shell: bash
         working-directory: .

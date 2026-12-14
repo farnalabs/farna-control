@@ -3634,7 +3634,10 @@ def test_frontend_lint_enforces_the_changed_lines_coverage_gate() -> None:
     (empty on ``workflow_dispatch``). ``--allow-missing-reports`` is correct
     here (no Python report is produced at PR tier), but it would also tolerate a
     missing JS report, so the step must additionally fail closed on the lcov
-    file. Advisory is not acceptable: no ``continue-on-error``.
+    file. Advisory is not acceptable: no ``continue-on-error``. The throwaway
+    uv invocation must keep ``--no-project --no-sync --no-build`` and the exact
+    ``diff-cover==10.5.1`` pin, matching merge-validate.yml's supply-chain
+    boundary (SonarCloud S8541/S8544).
     """
     jobs = _load_yaml(CI_YML).get("jobs") or {}
     job = jobs.get("frontend-lint")
@@ -3670,6 +3673,14 @@ def test_frontend_lint_enforces_the_changed_lines_coverage_gate() -> None:
         ):
             if needle not in gate_run:
                 violations.append(f"  frontend-lint: the coverage gate step does not run {needle!r}")
+        for needle in (
+            "--no-project",
+            "--no-sync",
+            "--no-build",
+            "diff-cover==10.5.1",
+        ):
+            if needle not in gate_run:
+                violations.append(f"  frontend-lint: the coverage gate step must keep the supply-chain-safe uv invocation ({needle!r} missing) - unlocked transitive deps without `--no-build` trip the SonarCloud S8541/S8544 security gates")
         if "test -f frontend/coverage/lcov.info" not in gate_run:
             violations.append("  frontend-lint: the coverage gate step does not fail closed when the JS report is missing - `--allow-missing-reports` would then pass with nothing checked")
         if "${BASE_REF:-main}" not in gate_run:
