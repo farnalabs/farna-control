@@ -138,6 +138,33 @@ class TestGetValidByTokenHash:
         assert await get_valid_by_token_hash(session, "hash") is None
 
 
+class TestGetByTokenHash:
+    """FAR-3325: the non-locking lookup used by the read-only validate probe."""
+
+    async def test_returns_the_row_regardless_of_liveness(self) -> None:
+        from farna.db.crud.invitations import get_by_token_hash
+
+        session = _mock_session()
+        invitation = _invitation()
+        invitation.consumed_at = datetime.now(UTC)
+        session.execute = AsyncMock(return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=invitation)))
+
+        result = await get_by_token_hash(session, "hash")
+
+        assert result is invitation
+        # A no-op probe must not take a row lock.
+        stmt = session.execute.call_args.args[0]
+        assert "FOR UPDATE" not in str(stmt.compile()).upper()
+
+    async def test_returns_none_for_unknown_hash(self) -> None:
+        from farna.db.crud.invitations import get_by_token_hash
+
+        session = _mock_session()
+        session.execute = AsyncMock(return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=None)))
+
+        assert await get_by_token_hash(session, "unknown") is None
+
+
 class TestConsumeInvitation:
     async def test_true_when_row_was_consumed(self) -> None:
         session = _mock_session()

@@ -5,7 +5,7 @@ import logging
 import secrets
 import uuid
 from datetime import UTC, datetime
-from typing import NamedTuple, NoReturn
+from typing import Literal, NamedTuple, NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
@@ -23,7 +23,7 @@ from farna.api.db_error_handling import (
 )
 from farna.api.dependencies import get_db_session, require_permission
 from farna.api.middleware.csrf import CsrfMiddleware
-from farna.api.middleware.rate_limiter import _request_client_ip, get_auth_rate_limiter
+from farna.api.middleware.rate_limiter import _request_client_ip, get_auth_rate_limiter, get_invite_validate_rate_limiter
 from farna.auth.dependencies import (
     OrganisationMembershipNotFound,
     get_current_tenant_user,
@@ -61,6 +61,7 @@ from farna.db.crud.account import (
 from farna.db.crud.break_glass_deny import is_break_glass_denied
 from farna.db.crud.invitations import (
     consume_invitation,
+    get_by_token_hash,
     get_valid_by_token_hash,
     hash_invitation_token,
 )
@@ -70,7 +71,7 @@ from farna.db.crud.org_membership import (
     list_memberships_for_account,
     reactivate_membership,
 )
-from farna.db.crud.organisation import get_login_active_org_by_slug
+from farna.db.crud.organisation import get_login_active_org_by_slug, get_organisation, is_login_active_org
 from farna.db.crud.token_family import (
     advance_sequence,
     blacklist_family,
@@ -99,6 +100,7 @@ _MSG_REFRESH_TOKEN_CLAIMS = "Invalid refresh token claims"
 # never leak WHICH of unknown/expired/consumed/revoked the token is.
 _MSG_INVALID_OR_EXPIRED_INVITATION = "Invalid or expired invitation"
 _CODE_AUTH_ACCEPT_INVITE = "auth.accept_invite"
+_CODE_AUTH_ACCEPT_INVITE_VALIDATE = "auth.accept_invite_validate"
 _MSG_INVITE_NOT_LOCAL_ACCOUNT = "This email belongs to an SSO account. Sign in with your identity provider instead."
 
 
@@ -832,6 +834,25 @@ class AcceptInviteResponse(BaseModel):
     existing_account: bool = False
 
 
+class AcceptInviteValidateRequest(BaseModel):
+    token: str = Field(min_length=1)
+
+
+class AcceptInviteValidateResponse(BaseModel):
+    """Read-only verdict on an invite token.
+
+    ``email`` and ``organisation_name`` are populated ONLY for
+    ``state == "valid"``; the route serialises with ``exclude_none`` so the
+    unusable states (``expired`` / ``used`` / ``revoked`` / ``not_found``) carry
+    just ``state`` on the wire. The fields are declared optional here because a
+    single response model serves every state; that is the documented contract.
+    """
+
+    state: Literal["valid", "expired", "used", "revoked", "not_found"]
+    email: str | None = None
+    organisation_name: str | None = None
+
+
 async def _reject_invitation(limiter: AuthRateLimiter | None, ip: str) -> NoReturn:
     """Denial path shared by every invalid-invitation branch.
 
@@ -1089,6 +1110,147 @@ async def accept_invite(
         ) from None
 
     return AcceptInviteResponse(existing_account=existing_account)
+
+
+async def _check_invite_validate_rate_limit(limiter: AuthRateLimiter | None, ip: str) -> None:
+    """Refuse the probe once ITS OWN bucket is exhausted (oracle guard).
+
+    Mirrors the ``AuthRateLimitMiddleware`` verdict — 429 with ``Retry-After`` —
+    against the probe's separate namespace, so an unbounded hammer of unusable
+    tokens is still throttled without ever touching the login budget.
+    """
+    if limiter is None:
+        return
+    allowed, retry_after = await limiter.check_login(ip)
+    if not allowed:
+        _log.warning("auth.accept_invite_validate.rate_limited", extra={"ip": ip})
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many invitation checks. Try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
+async def _record_invite_validate_failure(limiter: AuthRateLimiter | None, ip: str) -> None:
+    """Record a failed invite-token validation for an unusable token.
+
+    Mirrors the accept path's ``record_failure`` on every denial, but against the
+    probe's OWN budget (``get_invite_validate_rate_limiter``) so a reloaded
+    expired link can never consume the login lockout. Nothing is recorded for a
+    valid token, and nothing clears the limiter either — a read-only probe must
+    never reset the failures a real accept attempt earned.
+    """
+    if limiter is not None:
+        await limiter.record_failure(ip)
+
+
+def _invite_validation_state(invitation: Invitation | None) -> Literal["valid", "expired", "used", "revoked", "not_found"]:
+    """Classify an invitation row for the read-only validate endpoint.
+
+    Precedence: ``used`` before ``revoked`` before ``expired`` — a consumed
+    invitation is "used" even when it has also expired or been revoked.
+
+    ``expires_at`` is tz-aware on Postgres but naive on the SQLite test backend
+    (``DateTime(timezone=True)`` does not round-trip on SQLite), so normalise
+    before comparing rather than raising ``TypeError`` on a naive value.
+    """
+    if invitation is None:
+        return "not_found"
+    if invitation.consumed_at is not None:
+        return "used"
+    if invitation.revoked_at is not None:
+        return "revoked"
+    expires_at = invitation.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
+    if expires_at <= datetime.now(UTC):
+        return "expired"
+    return "valid"
+
+
+@router.post(
+    "/accept-invite/validate",
+    response_model_exclude_none=True,
+    dependencies=[
+        Depends(
+            audited_system("invite_validate_attempted", "invitation", actor_source="pre_auth"),
+        )
+    ],
+)
+@handle_db_errors(_CODE_AUTH_ACCEPT_INVITE_VALIDATE)
+async def accept_invite_validate(
+    req: AcceptInviteValidateRequest,
+    request: Request,
+    settings: Settings = Depends(get_settings),
+    session: AsyncSession = Depends(get_db_session),
+) -> AcceptInviteValidateResponse:
+    """Report whether an invite token is usable, without redeeming it.
+
+    Unauthenticated by design — the token IS the credential, so this route must
+    never depend on an authenticated principal and never answers 401. It is
+    READ-ONLY for business state: it neither consumes the invitation, nor
+    extends ``expires_at``, nor mutates any row. Its only side effects are the
+    coarse ``audited_system`` event (the pre-auth probe is a security event, like
+    ``login_attempted``) and, for an unusable token, a rate-limit failure — so
+    the accept page can report a problem the moment it opens.
+
+    ``state`` is one of ``valid`` / ``expired`` / ``used`` / ``revoked`` /
+    ``not_found``, resolved in that precedence (used before revoked before
+    expired). ``email`` and ``organisation_name`` are returned ONLY for
+    ``state == "valid"``, never for an unusable token, and the response reveals
+    nothing about whether the invited email already has an account.
+
+    The non-locking token lookup runs inside ``bootstrap_read`` — the scoped
+    ``app.bootstrap_context`` grant ADR 070 §2 requires for the ``invitations``
+    RLS policy (migration 0368) — because no organisation context exists yet.
+    Unlike the accept path it uses neither the live-only read nor a row lock: a
+    probe must not lock the row it only inspects. Unusable tokens record an
+    IP-based rate-limit failure, and the probe is refused once ITS OWN budget is
+    exhausted — a bucket separate from the login / accept-invite one, so a burst
+    of probes (the page validates on every mount) can never lock anyone out of
+    signing in. A valid probe records nothing and clears nothing. The token is
+    taken in the body and is never logged.
+    """
+    ip = _client_ip(request)
+    # The probe has its OWN failure budget, never the login / accept one, so a
+    # reloaded expired link cannot lock anyone out of signing in.
+    limiter = get_invite_validate_rate_limiter(settings)
+    await _check_invite_validate_rate_limit(limiter, ip)
+    # Pre-auth: no tenant is known yet, so attribute the audited_system event to
+    # the unattributed sentinel org (mirrors the login/demo/refresh paths).
+    bind_audit_org(request, SYSTEM_ORG_ID)
+
+    # Pre-auth: no principal and no org context exist yet. The grant is scoped
+    # to this one pinned lookup and cleared as the bootstrap_read block exits.
+    organisation_name: str | None = None
+    async with session.begin(), bootstrap_read(session):
+        invitation = await get_by_token_hash(session, hash_invitation_token(req.token))
+        if invitation is not None:
+            organisation = await get_organisation(session, invitation.organisation_id)
+            # A soft-deleted or suspended organisation cannot log in, so its
+            # invitation is not usable either. `get_organisation` does not filter
+            # `deleted_at`/`status`, so the liveness of the INVITING org is the
+            # login surface's own predicate rather than a NULL check.
+            if organisation is not None and is_login_active_org(organisation):
+                organisation_name = organisation.name
+
+    state = _invite_validation_state(invitation)
+    if state != "valid":
+        await _record_invite_validate_failure(limiter, ip)
+        return AcceptInviteValidateResponse(state=state)
+
+    # `state == "valid"` implies a row was found; an invitation whose
+    # organisation is gone or inactive is unusable, and reporting it as valid
+    # would leak the invited identity for an org nobody can sign in to.
+    if invitation is None or organisation_name is None:
+        await _record_invite_validate_failure(limiter, ip)
+        return AcceptInviteValidateResponse(state="not_found")
+
+    return AcceptInviteValidateResponse(
+        state="valid",
+        email=invitation.email,
+        organisation_name=organisation_name,
+    )
 
 
 # ---------------------------------------------------------------------------
