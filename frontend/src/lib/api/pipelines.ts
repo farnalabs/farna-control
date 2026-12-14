@@ -3,9 +3,10 @@ import { api } from './client'
 /**
  * Options for creating a blank pipeline.
  *
- * `folderId` is optional: the onboarding wizard creates an unfiled pipeline
- * (sends `folder_id: null`), while the pipelines list files the new pipeline
- * into the folder the empty state is scoped to.
+ * `folderId` is optional and omits `folder_id` from the wire body when not
+ * supplied: the onboarding wizard creates an unfiled pipeline and previously
+ * omitted the key, while the pipelines list files the new pipeline into the
+ * folder the empty state is scoped to (passing a folder id or explicit null).
  */
 export interface CreateBlankPipelineOptions {
   description?: string | null
@@ -18,7 +19,8 @@ export interface CreateBlankPipelineOptions {
  * Used by both the onboarding wizard and the pipelines list's "New Pipeline"
  * action. Keeps the default body shape (org visibility, concurrency, timeouts,
  * autonomy and stale-run timeout) in one place so the two entry points cannot
- * drift apart.
+ * drift apart. `folder_id` is only included when the caller supplies
+ * `folderId`, keeping both call sites' wire bodies unchanged.
  *
  * Returns the full openapi-fetch result (`data`, `error`, `response`) rather
  * than unwrapping it, so callers can still inspect `response` for status-based
@@ -33,7 +35,7 @@ export function createBlankPipeline(
       name,
       description: options.description ?? null,
       visibility: 'org',
-      folder_id: options.folderId ?? null,
+      ...(options.folderId !== undefined ? { folder_id: options.folderId } : {}),
       max_concurrent_runs: 10,
       lock_wait_timeout_seconds: 30,
       node_timeout_seconds: 300,

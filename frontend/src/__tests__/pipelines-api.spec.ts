@@ -38,20 +38,36 @@ describe('createBlankPipeline', () => {
     })
   })
 
-  it('sends a null folder and the onboarding description', async () => {
+  it('omits folder_id for the onboarding shape and sends the passed description', async () => {
     await createBlankPipeline('Onboarded pipeline', { description: 'From onboarding' })
 
     expect(mockPost).toHaveBeenCalledWith('/api/v1/pipelines', {
       body: {
         name: 'Onboarded pipeline',
         description: 'From onboarding',
+        ...blankDefaults,
+      },
+    })
+    const [, options] = mockPost.mock.calls[0]
+    expect(options.body).not.toHaveProperty('folder_id')
+  })
+
+  it('includes folder_id: null when the caller explicitly supplies a null folder', async () => {
+    await createBlankPipeline('Unfiled pipeline', { description: null, folderId: null })
+
+    expect(mockPost).toHaveBeenCalledWith('/api/v1/pipelines', {
+      body: {
+        name: 'Unfiled pipeline',
+        description: null,
         folder_id: null,
         ...blankDefaults,
       },
     })
+    const [, options] = mockPost.mock.calls[0]
+    expect(options.body).toHaveProperty('folder_id', null)
   })
 
-  it('sends a null folder when called without options and a null description', async () => {
+  it('omits folder_id when called without options', async () => {
     await createBlankPipeline('Bare pipeline')
     await createBlankPipeline('Null description', { description: null })
 
@@ -59,7 +75,6 @@ describe('createBlankPipeline', () => {
       body: {
         name: 'Bare pipeline',
         description: null,
-        folder_id: null,
         ...blankDefaults,
       },
     })
@@ -67,10 +82,13 @@ describe('createBlankPipeline', () => {
       body: {
         name: 'Null description',
         description: null,
-        folder_id: null,
         ...blankDefaults,
       },
     })
+    const [, firstOptions] = mockPost.mock.calls[0]
+    const [, secondOptions] = mockPost.mock.calls[1]
+    expect(firstOptions.body).not.toHaveProperty('folder_id')
+    expect(secondOptions.body).not.toHaveProperty('folder_id')
   })
 
   it('returns the api.POST result unchanged', async () => {
