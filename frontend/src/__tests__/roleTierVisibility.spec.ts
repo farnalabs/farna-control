@@ -21,7 +21,7 @@ import {
 } from '../router/roleTierVisibility'
 
 function planFacts(overrides: Partial<RoleTierPlanFacts> = {}): RoleTierPlanFacts {
-  return { loaded: true, devMode: false, hasEntitlement: () => true, ...overrides }
+  return { loaded: true, devMode: false, isDemoSession: false, hasEntitlement: () => true, ...overrides }
 }
 
 /** Facts with every input already resolved, so the evaluator cannot defer. */
@@ -233,6 +233,17 @@ describe('decideRoleTierVisibility — the decision table', () => {
       decideRoleTierVisibility(facts({ meta: { visibility }, plan: planFacts({ devMode: true }) })),
     ).toEqual({ outcome: 'allow' })
   })
+
+  it.each(['unreleased'] as const)(
+    'bounces an %s surface in a demo session even when dev mode is on',
+    (visibility) => {
+      expect(
+        decideRoleTierVisibility(
+          facts({ meta: { visibility }, plan: planFacts({ devMode: true, isDemoSession: true }) }),
+        ),
+      ).toEqual({ outcome: 'dashboard', reason: 'hidden_surface' })
+    },
+  )
 
   it('prefers the entitlement lock over the hidden-surface bounce', () => {
     expect(
