@@ -159,7 +159,7 @@ jobs:
           $tagSpec = 'refs/tags/{0}:refs/tags/{0}' -f $env:GARNET_VERSION
           & git -C $sourceDir fetch --quiet --depth 1 origin $tagSpec 2>$null
           if ($LASTEXITCODE -eq 0) {
-            $tagCommit = (& git -C $sourceDir rev-parse ('refs/tags/{0}^{commit}' -f $env:GARNET_VERSION)).Trim()
+            $tagCommit = (& git -C $sourceDir rev-parse ('refs/tags/' + $env:GARNET_VERSION + '^{commit}')).Trim()
             if ($LASTEXITCODE -ne 0 -or $tagCommit -ne $env:GARNET_SOURCE_COMMIT) {
               throw "Garnet tag $env:GARNET_VERSION resolves to $tagCommit, which is not the pinned commit $env:GARNET_SOURCE_COMMIT"
             }
