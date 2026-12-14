@@ -11,6 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _TEAM_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
+# FAR-3230: the only values ck_team_memberships_role accepts.
+_DB_VALID_TEAM_ROLES = frozenset({"viewer", "runner", "operator"})
 
 
 @pytest.fixture
@@ -543,7 +545,7 @@ class TestScimGroupMembership:
         assert result is existing
 
     async def test_add_member_creates_membership(self, mock_session: AsyncMock) -> None:
-        created = _make_membership(role="member")
+        created = _make_membership(role="viewer")
         with (
             patch(
                 "farna.db.crud.scim.get_membership_by_team_and_account",
@@ -559,8 +561,10 @@ class TestScimGroupMembership:
             org_id=_ORG_ID,
             team_id=_TEAM_ID,
             account_id=_ACCOUNT_ID,
-            role="member",
+            role="viewer",
         )
+        # FAR-3230: the role written must be one ck_team_memberships_role accepts.
+        assert add_team_member.await_args.kwargs["role"] in _DB_VALID_TEAM_ROLES
         assert result is created
 
     async def test_remove_member_missing_returns_false(self, mock_session: AsyncMock) -> None:
@@ -888,3 +892,45 @@ class TestScimAgainstARealSession:
 
         active_map = await scim_user_active_map(real_session, org_id, [account_id])
         assert active_map[account_id] is False
+
+    async def test_add_group_member_writes_a_db_valid_role(self, real_session: AsyncSession) -> None:
+        """FAR-3230: a real session proves a group-member add writes ``viewer``.
+
+        ``scim_add_group_member`` defaulted to ``"member"``, which
+        ``ck_team_memberships_role`` rejects (viewer | runner | operator), so
+        every SCIM group-member add failed on Postgres with an IntegrityError the
+        route mapped to 409. The real-Postgres conformance suite (FAR-3236)
+        carries the end-to-end proof; here the same CHECK constraint runs on
+        SQLite, so a regression fails without a database server.
+        """
+        from sqlalchemy.exc import IntegrityError
+
+        from farna.db.crud.scim import scim_add_group_member
+        from farna.db.crud.team_membership import add_team_member
+        from farna.db.models.account import Account
+        from farna.db.models.organisation import Organisation
+        from farna.db.models.team import Team
+
+        org_id = uuid.uuid4()
+        owner_id = uuid.uuid4()
+        member_id = uuid.uuid4()
+        other_member_id = uuid.uuid4()
+        team_id = uuid.uuid4()
+        org = Organisation(id=org_id, name="SCIM Group Org", slug="scim-group-org")
+        owner = Account(id=owner_id, email="owner@example.com", display_name="Owner", active=True, is_break_glass=False)
+        member = Account(id=member_id, email="member@example.com", display_name="Member", active=True, is_break_glass=False)
+        other_member = Account(id=other_member_id, email="other@example.com", display_name="Other", active=True, is_break_glass=False)
+        team = Team(id=team_id, organisation_id=org_id, name="Engineering", account_id=owner_id)
+        real_session.add_all([org, owner, member, other_member, team])
+        await real_session.flush()
+
+        membership = await scim_add_group_member(real_session, org_id=org_id, team_id=team_id, user_id=member_id)
+
+        assert membership.role == "viewer"
+        assert membership.role in _DB_VALID_TEAM_ROLES
+
+        # The constraint is what failed on Postgres — prove it is live here too,
+        # so this test cannot pass against a schema that dropped the CHECK.
+        with pytest.raises(IntegrityError):
+            await add_team_member(real_session, org_id=org_id, team_id=team_id, account_id=other_member_id, role="member")
+        await real_session.rollback()

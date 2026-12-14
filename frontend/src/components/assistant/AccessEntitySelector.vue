@@ -87,9 +87,19 @@ import { ref, computed, onUnmounted, watch } from 'vue'
 import Input from '../ui/Input.vue'
 import Listbox, { type ListboxExposed, type ListboxOption } from '../ui/Listbox.vue'
 
+/**
+ * A selectable entity row. The selector is generic over the label and
+ * description columns, so only the id is known up front; every other field is
+ * read by name and narrowed to display text.
+ */
+interface AccessEntity {
+  id: string
+  [field: string]: unknown
+}
+
 const props = withDefaults(defineProps<{
   modelValue: string[]
-  entities?: Array<Record<string, any>>
+  entities?: AccessEntity[]
   labelField: string
   descriptionField?: string
   placeholder?: string
@@ -115,6 +125,12 @@ const inputRef = ref<HTMLInputElement | null>(null)
 const listboxRef = ref<ListboxExposed | null>(null)
 const activeIndex = ref(0)
 
+/** Read a label/description column as display text; a non-string value renders as empty. */
+function fieldText(entity: AccessEntity, field: string): string {
+  const value = entity[field]
+  return typeof value === 'string' ? value : ''
+}
+
 // `Input` renders a PrimeVue InputText, so a template ref resolves to the
 // component instance; keep the native element for the imperative focus call.
 function setInputRef(el: unknown): void {
@@ -137,8 +153,8 @@ const filteredEntities = computed(() => {
   const q = query.value.trim().toLowerCase()
   if (!q) return availableEntities.value
   return availableEntities.value.filter(e => {
-    const label = (e[props.labelField] || '').toLowerCase()
-    const desc = props.descriptionField ? (e[props.descriptionField] || '').toLowerCase() : ''
+    const label = fieldText(e, props.labelField).toLowerCase()
+    const desc = props.descriptionField ? fieldText(e, props.descriptionField).toLowerCase() : ''
     return label.includes(q) || desc.includes(q)
   })
 })
@@ -149,7 +165,7 @@ const selectedEntities = computed(() =>
 
 // The listbox owns the ARIA wiring; the focused input reads the ids back off
 // the exposed instance so `aria-activedescendant` follows the active row.
-const entityOptions = computed<ListboxOption<Record<string, any>>[]>(() =>
+const entityOptions = computed<ListboxOption<AccessEntity>[]>(() =>
   filteredEntities.value.map(entity => ({ value: entity })),
 )
 const listboxId = computed(() => listboxRef.value?.listboxId)
@@ -166,7 +182,7 @@ watch(filteredEntities, (entities) => {
 })
 
 function optionClass(
-  _option: ListboxOption<Record<string, any>>,
+  _option: ListboxOption<AccessEntity>,
   _index: number,
   active: boolean,
 ): string {
@@ -176,17 +192,18 @@ function optionClass(
   ].join(' ')
 }
 
-function displayLabel(entity: Record<string, any>): string {
-  return entity[props.labelField] || entity.id
+function displayLabel(entity: AccessEntity): string {
+  return fieldText(entity, props.labelField) || entity.id
 }
 
-function displayDescription(entity: Record<string, any>): string {
-  return props.descriptionField && entity[props.descriptionField]
-    ? `(${entity[props.descriptionField]})`
+function displayDescription(entity: AccessEntity): string {
+  const description = fieldText(entity, props.descriptionField)
+  return props.descriptionField && description
+    ? `(${description})`
     : ''
 }
 
-function select(entity: Record<string, any>) {
+function select(entity: AccessEntity) {
   if (selectedSet.value.has(entity.id)) return
   selectedIds.value = [...selectedIds.value, entity.id]
   query.value = ''
@@ -194,7 +211,7 @@ function select(entity: Record<string, any>) {
   inputRef.value?.focus()
 }
 
-function onSelect(option: ListboxOption<Record<string, any>>) {
+function onSelect(option: ListboxOption<AccessEntity>) {
   select(option.value)
 }
 
