@@ -73,6 +73,8 @@ Captions, in full:
 
 A one-line note at the top states that the preference follows the account across organisations, because it is stored on the account rather than the membership.
 
+The entry point is the sidebar identity block, directly under the user's email, not a navigation item and not a first-run affordance. The feature is deliberately for people who have already explored the product and want a smaller surface, so discoverability from a first login is not a goal. It must never live inside a configurable group, because a page that lets a person empty groups must not be hideable by emptying one.
+
 ## 5. The admin Features page
 
 Route `/admin/features`. Title `Features`. Subtitle `Decide what your organisation can use, and what starts in everyone's sidebar.` This page replaces `/admin/feature-flags` and the org-flags card on `/admin/org`. Two pages with two vocabularies is what made availability, default and personal preference read as peers.
@@ -101,7 +103,13 @@ The personal Features page has no advanced controls.
 
 ## 7. The demo
 
+The demo principal is an organisation viewer by construction (`DEMO_ORG_ROLE`), and read-only is enforced by role: every route that changes organisation configuration or governance state requires runner or above. The viewer-floor writes that do exist are self-scoped preferences, frontend telemetry ingestion and a registry download into the local library; none of them is a governance or configuration change. No additional write-deny mechanism is needed and none should be added. The demo therefore shows exactly what a viewer sees, which is the honest surface and is not a defect.
+
+A viewer's role admits the Dashboard, Pipelines, Runs, Library, Schemas, Analytics, Evidence and Governance, and refuses the admin-gated surfaces: the audit log, costs, run retention, users, organisation settings, connectors, model backends, runners, teams and SSO. The compliance evidence index and risk assessment carry `private_preview`, so they are unreachable outside developer mode and are not a demo-specific absence; the demo's sidebar hides them even when developer mode is on. If the demo must sell those, the honest route is marketing screenshots rather than a writable admin principal.
+
 The demo organisation's state is curated so the advertised product is complete; every feature being sold is On. The Features page renders as a read-only catalogue with no controls, because a disabled control is not focusable and therefore unreachable for a keyboard user, and a control that persists nothing is a lie. One line at the top: `In your own instance, you choose which of these are in your sidebar.` A deliberately disabled feature is labelled `Turned off in this demo` and never `Your organisation turned this off`. Commercial locks remain visible and their call to action goes to the public pricing page, not to the fixture licence page. States B and E never appear. The admin Features page is unreachable from the demo principal.
+
+The demo must not show the onboarding checklist. The backend computes `is_first_run` from onboarding progress alone and never checks whether the organisation already has pipelines, so sample data does not suppress the banner; the demo organisation's progress must be seeded as dismissed.
 
 ## 8. Migration of the organisation override
 
