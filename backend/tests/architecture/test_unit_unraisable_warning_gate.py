@@ -320,17 +320,23 @@ def test_merge_train_delegates_unit_validation_to_the_gated_workflow() -> None:
     assert validate.get("uses") == "./.github/workflows/merge-validate.yml"
 
 
-def _declared_opt_in_inputs(workflow: dict[str, Any]) -> set[str]:
-    """The ``workflow_call`` input names this reusable workflow declares.
+#: An ``inputs.<name>`` reference in a job-level ``if:`` of a reusable workflow.
+_INPUT_REFERENCE = re.compile(r"inputs\.(\w+)")
 
-    A gated docker job must name one of these in its ``if:``, so the opt-in is a
-    declared, discoverable trigger rather than an unnamed condition that could
-    silently never be true. PyYAML parses YAML 1.1, where a bare ``on:`` key
-    resolves to the boolean ``True``, so both spellings are read.
+
+def _declared_call_inputs(workflow: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The ``workflow_call`` input declarations of this reusable workflow.
+
+    Keyed by input name, mapped to its declaration mapping. A gated docker job
+    must gate on these, so the opt-in is a declared, discoverable trigger rather
+    than an unnamed condition that could silently never be true. PyYAML parses
+    YAML 1.1, where a bare ``on:`` key resolves to the boolean ``True``, so both
+    spellings are read.
     """
     triggers = workflow.get("on") or workflow.get(True) or {}
     call_trigger = triggers.get("workflow_call") or {}
-    return set(call_trigger.get("inputs") or {})
+    inputs = call_trigger.get("inputs") or {}
+    return {name: declaration or {} for name, declaration in inputs.items()}
 
 
 def _docker_pytest_jobs(workflow: dict[str, Any]) -> list[tuple[str, dict[str, Any], set[str]]]:
@@ -371,13 +377,15 @@ def test_runner_ci_command_runs_every_docker_test_module() -> None:
     Asserting the union against the tree keeps the gate's teeth: a docker module
     that no job wires in fails here (the gap this closes: two of the four
     modules were gated yet never executed in CI), and a module dropped from
-    every command fails too. A module in the gated tier must additionally be
-    named by a job whose ``if:`` references a DECLARED ``workflow_call`` input,
-    so the opt-in is recorded rather than implied - a gated module behind an
-    unnamed condition would silently never run.
+    every command fails too. A module in the gated tier must additionally sit
+    behind a job-level ``if:`` whose every ``inputs.<name>`` reference is a
+    DECLARED ``workflow_call`` input, at least one of them a boolean defaulting
+    to false. That pins the opt-in rather than implying it: a mistyped or
+    removed opt-in input would otherwise leave the gate silently never true, so
+    the module would never run.
     """
     workflow = yaml.safe_load(RUNNER_CI_WORKFLOW.read_text(encoding="utf-8"))
-    declared_inputs = _declared_opt_in_inputs(workflow)
+    declared_inputs = _declared_call_inputs(workflow)
 
     ungated: set[str] = set()
     opt_in: set[str] = set()
@@ -387,8 +395,12 @@ def test_runner_ci_command_runs_every_docker_test_module() -> None:
             ungated |= modules
             continue
         assert isinstance(condition, str), f"job {job_name!r} carries a non-string `if:`: {condition!r}"
-        named = sorted(name for name in declared_inputs if f"inputs.{name}" in condition)
-        assert named, f"job {job_name!r} runs docker module(s) {sorted(modules)} behind an `if:` that names no declared workflow_call input, so the opt-in is not recorded: {condition}"
+        referenced = sorted(set(_INPUT_REFERENCE.findall(condition)))
+        assert referenced, f"job {job_name!r} runs docker module(s) {sorted(modules)} behind an `if:` that names no workflow_call input, so the opt-in is not recorded: {condition}"
+        undeclared = [name for name in referenced if name not in declared_inputs]
+        assert not undeclared, f"job {job_name!r} gates docker module(s) {sorted(modules)} on undeclared workflow_call input(s) {undeclared}: {condition}"
+        opt_in_flags = [name for name in referenced if declared_inputs[name].get("type") == "boolean" and declared_inputs[name].get("default") is False]
+        assert opt_in_flags, f"job {job_name!r} gates docker module(s) {sorted(modules)} on no boolean workflow_call input defaulting to false, so it is not a caller opt-in: {condition}"
         opt_in |= modules
 
     assert ungated, "no job runs a tests/docker module without a job-level condition"
