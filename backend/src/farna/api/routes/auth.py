@@ -5,7 +5,7 @@ import logging
 import secrets
 import uuid
 from datetime import UTC, datetime
-from typing import NamedTuple, NoReturn
+from typing import Literal, NamedTuple, NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
@@ -61,6 +61,7 @@ from farna.db.crud.account import (
 from farna.db.crud.break_glass_deny import is_break_glass_denied
 from farna.db.crud.invitations import (
     consume_invitation,
+    get_by_token_hash,
     get_valid_by_token_hash,
     hash_invitation_token,
 )
@@ -70,7 +71,7 @@ from farna.db.crud.org_membership import (
     list_memberships_for_account,
     reactivate_membership,
 )
-from farna.db.crud.organisation import get_login_active_org_by_slug
+from farna.db.crud.organisation import get_login_active_org_by_slug, get_organisation
 from farna.db.crud.token_family import (
     advance_sequence,
     blacklist_family,
@@ -99,6 +100,7 @@ _MSG_REFRESH_TOKEN_CLAIMS = "Invalid refresh token claims"
 # never leak WHICH of unknown/expired/consumed/revoked the token is.
 _MSG_INVALID_OR_EXPIRED_INVITATION = "Invalid or expired invitation"
 _CODE_AUTH_ACCEPT_INVITE = "auth.accept_invite"
+_CODE_AUTH_ACCEPT_INVITE_VALIDATE = "auth.accept_invite_validate"
 _MSG_INVITE_NOT_LOCAL_ACCOUNT = "This email belongs to an SSO account. Sign in with your identity provider instead."
 
 
@@ -832,6 +834,25 @@ class AcceptInviteResponse(BaseModel):
     existing_account: bool = False
 
 
+class AcceptInviteValidateRequest(BaseModel):
+    token: str = Field(min_length=1)
+
+
+class AcceptInviteValidateResponse(BaseModel):
+    """Read-only verdict on an invite token.
+
+    ``email`` and ``organisation_name`` are populated ONLY for
+    ``state == "valid"``; the route serialises with ``exclude_none`` so the
+    unusable states (``expired`` / ``used`` / ``revoked`` / ``not_found``) carry
+    just ``state`` on the wire. The fields are declared optional here because a
+    single response model serves every state; that is the documented contract.
+    """
+
+    state: Literal["valid", "expired", "used", "revoked", "not_found"]
+    email: str | None = None
+    organisation_name: str | None = None
+
+
 async def _reject_invitation(limiter: AuthRateLimiter | None, ip: str) -> NoReturn:
     """Denial path shared by every invalid-invitation branch.
 
@@ -1089,6 +1110,123 @@ async def accept_invite(
         ) from None
 
     return AcceptInviteResponse(existing_account=existing_account)
+
+
+async def _record_invite_validate_failure(limiter: AuthRateLimiter | None, ip: str) -> None:
+    """Record a failed invite-token validation for an unusable token.
+
+    Mirrors the accept path's ``record_failure`` on every denial. Nothing is
+    recorded for a valid token, and nothing clears the limiter either — a
+    read-only probe must never reset the failures a real accept attempt earned.
+    """
+    if limiter is not None:
+        await limiter.record_failure(ip)
+
+
+def _invite_validation_state(invitation: Invitation | None) -> Literal["valid", "expired", "used", "revoked", "not_found"]:
+    """Classify an invitation row for the read-only validate endpoint.
+
+    Precedence: ``used`` before ``revoked`` before ``expired`` — a consumed
+    invitation is "used" even when it has also expired or been revoked.
+
+    ``expires_at`` is tz-aware on Postgres but naive on the SQLite test backend
+    (``DateTime(timezone=True)`` does not round-trip on SQLite), so normalise
+    before comparing rather than raising ``TypeError`` on a naive value.
+    """
+    if invitation is None:
+        return "not_found"
+    if invitation.consumed_at is not None:
+        return "used"
+    if invitation.revoked_at is not None:
+        return "revoked"
+    expires_at = invitation.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
+    if expires_at <= datetime.now(UTC):
+        return "expired"
+    return "valid"
+
+
+# FAR-3325: PRE-AUTH route — the invite token IS the credential, so there is no
+# principal to resolve and audited() cannot be used. The actor-less variant
+# records the coarse probe (method/path/outcome, never the token value) with a
+# SYSTEM actor; a token probe is a security event worth recording, and this is
+# the audit-coverage gate's required annotation for a POST route.
+@router.post(
+    "/accept-invite/validate",
+    response_model_exclude_none=True,
+    dependencies=[
+        Depends(
+            audited_system(
+                "invite_validate_attempted",
+                "invitation",
+                actor_source="pre_auth",
+            )
+        )
+    ],
+)
+@handle_db_errors(_CODE_AUTH_ACCEPT_INVITE_VALIDATE)
+async def accept_invite_validate(
+    req: AcceptInviteValidateRequest,
+    request: Request,
+    settings: Settings = Depends(get_settings),
+    session: AsyncSession = Depends(get_db_session),
+) -> AcceptInviteValidateResponse:
+    """Report whether an invite token is usable, without redeeming it.
+
+    Unauthenticated by design — the token IS the credential, so this route must
+    never depend on an authenticated principal and never answers 401. It is
+    READ-ONLY with respect to invitation state: it neither consumes the
+    invitation nor extends ``expires_at``, so the accept page can report a
+    problem the moment it opens. The only write is the coarse, actor-less
+    ``invite_validate_attempted`` audit event the ``audited_system`` dependency
+    records after the handler (the token value is never included).
+
+    ``state`` is one of ``valid`` / ``expired`` / ``used`` / ``revoked`` /
+    ``not_found``, resolved in that precedence (used before revoked before
+    expired). ``email`` and ``organisation_name`` are returned ONLY for
+    ``state == "valid"``, never for an unusable token, and the response reveals
+    nothing about whether the invited email already has an account.
+
+    The non-locking token lookup runs inside ``bootstrap_read`` — the scoped
+    ``app.bootstrap_context`` grant ADR 070 §2 requires for the ``invitations``
+    RLS policy (migration 0368) — because no organisation context exists yet.
+    Unlike the accept path it uses neither the live-only read nor a row lock: a
+    probe must not lock the row it only inspects. Unusable tokens record an
+    IP-based rate-limit failure, mirroring the accept path; a valid probe
+    records nothing and clears nothing. The token is taken in the body and is
+    never logged.
+    """
+    ip = _client_ip(request)
+    limiter = get_auth_rate_limiter(settings)
+
+    # Pre-auth: no principal and no org context exist yet. The grant is scoped
+    # to this one pinned lookup and cleared as the bootstrap_read block exits.
+    organisation_name: str | None = None
+    async with session.begin(), bootstrap_read(session):
+        invitation = await get_by_token_hash(session, hash_invitation_token(req.token))
+        if invitation is not None:
+            organisation = await get_organisation(session, invitation.organisation_id)
+            if organisation is not None:
+                organisation_name = organisation.name
+
+    state = _invite_validation_state(invitation)
+    if state != "valid":
+        await _record_invite_validate_failure(limiter, ip)
+        return AcceptInviteValidateResponse(state=state)
+
+    # `state == "valid"` implies a row was found; guard the organisation read
+    # (a soft-deleted org is not a usable invitation) without emitting a
+    # half-valid verdict.
+    if invitation is None or organisation_name is None:
+        await _record_invite_validate_failure(limiter, ip)
+        return AcceptInviteValidateResponse(state="not_found")
+
+    return AcceptInviteValidateResponse(
+        state="valid",
+        email=invitation.email,
+        organisation_name=organisation_name,
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -156,6 +156,7 @@ PRE_AUTH_API_ROUTES: Final[tuple[PreAuthRoute, ...]] = (
     PreAuthRoute("POST", "/api/v1/auth/login", "password login (mints the principal)"),
     PreAuthRoute("POST", "/api/v1/auth/demo", "demo auto-login (mints the principal; kill switch + demo scoping are the gates)"),
     PreAuthRoute("POST", "/api/v1/auth/accept-invite", "pre-enrollment invite token consumption (the token IS the credential)"),
+    PreAuthRoute("POST", "/api/v1/auth/accept-invite/validate", "read-only invite token probe (the token IS the credential; never answers 401)"),
     PreAuthRoute("POST", "/api/v1/auth/refresh", "refresh-token rotation (httpOnly refresh cookie is the credential)"),
     PreAuthRoute("POST", "/api/v1/auth/logout", "logout (httpOnly refresh cookie is the credential; nothing to authorise)"),
     PreAuthRoute("POST", "/api/v1/auth/saml/acs", "SAML assertion consumer service (IdP-authenticated via the assertion)"),
