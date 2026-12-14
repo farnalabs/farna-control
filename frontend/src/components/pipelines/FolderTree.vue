@@ -363,7 +363,7 @@ async function handleCreate() {
   creating.value = true
   createError.value = null
   try {
-    const body: Record<string, any> = { name: newFolderName.value.trim() }
+    const body: Record<string, unknown> = { name: newFolderName.value.trim() }
     if (newFolderParentId.value && newFolderParentId.value !== 'null') {
       body.parent_id = newFolderParentId.value
     }

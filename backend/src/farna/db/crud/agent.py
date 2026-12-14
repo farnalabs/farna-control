@@ -51,6 +51,7 @@ class CreateAgentOptions(TypedDict, total=False):
     prompt_always_visible: bool
     required_environment_capabilities: list[str] | None
     schema_profile: str | None
+    parameter_schema_id: uuid.UUID | None
 
 
 async def create_agent(
@@ -81,6 +82,7 @@ async def create_agent(
     prompt_always_visible = options.get("prompt_always_visible", False)
     required_environment_capabilities = options.get("required_environment_capabilities")
     schema_profile = options.get("schema_profile")
+    parameter_schema_id = options.get("parameter_schema_id")
     unknown_options = set(options) - set(CreateAgentOptions.__annotations__)
     if unknown_options:
         raise TypeError(f"unexpected create_agent options: {sorted(unknown_options)}")
@@ -108,6 +110,7 @@ async def create_agent(
         agent_commands=agent_commands,
         required_environment_capabilities=required_environment_capabilities or [],
         schema_profile=schema_profile,
+        parameter_schema_id=parameter_schema_id,
     )
     session.add(agent)
     await session.flush()
