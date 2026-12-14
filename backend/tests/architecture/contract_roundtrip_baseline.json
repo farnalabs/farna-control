@@ -517,7 +517,6 @@
     "put /api/v1/admin/monitor-config",
     "put /api/v1/admin/notifications/{webhook_id}",
     "put /api/v1/admin/org/hitl-review-window",
-    "put /api/v1/admin/org/mcp-human-linked-hitl-authority",
     "put /api/v1/admin/org/run-concurrency",
     "put /api/v1/admin/org/sandbox-concurrency",
     "put /api/v1/admin/org/work-item-agent-minting",
