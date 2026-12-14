@@ -78,7 +78,6 @@
     "get /api/v1/admin/notifications/{webhook_id}/deliveries",
     "get /api/v1/admin/org/export",
     "get /api/v1/admin/org/hitl-review-window",
-    "get /api/v1/admin/org/mcp-human-linked-hitl-authority",
     "get /api/v1/admin/org/run-concurrency",
     "get /api/v1/admin/org/sandbox-concurrency",
     "get /api/v1/admin/org/work-item-agent-minting",
