@@ -1617,6 +1617,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/accept-invite/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Accept Invite Validate
+         * @description Report whether an invite token is usable, without redeeming it.
+         *
+         *     Unauthenticated by design — the token IS the credential, so this route must
+         *     never depend on an authenticated principal and never answers 401. It is
+         *     READ-ONLY for business state: it neither consumes the invitation, nor
+         *     extends ``expires_at``, nor mutates any row. Its only side effects are the
+         *     coarse ``audited_system`` event (the pre-auth probe is a security event, like
+         *     ``login_attempted``) and, for an unusable token, a rate-limit failure — so
+         *     the accept page can report a problem the moment it opens.
+         *
+         *     ``state`` is one of ``valid`` / ``expired`` / ``used`` / ``revoked`` /
+         *     ``not_found``, resolved in that precedence (used before revoked before
+         *     expired). ``email`` and ``organisation_name`` are returned ONLY for
+         *     ``state == "valid"``, never for an unusable token, and the response reveals
+         *     nothing about whether the invited email already has an account.
+         *
+         *     The non-locking token lookup runs inside ``bootstrap_read`` — the scoped
+         *     ``app.bootstrap_context`` grant ADR 070 §2 requires for the ``invitations``
+         *     RLS policy (migration 0368) — because no organisation context exists yet.
+         *     Unlike the accept path it uses neither the live-only read nor a row lock: a
+         *     probe must not lock the row it only inspects. Unusable tokens record an
+         *     IP-based rate-limit failure, and the probe is refused once ITS OWN budget is
+         *     exhausted — a bucket separate from the login / accept-invite one, so a burst
+         *     of probes (the page validates on every mount) can never lock anyone out of
+         *     signing in. A valid probe records nothing and clears nothing. The token is
+         *     taken in the body and is never logged.
+         */
+        post: operations["accept_invite_validate_api_v1_auth_accept_invite_validate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/refresh": {
         parameters: {
             query?: never;
@@ -11878,6 +11923,32 @@ export interface components {
              * @default false
              */
             existing_account: boolean;
+        };
+        /** AcceptInviteValidateRequest */
+        AcceptInviteValidateRequest: {
+            /** Token */
+            token: string;
+        };
+        /**
+         * AcceptInviteValidateResponse
+         * @description Read-only verdict on an invite token.
+         *
+         *     ``email`` and ``organisation_name`` are populated ONLY for
+         *     ``state == "valid"``; the route serialises with ``exclude_none`` so the
+         *     unusable states (``expired`` / ``used`` / ``revoked`` / ``not_found``) carry
+         *     just ``state`` on the wire. The fields are declared optional here because a
+         *     single response model serves every state; that is the documented contract.
+         */
+        AcceptInviteValidateResponse: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "valid" | "expired" | "used" | "revoked" | "not_found";
+            /** Email */
+            email?: string | null;
+            /** Organisation Name */
+            organisation_name?: string | null;
         };
         /** AcceptanceRateResponse */
         AcceptanceRateResponse: {
@@ -29509,6 +29580,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AcceptInviteResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    accept_invite_validate_api_v1_auth_accept_invite_validate_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AcceptInviteValidateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AcceptInviteValidateResponse"];
                 };
             };
             /** @description Validation Error */
