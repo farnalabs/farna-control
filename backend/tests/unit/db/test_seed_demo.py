@@ -212,7 +212,14 @@ async def _run_seed(session: AsyncSession, monkeypatch: pytest.MonkeyPatch, sett
     if session.in_transaction():
         await session.rollback()
     async with session.begin():
-        return await seed_demo(session)
+        summary = await seed_demo(session)
+    # Postgres scopes the RLS GUCs to the seed transaction (set_config(...,
+    # is_local=true)); the generic-backend test path records them on
+    # session.info, which outlives the transaction. Clear them so reads after
+    # the seed see the same unscoped state Postgres would.
+    for key in ("org_id", "user_id", "org_role", "execution_context", "bootstrap_context"):
+        session.info.pop(key, None)
+    return summary
 
 
 async def _count(session: AsyncSession, model: type) -> int:
