@@ -265,7 +265,7 @@ import DataCard from '../../components/ui/DataCard.vue'
 import Field from '../../components/ui/Field.vue'
 import Input from '../../components/ui/Input.vue'
 import Textarea from '../../components/ui/Textarea.vue'
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useEnvironmentProfilesStore } from '../../stores/environmentProfiles'
@@ -318,6 +318,28 @@ const formError = ref<string | null>(null)
 // applies `exclude_unset` updates, so hardcoding 'org' would silently flip a
 // team-scoped profile to org while its owner_team_id survived.
 const loadedVisibility = ref('org')
+// FAR-3279: the stored config_json of the loaded profile is preserved on
+// save — a local profile's sandbox engine is merged into it rather than
+// replacing the whole object (which previously discarded stored keys such as
+// timeout_seconds / memory_mb).
+const loadedConfigJson = ref<Record<string, unknown>>({})
+// True while onMounted is hydrating an existing profile, so the provider
+// watcher does not overwrite the stored network_policy.
+const loadingProfile = ref(false)
+
+// FAR-3279: the local runner denies network egress by default. Selecting the
+// local provider in the form defaults the network policy to 'none' (the user
+// can still deliberately choose 'outbound' as the explicit opt-in).
+watch(
+  () => form.provider_type,
+  (newType, oldType) => {
+    if (loadingProfile.value) return
+    if (newType === 'local' && oldType !== 'local') {
+      form.network_policy = 'none'
+    }
+  },
+  { flush: 'sync' },
+)
 
 const formTierLabel = computed(() => {
   const tier = runnerTierForProvider(form.provider_type)
@@ -544,9 +566,19 @@ async function handleSubmit() {
     visibility: isUpdate ? loadedVisibility.value : 'org',
   }
   // FAR-3279: a `local` profile is OS-sandboxed only — it must declare the
-  // sandbox engine. The backend refuses to create/save it otherwise.
+  // sandbox engine. The backend refuses to create/save it otherwise. MERGE into
+  // the stored config_json so other stored keys (timeout_seconds, memory_mb,
+  // existing sandbox options) survive the save.
   if (form.provider_type === 'local') {
-    payload.config_json = { sandbox: { engine: 'mxc' } }
+    const storedConfig = loadedConfigJson.value
+    const storedSandbox =
+      typeof storedConfig.sandbox === 'object' && storedConfig.sandbox !== null && !Array.isArray(storedConfig.sandbox)
+        ? (storedConfig.sandbox as Record<string, unknown>)
+        : {}
+    payload.config_json = {
+      ...storedConfig,
+      sandbox: { ...storedSandbox, engine: 'mxc' },
+    }
   }
 
   try {
@@ -567,6 +599,9 @@ onMounted(async () => {
     await store.fetchProfile(profileId)
     if (store.currentProfile) {
       const p = store.currentProfile
+      loadingProfile.value = true
+      const storedConfig = (p as unknown as { config_json?: Record<string, unknown> }).config_json
+      loadedConfigJson.value = storedConfig && typeof storedConfig === 'object' ? JSON.parse(JSON.stringify(storedConfig)) : {}
       form.name = p.name
       form.description = p.description ?? ''
       form.provider_type = p.provider_type
@@ -577,6 +612,7 @@ onMounted(async () => {
       form.initialisation_strategy = p.initialisation_strategy
       form.persistence_policy = p.persistence_policy
       loadedVisibility.value = p.visibility
+      loadingProfile.value = false
     }
   }
 })

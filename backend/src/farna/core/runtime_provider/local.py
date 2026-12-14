@@ -34,7 +34,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import shutil
+import sys
 import tempfile
 import time
 import uuid
@@ -58,11 +60,14 @@ from farna.core.runtime_provider.process_sandbox import (
     ProcessSandbox,
     SandboxExecutorUnavailableError,
     SandboxPolicy,
+    unsupported_local_control,
 )
 
 _log = logging.getLogger(__name__)
 
 _DEFAULT_CMD_TIMEOUT = 300
+#: Bound on how long destroy_workspace waits for active commands to stop.
+_DESTROY_WAIT_TIMEOUT = 30.0
 
 #: The container-shaped ``$HOME`` the node runner writes prompt/input/output
 #: under. Mapped onto the host workspace for the file-I/O primitives.
@@ -84,19 +89,25 @@ class _WorkspaceSandboxConfig:
     timeout_seconds: int = _DEFAULT_CMD_TIMEOUT
 
 
-def _spec_allows_network(spec: WorkspaceSpec) -> bool:
-    """Resolve whether this workspace may egress (default: deny).
+class LocalWorkspaceProvisioningError(RuntimeProviderError):
+    """Workspace provisioning (e.g. ``git clone``) failed on the local tier."""
 
-    An explicit ``modulo.sandbox.allow_network`` metadata flag wins; otherwise a
-    non-empty, non-deny egress policy (e.g. ``outbound``) is the profile's
-    explicit opt-in. ``None`` / ``none`` / ``deny_all`` mean deny.
+
+def _spec_allows_network(spec: WorkspaceSpec) -> bool:
+    """Resolve whether this workspace may egress (default: DENY, fail closed).
+
+    An explicit ``modulo.sandbox.allow_network`` metadata flag is honoured;
+    otherwise the ONLY value that opts in to egress is the explicit
+    ``"outbound"`` egress policy. ``None`` / ``"none"`` / ``"deny_all"`` /
+    ``"deny"`` and any UNRECOGNISED value all deny — an unknown egress string
+    is never treated as allow.
     """
     metadata = spec.workspace_metadata or {}
     explicit = metadata.get(_METADATA_ALLOW_NETWORK)
     if explicit is not None:
         return explicit.strip().lower() in {"1", "true", "yes", "on"}
     egress = (spec.egress_policy or "").strip().lower()
-    return bool(egress) and egress not in {"none", "deny_all", "deny"}
+    return egress == "outbound"
 
 
 def _config_from_spec(spec: WorkspaceSpec) -> _WorkspaceSandboxConfig:
@@ -111,22 +122,59 @@ def _config_from_spec(spec: WorkspaceSpec) -> _WorkspaceSandboxConfig:
     )
 
 
-def _resolve_workspace_path(workspace_dir: str, path: str) -> str:
-    """Map a workspace path (container-shaped or relative) onto the host dir.
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
-    ``/home/user/foo`` -> ``<workspace>/foo``; a relative path is joined onto the
-    workspace; an existing absolute path outside ``/home/user`` is used as-is.
+
+def _resolve_workspace_path(workspace_dir: str, path: str) -> str:
+    """Resolve a workspace path (``/home/user/...`` or relative) INSIDE the workspace.
+
+    Every file primitive (read/write/list/stat) and the command wrapper route
+    through here. The rules:
+
+    - ``/home/user`` and ``/home/user/<rest>`` map under the workspace root;
+    - a relative path is joined onto the workspace root;
+    - any OTHER absolute path (POSIX ``/etc/...``, Windows ``C:\\...``, UNC) is
+      rejected — an existing host path is never returned as-is;
+    - the resolved path (with ``..`` collapsed and symlinks/junctions followed)
+      MUST equal the workspace root or sit inside it. A traversal that escapes
+      or a symlink whose target leaves the workspace raises
+      :class:`RuntimeProviderError`.
     """
+    if not isinstance(path, str) or "\x00" in path:
+        raise RuntimeProviderError(f"Invalid workspace path {path!r}")
+    workspace = Path(workspace_dir).resolve()
     normalized = path.replace("\\", "/")
-    workspace = Path(workspace_dir)
     if normalized == _SANDBOX_HOME:
-        return str(workspace)
-    if normalized.startswith(_SANDBOX_HOME + "/"):
-        return str(workspace / normalized[len(_SANDBOX_HOME) + 1 :])
-    candidate = Path(path)
-    if candidate.is_absolute() and candidate.exists():
-        return str(candidate)
-    return str(workspace / path.lstrip("/\\"))
+        relative = Path()
+    elif normalized.startswith(_SANDBOX_HOME + "/"):
+        relative = Path(normalized[len(_SANDBOX_HOME) + 1 :])
+    else:
+        if normalized.startswith("/") or _WINDOWS_DRIVE_RE.match(normalized) or Path(path).is_absolute():
+            raise RuntimeProviderError(f"Path {path!r} is outside the sandbox workspace; only /home/user/... or workspace-relative paths are allowed")
+        relative = Path(path)
+    candidate = workspace / relative
+    try:
+        resolved = candidate.resolve()
+    except OSError as exc:
+        raise RuntimeProviderError(f"Path {path!r} could not be resolved inside the workspace: {exc}") from exc
+    if resolved != workspace and workspace not in resolved.parents:
+        raise RuntimeProviderError(f"Path {path!r} escapes the sandbox workspace")
+    return str(resolved)
+
+
+def _map_logical_paths_in_text(workspace_dir: str, text: str) -> str:
+    """Rewrite ``/home/user`` path references in a command string to the host workspace.
+
+    Used by the local shell wrapper so an agent command authored against the
+    container-shaped home (``/home/user/prompt.md``) addresses the real
+    workspace on this host. The workspace path is emitted natively (POSIX
+    forward slashes, Windows backslashes).
+    """
+    if _SANDBOX_HOME not in text:
+        return text
+    workspace_path = str(Path(workspace_dir).resolve())
+    pattern = re.compile(r"(?<![\w/.-])" + re.escape(_SANDBOX_HOME) + r"(?=$|[/\s\"'`;|&()<>])")
+    return pattern.sub(lambda _match: workspace_path, text)
 
 
 class LocalRuntimeProvider(RuntimeProvider):
@@ -134,12 +182,19 @@ class LocalRuntimeProvider(RuntimeProvider):
 
     provider_id = "local"
 
+    #: Tells node_runner this provider's streaming exec accepts ``cmd_timeout``.
+    supports_command_timeout = True
+
     def __init__(self, max_concurrency: int = 2, *, sandbox: ProcessSandbox | None = None) -> None:
         self._max_concurrency = max_concurrency
         self._semaphore = asyncio.Semaphore(max_concurrency)
         self._workspaces: dict[str, str] = {}
         self._configs: dict[str, _WorkspaceSandboxConfig] = {}
         self._exec_tasks: set[asyncio.Task[None]] = set()
+        # Active sandboxed commands per workspace ref: (abort event, finished
+        # event). destroy_workspace aborts and waits for these before deleting
+        # the workspace, so a stalled writer can never race directory removal.
+        self._active_runs: dict[str, set[tuple[asyncio.Event, asyncio.Event]]] = {}
         # Production construction uses the real executor; a test injects a
         # ProcessSandbox with a fake executor_argv (the only test-only seam).
         self._sandbox: ProcessSandbox = sandbox or ProcessSandbox()
@@ -176,12 +231,15 @@ class LocalRuntimeProvider(RuntimeProvider):
             repo_url = spec.repo_url
             if repo_url:
                 provisioning = replace(config, allow_network=True)
-                await self._run_in_sandbox(
+                clone_result = await self._run_in_sandbox(
                     workspace_dir,
                     ["git", "clone", repo_url, "."],
                     config=provisioning,
                     cmd_timeout=spec.timeout_seconds,
                 )
+                if clone_result.exit_code != 0:
+                    detail = (clone_result.stderr or clone_result.stdout or "").strip()[:500]
+                    raise LocalWorkspaceProvisioningError(f"git clone of {repo_url!r} into the local workspace failed (exit {clone_result.exit_code})" + (f": {detail}" if detail else ""))
         except (asyncio.CancelledError, Exception):
             await asyncio.to_thread(shutil.rmtree, workspace_dir, ignore_errors=True)
             raise
@@ -200,12 +258,18 @@ class LocalRuntimeProvider(RuntimeProvider):
         workspace_dir = self._workspaces.get(provider_ref)
         if workspace_dir is None:
             raise ValueError(f"Unknown workspace: {provider_ref}")
-        return await self._run_in_sandbox(
-            workspace_dir,
-            command,
-            config=self._configs.get(provider_ref, _WorkspaceSandboxConfig()),
-            cmd_timeout=cmd_timeout,
-        )
+        abort, finished = self._register_active_run(provider_ref)
+        try:
+            return await self._run_in_sandbox(
+                workspace_dir,
+                command,
+                config=self._configs.get(provider_ref, _WorkspaceSandboxConfig()),
+                cmd_timeout=cmd_timeout,
+                abort_event=abort,
+            )
+        finally:
+            finished.set()
+            self._unregister_active_run(provider_ref, abort, finished)
 
     async def exec_command_stream(
         self,
@@ -213,6 +277,7 @@ class LocalRuntimeProvider(RuntimeProvider):
         command: list[str],
         *,
         environment: dict[str, str] | None = None,
+        cmd_timeout: int | None = None,
     ) -> ExecProcess:
         """Buffered streaming exec through the OS sandbox.
 
@@ -220,6 +285,11 @@ class LocalRuntimeProvider(RuntimeProvider):
         streaming is not exposed here. The contract is satisfied by running to
         completion and yielding the captured stdout/stderr as chunks, then the
         exit code — never a fabricated success.
+
+        ``cmd_timeout`` (the node timeout threaded by node_runner) bounds the
+        sandboxed command itself. ``ExecProcess.kill`` aborts the command and
+        WAITS for the process tree to be terminated before returning, so a
+        stalled node cannot keep writing after the watchdog fails it.
         """
         workspace_dir = self._workspaces.get(provider_ref)
         if workspace_dir is None:
@@ -231,15 +301,20 @@ class LocalRuntimeProvider(RuntimeProvider):
             config = replace(config, extra_env=tuple(merged.items()))
 
         channels: asyncio.Queue[ExecStreamChunk | None] = asyncio.Queue()
-        process = ExecProcess(self._drain(channels), self._noop_kill)
+        abort, finished = self._register_active_run(provider_ref)
+
+        async def _kill() -> None:
+            """Abort the streaming command and wait for its process tree to exit."""
+            abort.set()
+            await finished.wait()
+
+        process = ExecProcess(self._drain(channels), _kill)
 
         async def _run() -> None:
             try:
-                result = await self._run_in_sandbox(workspace_dir, command, config=config)
+                result = await self._run_in_sandbox(workspace_dir, command, config=config, cmd_timeout=cmd_timeout, abort_event=abort)
             except (SandboxExecutorUnavailableError, RuntimeProviderError) as exc:
                 process.error = str(exc)
-            except asyncio.CancelledError:
-                raise
             except Exception as exc:  # pragma: no cover - defensive
                 process.error = f"{type(exc).__name__}: {exc}"
             else:
@@ -251,11 +326,22 @@ class LocalRuntimeProvider(RuntimeProvider):
             finally:
                 await channels.put(None)
                 process.done.set()
+                finished.set()
+                self._unregister_active_run(provider_ref, abort, finished)
 
         task = asyncio.create_task(_run())
         self._exec_tasks.add(task)
         task.add_done_callback(self._exec_tasks.discard)
         return process
+
+    def _register_active_run(self, provider_ref: str) -> tuple[asyncio.Event, asyncio.Event]:
+        abort = asyncio.Event()
+        finished = asyncio.Event()
+        self._active_runs.setdefault(provider_ref, set()).add((abort, finished))
+        return abort, finished
+
+    def _unregister_active_run(self, provider_ref: str, abort: asyncio.Event, finished: asyncio.Event) -> None:
+        self._active_runs.get(provider_ref, set()).discard((abort, finished))
 
     async def _drain(self, channels: asyncio.Queue[ExecStreamChunk | None]) -> AsyncIterator[ExecStreamChunk]:
         while True:
@@ -264,15 +350,20 @@ class LocalRuntimeProvider(RuntimeProvider):
                 return
             yield item
 
-    async def _noop_kill(self) -> None:
-        return
-
     async def destroy_workspace(self, provider_ref: str) -> None:
-        """Remove the workspace temp directory."""
+        """Stop any live command for the workspace, then remove its temp dir."""
         workspace_dir = self._workspaces.pop(provider_ref, None)
         self._configs.pop(provider_ref, None)
         if workspace_dir is None:
             return
+        active = list(self._active_runs.pop(provider_ref, set()))
+        for abort, _finished in active:
+            abort.set()
+        if active:
+            try:
+                await asyncio.wait_for(asyncio.gather(*(finished.wait() for _abort, finished in active)), timeout=_DESTROY_WAIT_TIMEOUT)
+            except TimeoutError as exc:
+                raise RuntimeProviderError(f"Refusing to delete workspace {provider_ref}: an active command has not terminated") from exc
         try:
             await asyncio.to_thread(shutil.rmtree, workspace_dir, ignore_errors=True)
         except asyncio.CancelledError:
@@ -294,23 +385,25 @@ class LocalRuntimeProvider(RuntimeProvider):
         The OS sandbox enforces the workspace/filesystem grants and
         capability-based network denial. Controls it cannot express are refused
         with the typed :class:`ProviderCapabilityUnsupportedError` — never a
-        silent drop: a selective egress allowlist (``selected``), a read-only
-        workspace seal, or git-credential scoping.
+        silent drop. The refusal rule is the ONE shared owner
+        :func:`unsupported_local_control` (also used by the profile guard and
+        dispatch routing), so the refusal vocabularies cannot drift.
         """
-        if policy.read_only:
-            raise ProviderCapabilityUnsupportedError("The OS-sandboxed local runner cannot enforce a read-only workspace seal: the workspace is read-write for the agent. Use Docker or E2B for a read-only rootfs.")
-        if policy.egress_allowlist:
-            raise ProviderCapabilityUnsupportedError("The OS-sandboxed local runner cannot enforce a selective egress allowlist on this host (capability-based network denial only). Use a network policy of none/outbound, or Docker/Kubernetes for a selected allowlist.")
-        if policy.git_credentials:
-            raise ProviderCapabilityUnsupportedError("The OS-sandboxed local runner does not scope git credentials per workspace. Use Docker or E2B for git-credential scoping.")
+        unsupported = unsupported_local_control(
+            read_only=policy.read_only,
+            egress_allowlist=policy.egress_allowlist,
+            git_credentials=policy.git_credentials,
+        )
+        if unsupported is not None:
+            raise ProviderCapabilityUnsupportedError(
+                f"The OS-sandboxed local runner cannot enforce {unsupported} on this host. The workspace is read-write and network control is capability-based deny/outbound only. Use Docker or E2B for read-only, selected-allowlist or git-credential-scoped controls."
+            )
         return None
 
     async def close(self) -> None:
         for provider_ref in tuple(self._workspaces.keys()):
             try:
                 await self.destroy_workspace(provider_ref)
-            except asyncio.CancelledError:
-                raise
             except Exception:
                 _log.exception("Failed to remove workspace %s during close()", provider_ref)
 
@@ -355,6 +448,57 @@ class LocalRuntimeProvider(RuntimeProvider):
 
         return WorkspaceFileInfo(path=path, size=int(stat.st_size), is_dir=stat_module.S_ISDIR(stat.st_mode))
 
+    async def read_log_tail(self, provider_ref: str, *, max_bytes: int) -> bytes:
+        """Return the newest ``max_bytes`` characters of the workspace agent log."""
+        workspace_dir = self._require_workspace(provider_ref)
+        resolved = _resolve_workspace_path(workspace_dir, "/home/user/agent.log")
+        try:
+            data = await asyncio.to_thread(_read_bytes, resolved)
+        except FileNotFoundError:
+            return b""
+        except OSError as exc:
+            raise RuntimeProviderError(f"read_log_tail failed: {exc}") from exc
+        text = bytes(data).decode("utf-8", errors="replace")
+        if max_bytes <= 0:
+            return b""
+        return text[-max_bytes:].encode("utf-8")
+
+    # ------------------------------------------------------------------
+    # Node-runner command/env contract for the OS-sandboxed local tier
+    # ------------------------------------------------------------------
+
+    def map_sandbox_env(self, provider_ref: str, env: dict[str, str]) -> dict[str, str]:
+        """Map container-shaped ``/home/user/...`` env VALUES to host workspace paths."""
+        workspace_dir = self._require_workspace(provider_ref)
+        mapped: dict[str, str] = {}
+        for key, value in env.items():
+            if isinstance(value, str) and (value == _SANDBOX_HOME or value.startswith(_SANDBOX_HOME + "/")):
+                mapped[key] = _resolve_workspace_path(workspace_dir, value)
+            else:
+                mapped[key] = value
+        return mapped
+
+    def sandbox_shell_argv(self, provider_ref: str, command: str, *, log_path: str) -> list[str]:
+        """Build the host-shell argv for *command*, redirecting output into the workspace.
+
+        This is the provider half of the node-runner command contract:
+        node_runner asks the provider how to wrap the command and where its log
+        goes instead of hardcoding ``bash -c`` and a ``/home/user`` redirect.
+        The log path is mapped INSIDE the workspace grant, ``/home/user``
+        references in the command are mapped to the workspace, and the shell is
+        one the platform actually ships:
+
+        - Windows: a generated ``.cmd`` batch file in the workspace run by
+          ``cmd.exe /d /c`` (agent commands must be platform-native);
+        - POSIX: ``bash -c`` when available, else ``/bin/sh -c``.
+        """
+        workspace_dir = self._require_workspace(provider_ref)
+        host_log = _resolve_workspace_path(workspace_dir, log_path)
+        mapped_command = _map_logical_paths_in_text(workspace_dir, command)
+        if sys.platform == "win32":
+            return _build_windows_shell_argv(workspace_dir, mapped_command, host_log)
+        return _build_posix_shell_argv(mapped_command, host_log)
+
     def _require_workspace(self, provider_ref: str) -> str:
         workspace_dir = self._workspaces.get(provider_ref)
         if workspace_dir is None:
@@ -372,6 +516,7 @@ class LocalRuntimeProvider(RuntimeProvider):
         *,
         config: _WorkspaceSandboxConfig,
         cmd_timeout: int | None = None,
+        abort_event: asyncio.Event | None = None,
     ) -> ExecResult:
         effective_timeout = cmd_timeout if cmd_timeout is not None else config.timeout_seconds
         policy = SandboxPolicy(
@@ -385,8 +530,12 @@ class LocalRuntimeProvider(RuntimeProvider):
         async with self._semaphore:
             start = time.monotonic()
             try:
+                if abort_event is not None and getattr(self._sandbox, "supports_abort", False):
+                    return await self._sandbox.run(policy, command, container_id=container_id, abort_event=abort_event)
                 return await self._sandbox.run(policy, command, container_id=container_id)
             except SandboxExecutorUnavailableError:
+                raise
+            except RuntimeProviderError:
                 raise
             except asyncio.CancelledError:
                 raise
@@ -404,6 +553,42 @@ def _write_bytes(path: str, data: bytes) -> None:
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(data)
+
+
+def _build_posix_shell_argv(command: str, host_log: str) -> list[str]:
+    """POSIX argv: run the command in bash (or /bin/sh) with output to the mapped log."""
+    shell = shutil.which("bash") or ("/bin/bash" if Path("/bin/bash").exists() else "/bin/sh")
+    from farna.core.runtime_provider.process_sandbox import _quote_posix_arg
+
+    script = f"(\n{command}\n) > {_quote_posix_arg(host_log)} 2>&1"
+    return [shell, "-c", script]
+
+
+def _build_windows_shell_argv(workspace_dir: str, command: str, host_log: str) -> list[str]:
+    """Windows argv: write a .cmd wrapper inside the workspace and run cmd.exe."""
+
+    def _batch_escape(value: str) -> str:
+        return value.replace("%", "%%")
+
+    workspace = _batch_escape(str(Path(workspace_dir).resolve()))
+    log = _batch_escape(host_log)
+    script_lines = [
+        "@echo off",
+        f'cd /d "{workspace}"',
+        f'call :run > "{log}" 2>&1',
+        "exit /b %ERRORLEVEL%",
+        ":run",
+        command.rstrip("\n"),
+        "exit /b %ERRORLEVEL%",
+        "",
+    ]
+    script_path = Path(workspace_dir) / ".modulo-sandbox.cmd"
+    script_path.write_text("\r\n".join(script_lines), encoding="utf-8", newline="")
+    # Invoke the wrapper by its WORKSPACE-RELATIVE name: the executor sets the
+    # process cwd to the workspace, and the AppContainer-denied absolute-path
+    # batch invocation ("Access is denied." for "cmd /c C:\...\x.cmd") does not
+    # occur for a relative batch name inside the granted cwd.
+    return ["cmd.exe", "/d", "/c", script_path.name]
 
 
 def create_local_provider_from_env(*, sandbox: ProcessSandbox | None = None) -> LocalRuntimeProvider:

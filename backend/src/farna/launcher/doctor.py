@@ -1302,16 +1302,18 @@ async def _close_backend(backend: "ModelBackendBase") -> None:
 
 
 def check_local_runner(_data_dir: Path, _state: Any, probes: DoctorProbes) -> CheckResult:
-    """Check 24 (local runner) — the OS-sandboxed local runner's state.
+    """Check 24 (local runner) - the OS-sandboxed local runner's state.
 
-    Distinguishes three states without falsely degrading a healthy Docker/E2B
-    install:
+    Consumes the SAME shared ``LocalRunnerStatus.state`` vocabulary the Runners
+    route uses (:func:`farna.core.runtime_provider.process_sandbox.local_runner_status`),
+    so doctor and route never classify one host state two ways:
 
-    - **available**: the executor resolved AND its host probe succeeded — the
-      Docker-less local runner can dispatch a ``sandbox_agent`` node;
-    - **executor_missing**: no MXC executor on this host — an informational pass
+    - **available** (and proven): the current executor resolved AND its host
+      probe succeeded - the Docker-less local runner can dispatch a
+      ``sandbox_agent`` node;
+    - **executor_missing**: no MXC executor on this host - an informational pass
       (Docker/E2B remain the execution path), never a silent claim of support;
-    - **executor_unusable**: an executor resolved but its probe failed — a
+    - **executor_unusable**: an executor resolved but its probe failed - a
       FAILURE, because a broken executor is a real fault, not an absence.
     """
     probe = probes.local_runner_status
@@ -1949,10 +1951,15 @@ def _probe_legacy_service_unit() -> bool:
 
 
 def _local_runner_status_probe() -> Any:
-    """Run the async OS-sandbox discovery for the doctor's local-runner check."""
+    """Run the ONE shared OS-sandbox status function (live probe) for doctor.
+
+    ``use_cache=False`` forces a fresh ``--probe`` of the current executor;
+    the vocabulary (available / executor_missing / executor_unusable) is the
+    same one the Runners route consumes from ``local_runner_status``.
+    """
     from farna.core.runtime_provider.process_sandbox import local_runner_status
 
-    return asyncio.run(local_runner_status())
+    return asyncio.run(local_runner_status(use_cache=False))
 
 
 def default_probes(data_dir: Path, state: Any) -> DoctorProbes:
