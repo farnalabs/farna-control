@@ -148,11 +148,20 @@ TOOL_VERSION = "1.1.1"
 
 #: The evidence-pack format this verifier's checks are written against
 #: (``manifest.pack_version``). ``--self-check`` reports it as a fact about this
-#: build, NOT as a set of versions the verifier enforces: nothing compares a
-#: pack's ``pack_version`` against it yet (enforcement is tracked as FAR-3277). A
-#: parity test pins it to ``farna.core.evidence_pack.manifest.EVIDENCE_PACK_VERSION``
-#: so the two can never drift apart silently.
+#: build, and it is ENFORCED: a pack whose ``pack_version`` is not a string in
+#: :data:`SUPPORTED_PACK_VERSIONS` is refused as ``unchecked`` (exit 2), never
+#: attempted against this format's checks. A parity test pins it to
+#: ``farna.core.evidence_pack.manifest.EVIDENCE_PACK_VERSION`` so the two can never
+#: drift apart silently.
 PACK_FORMAT = "1"
+
+#: The pack format versions this build can verify. A pack whose signed
+#: ``manifest.pack_version`` is not a string in this set reads ``unchecked``; a
+#: non-string value (integer, list, null, bool) is a contradiction refused rather
+#: than coerced to its string form. A pack from a NEWER format is refused, not
+#: attempted: forward compatibility is a deliberate refusal, because a verifier
+#: that lacks a format's rules would otherwise risk a false ``verified``.
+SUPPORTED_PACK_VERSIONS = frozenset({PACK_FORMAT})
 
 #: Ceiling on the checksum file the self-check will read, so a pathologically
 #: large ``--checksums`` input fails fast as ``5`` rather than exhausting memory.
@@ -579,6 +588,7 @@ def _validate_manifest(manifest: Mapping[str, Any]) -> list[str]:
         "audit_chain",
     )
     errors.extend(f"manifest is missing required field {key!r}" for key in required if key not in manifest)
+    errors.extend(_pack_version_errors(manifest))
     if "files" in manifest and not isinstance(manifest.get("files"), list):
         errors.append("manifest 'files' must be a list")
     if "audit_chain" in manifest and not isinstance(manifest.get("audit_chain"), Mapping):
@@ -593,6 +603,26 @@ def _validate_manifest(manifest: Mapping[str, Any]) -> list[str]:
         errors.extend(_file_entry_errors(entries))
         errors.extend(_run_record_pointer_errors(manifest.get("run_record_file"), entries))
     return errors
+
+
+def _pack_version_errors(manifest: Mapping[str, Any]) -> list[str]:
+    """Refuse an unrecognised pack format version as ``unchecked``.
+
+    A ``pack_version`` that is not a STRING in :data:`SUPPORTED_PACK_VERSIONS` is a
+    contradiction, not a coercion candidate: an integer, list, ``null`` or bool is
+    refused rather than compared as its string form. A pack from a newer format is
+    refused too, deliberately, rather than attempted against this format's checks.
+    A genuinely absent field is left to the required-field check so the reason is
+    stated once. The message is kept identical to the platform verifier's so the
+    two result dicts stay byte-identical.
+    """
+    if "pack_version" not in manifest:
+        return []
+    version = manifest.get("pack_version")
+    if isinstance(version, str) and version in SUPPORTED_PACK_VERSIONS:
+        return []
+    supported = ", ".join(sorted(SUPPORTED_PACK_VERSIONS))
+    return [f"manifest 'pack_version' must be a supported version string (supported: {supported}); got {type(version).__name__}"]
 
 
 def _declares_truncated(chain: Any) -> bool:
@@ -1049,7 +1079,7 @@ def self_check_facts(path: Path, digest: str) -> str:
         "verify_evidence_pack.py self-check",
         "",
         f"tool version:          {TOOL_VERSION}",
-        f"pack format:           {PACK_FORMAT} (targeted, not enforced)",
+        f"pack format:           {PACK_FORMAT} (enforced)",
         f"file:                  {path_text}",
         f"{_SHA256_PREFIX}                {digest}",
         "",

@@ -144,10 +144,17 @@ def _digest_from_windows_output(stdout: str) -> str | None:
 
 def test_self_check_reports_version_pack_format_path_and_digest() -> None:
     completed = _run("--self-check")
+    module = _load_script_module()
 
     assert completed.returncode == 6
     assert "tool version:" in completed.stdout
-    assert "pack format:           1 (targeted, not enforced)" in completed.stdout
+    # FAR-3277: the format line names the ENFORCED set now that the verifiers
+    # actually compare a pack's version against it. Pin the exact wording and tie
+    # it to the supported set so a constant drift (which would make "enforced"
+    # untrue) fails here as well as in the parity pin.
+    assert f"pack format:           {module.PACK_FORMAT} (enforced)" in completed.stdout
+    assert "not enforced" not in completed.stdout
+    assert module.PACK_FORMAT in module.SUPPORTED_PACK_VERSIONS
     assert "file:" in completed.stdout
     assert "sha256:" in completed.stdout
     assert "reading this script itself" in completed.stdout

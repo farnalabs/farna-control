@@ -217,6 +217,31 @@ def _fixture_falsified_chain_resigned() -> tuple[str, str, dict[str, Any] | None
     return json.dumps(pack), public_pem, pack
 
 
+def _fixture_unsupported_pack_version() -> tuple[str, str, dict[str, Any] | None]:
+    """A correctly-signed pack declaring a format version the verifier does not know.
+
+    The signature covers the mutated manifest, so authorship and every other check
+    are intact: the ONLY reason this must not read ``verified`` is the enforced
+    ``pack_version`` membership test (FAR-3277).
+    """
+    api = _api()
+    private_pem, public_pem = api.generate_keypair()
+    pack = _build_pack(private_pem)
+    pack["manifest"]["pack_version"] = "2"
+    pack["signature"] = api.sign_manifest(pack["manifest"], private_pem)
+    return json.dumps(pack), public_pem, pack
+
+
+def _fixture_non_string_pack_version() -> tuple[str, str, dict[str, Any] | None]:
+    """A correctly-signed pack whose ``pack_version`` is an integer, not a string."""
+    api = _api()
+    private_pem, public_pem = api.generate_keypair()
+    pack = _build_pack(private_pem)
+    pack["manifest"]["pack_version"] = 2
+    pack["signature"] = api.sign_manifest(pack["manifest"], private_pem)
+    return json.dumps(pack), public_pem, pack
+
+
 def _fixture_gapped_run_chain() -> tuple[str, str, dict[str, Any] | None]:
     private_pem, public_pem = _api().generate_keypair()
     events = _linked_events(2)
@@ -325,6 +350,8 @@ _CASES = [
     pytest.param(_fixture_manifest_edited_after_signing, id="manifest-edited"),
     pytest.param(_fixture_broken_chain_honestly_signed, id="broken-chain-honestly-signed"),
     pytest.param(_fixture_falsified_chain_resigned, id="falsified-chain-resigned"),
+    pytest.param(_fixture_unsupported_pack_version, id="unsupported-pack-version"),
+    pytest.param(_fixture_non_string_pack_version, id="non-string-pack-version"),
     pytest.param(_fixture_gapped_run_chain, id="gapped-run-chain"),
     pytest.param(_fixture_truncated_pack, id="truncated-pack"),
     pytest.param(_fixture_truncation_anchor_mismatch, id="truncation-anchor-mismatch"),
@@ -407,6 +434,37 @@ def test_standalone_verifier_matches_platform(build_fixture: Any, tmp_path: Path
 
     standalone = json.loads(completed.stdout)
     assert completed.returncode == platform_code, completed.stderr
+    assert standalone == platform_result.to_dict()
+
+
+@pytest.mark.parametrize(
+    "build_fixture",
+    [
+        pytest.param(_fixture_unsupported_pack_version, id="unsupported-version"),
+        pytest.param(_fixture_non_string_pack_version, id="non-string-version"),
+    ],
+)
+def test_unrecognised_pack_version_reads_unchecked_in_both_verifiers(build_fixture: Any, tmp_path: Path) -> None:
+    """FAR-3277: an unknown or non-string format version is refused, not verified.
+
+    The pack is correctly signed, so every other check passes; the two verifiers
+    must still agree that verification could not be COMPLETED - ``unchecked`` -
+    rather than reporting the pack ``verified`` under this format's rules.
+    """
+    api = _api()
+    pack_text, key_text, pack_obj = build_fixture()
+    assert pack_obj is not None
+    pack_path, key_path = _write_inputs(tmp_path, pack_text, key_text)
+
+    platform_result = api.verify_evidence_pack(pack_obj, public_key_pem=key_text)
+    assert platform_result.outcome == "unchecked"
+    assert platform_result.valid is False
+    assert api.exit_code_for_result(platform_result) == 2
+
+    completed = _run_script(pack_path, key_path, "--json")
+    standalone = json.loads(completed.stdout)
+    assert completed.returncode == 2, completed.stderr
+    assert standalone["outcome"] == "unchecked"
     assert standalone == platform_result.to_dict()
 
 
@@ -506,3 +564,15 @@ def test_pack_format_matches_the_platform_evidence_pack_version() -> None:
     module = _load_script_module()
 
     assert module.PACK_FORMAT == EVIDENCE_PACK_VERSION
+
+
+def test_supported_pack_version_set_matches_the_platform_supported_set() -> None:
+    # FAR-3277: the SET both verifiers enforce must match, not merely the single
+    # format string they advertise. A change that widened one side's supported set
+    # (and therefore one side's acceptance) would otherwise pass the PACK_FORMAT
+    # pin above while the two verifiers diverged on what they accept.
+    from farna.core.evidence_pack.manifest import SUPPORTED_PACK_VERSIONS as PLATFORM_SUPPORTED
+
+    module = _load_script_module()
+
+    assert module.SUPPORTED_PACK_VERSIONS == PLATFORM_SUPPORTED

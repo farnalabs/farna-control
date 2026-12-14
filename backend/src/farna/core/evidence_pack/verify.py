@@ -33,7 +33,7 @@ from typing import Any
 from farna.core.crypto import verify as _ed25519_verify
 from farna.core.evidence_pack.canonical import canonical_json_bytes, decode_ndjson
 from farna.core.evidence_pack.chain import recompute_chain
-from farna.core.evidence_pack.manifest import sha256_hex
+from farna.core.evidence_pack.manifest import SUPPORTED_PACK_VERSIONS, sha256_hex
 from farna.core.evidence_pack.signing import key_fingerprint
 from farna.core.evidence_pack.truncation import DROPPED_END_OLDEST, DROPPED_END_VALUES
 
@@ -298,6 +298,7 @@ def _validate_manifest(manifest: Mapping[str, Any]) -> list[str]:
         "audit_chain",
     )
     errors.extend(f"manifest is missing required field {key!r}" for key in required if key not in manifest)
+    errors.extend(_pack_version_errors(manifest))
     if "files" in manifest and not isinstance(manifest.get("files"), list):
         errors.append("manifest 'files' must be a list")
     if "audit_chain" in manifest and not isinstance(manifest.get("audit_chain"), Mapping):
@@ -315,6 +316,27 @@ def _validate_manifest(manifest: Mapping[str, Any]) -> list[str]:
         errors.extend(_file_entry_errors(entries))
         errors.extend(_run_record_pointer_errors(manifest.get("run_record_file"), entries))
     return errors
+
+
+def _pack_version_errors(manifest: Mapping[str, Any]) -> list[str]:
+    """Refuse an unrecognised pack format version as ``unchecked``.
+
+    A ``pack_version`` that is not a STRING in :data:`SUPPORTED_PACK_VERSIONS`
+    is a contradiction, not a coercion candidate: an integer, list, ``null`` or
+    bool is refused rather than compared as its string form, so a v1-shaped
+    payload that merely declares a different version can never pass v1 checks and
+    report ``verified``. A pack from a newer format is refused too, deliberately:
+    a verifier that lacks that format's rules must fail closed (``unchecked``)
+    instead of attempting it and risking a false ``verified``. A genuinely absent
+    field is left to the required-field check so the reason is stated once.
+    """
+    if "pack_version" not in manifest:
+        return []
+    version = manifest.get("pack_version")
+    if isinstance(version, str) and version in SUPPORTED_PACK_VERSIONS:
+        return []
+    supported = ", ".join(sorted(SUPPORTED_PACK_VERSIONS))
+    return [f"manifest 'pack_version' must be a supported version string (supported: {supported}); got {type(version).__name__}"]
 
 
 def _declares_truncated(chain: Any) -> bool:

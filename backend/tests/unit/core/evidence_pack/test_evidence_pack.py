@@ -430,6 +430,28 @@ class TestEvidenceCli:
         assert result.exit_code == 1
         assert '"valid": false' in result.output
 
+    def test_verify_command_exits_two_for_an_unsupported_pack_version(self, tmp_path: Path) -> None:
+        """FAR-3277: the CLI path refuses an unknown format version as unchecked.
+
+        The pack is correctly signed after the version mutation, so the CLI exit
+        code 2 can only come from the enforced ``pack_version`` check flowing
+        through the shared ``run_verify_command`` path - the same path every caller
+        (CLI, any MCP verifier) uses.
+        """
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        pack["manifest"]["pack_version"] = "2"
+        pack["signature"] = sign_manifest(pack["manifest"], private_pem)
+        pack_path = tmp_path / "pack.json"
+        key_path = tmp_path / "key.pem"
+        pack_path.write_text(json.dumps(pack), encoding="utf-8")
+        key_path.write_text(public_pem, encoding="utf-8")
+
+        result = CliRunner().invoke(evidence_cli, ["verify", str(pack_path), "--public-key", str(key_path), "--json"])
+
+        assert result.exit_code == 2
+        assert '"outcome": "unchecked"' in result.output
+
 
 def _rsa_private_pem() -> str:
     from cryptography.hazmat.primitives import serialization
@@ -812,6 +834,41 @@ class TestVerifyOutcomeVocabulary:
 
     def test_a_valid_pack_reads_verified(self) -> None:
         pack, public_pem = self._pack_and_key()
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_VERIFIED
+        assert result.valid is True
+
+    @pytest.mark.parametrize("version", ["2", 2, True, None, ["1"]])
+    def test_an_unrecognised_pack_version_reads_unchecked(self, version: Any) -> None:
+        """FAR-3277: only a string in the supported set may verify.
+
+        The manifest is mutated and re-signed, so authorship still holds: the pack
+        is refused solely because its declared format version is not a supported
+        string. An integer, bool, null or list is a contradiction, not a coercion
+        candidate, and a pack from a newer format is refused, not attempted.
+        """
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        pack["manifest"]["pack_version"] = version
+        pack["signature"] = sign_manifest(pack["manifest"], private_pem)
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_UNCHECKED
+        assert result.valid is False
+        assert result.manifest_ok is False
+        assert any("pack_version" in message for message in result.errors)
+
+    def test_a_supported_string_pack_version_still_verifies(self) -> None:
+        # Control for the refusal above: the genuine supported version ("1") that
+        # the exporter emits still reads verified, so the refusal is keyed on the
+        # value, not on the presence of the field or a re-sign.
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        assert pack["manifest"]["pack_version"] == "1"
+        pack["signature"] = sign_manifest(pack["manifest"], private_pem)
 
         result = verify_evidence_pack(pack, public_key_pem=public_pem)
 

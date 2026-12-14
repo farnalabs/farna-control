@@ -366,6 +366,24 @@ capture below shows a tampered record rejected with
 The same check is available programmatically via `verify_evidence_pack`, which
 returns an `OfflineVerificationResult` broken out by check.
 
+### Format versions and forward compatibility
+
+Every pack's signed manifest carries a `pack_version`. A verifier accepts only a
+pack whose `pack_version` is a **string** in the set of formats it was built to
+check (today, `1`). Anything else is reported as `unchecked` with exit code `2`,
+never `verified`:
+
+- a **non-string** value (`2`, `true`, `null`, a list) is a contradiction and is
+  refused, not coerced to its string form;
+- a **newer format** (`"2"`, `"3"`, ...) is refused, not attempted. This is a
+  deliberate forward-compatibility rule: a verifier that does not carry a newer
+  format's rules would otherwise risk reporting a false `verified`. To check a
+  newer pack, use a verifier build that supports that format.
+
+An unrecognised version is therefore not a judgement of the pack's integrity -
+`unchecked` (exit `2`) records exactly that verification of this pack could not be
+completed under the rules this build knows.
+
 ## Verifying a pack with a single file (Python + cryptography only)
 
 When installing the full CLI is unnecessary, verification is also available as
@@ -406,12 +424,11 @@ complete because an unexpected error stopped it finishing. A self-check run neve
 
 A verifier cannot prove its own integrity: a replaced binary would print its own
 reassurance. So it does not claim one. `--self-check` reports **facts only** — the
-tool version, the evidence-pack format this build is written against (printed as
-`pack format:           1 (targeted, not enforced)`, because nothing enforces a
-pack's format against it yet), the path of the file it is running from, and the
-SHA-256 of that file's bytes (the script file, or `sys.executable` for a bundled
-executable) — plus the exact by-hand command to reproduce the digest, so the file
-can be checked without running this code at all:
+tool version, the evidence-pack format this build is written against and enforces
+(printed as `pack format:           1 (enforced)`), the path of the file it is
+running from, and the SHA-256 of that file's bytes (the script file, or
+`sys.executable` for a bundled executable) — plus the exact by-hand command to
+reproduce the digest, so the file can be checked without running this code at all:
 
 ```
 python verify_evidence_pack.py --self-check
