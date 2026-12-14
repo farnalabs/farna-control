@@ -3892,6 +3892,110 @@ def test_brand_consistency_runs_on_every_pr_from_the_fast_lint_job() -> None:
     assert not violations, "ci.yml no longer runs the whole-tree brand scan as a blocking gate on every PR:\n" + "\n".join(violations)
 
 
+# --- The repo-wide ticket-id scanner must run on EVERY PR -------------------
+#
+# `scripts/run_check_ticket_id_comments.py` fails on a NEW bracketed Linear
+# ticket id in a production comment or docstring, and its real-tree test walks
+# BOTH `backend/src` and `frontend/src`. It lived only in the pre-commit hook
+# (which a contributor need not have installed) and in the merge train's
+# `backend-unit` job, so a bracketed id passed every PR check and failed a whole
+# ~45-minute composed batch: PR #4299 (a frontend-only change adding one to
+# `frontend/src/components/FeatureGate.vue`) and PR #4300 (a backend one, in
+# `backend/src/farna/api/middleware/sensitive_mask.py`) both died in train runs
+# 49216830878 and 49223255224. It must therefore run in the unconditional
+# `backend-lint` job, not in `backend-architecture` (that job's `if:` requires a
+# BACKEND change, and `backend` is false for a frontend-only PR - so #4299 would
+# still have skipped it). Same reasoning as the FAR-3187 brand scan above.
+
+
+def _ticket_id_scan_violations(job: dict) -> list[str]:
+    """Every way the repo-wide ticket-id scanner can be made non-blocking or unreachable.
+
+    Shares ``gate_step_violations`` with the brand, behaviour-bindings,
+    product-map and merge-train pins (FAR-3257), so a fix to one rejection arm
+    lands for all of them. The scanner must run the ONE file, never the whole
+    ``tests/unit/scripts/`` directory - that is the merge train's job, and
+    running it here would add minutes to every PR.
+    """
+    return gate_step_violations(
+        job,
+        gate_label="ticket-id scanner",
+        token="tests/unit/scripts/test_run_check_ticket_id_comments.py",
+        job_label="the `backend-lint` job",
+        step_condition_consequence="can skip the repo-wide ticket-id scan on some PRs",
+        required_fragments=[("uv run --no-build --no-sync", "does not run against the synced venv via `uv run --no-build --no-sync`")],
+        required_run_tokens=[("tests/unit/scripts/test_run_check_ticket_id_comments.py", "does not name `tests/unit/scripts/test_run_check_ticket_id_comments.py` explicitly")],
+        forbidden_run_tokens=[("tests/unit/scripts/", "runs the whole `tests/unit/scripts/` directory, not the single ticket-id scanner file")],
+    )
+
+
+#: A blocking ticket-id-scanner step - passes every arm of
+#: ``_ticket_id_scan_violations``.
+_TICKET_ID_STEP_RUN = "uv run --no-build --no-sync python -m pytest tests/unit/scripts/test_run_check_ticket_id_comments.py -q --timeout=300"
+
+
+def _synthetic_ticket_id_job(step_overrides: dict | None = None) -> dict:
+    """A minimal ``backend-lint``-shaped job carrying one ticket-id scanner step."""
+    step: dict = {"name": "Ticket-id comment scanner (repo-wide)", "run": _TICKET_ID_STEP_RUN}
+    step.update(step_overrides or {})
+    return {"steps": [step]}
+
+
+def test_ticket_id_scan_guard_flags_an_advisory_step() -> None:
+    """A scanner step whose failure cannot fail the job is not a gate."""
+    violations = _ticket_id_scan_violations(_synthetic_ticket_id_job({"continue-on-error": True}))
+    assert any("advisory" in violation and "continue-on-error" in violation for violation in violations), "guard did not flag an advisory ticket-id scanner step:\n" + "\n".join(violations)
+
+
+def test_ticket_id_scan_guard_flags_a_swallowed_exit() -> None:
+    """A `|| true` suffix discards the scanner's non-zero exit."""
+    violations = _ticket_id_scan_violations(_synthetic_ticket_id_job({"run": _TICKET_ID_STEP_RUN + " || true"}))
+    assert any("no-op fallback" in violation for violation in violations), "guard did not flag a `|| true` no-op fallback on the ticket-id scanner:\n" + "\n".join(violations)
+
+
+def test_ticket_id_scan_guard_flags_a_step_condition() -> None:
+    """A step-level `if:` can skip the repo-wide scan on some PRs."""
+    violations = _ticket_id_scan_violations(_synthetic_ticket_id_job({"if": "false"}))
+    assert any("step carries an `if:`" in violation for violation in violations), "guard did not flag a step-level `if:` on the ticket-id scanner:\n" + "\n".join(violations)
+
+
+def test_ticket_id_scan_guard_flags_a_commented_out_gate() -> None:
+    """Commenting out the scanner is the most likely way it gets disabled."""
+    violations = _ticket_id_scan_violations(_synthetic_ticket_id_job({"run": "# " + _TICKET_ID_STEP_RUN}))
+    assert any("as a shell statement" in violation for violation in violations), "guard did not flag a commented-out ticket-id scanner:\n" + "\n".join(violations)
+
+
+def test_ticket_id_scan_guard_flags_the_whole_scripts_directory() -> None:
+    """Running the whole `tests/unit/scripts/` directory is the merge train's job, not the PR tier's."""
+    violations = _ticket_id_scan_violations(_synthetic_ticket_id_job({"run": _TICKET_ID_STEP_RUN + " tests/unit/scripts/"}))
+    assert any("tests/unit/scripts/" in violation for violation in violations), "guard did not flag a whole-directory scan:\n" + "\n".join(violations)
+
+
+def test_ticket_id_scan_guard_accepts_a_clean_blocking_step() -> None:
+    """The blocking form passes: unconditional, non-advisory, single file, no swallowed exit."""
+    violations = _ticket_id_scan_violations(_synthetic_ticket_id_job())
+    assert not violations, "guard must pass on a clean blocking ticket-id scanner step:\n" + "\n".join(violations)
+
+
+def test_ticket_id_comment_scanner_runs_on_every_pr_from_the_fast_lint_job() -> None:
+    """The repo-wide ticket-id scan must run as a blocking gate on every PR.
+
+    ``test_repository_tree_has_no_new_bracketed_ticket_ids`` scans BOTH
+    ``backend/src`` and ``frontend/src``, so the backend-only
+    ``backend-architecture`` job would skip a frontend-only PR that adds a
+    bracketed id (PR #4299) while a backend one (PR #4300) was covered. Both
+    passed every PR check and failed train runs 49216830878 and 49223255224.
+    The unconditional ``backend-lint`` job is the fast-tier home, running the ONE
+    scanner file so every PR pays seconds while the merge train still runs the
+    whole ``tests/unit/scripts/`` package on the composed tree.
+    """
+    jobs = _load_yaml(CI_YML).get("jobs") or {}
+    job = jobs.get("backend-lint")
+    assert isinstance(job, dict), "ci.yml: `backend-lint` job missing - the repo-wide ticket-id scan has no fast-tier home"
+    violations = _ticket_id_scan_violations(job)
+    assert not violations, "ci.yml no longer runs the repo-wide ticket-id scanner as a blocking gate on every PR:\n" + "\n".join(violations)
+
+
 # --- FAR-2949: a coverage-only train failure holds ONLY the culprit PR ------
 #
 # The changed-lines coverage gate is one of the two dominant merge-train

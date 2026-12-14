@@ -1451,6 +1451,19 @@ jobs:
           R_SONAR_NEW_ISSUES: ${{ needs.sonar-new-issues.result }}
           R_COVERAGE: ${{ needs.coverage.result }}
           R_BDD: ${{ needs.bdd.result }}
+          # TEMPORARY, variable-gated advisory mode for the changed-lines coverage
+          # gate. The DEFAULT (variable absent, or anything other than the exact
+          # string "true") is ENFORCED: a coverage failure fails the train exactly
+          # as before. Only an explicit repo variable COVERAGE_TRAIN_ADVISORY=true
+          # downgrades a coverage failure to a loud warning plus a run-summary
+          # entry, so a backlog can drain without a 45-minute train cycle burnt on
+          # one PR's missing branch coverage. Coverage still runs and still fails
+          # (the `coverage` job is untouched), and it stays enforced at PR tier -
+          # this only stops ONE failing job from blocking the whole composed batch.
+          # Remove this env var and the advisory arm below to restore the plain
+          # blocking behaviour.
+          COVERAGE_TRAIN_ADVISORY: ${{ vars.COVERAGE_TRAIN_ADVISORY }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           FAILED=""
           record() {
@@ -1475,7 +1488,27 @@ jobs:
           record docker-build "$R_DOCKER_BUILD"
           record sonar "$R_SONAR"
           record sonar-new-issues "$R_SONAR_NEW_ISSUES"
-          record coverage "$R_COVERAGE"
+          # Changed-lines coverage: blocking by DEFAULT. The advisory arm only
+          # fires when the failure is real (not success/skipped) AND the repo
+          # variable is the exact string "true", so an unset/typo'd variable
+          # leaves the gate enforced. The failure is never silent: a ::warning
+          # annotation names the failing job and the run, and the run summary
+          # carries the same fact.
+          if [ "$R_COVERAGE" != "success" ] && [ "$R_COVERAGE" != "skipped" ] && [ "${COVERAGE_TRAIN_ADVISORY:-}" = "true" ]; then
+            echo "::warning title=coverage is ADVISORY::changed-lines coverage failed (${R_COVERAGE}) but COVERAGE_TRAIN_ADVISORY=true, so it does not block this train. Coverage remains enforced at PR tier and reported here."
+            {
+              echo "### Changed-lines coverage: ADVISORY (not blocking this train)"
+              echo ""
+              echo "The \`coverage\` job finished **${R_COVERAGE}**, but \`COVERAGE_TRAIN_ADVISORY=true\` is set for this repository, so this train is not blocked by it."
+              echo ""
+              echo "- failing job: \`coverage\` (${R_COVERAGE})"
+              echo "- run: ${RUN_URL}"
+              echo ""
+              echo "Coverage is still enforced at PR tier, and the \`coverage\` job still fails so the failure stays visible here."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            record coverage "$R_COVERAGE"
+          fi
           record bdd "$R_BDD"
           echo "failed_jobs=${FAILED}" >> "$GITHUB_OUTPUT"
           if [ -n "$FAILED" ]; then
