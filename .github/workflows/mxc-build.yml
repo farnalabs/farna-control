@@ -429,7 +429,7 @@ jobs:
 
           # Sandbox scripts, each printing an ATTEMPT marker first.
           ws="${work}/workspace"
-          readonly_dir="${work}/readonly"
+          # A sibling of the workspace would share its not-yet-existing parent`n          # inside the container; a direct child of /tmp has a parent the rootfs`n          # already has, so the bind mount target can be created.`n          readonly_dir="/tmp/mxc-readonly-$$"
           secret_file="${work}/secret.txt"
           mkdir -p "${ws}"
           printf '#!/bin/sh\necho MXC_SMOKE_OK\n' > "${ws}/MXC_SMOKE_OK.sh"
@@ -567,7 +567,7 @@ jobs:
             exit 1
           fi
           record "smoke_result=pass (trivial command, granted write, denial enforced)"
-          rm -rf "${work}"
+          rm -rf "${work}" "${readonly_dir}"
           exit 0
 
       - name: Job summary
