@@ -98,6 +98,8 @@
         </ul>
       </Notice>
 
+      <ForgeEnforcementNotice :display="forgeEnforcement" />
+
       <!-- Queue position banner (pending + waiting on sandbox capacity) -->
       <Notice
         v-if="run.status === 'pending' && run.capacity?.waiting"
@@ -1056,16 +1058,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
-import type { Ref } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { api } from '../lib/api/client'
-import type { components } from '../lib/api/client'
+import { api, type components } from '../lib/api/client'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import { useRunSurfacePermissions } from '../composables/useRunSurfacePermissions'
 import { useGithubWorkItems, type RunPrContext, type WorkItemRef } from '../composables/useGithubWorkItems'
 import { useRunNodeEntries, type NodeEntry, type NodeTokenUsage } from '../composables/useRunNodeEntries'
+import { useForgeEnforcement } from '../composables/useForgeEnforcement'
 import { useRunEventStream } from '../composables/useRunEventStream'
 import BaseCard from '../components/ui/BaseCard.vue'
 import CardHeader from '../components/ui/CardHeader.vue'
@@ -1085,6 +1086,7 @@ import RunEvidencePackExport from '../components/runs/RunEvidencePackExport.vue'
 import RunPipelineVersionLink from '../components/runs/RunPipelineVersionLink.vue'
 import RunTraceLink from '../components/runs/RunTraceLink.vue'
 import RunAttemptHistory from '../components/runs/RunAttemptHistory.vue'
+import ForgeEnforcementNotice from '../components/runs/ForgeEnforcementNotice.vue'
 import { isAnalyzableFailure, type AnalyzeRunInfo } from '../components/runs/analyzeRun'
 import Dialog from 'primevue/dialog'
 import Button from '../components/ui/Button.vue'
@@ -1097,14 +1099,7 @@ import { shortId, formatRun } from '../utils/format'
 import { prettyPrintLog, stripAnsi, hasAnsiSequences } from '../utils/logTransforms'
 import { formatMoney } from '../lib/money'
 import { buildRunSupportReference } from '../lib/supportReference'
-import {
-  attemptElapsedRows,
-  formatCompactDuration,
-  parseAttemptNumber,
-  worstCaseForEvent,
-  type AttemptElapsed,
-  type WorstCase,
-} from '../lib/worstCase'
+import { attemptElapsedRows, formatCompactDuration, parseAttemptNumber, worstCaseForEvent, type AttemptElapsed, type WorstCase } from '../lib/worstCase'
 import { useOrgCurrency } from '../composables/useOrgCurrency'
 import { Check, X, AlertTriangle, RotateCcw, Download, ChevronRight, CircleStop, Copy, LoaderCircle } from '@lucide/vue'
 
@@ -1900,6 +1895,9 @@ const lastNodeOutput = computed(() => {
   }
   return null
 })
+
+// FAR-2916: enforced-versus-advisory read from whichever node output carries the block.
+const forgeEnforcement = useForgeEnforcement(() => runIO.value?.outputs_json)
 
 const formattedOutput = computed(() => {
   const output = lastNodeOutput.value
