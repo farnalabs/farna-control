@@ -1,6 +1,6 @@
 // Generated OpenAPI types, plus the editor-local shapes derived from them.
-// Extracted from `PipelineEditorView.vue` (FAR-3175) to keep that view inside
-// its complexity budget.
+// Extracted from `PipelineEditorView.vue` to keep that view inside its
+// complexity budget.
 import type { components } from '../lib/api/schema'
 import type { CapabilityScopeLike } from '../utils/pipeline-graph'
 import type { PipelineGraphEdgeInput } from '../types/pipeline-graph-projection'

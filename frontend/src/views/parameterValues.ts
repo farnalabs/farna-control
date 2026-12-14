@@ -1,10 +1,13 @@
 /**
- * Value accessors for the parameter-schema editor (FAR-3175).
+ * Value accessors shared by the parameter-schema editor and the pipeline
+ * editor.
  *
  * Extracted from `ParameterSchemasView.vue` to keep that view inside its
  * complexity budget: the view stores a parameter default, a set value and a
  * validation value in one union-typed slot, and each control is bound through
  * an accessor here that narrows to the kind its `param.type` branch proves.
+ * `PipelineEditorView.vue` binds a node's parameter overrides through the same
+ * accessors, so both editors narrow a stored value one way.
  */
 
 /**
