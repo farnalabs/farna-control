@@ -113,9 +113,10 @@ _REASON_BREAK_GLASS_PROTECTED = "break_glass_protected"
 
 
 # Every SCIM route renders success and failure as ``application/scim+json``;
-# each route's handler is wrapped (at the bottom of this module) so an
-# exception raised by the handler or any dependency (auth, plan gate, request
-# validation) becomes the one SCIM error document.
+# each route's handler is wrapped by ``install_scim_error_rendering`` in
+# ``farna.api.main`` (where the router is mounted) so an exception raised by
+# the handler or any dependency (auth, plan gate, request validation) becomes
+# the one SCIM error document.
 router = APIRouter(
     prefix="/scim/v2",
     tags=["scim"],
