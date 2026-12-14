@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.db.models.tier_catalog import FeatureFlagCatalog, TierCatalog
@@ -48,3 +48,15 @@ async def list_feature_flags(session: AsyncSession) -> list[dict[str, Any]]:
         }
         for f in result.scalars().all()
     ]
+
+
+async def set_feature_flag_is_active(session: AsyncSession, name: str, is_active: bool) -> bool:
+    """Persist the per-install availability of one feature-flag catalogue row.
+
+    Writes ``feature_flag_catalog.is_active`` — the instance-layer kill switch,
+    NOT the organisation ``feature_overrides`` map. Returns ``True``
+    when a catalogue row with ``name`` was updated and ``False`` when no such
+    row exists. The caller owns the transaction.
+    """
+    result = await session.execute(update(FeatureFlagCatalog).where(FeatureFlagCatalog.name == name).values(is_active=is_active).returning(FeatureFlagCatalog.name))
+    return result.scalar_one_or_none() is not None

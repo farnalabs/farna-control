@@ -578,6 +578,89 @@ class TestOverrideFromEntitySessionSemantics:
         assert result is False
 
 
+class TestInstanceLayerProvenance:
+    """FAR-3323: the instance kill switch is its own layer with ``instance`` provenance.
+
+    The catalog kill (``feature_flag_catalog.is_active = false``) is read into
+    ``_inactive_flags`` / ``FeatureFlag.instance_available``. Provenance is
+    derived from that layer, not from ``currently_active``, which also folds
+    entitlement and default-OFF state.
+    """
+
+    async def _registry(self, *, inactive: set[str] | frozenset[str] = frozenset()) -> FeatureFlagRegistry:
+        rows = [
+            {
+                "name": "analytics_page",
+                "description": "Analytics",
+                "tier_id": "community",
+                "depends_on": None,
+                "is_active": "analytics_page" not in inactive,
+            },
+            {
+                "name": "sso",
+                "description": "SSO",
+                "tier_id": "team",
+                "depends_on": None,
+                "is_active": "sso" not in inactive,
+            },
+            {
+                "name": "library_collection",
+                "description": "Collections",
+                "tier_id": "community",
+                "depends_on": None,
+                "is_active": "library_collection" not in inactive,
+            },
+        ]
+        tiers = [
+            {"tier_id": "community", "rank": 0},
+            {"tier_id": "team", "rank": 1},
+        ]
+        with (
+            patch("farna.db.crud.tier_catalog.list_tiers", new_callable=AsyncMock, return_value=tiers),
+            patch("farna.db.crud.tier_catalog.list_feature_flags", new_callable=AsyncMock, return_value=rows),
+        ):
+            return await FeatureFlagRegistry.from_db(MagicMock(), current_tier="community", has_license_key=False)
+
+    async def test_catalog_kill_reports_instance_source_and_beats_org_enable(self) -> None:
+        registry = await self._registry(inactive={"analytics_page"})
+        assert registry.is_instance_available("analytics_page") is False
+        plan_ctx = DbPlanContext(registry)
+
+        resolutions = {flag.name: (flag, resolution) for flag, resolution in effective_flag_resolutions(plan_ctx, {"analytics_page": True})}
+        payload_flag, resolution = resolutions["analytics_page"]
+
+        assert payload_flag.currently_active is False
+        assert resolution.active is False
+        assert resolution.source == "instance"
+
+    async def test_instance_kill_beats_org_enable_without_reading_the_org_layer(self) -> None:
+        registry = await self._registry(inactive={"analytics_page"})
+        with patch.object(registry, "_get_org_override", new=AsyncMock(return_value=True)) as org_lookup:
+            result = await registry.resolve_flag("analytics_page", org_id=uuid.uuid4())
+
+        assert result is False
+        org_lookup.assert_not_awaited()
+
+    async def test_entitlement_miss_and_code_default_off_report_default_source(self) -> None:
+        registry = await self._registry()
+        assert registry.is_instance_available("sso") is True
+        plan_ctx = DbPlanContext(registry)
+
+        resolutions = {flag.name: (flag, resolution) for flag, resolution in effective_flag_resolutions(plan_ctx)}
+
+        sso_flag, sso_resolution = resolutions["sso"]
+        assert sso_flag.currently_active is False
+        assert sso_resolution.source == "default"
+        library_flag, library_resolution = resolutions["library_collection"]
+        assert library_flag.currently_active is False
+        assert library_resolution.source == "default"
+
+    async def test_org_enable_still_works_when_the_instance_did_not_kill(self) -> None:
+        registry = await self._registry()
+        with patch.object(registry, "_get_org_override", new=AsyncMock(return_value=True)):
+            assert await registry.resolve_flag("library_collection", org_id=uuid.uuid4()) is True
+
+
 class TestGetRegistry:
     def test_singleton_and_community_default(self) -> None:
         import farna.core.feature_flags as ff

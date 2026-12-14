@@ -47,12 +47,16 @@ from farna.core.feature_flags import (
 )
 from farna.core.license import get_license, verify_license_key
 from farna.db.crud.organisation import get_organisation, update_org_settings_patch
+from farna.db.crud.tier_catalog import set_feature_flag_is_active
+from farna.db.models.organisation import SYSTEM_ORG_ID
 from farna.db.rls import set_rls_org
 from farna.settings import Settings, get_settings
 
 _AUDIT_EVENT_FLAG_OVERRIDE_SET = "feature_flag_override_set"
 _AUDIT_EVENT_FLAG_OVERRIDE_CLEARED = "feature_flag_override_cleared"
+_AUDIT_EVENT_INSTANCE_AVAILABILITY_SET = "feature_flag_instance_availability_set"
 _AUDIT_LOG_KEY = "feature_flags.audit_append_failed"
+_AUDIT_LOG_KEY_INSTANCE = "feature_flags.instance_audit_append_failed"
 
 _CODE_FEATURE_FLAGS_LIST_FAILED = "feature_flags.list_failed"
 _MSG_FEATURE_FLAGS_NOT_AVAILABLE = "Feature flags are not available. Run database migrations to enable this feature."
@@ -138,14 +142,15 @@ async def _license_is_valid(settings: Settings, session: AsyncSession, org_id: u
     return bool(org_key) and verify_license_key(str(org_key)) is not None
 
 
-async def _invalidate_cache(settings: Settings, org_id: str | uuid.UUID) -> None:
+async def _invalidate_cache(settings: Settings, org_id: str | uuid.UUID | None) -> None:
     """Best-effort delete of the ``list_feature_flags`` Redis cache for an org.
 
     The cache stores a 60s-TTL payload that overlays the org's
     ``feature_overrides``. An admin toggling an org override must see it take
     effect app-wide immediately; a stale cached payload would mask the change
-    for up to 60s. Failures are swallowed and logged — the cache expires on its
-    own, so invalidation is best-effort.
+    for up to 60s. ``None`` is the orgless system-admin key (``feature-flags:None``),
+    matching what the list endpoint read for that caller. Failures are swallowed
+    and logged — the cache expires on its own, so invalidation is best-effort.
     """
     redis: Redis | None = None
     try:
@@ -361,6 +366,54 @@ async def _emit_org_flag_override_audit(
     )
 
 
+async def _write_instance_availability(session: AsyncSession, flag_name: str, available: bool) -> bool:
+    """Persist one flag's INSTANCE availability to ``feature_flag_catalog.is_active``.
+
+    This writes the INSTANCE layer (the per-install kill switch), never the
+    organisation ``settings_json.feature_overrides`` map. Returns whether a
+    catalogue row was updated. The caller owns validation and cache/audit work.
+    """
+    async with session.begin():
+        return await set_feature_flag_is_active(session, flag_name, available)
+
+
+async def _emit_instance_availability_audit(
+    session: AsyncSession,
+    current_user: AuthenticatedPrincipal,
+    *,
+    flag_name: str,
+    available: bool,
+) -> None:
+    """Record an INSTANCE-layer feature-flag availability change on the audit chain.
+
+    Instance availability decides whether a flag is usable by ANY organisation
+    on this install, so the change must be attributable on the tamper-evident
+    audit chain. Fail-open like ``_emit_org_flag_override_audit``: the catalog
+    row has already committed and must never roll back because the audit write
+    failed. An org-less system administrator (a system-wide action is not
+    tenant-scoped) is attributed to the instance partition ``SYSTEM_ORG_ID``,
+    matching ``resolve_audit_principal``.
+    """
+    principal = TenantPrincipal(
+        username=current_user.username,
+        organisation_id=current_user.organisation_id or SYSTEM_ORG_ID,
+        account_id=current_user.account_id,
+        org_role=current_user.org_role or "",
+        is_system_admin=current_user.is_system_admin,
+        via_api_key=current_user.via_api_key,
+        client_kind=current_user.client_kind,
+    )
+    await append_audit_event_isolated(
+        session,
+        principal,
+        resource_type="feature_flag_catalog",
+        resource_id=None,
+        event_type=_AUDIT_EVENT_INSTANCE_AVAILABILITY_SET,
+        payload={"flag_name": flag_name, "available": bool(available)},
+        log_key=_AUDIT_LOG_KEY_INSTANCE,
+    )
+
+
 @router.get("", response_model=None)
 @handle_db_errors("admin.feature_flags.list_feature_flags")
 async def list_feature_flags(
@@ -412,7 +465,12 @@ async def list_feature_flags(
                     "name": f.name,
                     "description": f.description,
                     "tier": f.tier,
-                    "currently_active": resolve_flag_state(f.name, f.currently_active, org_overrides.get(f.name)).active,
+                    "currently_active": resolve_flag_state(
+                        f.name,
+                        f.currently_active,
+                        org_overrides.get(f.name),
+                        instance_killed=f.instance_available is False,
+                    ).active,
                     "depends_on": f.depends_on,
                 }
                 for f in registry.list_flags()
@@ -516,7 +574,12 @@ async def get_feature_flag(
                 logger.warning("feature-flags.org_override_read_failed", exc_info=True)
             else:
                 org_override = org_overrides.get(flag.name)
-        currently_active = resolve_flag_state(flag.name, flag.currently_active, org_override).active
+        currently_active = resolve_flag_state(
+            flag.name,
+            flag.currently_active,
+            org_override,
+            instance_killed=flag.instance_available is False,
+        ).active
         return {
             "name": flag.name,
             "description": flag.description,
@@ -566,6 +629,19 @@ class ToggleFlagRequest(BaseModel):
     enabled: bool
 
 
+class InstanceAvailabilityRequest(BaseModel):
+    """Request body for the INSTANCE-layer availability write."""
+
+    available: bool
+
+
+class InstanceAvailabilityResponse(BaseModel):
+    """The persisted INSTANCE-layer availability of one feature flag."""
+
+    name: str
+    available: bool
+
+
 @router.put(
     "/{flag_name}",
     dependencies=[Depends(audited("api_access_put", "org", principal_dep=resolve_audit_principal))],
@@ -581,11 +657,12 @@ async def toggle_feature_flag(
 ) -> Response | dict[str, Any]:
     """Toggle a feature flag for the caller's organisation — persists durably.
 
-    Writes ``feature_overrides[flag_name]`` into the org's settings (the same
+    Writes ``feature_overrides[flag_name]`` into the ORG's settings (the same
     persistence path as ``PUT /{flag_name}/org-override``) and invalidates the
     list cache, so the toggle survives a fresh request/process and both
-    endpoints write the same truth. ``overridden: true`` is only returned
-    after the durable write has committed.
+    endpoints write the same truth. It never writes the INSTANCE layer (that is
+    ``PUT /{flag_name}/instance-availability``). ``overridden: true`` is only
+    returned after the durable write has committed.
     """
     try:
         flag = await _apply_org_flag_override(settings, session, current_user, flag_name, req.enabled)
@@ -646,6 +723,57 @@ async def toggle_feature_flag(
                 }
             },
         )
+
+
+@router.put(
+    "/{flag_name}/instance-availability",
+    dependencies=[Depends(audited("api_access_put", "feature_flag_catalog", principal_dep=resolve_audit_principal))],
+    response_model=InstanceAvailabilityResponse,
+)
+@handle_db_errors("admin.feature_flags.set_instance_availability")
+async def set_feature_flag_instance_availability(
+    flag_name: str,
+    req: InstanceAvailabilityRequest,
+    settings: Settings = Depends(get_settings),
+    session: AsyncSession = Depends(get_db_session),
+    current_user: AuthenticatedPrincipal = require_system_permission(PERM_SYSTEM_CONFIG_MANAGE),  # type: ignore[assignment]
+) -> InstanceAvailabilityResponse:
+    """Set one flag's INSTANCE availability — the per-install kill switch.
+
+    Writes ``feature_flag_catalog.is_active`` (the instance layer), separate
+    from the organisation ``settings_json.feature_overrides`` map written by
+    ``PUT /{flag_name}`` and ``PUT /{flag_name}/org-override``.
+    ``available=false`` disables the flag for every organisation on this
+    install (an instance kill beats an organisation enable);
+    ``available=true`` restores its availability, clearing an instance kill.
+    """
+    _require_internal_flag_access_if_needed(flag_name, current_user, settings=settings)
+    registry = await _build_registry(settings, session, current_user)
+    if flag_name in RETIRED_INTERNAL_FLAGS:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Unknown feature flag: {flag_name}",
+        )
+    flag = registry.get_flag(flag_name)
+    if flag is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Unknown feature flag: {flag_name}",
+        )
+    updated = await _write_instance_availability(session, flag_name, req.available)
+    if not updated:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Feature flag '{flag_name}' is not in the feature-flag catalogue.",
+        )
+    await _invalidate_cache(settings, current_user.organisation_id)
+    await _emit_instance_availability_audit(
+        session,
+        current_user,
+        flag_name=flag_name,
+        available=req.available,
+    )
+    return InstanceAvailabilityResponse(name=flag_name, available=req.available)
 
 
 @router.get("/{flag_name}/org-override", response_model=None)
