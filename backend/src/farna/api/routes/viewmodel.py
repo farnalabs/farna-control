@@ -26,6 +26,7 @@ from farna.core.entitlements import all_entitlements, plan_entitlements
 from farna.core.feature_flags import (
     PlanContext,
     effective_feature_flags,
+    effective_flag_resolutions,
     feature_overrides_from_settings,
     resolve_effective_license,
     resolve_plan_context,
@@ -169,6 +170,14 @@ class PlanFlagInfo(BaseModel):
     Mirrors the admin feature-flag list's ``flags[]`` vocabulary
     (``currently_active`` / ``depends_on`` included) so a client reading
     either endpoint maps the same field names.
+
+    FAR-3311: ``source`` records WHERE the effective ``currently_active`` came
+    from — ``instance`` (a system-level override decided it), ``organisation``
+    (an org ``feature_overrides`` entry decided it) or ``default`` (the
+    tier/entitlement/default state stands). ``currently_active`` folds the org
+    override in, so without ``source`` a client could not tell "disabled on this
+    instance" from "disabled for this organisation"; the remedies differ. It is
+    derived from the same single resolver that produces ``currently_active``.
     """
 
     name: str
@@ -176,6 +185,7 @@ class PlanFlagInfo(BaseModel):
     tier: str
     currently_active: bool
     depends_on: list[str] | None = None
+    source: str
 
 
 class PlanEntitlementInfo(BaseModel):
@@ -480,7 +490,7 @@ async def plan_bootstrap(
             detail="Failed to load plan data.",
         ) from None
 
-    flags = effective_feature_flags(plan_ctx, _org_feature_overrides(org))
+    resolutions = effective_flag_resolutions(plan_ctx, _org_feature_overrides(org))
     expires_at, license_org_id = _resolve_license_expiry(settings, org)
     granted = plan_entitlements(plan_ctx)
     return PlanBootstrapResponse(
@@ -503,8 +513,9 @@ async def plan_bootstrap(
                 tier=flag.tier,
                 currently_active=flag.currently_active,
                 depends_on=flag.depends_on,
+                source=resolution.source,
             )
-            for flag in flags
+            for flag, resolution in resolutions
         ],
     )
 

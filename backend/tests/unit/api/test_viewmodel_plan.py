@@ -32,7 +32,7 @@ from farna.api.main import app
 from farna.api.routes.viewmodel import _org_feature_overrides, _resolve_license_expiry
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
-from farna.core.feature_flags import FeatureFlag
+from farna.core.feature_flags import FeatureFlag, FeatureFlagRegistry
 from farna.core.license import (
     _LICENSE_PUBLIC_KEY_HEX,
     LicenseData,
@@ -299,6 +299,71 @@ def test_plan_bootstrap_ignores_non_bool_and_unknown_overrides() -> None:
     # 1 is not a bool -> not an override; unknown names are ignored entirely.
     assert by_name["analytics_page"]["currently_active"] is True
     assert "no_such_flag" not in by_name
+
+
+def test_plan_bootstrap_reports_per_flag_source_default() -> None:
+    """FAR-3311: a flag with no override reports source ``default``."""
+    org = _make_org()
+    plan_ctx = _plan_context([_flag("eval_system", active=True)])
+
+    with _plan_client_as(_VIEWER) as client, _patch_plan_deps(org, plan_ctx):
+        resp = client.get("/api/v1/plan")
+
+    assert resp.status_code == 200
+    by_name = {f["name"]: f for f in resp.json()["flags"]}
+    assert by_name["eval_system"]["currently_active"] is True
+    assert by_name["eval_system"]["source"] == "default"
+
+
+def test_plan_bootstrap_source_is_organisation_for_an_org_override() -> None:
+    """An org override is the reason a flag is off, so source is ``organisation``."""
+    org = _make_org(settings_json={"feature_overrides": {"analytics_page": False}})
+    plan_ctx = _plan_context([_flag("analytics_page", active=True)])
+
+    with _plan_client_as(_VIEWER) as client, _patch_plan_deps(org, plan_ctx):
+        resp = client.get("/api/v1/plan")
+
+    by_name = {f["name"]: f for f in resp.json()["flags"]}
+    assert by_name["analytics_page"]["currently_active"] is False
+    assert by_name["analytics_page"]["source"] == "organisation"
+
+
+def test_plan_bootstrap_system_kill_beats_an_org_on() -> None:
+    """FAR-3311/FAR-3312: a system kill switch wins and is reported as ``instance``.
+
+    The flag's ``currently_active`` already reflects the folded system kill
+    (False); the org override of True cannot re-enable it. One state, one reason.
+    """
+    FeatureFlagRegistry._overrides["analytics_page"] = False
+    try:
+        org = _make_org(settings_json={"feature_overrides": {"analytics_page": True}})
+        plan_ctx = _plan_context([_flag("analytics_page", active=False)])
+
+        with _plan_client_as(_VIEWER) as client, _patch_plan_deps(org, plan_ctx):
+            resp = client.get("/api/v1/plan")
+    finally:
+        FeatureFlagRegistry._overrides.pop("analytics_page", None)
+
+    by_name = {f["name"]: f for f in resp.json()["flags"]}
+    assert by_name["analytics_page"]["currently_active"] is False
+    assert by_name["analytics_page"]["source"] == "instance"
+
+
+def test_plan_bootstrap_org_off_beats_a_system_force_on() -> None:
+    """FAR-3312: a system force-on no longer erases an org OFF in the payload."""
+    FeatureFlagRegistry._overrides["analytics_page"] = True
+    try:
+        org = _make_org(settings_json={"feature_overrides": {"analytics_page": False}})
+        plan_ctx = _plan_context([_flag("analytics_page", active=True)])
+
+        with _plan_client_as(_VIEWER) as client, _patch_plan_deps(org, plan_ctx):
+            resp = client.get("/api/v1/plan")
+    finally:
+        FeatureFlagRegistry._overrides.pop("analytics_page", None)
+
+    by_name = {f["name"]: f for f in resp.json()["flags"]}
+    assert by_name["analytics_page"]["currently_active"] is False
+    assert by_name["analytics_page"]["source"] == "organisation"
 
 
 def test_plan_bootstrap_license_block_reports_expiry() -> None:

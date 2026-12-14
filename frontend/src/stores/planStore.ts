@@ -60,6 +60,28 @@ interface TiersPayload {
 }
 
 /**
+ * Why a behaviour flag is on or off.
+ *
+ * `featureEnabled` used to answer with a bare boolean, which collapsed three
+ * different situations into `false`: a plan request that settled without a
+ * payload, a feature an administrator disabled, and a flag this instance does
+ * not know. A gate that explains itself (and a route that lands on a locked
+ * page rather than bouncing to the Dashboard) needs them apart.
+ */
+export type FeatureFlagReason =
+  | "entitled"
+  | "disabled-by-instance"
+  | "disabled-by-organisation"
+  | "unknown";
+
+/** One behaviour flag, resolved, with the reason it is on or off. */
+export interface ResolvedFeatureFlag {
+  name: string;
+  enabled: boolean;
+  reason: FeatureFlagReason;
+}
+
+/**
  * The caller-scoped `GET /api/v1/auth/permissions` payload (FAR-2020): every
  * permission name the caller's LIVE org role resolves to, read straight from
  * the backend registry. The access token deliberately carries no `permissions`
@@ -215,10 +237,64 @@ export const usePlanStore = defineStore("plan", () => {
 
   const isTeam = computed(() => isAtMinimumTier("team"));
 
-  function featureEnabled(name: string): boolean {
+  /**
+   * FAR-3298: the resolved answer for ONE behaviour flag, with the reason.
+   *
+   * The reason is DERIVED from the evidence the SPA actually holds, never
+   * guessed:
+   *
+   * - `entitled` — the effective value is true (an explicit org override, the
+   *   server payload, or the first-paint cache).
+   * - `disabled-by-organisation` — an explicit org override of `false` is
+   *   recorded. The org override is the only org-level disable path the
+   *   frontend ever sees, so it is the only thing that may be attributed to
+   *   the organisation.
+   * - `disabled-by-instance` — the flag is off (or absent from a settled
+   *   server payload) with no org override recorded, so the disable came from
+   *   above the organisation: the instance's operator kill switch, a
+   *   default-OFF flag, or a flag this instance's catalogue does not carry.
+   * - `unknown` — no value has EVER resolved for this flag: the plan request
+   *   settled without a payload, nothing is cached, or a cached map predates
+   *   the flag. This is the state that used to be indistinguishable from
+   *   `false`, which is what made a transient plan failure read as a
+   *   disabled feature.
+   *
+   * Known limitation (reported as follow-up work rather than papered over):
+   * `GET /api/v1/plan` folds the org `feature_overrides` overlay into
+   * `currently_active` and exposes no per-flag source, and the org-override
+   * read is itself admin-gated. A caller who has not loaded the overrides
+   * (every non-admin) therefore cannot see WHY a flag is off and is told
+   * `disabled-by-instance`. Telling the two apart for every caller needs a
+   * per-flag source field on the plan payload — a backend change, out of scope
+   * here.
+   */
+  function resolveFeatureFlag(name: string): ResolvedFeatureFlag {
     const override = orgOverrides.value[name];
-    if (override !== undefined && override !== null) return override;
-    return features.value[name] ?? false;
+    if (override === true) return { name, enabled: true, reason: "entitled" };
+    if (override === false) {
+      return { name, enabled: false, reason: "disabled-by-organisation" };
+    }
+    const value = features.value[name];
+    if (value === true) return { name, enabled: true, reason: "entitled" };
+    if (value === false) {
+      return { name, enabled: false, reason: "disabled-by-instance" };
+    }
+    // No value for this flag at all. A settled server payload lists the FULL
+    // known flag set, so absence there means this instance does not offer the
+    // flag; anything else means we never got an answer.
+    if (flagsSource.value === "server") {
+      return { name, enabled: false, reason: "disabled-by-instance" };
+    }
+    return { name, enabled: false, reason: "unknown" };
+  }
+
+  /**
+   * The boolean projection of `resolveFeatureFlag`, kept so the ~100 existing
+   * call sites (nav visibility, layout, store consumers) need no change. New
+   * code that must EXPLAIN a lock reads `resolveFeatureFlag` instead.
+   */
+  function featureEnabled(name: string): boolean {
+    return resolveFeatureFlag(name).enabled;
   }
 
   const grantedEntitlementKeys = computed(
@@ -591,6 +667,7 @@ export const usePlanStore = defineStore("plan", () => {
     fetchPlan,
     fetchPermissions,
     featureEnabled,
+    resolveFeatureFlag,
     getTierLabel,
     isAtMinimumTier,
     entitlements,

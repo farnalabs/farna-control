@@ -32,7 +32,7 @@ from farna.api.routes import admin_org_feature_flags as route_module
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.permissions import PERMISSIONS, is_delegable
-from farna.core.feature_flags import FeatureFlag
+from farna.core.feature_flags import FeatureFlag, FeatureFlagRegistry
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
 
@@ -205,6 +205,65 @@ class TestListFlags:
     def test_operator_is_denied(self, operator_client: TestClient) -> None:
         resp = operator_client.get(_PATH)
         assert resp.status_code == 403
+
+    def test_system_kill_beats_an_org_override(self, admin_client: TestClient) -> None:
+        """FAR-3312: a system kill switch wins over an org override in the list.
+
+        The row reports one effective state (``enabled`` False) even though the
+        org set True — the instance gate decided it. ``default`` reflects the
+        folded system state (False).
+        """
+        killed = FeatureFlag(
+            name=_SETTABLE,
+            description="Webhook notification delivery log",
+            currently_active=False,
+            org_admin_settable=True,
+        )
+        registry = MagicMock()
+        registry.list_flags.return_value = [killed]
+
+        FeatureFlagRegistry._overrides[_SETTABLE] = False
+        try:
+            with (
+                patch.object(route_module, "_build_registry", AsyncMock(return_value=registry)),
+                patch.object(route_module, "get_organisation", AsyncMock(return_value=_org({_SETTABLE: True}))),
+            ):
+                resp = admin_client.get(_PATH)
+        finally:
+            FeatureFlagRegistry._overrides.pop(_SETTABLE, None)
+
+        assert resp.status_code == 200
+        row = {item["name"]: item for item in resp.json()["flags"]}[_SETTABLE]
+        assert row["enabled"] is False
+        assert row["default"] is False
+        assert row["overridden"] is True
+
+    def test_org_off_beats_a_system_force_on(self, admin_client: TestClient) -> None:
+        """FAR-3312: a system force-on no longer erases an org OFF in the list."""
+        forced = FeatureFlag(
+            name=_SETTABLE,
+            description="Webhook notification delivery log",
+            currently_active=True,
+            org_admin_settable=True,
+        )
+        registry = MagicMock()
+        registry.list_flags.return_value = [forced]
+
+        FeatureFlagRegistry._overrides[_SETTABLE] = True
+        try:
+            with (
+                patch.object(route_module, "_build_registry", AsyncMock(return_value=registry)),
+                patch.object(route_module, "get_organisation", AsyncMock(return_value=_org({_SETTABLE: False}))),
+            ):
+                resp = admin_client.get(_PATH)
+        finally:
+            FeatureFlagRegistry._overrides.pop(_SETTABLE, None)
+
+        assert resp.status_code == 200
+        row = {item["name"]: item for item in resp.json()["flags"]}[_SETTABLE]
+        assert row["enabled"] is False
+        assert row["default"] is True
+        assert row["overridden"] is True
 
     def test_missing_org_is_a_404(self, admin_client: TestClient) -> None:
         with (
