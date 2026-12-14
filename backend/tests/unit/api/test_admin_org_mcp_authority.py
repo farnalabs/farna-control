@@ -192,6 +192,22 @@ class TestOrgAdminReachability:
         assert resp.status_code == 200
         assert resp.json() == {"enabled": True, "overridden": True}
 
+    def test_restored_catalog_row_beats_stale_cached_registry_kill(self, admin_client: TestClient) -> None:
+        """A fresh catalog ``is_active=true`` wins over a stale cached registry kill."""
+        org = SimpleNamespace(settings_json={"feature_overrides": {MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG: True}})
+        rows = [{"name": MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG, "description": "x", "tier_id": "community", "depends_on": None, "is_active": True}]
+        registry = MagicMock()
+        registry.get_flag.return_value = SimpleNamespace(currently_active=False, instance_available=False)
+        with (
+            patch.object(route_module, "get_organisation", AsyncMock(return_value=org)),
+            patch.object(route_module, "get_registry", MagicMock(return_value=registry)),
+            patch("farna.db.crud.tier_catalog.list_feature_flags", new_callable=AsyncMock, return_value=rows),
+        ):
+            resp = admin_client.get(_PATH)
+
+        assert resp.status_code == 200
+        assert resp.json() == {"enabled": True, "overridden": True}
+
     def test_system_kill_beats_an_org_enable(self, admin_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
         """FAR-3341: a system kill switch disables the flag even when the org enabled it."""
         org = SimpleNamespace(settings_json={"feature_overrides": {MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG: True}})
@@ -307,6 +323,20 @@ class TestOrgAdminWrite:
 
         assert resp.status_code == 200
         assert resp.json() == {"enabled": False, "overridden": True}
+
+    def test_put_response_restored_catalog_row_beats_stale_cached_kill(self, admin_client: TestClient) -> None:
+        rows = [{"name": MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG, "description": "x", "tier_id": "community", "depends_on": None, "is_active": True}]
+        registry = MagicMock()
+        registry.get_flag.return_value = SimpleNamespace(currently_active=False, instance_available=False)
+        with (
+            patch.object(route_module, "apply_org_settings_patch_or_404", AsyncMock(return_value={})),
+            patch.object(route_module, "get_registry", MagicMock(return_value=registry)),
+            patch("farna.db.crud.tier_catalog.list_feature_flags", new_callable=AsyncMock, return_value=rows),
+        ):
+            resp = admin_client.put(_PATH, json={"enabled": True})
+
+        assert resp.status_code == 200
+        assert resp.json() == {"enabled": True, "overridden": True}
 
     def test_org_not_found_is_a_404(self, admin_client: TestClient) -> None:
         with patch.object(route_module, "get_organisation", AsyncMock(return_value=None)):

@@ -105,7 +105,7 @@ def _default_enabled(flag: Any | None = None) -> bool:
     return bool(flag.currently_active)
 
 
-def _resolve_enabled(org_override: bool | None, *, instance_killed: bool = False) -> FlagResolution:
+def _resolve_enabled(org_override: bool | None, *, instance_killed: bool | None = None) -> FlagResolution:
     """Compose the instance layer with the organisation's position.
 
     Routes through the single resolver so a system kill switch or a durable
@@ -113,9 +113,15 @@ def _resolve_enabled(org_override: bool | None, *, instance_killed: bool = False
     override can never report it enabled while the instance has killed it.
     Without an instance kill the org position still decides (and with no org
     position the instance value stands), preserving the previous behaviour.
+
+    A caller that read the fresh catalog row passes ``instance_killed``
+    explicitly; that fresh answer wins over the process-global registry's
+    cached ``instance_available`` so a stale cached kill cannot override a
+    restored catalog row. Only when no fresh value is supplied does the
+    registry's cached availability decide.
     """
     flag = get_registry().get_flag(MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG)
-    killed = instance_killed or (flag is not None and getattr(flag, "instance_available", True) is False)
+    killed = (flag is not None and getattr(flag, "instance_available", True) is False) if instance_killed is None else instance_killed
     return resolve_flag_state(
         MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG,
         _default_enabled(flag),
