@@ -197,7 +197,10 @@ def test_pins_are_strict_and_consistent(windows_pins: dict[str, str], linux_pins
     assert windows_pins["GARNET_VERSION"] == "v2.2.15"
     assert windows_pins["GARNET_PROVENANCE_POLICY"] == "source-built"
     assert windows_pins["GARNET_SOURCE_REPO"] == "https://github.com/microsoft/garnet.git"
-    assert windows_pins["GARNET_SOURCE_COMMIT"] == "5d2fe0b28d59d6ba448aefa9a36fb1bb3879e8d9"
+    # FAR-2323 security pin: the Garnet main commit carrying the patched .NET
+    # packages (System.Text.Json 11.0.1, Microsoft.Bcl.Cryptography 11.0.1);
+    # the v2.2.15 tag commit fails the NuGet audit (NU1903).
+    assert windows_pins["GARNET_SOURCE_COMMIT"] == "3cb3b51c8743f9d900cf9afb2870a5eee088a40f"
     assert windows_pins["GARNET_SERVER_EXE"] == "GarnetServer.exe"
     for retired in (
         "VALKEY_VERSION",
@@ -310,7 +313,10 @@ def test_garnet_is_built_from_pinned_source(repo_root: Path, windows_pins: dict[
     """FAR-2323: Garnet is published from a pinned commit, then RESP smoke-gated."""
     commit = windows_pins["GARNET_SOURCE_COMMIT"]
     assert re.fullmatch(r"[a-f0-9]{40}", commit)
-    assert commit == "5d2fe0b28d59d6ba448aefa9a36fb1bb3879e8d9"
+    # FAR-2323 security pin: the Garnet main commit with patched .NET packages,
+    # not the v2.2.15 tag commit (which carries the vulnerable package pins).
+    assert commit == "3cb3b51c8743f9d900cf9afb2870a5eee088a40f"
+    assert commit != "5d2fe0b28d59d6ba448aefa9a36fb1bb3879e8d9"
     # The MSYS2 Valkey build script is retired; no MSYS toolchain remains.
     assert not (repo_root / "scripts" / "windows" / "build-valkey.sh").exists()
     assert "msys2/setup-msys2@" not in workflow_source
@@ -327,12 +333,23 @@ def test_garnet_is_built_from_pinned_source(repo_root: Path, windows_pins: dict[
     build_env = build_step.get("env", {})
     for pin in ("GARNET_SOURCE_REPO", "GARNET_SOURCE_COMMIT", "GARNET_VERSION", "GARNET_SERVER_EXE"):
         assert build_env[pin] == f"${{{{ steps.pins.outputs.{pin} }}}}", pin
-    # Pinned source: fetch the tag by name, assert it equals the pinned commit,
-    # check out the commit, and assert HEAD matches.
+    # Pinned source: fetch the tag by name only to see whether it resolves to
+    # the pinned commit. FAR-2323 pins a Garnet main commit, so a tag that does
+    # not resolve to the pin must fall back to fetching the pinned commit
+    # directly instead of throwing on the mismatch. Check out the pinned
+    # commit, assert HEAD matches, and assert the declared version.
     assert "refs/tags/" in build_run
     assert "rev-parse" in build_run
     assert "checkout --quiet --detach" in build_run
     assert "Version.props" in build_run
+    assert "tagMatchesPin" in build_run
+    assert "which is not the pinned commit" not in build_run
+    assert "fetch --quiet --depth 1 origin $env:GARNET_SOURCE_COMMIT" in build_run
+    # The NuGet audit stays on: the patched packages must pass restore on their
+    # own (no NuGetAudit=false and no NU1903 warning suppression).
+    assert "NuGetAudit" not in build_run
+    assert "WarningsNotAsErrors" not in build_run
+    assert "NU1903" not in build_run
     # Self-contained win-x64 publish of the GarnetServer project.
     assert "main/GarnetServer/GarnetServer.csproj" in build_run
     assert "dotnet publish" in build_run
@@ -364,6 +381,26 @@ def test_garnet_is_built_from_pinned_source(repo_root: Path, windows_pins: dict[
     assert "SamuelMarks" not in workflow_source
     assert "external-release-pinned" not in workflow_source
     assert "VALKEY_VERSION" not in workflow_source
+
+
+def test_garnet_pin_falls_back_to_the_pinned_commit_when_the_tag_differs(windows_pins: dict[str, str], workflow_source: str) -> None:
+    """FAR-2323: a main-commit pin outranks the release tag instead of failing."""
+    build_run = workflow_step_run(workflow_source, "Build Garnet from pinned source and prove PING on the build output")
+    tag_fetch = build_run.index("$tagSpec = 'refs/tags/{0}:refs/tags/{0}' -f $env:GARNET_VERSION")
+    tag_flag = build_run.index("$tagMatchesPin = $false")
+    tag_rev_parse = build_run.index("rev-parse ('refs/tags/'")
+    mismatch_notice = build_run.index("resolves to $tagCommit, not the pinned commit $env:GARNET_SOURCE_COMMIT")
+    fallback_fetch = build_run.index("fetch --quiet --depth 1 origin $env:GARNET_SOURCE_COMMIT")
+    checkout = build_run.index("checkout --quiet --detach $env:GARNET_SOURCE_COMMIT")
+    head_check = build_run.index("$checkedOut -ne $env:GARNET_SOURCE_COMMIT")
+    version_check = build_run.index("<VersionPrefix>")
+    assert tag_fetch < tag_flag < tag_rev_parse < mismatch_notice < fallback_fetch < checkout
+    assert fallback_fetch < checkout < head_check < version_check
+    # Only the fallback fetch failing aborts; a tag resolving elsewhere is a
+    # notice, not a throw.
+    assert 'throw "Could not fetch Garnet commit $env:GARNET_SOURCE_COMMIT"' in build_run
+    assert "if (-not $tagMatchesPin) {" in build_run
+    assert windows_pins["GARNET_VERSION"] == "v2.2.15"
 
 
 @requires_powershell
@@ -739,7 +776,7 @@ def test_manifest_round_trip(tmp_path: Path, workflow_source: str) -> None:
             "version": "v2.2.15",
             "provenance": "source-built",
             "source_repo": "https://github.com/microsoft/garnet.git",
-            "source_commit": "5d2fe0b28d59d6ba448aefa9a36fb1bb3879e8d9",
+            "source_commit": "3cb3b51c8743f9d900cf9afb2870a5eee088a40f",
             "runtime_identifier": "win-x64",
             "self_contained": True,
             "server_sha256": "a" * 64,

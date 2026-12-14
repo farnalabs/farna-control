@@ -153,18 +153,26 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'git init failed for the Garnet source directory' }
           & git -C $sourceDir remote add origin $env:GARNET_SOURCE_REPO
           if ($LASTEXITCODE -ne 0) { throw "git remote add failed for $env:GARNET_SOURCE_REPO" }
-          # Fetch the released tag by name so it is available to compare against,
-          # but build from the pinned COMMIT - tag objects are mutable, the commit
-          # is not.
+          # Build from the pinned COMMIT - tag objects are mutable, the commit is
+          # not. The pin may be a Garnet main commit rather than the release tag
+          # (FAR-2323: the v2.2.15 tag carries .NET packages that fail the NuGet
+          # audit), so fetch the tag only to see whether it resolves to the pin;
+          # when it does not (or is not fetchable), fetch the pinned commit
+          # directly.
           $tagSpec = 'refs/tags/{0}:refs/tags/{0}' -f $env:GARNET_VERSION
+          $tagMatchesPin = $false
           & git -C $sourceDir fetch --quiet --depth 1 origin $tagSpec 2>$null
           if ($LASTEXITCODE -eq 0) {
             $tagCommit = (& git -C $sourceDir rev-parse ('refs/tags/' + $env:GARNET_VERSION + '^{commit}')).Trim()
-            if ($LASTEXITCODE -ne 0 -or $tagCommit -ne $env:GARNET_SOURCE_COMMIT) {
-              throw "Garnet tag $env:GARNET_VERSION resolves to $tagCommit, which is not the pinned commit $env:GARNET_SOURCE_COMMIT"
+            if ($LASTEXITCODE -eq 0 -and $tagCommit -eq $env:GARNET_SOURCE_COMMIT) {
+              $tagMatchesPin = $true
+            } else {
+              Write-Output "Garnet tag $env:GARNET_VERSION resolves to $tagCommit, not the pinned commit $env:GARNET_SOURCE_COMMIT; fetching the pinned commit directly."
             }
           } else {
             Write-Output 'Garnet release tag was not fetchable; fetching the pinned commit directly.'
+          }
+          if (-not $tagMatchesPin) {
             & git -C $sourceDir fetch --quiet --depth 1 origin $env:GARNET_SOURCE_COMMIT
             if ($LASTEXITCODE -ne 0) { throw "Could not fetch Garnet commit $env:GARNET_SOURCE_COMMIT" }
           }

@@ -56,13 +56,32 @@ The pins live in `scripts/bundle-versions-windows.env`:
 |---|---|
 | `GARNET_VERSION` | `v2.2.15` (declared by `Version.props` at the commit) |
 | `GARNET_SOURCE_REPO` | `https://github.com/microsoft/garnet.git` |
-| `GARNET_SOURCE_COMMIT` | `5d2fe0b28d59d6ba448aefa9a36fb1bb3879e8d9` (tag `v2.2.15`) |
+| `GARNET_SOURCE_COMMIT` | `3cb3b51c8743f9d900cf9afb2870a5eee088a40f` (Garnet main commit, not the `v2.2.15` tag commit) |
 | `GARNET_PROVENANCE_POLICY` | `source-built` |
+
+`GARNET_SOURCE_COMMIT` is the Garnet main commit that carries the patched .NET
+packages, **not** the `v2.2.15` tag commit
+(`5d2fe0b28d59d6ba448aefa9a36fb1bb3879e8d9`). The tag's package pins carry two
+high-severity advisories that fail `dotnet publish` restore (NU1903 raised as an
+error):
+
+- `GHSA-jhxf-6qff-p2jg` / `CVE-2026-128145`: `Microsoft.Bcl.Cryptography`
+  `10.0.2` (fixed in `11.0.1`).
+- `GHSA-mr7c-36pq-2g89` / `CVE-2026-136570`: `System.Text.Json` `11.0.0`
+  (fixed in `11.0.1`).
+
+The pinned main commit updates both to `11.0.1` and its `Version.props` still
+declares `VersionPrefix` `2.2.15`. The NuGet audit is left enabled; the patched
+packages pass restore on their own.
 
 The `windows-artifacts.yml` build step does the work and fails closed:
 
-1. Fetches the release tag and asserts it resolves to the pinned commit, then
-   checks out that commit. A moved tag cannot change what is built.
+1. Fetches the release tag by name to see whether it resolves to the pinned
+   commit. If it does, that commit is the pinned source; if it resolves
+   elsewhere (or the tag is not fetchable), it fetches the pinned commit
+   directly instead of failing on the mismatch. Either way it checks out the
+   pinned commit and asserts `HEAD` equals it, so a moved tag cannot change
+   what is built.
 2. Asserts the checked-out `Version.props` declares the pinned version.
 3. Publishes `main/GarnetServer/GarnetServer.csproj` self-contained for win-x64
    (`dotnet publish -c Release -r win-x64 --self-contained true`), so the bundle
